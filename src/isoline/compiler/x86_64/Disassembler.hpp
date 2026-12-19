@@ -36,6 +36,7 @@ struct DecodedInstruction
     /// A label operand's (a LabelOperand of block 0), or a rip-relative operand's (a ConstantOperand of slot
     /// 0), displacement from the instruction's end; 0 without one.
     int64_t relative = 0;
+    EvexOptions evex {}; ///< An EVEX instance's write mask, {z} and broadcast (P5b D24); none otherwise.
 
     /// The decoded operands.
     [[nodiscard]] std::span<machine::MachineOperand const> explicitOperands() const noexcept

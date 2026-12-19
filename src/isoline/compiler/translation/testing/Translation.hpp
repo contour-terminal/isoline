@@ -12,9 +12,11 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <isoline/Features.hpp>
+#include <isoline/binary/DecodeError.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
@@ -22,12 +24,17 @@
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Printer.hpp>
 #include <isoline/compiler/intermediate/Verifier.hpp>
+#include <isoline/compiler/optimization/PassTable.hpp>
 #include <isoline/compiler/translation/Translator.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
+#include <isoline/validate/ValidationError.hpp>
+#include <isoline/validate/Validator.hpp>
 
 /// What the translation tests share: modules translated and verified, and searches of their text.
 namespace isoline::compiler::translation::testing
@@ -58,6 +65,15 @@ struct Options
     CompileLimits limits {};                           ///< The caps.
     uint32_t codeIndex = 0;                            ///< The function.
     Cancellation cancellation = Cancellation::Running; ///< Whether it is cancelled.
+    /// The guard layout accesses rely on; none checks every access explicitly.
+    std::optional<runtime::MemoryLayout> guardLayout = std::nullopt;
+    /// What the target's straddling stores do: x86-64's, unless a test asks for arm64's.
+    runtime::StoreFaultAtomicity storeAtomicity = runtime::StoreFaultAtomicity::AllOrNothing;
+    /// The features translation lowers: a compile's (translatedFeatures()), unless a test lowers one no
+    /// target selects yet.
+    isoline::FeatureSet features = translatedFeatures();
+    /// Whether the observer-only poll sites are emitted.
+    ObserverPolls observerPolls = ObserverPolls::Omitted;
 };
 
 /// One function's translation, with the arena and module it lives on.
@@ -76,35 +92,60 @@ struct Translated
     }
 };
 
-/// Translates function @p options.codeIndex of @p builder's module, which must validate; a translated
+/// Translates function @p options.codeIndex of the module @p bytes encode, which must validate; a translated
 /// function must verify.
-inline std::unique_ptr<Translated> translateOf(ModuleBuilder const& builder, Options const& options = {})
+inline std::unique_ptr<Translated> translateOf(std::vector<std::byte> const& bytes,
+                                               Options const& options = {})
 {
     auto result = std::make_unique<Translated>();
-    auto loaded = ValidatedModule::load(builder.build(), isoline::FeatureSet::all(), binary::DecodeLimits {});
-    REQUIRE(loaded.has_value());
+    // Every proposal is validated, those no engine runs yet (validate::UnrunnableProposals) included: what
+    // translation lowers is options.features' to decide, which a compile's own refusal is tested by.
+    auto loaded = ValidatedModule::load(bytes,
+                                        isoline::FeatureSet::all(),
+                                        binary::DecodeLimits {},
+                                        validate::BodyOrder::InSectionOrder,
+                                        FeatureSet::none());
+    if (!loaded.has_value())
+        FAIL(std::visit([](auto const& error) { return specMessage(error); }, loaded.error()));
     result->module = std::move(*loaded);
     auto const index = ModuleIndex { result->module->module(), result->memory };
     auto cancellation = CompileCancellation {};
     if (options.cancellation == Cancellation::Cancelled)
         cancellation.cancel();
-    auto translated = translate(TranslationInput { .module = *result->module,
-                                                   .index = index,
-                                                   .codeIndex = options.codeIndex,
-                                                   .mode = options.mode,
-                                                   .limits = options.limits,
-                                                   .cancellation = cancellation },
-                                result->memory);
+    auto const layout = options.guardLayout.value_or(runtime::MemoryLayout {});
+    auto translated = translate(
+        TranslationInput { .module = *result->module,
+                           .index = index,
+                           .codeIndex = options.codeIndex,
+                           .mode = options.mode,
+                           .limits = options.limits,
+                           .cancellation = cancellation,
+                           .boundsMode = options.guardLayout ? BoundsMode::GuardPages : BoundsMode::Explicit,
+                           .layout = layout,
+                           .storeAtomicity = options.storeAtomicity,
+                           .features = options.features,
+                           .observerPolls = options.observerPolls,
+                           .exceptionSites = isoline::compiler::translation::ExceptionSites::None },
+        result->memory);
     if (!translated)
     {
         result->error = translated.error();
         return result;
     }
-    auto const verified = verify(*translated);
+    // No minimums (translation proves no constant index), and every page size: what the guard-page guards
+    // are held to.
+    auto const pageSizes = optimization::memoryPageSizeLog2sOf(*result->module, result->memory);
+    auto const verified = verify(*translated, {}, pageSizes);
     INFO((verified ? std::string {} : describe(verified.error())) << "\n" << print(*translated));
     REQUIRE(verified.has_value());
     result->function.emplace(std::move(*translated));
     return result;
+}
+
+/// The module @p builder builds, translated as translateOf() of its bytes.
+inline std::unique_ptr<Translated> translateOf(ModuleBuilder const& builder, Options const& options = {})
+{
+    return translateOf(builder.build(), options);
 }
 
 /// The refusal of @p translated; fails the test if it translated.

@@ -19,9 +19,11 @@ using isoline::binary::forEachTypeIndex;
 using isoline::binary::FuncType;
 using isoline::binary::I32;
 using isoline::binary::mapTypeIndices;
+using isoline::binary::MemoryType;
 using isoline::binary::Mutability;
 using isoline::binary::Nullable;
 using isoline::binary::PackedType;
+using isoline::binary::Sharing;
 using isoline::binary::StructType;
 using isoline::binary::SubType;
 using isoline::binary::ValueType;
@@ -202,4 +204,14 @@ TEST_CASE("Types.forEachTypeIndexOfSubType")
     CHECK(named(SubType { .composite = ArrayType { .element = fieldOf(concreteRef(6, Nullable::Yes)) } })
           == std::vector<uint32_t> { 6 });
     CHECK(named(SubType { .composite = ArrayType { .element = packedFieldNaming(7) } }).empty());
+}
+
+TEST_CASE("Types.memoryDefaultsToUnshared")
+{
+    // A memory is unshared unless threads declares it shared, and zero is the unshared case, so a
+    // zero-initialized type means what every memory before threads meant.
+    CHECK(MemoryType {}.sharing == Sharing::Unshared);
+    CHECK(MemoryType { .limits = { .min = 1, .max = 2 } }.sharing == Sharing::Unshared);
+    STATIC_CHECK(static_cast<uint8_t>(Sharing::Unshared) == 0);
+    STATIC_CHECK(MemoryType {}.sharing == Sharing::Unshared);
 }

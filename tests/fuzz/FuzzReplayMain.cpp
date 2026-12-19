@@ -5,11 +5,12 @@
 // --help print its usage, and an option it does not know is refused, never read as an input. Exits with 0
 // when every input passed, ExitFinding at the first finding, ExitUsage on a command line or file error.
 // Ctrl+C stops it at once, as any process: it holds nothing that outlives it.
+#include <core/platform/NativeFileSystem.hpp>
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdio>
 #include <filesystem>
-#include <fstream>
 #include <iterator>
 #include <print>
 #include <span>
@@ -44,10 +45,15 @@ int main(int argc, char* argv[])
     auto const& entry = isoline::fuzz::thisFuzzer;
     auto const name = isoline::fuzz::fuzzToolRow(entry.tool).name;
     auto const arguments = isoline::fuzz::argumentsOf(argc, argv);
-    auto const operands = isoline::fuzz::parseToolCommandLine(entry.tool, arguments);
+    // A fuzz-table row's flags (FuzzRowOptions.hpp), so that a finding replays as its row ran it; the rest is
+    // the tool's command line.
+    auto const split = isoline::fuzz::splitRowFlags(arguments);
+    auto const operands = isoline::fuzz::parseToolCommandLine(entry.tool, split.rest);
     if (!operands)
         return isoline::fuzz::reportEarlyExit(operands.error());
-    if (auto const ready = entry.initialize(); !ready)
+    if (auto const used = isoline::fuzz::checkRowFlagUse(entry, split.rowFlags); !used)
+        return isoline::fuzz::reportEarlyExit(isoline::fuzz::commandLineRefusal(entry.tool, used.error()));
+    if (auto const ready = entry.initialize(split.rowFlags); !ready)
     {
         std::println(stderr, "{}: {}", name, ready.error());
         return isoline::fuzz::ExitUsage;
@@ -57,14 +63,13 @@ int main(int argc, char* argv[])
     {
         for (auto const& path: inputsOf(operand))
         {
-            auto file = std::ifstream { path, std::ios::binary };
-            if (!file)
+            auto const bytes = core::platform::NativeFileSystem::instance().readFile(path);
+            if (!bytes)
             {
                 std::println(stderr, "{}: cannot read '{}'", name, path.string());
                 return isoline::fuzz::ExitUsage;
             }
-            auto const bytes = std::vector<char> { std::istreambuf_iterator<char> { file }, {} };
-            if (auto const finding = entry.run(std::as_bytes(std::span { bytes })); !finding)
+            if (auto const finding = entry.run(std::as_bytes(std::span { *bytes })); !finding)
             {
                 std::print(stderr, "{}", finding.error());
                 std::println(stderr, "{}: the finding is '{}'", name, path.string());

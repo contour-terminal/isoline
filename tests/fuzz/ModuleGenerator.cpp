@@ -10,6 +10,8 @@
 #include <initializer_list>
 #include <iterator>
 #include <limits>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -18,12 +20,17 @@
 #include <utility>
 #include <vector>
 
+#include "Entropy.hpp"
 #include <isoline/Features.hpp>
 #include <isoline/binary/MemoryAccess.hpp>
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/numerics/CanonicalNan.hpp>
+#include <isoline/numerics/RelaxedResults.hpp>
+#include <isoline/numerics/SimdLanes.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
+#include <isoline/runtime/Value.hpp>
 
 namespace isoline::fuzz
 {
@@ -33,66 +40,6 @@ namespace
 
     using binary::ValueType;
     using Bytes = std::vector<uint8_t>;
-
-    // ---------------------------------------------------------------------------------------------------------------
-    // The entropy
-
-    /// The fuzzer's bytes, read front to back; zero once they run out, which every choice reads as its first
-    /// case.
-    class Entropy
-    {
-      public:
-        explicit Entropy(std::span<std::byte const> bytes): _bytes { bytes } {}
-
-        /// Whether every byte has been read.
-        [[nodiscard]] bool isExhausted() const noexcept { return _offset >= _bytes.size(); }
-
-        /// The next byte, or zero.
-        [[nodiscard]] uint8_t byte() noexcept
-        {
-            if (isExhausted())
-                return 0;
-            return std::to_integer<uint8_t>(_bytes[_offset++]);
-        }
-
-        /// A number below @p bound, from as many bytes as it needs; zero for a bound of 0 or 1.
-        [[nodiscard]] uint32_t below(uint64_t bound) noexcept
-        {
-            if (bound <= 1)
-                return 0;
-            auto value = uint64_t { byte() };
-            auto reach = uint64_t { 0x100 };
-            while (reach < bound && reach < (uint64_t { 1 } << 32))
-            {
-                value = (value << 8U) | byte();
-                reach <<= 8U;
-            }
-            return static_cast<uint32_t>(value % bound);
-        }
-
-        /// Whether a one-in-@p chances choice came up.
-        [[nodiscard]] bool isOneIn(uint32_t chances) noexcept { return below(chances) == 0; }
-
-        /// 64 bits.
-        [[nodiscard]] uint64_t bits() noexcept
-        {
-            auto value = uint64_t { 0 };
-            for ([[maybe_unused]] auto const index: std::views::iota(0, 8))
-                value = (value << 8U) | byte();
-            return value;
-        }
-
-        /// One element of @p choices.
-        template <typename T, std::size_t Extent>
-        [[nodiscard]] T const& pick(std::span<T const, Extent> choices) noexcept
-        {
-            return choices[below(choices.size())];
-        }
-
-      private:
-        std::span<std::byte const> _bytes;
-        std::size_t _offset = 0;
-    };
 
     // ---------------------------------------------------------------------------------------------------------------
     // The module's layout: what every generated module defines, at fixed indices
@@ -218,6 +165,41 @@ namespace
           .pageSizeLog2 = binary::DefaultPageSizeLog2 },
         { .addressType = binary::AddressType::I32, .minPages = 4'096, .maxPages = 65'536, .pageSizeLog2 = 0 },
     });
+
+    /// An edge seed of an address (AccessEdges::Biased): where an access of size bytes lies in a memory of
+    /// `bytes` bytes.
+    enum class AddressEdge : uint8_t
+    {
+        LastAccess,  ///< bytes − size: the last access within the memory.
+        Straddling,  ///< bytes − size + 1: an access straddling the end, of which no byte may be written.
+        End,         ///< bytes: the first access wholly past the end.
+        AddressTop,  ///< The largest address: 2^32 − 1, or 2^64 − 1 for a 64-bit memory.
+        WrappedWord, ///< An in-bounds index wrapped to i32 from an i64 whose upper word is not zero.
+    };
+    constexpr auto AddressEdges = std::to_array<AddressEdge>({ AddressEdge::LastAccess,
+                                                               AddressEdge::Straddling,
+                                                               AddressEdge::End,
+                                                               AddressEdge::AddressTop,
+                                                               AddressEdge::WrappedWord });
+
+    /// An edge seed of a static offset (AccessEdges::Biased), relative to a published layout's guard.
+    enum class OffsetEdge : uint8_t
+    {
+        GuardLessSize, ///< guard − size: the largest offset guard-page code folds into its fault.
+        Guard,         ///< guard: the smallest it checks explicitly.
+    };
+    constexpr auto OffsetEdges = std::to_array<OffsetEdge>({ OffsetEdge::GuardLessSize, OffsetEdge::Guard });
+
+    /// What an access's operands are made for: its memory, and how many bytes it accesses at its address (1
+    /// for a bulk operation's).
+    struct AccessTarget
+    {
+        uint32_t memory = 0;      ///< The memory index.
+        uint32_t accessBytes = 1; ///< The bytes it accesses.
+        /// Its static offset, when drawn before its address (AccessEdges::Biased): what an edge address
+        /// subtracts. None for a bulk operation's, and for every access of AccessEdges::Rare.
+        std::optional<uint64_t> offset {};
+    };
 
     /// The tags, by tag index: their function types.
     constexpr auto Tags = std::to_array<uint32_t>({ EmptyType, TagPayloadType });
@@ -384,7 +366,11 @@ namespace
         std::span<HostImport const> imports;
         std::span<ValueType const> params;  ///< Those of them its features have.
         std::span<ValueType const> results; ///< Those of them its features have.
-        FeatureSet features;
+        FeatureSet features;                ///< Its features, unless its limits name them.
+        /// The member of GeneratorLimits that names its features in place of @c features, for a mode whose
+        /// live set follows the compiler's feature table, so that a pinned input keeps its own; none for a
+        /// mode whose set follows no table.
+        FeatureSet GeneratorLimits::* limitsFeatures = nullptr;
     };
 
     /// Every GeneratorMode, in enumerator order.
@@ -393,17 +379,20 @@ namespace
           .imports = HostImports,
           .params = ValueTypes,
           .results = ValueTypes,
-          .features = GeneratorFeatures },
+          .features = GeneratorFeatures,
+          .limitsFeatures = nullptr },
         { .mode = GeneratorMode::Oracle,
           .imports = {},
           .params = NumberTypes,
           .results = SelectableTypes,
-          .features = GeneratorFeatures },
+          .features = GeneratorFeatures,
+          .limitsFeatures = nullptr },
         { .mode = GeneratorMode::Compiled,
           .imports = HostImports,
           .params = ValueTypes,
           .results = ValueTypes,
-          .features = CompiledGeneratorFeatures },
+          .features = CompiledGeneratorFeatures,
+          .limitsFeatures = &GeneratorLimits::compiledFeatures },
     });
     static_assert(std::ranges::all_of(std::views::iota(std::size_t { 0 }, ModeRows.size()),
                                       [](std::size_t index) {
@@ -563,7 +552,8 @@ namespace
         Propagates,   ///< Bit-exact (abs, neg): its result is as exact as its first operand.
         ObservesSign, ///< copysign: as exact as its first operand, and its second's sign is observed (a
                       ///< sink).
-        ObservesBits, ///< A reinterpretation: its operand's bits become an integer's (a sink).
+        ObservesBits, ///< A reinterpretation, or a splat or replace_lane: its operand's bits become an
+                      ///< integer's or a vector lane's (a sink).
     };
 
     struct NanEffectRow
@@ -610,8 +600,164 @@ namespace
             { F64PromoteF32, Produces },
             { I32ReinterpretF32, ObservesBits },
             { I64ReinterpretF64, ObservesBits },
+            { F32x4Splat, ObservesBits },
+            { F64x2Splat, ObservesBits },
+            { F32x4ReplaceLane, ObservesBits },
+            { F64x2ReplaceLane, ObservesBits },
         });
     }();
+
+    /// The float lanes a vector is read in: what its NaNs are canonicalized as.
+    enum class VectorLanes : uint8_t
+    {
+        F32x4,
+        F64x2,
+    };
+
+    /// A vector operation that may make a NaN of an engine's bits in its lanes (D13's canonicalizeNanVector
+    /// set, relaxed SIMD's float operators included), and the lanes it makes it in.
+    struct VectorNanRow
+    {
+        binary::Opcode opcode;
+        VectorLanes lanes;
+    };
+
+    /// Under NanPolicy::Canonicalize each of these is canonicalized where it is made, in its own lanes
+    /// (FunctionWriter::canonicalizeVectorTop()), not at a sink as a float is: a vector's lanes are read in
+    /// another view at its first bitwise, integer, conversion or control-flow use, where an f32x4 test of an
+    /// f64x2 NaN would mistake its halves for numbers. Every other vector is exact: a float scalar is
+    /// canonicalized before it goes into one (splat, replace_lane: NanEffect::ObservesBits).
+    constexpr auto VectorNanProducers = [] {
+        using enum binary::Opcode;
+        using enum VectorLanes;
+        return std::to_array<VectorNanRow>({
+            { F32x4Ceil, F32x4 },        { F32x4Floor, F32x4 },
+            { F32x4Trunc, F32x4 },       { F32x4Nearest, F32x4 },
+            { F32x4Sqrt, F32x4 },        { F32x4Add, F32x4 },
+            { F32x4Sub, F32x4 },         { F32x4Mul, F32x4 },
+            { F32x4Div, F32x4 },         { F32x4Min, F32x4 },
+            { F32x4Max, F32x4 },         { F32x4DemoteF64x2Zero, F32x4 },
+            { F32x4RelaxedMadd, F32x4 }, { F32x4RelaxedNmadd, F32x4 },
+            { F32x4RelaxedMin, F32x4 },  { F32x4RelaxedMax, F32x4 },
+            { F64x2Ceil, F64x2 },        { F64x2Floor, F64x2 },
+            { F64x2Trunc, F64x2 },       { F64x2Nearest, F64x2 },
+            { F64x2Sqrt, F64x2 },        { F64x2Add, F64x2 },
+            { F64x2Sub, F64x2 },         { F64x2Mul, F64x2 },
+            { F64x2Div, F64x2 },         { F64x2Min, F64x2 },
+            { F64x2Max, F64x2 },         { F64x2PromoteLowF32x4, F64x2 },
+            { F64x2RelaxedMadd, F64x2 }, { F64x2RelaxedNmadd, F64x2 },
+            { F64x2RelaxedMin, F64x2 },  { F64x2RelaxedMax, F64x2 },
+        });
+    }();
+
+    /// The lanes @p opcode may make a NaN of an engine's bits in, or none.
+    [[nodiscard]] std::optional<VectorLanes> vectorNanLanesOf(binary::Opcode opcode) noexcept
+    {
+        auto const row = std::ranges::find(VectorNanProducers, opcode, &VectorNanRow::opcode);
+        if (row == VectorNanProducers.end())
+            return std::nullopt;
+        return row->lanes;
+    }
+
+    /// One step that makes an operand of a relaxed SIMD operator one its choices agree on
+    /// (RelaxedOperands::Unambiguous): `v128.const constant; combine`, on the operand while it is on top.
+    struct ConditioningStep
+    {
+        binary::Opcode opcode;  ///< The relaxed operator.
+        uint8_t operand;        ///< Which of its operands, 0 the lowest on the stack.
+        binary::Opcode combine; ///< v128.and, v128.or, or a lane-wise lt_s: the operand against constant.
+        runtime::V128 constant; ///< The other operand of combine.
+    };
+
+    /// What makes each relaxed operator's operands unambiguous, by where the wg-3.0 text lets its choices
+    /// differ (numerics/RelaxedResults.hpp):
+    /// - swizzle: an index below 16 or of 128 or more (& 0x8F);
+    /// - trunc: no NaN, and in range: the exponent's bits within those of the bound's (2^31, 2^32 less one
+    ///   ulp), the sign clear for the unsigned forms;
+    /// - madd, nmadd: a and b of 12 (f32) or 26 (f64) significant bits and an exponent in [1, 16], so their
+    ///   product is exact and fusing rounds nothing away;
+    /// - laneselect: a mask of whole lanes, its top bit spread over each (lt_s 0);
+    /// - min, max: no NaN and no zero (an exponent in [1, bias]);
+    /// - q15mulr_s: no 0x8000 in the second operand (| 1);
+    /// - the dot products: a second operand of 7 bits (& 0x7F), where signed and unsigned agree and no pair
+    ///   sum saturates.
+    constexpr auto RelaxedConditioning = [] {
+        using enum binary::Opcode;
+        constexpr auto Zero = runtime::V128 {};
+        // madd, nmadd: the sign, an exponent of at most bias + 16 and the top 11 (f32) or 25 (f64) mantissa
+        // bits, then an exponent of at least bias + 1.
+        constexpr auto ExactFactorF32 = numerics::splat<uint32_t>(0xC7FF'F000);
+        constexpr auto ExactFactorExponentF32 = numerics::splat<uint32_t>(0x4000'0000);
+        constexpr auto ExactFactorF64 = numerics::splat<uint64_t>(0xC0FF'FFFF'F800'0000);
+        constexpr auto ExactFactorExponentF64 = numerics::splat<uint64_t>(0x4000'0000'0000'0000);
+        // min, max: an exponent of at most the bias, and at least 1.
+        constexpr auto FiniteF32 = numerics::splat<uint32_t>(0xBFFF'FFFF);
+        constexpr auto NonZeroF32 = numerics::splat<uint32_t>(0x0080'0000);
+        constexpr auto FiniteF64 = numerics::splat<uint64_t>(0xBFFF'FFFF'FFFF'FFFF);
+        constexpr auto NonZeroF64 = numerics::splat<uint64_t>(0x0010'0000'0000'0000);
+        return std::to_array<ConditioningStep>({
+            { I8x16RelaxedSwizzle, 1, V128And, numerics::splat<uint8_t>(0x8F) },
+            { I32x4RelaxedTruncF32x4S, 0, V128And, numerics::splat<uint32_t>(0xCEFF'FFFF) },
+            { I32x4RelaxedTruncF32x4U, 0, V128And, numerics::splat<uint32_t>(0x4F7F'FFFF) },
+            { I32x4RelaxedTruncF64x2SZero, 0, V128And, numerics::splat<uint64_t>(0xC1DF'FFFF'FFFF'FFFF) },
+            { I32x4RelaxedTruncF64x2UZero, 0, V128And, numerics::splat<uint64_t>(0x41EF'FFFF'FFFF'FFFF) },
+            { F32x4RelaxedMadd, 0, V128And, ExactFactorF32 },
+            { F32x4RelaxedMadd, 0, V128Or, ExactFactorExponentF32 },
+            { F32x4RelaxedMadd, 1, V128And, ExactFactorF32 },
+            { F32x4RelaxedMadd, 1, V128Or, ExactFactorExponentF32 },
+            { F32x4RelaxedNmadd, 0, V128And, ExactFactorF32 },
+            { F32x4RelaxedNmadd, 0, V128Or, ExactFactorExponentF32 },
+            { F32x4RelaxedNmadd, 1, V128And, ExactFactorF32 },
+            { F32x4RelaxedNmadd, 1, V128Or, ExactFactorExponentF32 },
+            { F64x2RelaxedMadd, 0, V128And, ExactFactorF64 },
+            { F64x2RelaxedMadd, 0, V128Or, ExactFactorExponentF64 },
+            { F64x2RelaxedMadd, 1, V128And, ExactFactorF64 },
+            { F64x2RelaxedMadd, 1, V128Or, ExactFactorExponentF64 },
+            { F64x2RelaxedNmadd, 0, V128And, ExactFactorF64 },
+            { F64x2RelaxedNmadd, 0, V128Or, ExactFactorExponentF64 },
+            { F64x2RelaxedNmadd, 1, V128And, ExactFactorF64 },
+            { F64x2RelaxedNmadd, 1, V128Or, ExactFactorExponentF64 },
+            { I8x16RelaxedLaneselect, 2, I8x16LtS, Zero },
+            { I16x8RelaxedLaneselect, 2, I16x8LtS, Zero },
+            { I32x4RelaxedLaneselect, 2, I32x4LtS, Zero },
+            { I64x2RelaxedLaneselect, 2, I64x2LtS, Zero },
+            { F32x4RelaxedMin, 0, V128And, FiniteF32 },
+            { F32x4RelaxedMin, 0, V128Or, NonZeroF32 },
+            { F32x4RelaxedMin, 1, V128And, FiniteF32 },
+            { F32x4RelaxedMin, 1, V128Or, NonZeroF32 },
+            { F32x4RelaxedMax, 0, V128And, FiniteF32 },
+            { F32x4RelaxedMax, 0, V128Or, NonZeroF32 },
+            { F32x4RelaxedMax, 1, V128And, FiniteF32 },
+            { F32x4RelaxedMax, 1, V128Or, NonZeroF32 },
+            { F64x2RelaxedMin, 0, V128And, FiniteF64 },
+            { F64x2RelaxedMin, 0, V128Or, NonZeroF64 },
+            { F64x2RelaxedMin, 1, V128And, FiniteF64 },
+            { F64x2RelaxedMin, 1, V128Or, NonZeroF64 },
+            { F64x2RelaxedMax, 0, V128And, FiniteF64 },
+            { F64x2RelaxedMax, 0, V128Or, NonZeroF64 },
+            { F64x2RelaxedMax, 1, V128And, FiniteF64 },
+            { F64x2RelaxedMax, 1, V128Or, NonZeroF64 },
+            { I16x8RelaxedQ15mulrS, 1, V128Or, numerics::splat<uint16_t>(0x0001) },
+            { I16x8RelaxedDotI8x16I7x16S, 1, V128And, numerics::splat<uint8_t>(0x7F) },
+            { I32x4RelaxedDotI8x16I7x16AddS, 1, V128And, numerics::splat<uint8_t>(0x7F) },
+        });
+    }();
+
+    static_assert(
+        [] {
+            for (auto const index: std::views::iota(std::size_t { 0 }, numerics::RelaxedOpcodeCount))
+            {
+                auto const opcode = static_cast<binary::Opcode>(
+                    static_cast<std::size_t>(numerics::FirstRelaxedOpcode) + index);
+                if (std::ranges::find(RelaxedConditioning, opcode, &ConditioningStep::opcode)
+                    == RelaxedConditioning.end())
+                    return false;
+            }
+            return std::ranges::all_of(RelaxedConditioning, [](ConditioningStep const& step) {
+                return numerics::isRelaxed(step.opcode);
+            });
+        }(),
+        "RelaxedConditioning: a step for every relaxed SIMD operator, and for none other");
 
     /// The NanEffect of @p opcode, or none.
     [[nodiscard]] std::optional<NanEffect> nanEffectOf(binary::Opcode opcode) noexcept
@@ -846,14 +992,20 @@ namespace
         void prepare(std::span<ValueType const> types, SinkOperands sinks = {});
         void prepare(std::span<ValueType const> types,
                      std::span<Operand const> roles,
-                     uint32_t memory = 0,
+                     AccessTarget target = {},
                      SinkOperands sinks = {});
         [[nodiscard]] bool isReusable(std::span<ValueType const> types, SinkOperands sinks) const;
         void canonicalizeSinks(std::span<ValueType const> types, SinkOperands sinks);
         void produce(ValueType type);
-        void produce(ValueType type, Operand role, uint32_t memory);
+        void produce(ValueType type, Operand role, AccessTarget target);
+        void produceEdgeAddress(ValueType type, AccessTarget target);
+        [[nodiscard]] uint64_t offsetFor(AccessTarget target);
         void push(ValueType type, Bits bits = Bits::Exact);
         void canonicalizeTop();
+        void canonicalizeVectorTop(VectorLanes lanes);
+        [[nodiscard]] Bytes scratchOf(ValueType type) const;
+        void prepareUnambiguous(binary::Opcode opcode, std::span<ValueType const> params);
+        void condition(ConditioningStep const& step);
         [[nodiscard]] uint64_t madeCost(std::span<ValueType const> types) const noexcept;
         void instruction(std::initializer_list<Bytes> parts);
         [[nodiscard]] uint64_t reserve() const noexcept;
@@ -1035,6 +1187,7 @@ namespace
     struct Profile
     {
         ModeRow const* mode = nullptr;                                ///< The mode's row.
+        FeatureSet features;                                          ///< The features it draws from.
         std::array<std::vector<Candidate>, GroupCount> candidates {}; ///< candidatesWithin() its features.
         std::vector<binary::FuncType> fixedTypes;                     ///< fixedTypes() of its features.
         std::vector<ValueType> valueTypes;      ///< ValueTypes: its locals, its globals, its blocks'.
@@ -1045,29 +1198,50 @@ namespace
         std::vector<uint32_t> tags;             ///< Tags, or none without TagFeature.
     };
 
-    /// The profile of @p mode, made once.
-    [[nodiscard]] Profile const& profileOf(GeneratorMode mode)
+    /// The profile of @p row within @p features.
+    [[nodiscard]] Profile makeProfile(ModeRow const& row, FeatureSet features)
     {
-        static auto const profiles = [] {
-            auto made = std::array<Profile, ModeRows.size()> {};
-            for (auto const& row: ModeRows)
-            {
-                auto const features = row.features;
-                auto& profile = made[std::to_underlying(row.mode)];
-                profile.mode = &row;
-                profile.candidates = candidatesWithin(features);
-                profile.fixedTypes = fixedTypes(features);
-                profile.valueTypes = typesWithin(ValueTypes, features);
-                profile.selectableTypes = typesWithin(SelectableTypes, features);
-                profile.referenceTypes = typesWithin(ReferenceTypes, features);
-                profile.params = typesWithin(row.params, features);
-                profile.results = typesWithin(row.results, features);
-                if (features.has(TagFeature))
-                    profile.tags.assign(Tags.begin(), Tags.end());
-            }
-            return made;
-        }();
-        return profiles[std::to_underlying(mode)];
+        auto profile = Profile {};
+        profile.mode = &row;
+        profile.features = features;
+        profile.candidates = candidatesWithin(features);
+        profile.fixedTypes = fixedTypes(features);
+        profile.valueTypes = typesWithin(ValueTypes, features);
+        profile.selectableTypes = typesWithin(SelectableTypes, features);
+        profile.referenceTypes = typesWithin(ReferenceTypes, features);
+        profile.params = typesWithin(row.params, features);
+        profile.results = typesWithin(row.results, features);
+        if (features.has(TagFeature))
+            profile.tags.assign(Tags.begin(), Tags.end());
+        return profile;
+    }
+
+    /// The features @p row's modules draw from under @p limits: its own, or those its limits name.
+    [[nodiscard]] FeatureSet featuresOf(ModeRow const& row, GeneratorLimits const& limits)
+    {
+        if (row.limitsFeatures == nullptr)
+            return row.features;
+        auto const features = limits.*row.limitsFeatures;
+        Require(GeneratorFeatures.includes(features));
+        return features;
+    }
+
+    /// The profile of @p mode under @p limits, made once per mode and feature set: the live fuzzer's set and
+    /// the few that pinned inputs name.
+    [[nodiscard]] Profile const& profileOf(GeneratorMode mode, GeneratorLimits const& limits)
+    {
+        static auto mutex = std::mutex {};
+        static auto profiles = std::vector<std::unique_ptr<Profile const>> {};
+        auto const& row = ModeRows[std::to_underlying(mode)];
+        auto const features = featuresOf(row, limits);
+        auto const lock = std::scoped_lock { mutex };
+        auto const made = std::ranges::find_if(profiles, [&](auto const& profile) {
+            return profile->mode == &row && profile->features == features;
+        });
+        if (made != profiles.end())
+            return **made;
+        profiles.push_back(std::make_unique<Profile const>(makeProfile(row, features)));
+        return *profiles.back();
     }
 
     /// The group a step picks from: by GroupWeights.
@@ -1276,13 +1450,13 @@ namespace
 
     void FunctionWriter::prepare(std::span<ValueType const> types,
                                  std::span<Operand const> roles,
-                                 uint32_t memory,
+                                 AccessTarget target,
                                  SinkOperands sinks)
     {
         Require(types.size() == roles.size());
         if (!isReusable(types, sinks))
             for (auto const index: std::views::iota(std::size_t { 0 }, types.size()))
-                produce(types[index], roles[index], memory);
+                produce(types[index], roles[index], target);
         canonicalizeSinks(types, sinks);
     }
 
@@ -1437,10 +1611,7 @@ namespace
         // scratch s is the declared local of the type; a local holds exact bits only, so it may be reused.
         auto& value = top().stack.back();
         auto const isSingle = value.type == binary::F32;
-        auto const scratch =
-            u32(static_cast<uint32_t>(_type.params.size()
-                                      + std::distance(_profile.valueTypes.begin(),
-                                                      std::ranges::find(_profile.valueTypes, value.type))));
+        auto const scratch = scratchOf(value.type);
         auto canonical = Bytes { isSingle ? uint8_t { 0x43 } : uint8_t { 0x44 } };
         if (isSingle)
             std::ranges::copy(littleEndian(numerics::CanonicalNanF32, 4), std::back_inserter(canonical));
@@ -1456,6 +1627,34 @@ namespace
         value.bits = Bits::Exact;
     }
 
+    Bytes FunctionWriter::scratchOf(ValueType type) const
+    {
+        return u32(static_cast<uint32_t>(
+            _type.params.size()
+            + std::distance(_profile.valueTypes.begin(), std::ranges::find(_profile.valueTypes, type))));
+    }
+
+    void FunctionWriter::canonicalizeVectorTop(VectorLanes lanes)
+    {
+        // v → local.tee s, v128.const +nan in every lane, local.get s, local.get s, <lanes>.eq,
+        // v128.bitselect, local.tee s: each lane of v unless it is a NaN, the canonical NaN where it is; the
+        // scratch exact again.
+        auto const scratch = scratchOf(binary::V128);
+        auto const isSingle = lanes == VectorLanes::F32x4;
+        auto const canonical = isSingle ? numerics::splat<uint32_t>(numerics::CanonicalNanF32)
+                                        : numerics::splat<uint64_t>(numerics::CanonicalNanF64);
+        auto constant = opcodeBytes(binary::Opcode::V128Const);
+        for (auto const half: canonical.lanes)
+            std::ranges::copy(littleEndian(half, 8), std::back_inserter(constant));
+        instruction({ { 0x22 }, scratch });
+        instruction({ constant });
+        instruction({ { 0x20 }, scratch });
+        instruction({ { 0x20 }, scratch });
+        instruction({ opcodeBytes(isSingle ? binary::Opcode::F32x4Eq : binary::Opcode::F64x2Eq) });
+        instruction({ opcodeBytes(binary::Opcode::V128Bitselect) });
+        instruction({ { 0x22 }, scratch });
+    }
+
     uint64_t FunctionWriter::madeCost(std::span<ValueType const> types) const noexcept
     {
         auto cost = uint64_t { types.size() };
@@ -1467,7 +1666,7 @@ namespace
         return cost;
     }
 
-    void FunctionWriter::produce(ValueType type, Operand role, uint32_t memory)
+    void FunctionWriter::produce(ValueType type, Operand role, AccessTarget target)
     {
         auto const isInteger = type == binary::I32 || type == binary::I64;
         if (role == Operand::Value || !isInteger || _entropy.isOneIn(8))
@@ -1475,7 +1674,12 @@ namespace
             produce(type);
             return;
         }
-        auto const bytes = Memories[memory].minBytes();
+        if (role == Operand::Address && _limits.accessEdges == AccessEdges::Biased && _entropy.isOneIn(2))
+        {
+            produceEdgeAddress(type, target);
+            return;
+        }
+        auto const bytes = Memories[target.memory].minBytes();
         auto value = uint64_t { 0 };
         switch (role)
         {
@@ -1491,6 +1695,82 @@ namespace
                           std::back_inserter(constant));
         instruction({ constant });
         push(type);
+    }
+
+    void FunctionWriter::produceEdgeAddress(ValueType type, AccessTarget target)
+    {
+        // Each edge is computed from memory.size at run time, so that no constant folding or bounds-check
+        // elimination proves it (an index is proved only by a constant), and the end-relative ones follow a
+        // grown memory's end. The access's static offset is subtracted, so that the address plus it is the
+        // edge.
+        using enum binary::Opcode;
+        auto const isWide = type == binary::I64;
+        auto const constant = [&](ValueType constantType, uint64_t value) {
+            auto bytes = Bytes { constantType == binary::I32 ? uint8_t { 0x41 } : uint8_t { 0x42 } };
+            auto const signedValue = constantType == binary::I32
+                                         ? int64_t { static_cast<int32_t>(static_cast<uint32_t>(value)) }
+                                         : static_cast<int64_t>(value);
+            std::ranges::copy(binary::testing::encodeS64(signedValue), std::back_inserter(bytes));
+            instruction({ bytes });
+        };
+        // The memory's end in bytes, of the address type, or of i64 for an i32 wrapped from it.
+        auto const end = [&](ValueType endType) {
+            instruction({ opcodeBytes(MemorySize), u32(target.memory) });
+            if (endType == binary::I64 && !isWide)
+                instruction({ opcodeBytes(I64ExtendI32U) });
+            constant(endType, Memories[target.memory].pageSizeLog2);
+            instruction({ opcodeBytes(endType == binary::I64 ? I64Shl : I32Shl) });
+        };
+        auto const endLess = [&](ValueType endType, uint64_t bytes) {
+            end(endType);
+            constant(endType, bytes);
+            instruction({ opcodeBytes(endType == binary::I64 ? I64Sub : I32Sub) });
+        };
+        // An offset past the memory's initial end (a guard's) is not subtracted: the end less it would wrap,
+        // and the access lies past the end through its offset alone.
+        auto const requested = target.offset.value_or(0);
+        auto const offset =
+            requested + target.accessBytes <= Memories[target.memory].minBytes() ? requested : uint64_t { 0 };
+        switch (_entropy.pick(std::span { AddressEdges }))
+        {
+            case AddressEdge::LastAccess: endLess(type, target.accessBytes + offset); break;
+            case AddressEdge::Straddling: endLess(type, target.accessBytes + offset - 1); break;
+            case AddressEdge::End: endLess(type, offset); break;
+            case AddressEdge::AddressTop:
+                // memory.size | -1: all ones, of a value no fold sees.
+                instruction({ opcodeBytes(MemorySize), u32(target.memory) });
+                constant(type, ~uint64_t { 0 });
+                instruction({ opcodeBytes(isWide ? I64Or : I32Or) });
+                break;
+            case AddressEdge::WrappedWord: {
+                // An index within the memory, in an i64 whose upper word is not zero: wrapped to i32 for a
+                // 32-bit memory, the whole word (far out of bounds) for a 64-bit one.
+                constexpr auto WordBits = 32U;
+                auto const upper = uint64_t { 1 } + _entropy.below(std::numeric_limits<uint32_t>::max());
+                endLess(binary::I64, target.accessBytes + offset + _entropy.below(32));
+                constant(binary::I64, upper << WordBits);
+                instruction({ opcodeBytes(I64Or) });
+                if (!isWide)
+                    instruction({ opcodeBytes(I32WrapI64) });
+                break;
+            }
+        }
+        push(type);
+    }
+
+    uint64_t FunctionWriter::offsetFor(AccessTarget target)
+    {
+        auto const bytes = Memories[target.memory].minBytes();
+        if (_limits.accessEdges == AccessEdges::Biased && _entropy.isOneIn(4))
+        {
+            auto const guard = _entropy.pick(std::span { runtime::MemoryLayoutTable }).guardBytes;
+            switch (_entropy.pick(std::span { OffsetEdges }))
+            {
+                case OffsetEdge::GuardLessSize: return guard - target.accessBytes;
+                case OffsetEdge::Guard: return guard;
+            }
+        }
+        return _entropy.isOneIn(16) ? bytes - _entropy.below(32) : uint64_t { _entropy.below(64) };
     }
 
     BlockSignature FunctionWriter::blockSignature(BlockParams params)
@@ -1583,7 +1863,10 @@ namespace
         auto const params = valueTypesOf(signature.paramKinds());
         auto const effect = nanEffectOf(row.opcode);
         auto const observes = effect == NanEffect::ObservesSign || effect == NanEffect::ObservesBits;
-        prepare(params, observes ? lastOf(params.size()) : SinkOperands {});
+        if (_limits.relaxedOperands == RelaxedOperands::Unambiguous && numerics::isRelaxed(row.opcode))
+            prepareUnambiguous(row.opcode, params);
+        else
+            prepare(params, observes ? lastOf(params.size()) : SinkOperands {});
         auto const firstBits =
             params.empty() ? Bits::Exact : top().stack[top().stack.size() - params.size()].bits;
         popAll(params.size());
@@ -1594,7 +1877,43 @@ namespace
         else if (effect == NanEffect::Propagates || effect == NanEffect::ObservesSign)
             bits = firstBits;
         pushAll(valueTypesOf(signature.resultKinds()), bits);
+        if (_limits.nans == NanPolicy::Canonicalize)
+            if (auto const lanes = vectorNanLanesOf(row.opcode))
+                canonicalizeVectorTop(*lanes);
         return Emission::Written;
+    }
+
+    void FunctionWriter::prepareUnambiguous(binary::Opcode opcode, std::span<ValueType const> params)
+    {
+        // An operand on the stack is conditioned only on top; when a lower one needs it too, every operand is
+        // made afresh, each conditioned as it is made.
+        auto steps = RelaxedConditioning | std::views::filter([opcode](ConditioningStep const& step) {
+                         return step.opcode == opcode;
+                     });
+        auto const top = params.size() - 1;
+        if (std::ranges::all_of(steps, [top](ConditioningStep const& step) { return step.operand == top; }))
+        {
+            prepare(params);
+            for (auto const& step: steps)
+                condition(step);
+            return;
+        }
+        for (auto const index: std::views::iota(std::size_t { 0 }, params.size()))
+        {
+            produce(params[index]);
+            for (auto const& step: steps)
+                if (step.operand == index)
+                    condition(step);
+        }
+    }
+
+    void FunctionWriter::condition(ConditioningStep const& step)
+    {
+        auto constant = opcodeBytes(binary::Opcode::V128Const);
+        for (auto const half: step.constant.lanes)
+            std::ranges::copy(littleEndian(half, 8), std::back_inserter(constant));
+        instruction({ constant });
+        instruction({ opcodeBytes(step.combine) });
     }
 
     Emission FunctionWriter::emitFloatMemoryStatement(FloatMemoryRow const& row)
@@ -1605,9 +1924,10 @@ namespace
             std::ranges::copy(binary::testing::encodeU64(_entropy.below(64)), std::back_inserter(bytes));
             return bytes;
         };
-        produce(binary::I32, Operand::Address, 0);
+        auto const target = AccessTarget { .memory = 0, .accessBytes = uint32_t { 1 } << row.alignmentLog2 };
+        produce(binary::I32, Operand::Address, target);
         produce(row.type);
-        produce(binary::I32, Operand::Address, 0);
+        produce(binary::I32, Operand::Address, target);
         popAll(1);
         instruction({ opcodeBytes(row.load), memarg() });
         push(row.type);
@@ -1633,18 +1953,20 @@ namespace
             params.push_back(valueTypeOf(access.value));
             roles.push_back(Operand::Value);
         }
-        // A store observes its value's bits.
-        prepare(params, roles, memory, isLoad ? SinkOperands {} : lastOf(params.size()));
+        // A store observes its value's bits. Edge addresses subtract the offset, drawn first for them; the
+        // default draws it after, as it always did (ModuleGenerator.rareEdgesGenerateAsBefore).
+        auto target = AccessTarget { .memory = memory, .accessBytes = access.width };
+        if (_limits.accessEdges == AccessEdges::Biased)
+            target.offset = offsetFor(target);
+        prepare(params, roles, target, isLoad ? SinkOperands {} : lastOf(params.size()));
         popAll(params.size());
         // The alignment's bit 6 says a memory index follows it (multi-memory).
         constexpr auto MemoryIndexFlag = uint32_t { 0x40 };
-        auto const bytes = Memories[memory].minBytes();
         auto const alignment = _entropy.below(access.naturalAlignment() + 1);
         auto memarg = u32(memory == 0 ? alignment : alignment | MemoryIndexFlag);
         if (memory != 0)
             std::ranges::copy(u32(memory), std::back_inserter(memarg));
-        auto const offset =
-            _entropy.isOneIn(16) ? bytes - _entropy.below(32) : uint64_t { _entropy.below(64) };
+        auto const offset = target.offset ? *target.offset : offsetFor(target);
         std::ranges::copy(binary::testing::encodeU64(offset), std::back_inserter(memarg));
         if (row.immediate == binary::ImmediateKind::MemArgLane)
             memarg.push_back(static_cast<uint8_t>(_entropy.below(lanesOf(row))));
@@ -1931,7 +2253,8 @@ namespace
         auto const type = _layout.types[*typeIndex];
         auto roles = std::vector<Operand>(type.params.size(), Operand::Value);
         roles.push_back(Operand::Index);
-        prepare(concatenated(type.params, { binary::I32 }), roles, 0, allOf(type.params.size()));
+        prepare(
+            concatenated(type.params, { binary::I32 }), roles, AccessTarget {}, allOf(type.params.size()));
         popAll(type.params.size() + 1);
         instruction({ opcodeBytes(row.opcode), u32(*typeIndex), u32(FunctionTable) });
         if (isTail)
@@ -2096,13 +2419,14 @@ namespace
                 push(address);
                 break;
             case MemoryGrow:
-                prepare(std::array { address }, std::array { Operand::Count }, memory);
+                prepare(
+                    std::array { address }, std::array { Operand::Count }, AccessTarget { .memory = memory });
                 instruction({ opcode, u32(memory) });
                 break;
             case MemoryInit:
                 prepare(std::array { address, I32, I32 },
                         std::array { Operand::Address, Operand::Count, Operand::Count },
-                        memory);
+                        AccessTarget { .memory = memory });
                 popAll(3);
                 instruction({ opcode, u32(_entropy.below(DataSegments)), u32(memory) });
                 break;
@@ -2110,14 +2434,14 @@ namespace
             case MemoryCopy:
                 prepare(std::array { address, address, address },
                         std::array { Operand::Address, Operand::Address, Operand::Count },
-                        memory);
+                        AccessTarget { .memory = memory });
                 popAll(3);
                 instruction({ opcode, u32(memory), u32(memory) });
                 break;
             case MemoryFill:
                 prepare(std::array { address, I32, address },
                         std::array { Operand::Address, Operand::Value, Operand::Count },
-                        memory);
+                        AccessTarget { .memory = memory });
                 popAll(3);
                 instruction({ opcode, u32(memory) });
                 break;
@@ -2477,7 +2801,7 @@ std::vector<std::byte> generateModule(std::span<std::byte const> entropyBytes,
                                       GeneratorLimits const& limits,
                                       GeneratorMode modeName)
 {
-    auto const& profile = profileOf(modeName);
+    auto const& profile = profileOf(modeName, limits);
     auto const& mode = *profile.mode;
     auto entropy = Entropy { entropyBytes };
     auto layout = Layout { .types = profile.fixedTypes, .functionTypes = {} };
@@ -2486,7 +2810,7 @@ std::vector<std::byte> generateModule(std::span<std::byte const> entropyBytes,
         layout.types.push_back(randomType(entropy, profile.params, profile.results));
     auto shapes = std::vector<ProgramShape const*> {};
     for (auto const& shape: programShapes())
-        if (mode.features.has(shape.feature))
+        if (profile.features.has(shape.feature))
             shapes.push_back(&shape);
     for (auto const index: std::views::iota(std::size_t { 0 }, mode.imports.size()))
         layout.functionTypes.push_back(HostImportTypes[index]);

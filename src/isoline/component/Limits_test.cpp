@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <format>
 #include <fstream>
 #include <set>
@@ -12,6 +13,7 @@
 
 #include <isoline/component/Limits.hpp>
 
+using isoline::component::checkStoreLimits;
 using isoline::component::ComponentLimit;
 using isoline::component::ComponentLimitCount;
 using isoline::component::ComponentLimits;
@@ -68,11 +70,47 @@ TEST_CASE("Limits.valuesReadTheirField")
     limits.maxCoreMatchingSteps = 26;
     limits.maxNestedCalls = 27;
     limits.maxHostOwns = 28;
+    limits.maxThreads = 29;
+    limits.fiberHostReserveBytes = 30;
+    limits.maxFiberStackBytes = 31;
     for (auto const& row: LimitTable)
         CHECK(limitValue(limits, row.limit) == static_cast<uint64_t>(row.limit) + 1);
 
     CHECK(limitValue(ComponentLimits {}, ComponentLimit::ComponentBytes) == uint64_t { 256 } << 20);
     CHECK(limitValue(ComponentLimits {}, ComponentLimit::Nesting) == 100);
+}
+
+TEST_CASE("Limits.threadsAndFiberReserve")
+{
+    // D4: a fiber's host reserve is charged to the fiber stack budget, and threads are capped per store.
+    CHECK(ComponentLimits {}.maxThreads == 1024);
+    CHECK(ComponentLimits {}.fiberHostReserveBytes == (uint64_t { 1 } << 20U));
+    CHECK(ComponentLimits {}.maxFiberStackBytes == (uint64_t { 1 } << 30U));
+    CHECK(limitValue(ComponentLimits {}, ComponentLimit::Threads) == 1024);
+    CHECK(limitValue(ComponentLimits {}, ComponentLimit::FiberHostReserve) == (uint64_t { 1 } << 20U));
+    CHECK(limitValue(ComponentLimits {}, ComponentLimit::FiberStackBytes) == (uint64_t { 1 } << 30U));
+    CHECK(limitMessage(ComponentLimit::Threads, 3) == "threads count exceeds limit of 3");
+    CHECK(limitMessage(ComponentLimit::FiberStackBytes, 4096)
+          == "fiber stack bytes exceed the limit of 4096");
+}
+
+TEST_CASE("Limits.storeLimitsAdmitAThread")
+{
+    // Limits that refuse every thread refuse the store instead, worded by the limit that refuses.
+    CHECK(checkStoreLimits(ComponentLimits {}).has_value());
+    auto noThreads = ComponentLimits {};
+    noThreads.maxThreads = 0;
+    CHECK(checkStoreLimits(noThreads)
+          == std::unexpected { std::string { "threads count exceeds limit of 0" } });
+    auto reserveTooLarge = ComponentLimits {};
+    reserveTooLarge.fiberHostReserveBytes = 4096;
+    reserveTooLarge.maxFiberStackBytes = 4095;
+    CHECK(checkStoreLimits(reserveTooLarge)
+          == std::unexpected {
+              std::string { "fiber host reserve of 4096 bytes exceeds the fiber stack bytes" } });
+    // A reserve the budget covers once is enough for one thread.
+    reserveTooLarge.maxFiberStackBytes = 4096;
+    CHECK(checkStoreLimits(reserveTooLarge).has_value());
 }
 
 TEST_CASE("Limits.messages")

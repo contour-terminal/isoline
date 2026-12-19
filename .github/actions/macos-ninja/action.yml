@@ -1,0 +1,23 @@
+name: Ninja on macOS
+description: >
+  The Ninja a macOS job builds with. A hosted runner installs it with Homebrew, as before. Our Mac's runner user may
+  not write the owner's Homebrew (docs/ci.md, "Self-hosted runners"), so there it takes the Ninja on its PATH, or else
+  the release the Linux image pins, checked against its SHA-256, into the job's temporary directory.
+runs:
+  using: composite
+  steps:
+    - name: Install Ninja
+      shell: bash
+      env:
+        NINJA_URL: https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-mac.zip
+        NINJA_SHA256: c99048673aa765960a99cf10c6ddb9f1fad506099ff0a0e137ad8960a88f321b
+      run: |
+        if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then brew install ninja; exit 0; fi
+        if command -v ninja >/dev/null; then echo "ninja $(ninja --version) at $(command -v ninja)"; exit 0; fi
+        dir="$RUNNER_TEMP/ninja"
+        mkdir -p "$dir"
+        curl -fsSL --retry 3 -o "$dir/ninja.zip" "$NINJA_URL"
+        echo "$NINJA_SHA256  $dir/ninja.zip" | shasum -a 256 -c -
+        unzip -q -o "$dir/ninja.zip" -d "$dir"
+        echo "$dir" >> "$GITHUB_PATH"
+        "$dir/ninja" --version

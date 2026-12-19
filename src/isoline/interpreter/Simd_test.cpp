@@ -32,6 +32,7 @@
 #include <isoline/numerics/SimdKernels.hpp>
 #include <isoline/numerics/SimdLanes.hpp>
 #include <isoline/numerics/SimdShape.hpp>
+#include <isoline/numerics/testing/RelaxedWitnesses.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
@@ -750,7 +751,7 @@ TEST_CASE("Simd.smallMemoriesKeepAVectorsTail")
 
 TEST_CASE("Simd.relaxedUsesTheDeterministicProfile")
 {
-    // The relaxed operators' results are the Wasmtime-deterministic profile's (numerics/SimdKernels.hpp), the
+    // The relaxed operators' results are the text's deterministic profile's (numerics/SimdKernels.hpp), the
     // same on every host and in both modes: the reference's, and the values that profile names.
     auto const engine = interpreterOfEachDispatchAndMode();
     struct Row
@@ -786,26 +787,27 @@ TEST_CASE("Simd.relaxedUsesTheDeterministicProfile")
     auto const rows = std::vector<Row> {
         // An index of 16 or more gives 0, its top bit set or not: swizzle, not pshufb.
         { .opcode = Opcode::I8x16RelaxedSwizzle, .operands = { bytes, indices }, .expected = swizzled },
-        // Fused, rounded once: (1 + 2^-23)^2 - (1 + 2^-22) is 2^-46, and the tie only 2^-60 breaks upwards.
+        // Unfused, the product rounded first: (1 + 2^-23)^2 - (1 + 2^-22) is +0, and the tie goes to even
+        // before the 2^-60 that would break it upwards is added.
         { .opcode = Opcode::F32x4RelaxedMadd,
           .operands = { every32(0x3F80'0001), every32(0x3F80'0001), every32(0xBF80'0002) },
-          .expected = every32(0x2880'0000) },
+          .expected = every32(0) },
         { .opcode = Opcode::F32x4RelaxedMadd,
           .operands = { every32(0x3F80'0800), every32(0x3F80'0800), every32(0x2180'0000) },
-          .expected = every32(0x3F80'1001) },
+          .expected = every32(0x3F80'1000) },
         { .opcode = Opcode::F32x4RelaxedNmadd,
           .operands = { every32(0x3F80'0001), every32(0x3F80'0001), every32(0x3F80'0002) },
-          .expected = every32(0xA880'0000) },
+          .expected = every32(0) },
         { .opcode = Opcode::F64x2RelaxedMadd,
           .operands = { every64(0x3FF0'0000'0000'0001),
                         every64(0x3FF0'0000'0000'0001),
                         every64(0xBFF0'0000'0000'0002) },
-          .expected = every64(0x3970'0000'0000'0000) },
+          .expected = every64(0) },
         { .opcode = Opcode::F64x2RelaxedNmadd,
           .operands = { every64(0x3FF0'0000'0000'0001),
                         every64(0x3FF0'0000'0000'0001),
                         every64(0x3FF0'0000'0000'0002) },
-          .expected = every64(0xB970'0000'0000'0000) },
+          .expected = every64(0) },
         // A NaN, or infinity times zero, gives the positive canonical NaN.
         { .opcode = Opcode::F32x4RelaxedMadd,
           .operands = { every32(0x7F80'0000), every32(0), every32(0x3F80'0000) },
@@ -845,15 +847,15 @@ TEST_CASE("Simd.relaxedUsesTheDeterministicProfile")
         { .opcode = Opcode::I16x8RelaxedQ15mulrS,
           .operands = { every16(0x8000), every16(0x8000) },
           .expected = every16(0x7FFF) },
-        // Both operands signed: two products of 16384 wrap at 16 bits to 0x8000; four sum exactly in 32 bits.
+        // Both operands signed: two products of 16384 saturate to 0x7FFF; four are two such pairs, 65534.
         { .opcode = Opcode::I16x8RelaxedDotI8x16I7x16S,
           .operands = { filled(0x80), filled(0x80) },
-          .expected = every16(0x8000) },
+          .expected = every16(0x7FFF) },
         { .opcode = Opcode::I32x4RelaxedDotI8x16I7x16AddS,
           .operands = { filled(0x80),
                         filled(0x80),
                         V128 { .lanes = { 0x0000'0000'0000'0001, 0x7FFF'FFFF'FFFF'FFFF } } },
-          .expected = V128 { .lanes = { 0x0001'0000'0001'0001, 0x8000'FFFF'0000'FFFF } } },
+          .expected = V128 { .lanes = { 0x0000'FFFE'0000'FFFF, 0x8000'FFFD'0000'FFFD } } },
         // min and max: -0 below +0, a NaN canonical.
         { .opcode = Opcode::F32x4RelaxedMin,
           .operands = { every32(0), every32(0x8000'0000) },
@@ -886,6 +888,75 @@ TEST_CASE("Simd.relaxedUsesTheDeterministicProfile")
             CHECK(interpreted.result(0, args) == Value { row.expected });
         }
     }
+}
+
+namespace
+{
+
+/// A relaxed operator, and what it gives on its witness (numerics/testing/RelaxedWitnesses.hpp).
+struct WitnessRow
+{
+    Opcode opcode; ///< The relaxed operator.
+    V128 expected; ///< Its result on its witness, written from the text.
+};
+
+/// Checks that @p engine and the reference give each row's result on its operator's witness, its operands
+/// forwarded and homed.
+void checkWitnesses(EngineUnderTest const& engine, std::span<WitnessRow const> rows)
+{
+    for (auto const& row: rows)
+    {
+        auto const& info = binary::opcodeInfo(row.opcode);
+        INFO(info.text);
+        auto const& signature = binary::signatureInfo(info.signature);
+        auto args = std::vector<Value> {};
+        for (auto const& operand: numerics::testing::witnessOf(row.opcode))
+            args.emplace_back(operand);
+        for (auto const placement: BothPlacements)
+        {
+            auto const module = operatorModule(
+                signature.paramKinds(), signature.resultKinds(), encodingOf(row.opcode), placement);
+            auto reference = Harness { module, Reference };
+            auto interpreted = Harness { module, engine };
+            CHECK(reference.result(0, args) == Value { row.expected });
+            CHECK(interpreted.result(0, args) == Value { row.expected });
+        }
+    }
+}
+
+} // namespace
+
+TEST_CASE("Simd.relaxedDotProductsSaturateEachPairSum")
+{
+    // The text saturates each pair sum of both relaxed dot products to i16 (numerics.rst's ivdotsat), and the
+    // deterministic profile reads the second operand signed (R_idot = 0): on the witness, lane 0's two
+    // -128 * -128 products give 0x7FFF, not 0x8000 wrapped, and _add_s's two such pairs 2 * 0x7FFF = 65534,
+    // not 65536 summed exactly, under every dispatch and in both modes (#124).
+    using numerics::testing::fromLanes32;
+    auto const engine = interpreterOfEachDispatchAndMode();
+    auto const rows = std::to_array<WitnessRow>({
+        // Lane 1, 1 * -1 signed.
+        { .opcode = Opcode::I16x8RelaxedDotI8x16I7x16S, .expected = fromLanes32({ 0xFFFF'7FFF, 0, 0, 0 }) },
+        // Lane 1, -128 * -1 twice.
+        { .opcode = Opcode::I32x4RelaxedDotI8x16I7x16AddS, .expected = fromLanes32({ 65'534, 256, 0, 0 }) },
+    });
+    checkWitnesses(engine, rows);
+}
+
+TEST_CASE("Simd.relaxedMaddIsUnfused")
+{
+    // Interpreted relaxed_madd and relaxed_nmadd compute the text's deterministic profile too (R_fmadd = 0,
+    // fadd(fmul(a, b), c)), under every dispatch and in both modes: on the witness, (1 + 2^-k)^2 less its
+    // rounded square, the product rounds first and the sum is +0 in every lane, where fused it is the bit
+    // the rounding lost.
+    auto const engine = interpreterOfEachDispatchAndMode();
+    auto const rows = std::to_array<WitnessRow>({
+        { .opcode = Opcode::F32x4RelaxedMadd, .expected = V128 {} },
+        { .opcode = Opcode::F32x4RelaxedNmadd, .expected = V128 {} },
+        { .opcode = Opcode::F64x2RelaxedMadd, .expected = V128 {} },
+        { .opcode = Opcode::F64x2RelaxedNmadd, .expected = V128 {} },
+    });
+    checkWitnesses(engine, rows);
 }
 
 TEST_CASE("Simd.wideArithmeticAgrees")

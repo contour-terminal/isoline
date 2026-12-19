@@ -116,7 +116,7 @@ class SlotCopies
         }
         for (auto const& slot: encodingRow(mnemonic).slots)
             if (slot.placement == Placement::Implicit && slot.fixed && slot.role != machine::OperandRole::Use
-                && forgetWritten(machine::RegisterName::of(physical(*slot.fixed))) == Sight::Opaque)
+                && forgetWritten(machine::RegisterName::of(*slot.fixed)) == Sight::Opaque)
                 return Sight::Opaque;
         return Sight::Through;
     }

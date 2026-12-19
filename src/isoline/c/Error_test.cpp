@@ -107,11 +107,13 @@ TEST_CASE("ErrorRows.everyAlternativeHasARow", "[c-api]")
     STATIC_CHECK(everyAlternativeHasARow<api::DefineError>());
     STATIC_CHECK(everyAlternativeHasARow<api::MemoryGrowthError>());
     STATIC_CHECK(everyAlternativeHasARow<api::TableGrowthError>());
+    STATIC_CHECK(everyAlternativeHasARow<api::SharedMemoryError>());
 
     // An enumeration's rows are one per enumerator up to its Last constant (M4).
     STATIC_CHECK(rowsAreComplete<api::CallFailure>());
     STATIC_CHECK(rowsAreComplete<api::InvalidTypeReason>());
     STATIC_CHECK(rowsAreComplete<api::MemoryAccessError>());
+    STATIC_CHECK(rowsAreComplete<api::InvalidSharedMemory>());
     STATIC_CHECK(rowsAreComplete<api::FunctionRefError>());
     STATIC_CHECK(rowsAreComplete<api::GlobalAccessError>());
     STATIC_CHECK(rowsAreComplete<api::TableAccessError>());
@@ -167,9 +169,16 @@ TEST_CASE("ErrorRows.eachErrorHasItsCode", "[c-api]")
                                 api::EngineUnavailable { api::EngineUnavailableReason::MissingCpuFeatures } },
                ISOLINE_ERROR_CPU_FEATURES_MISSING,
                inFamily(api::EngineUnavailableReason::MissingCpuFeatures)),
+        expect("PrecompiledRefused",
+               api::LoadError { std::in_place_type<api::PrecompiledRefused>,
+                                api::PrecompiledRefused { .reason = api::PrecompiledRefusal::WrongBuild } },
+               ISOLINE_ERROR_PRECOMPILED_REFUSED),
         expect("EngineMismatch",
                api::InstantiateError { api::EngineMismatch {} },
                ISOLINE_ERROR_ENGINE_MISMATCH),
+        expect("ObserverPollsMissing",
+               api::InstantiateError { api::ObserverPollsMissing {} },
+               ISOLINE_ERROR_OBSERVER_POLLS_MISSING),
         expect("ImportCountMismatch",
                api::InstantiateError { api::ImportCountMismatch { .expected = 2, .given = 1 } },
                ISOLINE_ERROR_IMPORT_COUNT_MISMATCH),
@@ -206,6 +215,10 @@ TEST_CASE("ErrorRows.eachErrorHasItsCode", "[c-api]")
                ISOLINE_ERROR_ALLOCATION_FAILURE,
                inFamily(runtime::Refusal::Embedder),
                runtime::Refusal::Embedder),
+        expect(
+            "NativeGrantBelowRequired",
+            api::InstantiateError { api::NativeGrantBelowRequired { .required = 2'048, .granted = 1'024 } },
+            ISOLINE_ERROR_NATIVE_GRANT_BELOW_REQUIRED),
         expect("CallError trap",
                api::InstantiateError { api::CallError { .detail = trap, .refusedGrowth = {} } },
                ISOLINE_ERROR_CALL,
@@ -243,6 +256,21 @@ TEST_CASE("ErrorRows.eachErrorHasItsCode", "[c-api]")
                ISOLINE_ERROR_VALUE_MISMATCH),
         expect("StoreDeleted", api::StoreDeleted {}, ISOLINE_ERROR_STORE_DELETED),
         expect("MemoryAccessError", api::MemoryAccessError::OutOfBounds, ISOLINE_ERROR_OUT_OF_BOUNDS, 0),
+        expect("MemoryAccessError shared", api::MemoryAccessError::Shared, ISOLINE_ERROR_INVALID_ARGUMENT, 0),
+        expect("MemoryAccessError unaligned",
+               api::MemoryAccessError::Unaligned,
+               ISOLINE_ERROR_INVALID_ARGUMENT,
+               0),
+        expect("SharedMemoryError invalid",
+               api::SharedMemoryError { api::InvalidSharedMemory::NoMaximum },
+               ISOLINE_ERROR_INVALID_ARGUMENT,
+               0),
+        expect("SharedMemoryError refusal",
+               api::SharedMemoryError { runtime::AllocationFailure {
+                   .kind = binary::ExternKind::Memory, .reason = runtime::Refusal::HostMemory } },
+               ISOLINE_ERROR_ALLOCATION_FAILURE,
+               inFamily(runtime::Refusal::HostMemory),
+               runtime::Refusal::HostMemory),
         expect("FunctionRefError", api::FunctionRefError::NotFunction, ISOLINE_ERROR_VALUE_MISMATCH, 0),
         expect("GlobalAccessError", api::GlobalAccessError::Immutable, ISOLINE_ERROR_IMMUTABLE_GLOBAL, 0),
         expect("TableAccessError", api::TableAccessError::ForeignHandle, ISOLINE_ERROR_FOREIGN_STORE, 0),
@@ -315,11 +343,15 @@ TEST_CASE("ErrorRows.codesAreUniqueAndStable", "[c-api]")
         { 29, "embedder" },
         { 30, "reentrant_call" },
         { 31, "compile_refused" },
+        { 32, "observer_polls_missing" },
+        { 33, "native_grant_below_required" },
     });
     STATIC_CHECK(Published.size() == ISOLINE_ERROR_LAST);
     STATIC_CHECK(ISOLINE_ERROR_DECODE == 7);
     STATIC_CHECK(ISOLINE_ERROR_REENTRANT_CALL == 30);
     STATIC_CHECK(ISOLINE_ERROR_COMPILE_REFUSED == 31);
+    STATIC_CHECK(ISOLINE_ERROR_OBSERVER_POLLS_MISSING == 32);
+    STATIC_CHECK(ISOLINE_ERROR_NATIVE_GRANT_BELOW_REQUIRED == 33);
     for (auto const& row: Published)
     {
         INFO(row.name);
@@ -470,4 +502,26 @@ TEST_CASE("Boundary.logicErrorTerminates", "[.terminates]")
     auto const result = isoline::c::detail::boundary(
         []() -> int { throw std::logic_error { "a defect in Isoline" }; }, [] { return 0; });
     std::println(stderr, "boundary() returned {}: the logic_error did not end the process", result);
+}
+
+TEST_CASE("CApi.trapRowsMirrorThreads", "[c-api][atomics]")
+{
+    // The threads proposal's traps reach the C API as every trap does: a call error carrying the trap, whose
+    // message ends with the trap's row in TrapTable (the P17a mirror), so none of them needs a code of its
+    // own.
+    for (auto const code: { runtime::TrapCode::UnalignedAtomic,
+                            runtime::TrapCode::ExpectedSharedMemory,
+                            runtime::TrapCode::WaiterLimitExceeded,
+                            runtime::TrapCode::WaitNotAllowed })
+    {
+        auto const trap = runtime::Trap { code };
+        auto const error = ErrorPtr { makeError(api::CallError { .detail = trap, .refusedGrowth = {} }) };
+        INFO(runtime::specMessage(code));
+        REQUIRE(error != nullptr);
+        CHECK(isoline_error_code(error.get()) == ISOLINE_ERROR_CALL);
+        CHECK(isoline_error_detail(error.get()) == inFamily(api::CallFailure::Trap));
+        CHECK(error->extra == isoline::c::detail::ErrorDetail { trap });
+        CHECK_FALSE(runtime::specMessage(code).empty());
+        CHECK(messageOf(error.get()).ends_with(runtime::specMessage(code)));
+    }
 }

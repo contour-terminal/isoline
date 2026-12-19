@@ -15,6 +15,7 @@
 #include <vector>
 
 #include <isoline/Features.hpp>
+#include <isoline/binary/Types.hpp>
 #include <isoline/component/Features.hpp>
 #include <isoline/component/Limits.hpp>
 #include <isoline/component/binary/Component.hpp>
@@ -41,7 +42,6 @@ using isoline::component::binary::CanonDefinition;
 using isoline::component::binary::CanonOption;
 using isoline::component::binary::CanonOptionKind;
 using isoline::component::binary::ComponentPool;
-using isoline::component::binary::CoreValueKind;
 using isoline::component::binary::decodeComponent;
 using isoline::component::binary::DefinedValueType;
 using isoline::component::binary::DefinitionPosition;
@@ -399,30 +399,37 @@ TEST_CASE("Validator.ownNeedsResource")
     CHECK(accepted(good.pool()));
 }
 
-TEST_CASE("Validator.asyncRefusedUntilP12")
+TEST_CASE("Validator.asyncRefusedWithoutItsFeature")
 {
     auto builder = ComponentBuilder {};
     std::ignore = builder.type(TypeDefinition { .type = functionOf({}, std::nullopt, Asyncness::Async) });
-    // Refused even under wasi03(), which enables 🔀: P11 decodes async and does not implement it.
-    for (auto const features: { ComponentFeatureSet::defaults(), ComponentFeatureSet::wasi03() })
+    // Refused by every set without 🔀, such as WASI 0.3's without it; wasi03() admits it (P12 D16), as
+    // Wasmtime 51 enables cm-async by default.
+    auto const withoutAsync =
+        ComponentFeatureSet::defaults().with(ComponentFeature::Map).with(ComponentFeature::Implements);
+    for (auto const features: { ComponentFeatureSet::defaults(), withoutAsync })
     {
         auto const refused = refusal(builder.pool(), features);
         CHECK(refused.code == ValidationErrorCode::FeatureDisabled);
         CHECK(refused.disabled == ComponentFeature::Async);
         CHECK(specMessage(refused) == "async component functions require the component model async feature");
     }
+    CHECK(accepted(builder.pool(), ComponentFeatureSet::wasi03()));
     // So are stream and future, whatever their payload.
-    CHECK(
-        refusalText(oneType(StreamType { .element = PrimitiveValueType::U8 }), ComponentFeatureSet::wasi03())
-        == "`stream` requires the component model async feature");
-    CHECK(refusal(oneType(FutureType {}), ComponentFeatureSet::wasi03()).disabled == ComponentFeature::Async);
-    // 🔧 and 📝 are refused whatever the set.
+    CHECK(refusalText(oneType(StreamType { .element = PrimitiveValueType::U8 }), withoutAsync)
+          == "`stream` requires the component model async feature");
+    CHECK(refusal(oneType(FutureType {}), withoutAsync).disabled == ComponentFeature::Async);
+    CHECK(accepted(oneType(FutureType {}), ComponentFeatureSet::wasi03()));
+    // 📝 is refused whatever the set; 🔧 is implemented (P12 D16), refused only without its feature.
     auto const everything = ComponentFeatureSet::wasi03()
                                 .with(ComponentFeature::FixedLengthLists)
                                 .with(ComponentFeature::ErrorContext);
-    CHECK(refusal(oneType(FixedListType { .element = PrimitiveValueType::U8, .length = 0 }), everything)
+    CHECK(refusal(oneType(FixedListType { .element = PrimitiveValueType::U8, .length = 1 }),
+                  ComponentFeatureSet::wasi03())
               .disabled
           == ComponentFeature::FixedLengthLists);
+    CHECK(refusal(oneType(FixedListType { .element = PrimitiveValueType::U8, .length = 0 }), everything).code
+          == ValidationErrorCode::EmptyFixedList);
     CHECK(refusalText(oneType(ListType { .element = PrimitiveValueType::ErrorContext }), everything)
           == "`error-context` requires the component model error-context feature");
     CHECK(refusal(oneType(PrimitiveValueType::ErrorContext), everything).disabled
@@ -457,24 +464,36 @@ TEST_CASE("Validator.resources")
     // Only a component defines one; an instance type declares one by export instead.
     auto declarations = TypeScopeBuilder {};
     std::ignore = declarations.type(TypeDefinition {
-        .type = ResourceTypeDefinition { .rep = CoreValueKind::I32, .destructor = std::nullopt } });
+        .type = ResourceTypeDefinition { .rep = isoline::binary::I32, .destructor = std::nullopt } });
     auto inType = ComponentBuilder {};
     std::ignore = inType.instanceType(std::move(declarations));
     CHECK(refusalText(inType.pool()) == "resources can only be defined within a concrete component");
 
-    auto const representation = [](CoreValueKind rep) {
+    // The representation decodes as any core value type (component.rs:620-633): i32, i64 under 🐘, and
+    // nothing else.
+    auto const representation = [](isoline::binary::ValueType rep) {
         auto builder = ComponentBuilder {};
         std::ignore = builder.type(
             TypeDefinition { .type = ResourceTypeDefinition { .rep = rep, .destructor = std::nullopt } });
         return builder.pool();
     };
-    CHECK(refusalText(representation(CoreValueKind::F32))
-          == "resources can only be represented by `i32` or `i64`");
-    CHECK(refusalText(representation(CoreValueKind::F64))
-          == "resources can only be represented by `i32` or `i64`");
-    auto const wide = refusal(representation(CoreValueKind::I64));
+    for (auto const rep: { isoline::binary::F32,
+                           isoline::binary::F64,
+                           isoline::binary::V128,
+                           isoline::binary::FuncRef,
+                           isoline::binary::ExternRef })
+    {
+        CHECK(refusalText(representation(rep)) == "resources can only be represented by `i32` or `i64`");
+        CHECK(
+            refusalText(representation(rep), ComponentFeatureSet::defaults().with(ComponentFeature::Memory64))
+            == "resources can only be represented by `i32` or `i64`");
+    }
+    CHECK(accepted(representation(isoline::binary::I32)));
+    auto const wide = refusal(representation(isoline::binary::I64));
     CHECK(wide.disabled == ComponentFeature::Memory64);
     CHECK(specMessage(wide) == "resources with `i64` require the `cm64` feature to be enabled");
+    CHECK(accepted(representation(isoline::binary::I64),
+                   ComponentFeatureSet::defaults().with(ComponentFeature::Memory64)));
 
     // A destructor names a core function of the component, of core type [rep] -> [].
     auto destroyed = ComponentBuilder {};
@@ -867,7 +886,13 @@ TEST_CASE("Validator.gatesRefusedAtValidation")
 
 TEST_CASE("Validator.canonRefusalsAreWasmToolsTexts")
 {
-    // Each gated built-in is refused in wasm-tools' words for its gate, the gate its row names.
+    // Each gated built-in is refused in wasm-tools' words for its gate, the gate its row names: a forward's
+    // once async, which it needs too, is admitted.
+    auto const admitting = [](std::optional<ComponentFeature> gate) {
+        return gate == ComponentFeature::Forward
+                   ? ComponentFeatureSet::defaults().with(ComponentFeature::Async)
+                   : ComponentFeatureSet::defaults();
+    };
     for (auto const& row: isoline::component::binary::CanonBuiltinTable)
     {
         if (!row.gate)
@@ -876,7 +901,7 @@ TEST_CASE("Validator.canonRefusalsAreWasmToolsTexts")
         auto builder = ComponentBuilder {};
         std::ignore = builder.canon(CanonDefinition {
             .builtin = row.builtin, .immediates = {}, .options = {}, .result = std::nullopt });
-        auto const refused = refusal(builder.pool());
+        auto const refused = refusal(builder.pool(), admitting(row.gate));
         CHECK(refused.disabled == row.gate);
         auto const expected = std::ranges::find(isoline::component::validate::CanonRefusalTable,
                                                 row.builtin,
@@ -895,7 +920,7 @@ TEST_CASE("Validator.canonRefusalsAreWasmToolsTexts")
     CHECK(textOf(CanonBuiltin::ThreadIndex)
           == "`thread.index` requires the component model threading feature");
     CHECK(textOf(CanonBuiltin::StreamForward)
-          == "`stream.forward` requires the component model forward feature");
+          == "`stream.forward` requires the component model async feature");
     CHECK(textOf(CanonBuiltin::ThreadAvailableParallelism)
           == "`thread.available_parallelism` requires the shared-everything-threads proposal");
     // A callback is no gated form (check_options gates `async` only): without `async` it is refused by

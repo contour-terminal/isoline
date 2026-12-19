@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// x86-64's i8x16.shuffle patterns (P5b Decision D12): one row per instruction, or short sequence, a shuffle's
+// sixteen lane indices may select, each {shape, lane bytes, requires, form, cost}. ShufflePatterns.hpp
+// matches a shuffle's indices against every row the target's features run, over both operand orders and the
+// row's parameter (pshufd's, pshuflw's, shufps's and pblendw's immediate, palignr's byte offset); the cheapest
+// match wins, ties going to the earlier row. pshufb matches every shuffle of one operand (SSSE3), pshufb of
+// each operand and por every shuffle (SSSE3), vpermi2b every shuffle (AVX-512 VBMI), and the SSE2 fallback, each word through General registers
+// (pextrw, pinsrw), every shuffle on every x86-64.
+//
+//   ISOLINE_X86_64_SHUFFLE_PATTERN(Name, Shape, LaneBytes, Requires, Form, Cost)
+//
+// - Requires: the CPU features the row needs (requirements::Ssse3, Sse41, Avx512Vbmi), or Baseline.
+// - Form: its instruction's legacy form (its VEX form under AVX), or an EVEX row's (vpermi2b, P5b D23: after
+//   every cheaper pattern, a two-operand shuffle's one pool constant where TableTwo needs two).
+//
+// The file has no include guard; each includer defines ISOLINE_X86_64_SHUFFLE_PATTERN.
+//
+// clang-format off
+
+ISOLINE_X86_64_SHUFFLE_PATTERN(Copy,                 Copy,               16, Baseline, MovapsRR,     1)
+ISOLINE_X86_64_SHUFFLE_PATTERN(ShuffleDoublewords,   ShuffleDoublewords, 4,  Baseline, PshufdRRI,    1)
+ISOLINE_X86_64_SHUFFLE_PATTERN(ShuffleLowWords,      ShuffleLowWords,    2,  Baseline, PshuflwRRI,   1)
+ISOLINE_X86_64_SHUFFLE_PATTERN(ShuffleHighWords,     ShuffleHighWords,   2,  Baseline, PshufhwRRI,   1)
+ISOLINE_X86_64_SHUFFLE_PATTERN(UnpackLowBytes,       UnpackLow,          1,  Baseline, PunpcklbwRR,  1)
+ISOLINE_X86_64_SHUFFLE_PATTERN(UnpackLowWords,       UnpackLow,          2,  Baseline, PunpcklwdRR,  1)
+ISOLINE_X86_64_SHUFFLE_PATTERN(UnpackLowDoublewords, UnpackLow,          4,  Baseline, PunpckldqRR,  1)
+ISOLINE_X86_64_SHUFFLE_PATTERN(UnpackLowQuadwords,   UnpackLow,          8,  Baseline, PunpcklqdqRR, 1)
+ISOLINE_X86_64_SHUFFLE_PATTERN(UnpackHighBytes,      UnpackHigh,         1,  Baseline, PunpckhbwRR,  1)
+ISOLINE_X86_64_SHUFFLE_PATTERN(UnpackHighWords,      UnpackHigh,         2,  Baseline, PunpckhwdRR,  1)
+ISOLINE_X86_64_SHUFFLE_PATTERN(UnpackHighDoublewords,UnpackHigh,         4,  Baseline, PunpckhdqRR,  1)
+ISOLINE_X86_64_SHUFFLE_PATTERN(UnpackHighQuadwords,  UnpackHigh,         8,  Baseline, PunpckhqdqRR, 1)
+ISOLINE_X86_64_SHUFFLE_PATTERN(MoveLowSingle,        MoveLow,            4,  Baseline, MovssRR,      1)
+ISOLINE_X86_64_SHUFFLE_PATTERN(MoveLowDouble,        MoveLow,            8,  Baseline, MovsdRR,      1)
+ISOLINE_X86_64_SHUFFLE_PATTERN(ShuffleSingles,       ShuffleSingles,     4,  Baseline, ShufpsRRI,    1)
+ISOLINE_X86_64_SHUFFLE_PATTERN(AlignRight,           AlignRight,         1,  Ssse3,    PalignrRRI,   1)
+ISOLINE_X86_64_SHUFFLE_PATTERN(BlendWords,           BlendWords,         2,  Sse41,    PblendwRRI,   1)
+ISOLINE_X86_64_SHUFFLE_PATTERN(TableOne,             TableOne,           1,  Ssse3,    PshufbRR,     2)
+ISOLINE_X86_64_SHUFFLE_PATTERN(TableTwo,             TableTwo,           1,  Ssse3,    PshufbRR,     5)
+ISOLINE_X86_64_SHUFFLE_PATTERN(PermuteTwo,           PermuteTwo,         1,  Avx512Vbmi, Vpermi2bRRR, 2)
+ISOLINE_X86_64_SHUFFLE_PATTERN(Words,                Words,              2,  Baseline, PinsrwRRI,    40)
+
+// clang-format on

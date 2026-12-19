@@ -4,11 +4,17 @@
 
 The block between `<!-- exclusions:begin -->` and `<!-- exclusions:end -->` holds one line per
 excluded file, `<source> <path>: <reason>`, from the `exclude` rows of tests/spec/files.txt. The core
-suites skip nothing (the importer writes no `skip` entry), so a `skip` entry of an imported .oracle
-fails the check. The block between `<!-- pending:begin -->` and `<!-- pending:end -->` holds one line per
-file with pending commands, `<source> <path>: reference <n>, interpreter <n>`, from the `pending` counts
-of files.txt: what each engine refuses for work a later P20 task does. `--gate` refuses any pending
-count, as P20 Task 19's gate does. The block between `<!-- divergences:begin -->` and
+suites cut nothing (the oracle validates with GC and threads on), so the only `skip` entries of an imported
+.oracle are those of the commands that wait for a proposal Isoline does not run yet (the importer's
+UNRUNNABLE rows), and any other skip fails the check. The block between `<!-- unrunnable:begin -->` and
+`<!-- unrunnable:end -->` counts them per file: the modules loaded only, its `unrunnable` entries, and the
+skips of the commands that use them, `<source> <path>: <n> skipped, <m> loaded only, <feature>: runs from
+<task>`. The block between `<!-- pending:begin -->` and `<!-- pending:end -->` holds one line per file with
+pending commands, `<source> <path>: reference <n>, interpreter <n>`, from the `pending` counts of files.txt:
+what each engine refuses for work a later P20 task does. `--gate` refuses any pending count, as P20 Task
+19's gate does. The block between `<!-- selections:begin -->` and `<!-- selections:end -->` lists the files
+tests/spec/selections.txt imports in part, `<source> <path>: lines <line>…`. The block between
+`<!-- divergences:begin -->` and
 `<!-- divergences:end -->` holds one line per expected divergence, a `message` entry of an .oracle,
 `<source> <path>:<wast line>: <Isoline's message>`, and the block between
 `<!-- parity-divergences:begin -->` and `<!-- parity-divergences:end -->` one line per `parity` entry,
@@ -27,6 +33,7 @@ import argparse
 import difflib
 import importlib.util
 import pathlib
+import re
 import sys
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent
@@ -34,20 +41,25 @@ SCRIPTS = pathlib.Path(__file__).resolve().parent
 # The generated blocks, by name: the markers `<!-- <name>:begin -->` and `<!-- <name>:end -->`.
 EXCLUSIONS = "exclusions"
 PENDING = "pending"
+UNRUNNABLE_BLOCK = "unrunnable"
+SELECTIONS = "selections"
 DIVERGENCES = "divergences"
 PARITY_DIVERGENCES = "parity-divergences"
 COMPONENT_EXCLUSIONS = "component-exclusions"
 COMPONENT_SKIPS = "component-skips"
 COMPONENT_RECORDED = "component-recorded-skips"
 COMPONENT_DIVERGENCES = "component-divergences"
-BLOCKS = (EXCLUSIONS, PENDING, DIVERGENCES, PARITY_DIVERGENCES, COMPONENT_EXCLUSIONS, COMPONENT_SKIPS, COMPONENT_RECORDED,
-          COMPONENT_DIVERGENCES)
+BLOCKS = (EXCLUSIONS, UNRUNNABLE_BLOCK, PENDING, SELECTIONS, DIVERGENCES, PARITY_DIVERGENCES, COMPONENT_EXCLUSIONS,
+          COMPONENT_SKIPS, COMPONENT_RECORDED, COMPONENT_DIVERGENCES)
 
 # The reasons of the component suites' recorded skips (tests/component-skips.txt), each listed by its line;
 # every other reason is listed by how many commands of a file it skips.
 RECORDED_PREFIXES = ("oracle unavailable since ", "wasmtime restriction (restrictions.wast:",
                      "diverges from CM pin (definitions.py:")
 
+# The skip reasons the importer writes: a root, `<reason> (wast line M)`, and a command that uses a
+# skipped module, `<reason> (root wast line N; wast line M)`.
+SKIP_REASON = re.compile(r"^(?P<reason>.*) \((?:root wast line (?P<root>\d+); )?wast line (?P<line>\d+)\)$")
 
 
 def begin(name):
@@ -78,11 +90,21 @@ def oracleEntries(oracle, kind):
     return entries
 
 
-def refuseSkips(oracle):
-    """Fails the check on a `skip` entry of a core suite's .oracle: the importer writes none."""
-    for line, reason in oracleEntries(oracle, "skip"):
-        raise SystemExit(f"{oracle}: a skip of wast line {line}, which no importer writes: "
-                         f"{bytes.fromhex(reason).decode('utf-8')}")
+def unrunnableCounts(path, reasons, prefixes, refusal):
+    """How many of the hex-encoded reasons of the oracle at path start with each of prefixes, the importer's
+    UNRUNNABLE rows: {prefix: count}. Fails the check on a reason without its wast line, or of no such row,
+    which the importer writes no other of: refusal(line, reason) says what is wrong with it."""
+    counts = {}
+    for reason in reasons:
+        reason = bytes.fromhex(reason).decode("utf-8")
+        match = SKIP_REASON.match(reason)
+        if match is None:
+            raise SystemExit(f"{path}: a skip without its wast line: {reason}")
+        prefix = next((prefix for prefix in prefixes if match["reason"].startswith(f"{prefix}: ")), None)
+        if prefix is None:
+            raise SystemExit(f"{path}: {refusal(match['line'], reason)}")
+        counts[prefix] = counts.get(prefix, 0) + 1
+    return counts
 
 
 def pendingLine(row, engines):
@@ -99,6 +121,10 @@ def generated(spec):
     """Each block's lines for the suites imported under spec, the tests/spec directory, in order."""
     entries = {name: [] for name in BLOCKS}
     importer = loadImporter()
+    prefixes = [row.prefix() for row in importer.UNRUNNABLE]
+    for (source, path), lines in importer.readSelections(spec / importer.SELECTIONS).items():
+        entries[SELECTIONS].append(((source, path, 0),
+                                    f"{source} {path}: lines {' '.join(str(line) for line in sorted(lines))}"))
     for row in importer.readFiles(spec / "files.txt"):
         if row.pending:
             entries[PENDING].append(((row.source, row.path, 0), pendingLine(row, importer.PENDING_ENGINES)))
@@ -110,7 +136,15 @@ def generated(spec):
             for line, value in oracleEntries(oracle, kind):
                 entries[name].append(((row.source, row.path, line),
                                       f"{row.source} {row.path}:{line}: {bytes.fromhex(value).decode('utf-8')}"))
-        refuseSkips(oracle)
+        skipped = unrunnableCounts(oracle, [reason for _, reason in oracleEntries(oracle, "skip")], prefixes,
+                                   lambda line, reason: f"a skip of wast line {line}, which no importer writes: {reason}")
+        loaded = unrunnableCounts(oracle, [reason for _, reason in oracleEntries(oracle, "unrunnable")], prefixes,
+                                  lambda line, reason: f"a module loaded only for no pending proposal: {reason}")
+        for prefix in prefixes:
+            if prefix in skipped or prefix in loaded:
+                entries[UNRUNNABLE_BLOCK].append(((row.source, row.path, prefixes.index(prefix)),
+                                                  f"{row.source} {row.path}: {skipped.get(prefix, 0)} skipped, "
+                                                  f"{loaded.get(prefix, 0)} loaded only, {prefix}"))
     generatedComponents(spec.parent, entries)
     return {name: [text for _, text in sorted(lines)] for name, lines in entries.items()}
 

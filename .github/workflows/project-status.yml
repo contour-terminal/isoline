@@ -1,0 +1,86 @@
+name: Project status
+
+# Keeps the Status of the Isoline project's issues in step with the work on them (docs/project-board.md):
+# scripts/project-status.py holds the transitions, this workflow only feeds it events. It writes to an
+# organization's project, which GITHUB_TOKEN cannot, so it runs as a GitHub App: the variable
+# ISOLINE_PROJECT_APP_ID and the secret ISOLINE_PROJECT_APP_PRIVATE_KEY name it, ISOLINE_PROJECT_NUMBER (and
+# ISOLINE_PROJECT_OWNER, by default contour-terminal) the project. Where any of them is missing — a fork, or before
+# the App is set up — the job passes with a notice and does nothing.
+#
+# Pull requests arrive through pull_request, not pull_request_target: GitHub blocks pull_request_target by default
+# in public repositories since 2 December 2026, and such a run ends in startup_failure before any job starts. A
+# pull request from this repository's branches has the App's secret; one from a fork, or from Dependabot, has not,
+# so its run passes with the notice and moves nothing (nor does GitHub run pull_request for a pull request with a
+# merge conflict). The job checks out the base branch's script, never the pull request's, and reads the pull
+# request through the API alone.
+on:
+  issues:
+    types: [opened, assigned, unassigned, reopened, closed]
+  pull_request:
+    types: [opened, reopened, ready_for_review, converted_to_draft, closed]
+  # The sweep: a blocker closed elsewhere (another repository, or a missed event) unblocks its dependents.
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+
+# One run at a time per issue or pull request, and one sweep (the schedule, a dispatch) at a time. A run reads the
+# issue as it is when it starts, so the latest of several waiting runs, which GitHub keeps, acts on the latest
+# state.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.issue.number || github.event.pull_request.number || 'sweep' }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  status:
+    name: Update the project's Status
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      # The base branch's script, and nothing else (the App's token does the writing).
+      contents: read
+    steps:
+      - name: Check the configuration
+        id: config
+        env:
+          APP_ID: ${{ vars.ISOLINE_PROJECT_APP_ID }}
+          APP_PRIVATE_KEY: ${{ secrets.ISOLINE_PROJECT_APP_PRIVATE_KEY }}
+          PROJECT_NUMBER: ${{ vars.ISOLINE_PROJECT_NUMBER }}
+        run: |
+          if [ -z "$APP_ID" ] || [ -z "$APP_PRIVATE_KEY" ] || [ -z "$PROJECT_NUMBER" ]; then
+            echo "::notice::The project automation is not set up here (docs/project-board.md): nothing to do."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+      # The base branch's latest commit, as pull_request_target checked out: never the pull request's head or merge
+      # commit (pull_request's default). An event without a pull request checks out its own commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.config.outputs.configured == 'true'
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+          persist-credentials: false
+          sparse-checkout: scripts/project-status.py
+          sparse-checkout-cone-mode: false
+      - name: Create the App's token
+        id: app-token
+        if: steps.config.outputs.configured == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          # The App's ID or its client ID: the action takes either.
+          client-id: ${{ vars.ISOLINE_PROJECT_APP_ID }}
+          private-key: ${{ secrets.ISOLINE_PROJECT_APP_PRIVATE_KEY }}
+          permission-organization-projects: write
+          permission-issues: read
+          permission-pull-requests: read
+      - name: Update the Status
+        if: steps.config.outputs.configured == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PROJECT_OWNER: ${{ vars.ISOLINE_PROJECT_OWNER || 'contour-terminal' }}
+          PROJECT_NUMBER: ${{ vars.ISOLINE_PROJECT_NUMBER }}
+        # --repository: the sweep adds every open issue of this repository the project does not hold yet.
+        run: >-
+          python3 -I scripts/project-status.py --owner "$PROJECT_OWNER" --number "$PROJECT_NUMBER"
+          --repository "$GITHUB_REPOSITORY"

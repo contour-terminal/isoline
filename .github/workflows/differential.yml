@@ -10,6 +10,10 @@ on:
         description: "Lane 2 and the oracle replay the seeds divisible by this; lane 1 replays every seed"
         type: number
         required: true
+      runner:
+        description: "The runner: ubuntu-24.04 (x86-64) or ubuntu-24.04-arm (arm64, whose compiled participant is arm64's)"
+        type: string
+        default: ubuntu-24.04
 
 permissions:
   contents: read
@@ -20,13 +24,15 @@ env:
 
 jobs:
   replay:
-    name: Replay (sample 1/${{ inputs.sample }})
-    runs-on: ubuntu-24.04
+    name: Replay (sample 1/${{ inputs.sample }}, ${{ inputs.runner }})
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
         uses: ./.github/actions/install-llvm
+        # Three bounded attempts of a normally 30- to 53-second install (the action's).
+        timeout-minutes: 8
         with:
           version: ${{ env.LLVM_VERSION }}
           packages: ninja-build
@@ -48,13 +54,21 @@ jobs:
           echo "key=differential-corpus-$key" >> "$GITHUB_OUTPUT"
       - name: Restore the differential corpus
         id: corpus
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: out/corpus/differential
           key: ${{ steps.corpus-key.outputs.key }}
       - name: Generate the differential corpus
         if: steps.corpus.outputs.cache-hit != 'true'
         run: python3 -I scripts/make-differential-corpus.py --seeds 10000
+      # Saved from master alone (docs/ci.md, "The compile cache"): a pull request's or a queue entry's entry is
+      # read by no other run, and would push master's compile-cache stores out of the repository's 10 GB.
+      - name: Save the differential corpus
+        if: github.ref == 'refs/heads/master' && steps.corpus.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out/corpus/differential
+          key: ${{ steps.corpus-key.outputs.key }}
       - name: Configure
         # clang-tidy runs in the ASan job already.
         run: >

@@ -33,6 +33,7 @@
 #include <isoline/runtime/HostCall.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Trap.hpp>
+#include <isoline/runtime/Unwinding.hpp>
 #include <isoline/runtime/ValueWords.hpp>
 
 namespace isoline::interpreter
@@ -67,6 +68,13 @@ namespace
         auto const& lowered = static_cast<LoweredModule const&>(*instance.code);
         Require(lowered.dispatch() == dispatch);
         return lowered;
+    }
+
+    /// The body set @p store runs (D10): the observed one where it has a poll observer, which it has for its
+    /// lifetime, so that every frame of an invocation runs bodies of the one set.
+    [[nodiscard]] ISOLINE_INTERPRETER_BODY BodySet bodySetOf(runtime::Store const& store) noexcept
+    {
+        return store.isObserved() ? BodySet::Observed : BodySet::Production;
     }
 
     /// The most slots a move or a zeroing of a call's slots below runs one by one, rather than through
@@ -303,13 +311,31 @@ namespace
         InOwnSlots, ///< To its own first slot: the invocation's own function's, and its tail callees'.
     };
 
+    /// Where an invocation's newest frame stands while the invocation is away from its code
+    /// (Invocation::forEachFrameSite()): what an exception sweep reads it at.
+    enum class NewestFrameAt : uint8_t
+    {
+        Running, ///< It never went away: no sweep reaches it (it has no frame yet, or it runs).
+        Site,    ///< At the site at the offset: a throw allocating its exception, or a host function's call.
+        CallBefore, ///< At the call whose operation ends at the offset: where a host function's tail call
+                    ///< left it.
+    };
+
+    /// Where the newest frame stood when its invocation last went away from its code, and its code offset.
+    struct NewestFrameSite
+    {
+        NewestFrameAt at = NewestFrameAt::Running; ///< How the offset names its site.
+        std::size_t offset = 0;                    ///< The code offset, of the newest frame's function.
+    };
+
     /// The function a call resolved to: a host function, or a module function with its code.
     struct Callee
     {
-        FunctionInstance const* host = nullptr;    ///< The host function; null for a module function.
-        ModuleInstance const* instance = nullptr;  ///< A module function's instance.
-        uint32_t instanceAddress = 0;              ///< Its address in the store.
-        LoweredModule const* module = nullptr;     ///< Its module's code.
+        FunctionInstance const* host = nullptr;   ///< The host function; null for a module function.
+        ModuleInstance const* instance = nullptr; ///< A module function's instance.
+        uint32_t instanceAddress = 0;             ///< Its address in the store.
+        /// Its module's body set (LoweredModule::bodies()) for the store, by code index.
+        LoweredFunction const* const* bodies = nullptr;
         LoweredFunction const* function = nullptr; ///< Its own code.
     };
 
@@ -317,10 +343,11 @@ namespace
     struct Frame
     {
         LoweredFunction const* function = nullptr; ///< Its code.
-        LoweredModule const* module = nullptr;     ///< Its module's code, which a call by code index reaches.
-        ModuleInstance const* instance = nullptr;  ///< Its instance.
-        uint32_t instanceAddress = 0;              ///< The instance's address: the caller of a host callee.
-        Slot* fp = nullptr;                        ///< Its first slot.
+        /// Its module's body set for the store, by code index, which a call by code index reaches.
+        LoweredFunction const* const* bodies = nullptr;
+        ModuleInstance const* instance = nullptr; ///< Its instance.
+        uint32_t instanceAddress = 0;             ///< The instance's address: the caller of a host callee.
+        Slot* fp = nullptr;                       ///< Its first slot.
         /// Where its results go when it returns: its caller's arguments, in a chunk below its own that no
         /// tail call replaces; for the invocation's own function, its own first slot.
         Slot* results = nullptr;
@@ -478,6 +505,7 @@ class Invocation final: public garbagecollection::IRootSource
         _storage { _taken != nullptr ? _taken.get() : &_nested.emplace() },
         _context { store, *this },
         _stepsLeft { _context.gate.reload() },
+        _bodySet { bodySetOf(store) },
         _rootsRegistration { store.rootSources(), *this }
     {
     }
@@ -553,10 +581,13 @@ class Invocation final: public garbagecollection::IRootSource
     /// @return Stop once a visit answered Stop.
     [[nodiscard]] garbagecollection::RootWalk visitRoots(garbagecollection::RootVisitor& visitor) override
     {
-        // A collection runs only under no host function, so only within a throw of the innermost frame: the
-        // invocation's registration outlives its frames, but no collection reaches it without one.
-        Require(!_storage->frames.empty());
-        Require(_throwOffset.has_value());
+        // A collection runs only within a throw or under a host function that holds no exception (the
+        // component runtime's own, HostOrigin::Component), on this stack or another: the invocation is away
+        // from its code then, at its newest frame's site, or has no frame left (a host function's tail call
+        // of its last).
+        if (_storage->frames.empty())
+            return garbagecollection::RootWalk::Continue;
+        Require(_newestSite.at != NewestFrameAt::Running);
         return forEachFrameSite([&](Frame const& frame, SiteRecord const& site) {
             if (visitLocals(frame, visitor) == garbagecollection::RootWalk::Stop)
                 return garbagecollection::RootWalk::Stop;
@@ -577,9 +608,8 @@ class Invocation final: public garbagecollection::IRootSource
         // Committed first: a full arena collects, which polls through the store; its roots read this frame at
         // the throw's site.
         _context.gate.commit(state.stepsLeft);
-        _throwOffset = offset;
+        _newestSite = NewestFrameSite { .at = NewestFrameAt::Site, .offset = offset };
         auto const exception = store.addException(address, std::move(payload));
-        _throwOffset.reset();
         state.stepsLeft = _context.gate.reload();
         if (!exception)
             return leaveTrapped(_context, state.stepsLeft, exception.error());
@@ -599,20 +629,21 @@ class Invocation final: public garbagecollection::IRootSource
     }
 
     /// Calls what @p site names from the current frame (callFunction()). A call of a function of the frame's
-    /// own module by code index, the common case, builds its callee from the frame's record in registers;
-    /// every other is resolved apart (callThrough()), so that the common path carries none of the
-    /// resolution's state, nor the stack it takes.
+    /// own module by code index, the common case, builds its callee from the frame's record where it enters
+    /// it, not ahead of the poll: read there, the record's fields take no registers across the call's other
+    /// steps, which would otherwise spill them; every other is resolved apart (callThrough()), so that the
+    /// common path carries none of the resolution's state, nor the stack it takes.
     [[nodiscard]] ISOLINE_INTERPRETER_BODY Flow call(State& state, CallSite const& site) noexcept
     {
         if (site.callee != CalleeKind::Internal) [[unlikely]]
             return callThrough(state, site);
-        auto const& frame = _storage->frames.back();
-        return callResolved(state,
-                            site,
-                            Callee { .instance = frame.instance,
-                                     .instanceAddress = frame.instanceAddress,
-                                     .module = frame.module,
-                                     .function = &frame.module->functions()[site.index] });
+        return callResolved(state, site, [this, &site]() noexcept {
+            auto const& frame = _storage->frames.back();
+            return Callee { .instance = frame.instance,
+                            .instanceAddress = frame.instanceAddress,
+                            .bodies = frame.bodies,
+                            .function = frame.bodies[site.index] };
+        });
     }
 
     /// call() of a callee the store names (an import, a table element, a reference): resolved, and its traps
@@ -623,19 +654,23 @@ class Invocation final: public garbagecollection::IRootSource
         auto const callee = resolve(state, site);
         if (!callee)
             return leaveTrapped(_context, state.stepsLeft, callee.error());
-        return callResolved(state, site, *callee);
+        return callResolved(state, site, [&callee]() noexcept { return *callee; });
     }
 
-    /// call() of the callee @p site resolved to.
+    /// call() of the callee @p calleeOf() names, which it reads where the call needs it: before a tail call
+    /// ends the current frame, after the FunctionEntry poll otherwise. Its result does not change between
+    /// the two: the poll enters no frame and changes no record.
+    template <typename CalleeOf>
     [[nodiscard]] ISOLINE_INTERPRETER_BODY Flow callResolved(State& state,
                                                              CallSite const& site,
-                                                             Callee const& callee) noexcept
+                                                             CalleeOf const& calleeOf) noexcept
     {
         auto* const arguments = state.fp + site.argumentSlot;
         if (site.mode == CallMode::Tail)
-            return tailCall(state, callee, arguments);
+            return tailCall(state, calleeOf(), arguments);
         if (auto const polled = _context.gate.poll(PollSite::FunctionEntry, state.stepsLeft); !polled)
             return leaveTrapped(_context, state.stepsLeft, polled.error());
+        auto const callee = calleeOf();
         if (callee.host != nullptr)
             return callHostFrom(state, *callee.host, site, arguments);
         // What the call needs of the caller's record, read before entering the callee's frame pushes one.
@@ -665,6 +700,10 @@ class Invocation final: public garbagecollection::IRootSource
                                                               Slot* arguments) noexcept
     {
         auto const& caller = _storage->frames.back();
+        // A sweep the host function runs, or one on another stack while it is suspended there, reads the
+        // caller at the call's site.
+        _newestSite = NewestFrameSite { .at = NewestFrameAt::Site,
+                                        .offset = static_cast<std::size_t>(state.pc - _context.code) };
         if (auto const called = callHost(state.stepsLeft, host, caller.instanceAddress, arguments, arguments);
             !called)
         {
@@ -732,11 +771,11 @@ class Invocation final: public garbagecollection::IRootSource
         if (function.isHost())
             return Callee { .host = &function };
         auto const& instance = _context.store.moduleInstance(function.moduleInstance);
-        auto const& module = loweredModuleOf(instance, _interpreter->_dispatch);
+        auto const bodies = loweredModuleOf(instance, _interpreter->_dispatch).bodies(_bodySet);
         return Callee { .instance = &instance,
                         .instanceAddress = function.moduleInstance,
-                        .module = &module,
-                        .function = &module.functions()[function.codeIndex] };
+                        .bodies = bodies.data(),
+                        .function = bodies[function.codeIndex] };
     }
 
     /// The callee @p site names in the current frame through the store: an import, a table element or a
@@ -756,12 +795,14 @@ class Invocation final: public garbagecollection::IRootSource
                 // A table of i32 addresses reads its index as 32 bits, whatever the slot's high bits hold.
                 auto const index =
                     narrowToAddressType(state.fp[site.operandSlot], table.type.limits.addressType);
-                // Spectre: the element is read at the masked index (elementChecked()), not at the guest's.
-                auto const checked = elementChecked(index, table.elements().size());
+                // Spectre: the element is read at the masked index (elementChecked()), not at the guest's,
+                // and here, not in a call of TableInstance::element(): scripts/check-spectre-select.py proves
+                // the mask reaches the read by tracing it within this code.
+                auto const checked = elementChecked(index, table.size());
                 if (!checked)
                     return std::unexpected { Trap { TrapCode::UndefinedElement,
                                                     std::bit_cast<int64_t>(index) } };
-                auto const& element = table.elements()[*checked];
+                auto const element = table.slots()[*checked].ref();
                 if (element.kind == runtime::RefKind::Null)
                     return std::unexpected { Trap { TrapCode::UninitializedElement,
                                                     std::bit_cast<int64_t>(index) } };
@@ -817,7 +858,7 @@ class Invocation final: public garbagecollection::IRootSource
         auto const [fp, chunk] = place(function, arguments, argumentsChunk, target);
         std::construct_at(_storage->frames.push(),
                           Frame { .function = &function,
-                                  .module = callee.module,
+                                  .bodies = callee.bodies,
                                   .instance = callee.instance,
                                   .instanceAddress = callee.instanceAddress,
                                   .fp = fp,
@@ -948,18 +989,23 @@ class Invocation final: public garbagecollection::IRootSource
     }
 
     /// Reads memory 0 of the current frame's instance into the registers @p state: its bytes and size, or
-    /// none where it has no memory; and records the generation they are of.
-    void loadMemory0(State& state) noexcept
+    /// none where it has no memory or a shared one, whose every access lowering sends through the store
+    /// (LoadShared, StoreShared), as its length is another agent's to change; and records the generation they
+    /// are of. Inline: called out of line from a return's cross-instance path, it kept the return's own
+    /// registers in the argument registers, which every return then saved and restored around the move of
+    /// its results.
+    ISOLINE_INTERPRETER_BODY void loadMemory0(State& state) noexcept
     {
         _context.memoryGeneration = _context.store.memoryGeneration();
         auto const& memories = _context.instance->memories;
-        if (memories.empty())
+        auto* const memory = memories.empty() ? nullptr : &_context.store.memory(memories.front());
+        if (memory == nullptr || memory->shared())
         {
             state.memory0 = nullptr;
             state.memory0Size = 0;
             return;
         }
-        auto const bytes = _context.store.memory(memories.front()).bytes();
+        auto const bytes = memory->unsharedBytes();
         state.memory0 = bytes.data();
         state.memory0Size = bytes.size();
     }
@@ -1009,7 +1055,13 @@ class Invocation final: public garbagecollection::IRootSource
             return leaveTrapped(_context, state.stepsLeft, polled.error());
         if (callee.host != nullptr)
         {
-            // A host callee is called by the instance whose frame it replaces.
+            // A host callee is called by the instance whose frame it replaces; a sweep meanwhile reads the
+            // frame left newest at the call the ending frame was to return after.
+            if (!_storage->frames.empty())
+                _newestSite =
+                    NewestFrameSite { .at = NewestFrameAt::CallBefore,
+                                      .offset = static_cast<std::size_t>(
+                                          ending.returnPc - _storage->frames.back().function->code.data()) };
             if (auto const called = callHost(
                     state.stepsLeft, *callee.host, ending.instanceAddress, arguments, ending.results);
                 !called)
@@ -1081,7 +1133,8 @@ class Invocation final: public garbagecollection::IRootSource
     /// their parent links, and the clauses of each until one catches; then the frame itself, ended, and its
     /// caller's labels from its call's site. Every label, every clause tried and every frame left counts an
     /// item, the count starting at this throw, and a poll at runtime::PollSite::Unwind comes at every
-    /// runtime::UnwindPollItems of them, in their order.
+    /// runtime::UnwindPollItems of them, in their order: runtime::UnwindItems, the count the compiled
+    /// unwinder shares.
     /// @return The registers where the catching clause goes on; or how execution stops: a poll's trap, or the
     ///         exception, uncaught by every frame of the invocation (runtime::Thrown).
     [[nodiscard]] Flow unwind(State& state, ExnAddr exception, SiteRecord const& site) noexcept
@@ -1089,17 +1142,9 @@ class Invocation final: public garbagecollection::IRootSource
         auto const tag = _context.store.exception(exception).tag;
         // The instance whose memory 0 the registers hold, which the catching frame's replaces.
         auto const* const from = _context.instance;
-        auto passed = uint64_t { 0 };
-        auto const pass = [&](uint64_t items) noexcept -> std::expected<void, Trap> {
-            auto const polls =
-                ((passed + items) / runtime::UnwindPollItems) - (passed / runtime::UnwindPollItems);
-            passed += items;
-            for ([[maybe_unused]] auto const poll: std::views::iota(uint64_t { 0 }, polls))
-            {
-                if (auto const polled = _context.gate.poll(PollSite::Unwind, state.stepsLeft); !polled)
-                    return std::unexpected { polled.error() };
-            }
-            return {};
+        auto items = runtime::UnwindItems { _context.gate };
+        auto const pass = [&](uint64_t count) noexcept {
+            return items.pass(count, state.stepsLeft);
         };
         auto const* current = &site;
         while (true)
@@ -1177,8 +1222,17 @@ class Invocation final: public garbagecollection::IRootSource
 
     // --- Exception roots ---
 
-    /// Calls @p visit with every frame, the oldest first, and the site it is at: the newest at the throw
-    /// being allocated, every other at the call its callee returns after; up to the first that answers Stop.
+    /// The site the newest frame, which runs @p function, is at (_newestSite): before the call at its offset,
+    /// or at its offset.
+    [[nodiscard]] SiteRecord const& newestSiteOf(LoweredFunction const& function) const
+    {
+        return _newestSite.at == NewestFrameAt::CallBefore ? siteBefore(function, _newestSite.offset)
+                                                           : siteAt(function, _newestSite.offset);
+    }
+
+    /// Calls @p visit with every frame, the oldest first, and the site it is at: the newest where the
+    /// invocation went away from its code (_newestSite: the throw being allocated, or the host function's
+    /// call), every other at the call its callee returns after; up to the first that answers Stop.
     /// @return Stop once a visit answered Stop.
     template <typename Visit>
     [[nodiscard]] garbagecollection::RootWalk forEachFrameSite(Visit const& visit) const
@@ -1189,7 +1243,7 @@ class Invocation final: public garbagecollection::IRootSource
             auto const& function = *frame.function;
             auto const& site =
                 index + 1 == _storage->frames.size()
-                    ? siteAt(function, *_throwOffset)
+                    ? newestSiteOf(function)
                     : siteBefore(function,
                                  static_cast<std::size_t>(_storage->frames.at(index + 1).returnPc
                                                           - function.code.data()));
@@ -1324,8 +1378,12 @@ class Invocation final: public garbagecollection::IRootSource
     InvocationStorage* _storage;
     Context _context;
     uint64_t _stepsLeft;
-    /// While a throw allocates its exception: the code offset of the throw, the newest frame's site.
-    std::optional<std::size_t> _throwOffset;
+    /// The body set every frame of the invocation runs (bodySetOf()), selected once, at its entry: a resolved
+    /// callee (calleeAt()) reads it, not the store's observer, on every call.
+    BodySet _bodySet;
+    /// Where the newest frame stood when the invocation last went away from its code: set on every throw and
+    /// host call, and never cleared, since a collection reads it only while the invocation is away.
+    NewestFrameSite _newestSite {};
     garbagecollection::RootSourceRegistration _rootsRegistration; ///< Last, so that it ends first.
 };
 
@@ -1420,7 +1478,8 @@ std::expected<void, Abrupt> Interpreter::invoke(Store& store,
                                                 std::span<Value> const& results)
 {
     // Float results are the spec's only in the default floating-point environment, which the
-    // invocation's scope establishes (runtime::FloatEnvironmentScope), as the scope reads it.
+    // invocation's scope, or on a fiber the switch onto it, establishes (runtime::FloatEnvironmentScope), as
+    // the scope reads it.
     assert(runtime::hostRoundingMode(runtime::libraryRoundingMode(), runtime::readFloatControl())
            == FE_TONEAREST);
     // The invocation's scope, its nesting limit and its step budget, is the entry's to open.

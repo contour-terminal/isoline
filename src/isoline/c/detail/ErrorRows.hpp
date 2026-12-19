@@ -149,6 +149,12 @@ inline constexpr auto ErrorCodeRows = std::to_array<ErrorCodeRow>({
     { .code = ISOLINE_ERROR_EMBEDDER, .name = "embedder", .family = DetailFamily::None },
     { .code = ISOLINE_ERROR_REENTRANT_CALL, .name = "reentrant_call", .family = DetailFamily::None },
     { .code = ISOLINE_ERROR_COMPILE_REFUSED, .name = "compile_refused", .family = DetailFamily::None },
+    { .code = ISOLINE_ERROR_OBSERVER_POLLS_MISSING,
+      .name = "observer_polls_missing",
+      .family = DetailFamily::None },
+    { .code = ISOLINE_ERROR_NATIVE_GRANT_BELOW_REQUIRED,
+      .name = "native_grant_below_required",
+      .family = DetailFamily::None },
 });
 
 static_assert(
@@ -226,6 +232,7 @@ struct EnumErrorRows<api::InvalidTypeReason>
         { api::InvalidTypeReason::NonReferenceElement,
           ISOLINE_ERROR_INVALID_ARGUMENT,
           "the table's element type is not a reference type" },
+        { api::InvalidTypeReason::Shared, ISOLINE_ERROR_INVALID_ARGUMENT, "the memory is shared" },
         { api::InvalidTypeReason::GarbageCollectionHeap,
           ISOLINE_ERROR_INVALID_ARGUMENT,
           "the type names a heap of the GC proposal's any hierarchy" },
@@ -246,6 +253,32 @@ struct EnumErrorRows<api::MemoryAccessError>
         { api::MemoryAccessError::StoreDeleted,
           ISOLINE_ERROR_STORE_DELETED,
           "the instance's store is deleted" },
+        { api::MemoryAccessError::Shared,
+          ISOLINE_ERROR_INVALID_ARGUMENT,
+          "the memory is shared, and its bytes are no span" },
+        { api::MemoryAccessError::Unaligned,
+          ISOLINE_ERROR_INVALID_ARGUMENT,
+          "the atomic access is not aligned to its width" },
+    });
+};
+
+template <>
+struct EnumErrorRows<api::InvalidSharedMemory>
+{
+    static constexpr auto Last = api::LastInvalidSharedMemory;
+    static constexpr auto Rows = std::to_array<EnumErrorRow<api::InvalidSharedMemory>>({
+        { api::InvalidSharedMemory::ThreadsDisabled,
+          ISOLINE_ERROR_INVALID_ARGUMENT,
+          "the engine's features lack the threads proposal" },
+        { api::InvalidSharedMemory::Unshared,
+          ISOLINE_ERROR_INVALID_ARGUMENT,
+          "the memory type is not shared" },
+        { api::InvalidSharedMemory::NoMaximum,
+          ISOLINE_ERROR_INVALID_ARGUMENT,
+          "the shared memory type declares no maximum" },
+        { api::InvalidSharedMemory::PageSize,
+          ISOLINE_ERROR_INVALID_ARGUMENT,
+          "the memory type's page size is not admitted" },
     });
 };
 
@@ -316,6 +349,9 @@ struct EnumErrorRows<api::PrepareError>
         { api::PrepareError::Unavailable,
           ISOLINE_ERROR_THREAD_PREPARATION_UNAVAILABLE,
           "what the engine needs of a thread could not be set up" },
+        { api::PrepareError::AlternateStackRefused,
+          ISOLINE_ERROR_THREAD_PREPARATION_UNAVAILABLE,
+          "the system refused to install the thread's alternate signal stack" },
     });
 };
 
@@ -358,6 +394,15 @@ struct EnumErrorRows<api::EngineUnavailableReason>
         { api::EngineUnavailableReason::ProfilerUnavailable,
           ISOLINE_ERROR_ENGINE_UNAVAILABLE,
           api::engineUnavailableRow(api::EngineUnavailableReason::ProfilerUnavailable).text },
+        { api::EngineUnavailableReason::CodeRegistryFull,
+          ISOLINE_ERROR_ENGINE_UNAVAILABLE,
+          api::engineUnavailableRow(api::EngineUnavailableReason::CodeRegistryFull).text },
+        { api::EngineUnavailableReason::FloatEnvironmentUnpinned,
+          ISOLINE_ERROR_ENGINE_UNAVAILABLE,
+          api::engineUnavailableRow(api::EngineUnavailableReason::FloatEnvironmentUnpinned).text },
+        { api::EngineUnavailableReason::GuardPagesWithheld,
+          ISOLINE_ERROR_ENGINE_UNAVAILABLE,
+          api::engineUnavailableRow(api::EngineUnavailableReason::GuardPagesWithheld).text },
     });
 };
 
@@ -385,6 +430,7 @@ template <TabledEnum Enum>
 static_assert(rowsAreComplete<api::CallFailure>());
 static_assert(rowsAreComplete<api::InvalidTypeReason>());
 static_assert(rowsAreComplete<api::MemoryAccessError>());
+static_assert(rowsAreComplete<api::InvalidSharedMemory>());
 static_assert(rowsAreComplete<api::FunctionRefError>());
 static_assert(rowsAreComplete<api::GlobalAccessError>());
 static_assert(rowsAreComplete<api::TableAccessError>());
@@ -497,6 +543,17 @@ struct ErrorRow<api::EngineUnavailable>
     }
 };
 
+/// Precompiled code refused: the C API loads none, so only an engine's own refusal words reach it.
+template <>
+struct ErrorRow<api::PrecompiledRefused>
+{
+    static auto report(api::PrecompiledRefused const& error) -> ErrorReport
+    {
+        return { .code = ISOLINE_ERROR_PRECOMPILED_REFUSED,
+                 .message = api::describe(api::LoadError { error }) };
+    }
+};
+
 /// The host out of memory is the immortal error itself, which needs none: a row that names an error
 /// instead of reporting one.
 template <>
@@ -537,6 +594,17 @@ struct ErrorRow<api::EngineMismatch>
     {
         return { .code = ISOLINE_ERROR_ENGINE_MISMATCH,
                  .message = "the module was loaded by an engine of another identity than the store's" };
+    }
+};
+
+template <>
+struct ErrorRow<api::ObserverPollsMissing>
+{
+    static auto report(api::ObserverPollsMissing const& /*error*/) -> ErrorReport
+    {
+        return { .code = ISOLINE_ERROR_OBSERVER_POLLS_MISSING,
+                 .message = "the module's code lacks the observer-only poll sites the store's poll observer "
+                            "needs" };
     }
 };
 
@@ -598,6 +666,18 @@ struct ErrorRow<runtime::AllocationFailure>
                  .message =
                      std::format("the {} could not be allocated: {}", kind, runtime::describe(error.reason)),
                  .extra = error.reason };
+    }
+};
+
+template <>
+struct ErrorRow<runtime::NativeGrantBelowRequired>
+{
+    static auto report(runtime::NativeGrantBelowRequired const& error) -> ErrorReport
+    {
+        return { .code = ISOLINE_ERROR_NATIVE_GRANT_BELOW_REQUIRED,
+                 .message = std::format("the module needs a native stack grant of {} bytes, not {}",
+                                        error.required,
+                                        error.granted) };
     }
 };
 

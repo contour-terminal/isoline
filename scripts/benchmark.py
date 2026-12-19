@@ -29,7 +29,14 @@ guest has no WAMR column. The JavaScript guests (QuickJS running Splay, Richards
 are information only, run where --guests names them (`--guests javascript`), and counted by cachegrind (GUEST_GROUPS).
 The engine bars are a table too (ENGINE_BARS, decided by BAR_RULES): the compiled engine's floor, its shootout
 geomean over the fast interpreter's at or below 1.00, and the Wasmtime bar, P4's rule over Wasmtime (the owner's
-ruling, Task 19); both block.
+ruling, Task 19); both block. Guard pages (P7) are held to explicit checks, each published layout's shootout
+geomean at or below 1.00 (blocking), and to Wasmtime with the same layout (published; P9 makes the capped one
+Contour's gate). `faults` times the first fault of a process, from the call to its trap returned: a cold row.
+P5b's cells are gated one by one (CELL_GATES, D20): with --cells, `instructions --json` counts a gate's cells on its
+rows and `run` times them, `gate` holds each cell to its bars by P4's rule on the gate's metric (CELL_METRICS: on
+arm64 the instruction counts, the wall clock published beside them; an unmeasured cell, or one measured on a
+machine whose measurement does not decide it, is not met), and `report` writes the gate's own block of the
+document.
 
 Every C and C++ build of the runners takes the one flag table (FLAG_TABLE), recorded in benchmark.json with
 the compilers' versions; `build` configures the trees with it.
@@ -37,20 +44,36 @@ the compilers' versions; `build` configures the trees with it.
 `run` refuses a tree whose stamp is not the checkout's, and records the source and every tree's stamp.
 
 Usage: python3 -I scripts/benchmark.py build [--jobs N] [--pace-scheduler HOST:PORT]
-       python3 -I scripts/benchmark.py run [--runners a,b,...] [--guests a,b,...] [--runs 10] [--core 2]
+       python3 -I scripts/benchmark.py run [--runners a,b,...] [--guests a,b,...] [--cells GATE] [--runs 10]
+                                           [--core 2]
                                            [--target-seconds 1.0] [--iterations N | --pinned-n FILE]
                                            [--write-pinned-n FILE] [--no-aa] [--tree BUILD=DIR ...]
                                            [--json out/benchmark.json]
        python3 -I scripts/benchmark.py calls [--runners a,b,...] [--invocations 100000] [--rounds 10] [--core 2]
                                              [--no-aa] [--tree BUILD=DIR ...] [--json out/benchmark.json]
+       python3 -I scripts/benchmark.py faults [--runners a,b,...] [--rounds 30] [--core 2] [--tree BUILD=DIR ...]
+                                              [--json out/benchmark.json]
        python3 -I scripts/benchmark.py combine LANE.json... [--json out/benchmark-combined.json]
-       python3 -I scripts/benchmark.py instructions (--update | --compare) [--tree BUILD=DIR ...]
+       python3 -I scripts/benchmark.py instructions (--update | --compare | --matrix | --json FILE) [--cells GATE]
+                                                    [--tree BUILD=DIR ...]
        python3 -I scripts/benchmark.py merge BASE.json RERUN.json... [--json out/benchmark.json]
        python3 -I scripts/benchmark.py report [--json out/benchmark.json] [--doc docs/performance.md]
+                                              [--cells GATE [--instructions FILE]]
+       python3 -I scripts/benchmark.py gate [--json out/benchmark.json] [--cells GATE [--instructions FILE]]
+       python3 -I scripts/benchmark.py threads [--rows a,b,...] [--columns a,b,...] [--runs 10] [--core N]
+                                               [--passes 2] [--tree out/clang-release] [--dry-run]
+                                               [--json out/benchmark-threads.json]
+
+`threads` runs the threads kernels (THREADS_ROWS, benchmarks/sources/threads) through each column's runner, a
+subprocess speaking the threads protocol (tests/differential/WasmtimeThreadsRunner.hpp); a column without one, or
+whose host is not this one, is skipped with its reason (THREADS_COLUMNS). Each column names the one its bar is
+taken over: the interpreter's WAMR (P21a), the compiled engine's Wasmtime with explicit bounds checks, and on
+arm64 the LL/SC column's Wasmtime without LSE (P21b, D13).
 """
 
 import argparse
 import concurrent.futures
+import copy
 import dataclasses
 import functools
 import hashlib
@@ -63,7 +86,9 @@ import shlex
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
+import typing
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent
 ROOT = SCRIPTS.parent
@@ -252,16 +277,40 @@ class Runner:
     roles are baseline (a denominator), blocking (a dispatch row a build ships, held to the bar: every
     shootout guest's ratio plus its A/A spread below 1.00, the owner's ruling), published (a dispatch row no
     build makes its best, published only), engine (an engine held to its bars over other rows, ENGINE_BARS) or
-    information. simd says whether it runs the SIMD guest; against
-    is the baseline a dispatch row's ratios are over (a build's own WAMR, where it has one)."""
+    information. features are the guest features it runs (runs()), as the lock's feature rows name them; against
+    is the baseline a dispatch row's ratios are over (a build's own WAMR, where it has one); lockFlags are keys of
+    scripts/tools.lock whose flags follow its arguments (lockedFlags()), so that the lock stays their one source."""
     name: str
     kind: str
     build: str
     arguments: tuple
     roles: tuple
-    simd: bool
+    features: frozenset
     against: str = "wamr-contour"
+    lockFlags: tuple = ()
 
+    def runs(self, guest):
+        """Whether it runs @p guest: every feature of the guest's lock row is one of its features."""
+        return set(guest.features.split(",")) <= self.features
+
+
+# The guest features each runner runs, as the lock's feature rows name them (wasm-tools's names): the features of
+# the MVP guests, which every runner runs (Contour's WAMR has multi-value and reference types on), SIMD, and P5b's
+# (docs/design/p5b-compiler-language-completion.md D20). Isoline's interpreters and Wasmtime run them all; the
+# compiled engine gains each with the P5b gate that flips its CompilerFeatureTable row (Tasks 9, 17 and 28), which
+# adds it to COMPILED_FEATURES.
+BASE_FEATURES = frozenset(("mvp", "mutable-global", "sign-extension", "saturating-float-to-int", "bulk-memory",
+                           "multi-value", "reference-types"))
+P5B_FEATURES = frozenset(("simd", "relaxed-simd", "exceptions", "tail-call", "function-references",
+                          "wide-arithmetic"))
+EVERY_FEATURE = BASE_FEATURES | P5B_FEATURES
+# P5b's flips (the P5b-a gate, #242; the P5b-b gate, #254; the P5b-c flip, #312) compile every feature on every
+# target: every guest runs on the compiled runners too.
+COMPILED_FEATURES = EVERY_FEATURE
+
+
+# The wasmtime row's arguments (RUNNERS says why), which P5b's row takes too.
+WASMTIME_EXPLICIT = ("-W", "timeout=86400s", "-O", "memory-reservation=0", "-O", "memory-guard-size=0")
 
 ISOLINE_BINARY = "benchmarks/isoline-benchmark"
 WAMR_BINARY = "benchmarks/wamr/wamr-{variant}/isoline-benchmark-wamr"
@@ -271,29 +320,36 @@ WAMR_BINARY = "benchmarks/wamr/wamr-{variant}/isoline-benchmark-wamr"
 # is MSVC's, over the WAMR built alike. A dispatch no build makes its best (bestDispatch()) is published only.
 RUNNERS = (
     Runner("isoline-interpreter-tailcall", "isoline", "clang", ("--engine", "interpreter", "--dispatch", "tailcall"),
-           ("blocking",), True),
+           ("blocking",), EVERY_FEATURE),
     Runner("isoline-interpreter-tailcall-gcc", "isoline", "gcc", ("--engine", "interpreter", "--dispatch", "tailcall"),
-           ("blocking",), True),
+           ("blocking",), EVERY_FEATURE),
     Runner("isoline-interpreter-threaded", "isoline", "clang", ("--engine", "interpreter", "--dispatch", "threaded"),
-           ("published",), True),
+           ("published",), EVERY_FEATURE),
     Runner("isoline-interpreter-threaded-gcc", "isoline", "gcc", ("--engine", "interpreter", "--dispatch", "threaded"),
-           ("published",), True),
+           ("published",), EVERY_FEATURE),
     Runner("isoline-interpreter-threaded-gcc14", "isoline", "gcc14",
-           ("--engine", "interpreter", "--dispatch", "threaded"), ("blocking",), True),
+           ("--engine", "interpreter", "--dispatch", "threaded"), ("blocking",), EVERY_FEATURE),
     Runner("isoline-interpreter-switch", "isoline", "clang", ("--engine", "interpreter", "--dispatch", "switch"),
-           ("published",), True),
+           ("published",), EVERY_FEATURE),
     Runner("isoline-interpreter-switch-gcc", "isoline", "gcc", ("--engine", "interpreter", "--dispatch", "switch"),
-           ("published",), True),
+           ("published",), EVERY_FEATURE),
     Runner("isoline-interpreter-switch-msvc", "isoline", "msvc", ("--engine", "interpreter", "--dispatch", "switch"),
-           ("blocking",), True, against="wamr-contour-msvc"),
-    Runner("isoline-reference", "isoline", "clang", ("--engine", "reference"), ("information",), True),
+           ("blocking",), EVERY_FEATURE, against="wamr-contour-msvc"),
+    Runner("isoline-reference", "isoline", "clang", ("--engine", "reference"), ("information",), EVERY_FEATURE),
     # The compiled engine, given the host CPU's features as an embedder would (isoline-benchmark probes them). It
-    # compiles no SIMD before P5b, so it has no SIMD cell.
-    Runner("isoline-compiled", "isoline", "clang", ("--engine", "compiled"), ("engine",), False),
-    Runner("wamr-contour", "wamr", "clang", ("contour",), ("baseline",), False),
-    Runner("wamr-contour-msvc", "wamr", "msvc", ("contour",), ("baseline",), False),
-    Runner("wamr-classic", "wamr", "clang", ("classic",), ("information",), False),
-    Runner("wamr-default", "wamr", "clang", ("default",), ("information",), False),
+    # compiles no SIMD before P5b, so it has no SIMD cell (COMPILED_FEATURES).
+    Runner("isoline-compiled", "isoline", "clang", ("--engine", "compiled"), ("engine",), COMPILED_FEATURES),
+    # The compiled engine on guard pages (P7), one row per published layout (isoline-benchmark --bounds, which
+    # GuestRun.hpp's BoundsTable names): Wasmtime parity's 4 GiB reservation, every check elided, and the capped
+    # layout's 32 MiB (Contour's memory cap), the index checked and the offset left to the 32 MiB guard.
+    Runner("isoline-compiled-guard-parity", "isoline", "clang", ("--engine", "compiled", "--bounds", "guard-parity"),
+           ("engine",), COMPILED_FEATURES),
+    Runner("isoline-compiled-guard-capped", "isoline", "clang", ("--engine", "compiled", "--bounds", "guard-capped"),
+           ("engine",), COMPILED_FEATURES),
+    Runner("wamr-contour", "wamr", "clang", ("contour",), ("baseline",), BASE_FEATURES),
+    Runner("wamr-contour-msvc", "wamr", "msvc", ("contour",), ("baseline",), BASE_FEATURES),
+    Runner("wamr-classic", "wamr", "clang", ("classic",), ("information",), BASE_FEATURES),
+    Runner("wamr-default", "wamr", "clang", ("default",), ("information",), BASE_FEATURES),
     # Like for like with the compiled engine's Production mode, whose loops and calls poll for an interrupt:
     # epoch interruption, armed by a timeout no guest reaches (Wasmtime's fuel would be Deterministic mode's).
     # And like for like with its explicit bounds checks and their Spectre mitigation (P5 has no guard mode): no
@@ -301,8 +357,20 @@ RUNNERS = (
     # address to null under misspeculation, as the compiled engine clamps it. Signals-based traps stay on: Wasmtime
     # refuses its heap Spectre masking without them, and its masked out-of-bounds access traps through the null
     # page. Guard mode is P7's comparison.
-    Runner("wasmtime", "wasmtime", "", ("-W", "timeout=86400s", "-O", "memory-reservation=0", "-O",
-                                        "memory-guard-size=0"), ("baseline",), True),
+    Runner("wasmtime", "wasmtime", "", WASMTIME_EXPLICIT, ("baseline",), EVERY_FEATURE),
+    # P5b's baseline (docs/design/p5b-compiler-language-completion.md D20): the row above with every P5b feature
+    # pinned on, by the lock's wasmtime.flags.p5b-features. The P5b cells' Wasmtime bar is over it (CELL_GATES).
+    Runner("wasmtime-p5b", "wasmtime", "", WASMTIME_EXPLICIT, ("baseline",), EVERY_FEATURE,
+           lockFlags=("wasmtime.flags.p5b-features",)),
+    # Wasmtime in its default signals-based mode with each guard row's layout: its defaults on 64-bit hosts
+    # (4 GiB reserved, a 32 MiB guard), named so that the row does not move with them; and the capped layout,
+    # 32 MiB reserved and nothing more for growth, the same guard. The guard rows' denominators.
+    Runner("wasmtime-guard-parity", "wasmtime", "", ("-W", "timeout=86400s", "-O", "memory-reservation=4294967296",
+                                                     "-O", "memory-guard-size=33554432"), ("baseline",), BASE_FEATURES),
+    Runner("wasmtime-guard-capped", "wasmtime", "", ("-W", "timeout=86400s", "-O", "memory-reservation=33554432",
+                                                     "-O", "memory-guard-size=33554432", "-O",
+                                                     "memory-reservation-for-growth=0"), ("baseline",),
+           BASE_FEATURES),
 )
 
 
@@ -310,7 +378,9 @@ RUNNERS = (
 class EngineBar:
     """One bar an engine row is held to over another row, on the shootout guests: its name in reports, the row
     held and the row it is over, its rule (a key of BAR_RULES: how the guests' ratios decide it), its limit, and
-    its role (blocking: the merge gate reads it, as it reads every blocking row; published: reported only)."""
+    its role (blocking: the merge gate reads it, as it reads every blocking row; published: reported only), the
+    follow-up a published bar's miss is recorded with (never an exit status), and the machines whose runs the
+    gate holds to it, as platform.machine() names them (empty: every machine's)."""
     name: str
     runner: str
     against: str
@@ -318,7 +388,13 @@ class EngineBar:
     limit: float
     role: str
     title: str
+    followUp: str = ""
+    machines: tuple = ()
 
+
+# The machines whose compiled engine runs guard-page code, as platform.machine() names them: x86-64's (AMD64 on
+# Windows) and arm64's (aarch64 on Linux, arm64 on macOS and Windows).
+GUARD_PAGE_MACHINES = ("x86_64", "AMD64", "aarch64", "arm64")
 
 # The engine bars. Adding a bar is adding a row. The floor (P5's plan): the compiled engine is at least as fast as
 # the fast interpreter of its build over the shootout geomean. The Wasmtime bar: the owner's ruling (Task 19) holds
@@ -327,6 +403,74 @@ class EngineBar:
 ENGINE_BARS = (
     EngineBar("floor", "isoline-compiled", "isoline-interpreter-tailcall", "geomean", 1.00, "blocking", "Floor"),
     EngineBar("wasmtime", "isoline-compiled", "wasmtime", "cells", 1.00, "blocking", "Wasmtime bar"),
+    # P7's plan (Task 19): guard pages are never slower than explicit checks, on each layout, over the shootout
+    # geomean; a miss blocks. Over Wasmtime with the same layout the bars are published; P9 makes the capped one
+    # Contour's gate, so a miss is recorded with that follow-up.
+    EngineBar("guard-parity", "isoline-compiled-guard-parity", "isoline-compiled", "geomean", 1.00, "blocking",
+              "Guard parity over explicit", machines=GUARD_PAGE_MACHINES),
+    EngineBar("guard-capped", "isoline-compiled-guard-capped", "isoline-compiled", "geomean", 1.00, "blocking",
+              "Guard capped over explicit", machines=GUARD_PAGE_MACHINES),
+    EngineBar("wasmtime-guard-parity", "isoline-compiled-guard-parity", "wasmtime-guard-parity", "cells", 1.00,
+              "published", "Wasmtime guard-parity bar"),
+    EngineBar("wasmtime-guard-capped", "isoline-compiled-guard-capped", "wasmtime-guard-capped", "cells", 1.00,
+              "published", "Wasmtime guard-capped bar",
+              followUp="P9 makes this bar Contour's gate: the guard-capped engine is to be tuned until it is met"),
+)
+
+
+@dataclasses.dataclass(frozen=True)
+class CellBar:
+    """One bar of a cell gate: the row held, the row it is over, and its name in reports."""
+    name: str
+    runner: str
+    against: str
+    title: str
+
+
+@dataclasses.dataclass(frozen=True)
+class CellGate:
+    """A phase's performance cells, gated one by one rather than over the shootout (P5b's D20): its name (what
+    `run`, `report` and `gate` take with --cells), its report title, its guests, each a cell that is not met unless
+    measured, the bars every cell is held to (P4's rule: its ratio plus its A/A spread below the limit), the metric
+    that decides a cell (a name of CELL_METRICS; the others are published beside it), and the machines whose
+    measurement of that metric decides it, as platform.machine() names them; elsewhere a cell is unmeasured."""
+    name: str
+    title: str
+    guests: tuple
+    bars: tuple
+    metric: str
+    machines: tuple
+    limit: float = 1.00
+
+    @property
+    def runners(self):
+        """The rows its bars read, each once, in the bars' order."""
+        return tuple(dict.fromkeys(name for bar in self.bars for name in (bar.runner, bar.against)))
+
+
+# D20's two bars over each P5b cell: the Wasmtime bar, the compiled engine over Wasmtime with every P5b feature
+# pinned on (match or beat it), and the floor, the compiled engine over the fast interpreter of its build (no
+# slower), both under P4's rule. D20 asks no guard-page layout of the P5b cells: its baseline is the explicit row.
+P5B_CELL_BARS = (
+    CellBar("wasmtime", "isoline-compiled", "wasmtime-p5b", "Wasmtime bar"),
+    CellBar("floor", "isoline-compiled", "isoline-interpreter-tailcall", "Floor"),
+)
+
+# The cell gates. Adding a phase's cells is adding a row. An arm64 cell is measured on Linux arm64 (the owner's
+# ruling of 2026-12-09, D20) and decided by its callgrind instruction count there, as an x86-64 cell is on the
+# reference machine (the owner's ruling of 2026-12-14): `Benchmark arm64` counts it on ubuntu-24.04-arm and
+# publishes its wall clock beside it; Apple Silicon numbers are not a verdict.
+CELL_GATES = (
+    CellGate("p5b-a", "P5b-a cells (D20)", ("tailcall-threaded-interpreter", "tailcall-mutual", "callref-dispatch",
+                                            "wide-bignum-mul"), P5B_CELL_BARS, "instructions", ("aarch64",)),
+    CellGate("p5b-b", "P5b-b cells (D20)", ("eh-deep-throw", "eh-no-throw", "eh-cxx-expressions"), P5B_CELL_BARS,
+             "instructions", ("aarch64",)),
+    CellGate("p5b-c", "P5b-c cells (D20, D28)", ("simd-convert-unsigned", "simd-fir", "simd-i64-arith",
+                                                 "simd-i8-shift", "simd-mandelbrot", "simd-matmul-f32",
+                                                 "simd-memchr", "simd-popcount", "simd-relaxed-dot",
+                                                 "simd-relaxed-madd", "simd-transpose-shuffle",
+                                                 "sightglass-blake3-simd", "sightglass-intgemm-simd"),
+             P5B_CELL_BARS, "instructions", ("aarch64",)),
 )
 
 # The runner every table's ratios are over: Contour's WAMR, which ships.
@@ -354,9 +498,13 @@ CALIBRATION_SECONDS = 0.1
 EXIT_REPEAT = 3
 # The exit status of a run that wrote its benchmark.json, but with guests that failed or verdicts that raised.
 EXIT_INCOMPLETE = 4
+# The exit statuses of `gate`: a blocking engine bar missed, or one left unmeasured (and none missed).
+EXIT_MISSED = 5
+EXIT_UNMEASURED = 6
 # The guest the host→guest call round trip runs, at 0 iterations: run(0) does its setup alone.
 CALLS_GUEST = "micro-loop.wasm"
-# The iterations every guest runs under callgrind, and the spread of its instruction count allowed.
+# The iterations a guest runs under callgrind where no counter of the runners compared asks for more
+# (guestIterations()), and the spread of its instruction count allowed.
 INSTRUCTION_ITERATIONS = 1
 INSTRUCTION_TOLERANCE = 0.01
 # The runner kinds callgrind counts: Isoline's engines, WAMR's interpreters and Wasmtime (its compiler on the
@@ -369,6 +517,12 @@ SINGLE_CALL_KINDS = ("wasmtime",)
 # count of the round trip itself, so that a cost every call pays (a 64 KiB memset once did) fails --compare.
 CALL_INSTRUCTION_ROW = "host-to-guest-call"
 CALL_INSTRUCTION_INVOCATIONS = 1000
+# The runners the first-fault row times (isoline-benchmark --measure first-fault, a process per sample): the
+# compiled engine's explicit checks, which trap without a fault, and each guard row, whose access faults in its
+# guard and is turned into the trap by the fault handler.
+FIRST_FAULT_RUNNERS = ("isoline-compiled", "isoline-compiled-guard-parity", "isoline-compiled-guard-capped")
+# The interleaved rounds of the first-fault row: a cold sample per runner and round.
+FIRST_FAULT_ROUNDS = 30
 # Runners of those kinds callgrind cannot run, and why.
 INSTRUCTION_EXCLUDED = {
     "wamr-default": "its hardware bounds checks catch SIGSEGV, which valgrind's own handler does not pass on",
@@ -423,6 +577,14 @@ GUEST_GROUPS = (
     GuestGroup("micro", "micro-", "Micro-kernels", "default", "callgrind"),
     GuestGroup("javascript", "js-", "JavaScript guests (QuickJS; information only)", "on-request", "cachegrind",
                "information"),
+    # P5b's guests (docs/design/p5b-compiler-language-completion.md D20, D28, D29), one group per feature area:
+    # measured where --guests names them, for the cells of P5b's gates (Tasks 9, 17 and 28), which add their bars.
+    GuestGroup("simd", "simd-", "P5b SIMD kernels", "on-request", "callgrind"),
+    GuestGroup("exceptions", "eh-", "P5b exception-handling guests", "on-request", "callgrind"),
+    GuestGroup("tailcall", "tailcall-", "P5b tail-call kernels", "on-request", "callgrind"),
+    GuestGroup("references", "callref-", "P5b typed function reference kernels", "on-request", "callgrind"),
+    GuestGroup("wide", "wide-", "P5b wide-arithmetic kernels", "on-request", "callgrind"),
+    GuestGroup("sightglass", "sightglass-", "P5b Sightglass SIMD guests", "on-request", "callgrind"),
 )
 
 
@@ -455,13 +617,19 @@ class Guest:
         return "simd" in self.features.split(",")
 
 
-def checkGuests(lock=GUESTS_LOCK, directory=GUESTS):
-    """The guests of the lock, each checked against its pinned SHA-256; Refused for one that differs or is
-    missing, and for a committed guest the lock does not name."""
+# The suffixes of a guest's rows in the lock beside its hash row: its features, and the kernel it was built from
+# with that kernel's SHA-256 (a frozen kernel: benchmarks/build-guests.sh).
+GUEST_ATTRIBUTE_SUFFIXES = (".features", ".source", ".source-sha256")
+
+
+def checkGuests(lock=GUESTS_LOCK, directory=GUESTS, sources=BENCHMARKS):
+    """The guests of the lock, each checked against its pinned SHA-256, and its kernel (under @p sources), where it
+    has one, against the kernel's; Refused for one that differs or is missing, and for a committed guest the lock
+    does not name."""
     rows = readLock(lock)
     guests = []
     for key, value in rows.items():
-        if key.endswith(".features"):
+        if key.endswith(GUEST_ATTRIBUTE_SUFFIXES):
             continue
         features = rows.get(f"{key}.features")
         if features is None:
@@ -473,6 +641,13 @@ def checkGuests(lock=GUESTS_LOCK, directory=GUESTS):
         if actual != value:
             raise Refused(f"{path} is not the guest {lock} pins: its SHA-256 is {actual}, not {value}; "
                           "rebuild it with benchmarks/build-guests.sh")
+        source = rows.get(f"{key}.source")
+        if source is not None:
+            kernel = pathlib.Path(sources) / source
+            pinned = rows.get(f"{key}.source-sha256")
+            if not kernel.is_file() or hashlib.sha256(kernel.read_bytes()).hexdigest() != pinned:
+                raise Refused(f"{kernel} is not the kernel {lock} freezes for {key}: a frozen kernel is never "
+                              "edited (P5b D20); a new kernel is a new guest")
         guestGroupOf(key)
         guests.append(Guest(key, value, features))
     named = {guest.file for guest in guests}
@@ -662,6 +837,12 @@ def cellSpread(entry, runner, baseline):
     return max(times[runner].get("aa_spread", 0.0), times[baseline].get("aa_spread", 0.0))
 
 
+def underLimit(ratio, spread, limit):
+    """P4's verdict, the owner's ruling for every bar: a @p ratio meets @p limit only where it stays strictly below
+    it with its A/A @p spread added, so noise never counts in the measured runner's favour."""
+    return ratio + spread < limit
+
+
 def cellsOver(kernels, ratios, runner, baseline, limit):
     """{guest: cell} of @p ratios (ratiosOver()), P4's cell: its ratio, its A/A spread (cellSpread()) and whether
     the two together are below @p limit. A time per iteration of zero or less is a measurement error, not a
@@ -673,7 +854,7 @@ def cellsOver(kernels, ratios, runner, baseline, limit):
         if ratio is None:
             cells[guest] = {"ratio": None, "spread": spread, "met": False, "invalid": True}
         else:
-            cells[guest] = {"ratio": ratio, "spread": spread, "met": ratio + spread < limit}
+            cells[guest] = {"ratio": ratio, "spread": spread, "met": underLimit(ratio, spread, limit)}
     return cells
 
 
@@ -763,7 +944,8 @@ def barVerdict(kernels, runners, minimum=BAR_MINIMUM_SHOOTOUT_GUESTS):
             continue
         row = summaryOf(cellsOver(kernels, ratios, bar.runner, bar.against, bar.limit))
         result["engines"][bar.name] = {"runner": bar.runner, "against": bar.against, "rule": bar.rule,
-                                       "limit": bar.limit, "role": bar.role, "title": bar.title, **row,
+                                       "limit": bar.limit, "role": bar.role, "title": bar.title,
+                                       "follow_up": bar.followUp, **row,
                                        "met": BAR_RULES[bar.rule].decide(row, bar.limit)}
     blocking = [row["met"] for rows in (result["rows"], result["engines"]) for row in rows.values()
                 if row["role"] == "blocking"]
@@ -772,6 +954,196 @@ def barVerdict(kernels, runners, minimum=BAR_MINIMUM_SHOOTOUT_GUESTS):
     elif blocking:
         result["met"] = False if not all(blocking) else None
     return result
+
+
+def machineOf(result):
+    """The machine a benchmark.json was measured on, as platform.machine() names it (None where unrecorded)."""
+    return result.get("provenance", {}).get("machine", {}).get("machine")
+
+
+def cellGateNamed(name):
+    """The cell gate named @p name (CELL_GATES), or Refused."""
+    for gate in CELL_GATES:
+        if gate.name == name:
+            return gate
+    raise Refused(f"unknown cell gate '{name}'; the cell gates are {', '.join(g.name for g in CELL_GATES)}")
+
+
+def wallClockCell(result, bar, guest):
+    """@p bar's wall-clock cell on @p guest in @p result (a benchmark.json `run --cells` wrote): its ratio of the
+    times per iteration and the A/A spread it carries; unmeasured, with why, where the guest or either row was not
+    measured, a time is not positive (validCell()), no A/A run measured a spread, or the spread says the machine was
+    not quiet."""
+    entry = result.get("kernels", {}).get(guest)
+    if entry is None or not {bar.runner, bar.against} <= entry["runners"].keys():
+        failure = result.get("failed", {}).get(guest)
+        return {"state": "unmeasured", "why": f"failed: {failure}" if failure else
+                f"{guest} was not measured on {bar.runner} and {bar.against}"}
+    if not validCell(entry, bar.runner, bar.against):
+        return {"state": "unmeasured", "why": "a time per iteration is not positive: to be measured again"}
+    times = entry["runners"]
+    cell = {"ratio": times[bar.runner]["per_iteration"] / times[bar.against]["per_iteration"],
+            "spread": cellSpread(entry, bar.runner, bar.against)}
+    if not all("aa_spread" in times[name] for name in (bar.runner, bar.against)):
+        return {**cell, "state": "unmeasured", "why": "no A/A run"}
+    if cell["spread"] >= AA_SPREAD_LIMIT:
+        return {**cell, "state": "unmeasured", "why": f"the A/A spread is {AA_SPREAD_LIMIT * 100:.0f} % or more"}
+    return cell
+
+
+def instructionCell(counts, bar, guest):
+    """@p bar's instruction-count cell on @p guest in @p counts (the JSON `instructions --json` wrote): the ratio of
+    the two rows' instructions per kernel iteration, exact, so with no spread; unmeasured, with why, where either
+    row has no count of the guest, or one that is not positive."""
+    rows = counts.get("instructions", {})
+    if not all(guest in rows.get(name, {}) for name in (bar.runner, bar.against)):
+        return {"state": "unmeasured", "why": f"{guest} was not counted on {bar.runner} and {bar.against}"}
+    if rows[bar.against][guest] <= 0:
+        return {"state": "unmeasured", "why": f"{bar.against} counted no instructions of {guest}"}
+    return {"ratio": rows[bar.runner][guest] / rows[bar.against][guest]}
+
+
+@dataclasses.dataclass(frozen=True)
+class CellMetric:
+    """A measurement a cell gate reads its cells from: its name (CellGate.metric), what reports call it, the
+    command line that writes its JSON (run with --cells GATE) and the option of `gate` and `report` that reads it,
+    the cell of a bar on a guest it reads (cell(measurement, bar, guest): a ratio, with its spread where it has
+    one, or an unmeasured state), a row's raw value of a guest (value(measurement, runner, guest), None where it
+    has none), and the sentence saying where and when it was measured (source(measurement))."""
+    name: str
+    title: str
+    command: str
+    option: str
+    cell: typing.Callable
+    value: typing.Callable
+    source: typing.Callable
+
+
+def wallClockValue(result, runner, guest):
+    """@p runner's time per iteration of @p guest in @p result, with its N, where measured."""
+    row = result.get("kernels", {}).get(guest, {}).get("runners", {}).get(runner)
+    return f"{formatPerIteration(row['per_iteration'])} (N {row['iterations']})" if row else None
+
+
+def instructionValue(counts, runner, guest):
+    """@p runner's instructions per kernel iteration of @p guest in @p counts, where counted."""
+    count = counts.get("instructions", {}).get(runner, {}).get(guest)
+    return f"{count:,}".replace(",", "'") if count is not None else None
+
+
+# The metrics a cell gate decides its cells by (CellGate.metric) or publishes beside them. Adding one is adding a
+# row: what measures it, which option of `gate` and `report` reads its JSON, and how its cells are read.
+CELL_METRICS = {metric.name: metric for metric in (
+    CellMetric("instructions", "callgrind instruction count", "instructions", "instructions", instructionCell,
+               instructionValue,
+               lambda counts: f"counted {counts.get('date', '')} on {machineOf(counts)}, an iteration less none"),
+    CellMetric("wall-clock", "wall clock", "run", "json", wallClockCell, wallClockValue,
+               lambda result: f"measured {result.get('date', '')} on {machineOf(result)}, {result.get('runs')} "
+                              f"pairs per runner and guest"),
+)}
+
+
+def cellOf(measurements, gate, bar, guest):
+    """One cell of @p gate in @p measurements ({metric name: its JSON, or None where not measured}): @p bar's ratio
+    on @p guest by the gate's metric (CellGate.metric), and its state, met or missed by P4's rule (underLimit(), a
+    spread of none where the metric has none); unmeasured, with why, where that metric was not measured, its cell is
+    unmeasured (CellMetric.cell), or its machine is not one whose measurement decides the cell. An unmeasured cell
+    is never met. The gate's other metrics are published beside it, under "published" ({metric name: its cell})."""
+    metric = CELL_METRICS[gate.metric]
+    published = {name: CELL_METRICS[name].cell(measurement, bar, guest)
+                 for name, measurement in measurements.items() if name != gate.metric and measurement is not None}
+    extra = {"published": published} if published else {}
+    measurement = measurements.get(gate.metric)
+    if measurement is None:
+        return {"state": "unmeasured", "why": f"no {metric.title}: `benchmark.py {metric.command} --cells "
+                f"{gate.name}` wrote none", **extra}
+    cell = metric.cell(measurement, bar, guest)
+    if "state" in cell:
+        return {**cell, **extra}
+    machine = machineOf(measurement)
+    if machine not in gate.machines:
+        return {**cell, "state": "unmeasured", "why": f"measured on {machine}: the {metric.title} decides this cell "
+                f"on {', '.join(gate.machines)} alone", **extra}
+    met = underLimit(cell["ratio"], cell.get("spread", 0.0), gate.limit)
+    return {**cell, "state": "met" if met else "missed", **extra}
+
+
+def cellStates(measurements, gate):
+    """{bar: {guest: cell}} of every cell of @p gate in @p measurements (cellOf())."""
+    return {bar.name: {guest: cellOf(measurements, gate, bar, guest) for guest in gate.guests}
+            for bar in gate.bars}
+
+
+def ratioDetail(cell):
+    """A cell's ratio, with its A/A spread where it carries one, and why it is unmeasured: what a report says of a
+    cell beside its state."""
+    parts = [f"{cell['ratio']:.4f}" + (f" +{cell['spread'] * 100:.1f} % A/A" if "spread" in cell else "")
+             if "ratio" in cell else ""]
+    return "; ".join(part for part in [*parts, cell.get("why", "")] if part)
+
+
+def cellDetail(cell):
+    """What the gate says of a cell beside its state: its ratio and spread where measured, why it is unmeasured,
+    and each published metric's ratio (or why it has none)."""
+    published = [f"{CELL_METRICS[name].title} {ratioDetail(other)}, published"
+                 for name, other in cell.get("published", {}).items()]
+    return "; ".join(part for part in (ratioDetail(cell), *published) if part)
+
+
+def describeCell(cell):
+    """A cell as the report states it: its state and ratioDetail()."""
+    return f"{cell['state']} ({ratioDetail(cell)})"
+
+
+def cellsMarkdown(measurements, gate):
+    """The report of @p gate's cells in @p measurements ({metric name: its JSON, or None}): each cell's state per
+    bar by the gate's metric, each published metric's ratios beside them, each row's raw value per metric, and the
+    A/A verdicts of the wall-clock run."""
+    states = cellStates(measurements, gate)
+    counts = {state: sum(1 for cells in states.values() for cell in cells.values() if cell["state"] == state)
+              for state in ("met", "missed", "unmeasured")}
+    measured = {name: measurement for name, measurement in measurements.items() if measurement is not None}
+    order = sorted(measured, key=lambda name: name != gate.metric)
+    lines = [" ".join(f"{CELL_METRICS[name].title.capitalize()} {CELL_METRICS[name].source(measured[name])}, by "
+                      f"`scripts/benchmark.py {CELL_METRICS[name].command} --cells {gate.name}`."
+                      for name in order) or "Nothing measured.", "",
+             f"**{gate.title}**: each cell's ratio, plus its A/A spread where it has one, below {gate.limit:.2f} "
+             f"over each bar's row; "
+             f"decided by {CELL_METRICS[gate.metric].title} on {', '.join(gate.machines)} alone"
+             + "".join(f", {CELL_METRICS[name].title} published beside it" for name in order if name != gate.metric)
+             + f". {counts['met']} met, {counts['missed']} missed, {counts['unmeasured']} unmeasured.", "",
+             "| cell | " + " | ".join(f"{bar.title}: {bar.runner} over {bar.against}" for bar in gate.bars) + " |",
+             "|---|" + "---|" * len(gate.bars)]
+    for guest in gate.guests:
+        lines.append(f"| {guest} | " + " | ".join(describeCell(states[bar.name][guest]) for bar in gate.bars) + " |")
+    for name in order:
+        metric = CELL_METRICS[name]
+        if name != gate.metric:
+            lines += ["", f"{metric.title.capitalize()}, published: each bar's ratio.", "",
+                      "| cell | " + " | ".join(bar.title for bar in gate.bars) + " |",
+                      "|---|" + "---:|" * len(gate.bars)]
+            for guest in gate.guests:
+                lines.append(f"| {guest} | " + " | ".join(
+                    ratioDetail(states[bar.name][guest]["published"][name]) for bar in gate.bars) + " |")
+        runners = gate.runners
+        lines += ["", f"| guest ({metric.title}) | " + " | ".join(runners) + " |", "|---|" + "---:|" * len(runners)]
+        for guest in gate.guests:
+            lines.append(f"| {guest} | " + " | ".join(metric.value(measured[name], runner, guest) or "–"
+                                                     for runner in runners) + " |")
+    aa = (measured.get("wall-clock") or {}).get("aa")
+    if aa:
+        lines += ["", "| runner | worst A/A spread | verdict |", "|---|---:|---|"]
+        for runner, (spread, verdict) in sorted(aa.items()):
+            lines.append(f"| {runner} | {spread * 100:.2f} % | {verdict} |")
+    return "\n".join(lines) + "\n"
+
+
+def readMeasurements(arguments):
+    """{metric name: its JSON} of the cell metrics (CELL_METRICS) whose option of @p arguments names a file that
+    exists; None for the others, so that a gate is decided by what was measured and a missing one is unmeasured."""
+    paths = {name: getattr(arguments, metric.option, "") for name, metric in CELL_METRICS.items()}
+    return {name: json.loads(pathlib.Path(path).read_text()) if path and pathlib.Path(path).is_file() else None
+            for name, path in paths.items()}
 
 
 # ---- running ---------------------------------------------------------------------------------------------
@@ -867,7 +1239,7 @@ def measureGuest(timer, runners, guest, runs, iterations=None, aa=True, target=T
     the time per iteration, the cold start and the A/A spread; and a check that every runner's checksum at
     CHECKSUM_ITERATIONS agrees. onPair(series, pairs) is called after every pair (Timer.pairs()), series
     "first" or "repeat" (the A/A run)."""
-    runners = [r for r in runners if r.simd or not guest.simd]
+    runners = [r for r in runners if r.runs(guest)]
     checksums = {r.name: checksumOf(r, timer.time(r, guest, CHECKSUM_ITERATIONS)[1]) for r in runners}
     if len(set(checksums.values())) > 1:
         raise Refused(f"the runners disagree on {guest.name}'s checksum at {CHECKSUM_ITERATIONS} iterations: "
@@ -905,6 +1277,22 @@ def pinnedIterations(kernels):
             for guest, entry in sorted(kernels.items())}
 
 
+@functools.cache
+def lockedFlagsOf(lock, keys):
+    """The flags the rows @p keys of @p lock (scripts/tools.lock) name, split as a shell would, in order; Refused
+    for a key the lock has no row for."""
+    rows = readLock(lock)
+    missing = [key for key in keys if key not in rows]
+    if missing:
+        raise Refused(f"{lock} has no row {', '.join(missing)}")
+    return tuple(flag for key in keys for flag in shlex.split(rows[key]))
+
+
+def lockedFlags(runner, lock=TOOLS_LOCK):
+    """The flags @p runner takes from the lock (Runner.lockFlags), after its own arguments."""
+    return lockedFlagsOf(lock, runner.lockFlags) if runner.lockFlags else ()
+
+
 def commandFactory(trees, wasmtime):
     """How each runner's command is formed, from the build trees ({build: directory}) and Wasmtime's path."""
 
@@ -914,8 +1302,8 @@ def commandFactory(trees, wasmtime):
         if runner.kind == "wasmtime":
             if invocations != 1:
                 raise Refused("Wasmtime's command line calls run() once")
-            return [str(wasmtime), "run", *runner.arguments, *extra, "-C", "cache=n", "--invoke", "run", path,
-                    str(iterations)]
+            return [str(wasmtime), "run", *runner.arguments, *lockedFlags(runner), *extra, "-C", "cache=n",
+                    "--invoke", "run", path, str(iterations)]
         tree = pathlib.Path(trees[runner.build])
         build = buildNamed(runner.build)
         if runner.kind == "isoline":
@@ -1024,6 +1412,8 @@ def engineBarMarkdown(row):
              f"missed, {missed} of {row['guests']} guests at or above {row['limit']:.2f} with their A/A spread")
     if row["invalid"]:
         state += f"; invalid, to be measured again: {', '.join(row['invalid'])}"
+    if not row["met"] and row.get("follow_up"):
+        state += f"; follow-up: {row['follow_up']}"
     return f"{head}: {BAR_RULES[row['rule']].describe(row, row['limit'])}, {state}."
 
 
@@ -1105,6 +1495,12 @@ def reportMarkdown(result, instructions=None):
         lines += ["", "### Host → guest call round trip", "", "| runner | per call |", "|---|---:|"]
         for runner, perCall in sorted(result["calls"].items()):
             lines.append(f"| {runner} | {perCall * 1e9:.0f} ns |")
+    if result.get("first_fault"):
+        lines += ["", "### First fault", "", "Cold: a process's one out-of-bounds access, from the call's entry to "
+                  "its trap returned (`scripts/benchmark.py faults`), the median and the slowest of its processes.",
+                  "", "| runner | median | max |", "|---|---:|---:|"]
+        for runner, row in result["first_fault"].items():
+            lines.append(f"| {runner} | {row['median'] * 1e6:.1f} µs | {row['max'] * 1e6:.1f} µs |")
     if instructions:
         lines += [""] + instructionsMarkdown(instructions, baseline)
     flags = " ".join(f"`{flag['flag']}`" for flag in result["provenance"]["flags"])
@@ -1112,14 +1508,22 @@ def reportMarkdown(result, instructions=None):
     return "\n".join(lines)
 
 
-def writeReport(doc, markdown):
-    """Replaces what doc holds between REPORT_BEGIN and REPORT_END by markdown."""
+def reportMarkers(cells=""):
+    """The markers of the block a report writes: the run's (REPORT_BEGIN, REPORT_END), or the cell gate @p cells'
+    own, so that both reports go into one document."""
+    return (REPORT_BEGIN, REPORT_END) if not cells else (f"<!-- benchmark:{cells}:begin -->",
+                                                         f"<!-- benchmark:{cells}:end -->")
+
+
+def writeReport(doc, markdown, markers=(REPORT_BEGIN, REPORT_END)):
+    """Replaces what doc holds between the @p markers (reportMarkers()) by markdown."""
     text = pathlib.Path(doc).read_text()
-    begin = text.find(REPORT_BEGIN)
-    end = text.find(REPORT_END)
+    opening, closing = markers
+    begin = text.find(opening)
+    end = text.find(closing)
     if begin < 0 or end < begin:
-        raise Refused(f"{doc} has no {REPORT_BEGIN} … {REPORT_END} block")
-    text = text[:begin + len(REPORT_BEGIN)] + "\n" + markdown + "\n" + text[end:]
+        raise Refused(f"{doc} has no {opening} … {closing} block")
+    text = text[:begin + len(opening)] + "\n" + markdown + "\n" + text[end:]
     pathlib.Path(doc).write_text(text)
 
 
@@ -1204,6 +1608,36 @@ def iterationsOf(counter, guest, baseline):
     if not counter.sizedTo or not counts:
         return counter.iterations
     return min(counter.maximum, max(1, math.ceil(counter.sizedTo / min(counts))))
+
+
+def comparedRunners(runner, runners=RUNNERS):
+    """The names of the runners of @p runners whose counts a ratio compares with @p runner's, directly or through
+    another: each dispatch row (a blocking or published one) with the row it is over (Runner.against), each engine
+    bar's runner with its (ENGINE_BARS), each cell bar's (CELL_GATES); @p runner among them, alone where nothing
+    compares it."""
+    names = {runner.name}
+    pairs = [(r.name, r.against) for r in runners if {"blocking", "published"} & set(r.roles)]
+    pairs += [(bar.runner, bar.against) for bar in ENGINE_BARS]
+    pairs += [(bar.runner, bar.against) for gate in CELL_GATES for bar in gate.bars]
+    while True:
+        grown = names | {b for a, b in pairs if a in names} | {a for a, b in pairs if b in names}
+        if grown == names:
+            return names
+        names = grown
+
+
+def guestIterations(runner, guest, baseline, runners=RUNNERS):
+    """The iterations @p runner counts @p guest's kernel at: the most any counted runner of @p runners that a ratio
+    compares with it (comparedRunners()) asks for (iterationsOf() of its counter, by @p baseline), the same for
+    each of them. A guest whose state persists from one iteration to the next (ratelimit's slot table) takes
+    shorter paths in later ones, so a kernel counted at another N is other work, and a ratio between two runners
+    counted at different N measures that too. A runner nothing compares counts at its own counter's N, so that a
+    slow one (the reference engine, WAMR's classic interpreter) is not run at a sized counter's N for no ratio."""
+    compared = comparedRunners(runner, runners)
+    counted = [r for r in runners if r.name in compared and r.kind in INSTRUCTION_KINDS
+               and r.name not in INSTRUCTION_EXCLUDED and r.runs(guest)]
+    return max((iterationsOf(counterOf(r, guest), guest.name, baseline) for r in counted),
+               default=iterationsOf(counterOf(runner, guest), guest.name, baseline))
 
 
 def counterFor(build, guest):
@@ -1296,11 +1730,14 @@ def wasmtimePath():
 
 
 def selected(arguments, guests):
-    """The runners and guests a command runs: --runners by name (default: every one), and --guests by name, file
-    or group name (default: the guests of every default group, GUEST_GROUPS)."""
-    runners = [runnerNamed(name) for name in arguments.runners.split(",")] if arguments.runners else list(RUNNERS)
-    if arguments.guests:
-        wanted = set(arguments.guests.split(","))
+    """The runners and guests a command runs: --runners by name (default: every one, or a --cells gate's rows), and
+    --guests by name, file or group name (default: the guests of every default group, GUEST_GROUPS, or a --cells
+    gate's cells)."""
+    gate = cellGateNamed(arguments.cells) if getattr(arguments, "cells", "") else None
+    names = arguments.runners.split(",") if arguments.runners else gate.runners if gate else ()
+    runners = [runnerNamed(name) for name in names] if names else list(RUNNERS)
+    wanted = set(arguments.guests.split(",")) if arguments.guests else set(gate.guests) if gate else set()
+    if wanted:
         guests = [guest for guest in guests if wanted & {guest.name, guest.file, guest.group}]
     else:
         guests = [guest for guest in guests if guestGroupOf(guest.file).selection == "default"]
@@ -1444,6 +1881,51 @@ def measureCalls(timer, runners, guest, invocations, rounds, aa=True):
         if repeat:
             calls[runner.name]["aa_spread"] = aaSpread(statistics.median(first), statistics.median(repeat))
     return calls
+
+
+def firstFaultCommandFactory(trees):
+    """How each Isoline runner's first-fault process is formed, from the build trees ({build: directory})."""
+
+    def commandOf(runner):
+        if runner.kind != "isoline":
+            raise Refused(f"{runner.name}: only isoline-benchmark measures a first fault")
+        build = buildNamed(runner.build)
+        tree = pathlib.Path(trees[runner.build])
+        command = [str(tree / (ISOLINE_BINARY + build.suffix)), "--measure", "first-fault", *runner.arguments]
+        return [inTree(build.launcher, tree), *command] if build.launcher else command
+
+    return commandOf
+
+
+def measureFirstFaults(commandOf, executor, runners, rounds, pin=()):
+    """The first-fault row, a cold one: each process's single out-of-bounds access (outOfBoundsModule()), from the
+    call's entry to its trap returned, by the runner's own clock, in seconds; @p rounds rounds, each running every
+    runner once in turn, interleaved as measureCalls() does. {runner: {"samples", "median", "max"}}."""
+    samples = {runner.name: [] for runner in runners}
+    for _ in range(rounds):
+        for runner in runners:
+            output = executor.run(list(pin) + commandOf(runner))
+            samples[runner.name].append(innerTimes(runner, output)["invoke"])
+    return {name: {"samples": values, "median": statistics.median(values), "max": max(values)}
+            for name, values in samples.items()}
+
+
+def commandFaults(arguments):
+    """The first-fault row (measureFirstFaults()) of --runners (default: FIRST_FAULT_RUNNERS), pinned to --core
+    where given; added to --json where it exists, else written there."""
+    names = arguments.runners.split(",") if arguments.runners else list(FIRST_FAULT_RUNNERS)
+    runners = [runnerNamed(name) for name in names]
+    pin = [part.format(core=arguments.core) for part in PIN_COMMAND] if arguments.core is not None else []
+    faults = measureFirstFaults(firstFaultCommandFactory(treesOf(arguments)), ProcessExecutor(), runners,
+                                arguments.rounds, pin)
+    for name, row in faults.items():
+        print(f"{name}: first fault {row['median'] * 1e6:.1f} us median, {row['max'] * 1e6:.1f} us max")
+    path = pathlib.Path(arguments.json)
+    result = json.loads(path.read_text()) if path.is_file() else {"schema": 1, "runners": names}
+    result["first_fault"] = faults
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(result, indent=2) + "\n")
+    return 0
 
 
 def roundTripVerdict(calls, runners):
@@ -1632,18 +2114,19 @@ def mergedInstructions(baseline, measured, known):
 def instructionRows(runners, guests, commandOf, baseline):
     """The counted processes of `instructions`, as a table: the runners of INSTRUCTION_KINDS among @p runners, and
     a row (runner, row, combine, counter, its two points (count, command)) per runner and guest of @p guests, at
-    the counter's iterations for the guest (iterationsOf(), by @p baseline) and at 0, plus the round trip's row
-    (CALL_INSTRUCTION_ROW, CALL_INSTRUCTION_INVOCATIONS + 1 calls and one) where @p guests include CALLS_GUEST and
-    the runner calls more than once (SINGLE_CALL_KINDS), so that counting another group (--guests javascript)
-    leaves the round trip's count as it was. Each point is its own process, so that --jobs runs them side by side."""
+    the iterations it shares with the runners compared with it (guestIterations(), by @p baseline), and at 0, plus
+    the round trip's row (CALL_INSTRUCTION_ROW, CALL_INSTRUCTION_INVOCATIONS + 1 calls and one) where @p guests
+    include CALLS_GUEST and the runner calls more than once (SINGLE_CALL_KINDS), so that counting another group
+    (--guests javascript) leaves the round trip's count as it was. Each point is its own process, so that --jobs
+    runs them side by side."""
     rows = []
     runners = [runner for runner in runners
                if runner.kind in INSTRUCTION_KINDS and runner.name not in INSTRUCTION_EXCLUDED]
     callsGuest = next((guest for guest in guests if guest.file == CALLS_GUEST), None)
     for runner in runners:
-        for guest in [g for g in guests if runner.simd or not g.simd]:
+        for guest in [g for g in guests if runner.runs(g)]:
             counter = counterOf(runner, guest)
-            iterations = iterationsOf(counter, guest.name, baseline)
+            iterations = guestIterations(runner, guest, baseline)
             rows.append((runner, guest.name, functools.partial(kernelInstructions, iterations=iterations),
                          counter, [(points, commandOf(runner, guest, points, 1, counter.runnerArguments))
                                    for points in (iterations, 0)]))
@@ -1655,11 +2138,23 @@ def instructionRows(runners, guests, commandOf, baseline):
     return runners, rows
 
 
+def writeCellCounts(path, measured, machine=None, date=None):
+    """Writes @p measured ({runner: {guest: instructions per kernel iteration}}) to @p path with the machine they
+    were counted on (this one's, platform.machine(), where @p machine is None) and the date, as instructionCell()
+    and machineOf() read them."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"schema": 1, "date": date or time.strftime("%Y-%m-%d"),
+                                "provenance": {"machine": {"machine": machine or platform.machine()}},
+                                "instructions": measured}, indent=2, sort_keys=True) + "\n")
+
+
 def commandInstructions(arguments):
-    """valgrind (counterFor()) on every runner of INSTRUCTION_KINDS and guest at INSTRUCTION_ITERATIONS less at 0,
-    --jobs processes at once: --update writes the measured runners into the baseline, --compare fails on a kernel that
-    moved by more than the tolerance; --matrix measures nothing and prints the blocking rows' ratios
-    (instructionMatrix()), failing on a miss and on a blocking row or bar the baseline cannot hold (missingBars())."""
+    """valgrind (counterFor()) on every runner of INSTRUCTION_KINDS and guest at the iterations it shares with the
+    runners compared with it (guestIterations()) less at 0, --jobs processes at once: --update writes the measured
+    runners into the baseline, --compare fails on a kernel that moved by more than the tolerance, --json writes the
+    counts with the machine they were counted on (what a cell gate decides by: CELL_METRICS); --matrix measures
+    nothing and prints the blocking rows' ratios (instructionMatrix()), failing on a miss and on a blocking row or
+    bar the baseline cannot hold (missingBars())."""
     if arguments.matrix:
         counts = json.loads(INSTRUCTIONS_BASELINE.read_text())
         rows, misses = instructionMatrix(counts, RUNNERS)
@@ -1694,6 +2189,10 @@ def commandInstructions(arguments):
         measured = {}
         for runner, row, combine, counts in futures:
             measured.setdefault(runner.name, {})[row] = combine(*(future.result() for future in counts))
+    if arguments.json:
+        writeCellCounts(pathlib.Path(arguments.json), measured)
+        print(f"wrote {arguments.json}")
+        return 0
     if arguments.update:
         known = {guest.name for guest in checkGuests()} | {CALL_INSTRUCTION_ROW}
         INSTRUCTIONS_BASELINE.write_text(json.dumps(mergedInstructions(baseline, measured, known), indent=2,
@@ -1717,7 +2216,61 @@ def commandMerge(arguments):
     return 0
 
 
+def gateOf(result):
+    """Each blocking engine bar's state in @p result (a benchmark.json): met, missed, or unmeasured, where the
+    bar has no verdict (its engine or baseline did not run, or ran over too few guests) or either of its rows'
+    A/A spread says the machine was not quiet. An unmeasured bar is never met. {bar: (state, why)}."""
+    aa = result.get("aa", {})
+    engines = result.get("bar", {}).get("engines", {})
+    machine = result.get("provenance", {}).get("machine", {}).get("machine")
+    states = {}
+    for bar in (bar for bar in ENGINE_BARS
+                if bar.role == "blocking" and (not bar.machines or machine in bar.machines)):
+        noisy = [name for name in (bar.runner, bar.against) if aa.get(name, (0, AA_VERDICT_OK))[1] == AA_VERDICT_REPEAT]
+        verdict = engines.get(bar.name)
+        if verdict is None:
+            states[bar.name] = ("unmeasured", "no verdict: its engine or its baseline did not run over every "
+                                "shootout guest")
+        elif noisy:
+            states[bar.name] = ("unmeasured", f"the A/A spread of {', '.join(noisy)} is "
+                                f"{AA_SPREAD_LIMIT * 100:.0f} % or more")
+        elif verdict["met"]:
+            states[bar.name] = ("met", f"{bar.rule} {verdict['geomean']:.3f}")
+        else:
+            states[bar.name] = ("missed", f"{bar.rule}, worst cell {verdict['worst']}")
+    return states
+
+
+def cellGateOf(measurements, gate):
+    """Each cell's state of the cell gate @p gate in @p measurements (readMeasurements()), as gateOf() states a
+    bar's: {"bar guest": (state, why)}."""
+    return {f"{bar} {guest}": (cell["state"], cellDetail(cell))
+            for bar, cells in cellStates(measurements, gate).items() for guest, cell in cells.items()}
+
+
+def commandGate(arguments):
+    """The merge gate over a benchmark.json: exits 0 where every blocking engine bar (or, with --cells, every cell
+    of that gate, by its metric: CellGate.metric) is met, EXIT_MISSED where one is missed, and EXIT_UNMEASURED where
+    one is unmeasured and none missed."""
+    if arguments.cells:
+        states = cellGateOf(readMeasurements(arguments), cellGateNamed(arguments.cells))
+    else:
+        states = gateOf(json.loads(pathlib.Path(arguments.json).read_text()))
+    for name, (state, why) in states.items():
+        print(f"{name}: {state} ({why})")
+    if any(state == "missed" for state, _ in states.values()):
+        return EXIT_MISSED
+    if any(state == "unmeasured" for state, _ in states.values()):
+        return EXIT_UNMEASURED
+    return 0
+
+
 def commandReport(arguments):
+    if arguments.cells:
+        writeReport(arguments.doc, cellsMarkdown(readMeasurements(arguments), cellGateNamed(arguments.cells)),
+                    reportMarkers(arguments.cells))
+        print(f"wrote {arguments.doc}")
+        return 0
     result = json.loads(pathlib.Path(arguments.json).read_text())
     instructions = json.loads(INSTRUCTIONS_BASELINE.read_text()) if INSTRUCTIONS_BASELINE.is_file() else None
     writeReport(arguments.doc, reportMarkdown(result, instructions))
@@ -1756,6 +2309,441 @@ def commandBuild(arguments):
     return 0
 
 
+# ---- threads (P21 D13, D14) -----------------------------------------------------------------------------
+
+THREADS_SOURCES = BENCHMARKS / "sources" / "threads"
+# The threads protocol's deadline for one benchmark run (tests/differential/WasmtimeThreadsRunner.hpp): far
+# beyond any kernel, so that only a hang reaches it.
+THREADS_DEADLINE_MS = 600_000
+THREADS_DEFAULT_TREE = ROOT / "out" / "clang-release"
+THREADS_COMPILER = "src/isoline/cli/isoline"
+
+
+@dataclasses.dataclass(frozen=True)
+class ThreadsRow:
+    """One threads kernel (benchmarks/sources/threads/<name>.wat): its agents, its metric (instructions for one
+    agent, P4's methodology; wall-clock for several, the median of the runs, since instruction counts across
+    threads say nothing about latency or contention), and its standing: blocking, or published-only where its
+    time measures the cache-coherence fabric more than the engine."""
+    name: str
+    agents: int
+    metric: str
+    standing: str
+    what: str
+
+
+# The threads rows (D14). Adding a kernel is adding a row and its .wat.
+THREADS_ROWS = (
+    ThreadsRow("atomic-counter", 1, "instructions", "blocking", "an uncontended i32.atomic.rmw.add loop"),
+    ThreadsRow("atomic-cas-loop", 1, "instructions", "blocking", "an increment by compare-and-exchange"),
+    ThreadsRow("atomic-load-acquire-loop", 1, "instructions", "blocking", "atomic loads summed"),
+    ThreadsRow("shared-array-sum", 1, "instructions", "blocking", "plain loads on a shared memory (D4, D9)"),
+    ThreadsRow("shared-memory-copy", 1, "instructions", "blocking", "memory.copy forward on a shared memory (D5)"),
+    ThreadsRow("shared-memory-copy-backward", 1, "instructions", "blocking",
+               "an overlapping memory.copy copied from the end down (D5)"),
+    ThreadsRow("shared-memory-fill", 1, "instructions", "blocking", "memory.fill on a shared memory (D5)"),
+    ThreadsRow("unshared-atomics", 1, "instructions", "blocking", "atomics on an unshared memory, lowered plain (D3)"),
+    ThreadsRow("wait-notify-pingpong", 2, "wall-clock", "blocking", "wait/notify round trips"),
+    ThreadsRow("contended-counter", 4, "wall-clock", "published-only", "four agents on one counter"),
+    ThreadsRow("spinlock-handoff", 4, "wall-clock", "published-only", "a spinlock passed among four agents"),
+    ThreadsRow("spsc-ring", 2, "wall-clock", "blocking", "a single-producer single-consumer ring"),
+)
+# Not a row: an agent that returns at once, whose count is a column's process start (the load, the compilation, the
+# instantiation). Each single-agent row's count less it is the kernel's, as P4's counts at N less at 0 are: Wasmtime
+# compiles with Cranelift in the process, which an Isoline load does not weigh alike.
+THREADS_START = ThreadsRow("start", 1, "instructions", "start", "an agent that returns at once")
+
+
+# WAMR shares a memory only between instances of one module spawned from one parent, and only when the module
+# carries an auxiliary stack (Task 0, benchmarks/sources/threads/PROVENANCE.md): its guests define the memory the
+# others import, and the stack pointer global and the two exports WAMR looks for.
+WAMR_THREADS_IMPORT = '(import "env" "mem" (memory 1 4 shared))'
+WAMR_THREADS_MEMORY = '(memory (export "mem") 1 4 shared)'
+WAMR_THREADS_AUX_STACK = ('(global $__stack_pointer (mut i32) (i32.const 65536)) '
+                          '(global $__data_end i32 (i32.const 1024)) (global $__heap_base i32 (i32.const 65536)) '
+                          '(export "__data_end" (global $__data_end)) (export "__heap_base" (global $__heap_base))')
+
+
+def wamrThreadsText(text):
+    """A threads kernel as the WAMR column runs it: its imported memory defined and exported instead, and the
+    auxiliary stack's globals added first (no kernel has globals of its own, whose indices they would move)."""
+    if "(global" in text:
+        raise Refused("a threads kernel with globals of its own cannot take WAMR's auxiliary stack first")
+    head, separator, tail = text.replace(WAMR_THREADS_IMPORT, WAMR_THREADS_MEMORY).partition("(module")
+    if not separator:
+        raise Refused("a threads kernel without a module")
+    return f"{head}(module\n  {WAMR_THREADS_AUX_STACK}{tail}"
+
+
+@dataclasses.dataclass(frozen=True)
+class ThreadsColumn:
+    """One engine of the threads table: the tree-relative path of its runner, which speaks the threads protocol
+    and is driven as a subprocess; or, where it has none, why, which the result records instead of a figure. A
+    column whose engine needs the kernels in another shape names the rewrite of their text."""
+    name: str
+    binary: str
+    skipped: str = ""
+    built: str = ""
+    rewrite: typing.Optional[typing.Callable[[str], str]] = None
+    arguments: tuple = ()  # what follows the protocol's arguments: a participant, Wasmtime's settings
+    bar: str = ""  # the column whose figures its ratios are taken over; none for a reference column
+    machines: tuple = ()  # the hosts (platform.machine()) it runs on; every one where empty
+    rows: tuple = ()  # the rows it measures (their names); every one where empty
+
+
+ISOLINE_THREADS_RUNNER = "benchmarks/isoline-threads-runner"
+ISOLINE_THREADS_BUILT = "it is built with the tests"
+WASMTIME_THREADS_RUNNER = "wasmtime-threads-runner"
+WASMTIME_THREADS_BUILT = ("it is built only in Release trees without a sanitizer, where the Wasmtime C API is fetched "
+                          "(cmake/IsolineWasmtimeThreadsRunner.cmake)")
+ARM64_MACHINES = ("aarch64", "arm64")
+
+# The threads columns. A column without a runner is skipped with its reason, never silently. The Isoline column
+# is the fast interpreter under the build's best dispatch (isoline-threads-runner's default); the compiled
+# columns are its participants of tests/threads/CompiledFeatureSets.hpp, `compiled.llsc` on arm64 alone, where
+# taking LSE away changes the code. Their bar is Wasmtime with explicit bounds checks, as theirs are, and the
+# LL/SC column's is Wasmtime with Cranelift's has_lse off, so that both use the same instruction class (D13).
+# The -spin256 columns are the same participants with EngineConfig::parkSpin at 256 spin-wait hints instead of
+# DefaultParkSpin (none), so that a wait's spin is measured against the same bar; on the rows that wait alone
+# (THREADS_WAIT_ROWS), since no other row parks, and its cells would repeat the plain column's.
+THREADS_WAIT_ROWS = ("wait-notify-pingpong",)
+THREADS_COLUMNS = (
+    ThreadsColumn("isoline", ISOLINE_THREADS_RUNNER, built=ISOLINE_THREADS_BUILT, bar="wamr"),
+    ThreadsColumn("isoline-compiled", ISOLINE_THREADS_RUNNER, built=ISOLINE_THREADS_BUILT,
+                  arguments=("compiled",), bar="wasmtime-explicit"),
+    ThreadsColumn("isoline-compiled-llsc", ISOLINE_THREADS_RUNNER, built=ISOLINE_THREADS_BUILT,
+                  arguments=("compiled.llsc",), bar="wasmtime-explicit-nolse", machines=ARM64_MACHINES),
+    ThreadsColumn("isoline-compiled-spin256", ISOLINE_THREADS_RUNNER, built=ISOLINE_THREADS_BUILT,
+                  arguments=("compiled", "park-spin=256"), bar="wasmtime-explicit", rows=THREADS_WAIT_ROWS),
+    ThreadsColumn("isoline-compiled-llsc-spin256", ISOLINE_THREADS_RUNNER, built=ISOLINE_THREADS_BUILT,
+                  arguments=("compiled.llsc", "park-spin=256"), bar="wasmtime-explicit-nolse", machines=ARM64_MACHINES,
+                  rows=THREADS_WAIT_ROWS),
+    ThreadsColumn("wasmtime", WASMTIME_THREADS_RUNNER, built=WASMTIME_THREADS_BUILT),
+    ThreadsColumn("wasmtime-explicit", WASMTIME_THREADS_RUNNER, built=WASMTIME_THREADS_BUILT,
+                  arguments=("signals-based-traps=n",)),
+    ThreadsColumn("wasmtime-explicit-nolse", WASMTIME_THREADS_RUNNER, built=WASMTIME_THREADS_BUILT,
+                  arguments=("signals-based-traps=n", "cranelift.has_lse=false"), machines=ARM64_MACHINES),
+    ThreadsColumn("wamr", "benchmarks/wamr/wamr-threads/isoline-threads-wamr",
+                  built="it is built with ISOLINE_BENCHMARKS=ON (benchmarks/wamr, the wamr-threads variant)",
+                  rewrite=wamrThreadsText),
+)
+
+
+def threadsGuestDirectory(tree, column):
+    """Where @p column's compiled kernels are: threads-guests, or a directory of their own where it rewrites
+    them."""
+    directory = pathlib.Path(tree) / "threads-guests"
+    return directory / column.name if column.rewrite else directory
+
+
+def threadsColumnNamed(name):
+    column = next((column for column in THREADS_COLUMNS if column.name == name), None)
+    if column is None:
+        raise Refused(f"no threads column is named {name}")
+    return column
+
+
+def threadsStanding(row, column):
+    """The row's standing in @p column: a reference column's figures are published; a measured column's row
+    stands as the row does, except that a multi-agent row is published only while the column its bar is taken
+    over has no runner (D13: the interpreter's WAMR)."""
+    if not column.bar:
+        return "reference"
+    if row.agents > 1 and not threadsColumnNamed(column.bar).binary:
+        return "published-only"
+    return row.standing
+
+
+def threadsRunnerOf(column, tree, machine=None):
+    """The column's runner in @p tree on a host of @p machine (this one's by default), or why it has none:
+    (path, None) or (None, reason)."""
+    if not column.binary:
+        return None, column.skipped
+    machine = machine or platform.machine()
+    if column.machines and machine not in column.machines:
+        return None, f"it runs on {', '.join(column.machines)} only, not on {machine}"
+    path = pathlib.Path(tree) / column.binary
+    if not path.exists():
+        return None, f"{path} is not built: {column.built}"
+    return path, None
+
+
+def threadsCommand(runner, row, module, seed, out=None, core=None, arguments=()):
+    """The protocol's command line for one run of @p row's @p module, the column's @p arguments after it; under
+    callgrind (writing @p out) for a row counted by instructions, pinned to @p core where one is given (a
+    wall-clock row's agents need cores of their own, so it is never pinned to one)."""
+    command = [str(runner), str(module), str(row.agents), str(seed), str(THREADS_DEADLINE_MS), *arguments]
+    if row.metric == "instructions":
+        counter = INSTRUCTION_COUNTERS["callgrind"]
+        command = [part.format(out=out) for part in counter.command] + command
+        if core is not None:
+            command = [part.format(core=core) for part in PIN_COMMAND] + command
+    return command
+
+
+def threadsTime(output):
+    """The `time <nanoseconds>` line of a runner's answer, in seconds."""
+    for line in output.splitlines():
+        words = line.split()
+        if len(words) == 2 and words[0] == "time":
+            return int(words[1]) / 1e9
+    raise Refused("the threads runner printed no time line")
+
+
+def threadsPlan(rows, columns, tree, core=None, machine=None):
+    """Every (row, column) of a run, but a row the column does not measure (ThreadsColumn.rows): its standing,
+    metric and bar, and the command, or why the column is skipped."""
+    plan = []
+    for row in rows:
+        for column in columns:
+            if column.rows and row.name not in column.rows:
+                continue
+            runner, reason = threadsRunnerOf(column, tree, machine)
+            module = threadsGuestDirectory(tree, column) / f"{row.name}.wasm"
+            command = None
+            if runner is not None:
+                command = threadsCommand(runner, row, module, 0, "{out}", core, column.arguments)
+            plan.append({"row": row.name, "column": column.name, "agents": row.agents, "metric": row.metric,
+                         "standing": threadsStanding(row, column), "bar": column.bar or None, "skipped": reason,
+                         "command": command})
+    return plan
+
+
+def compileThreadsGuests(rows, columns, tree, execute):
+    """Compiles each row's .wat with Isoline's own text format into <tree>/threads-guests, and into a directory
+    of its own for each column that rewrites the kernels."""
+    compiler = pathlib.Path(tree) / THREADS_COMPILER
+    if not compiler.exists():
+        raise Refused(f"{compiler} is not built: the threads guests are compiled with Isoline's text format")
+    for column in (None, *(column for column in columns if column.rewrite)):
+        directory = threadsGuestDirectory(tree, column) if column else pathlib.Path(tree) / "threads-guests"
+        directory.mkdir(parents=True, exist_ok=True)
+        for row in rows:
+            source = THREADS_SOURCES / f"{row.name}.wat"
+            if column:
+                rewritten = directory / f"{row.name}.wat"
+                rewritten.write_text(column.rewrite(source.read_text()))
+                source = rewritten
+            execute([str(compiler), "compile", "features", "all", "output", str(directory / f"{row.name}.wasm"),
+                     str(source)])
+
+
+def measureThreads(plan, runs, execute, readFile):
+    """Measures every planned cell: the median wall clock of @p runs runs, or one run's instruction count. A
+    skipped cell keeps its reason. @p execute runs a command and returns its standard output; @p readFile reads
+    callgrind's out file."""
+    for cell in plan:
+        if cell["skipped"]:
+            continue
+        if cell["metric"] == "instructions":
+            with tempfile.TemporaryDirectory() as scratch:
+                out = str(pathlib.Path(scratch) / "callgrind.out")
+                execute([part.replace("{out}", out) for part in cell["command"]])
+                cell["value"] = callgrindInstructions(readFile(out))
+        else:
+            cell["value"] = statistics.median(threadsTime(execute(cell["command"])) for _ in range(runs))
+    return plan
+
+
+def threadsSelection(table, names, what):
+    """The entries of @p table named in the comma-separated @p names, every one where it is empty."""
+    if not names:
+        return table
+    wanted = names.split(",")
+    unknown = sorted(set(wanted) - {entry.name for entry in table})
+    if unknown:
+        raise Refused(f"no threads {what} is named {', '.join(unknown)}")
+    return tuple(entry for entry in table if entry.name in wanted)
+
+
+def threadsTable(passes):
+    """The table of @p passes, plans measured alike (measureThreads()): each measured cell's value in every pass,
+    a single-agent row's count less its column's start (THREADS_START); their median; and their A/A spread, the
+    gap of the fastest and slowest pass over their median. A cell with a bar has its ratio over the bar column's
+    median, the larger of the two columns' spreads, and its verdict: met where the ratio plus that spread stays below
+    1.00 (underLimit(), P4's rule, which D13 names), whatever the row's standing, which says whether the verdict
+    blocks."""
+    cells = {}
+    for plan in passes:
+        starts = {cell["column"]: cell.get("value") for cell in plan if cell["row"] == THREADS_START.name}
+        for cell in plan:
+            if cell["row"] == THREADS_START.name or "value" not in cell:
+                continue
+            value = cell["value"]
+            if cell["metric"] == "instructions":
+                if starts.get(cell["column"]) is None:
+                    raise Refused(f"{cell['column']} has no start to take from its instruction counts")
+                value -= starts[cell["column"]]
+            fields = ("row", "column", "agents", "metric", "standing", "bar")
+            entry = cells.setdefault((cell["row"], cell["column"]),
+                                     {key: cell[key] for key in fields} | {"passes": []})
+            entry["passes"].append(value)
+    for entry in cells.values():
+        entry["value"] = statistics.median(entry["passes"])
+        entry["spread"] = (max(entry["passes"]) - min(entry["passes"])) / entry["value"] if entry["value"] else 0.0
+    for entry in cells.values():
+        denominator = cells.get((entry["row"], entry["bar"]))
+        if not entry["bar"] or not denominator or not denominator["value"]:
+            continue
+        entry["ratio"] = entry["value"] / denominator["value"]
+        entry["barSpread"] = max(entry["spread"], denominator["spread"])
+        entry["met"] = underLimit(entry["ratio"], entry["barSpread"], 1.0)
+    return list(cells.values())
+
+
+def commandThreads(arguments):
+    rows = threadsSelection(THREADS_ROWS, arguments.rows, "row")
+    if any(row.metric == "instructions" for row in rows):
+        rows = (THREADS_START, *rows)
+    columns = threadsSelection(THREADS_COLUMNS, arguments.columns, "column")
+    plan = threadsPlan(rows, columns, arguments.tree, arguments.core)
+    if arguments.dry_run:
+        for cell in plan:
+            what = cell["skipped"] and f"skipped: {cell['skipped']}" or shlex.join(cell["command"])
+            print(f"{cell['row']} | {cell['column']} | {cell['metric']} | {cell['standing']} | {what}")
+        return 0
+
+    def execute(command):
+        return subprocess.run(command, check=True, capture_output=True, text=True).stdout
+
+    compileThreadsGuests(rows, columns, arguments.tree, execute)
+    passes = [measureThreads(copy.deepcopy(plan), arguments.runs, execute, lambda path: pathlib.Path(path).read_text())
+              for _ in range(arguments.passes)]
+    table = threadsTable(passes)
+    pathlib.Path(arguments.json).parent.mkdir(parents=True, exist_ok=True)
+    pathlib.Path(arguments.json).write_text(json.dumps({"threads": table, "passes": passes}, indent=2) + "\n")
+    for entry in table:
+        verdict = ""
+        if "ratio" in entry:
+            verdict = f" | {entry['ratio']:.3f} over {entry['bar']} (spread {entry['barSpread']:.1%}): " \
+                      f"{'met' if entry['met'] else 'MISSED'}"
+        print(f"{entry['row']} | {entry['column']} | {entry['standing']} | {entry['value']:.6g}{verdict}")
+    return 0
+
+
+# What a typed call has to beat: what Wasmtime's own typed call makes.
+HOST_CALLS_AGAINST = "wasmtime-unchecked"
+
+
+class HostCallRow(typing.NamedTuple):
+    """A row of the host call benchmark (docs/design/typed-host-calls.md): a kind of call one of its runners times."""
+
+    name: str     # The row's name.
+    runner: str   # The runner's path in the Release tree.
+    kind: str     # The runner's first argument.
+    blocking: bool = False  # Whether the row has to beat the one it is held against; the others are published.
+    against: str = HOST_CALLS_AGAINST  # The row its ratio is over: Wasmtime's call of the same signature.
+
+
+# The signatures published beside (i32) -> i32: ShapesModule's exports (benchmarks/CallGuest.hpp).
+HOST_CALL_SHAPES = ("none", "mixed", "swap", "vector")
+HOST_CALL_ROWS = (
+    HostCallRow("isoline-checked", "benchmarks/isoline-calls-runner", "checked"),
+    HostCallRow("isoline-typed", "benchmarks/isoline-calls-runner", "typed", blocking=True),
+    HostCallRow("isoline-typed-thread", "benchmarks/isoline-calls-runner", "typed-thread", blocking=True),
+    *(HostCallRow(f"isoline-typed-{shape}", "benchmarks/isoline-calls-runner", f"typed-{shape}",
+                  against=f"wasmtime-unchecked-{shape}") for shape in HOST_CALL_SHAPES),
+    HostCallRow("isoline-thread-key", "benchmarks/isoline-calls-runner", "thread-key"),
+    HostCallRow("isoline-float-control", "benchmarks/isoline-calls-runner", "float-control"),
+    HostCallRow("wasmtime-checked", "wasmtime-calls-runner", "checked"),
+    HostCallRow("wasmtime-unchecked", "wasmtime-calls-runner", "unchecked"),
+    *(HostCallRow(f"wasmtime-unchecked-{shape}", "wasmtime-calls-runner", f"unchecked-{shape}",
+                  against=f"wasmtime-unchecked-{shape}") for shape in HOST_CALL_SHAPES),
+)
+
+
+def measureHostCalls(rows, tree, calls, rounds, executor, pin=()):
+    """The nanoseconds per call of every row, by its runner's clock: two series of @p rounds rounds, each running
+    every row once in turn, as measureCalls() does. {row: {"samples", "per_call" (the median), "aa_spread", "ratio"
+    (over the row it is held against), "met" (a blocking row's: ratio + the larger spread of the two < BAR)}}."""
+    series = {row.name: ([], []) for row in rows}
+    for index in range(2 * rounds):
+        for row in rows:
+            output = executor.run([*pin, str(pathlib.Path(tree) / row.runner), row.kind, str(calls)])
+            kind, nanoseconds, checksum = output.split()
+            # Each call returns its argument, the last result plus one: any other sum ran something else.
+            if kind != row.kind or int(checksum) != calls:
+                raise Refused(f"{row.name} printed {output.strip()!r}, not {calls} calls of {row.kind}")
+            series[row.name][index // rounds].append(float(nanoseconds))
+    table = {name: {"samples": first + repeat, "per_call": statistics.median(first + repeat),
+                    "aa_spread": aaSpread(statistics.median(first), statistics.median(repeat))}
+             for name, (first, repeat) in series.items()}
+    for row in rows:
+        cell = table[row.name]
+        against = table[row.against]
+        cell["against"] = row.against
+        cell["ratio"] = cell["per_call"] / against["per_call"]
+        if row.blocking:
+            cell["met"] = cell["ratio"] + max(cell["aa_spread"], against["aa_spread"]) < BAR
+    return table
+
+
+# What a typed host function has to beat: Wasmtime's fastest host function a C++ embedder can make,
+# wasmtime_func_new_unchecked(). The guest loops over calls of its import (benchmarks/CallGuest.hpp).
+GUEST_CALLS_AGAINST = "wasmtime-guest-unchecked"
+# The guest-to-host signatures published beside (i32) -> i32: GuestShapesText's imports (benchmarks/CallGuest.hpp),
+# the context one a context callable reading the caller's memory.
+GUEST_CALL_SHAPES = ("none", "mixed", "swap", "vector", "context")
+GUEST_CALL_ROWS = (
+    HostCallRow("isoline-guest-generic", "benchmarks/isoline-calls-runner", "guest-generic", against=GUEST_CALLS_AGAINST),
+    # A typed leaf host function, called natively (docs/design/typed-host-functions.md): held to the bar.
+    HostCallRow("isoline-guest-typed", "benchmarks/isoline-calls-runner", "guest-typed", blocking=True,
+                against=GUEST_CALLS_AGAINST),
+    # The floor (docs/design/typed-host-functions.md): the same loop in C++, through a function pointer.
+    HostCallRow("isoline-guest-floor", "benchmarks/isoline-calls-runner", "guest-floor", against=GUEST_CALLS_AGAINST),
+    HostCallRow(GUEST_CALLS_AGAINST, "wasmtime-calls-runner", "guest-unchecked", against=GUEST_CALLS_AGAINST),
+    # The other signatures, each held to the bar against Wasmtime's of the same signature (GuestShapesText):
+    # every row must beat it (the owner's rule of #385).
+    *(HostCallRow(f"isoline-guest-typed-{shape}", "benchmarks/isoline-calls-runner", f"guest-typed-{shape}",
+                  blocking=True, against=f"wasmtime-guest-unchecked-{shape}") for shape in GUEST_CALL_SHAPES),
+    *(HostCallRow(f"wasmtime-guest-unchecked-{shape}", "wasmtime-calls-runner", f"guest-unchecked-{shape}",
+                  against=f"wasmtime-guest-unchecked-{shape}") for shape in GUEST_CALL_SHAPES),
+)
+
+
+class CallBenchmark(typing.NamedTuple):
+    """A call benchmark's command: its rows, timed by measureHostCalls(), and where its table goes."""
+
+    command: str  # The subcommand.
+    help: str     # Its help line.
+    rows: tuple   # Its HostCallRows.
+    key: str      # The JSON key its table is written under.
+
+
+CALL_BENCHMARKS = (
+    CallBenchmark("host-calls", "one host→guest call, Isoline's and Wasmtime's C API's", HOST_CALL_ROWS, "host_calls"),
+    CallBenchmark("guest-calls", "one guest→host call, Isoline's, Wasmtime's C API's and a native call's",
+                  GUEST_CALL_ROWS, "guest_calls"),
+)
+
+
+def commandCallBenchmark(benchmarkRow, arguments):
+    """@p benchmarkRow's table, printed and written to --json."""
+    pin = [part.format(core=arguments.core) for part in PIN_COMMAND] if arguments.core is not None else []
+    table = measureHostCalls(benchmarkRow.rows, arguments.tree, arguments.calls, arguments.rounds, ProcessExecutor(), pin)
+    for name, cell in table.items():
+        verdict = "" if "met" not in cell else f": {'met' if cell['met'] else 'MISSED'}"
+        print(f"{name}: {cell['per_call']:.2f} ns, {cell['ratio']:.3f} of {cell['against']}"
+              f" (A/A {cell['aa_spread']:.1%}){verdict}")
+    path = pathlib.Path(arguments.json)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({benchmarkRow.key: table, "calls": arguments.calls}, indent=2) + "\n")
+    return 0
+
+
+def cellsOption(command, what):
+    """Adds --cells, a cell gate by name (CELL_GATES), to @p command, saying @p what it does there."""
+    command.add_argument("--cells", default="", choices=["", *(gate.name for gate in CELL_GATES)], help=what)
+
+
+def cellCountsOption(command):
+    """Adds --instructions, the instruction counts of a cell gate (`instructions --cells GATE --json`), to
+    @p command: the measurement its cells are decided by (CELL_METRICS), the wall clock of --json published beside
+    them."""
+    command.add_argument("--instructions", default="", help="with --cells: the cells' instruction counts, as "
+                         "`instructions --cells GATE --json` wrote them; a missing file leaves the cells unmeasured")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1771,6 +2759,7 @@ def main(argv=None):
         command.add_argument("--guests", default="", help="guests by name, file or group (default: every default "
                              "group's, GUEST_GROUPS)")
         command.add_argument("--tree", action="append", help="BUILD=DIR: take BUILD's binaries from DIR")
+        cellsOption(command, "a cell gate's rows and cells, where --runners and --guests name none")
 
     run = commands.add_parser("run", help="time the runners")
     common(run)
@@ -1796,6 +2785,13 @@ def main(argv=None):
                        help="the core each call's process is pinned to, as run pins it (default: none)")
     calls.add_argument("--json", default=str(DEFAULT_JSON), help="adds the rows to this benchmark.json, or writes it")
 
+    faults = commands.add_parser("faults", help="the first fault's latency per compiled runner, a cold row")
+    common(faults)
+    faults.add_argument("--rounds", type=int, default=FIRST_FAULT_ROUNDS,
+                        help="the interleaved rounds, a process per runner each (default: %(default)s)")
+    faults.add_argument("--core", type=int, default=None, help="the core each process is pinned to (default: none)")
+    faults.add_argument("--json", default=str(DEFAULT_JSON), help="adds the row to this benchmark.json, or writes it")
+
     instructions = commands.add_parser("instructions", help="valgrind instruction counts of isoline-benchmark")
     common(instructions)
     instructions.add_argument("--jobs", type=int, default=os.cpu_count() or 1,
@@ -1804,6 +2800,8 @@ def main(argv=None):
     mode.add_argument("--update", action="store_true")
     mode.add_argument("--compare", action="store_true")
     mode.add_argument("--matrix", action="store_true")
+    mode.add_argument("--json", default="", help="write the counts, with the machine, to this file (a cell gate's "
+                      "instruction counts, which `gate --cells GATE --instructions` decides by), not the baseline")
 
     merge = commands.add_parser("merge", help="splice re-measured guests into a run, its bar and A/A again")
     merge.add_argument("base", help="the run's benchmark.json")
@@ -1817,11 +2815,39 @@ def main(argv=None):
     report = commands.add_parser("report", help="write docs/performance.md from a benchmark.json")
     report.add_argument("--json", default=str(DEFAULT_JSON))
     report.add_argument("--doc", default=str(DEFAULT_DOC))
+    cellsOption(report, "the cell gate's report, into its own block of --doc")
+    cellCountsOption(report)
+
+    gate = commands.add_parser("gate", help="exit non-zero unless every blocking engine bar of a benchmark.json is met")
+    gate.add_argument("--json", default=str(DEFAULT_JSON))
+    cellsOption(gate, "gate the cells of this cell gate instead of the engine bars")
+    cellCountsOption(gate)
+
+    threads = commands.add_parser("threads", help="the threads kernels (D14) through their protocol runners")
+    threads.add_argument("--rows", default="", help="the rows by name (default: every one)")
+    threads.add_argument("--columns", default="", help="the columns by name (default: every one)")
+    threads.add_argument("--runs", type=int, default=10, help="runs per wall-clock cell, whose median is taken")
+    threads.add_argument("--passes", type=int, default=2, help="passes of the whole plan, whose spread is the A/A")
+    threads.add_argument("--tree", default=str(THREADS_DEFAULT_TREE), help="the Release tree with the runners")
+    threads.add_argument("--core", type=int, default=None, help="the core callgrind's runs are pinned to")
+    threads.add_argument("--dry-run", action="store_true", help="print every cell's command or skip, run nothing")
+    threads.add_argument("--json", default=str(ROOT / "out" / "benchmark-threads.json"))
+
+    for benchmarkRow in CALL_BENCHMARKS:
+        callCommand = commands.add_parser(benchmarkRow.command, help=benchmarkRow.help)
+        callCommand.add_argument("--rounds", type=int, default=15, help="the rounds of each of the two series")
+        callCommand.add_argument("--calls", type=int, default=3_000_000, help="the calls a process times")
+        callCommand.add_argument("--core", type=int, default=None,
+                                 help="the core each process is pinned to (default: none)")
+        callCommand.add_argument("--tree", default=str(THREADS_DEFAULT_TREE),
+                                 help="the Release tree with both calls runners (ISOLINE_BENCHMARKS=ON)")
+        callCommand.add_argument("--json", default=str(ROOT / "out" / f"benchmark-{benchmarkRow.command}.json"))
 
     arguments = parser.parse_args(argv)
-    handlers = {"build": commandBuild, "run": commandRun, "calls": commandCalls,
-                "instructions": commandInstructions, "merge": commandMerge, "report": commandReport,
-                "combine": commandCombine}
+    handlers = {"gate": commandGate, "build": commandBuild, "run": commandRun, "calls": commandCalls,
+                "faults": commandFaults, "instructions": commandInstructions, "merge": commandMerge, "report": commandReport,
+                "combine": commandCombine, "threads": commandThreads,
+                **{row.command: functools.partial(commandCallBenchmark, row) for row in CALL_BENCHMARKS}}
     try:
         return handlers[arguments.command](arguments)
     except Refused as refusal:

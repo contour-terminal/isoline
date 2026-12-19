@@ -20,7 +20,7 @@ namespace isoline::component::canonical
 /// @param memorySize The memory's size.
 /// @return OutOfBounds, naming the three.
 /// @throws std::bad_alloc When the trap's message cannot be stored.
-[[nodiscard]] Trap outOfBounds(uint32_t address, uint64_t length, uint64_t memorySize);
+[[nodiscard]] Trap outOfBounds(uint64_t address, uint64_t length, uint64_t memorySize);
 
 /// checkRange()'s failing side, out of line: for a range checkRange() does not admit (its caller's
 /// precondition), the alignment's precondition (checked: a power of two), then the trap.
@@ -30,7 +30,7 @@ namespace isoline::component::canonical
 /// @param memorySize The memory's size.
 /// @return UnalignedPointer, or OutOfBounds; alignment is checked first.
 /// @throws std::bad_alloc When the trap's message cannot be stored.
-[[nodiscard]] std::expected<void, Trap> rangeTrap(uint32_t address,
+[[nodiscard]] std::expected<void, Trap> rangeTrap(uint64_t address,
                                                   uint64_t length,
                                                   uint32_t alignment,
                                                   uint64_t memorySize);
@@ -44,7 +44,7 @@ namespace isoline::component::canonical
 /// @param memorySize The memory's size.
 /// @return Nothing, or UnalignedPointer, or OutOfBounds; alignment is checked first.
 /// @throws std::bad_alloc When the trap's message cannot be stored.
-[[nodiscard]] inline std::expected<void, Trap> checkRange(uint32_t address,
+[[nodiscard]] inline std::expected<void, Trap> checkRange(uint64_t address,
                                                           uint64_t length,
                                                           uint32_t alignment,
                                                           uint64_t memorySize)
@@ -74,7 +74,7 @@ class IGuestMemoryAccess
     /// @param out Receives the bytes.
     /// @return Nothing, or OutOfBounds when a byte lies past the memory's end (nothing copied).
     /// @throws std::bad_alloc When the trap's message cannot be stored.
-    [[nodiscard]] ISOLINE_ALWAYS_INLINE std::expected<void, Trap> read(uint32_t address,
+    [[nodiscard]] ISOLINE_ALWAYS_INLINE std::expected<void, Trap> read(uint64_t address,
                                                                        std::span<std::byte> out)
     {
         if (_view.empty())
@@ -90,7 +90,7 @@ class IGuestMemoryAccess
     /// @param bytes The bytes.
     /// @return Nothing, or OutOfBounds when a byte lies past the memory's end (nothing written).
     /// @throws std::bad_alloc When the trap's message cannot be stored.
-    [[nodiscard]] ISOLINE_ALWAYS_INLINE std::expected<void, Trap> write(uint32_t address,
+    [[nodiscard]] ISOLINE_ALWAYS_INLINE std::expected<void, Trap> write(uint64_t address,
                                                                         std::span<std::byte const> bytes)
     {
         if (_view.empty())
@@ -118,10 +118,10 @@ class IGuestMemoryAccess
     /// @return The block's address; or a trap: the guest's, CannotLeave, UnalignedPointer or OutOfBounds
     ///         for a misaligned, out-of-bounds or wrapping result, CannotEnter when the store locked
     ///         down meanwhile.
-    [[nodiscard]] virtual std::expected<uint32_t, Trap> reallocate(uint32_t old,
-                                                                   uint32_t oldSize,
-                                                                   uint32_t alignment,
-                                                                   uint32_t newSize) = 0;
+    [[nodiscard]] virtual std::expected<uint64_t, Trap> reallocate(uint64_t old,
+                                                                   uint64_t oldSize,
+                                                                   uint64_t alignment,
+                                                                   uint64_t newSize) = 0;
 
     /// Polls the store (Store::poll(), PollSite::HostBulk) for one api::BulkPollBytes granule of host
     /// work: lifting and lowering call it after every api::BulkPollBytes bytes they copy.
@@ -140,11 +140,11 @@ class IGuestMemoryAccess
     IGuestMemoryAccess& operator=(IGuestMemoryAccess&&) = default;
 
     /// read() without a view.
-    [[nodiscard]] virtual std::expected<void, Trap> readAccess(uint32_t address,
+    [[nodiscard]] virtual std::expected<void, Trap> readAccess(uint64_t address,
                                                                std::span<std::byte> out) = 0;
 
     /// write() without a view.
-    [[nodiscard]] virtual std::expected<void, Trap> writeAccess(uint32_t address,
+    [[nodiscard]] virtual std::expected<void, Trap> writeAccess(uint64_t address,
                                                                 std::span<std::byte const> bytes) = 0;
 
     /// size() without a view, asked afresh each time.
@@ -172,7 +172,7 @@ class IGuestMemoryAccess
 /// @param newSize The size wanted.
 /// @return The block's address; or the trap of the call, UnalignedPointer, or OutOfBounds.
 /// @throws std::bad_alloc When a trap's message cannot be stored.
-[[nodiscard]] ISOLINE_HOT std::expected<uint32_t, Trap> reallocate(
-    IGuestMemoryAccess& memory, uint32_t old, uint32_t oldSize, uint32_t alignment, uint32_t newSize);
+[[nodiscard]] ISOLINE_HOT std::expected<uint64_t, Trap> reallocate(
+    IGuestMemoryAccess& memory, uint64_t old, uint64_t oldSize, uint32_t alignment, uint64_t newSize);
 
 } // namespace isoline::component::canonical

@@ -19,6 +19,7 @@
 #include <format>
 #include <limits>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -85,6 +86,17 @@ template <std::size_t... Sizes>
             result[next++] = kind;
     };
     (append(parts), ...);
+    return result;
+}
+
+/// @p part, @p Count times over: a fixed-length list's flattening (definitions.py's flatten_type of
+/// `list<T, N>`).
+template <std::size_t Count, std::size_t Size>
+[[nodiscard]] consteval auto repeated(std::array<CoreValueKind, Size> const& part) noexcept
+{
+    auto result = std::array<CoreValueKind, Count * Size> {};
+    for (auto const index: std::views::iota(std::size_t { 0 }, result.size()))
+        result[index] = part[index % Size];
     return result;
 }
 
@@ -451,6 +463,16 @@ inline void putLittleEndian(std::span<std::byte> bytes, uint64_t bits) noexcept
     }
 }
 
+/// An address or a length the direct route got back from the canonical layer: the route runs only with a
+/// 32-bit memory (runtime::directPlanOf()), whose `realloc` returns an i32, so it fits 32 bits (checked).
+/// @param value The address or the length.
+/// @return It, narrowed.
+[[nodiscard]] inline uint32_t narrowed(uint64_t value) noexcept
+{
+    Require(value <= std::numeric_limits<uint32_t>::max());
+    return static_cast<uint32_t>(value);
+}
+
 /// A block of @p bytes at @p alignment from the lowering side's `realloc`, checked: definitions.py's
 /// store_list_into_range's and lower_flat_values' allocation. A size past any 32-bit memory traps first.
 [[nodiscard]] inline std::expected<uint32_t, Trap> allocate(Lowering& lowering,
@@ -464,7 +486,7 @@ inline void putLittleEndian(std::span<std::byte> bytes, uint64_t bits) noexcept
             canonical::TrapCode::OutOfBounds,
             std::format("a list of {} bytes, more than any 32-bit memory holds", bytes)) };
     // uncovered-end(list-bytes)
-    return canonical::reallocate(*lowering.context.memory, 0, 0, alignment, static_cast<uint32_t>(bytes));
+    return canonical::reallocate(*lowering.context.memory, 0, 0, alignment, bytes).transform(narrowed);
 }
 
 /// Writes @p bytes at @p address, then counts them for the polls: a block's elements or a tuple a lowering
@@ -522,13 +544,18 @@ inline void putLittleEndian(std::span<std::byte> bytes, uint64_t bits) noexcept
         auto const block = canonical::reallocate(*lowering.context.memory, 0, 0, 1, size);
         if (!block)
             return std::unexpected { block.error() };
-        return writeBlock(lowering, *block, bytes).transform([&] { return std::pair { *block, size }; });
+        return writeBlock(lowering, narrowed(*block), bytes).transform([&] {
+            return std::pair { narrowed(*block), size };
+        });
     }
     return canonical::storeValidString(
-        lowering.context,
-        canonical::StringValue { .bytes = bytes,
-                                 .encoding = canonical::StringEncoding::Utf8,
-                                 .taggedCodeUnits = static_cast<uint32_t>(bytes.size()) });
+               lowering.context,
+               canonical::StringValue { .bytes = bytes,
+                                        .encoding = canonical::StringEncoding::Utf8,
+                                        .taggedCodeUnits = static_cast<uint32_t>(bytes.size()) })
+        .transform([](std::pair<uint64_t, uint64_t> stored) {
+            return std::pair { narrowed(stored.first), narrowed(stored.second) };
+        });
 }
 
 /// Lifts the string at @p address of @p taggedCodeUnits (load_string), checked before anything is allocated

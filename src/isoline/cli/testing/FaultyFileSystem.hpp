@@ -34,7 +34,6 @@ enum class Fault : uint8_t
     SyncFileThrows, ///< syncFile() throws std::runtime_error, as a broken host might.
     ReplaceFile,    ///< replaceFile() fails.
     SyncDirectory,  ///< syncDirectory() fails.
-    OpenRead,       ///< openRead() fails.
     Remove,         ///< remove() fails.
 };
 
@@ -94,8 +93,6 @@ class FaultyFileSystem final: public core::platform::FileSystem
     [[nodiscard]] std::expected<std::unique_ptr<std::istream>, std::string> openRead(
         std::filesystem::path const& path) const override
     {
-        if (_faults.contains(Fault::OpenRead))
-            return refuse("openRead");
         return _inner.openRead(path);
     }
     [[nodiscard]] std::expected<std::unique_ptr<std::ostream>, std::string> openWrite(

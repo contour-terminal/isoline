@@ -5,6 +5,10 @@ worked examples (`TerminalSession`, `Renderer`, `WrapPending`, …) name types i
 (<https://github.com/contour-terminal/contour>). The rules apply to Isoline unchanged.
 
 - Prefer C++23: `constexpr`, `std::ranges`, `std::format`, `std::expected`, structured bindings
+- …but only the C++23 range adaptors every supported standard library has: Apple's libc++ (the macOS lane)
+  lacks `views::chunk`, `enumerate`, `stride`, `slide`, `adjacent`, `pairwise`, `zip_transform`,
+  `cartesian_product` and `as_const`. Use `core::views::enumerate` and `std::views::iota`; the `lint` label's
+  `check-portable-ranges` (`scripts/check-portable-ranges.py`) holds the list and its replacements.
 - C-style loops are forbidden; use range-based for loops exclusively
 - Use `std::views::iota` and other views for generating and transforming ranges
 - Use `std::span` for passing arrays and contiguous sequences
@@ -32,6 +36,10 @@ worked examples (`TerminalSession`, `Renderer`, `WrapPending`, …) name types i
 - Use smart pointers for ownership; do not use raw owning pointers
 - Do not introduce new third-party dependencies without strong justification
 - Do not suppress clang-tidy warnings with `NOLINT` comments; fix the underlying issue
+- **No `thread_local` in fiber-reachable code** (D7 of docs/design/p12-component-model-async.md): a fiber may
+  resume on another OS thread. `scripts/check-thread-local.py` enforces it, and holds the fiber switch sites (every
+  call that switches, `Fiber::suspend()` and `Fiber::resume()` included) to the few `noinline` functions it lists,
+  with no `errno` read after their switch and no `JitWriteScope` in them.
 
 ## Design Patterns & Principles
 
@@ -250,9 +258,10 @@ offline `ctest` need none of them.
 - `scripts/` — the tooling around the build (tool pins, spec-test import, coverage ratchet, README
   badges, the C++ module export lint).
 - `vendor/core-cpp/` — [core-cpp](https://github.com/contour-terminal/core-cpp), the shared C++23
-  foundation of the Contour Terminal projects, as a verbatim copy of tag v0.24.0 (the tag Contour
-  vendors; the two move in lockstep). When a parent project already defines `core::base`, Isoline
-  uses the parent's core-cpp instead.
+  foundation of the Contour Terminal projects, as a verbatim copy of commit edc1f2a on its `master`: tag
+  v0.25.1 plus hardware SHA-256 (core-cpp#113), which the AOT cache's hashing needs (#56) (Contour vendors
+  core-cpp too, and follows on its next re-vendor). When a parent project already defines
+  `core::base`, Isoline uses the parent's core-cpp instead.
 
 **Never edit `vendor/core-cpp`.** It is checked byte for byte against its `MANIFEST`:
 
@@ -289,3 +298,4 @@ A defect there is fixed in core-cpp, released, and re-vendored with `MODE=sync` 
 - Format C++ with `clang-format` (version 22, as CI uses) after every change.
 - Commits: a Conventional Commits subject; the message ends with a `Signed-off-by:` line.
 - Changes land with tests, and the build stays clean under `-Werror` and clang-tidy.
+- Agent sessions coordinate through GitHub alone, by [docs/agent-protocol.md](docs/agent-protocol.md): read it first.

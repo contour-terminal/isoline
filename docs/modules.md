@@ -81,7 +81,8 @@ The module lanes of `.github/workflows/build.yml`, one matrix row per toolchain:
 
 | Lane | Row | Compiler | Standard library | Build | Tests | `import std;` |
 |---|---|---|---|---|---|---|
-| `linux-clang-modules` | `clang-22-asan` | Clang 22 | libstdc++ 14 | Debug, ASan, clang-tidy | modules, lint, install | not expected |
+| `linux-clang-modules` | `clang-22-asan` | Clang 22 | libstdc++ 14 | Debug, ASan | modules, lint, install | not expected |
+| `linux-clang-modules` | `clang-22-tidy` | Clang 22 | libstdc++ 14 | Debug, ASan, clang-tidy, module units only | `clang-tidy-*` | not expected |
 | `linux-clang-modules` | `clang-22-libc++-install` | Clang 22 | libc++ 22 | Release | all | expected |
 | `linux-clang-modules` | `clang-floor` | Clang 19.1.0, Ninja 1.11.1 | libstdc++ 14 | Release | all | not expected |
 | `linux-gcc-modules` | `gcc-modules` | GCC 15.2 | libstdc++ 15 | Debug | all | expected |
@@ -352,7 +353,7 @@ machinery:
 | Module | Namespace | Library | `IMPORTS` | Note |
 |---|---|---|---|---|
 | `isoline.text` | `isoline::text` | the text format (`isoline::text`, installed already) | `isoline` | its library is installed as component `text`; the module row is still to come |
-| `isoline.cache` | `isoline::cache` | the ahead-of-time compilation cache (P8) | `isoline` | |
+| `isoline.cache` | `isoline::cache` | the ahead-of-time compilation cache (`isoline::cache`, installed already) | none | its library is installed as component `cache`, and is engine-free: it links core-cpp alone, so its module imports nothing of `isoline`; the module row is still to come |
 | `isoline.component` | `isoline::component` | the component model (P11, P12) | `isoline` | |
 | `isoline.wasi` | `isoline::wasi` | WASI 0.3 (P14) | to be decided, likely `isoline.component` | its binding headers are generated from WIT, so `--write` regenerates the purview after each regeneration of them |
 

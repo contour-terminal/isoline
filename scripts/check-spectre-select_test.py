@@ -2,9 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """The Spectre select check's decisions, on disassembly fixtures: no compiler or object needed."""
 
+import contextlib
 import importlib.util
+import io
 import pathlib
 import sys
+import types
 import unittest
 
 _spec = importlib.util.spec_from_file_location(
@@ -41,6 +44,43 @@ class SpectreSelectTest(unittest.TestCase):
     def test_checked_rows_are_the_memory_families_loads_and_stores_and_the_bulk_operations(self):
         self.assertEqual(check.checkedOperations(OPERATIONS),
                          [(1, "I32Load"), (2, "I32Store"), (4, "MemoryFill"), (5, "TableGet"), (6, "CallIndirect")])
+
+    def test_the_inline_atomic_rows_are_generated_from_their_table(self):
+        operations = OPERATIONS + (
+            "#define ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTHS(Sharing, Prefix, Immediates, Stem, Text, Suffix) \\\n"
+            "    ISOLINE_INTERPRETER_OPERATION( \\\n"
+            "        Sharing##Stem##8, Prefix Text \"8\" Suffix, Special, 1, Immediates, InlineAtomics, Unforwardable) \\\n"
+            "    ISOLINE_INTERPRETER_OPERATION( \\\n"
+            "        Sharing##Stem##64, Prefix Text \"64\" Suffix, Special, 1, Immediates, InlineAtomics, Unforwardable)\n"
+            "#define ISOLINE_INTERPRETER_INLINE_ATOMIC(Operation, Stem, Text, Suffix) \\\n"
+            "    ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTHS(Atomic, \"atomic.\", 1, Stem, Text, Suffix) \\\n"
+            "    ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTHS(Shared, \"shared.\", 2, Stem, Text, Suffix)\n"
+            "#include <isoline/interpreter/InlineAtomics.def>\n"
+            "ISOLINE_INTERPRETER_OPERATION(MemoryFill2, \"memory.fill2\", Bulk, 3, 1, Variable, Unforwardable)\n")
+        inlineAtomics = ('ISOLINE_INTERPRETER_INLINE_ATOMIC(Load, Load, "load", "")\n'
+                         'ISOLINE_INTERPRETER_INLINE_ATOMIC(Exchange, Xchg, "rmw", ".xchg")\n')
+        self.assertEqual(check.checkedOperations(operations, inlineAtomics)[5:],
+                         [(7, "AtomicLoad8"), (8, "AtomicLoad64"), (9, "SharedLoad8"), (10, "SharedLoad64"),
+                          (11, "AtomicXchg8"), (12, "AtomicXchg64"), (13, "SharedXchg8"), (14, "SharedXchg64"),
+                          (15, "MemoryFill2")])
+
+    def test_every_access_through_a_loaded_base_must_be_masked(self):
+        # A shared row's base is loaded through the context (rdx), and the mask (r11) is added to it: one masked
+        # access proves nothing of a second, through a copy of that base and the guest's own address (r10).
+        masked = ("  10:\tmov    0x8(%rdx),%rax\n  14:\tmov    0x10(%rax),%r9\n  18:\tmov    %r9,%r8\n"
+                  "  1b:\tmov    (%rsi),%r10\n  1e:\tmov    %r10,%r11\n  21:\tsar    $0x3f,%r11\n"
+                  "  25:\tand    %r10,%r11\n  28:\tadd    %r11,%r9\n  2b:\txchg   %eax,(%r9)\n")
+        sections = {check.handlerSection(1): masked + "  2e:\tjmp    *%rax\n"}
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "SharedXchg32")]), [])
+        sections = {check.handlerSection(1): masked + "  2e:\tmov    (%r8,%r10,1),%ecx\n  32:\tjmp    *%rax\n"}
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "SharedXchg32")]),
+                         ["SharedXchg32: an access through the memory's base no sign select masks, at "
+                          "2e: mov (%r8,%r10,1), %ecx"])
+        # A row whose mask offsets no loaded base proves nothing of the accesses through one.
+        unbased = masked.replace("  28:\tadd    %r11,%r9\n  2b:\txchg   %eax,(%r9)\n", "  28:\txchg   %eax,(%r11)\n")
+        sections = {check.handlerSection(1): unbased + "  2e:\tjmp    *%rax\n"}
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "SharedXchg32")]),
+                         ["SharedXchg32: no loaded base the mask offsets: its accesses through it are not proven"])
 
     def test_a_handler_without_a_select_is_refused(self):
         sections = {check.handlerSection(1): SELECTING, check.handlerSection(2): BRANCHING}
@@ -85,18 +125,34 @@ class SpectreSelectTest(unittest.TestCase):
         self.assertEqual(check.TRACE_BUDGET, 24000)
 
     def test_every_access_function_instantiation_is_checked(self):
-        # accessMemory<Id>(state, base, size, offset, lane): the base is its second argument, rsi.
-        masked = ".text._ZN7isoline11interpreter12accessMemoryILNS0_11OperationIdE5EEENS0_4FlowE"
-        unmasked = ".text._ZN7isoline11interpreter12accessMemoryILNS0_11OperationIdE6EEENS0_4FlowE"
-        sections = {masked: "  10:\tcmovns %r10,%r14\n  14:\tmov    (%rsi,%r14,1),%eax\n  18:\tret\n",
-                    unmasked: "  10:\tcmovns %r10,%r14\n  14:\tmov    (%rsi,%rdx,1),%eax\n  18:\tret\n"}
+        # accessMemory<Id, Bytes>(state, base, size, offset, lane): the base is its second argument, rsi.
+        prefix = ".text._ZN7isoline11interpreter12accessMemoryILNS0_11OperationIdE"
+        masked = prefix + "5ENS0_10PlainBytesEEENS0_4FlowE"
+        unmasked = prefix + "6ENS0_10PlainBytesEEENS0_4FlowE"
+        shared = prefix + "5ENS0_11SharedBytesEEENS0_4FlowE"
+        maskedCode = "  10:\tcmovns %r10,%r14\n  14:\tmov    (%rsi,%r14,1),%eax\n  18:\tret\n"
+        unmaskedCode = "  10:\tcmovns %r10,%r14\n  14:\tmov    (%rsi,%rdx,1),%eax\n  18:\tret\n"
+        sections = {masked: maskedCode, unmasked: unmaskedCode, shared: maskedCode}
         problems, checked = check.functionFindings(lambda section: sections.get(section, ""), set(sections))
-        self.assertEqual(checked, 2)
+        self.assertEqual(checked, 3)
         self.assertEqual(len(problems), 2)
         self.assertTrue(all(problem.startswith(unmasked[len(".text."):]) for problem in problems))
-        # None at all is a finding: the rows would go unchecked.
+        # A shared memory's access unmasked is a finding like an unshared one's.
+        sections[shared] = unmaskedCode
+        problems, checked = check.functionFindings(lambda section: sections.get(section, ""), set(sections))
+        self.assertEqual(len([problem for problem in problems if problem.startswith(shared[len(".text."):])]), 2)
+        # A kind with no instantiation is a finding: its table's rows would go unchecked.
+        sections = {masked: maskedCode}
+        problems, checked = check.functionFindings(lambda section: sections.get(section, ""), set(sections))
+        self.assertEqual((problems, checked), (["accessMemory<SharedBytes>: no instantiation in the objects"], 1))
+        # So is an instantiation of a kind not listed, and none at all is a finding of every kind.
+        other = prefix + "5ENS0_10OtherBytesEEENS0_4FlowE"
+        sections = {masked: maskedCode, shared: maskedCode, other: maskedCode}
+        problems, checked = check.functionFindings(lambda section: sections.get(section, ""), set(sections))
+        self.assertEqual(problems, [f"{other[len('.text.'):]}: an instantiation of no kind CHECKED_FUNCTIONS lists"])
         problems, checked = check.functionFindings(lambda section: "", set())
-        self.assertEqual((problems, checked), (["accessMemory: no instantiation in the objects"], 0))
+        self.assertEqual((problems, checked), (["accessMemory<PlainBytes>: no instantiation in the objects",
+                                                "accessMemory<SharedBytes>: no instantiation in the objects"], 0))
 
     def test_a_missing_handler_is_refused(self):
         self.assertEqual(check.findings(lambda section: "", [(1, "I32Load")]), ["I32Load: no handler in the object"])
@@ -140,6 +196,37 @@ class SpectreSelectTest(unittest.TestCase):
                                            "  52:\tmov    (%r11,%rax,1),%eax\n  55:\tjmp    *%rcx\n"}
         self.assertEqual(check.findings(lambda section: spread.get(section, ""), [(1, "I32Load")]), [])
 
+    def test_the_accumulators_sign_spread_into_rdx_counts(self):
+        # GCC 16's tail-call dispatch spreads the sign of the items left with cqo (rax into rdx): the
+        # SharedCmpxchg handlers' `cqo; not rdx; and rdx,r12; lock cmpxchg [r11+rdx]` (#140).
+        self.assertTrue(feeds("  40:\tcqto\n  42:\tnot    %rdx\n  45:\tand    %r12,%rdx\n"
+                              "  48:\tlock cmpxchg %rcx,(%r11,%rdx,1)\n"))
+        # The 64- and 32-bit spreads, in AT&T's spelling and in Intel's, spread into the d register (writing edx
+        # zero-extends rdx, so cltd defines all of it).
+        for spread in ("cqto", "cqo", "cltd", "cdq"):
+            with self.subTest(spread=spread):
+                self.assertTrue(feeds(f"  40:\t{spread}\n  42:\tnot    %rdx\n  45:\tand    %r12,%rdx\n"
+                                      "  48:\tmov    (%r11,%rdx,1),%eax\n"))
+        # The 16-bit spread writes only dx, leaving rdx's upper bits as they were: no mask.
+        self.assertFalse(feeds("  40:\tmov    %r12,%rdx\n  43:\tcwtd\n  45:\tand    %r12,%rdx\n"
+                               "  48:\tmov    (%r11,%rdx,1),%eax\n"))
+        # cqo is mostly the sign extension before a division: a one-operand divide or multiply writes rdx:rax, and a
+        # remainder, a quotient or a product is no mask, whatever it was computed from.
+        for widening in ("idivq  %rcx", "divq   %rcx", "mulq   %rcx", "imulq  %rcx", "idivl  %ecx"):
+            with self.subTest(widening=widening):
+                self.assertFalse(feeds(f"  40:\tcqto\n  42:\t{widening}\n  45:\tmov    (%r11,%rdx,1),%eax\n"))
+                self.assertFalse(feeds(f"  40:\tcqto\n  42:\t{widening}\n  45:\tmov    (%r11,%rax,1),%eax\n"))
+        # Two- and three-operand imul write only their destination, as before.
+        self.assertTrue(feeds("  40:\tcqto\n  42:\timul   %rcx,%rax\n  46:\tmov    (%r11,%rdx,1),%eax\n"))
+        # The spread's value overwritten before the access proves nothing.
+        self.assertFalse(feeds("  40:\tcqto\n  42:\tmov    %r12,%rdx\n  45:\tlock cmpxchg %rcx,(%r11,%rdx,1)\n"))
+        # Nor does a spread whose value no access reads: the access is through rax, which it only read.
+        self.assertFalse(feeds("  40:\tcqto\n  42:\tnot    %rdx\n  45:\tlock cmpxchg %rcx,(%r11,%rax,1)\n"))
+        # The handler's whole trace finds it too.
+        spread = {check.handlerSection(1): "  40:\tcqto\n  42:\tnot    %rdx\n  45:\tand    %r12,%rdx\n"
+                                           "  48:\tlock cmpxchg %rcx,(%r11,%rdx,1)\n  4d:\tjmp    *%rbx\n"}
+        self.assertEqual(check.findings(lambda section: spread.get(section, ""), [(1, "I32Load")]), [])
+
     def test_a_spill_keeps_the_taint_and_a_call_clobbers_its_registers(self):
         spilled = ("  10:\tcmovs  %rbx,%rdi\n  14:\tmov    %rdi,0x30(%rsp)\n  19:\tcall   *0x18(%rax)\n"
                    "  1c:\tmov    0x30(%rsp),%rdi\n  21:\tmov    (%rdi),%eax\n")
@@ -177,6 +264,69 @@ class SpectreSelectTest(unittest.TestCase):
         problems = check.findings(lambda section: sections.get(section, ""), [(4, "MemoryFill")])
         self.assertIn("MemoryFill: an access through the memory's base no sign select masks, at "
                       "1b: memset without every address and its count masked", problems)
+
+    def test_the_runtimes_bulk_kernel_entries_are_bulk_calls(self):
+        # unsharedFill(), sharedFill() and sharedCopy() reach the host tier's assembly kernel through a table of
+        # function pointers no trace follows: the call is the access, held to memset's and memmove's rule.
+        unsharedFill = "_ZN7isoline7runtime12unsharedFillEPSt4bytehm"
+        sharedFill = "_ZN7isoline7runtime10sharedFillEPSt4bytehm"
+        sharedCopy = "_ZN7isoline7runtime10sharedCopyEPSt4bytePKS1_m"
+        call = "  1b:\tcall   20 <x>\n\t\t\t1c: R_X86_64_PLT32\t{}-0x4\n"
+        destination = "  10:\tcmovs  %r11,%rdi\n  14:\tadd    %rcx,%rdi\n"
+        count = "  17:\tand    %rdi,%rdx\n"
+        source = "  18:\tlea    (%rdi,%rdx,1),%rsi\n"
+        for fill in (unsharedFill, sharedFill):
+            self.assertTrue(feeds(destination + count + call.format(fill)), fill)
+            self.assertFalse(feeds(destination + call.format(fill)), fill)
+        self.assertFalse(feeds(destination + count + call.format(sharedCopy)))
+        self.assertTrue(feeds(destination + count + source + call.format(sharedCopy)))
+        # Through memory 0's base, an unmasked destination is an unmasked access, as memset's is.
+        sections = {check.handlerSection(4): "  10:\tmov    %rcx,%rdi\n" + count + call.format(unsharedFill)
+                    + "  20:\tjmp    *%rax\n"}
+        problems = check.findings(lambda section: sections.get(section, ""), [(4, "MemoryFillMemory0")])
+        self.assertIn(f"MemoryFillMemory0: an access through the memory's base no sign select masks, at "
+                      f"1b: {unsharedFill} without every address and its count masked", problems)
+        # Clang's AArch64 memory.fill.memory0: the sign spread masks the count and the offset added to the base.
+        self.assertTrue(feeds("  70:\tasr\tx10, x10, #63\n  78:\tand\tx2, x10, x9\n  7c:\tand\tx24, x10, x8\n"
+                              "  c4:\tadd\tx0, x19, x24\n  cc:\tbl\t0xcc <x>\n"
+                              f"\t\t00000000000000cc:  R_AARCH64_CALL26\t{unsharedFill}\n", check.AArch64))
+
+    def test_an_access_call_proves_its_row_by_its_address_argument(self):
+        call = "  1b:\tcall   20 <x>\n\t\t\t1c: R_X86_64_PLT32\t{}-0x4\n  20:\tjmp    *%rax\n"
+        execute = "_ZN7isoline7runtime19executeAtomicAccessERKNS_6binary15AtomicAccessRowERKNS0_12AtomicMemoryEmRKSt5arrayImLm3EE"
+        wait = "_ZNK7isoline7runtime5Store10atomicWaitERKNS0_18SharedLinearMemoryEmNS0_13ExpectedValueEl"
+        notify = "_ZN7isoline7runtime11WaiterTable6notifyEmj"
+        # The access's effective address (the third argument, rdx), masked, proves the row.
+        self.assertTrue(feeds("  10:\tcmovs  %r11,%rdx\n" + call.format(execute)))
+        # Masked into another argument, it does not: the access reads at the unmasked address.
+        unmasked = "  10:\tcmovs  %r11,%rsi\n" + call.format(execute)
+        code = check.parseInstructions(unmasked)
+        verdict = check.traceAccesses(code, min(code), lambda *arguments: False)
+        self.assertEqual(verdict.unmasked, [f"1b: {execute} at an unmasked address"])
+        self.assertFalse(verdict.proves())
+        # A wait's result is returned in memory: its address is the fourth argument on x86-64 (rcx), past the
+        # result's pointer.
+        self.assertTrue(feeds("  10:\tcmovs  %r11,%rcx\n" + call.format(wait)))
+        self.assertFalse(feeds("  10:\tcmovs  %r11,%rdx\n" + call.format(wait)))
+        # A notify's is the second, past the table (rsi).
+        self.assertTrue(feeds("  10:\tcmovs  %r11,%rsi\n" + call.format(notify)))
+        # On AArch64 the result's pointer is x8: a wait's address is the third argument (x2).
+        self.assertEqual(check.accessCall(wait, check.AArch64), "x2")
+        self.assertEqual(check.accessCall(wait, check.X86), "rcx")
+        self.assertIsNone(check.accessCall("_ZN7isoline7runtime5Store6memoryEm", check.X86))
+        # AArch64's outline atomics: a read-modify-write's address is x1, a compare-exchange's x2.
+        outline = ("  cc:\tcsel\tx8, xzr, x28, mi\n  d0:\tadd\t{}, x27, x8\n  d4:\tbl\t0xd4 <x>\n"
+                   "\t\t00000000000000d4:  R_AARCH64_CALL26\t{}\n")
+        for helper in ("__aarch64_ldadd4_acq_rel", "__aarch64_ldclr8_acq_rel", "__aarch64_ldset1_acq_rel",
+                       "__aarch64_ldeor2_acq_rel", "__aarch64_swp4_acq_rel"):
+            self.assertTrue(feeds(outline.format("x1", helper), check.AArch64), helper)
+            self.assertFalse(feeds(outline.format("x2", helper), check.AArch64), helper)
+        self.assertTrue(feeds(outline.format("x2", "__aarch64_cas8_acq_rel"), check.AArch64))
+        self.assertFalse(feeds(outline.format("x1", "__aarch64_cas8_acq_rel"), check.AArch64))
+        # A 16-byte compare-exchange takes its values as register pairs: its address is x4.
+        self.assertEqual(check.accessCall("__aarch64_cas16_acq_rel", check.AArch64), "x4")
+        self.assertTrue(feeds(outline.format("x4", "__aarch64_cas16_acq_rel"), check.AArch64))
+        self.assertFalse(feeds(outline.format("x2", "__aarch64_cas16_acq_rel"), check.AArch64))
 
     def test_the_select_of_a_callee_counts(self):
         sections = {check.handlerSection(1): CALLING, CALLEE: SELECTING}
@@ -375,6 +525,125 @@ class SpectreSelectTest(unittest.TestCase):
                          ["switch I32Store: no sign select feeds an access: the Spectre mask was folded or lost"])
         self.assertEqual(check.loopFindings("switch", lambda section: "", lambda: [""], [(1, "I32Load")], 3),
                          ["switch: no table of 3 operation entries in the object"])
+
+
+class FakeObjdump:
+    """Disassemblers by path, each answering objdump -f with its architecture line and every other listing with
+    @p listing: what main() runs in place of subprocess.run()."""
+
+    # The file format each architecture's objects print, as GNU's or LLVM's objdump names them; GNU objdump built
+    # without the object's target names a generic format and an unknown architecture.
+    FORMATS = {"UNKNOWN!": "elf64-little", "aarch64": "elf64-littleaarch64", "i386:x86-64": "elf64-x86-64",
+               "s390:64-bit": "elf64-s390", "systemz": "elf64-s390"}
+
+    def __init__(self, architectures, listing=""):
+        self.architectures = architectures  # tool -> the architecture objdump -f names; None: not an object it reads
+        self.listing = listing
+        self.calls = []
+
+    def __call__(self, command, **_):
+        tool, *arguments = command
+        self.calls.append(command)
+        if arguments[0] != "-f":
+            return types.SimpleNamespace(stdout=self.listing, stderr="", returncode=0)
+        architecture = self.architectures[tool]
+        if architecture is None:
+            return types.SimpleNamespace(stdout="", stderr=f"{tool}: error: '{arguments[-1]}': The file was not "
+                                         "recognized as a valid object file", returncode=1)
+        text = (f"{arguments[-1]}:     file format {self.FORMATS[architecture]}\n"
+                f"architecture: {architecture}, flags 0x00000011:\n")
+        return types.SimpleNamespace(stdout=text, stderr="", returncode=0)
+
+
+def runMain(objdump, which, dispatches="tailcall", directory="/build"):
+    """main() over one object of each dispatch named, in @p directory, with @p objdump and @p which: (status,
+    stdout, stderr)."""
+    objects = ";".join(f"{directory}/{check.DISPATCH_OBJECTS[name]}.cpp.o" for name in dispatches.split(";"))
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        status = check.main(["--dispatches", dispatches, "--object", objects, "--objdump", "gnu-objdump"],
+                            execute=objdump, which=which)
+    return status, out.getvalue(), err.getvalue()
+
+
+LLVM_OBJDUMP = {"llvm-objdump": "/usr/bin/llvm-objdump"}.get
+
+
+class DisassemblerTest(unittest.TestCase):
+    """isoline#125: a disassembler that cannot read the objects must fail the check, never pass it."""
+
+    def test_an_object_no_disassembler_reads_fails(self):
+        objdump = FakeObjdump({"gnu-objdump": "UNKNOWN!"})
+        status, out, err = runMain(objdump, which=lambda name: None)
+        self.assertEqual(status, 1)
+        self.assertNotIn("feed their accesses", out)
+        self.assertIn("UNKNOWN!", err)
+        self.assertIn("tried gnu-objdump (llvm-objdump not on PATH)", err)
+
+    def test_an_object_every_disassembler_on_path_cannot_read_fails_naming_each(self):
+        objdump = FakeObjdump({"gnu-objdump": "UNKNOWN!", "/usr/bin/llvm-objdump": None})
+        status, out, err = runMain(objdump, which=LLVM_OBJDUMP)
+        self.assertEqual(status, 1)
+        self.assertNotIn("feed their accesses", out)
+        self.assertIn("UNKNOWN!", err)
+        self.assertIn("tried gnu-objdump, /usr/bin/llvm-objdump;", err)
+
+    def test_an_object_no_isa_row_covers_is_skipped_with_the_reason(self):
+        # s390x: a disassembler reads it, but the check has no Isa to trace it with, so it proves nothing either
+        # way. A visible skip (SKIP_RETURN_CODE), where a failure would turn the s390x preset red every night.
+        for architectures, which, reader in [({"gnu-objdump": "s390:64-bit"}, lambda name: None, "gnu-objdump"),
+                                             ({"gnu-objdump": "UNKNOWN!", "/usr/bin/llvm-objdump": "systemz"},
+                                              LLVM_OBJDUMP, "/usr/bin/llvm-objdump")]:
+            with self.subTest(reader=reader):
+                status, out, err = runMain(FakeObjdump(architectures), which=which)
+                self.assertEqual(status, check.SKIP_STATUS)
+                self.assertNotIn("feed their accesses", out)
+                self.assertIn(architectures[reader], out)
+                self.assertIn(reader, out)
+                self.assertIn("skipped", out)
+
+    def test_llvm_objdump_reads_what_the_requested_one_cannot(self):
+        objdump = FakeObjdump({"gnu-objdump": "UNKNOWN!", "/usr/bin/llvm-objdump": "aarch64"})
+        self.assertEqual(check.chooseDisassembler("gnu-objdump", "/build/TailCallMemory.cpp.o", objdump,
+                                                  LLVM_OBJDUMP),
+                         ("/usr/bin/llvm-objdump", check.AArch64))
+        # The requested disassembler keeps its place where it reads the object.
+        objdump.architectures["gnu-objdump"] = "aarch64"
+        self.assertEqual(check.chooseDisassembler("gnu-objdump", "/build/TailCallMemory.cpp.o", objdump,
+                                                  LLVM_OBJDUMP),
+                         ("gnu-objdump", check.AArch64))
+
+    def test_an_architecture_the_path_names_is_not_one_the_disassembler_read(self):
+        # A cross build's directory names its target; GNU objdump without that target still reads nothing.
+        path = "/out/clang-aarch64-cross-release/TailCallMemory.cpp.o"
+        objdump = FakeObjdump({"gnu-objdump": "UNKNOWN!", "/usr/bin/llvm-objdump": "aarch64"})
+        self.assertEqual(check.chooseDisassembler("gnu-objdump", path, objdump, LLVM_OBJDUMP),
+                         ("/usr/bin/llvm-objdump", check.AArch64))
+        self.assertIsNone(check.isaOf(f"{path}:     file format elf64-little\narchitecture: UNKNOWN!, flags 0x11:\n"))
+        # Both fields name x86-64 differently between GNU's (i386:x86-64) and LLVM's (x86_64) objdump.
+        self.assertIs(check.isaOf(f"{path}:     file format elf64-x86-64\narchitecture: i386:x86-64, flags 0x11:\n"),
+                      check.X86)
+        self.assertIs(check.isaOf(f"{path}:\tfile format elf64-x86-64\narchitecture: x86_64\n"), check.X86)
+
+    def test_the_run_says_which_disassembler_it_used(self):
+        objdump = FakeObjdump({"gnu-objdump": "UNKNOWN!", "/usr/bin/llvm-objdump": "aarch64"})
+        status, out, err = runMain(objdump, which=LLVM_OBJDUMP)
+        self.assertIn("disassembled by /usr/bin/llvm-objdump", out)
+        # The fake lists no function, so the run gets as far as the code, by llvm-objdump, and fails there.
+        self.assertEqual(status, 1)
+        self.assertIn("/usr/bin/llvm-objdump lists no functions", err)
+        lastProbe = max(index for index, call in enumerate(objdump.calls) if call[1] == "-f")
+        listings = objdump.calls[lastProbe + 1:]
+        self.assertTrue(listings)
+        self.assertTrue(all(call[0] == "/usr/bin/llvm-objdump" for call in listings))
+
+    def test_an_object_whose_disassembly_has_no_functions_fails(self):
+        # Read, but its symbol table lists no function: nothing would be traced, so nothing is proven.
+        objdump = FakeObjdump({"gnu-objdump": "aarch64"}, listing="")
+        status, out, err = runMain(objdump, which=lambda name: None)
+        self.assertEqual(status, 1)
+        self.assertNotIn("feed their accesses", out)
+        self.assertIn("no functions", err)
 
 
 if __name__ == "__main__":

@@ -53,6 +53,8 @@ using machine::RegisterKind;
 using machine::RegisterName;
 using machine::RegisterOperand;
 using machine::RegisterSet;
+using machine::RegisterSubset;
+using machine::VirtualRegister;
 
 namespace
 {
@@ -321,6 +323,9 @@ namespace
     {
         uint32_t position = 0;
         UseKind kind = UseKind::Read;
+        /// The registers of its class the operand may take (P5b D26): the narrowest of the instruction's
+        /// operands that name the value.
+        RegisterSubset subset = RegisterSubset::All;
     };
 
     /// A copy between a value and the fixed register an operand asks for: into it before the instruction
@@ -340,11 +345,13 @@ namespace
         explicit Facts(std::pmr::memory_resource& memory):
             ranges { memory },
             uses { memory },
+            narrowUses { memory },
             fixed { memory },
             copiesIn { &memory },
             copiesOut { &memory },
             copiesInOf { memory },
             classes { &memory },
+            widths { &memory },
             partners { &memory },
             loopPartners { &memory },
             loopPartnerDepths { &memory },
@@ -354,13 +361,17 @@ namespace
         {
         }
 
-        Runs<LiveRange> ranges;                  ///< Per virtual register, its live ranges.
-        Runs<UseSite> uses;                      ///< Per virtual register, where it needs a register.
-        Runs<LiveRange> fixed;                   ///< Per register index, where it is taken.
-        std::pmr::vector<FixedCopy> copiesIn;    ///< Before an instruction, sorted by gap.
-        std::pmr::vector<FixedCopy> copiesOut;   ///< After an instruction, sorted by (register, gap).
-        Runs<FixedCopy> copiesInOf;              ///< Per virtual register, its copiesIn, by gap.
-        std::pmr::vector<RegisterClass> classes; ///< Per virtual register, its class.
+        Runs<LiveRange> ranges; ///< Per virtual register, its live ranges.
+        Runs<UseSite> uses;     ///< Per virtual register, where it needs a register.
+        /// Per virtual register, its uses whose operand takes only part of its class (RegisterSubset): where
+        /// a register outside it must give the value up, to one inside it (P5b D26).
+        Runs<UseSite> narrowUses;
+        Runs<LiveRange> fixed;                        ///< Per register index, where it is taken.
+        std::pmr::vector<FixedCopy> copiesIn;         ///< Before an instruction, sorted by gap.
+        std::pmr::vector<FixedCopy> copiesOut;        ///< After an instruction, sorted by (register, gap).
+        Runs<FixedCopy> copiesInOf;                   ///< Per virtual register, its copiesIn, by gap.
+        std::pmr::vector<RegisterClass> classes;      ///< Per virtual register, its class.
+        std::pmr::vector<machine::ValueWidth> widths; ///< Per virtual register, its values' width.
         /// Per virtual register, the one it is copied from or to (a register copy, or an edge's argument and
         /// its parameter), or None: the register it prefers when it has taken none itself. Of several, the
         /// first.
@@ -377,9 +388,12 @@ namespace
         /// copy is left out: its two halves are usually live at once.
         std::pmr::vector<uint32_t> edgePartners;
         std::pmr::vector<uint32_t> edgePartnerDepths; ///< Per virtual register, its edge partner's depth.
-        /// Per virtual register that is a loop partner, the registers of its class a fixed range takes
-        /// somewhere it is live; empty for the others. The scan ranks a register by it once per candidate of
-        /// every placement, so it is read off once here, not walked over the partner's ranges each time.
+        /// Per virtual register with a loop partner, the registers of the partner's class a fixed range takes
+        /// somewhere the partner is live inside the loops their copy runs in; empty for the others. A fixed
+        /// range past those loops (a call the partner lives across once the loop has exited) costs a move
+        /// once per exit, not one per iteration, so it does not make the register one to avoid (#42). The
+        /// scan ranks a register by it once per candidate of every placement, so it is read off once here,
+        /// not walked over the partner's ranges each time.
         std::pmr::vector<RegisterSet> fixedWhileLive;
         RegisterSet written {}; ///< Physical registers fixed and physical operands write.
     };
@@ -429,8 +443,12 @@ namespace
         {
             auto const registers = _function.virtualRegisterCount();
             _facts.classes.reserve(registers);
+            _facts.widths.reserve(registers);
             for (auto const reg: std::views::iota(uint32_t { 0 }, registers))
+            {
                 _facts.classes.push_back(_function.registerClass(machine::VirtualRegister { reg }));
+                _facts.widths.push_back(_function.width(machine::VirtualRegister { reg }));
+            }
             _facts.partners.assign(registers, None);
             _facts.loopPartners.assign(registers, None);
             _facts.loopPartnerDepths.assign(registers, 0);
@@ -574,10 +592,8 @@ namespace
             auto const rows = _target.constraints(_function.instruction(instruction).opcode);
             for (auto const& operand: operands)
                 if (auto const* address = std::get_if<MemoryOperand>(&operand))
-                {
-                    readName(address->base, position);
-                    readName(address->index, position);
-                }
+                    for (auto const& part: address->registers())
+                        readName(part, position);
             for (auto const index: std::views::iota(std::size_t { 0 }, operands.size()))
             {
                 auto const* reg = std::get_if<RegisterOperand>(&operands[index]);
@@ -593,7 +609,8 @@ namespace
                     _uses.emplace_back(
                         reg->name.number,
                         UseSite { .position = position,
-                                  .kind = reg->role == OperandRole::Use ? UseKind::Read : UseKind::Write });
+                                  .kind = reg->role == OperandRole::Use ? UseKind::Read : UseKind::Write,
+                                  .subset = row.subset });
                 else if (reg->name.kind == RegisterKind::Virtual && !readFixed(*reg, row, position))
                     return false;
             }
@@ -601,9 +618,16 @@ namespace
             // registers: a call's results are virtual, fixed to their registers).
             for (auto const& operand: operands)
                 if (auto const* clobber = std::get_if<ClobberOperand>(&operand))
-                    machine::forEachClobbered(_target, clobber->convention, [&](PhysicalRegister reg) {
-                        physicalWrite(reg, position);
-                    });
+                {
+                    machine::forEachClobbered(
+                        _target, *clobber, [&](PhysicalRegister reg) { physicalWrite(reg, position); });
+                    // A Float register the convention preserves only in part (AAPCS64's low 64 bits of
+                    // v8–v15) keeps no vector across the call: in a function of vectors, it is clobbered for
+                    // every value (calleeSavedFor(), P5b Decision D4).
+                    if (_function.wideValues() == machine::WideValues::Yes)
+                        forEachPartlyPreserved(clobber->convention,
+                                               [&](PhysicalRegister reg) { physicalWrite(reg, position); });
+                }
             for (auto const& operand: operands)
                 if (auto const* reg = std::get_if<RegisterOperand>(&operand);
                     reg != nullptr && reg->role != OperandRole::Use
@@ -611,6 +635,18 @@ namespace
                     physicalWrite(reg->name.physicalRegister(),
                                   reg->role == OperandRole::Early ? position - 1 : position);
             return true;
+        }
+
+        /// Visits every allocatable Float register @p convention preserves, but not a vector's 16 bytes of.
+        template <typename Visit>
+        void forEachPartlyPreserved(machine::Convention convention, Visit const& visit) const
+        {
+            auto const& row = _target.conventionRow(convention);
+            auto const whole = machine::calleeSavedFor(
+                row, RegisterClass::Float, machine::bytesOf(machine::ValueWidth::Vector));
+            for (auto const reg: _target.allocatable(RegisterClass::Float))
+                if (row.calleeSaved.contains(reg) && !whole.contains(reg))
+                    visit(reg);
         }
 
         /// Reads a virtual operand fixed to a register: the copies into and out of it, and where the copies
@@ -723,13 +759,24 @@ namespace
                     if (last.position == site.position)
                     {
                         last.kind = std::max(last.kind, site.kind);
+                        last.subset = machine::narrowerOf(last.subset, site.subset);
                         continue;
                     }
                 }
                 sorted[kept++] = std::pair { reg, site };
             }
             sorted.resize(kept);
-            return _facts.uses.build(sorted, registers, _poll);
+            return _facts.narrowUses
+                .buildByCounting(
+                    registers,
+                    [&](auto const& sink) -> std::expected<void, CompileError> {
+                        for (auto const& [reg, site]: sorted)
+                            if (site.subset != RegisterSubset::All)
+                                sink(reg, site);
+                        return {};
+                    },
+                    _poll)
+                .and_then([&] { return _facts.uses.build(sorted, registers, _poll); });
         }
 
         /// The live ranges, a fixed definition's starting after its copy out.
@@ -759,35 +806,59 @@ namespace
             return _facts.ranges.build(ranges, _function.virtualRegisterCount(), _poll);
         }
 
-        /// Per loop partner, the registers of its class a fixed range takes somewhere it is live: each
-        /// partner's ranges walked once per register of its class, a binary search each, counted on the poll.
+        /// Per register with a loop partner, the registers of the partner's class a fixed range takes
+        /// somewhere the partner is live inside the loops of their copy: the partner's ranges walked once per
+        /// register of its class and copy depth, a binary search each and the fixed ranges they meet, counted
+        /// on the poll.
         /// @return Nothing; or Cancelled.
         [[nodiscard]] std::expected<void, CompileError> finishFixedWhileLive()
         {
             auto const registers = _function.virtualRegisterCount();
             _facts.fixedWhileLive.assign(registers, RegisterSet {});
-            auto done = std::pmr::vector<bool>(registers, false, &_memory);
-            for (auto const partner: _facts.loopPartners)
+            // Per partner and copy depth, its set once read off: two registers copied to or from one
+            // partner at the same depth share it.
+            auto known = std::pmr::map<std::pair<uint32_t, uint32_t>, RegisterSet> { &_memory };
+            for (auto const reg: std::views::iota(uint32_t { 0 }, registers))
             {
                 if (auto polled = _poll.step(1); !polled)
                     return polled;
-                if (partner == None || done[partner])
+                auto const partner = _facts.loopPartners[reg];
+                if (partner == None)
                     continue;
-                done[partner] = true;
+                auto const depth = _facts.loopPartnerDepths[reg];
+                if (auto const found = known.find({ partner, depth }); found != known.end())
+                {
+                    _facts.fixedWhileLive[reg] = found->second;
+                    continue;
+                }
                 auto const ranges = _facts.ranges.of(partner);
-                for (auto const reg: _target.allocatable(_facts.classes[partner]))
+                auto set = RegisterSet {};
+                for (auto const candidate: _target.allocatable(_facts.classes[partner]))
                 {
                     if (auto polled = _poll.step(ranges.size()); !polled)
                         return polled;
-                    auto const fixed = _facts.fixed.of(registerIndex(reg));
+                    auto const fixed = _facts.fixed.of(registerIndex(candidate));
+                    auto walked = std::size_t { 0 };
+                    // A fixed range lies in one block: where it meets the partner tells the loops it is in.
                     auto const taken = std::ranges::any_of(ranges, [&](LiveRange range) {
-                        auto const found = std::ranges::partition_point(
-                            fixed, [&](LiveRange held) { return held.end <= range.start; });
-                        return found != fixed.end() && found->start < range.end;
+                        for (auto met = std::ranges::partition_point(
+                                 fixed, [&](LiveRange held) { return held.end <= range.start; });
+                             met != fixed.end() && met->start < range.end;
+                             ++met)
+                        {
+                            ++walked;
+                            if (_layout.loopDepth(_layout.slotOf(std::max(range.start, met->start))) >= depth)
+                                return true;
+                        }
+                        return false;
                     });
+                    if (auto polled = _poll.step(walked); !polled)
+                        return polled;
                     if (taken)
-                        _facts.fixedWhileLive[partner] = _facts.fixedWhileLive[partner].with(reg);
+                        set = set.with(candidate);
                 }
+                known.emplace(std::pair { partner, depth }, set);
+                _facts.fixedWhileLive[reg] = set;
             }
             return {};
         }
@@ -1074,6 +1145,30 @@ namespace
             return conflict < limit ? conflict : None;
         }
 
+        /// The first position before @p limit from which @p child may not hold @p reg, for a use of its whose
+        /// operand takes a subset of the class without it (P5b D26: xmm16 to xmm31 at a row without an EVEX
+        /// form): the gap before the use, where the value moves into a register of the subset, or the child's
+        /// start; None if none of its uses up to its end asks so. A child [from, to) reads a use at its end.
+        [[nodiscard]] uint32_t subsetConflict(uint32_t child,
+                                              PhysicalRegister reg,
+                                              uint32_t limit = None) const
+        {
+            auto const& part = _children[child];
+            auto const narrow = _facts.narrowUses.of(part.reg);
+            for (auto const& site: std::span {
+                     std::ranges::lower_bound(narrow, part.from, {}, &UseSite::position), narrow.end() })
+            {
+                ++_steps;
+                if (site.position > part.to)
+                    break;
+                if (machine::holds(site.subset, reg.number))
+                    continue;
+                auto const conflict = std::max(site.position - 1, part.from);
+                return conflict < limit ? conflict : None;
+            }
+            return None;
+        }
+
         /// The register index of @p reg's first copy into a fixed operand in [@p from, @p to); None if none.
         [[nodiscard]] uint32_t nextCopyTarget(uint32_t reg, uint32_t from, uint32_t to) const noexcept
         {
@@ -1231,6 +1326,24 @@ namespace
                 spill(newChild(Child { .reg = original.reg, .from = next, .to = original.to }));
         }
 
+        /// The loop depth of the block where @p reg is first live: its definition's, or a parameter's
+        /// block's.
+        [[nodiscard]] uint32_t definitionDepth(uint32_t reg) const noexcept
+        {
+            auto const ranges = _facts.ranges.of(reg);
+            return ranges.empty() ? 0 : _layout.loopDepth(_layout.slotOf(ranges.front().start));
+        }
+
+        /// Whether @p partner, @p reg's loop partner, is joined to it by a loop's back edge: the copy between
+        /// them in a loop, and both defined as deep in loops as it, as a value made in a loop and its
+        /// header's parameter are. A copy out of a loop, into a parameter of a block after it, runs once per
+        /// exit.
+        [[nodiscard]] bool isBackEdgePartner(uint32_t reg, uint32_t partner) const noexcept
+        {
+            auto const copyDepth = partner != None ? _facts.loopPartnerDepths[reg] : 0;
+            return copyDepth > 0 && std::min(definitionDepth(reg), definitionDepth(partner)) >= copyDepth;
+        }
+
         /// Places @p child, first live at @p position.
         [[nodiscard]] std::expected<void, CompileError> place(uint32_t child, uint32_t position)
         {
@@ -1253,34 +1366,44 @@ namespace
             }();
             auto best = std::optional<PhysicalRegister> {};
             auto bestFree = uint32_t { 0 };
+            auto bestRank = 0;
             auto whole = std::optional<PhysicalRegister> {};
             auto wholeRank = 0;
+            auto const loopPartner = _facts.loopPartners[reg];
+            auto const loopPartnerRegister = isBackEdgePartner(reg, loopPartner) ? _hints[loopPartner] : None;
             for (auto const candidate: registers)
             {
-                auto const free =
-                    std::min(heldConflict(child, candidate), fixedConflictPastOwnCopies(child, candidate));
-                if (free == None)
+                auto const free = std::min({ heldConflict(child, candidate),
+                                             fixedConflictPastOwnCopies(child, candidate),
+                                             subsetConflict(child, candidate) });
+                // The register this one took before; then one its loop partner can keep too (no fixed operand
+                // takes it while the partner lives), so that the copy between them in the loop vanishes;
+                // among those, the one a back-edge partner took (isBackEdgePartner()), which makes the copy
+                // between them one onto itself, before the hint (one it is copied into, or the partner's):
+                // the back edge's copy runs on every iteration, and a loop-carried value copied into a fixed
+                // operand at the exit no longer crosses its parameter's register, a swap cycle on the back
+                // edge.
+                auto const rank =
+                    (_hints[reg] != None && registerIndex(candidate) == hint ? 8 : 0)
+                    + (loopPartner != None && !_facts.fixedWhileLive[reg].contains(candidate) ? 4 : 0)
+                    + (registerIndex(candidate) == loopPartnerRegister ? 2 : 0)
+                    + (registerIndex(candidate) == hint ? 1 : 0);
+                // Free throughout, but for the child's own copies into it, which it makes no-ops: the best
+                // ranked.
+                if (free == None && (!whole || rank > wholeRank))
                 {
-                    // Free throughout, but for the child's own copies into it, which it makes no-ops: the
-                    // register this one took before; then one its loop partner can keep too (no fixed operand
-                    // takes it while the partner lives), so that the copy between them in the loop vanishes;
-                    // then the hint (one it is copied into, or the partner's).
-                    auto const loopPartner = _facts.loopPartners[reg];
-                    auto const rank =
-                        (_hints[reg] != None && registerIndex(candidate) == hint ? 4 : 0)
-                        + (loopPartner != None && !_facts.fixedWhileLive[loopPartner].contains(candidate) ? 2
-                                                                                                          : 0)
-                        + (registerIndex(candidate) == hint ? 1 : 0);
-                    if (!whole || rank > wholeRank)
-                    {
-                        whole = candidate;
-                        wholeRank = rank;
-                    }
+                    whole = candidate;
+                    wholeRank = rank;
                 }
-                if (!best || free > bestFree || (free == bestFree && registerIndex(candidate) == hint))
+                // Else free the longest; among those free as long, the best ranked too: a loop header's
+                // parameter live past a call after the loop (a countdown a leaf's call takes on, #42) is free
+                // nowhere throughout, and the register its poll's copy can keep still spares the loop two
+                // copies.
+                if (!best || free > bestFree || (free == bestFree && rank > bestRank))
                 {
                     best = candidate;
                     bestFree = free;
+                    bestRank = rank;
                 }
             }
             if (whole)
@@ -1416,7 +1539,8 @@ namespace
             auto bestNext = uint32_t { 0 };
             for (auto const candidate: _target.allocatable(_facts.classes[reg]))
             {
-                if (fixedConflict(child, candidate, reach) != None)
+                if (fixedConflict(child, candidate, reach) != None
+                    || subsetConflict(child, candidate, reach) != None)
                     continue;
                 // Ranked by the soonest need of every holder met up to the reach (Wimmer and Franz's next-use
                 // position); free up to it (the first conflict a fixed range past it), the register ranks
@@ -1442,8 +1566,8 @@ namespace
                 return {};
             }
             // The child keeps the register up to its next fixed range, or up to its read when that range
-            // starts at the read itself.
-            auto const fixed = fixedConflict(child, *best);
+            // starts at the read itself; or up to a later use the register lies outside the subset of.
+            auto const fixed = std::min(fixedConflict(child, *best), subsetConflict(child, *best));
             auto const original = _children[child].to;
             auto const keepsToTheRead = fixed != None && fixed < need;
             if (keepsToTheRead)
@@ -1508,10 +1632,12 @@ namespace
                                                                         uint32_t registers,
                                                                         uint32_t slotsFrom,
                                                                         uint64_t positions,
+                                                                        std::span<uint32_t const> roots,
                                                                         CancellationPoll& poll,
                                                                         std::pmr::memory_resource& memory)
         {
             auto placements = Placements { facts, registers, memory };
+            placements._roots.assign(roots.begin(), roots.end());
             using Keyed = std::pair<uint32_t, Child>;
             auto keyed = std::pmr::vector<Keyed> { &memory };
             for (auto const& child: children)
@@ -1543,13 +1669,18 @@ namespace
                 if (auto polled = poll.step(1 + parts.size()); !polled)
                     return std::unexpected { polled.error() };
                 auto const ranges = facts.ranges.of(reg);
-                if (ranges.empty() || std::ranges::none_of(parts, [](Child const& part) {
-                        return part.placement == Placement::Slot;
-                    }))
+                // A root's slot is its root cell, laid out past the packed slots.
+                if (roots[reg] != None || ranges.empty()
+                    || std::ranges::none_of(
+                        parts, [](Child const& part) { return part.placement == Placement::Slot; }))
                     continue;
                 lifetimeOf[reg] = static_cast<uint32_t>(lifetimes.size());
                 spilled.push_back(reg);
-                lifetimes.push_back(SlotLifetime { .start = ranges.front().start, .end = ranges.back().end });
+                lifetimes.push_back(SlotLifetime { .start = ranges.front().start,
+                                                   .end = ranges.back().end,
+                                                   .size = facts.widths[reg] == machine::ValueWidth::Vector
+                                                               ? SlotSize::Bytes16
+                                                               : SlotSize::Bytes8 });
             }
             if (auto polled = poll.step(spilled.size()); !polled)
                 return std::unexpected { polled.error() };
@@ -1559,13 +1690,34 @@ namespace
             auto const packing = packSpillSlots(lifetimes, poll, memory);
             if (!packing)
                 return std::unexpected { packing.error() };
-            placements._slotCount = packing->slotCount;
+            placements._slotBytes = packing->bytes;
             for (auto const index: std::views::iota(std::size_t { 0 }, spilled.size()))
-                placements._slots[spilled[index]] = slotsFrom + (packing->slots[index] * SlotBytes);
+                placements._slots[spilled[index]] = slotsFrom + packing->offsets[index];
+            // Every root keeps its own cell for the whole function, which no other value reuses (P5b Decision
+            // D16): one word each, past the packed slots, in the roots' order.
+            auto rootCount = uint64_t { 0 };
+            for (auto const reg: std::views::iota(uint32_t { 0 }, registers))
+                if (roots[reg] != None)
+                {
+                    placements._slots[reg] = static_cast<uint32_t>(slotsFrom + packing->bytes
+                                                                   + (uint64_t { roots[reg] } * SlotBytes));
+                    ++rootCount;
+                }
+            placements._slotBytes += rootCount * SlotBytes;
             return placements;
         }
 
-        [[nodiscard]] uint32_t slotCount() const noexcept { return _slotCount; }
+        /// The bytes the spill slots take together, the root cells included.
+        [[nodiscard]] uint64_t slotBytes() const noexcept { return _slotBytes; }
+
+        /// The root cell of @p reg, its slot from its definition on (P5b Decision D16); none for a register
+        /// that is no safepoint's root.
+        [[nodiscard]] std::optional<uint32_t> cellOf(uint32_t reg) const noexcept
+        {
+            if (_roots[reg] == None)
+                return std::nullopt;
+            return _slots[reg];
+        }
 
         /// Where @p reg lives at @p position; kind None where it has no child.
         [[nodiscard]] Location at(uint32_t reg, uint32_t position) const noexcept
@@ -1581,8 +1733,8 @@ namespace
         [[nodiscard]] Location locationOf(Child const& part) const noexcept
         {
             if (part.placement == Placement::Register)
-                return Location::of(part.physical);
-            return Location::slot(_facts.classes[part.reg], _slots[part.reg]);
+                return Location::of(part.physical, _facts.widths[part.reg]);
+            return Location::slot(_facts.classes[part.reg], _slots[part.reg], _facts.widths[part.reg]);
         }
 
         [[nodiscard]] std::span<Child const> children(uint32_t reg) const noexcept
@@ -1592,14 +1744,15 @@ namespace
 
       private:
         Placements(Facts const& facts, uint32_t registers, std::pmr::memory_resource& memory):
-            _facts { facts }, _children { memory }, _slots(registers, None, &memory)
+            _facts { facts }, _children { memory }, _slots(registers, None, &memory), _roots(&memory)
         {
         }
 
         Facts const& _facts;
         Runs<Child> _children;
         std::pmr::vector<uint32_t> _slots; ///< Per virtual register, its slot's offset, or None.
-        uint32_t _slotCount = 0;
+        std::pmr::vector<uint32_t> _roots; ///< Per virtual register, its index among the roots, or None.
+        uint64_t _slotBytes = 0;           ///< The bytes the spill slots take together (SlotPacking::bytes).
     };
 
     /// Where each register is taken after the scan: the live ranges of the values placed in it (clipped to
@@ -1700,8 +1853,11 @@ namespace
     /// The phases of one gap's moves, in the order they run.
     enum class Phase : uint8_t
     {
-        EdgeIn,  ///< The moves of an edge into a block with one predecessor, at its first gap.
-        Split,   ///< Where intervals change place, and the copies out of fixed registers.
+        EdgeIn, ///< The moves of an edge into a block with one predecessor, at its first gap.
+        Split,  ///< Where intervals change place, and the copies out of fixed registers.
+        /// The stores of exception roots into their root cells at their definitions (P5b Decision D16), from
+        /// where the split left them; one whose value dies at its definition stores in Split instead.
+        RootStores,
         Reads,   ///< The copies into fixed registers, and the stores of values leaving a register at a read.
         EdgeOut, ///< The moves of an edge out of a block with one successor, before its terminator.
     };
@@ -1759,6 +1915,7 @@ namespace
             return fixedCopies()
                 .and_then([&] { return edges(); })
                 .and_then([&] { return splits(); })
+                .and_then([&] { return rootStores(); })
                 .and_then([&] {
                     return countingSort(
                         _moves,
@@ -1789,13 +1946,13 @@ namespace
                 return polled;
             for (auto const& copy: _facts.copiesOut)
                 if (auto const to = _placements.at(copy.reg, copy.gap); to.kind != LocationKind::None)
-                    add(copy.gap, Phase::Split, Location::of(copy.fixed), to);
+                    add(copy.gap, Phase::Split, Location::of(copy.fixed, to.width), to);
             for (auto const& copy: _facts.copiesIn)
             {
                 auto const from = _placements.at(copy.reg, copy.gap);
                 if (from.kind == LocationKind::None)
                     return refused(); // uncovered(allocator-invariant)
-                add(copy.gap, Phase::Reads, from, Location::of(copy.fixed));
+                add(copy.gap, Phase::Reads, from, Location::of(copy.fixed, from.width));
             }
             return {};
         }
@@ -1814,6 +1971,11 @@ namespace
                 {
                     auto const& before = parts[index - 1];
                     auto const& after = parts[index];
+                    // A root's cell holds its value from the store after its definition on (rootStores()):
+                    // moving it there again would be a store at a safepoint, which adds none (P5b Decision
+                    // D16).
+                    if (after.placement == Placement::Slot && _placements.cellOf(reg))
+                        continue;
                     auto const handover = handoverOf(reg, copied, before, after);
                     if (!handover)
                         continue;
@@ -1826,6 +1988,77 @@ namespace
                             _placements.locationOf(before),
                             _placements.locationOf(after));
                 }
+            }
+            return {};
+        }
+
+        /// Each root's store into its root cell, in the gap after its definition, so that every safepoint
+        /// finds it there and adds no store of its own (P5b Decision D16): from where its child is after the
+        /// gap's split; for a value that dies at its definition, or whose split there lands in its cell, from
+        /// where it was defined, in the split, before any other value takes that place; for one copied out of
+        /// its fixed register into its cell, by that copy alone.
+        [[nodiscard]] std::expected<void, CompileError> rootStores()
+        {
+            // Each block parameter's block: where a parameter is defined, which need not be its first live
+            // range in the layout (a cold landing pad's parameter lives on in the label block laid out before
+            // it, P5b Decision D15).
+            auto parameterBlocks =
+                std::pmr::vector<uint32_t>(_function.virtualRegisterCount(), None, &_memory);
+            for (auto const block: std::views::iota(uint32_t { 0 }, _function.blockCount()))
+                for (auto const parameter: _function.parameters(BlockId { block }))
+                    parameterBlocks[std::to_underlying(parameter)] = block;
+            for (auto const reg: std::views::iota(uint32_t { 0 }, _function.virtualRegisterCount()))
+            {
+                auto const cell = _placements.cellOf(reg);
+                if (!cell)
+                    continue;
+                if (auto polled = _poll.step(1); !polled)
+                    return polled;
+                // A definition at an instruction p (its one write; an early one's range starts at the gap
+                // before it), or a block's parameter at the block's entry: the store runs in the gap after.
+                // Found by the definition itself, never by the first live range, which the layout may put
+                // before it.
+                auto const uses = _facts.uses.of(reg);
+                auto const write =
+                    std::ranges::find(uses, UseKind::Write, [](UseSite const& use) { return use.kind; });
+                auto const fixedOut = std::ranges::equal_range(_facts.copiesOut, reg, {}, &FixedCopy::reg);
+                // A root no instruction reads has no live range but its definition's; a fixed definition's
+                // (a call's result, dead but for the safepoints that list it) has none at all once its copy
+                // out trims it: it is stored from its fixed register, in the gap of that copy.
+                if (_facts.ranges.of(reg).empty() && fixedOut.empty())
+                    return refused(); // uncovered(allocator-invariant)
+                auto start = uint32_t { 0 };
+                if (write != uses.end())
+                    start = write->position;
+                else if (!fixedOut.empty())
+                    start = fixedOut.front().gap - 1; // a definition fixed to a register, copied out after
+                else if (auto const block = parameterBlocks[reg]; block != None)
+                    start = _layout.start(*_order.position(BlockId { block }));
+                else                  // uncovered(allocator-invariant)
+                    return refused(); // uncovered(allocator-invariant)
+                auto const gap = start + 1U;
+                if (!_layout.isGap(gap))
+                    return refused(); // uncovered(allocator-invariant)
+                auto const to = Location::slot(_facts.classes[reg], *cell);
+                // Live past the gap in a register: stored from there once the split placed it. Split into
+                // its slot right there, the child is the cell itself, and splits() moves nothing into it:
+                // like a value that dies at its definition, it is stored from where it was defined.
+                if (auto const after = _placements.at(reg, gap);
+                    after.kind != LocationKind::None && !after.samePlace(to))
+                {
+                    add(gap, Phase::RootStores, after, to);
+                    continue;
+                }
+                auto const out = std::ranges::find(fixedOut, gap, &FixedCopy::gap);
+                // Copied out of its fixed register straight into its cell, the copy (fixedCopies()) is the
+                // store already: a second move into the cell would be two writes of one place in a gap.
+                if (out != fixedOut.end() && _placements.at(reg, gap).samePlace(to))
+                    continue;
+                auto const from =
+                    out != fixedOut.end() ? Location::of(out->fixed) : _placements.at(reg, start);
+                if (from.kind == LocationKind::None)
+                    return refused(); // uncovered(allocator-invariant)
+                add(gap, Phase::Split, from, to);
             }
             return {};
         }
@@ -1945,6 +2178,15 @@ namespace
         {
             auto const block = _layout.block(slot);
             auto const instructions = _function.instructions(block);
+            // An exception edge's moves run where the unwinder resumes: its landing pad's entry, the pad's
+            // only way in (P5b Decision D15).
+            if (edge.kind == machine::EdgeKind::Exceptional)
+            {
+                if (predecessors[std::to_underlying(edge.target)] != 1
+                    || !machine::exceptionSourceOf(_function, block))
+                    return std::nullopt; // uncovered(allocator-invariant)
+                return std::pair { _layout.start(*_order.position(edge.target)) + 1, Phase::EdgeIn };
+            }
             if (_function.edges(block).size() == 1 && !instructions.empty()
                 && !namesARegister(_function, instructions.back()))
                 return std::pair { _layout.terminator(slot) - 1, Phase::EdgeOut };
@@ -1983,15 +2225,34 @@ namespace
                                      Runs<uint32_t> const& live,
                                      std::pair<uint32_t, Phase> gap)
         {
-            auto const end = _layout.terminator(slot);
+            // An exception edge leaves from its block's call or throw (machine::exceptionSourceOf()): what
+            // each value held where that instruction was made, which its every-register clobber left in a
+            // slot (P5b Decision D15); the instructions and moves between it and the terminator never ran on
+            // the way to the pad. An instruction's position is its block's start, then two per instruction
+            // before it.
+            auto const source = edge.kind == machine::EdgeKind::Exceptional
+                                    ? machine::exceptionSourceOf(_function, _layout.block(slot))
+                                    : std::nullopt;
+            auto const end = source ? _layout.start(slot) + (2 * (static_cast<uint32_t>(*source) + 1))
+                                    : _layout.terminator(slot);
             auto const target = *_order.position(edge.target);
             auto const entry = _layout.start(target);
+            // No register survives the clobber of an exception edge's call: a value it reads from one is
+            // lost.
+            auto const lost = [&](Location const& from) {
+                return edge.kind == machine::EdgeKind::Exceptional && from.kind == LocationKind::Register;
+            };
             for (auto const reg: live.of(target))
             {
                 auto const from = _placements.at(reg, end);
                 auto const to = _placements.at(reg, entry);
-                if (from.kind == LocationKind::None || to.kind == LocationKind::None)
+                if (from.kind == LocationKind::None || to.kind == LocationKind::None || lost(from))
                     return false; // uncovered(allocator-invariant)
+                // A root's cell holds its value from the store after its definition on (rootStores()), as in
+                // splits(): moving it there again would be a store before the target's first instruction,
+                // which may be a safepoint, and a safepoint adds none (P5b Decision D16).
+                if (to.kind == LocationKind::Slot && _placements.cellOf(reg))
+                    continue;
                 add(gap.first, gap.second, from, to);
             }
             auto const arguments = _function.arguments(edge);
@@ -2000,7 +2261,7 @@ namespace
             {
                 auto const to = _placements.at(std::to_underlying(parameters[index]), entry);
                 auto const from = _placements.at(std::to_underlying(arguments[index]), end);
-                if (from.kind == LocationKind::None || to.kind == LocationKind::None)
+                if (from.kind == LocationKind::None || to.kind == LocationKind::None || lost(from))
                     return false; // uncovered(allocator-invariant)
                 add(gap.first, gap.second, from, to);
             }
@@ -2050,6 +2311,29 @@ namespace
         return occupancy.freeAround(gap, carriers, named);
     }
 
+    /// The register @p move goes through, where it is from one slot to another around @p gap: a General
+    /// one no value holds there and @p taken does not name; else, for a word, a Float one likewise, which
+    /// carries its bits as a float's, loaded and stored whole. A loop that keeps every General register busy
+    /// seldom touches the Float ones, and a push and a pop of memory operands took 5.8 cycles of chacha20's
+    /// rounds loop's back edge (#42). None where @p move is not between slots, or each register is taken.
+    [[nodiscard]] std::optional<PhysicalRegister> slotToSlotCarrier(
+        Move const& move,
+        uint32_t gap,
+        Occupancy const& occupancy,
+        std::span<PhysicalRegister const> carriers,
+        std::span<PhysicalRegister const> floatCarriers,
+        RegisterSet taken) noexcept
+    {
+        if (move.from.kind != LocationKind::Slot || move.to.kind != LocationKind::Slot
+            || move.from.registerClass != RegisterClass::General)
+            return std::nullopt;
+        if (auto const carrier = occupancy.freeAround(gap, carriers, taken))
+            return carrier;
+        if (move.from.width != machine::ValueWidth::Word)
+            return std::nullopt;
+        return occupancy.freeAround(gap, floatCarriers, taken);
+    }
+
     /// @return The moves; or Cancelled, each move counted on @p poll.
     [[nodiscard]] std::expected<SequentialMoves, CompileError> sequentialize(
         std::span<GapMove const> moves,
@@ -2057,6 +2341,7 @@ namespace
         Location scratch,
         Occupancy const& occupancy,
         std::span<PhysicalRegister const> carriers,
+        std::span<PhysicalRegister const> floatCarriers,
         CancellationPoll& poll,
         std::pmr::memory_resource& memory)
     {
@@ -2100,36 +2385,45 @@ namespace
                     result.scratch = ScratchSlot::Used;
                 // A move from one slot to another goes through a register no value holds around the gap,
                 // where there is one: a load and a store, not a push and a pop of memory operands.
-                auto const carrier = sequential.from.kind == LocationKind::Slot
-                                             && sequential.to.kind == LocationKind::Slot
-                                             && sequential.from.registerClass == RegisterClass::General
-                                         ? occupancy.freeAround(move.gap, carriers, taken)
-                                         : std::nullopt;
+                auto const carrier =
+                    slotToSlotCarrier(sequential, move.gap, occupancy, carriers, floatCarriers, taken);
                 if (!carrier)
                 {
                     result.runs.back().second.push_back(sequential);
                     continue;
                 }
-                result.carriers = result.carriers.with(*carrier);
+                auto const carrierRegister = *carrier;
+                auto const asCarried = [&](Location slot) {
+                    slot.registerClass = carrierRegister.registerClass;
+                    return slot;
+                };
+                result.carriers = result.carriers.with(carrierRegister);
                 result.runs.back().second.push_back(
-                    Move { .from = sequential.from, .to = Location::of(*carrier) });
+                    Move { .from = asCarried(sequential.from), .to = Location::of(carrierRegister) });
                 result.runs.back().second.push_back(
-                    Move { .from = Location::of(*carrier), .to = sequential.to });
+                    Move { .from = Location::of(carrierRegister), .to = asCarried(sequential.to) });
             }
             parallel.clear();
         }
         return result;
     }
 
-    /// The frame from its bottom: the outgoing area, the spill slots, the saved registers, the caller's frame
-    /// pointer, the return address.
+    /// The frame from its bottom: the outgoing area, the spill slots, the saved registers (by the internal
+    /// convention row of @p reload, P5b Decision D7) and the context slot of @p contextSlotBytes (the
+    /// function's own, MachineFunction::contextSlotBytes(): a module that reloads its context, a function
+    /// with handlers, or one made to keep the slot without reloading), the caller's frame pointer, the return
+    /// address.
     [[nodiscard]] FrameLayout frameOf(machine::ITarget const& target,
                                       RegisterSet written,
                                       uint64_t outgoing,
-                                      uint64_t spillBytes)
+                                      uint64_t spillBytes,
+                                      machine::ContextReload reload,
+                                      uint64_t contextSlotBytes)
     {
         auto const& host = target.conventionRow(machine::hostConvention(target.description()));
-        auto const& internal = target.conventionRow(machine::Convention::WasmInternal);
+        // The module's internal convention: the context-reload row preserves no InstanceContext register,
+        // which such a function keeps in its context slot instead.
+        auto const& internal = target.internalConventionRow(reload);
         auto const stack = target.stackRule();
         auto saved = RegisterSet {};
         for (auto const registerClass: { RegisterClass::General, RegisterClass::Float })
@@ -2139,7 +2433,9 @@ namespace
                     saved = saved.with(reg);
         // The frame pointer's save counts before the frame is aligned: a prologue's push of it keeps every
         // call aligned.
-        auto const above = stack.savedBytes(saved) + stack.framePointerBytes + stack.returnAddressBytes;
+        // The context slot rounds with the saves, as one area: arm64's prologue lays it out first among them.
+        auto const above =
+            stack.saveAreaBytes(saved, contextSlotBytes) + stack.framePointerBytes + stack.returnAddressBytes;
         auto const alignment = std::max<uint64_t>({ stack.alignment, host.stackAlignment, 1 });
         return FrameLayout {
             .totalBytes = alignUp(outgoing + spillBytes + above, alignment),
@@ -2147,6 +2443,7 @@ namespace
             .outgoingBytes = outgoing,
             .spillOffset = outgoing,
             .spillBytes = spillBytes,
+            .contextSlotBytes = contextSlotBytes,
         };
     }
 
@@ -2183,6 +2480,7 @@ namespace
                 {
                     place(address->base, position - 1);
                     place(address->index, position - 1);
+                    place(address->countdown, position - 1);
                     continue;
                 }
                 auto* reg = std::get_if<RegisterOperand>(&operands[operandIndex]);
@@ -2213,6 +2511,7 @@ namespace
     {
         MachineFunction& function;          ///< The function allocated.
         machine::ITarget const& target;     ///< Its target.
+        CompileLimits const& limits;        ///< The compile's caps (maxRootCells).
         uint64_t frameCost = 0;             ///< The Wasm stack values its frame is bounded by.
         Facts const& facts;                 ///< What the scan read.
         Layout const& layout;               ///< The positions of its blocks.
@@ -2232,6 +2531,15 @@ namespace
         auto& function = in.function;
         auto const& target = in.target;
         auto const frameCost = in.frameCost;
+        // A function of any vector takes the wide rate for its whole frame (P5b Decision D5), one of words
+        // only the narrow one: a sound bound beside its module's (CompiledCode::wideValues), which is wide
+        // whenever one of its functions is.
+        auto const functionValues = function.wideValues();
+        // Its slots are a vector's 16 bytes or a word's 8, and its scratch slot holds the widest value a
+        // cycle of moves may save: the spill area and the scratch slot start at a multiple of their width.
+        auto const slotAlignment = uint64_t { functionValues == machine::WideValues::Yes
+                                                  ? machine::bytesOf(machine::ValueWidth::Vector)
+                                                  : SlotBytes };
         auto const& facts = in.facts;
         auto const& layout = in.layout;
         auto const& live = in.live;
@@ -2244,21 +2552,36 @@ namespace
             return std::unexpected { CompileError {
                 .code = CompileErrorCode::FrameTooLarge,
                 .requested = requested,
-                .limit = machine::maximumFrameBytes(target.frameRule(), frameCost) } };
+                .limit = machine::maximumFrameBytes(target.frameRule(), frameCost, functionValues) } };
         };
         auto outgoing =
             uint64_t { target.conventionRow(machine::hostConvention(target.description())).shadowSpaceBytes };
         for (auto const& site: function.callSites())
             outgoing = std::max(outgoing, uint64_t { site.outgoingBytes });
-        outgoing = alignUp(outgoing, SlotBytes);
+        outgoing = alignUp(outgoing, slotAlignment);
         if (outgoing > std::numeric_limits<uint32_t>::max())
             return tooLarge(outgoing);
         enterPhase(work, AllocationPhase::Placement);
+        // The safepoints' roots, each once, in register order: each takes a root cell of its own (P5b
+        // Decision D16), within CompileLimits::maxRootCells.
+        auto roots = std::pmr::vector<uint32_t>(function.virtualRegisterCount(), None, &memory);
+        for (auto const& safepoint: function.safepoints())
+            for (auto const root: function.roots(safepoint))
+                roots[std::to_underlying(root)] = 0;
+        auto rootCount = uint32_t { 0 };
+        for (auto& root: roots)
+            if (root != None)
+                root = rootCount++;
+        if (rootCount > in.limits.maxRootCells)
+            return std::unexpected { CompileError { .code = CompileErrorCode::TooManyRootCells,
+                                                    .requested = rootCount,
+                                                    .limit = in.limits.maxRootCells } };
         auto const placed = Placements::of(scan.children(),
                                            facts,
                                            function.virtualRegisterCount(),
                                            static_cast<uint32_t>(outgoing),
                                            uint64_t { layout.end() } + 1,
+                                           roots,
                                            poll,
                                            memory);
         if (!placed)
@@ -2266,9 +2589,9 @@ namespace
         auto const& placements = *placed;
         // The spill slots' offsets, and the scratch slot's past them, are 32 bits wide: past that no frame
         // keeps a frame rule anyway.
-        auto const scratchOffset = outgoing + (uint64_t { placements.slotCount() } * SlotBytes);
-        if (scratchOffset + SlotBytes > std::numeric_limits<uint32_t>::max())
-            return tooLarge(scratchOffset + SlotBytes);
+        auto const scratchOffset = alignUp(outgoing + placements.slotBytes(), slotAlignment);
+        if (scratchOffset + slotAlignment > std::numeric_limits<uint32_t>::max())
+            return tooLarge(scratchOffset + slotAlignment);
         auto const scratch = Location::slot(RegisterClass::General, static_cast<uint32_t>(scratchOffset));
 
         enterPhase(work, AllocationPhase::GapMoves);
@@ -2293,6 +2616,7 @@ namespace
                                                   scratch,
                                                   *occupancy,
                                                   target.allocatable(RegisterClass::General),
+                                                  target.allocatable(RegisterClass::Float),
                                                   poll,
                                                   memory);
         if (!sequentialized)
@@ -2301,9 +2625,10 @@ namespace
 
         enterPhase(work, AllocationPhase::Rewrite);
         auto written = facts.written;
-        for (auto const reg: target.allocatable(RegisterClass::General))
-            if (sequential.carriers.contains(reg))
-                written = written.with(reg);
+        for (auto const registerClass: { RegisterClass::General, RegisterClass::Float })
+            for (auto const reg: target.allocatable(registerClass))
+                if (sequential.carriers.contains(reg))
+                    written = written.with(reg);
         for (auto const& child: scan.children())
         {
             if (auto polled = poll.step(1); !polled)
@@ -2311,12 +2636,14 @@ namespace
             if (child.placement == Placement::Register && child.from < child.to)
                 written = written.with(child.physical);
         }
-        auto const spillBytes =
-            (uint64_t { placements.slotCount() } + (sequential.scratch == ScratchSlot::Used ? 1 : 0))
-            * SlotBytes;
-        auto const frame = frameOf(target, written, outgoing, spillBytes);
+        auto const spillBytes = sequential.scratch == ScratchSlot::Used
+                                    ? scratchOffset + slotAlignment - outgoing
+                                    : placements.slotBytes();
+        auto const frame = frameOf(
+            target, written, outgoing, spillBytes, function.contextReload(), function.contextSlotBytes());
         auto const& host = target.conventionRow(machine::hostConvention(target.description()));
-        if (auto checked = machine::checkFrame(target.frameRule(), target.stackRule(), host, frameCost, frame)
+        if (auto checked = machine::checkFrame(
+                               target.frameRule(), target.stackRule(), host, frameCost, functionValues, frame)
                                .and_then([&] { return machine::checkOutgoingArea(function, frame); });
             !checked)
             return std::unexpected { checked.error() };
@@ -2327,6 +2654,14 @@ namespace
                 return std::unexpected { polled.error() };
             function.setMovesBefore(instruction, run);
         }
+        for (auto const reg: std::views::iota(uint32_t { 0 }, function.virtualRegisterCount()))
+            if (auto const cell = placements.cellOf(reg))
+                function.setRootCell(VirtualRegister { reg }, *cell);
+        // Every root's cell written at its definition and at no safepoint, checked while the operands still
+        // name the virtual registers.
+        if (!function.safepoints().empty())
+            if (auto checked = machine::verifyRootCells(function); !checked)
+                return std::unexpected { checked.error() }; // uncovered(allocator-invariant)
         return rewriteOperands(function, target, live, placements, poll).transform([&] { return frame; });
     }
 
@@ -2383,6 +2718,7 @@ std::expected<FrameLayout, CompileError> LinearScanAllocator::allocate(
         return placeAndRewrite(scan,
                                AfterScan { .function = function,
                                            .target = target,
+                                           .limits = _limits,
                                            .frameCost = frameCost,
                                            .facts = *facts,
                                            .layout = layout,

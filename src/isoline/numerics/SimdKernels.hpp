@@ -7,28 +7,30 @@
 // per lane. An executor resolves an opcode to its kernel once (the interpreter at lowering, the
 // reference interpreter per instruction) and calls it.
 //
-// Relaxed SIMD: the Wasmtime-deterministic profile (Wasmtime v48.0.10, the version Contour pins).
+// Relaxed SIMD: the wg-3.0 text's deterministic profile, every relaxed parameter at 0
+// (RelaxedChoicePolicy::deterministic(), RelaxedResults.hpp).
 //
-// Each relaxed operator may give any result of a set the spec allows; Isoline gives one, always the
-// same on every host: the one Wasmtime gives with Config::relaxed_simd_deterministic, as spec §11
-// binds lane 1 to. A NaN result is the canonical NaN, as everywhere in Isoline. The sources are
-// wasmtime crates/cranelift/src/translate/code_translator.rs (CT) and func_environ.rs (FE) at that
-// tag.
+// Each relaxed operator may give any result of a set the spec allows; Isoline's kernels give one, the same on
+// every host and in both execution modes: the text's deterministic profile, which the interpreter therefore
+// computes, and the reference interpreter by default. Each relaxed kernel evaluates the choice of
+// RelaxedResults.hpp that the profile names, so the choice is that file's data. A NaN result is the
+// canonical NaN, as everywhere in Isoline.
 //
-//   relaxed_swizzle             i8x16.swizzle: an index of 16 or more gives 0      CT:2511, FE:5639
-//   relaxed_trunc_f32x4_s       i32x4.trunc_sat_f32x4_s (NaN 0, saturating)        CT:2562
-//   relaxed_trunc_f32x4_u       i32x4.trunc_sat_f32x4_u                            CT:2210
-//   relaxed_trunc_f64x2_s_zero  i32x4.trunc_sat_f64x2_s_zero                       CT:2574
-//   relaxed_trunc_f64x2_u_zero  i32x4.trunc_sat_f64x2_u_zero                       CT:2216
-//   f32x4/f64x2.relaxed_madd    a * b + c, fused: rounded once                     CT:2517, FE:5679
-//   f32x4/f64x2.relaxed_nmadd   -a * b + c, fused                                  CT:2527, FE:5700
-//   *.relaxed_laneselect        v128.bitselect: bit by bit, not by each lane's top CT:2540
-//   relaxed_min, relaxed_max    f32x4/f64x2.min and .max (-0 < +0, a NaN wins)     CT:2473, CT:2492
-//   relaxed_q15mulr_s           i16x8.q15mulr_sat_s: 0x8000 * 0x8000 is 0x7FFF     CT:2590
-//   relaxed_dot_i8x16_i7x16_s   both operands signed, the pair sum wrapping at 16
-//                               bits: two products of -128 * -128 give 0x8000      CT:2604
-//   relaxed_dot_..._add_s       both signed, the four products summed exactly in
-//                               32 bits (no 16-bit intermediate), + c wrapping     CT:2623
+//   relaxed_swizzle             i8x16.swizzle: an index of 16 or more gives 0
+//   relaxed_trunc_*             trunc_sat_* (NaN 0, saturating)
+//   f32x4/f64x2.relaxed_madd    a * b rounded, then + c rounded: unfused
+//   f32x4/f64x2.relaxed_nmadd   -a * b + c, unfused
+//   *.relaxed_laneselect        v128.bitselect: bit by bit, not by each lane's top
+//   relaxed_min, relaxed_max    f32x4/f64x2.min and .max (-0 < +0, a NaN wins)
+//   relaxed_q15mulr_s           i16x8.q15mulr_sat_s: 0x8000 * 0x8000 is 0x7FFF
+//   relaxed_dot_i8x16_i7x16_s   both operands signed, the pair sum saturated to
+//                               i16: two products of -128 * -128 give 0x7FFF
+//   relaxed_dot_..._add_s       both signed, each pair sum saturated to i16, the
+//                               two summed in 32 bits, + c wrapping
+//
+// Wasmtime's deterministic profile (Config::relaxed_simd_deterministic) and the spec's reference interpreter
+// fuse madd and nmadd, and wrap the dot product's pair sum or sum the four products exactly: choice 0 of
+// RelaxedResults.hpp, which is not the text's profile.
 
 #include <array>
 #include <cstddef>

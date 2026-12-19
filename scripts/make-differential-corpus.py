@@ -9,6 +9,17 @@ FuzzLimits), and every module it makes is validated with those features; one tha
 is left out and counted. The modules go to out/corpus/differential/<seed>.wasm, never committed: CI
 caches the directory by the hash of tools.lock and this script.
 
+Each seed's module has a canonical twin, `<seed>.canonical.wasm`: the same module, but each instruction that may
+make a NaN (float arithmetic, rounding, min and max, demote and promote, scalar and vector) followed by a
+canonicalization of its result, `x == x ? x : canonical NaN` (select, or lane by lane bitselect), so that the
+twin changes NaN results alone and every other value stays as it is (canonicalTwinText()). The twin is made
+from the module's text and validated, rather than by smith's --canonicalize-nans, which reads its entropy
+differently and so makes another module for about half of the seeds. Lane 1 replays the module, its
+signalling and non-canonical NaNs included, exactly; lane 2, where the compiled engine leaves a NaN as the CPU
+made it, replays the twin, exactly too: a NaN whose bits reach an integer (i32.reinterpret_f32, extract_lane,
+bitmask) is any arithmetic NaN by the text, so the module's integers may rightly differ there
+(tests/differential/README.md). A seed is kept only when both validate.
+
 Usage: python3 -I scripts/make-differential-corpus.py [--seeds N] [--first N] [--out DIRECTORY]
                                                       [--wasm-tools PATH] [--jobs N]
 
@@ -51,6 +62,9 @@ FEATURE_FLAGS = [
         "--max-memories", "4",
     ]),
     ("-gc", ["--gc-enabled", "false"]),
+    # The oracle admits threads (the spec suite's threads files), but COMMON_FLAGS keep them off whatever the
+    # features, until the generator learns them (P21 Task 13).
+    ("threads", []),
     ("wide-arithmetic", ["--wide-arithmetic-enabled", "true"]),
     ("compact-imports", ["--compact-imports-enabled", "true"]),
     ("custom-page-sizes", ["--custom-page-sizes-enabled", "true"]),
@@ -63,9 +77,10 @@ MIN_FUNCS = 8
 # few instructions to the loops, calls, accesses and throws further in.
 MAX_INSTRUCTIONS = 400
 
-# The flags every module is generated with, whatever the features: no threads (not among them), memories within
-# the harness's limit, every function exported so that the harness calls it, NaNs left as they are (the
-# harness compares their bits), and enough functions and instructions to reach the edges.
+# The flags every module is generated with, whatever the features: no threads (P21 Task 13), memories within
+# the harness's limit, every function exported so that the harness calls it, NaNs left as they are (lane 1
+# compares their bits; lane 2 replays the canonical twin), and enough functions and instructions to reach the
+# edges.
 COMMON_FLAGS = [
     "--threads-enabled", "false",
     "--shared-everything-threads-enabled", "false",
@@ -76,6 +91,79 @@ COMMON_FLAGS = [
     "--min-funcs", str(MIN_FUNCS),
     "--max-instructions", str(MAX_INSTRUCTIONS),
 ]
+
+
+# The canonical twin's file suffix, beside the module's `<seed>.wasm`.
+TWIN_SUFFIX = ".canonical.wasm"
+
+# The instructions that may make a NaN, by the lanes they make: the text lets each give any arithmetic NaN. abs,
+# neg and copysign change the sign bit alone, pmin and pmax select an operand, and loads, constants and
+# reinterprets keep their bits, so they are left as they are; a conversion from an integer never makes a NaN.
+NAN_MAKERS = {
+    "f32": [f"f32.{name}" for name in ("add", "sub", "mul", "div", "sqrt", "min", "max", "ceil", "floor", "trunc",
+                                        "nearest", "demote_f64")],
+    "f64": [f"f64.{name}" for name in ("add", "sub", "mul", "div", "sqrt", "min", "max", "ceil", "floor", "trunc",
+                                        "nearest", "promote_f32")],
+    "f32x4": [f"f32x4.{name}" for name in ("add", "sub", "mul", "div", "sqrt", "min", "max", "ceil", "floor",
+                                            "trunc", "nearest", "demote_f64x2_zero", "relaxed_madd",
+                                            "relaxed_nmadd", "relaxed_min", "relaxed_max")],
+    "f64x2": [f"f64x2.{name}" for name in ("add", "sub", "mul", "div", "sqrt", "min", "max", "ceil", "floor",
+                                            "trunc", "nearest", "promote_low_f32x4", "relaxed_madd",
+                                            "relaxed_nmadd", "relaxed_min", "relaxed_max")],
+}
+
+# Per kind of result: the local the canonicalization tees it into, that local's type, and the canonical NaN.
+CANONICALIZATIONS = {
+    "f32": ("$isoline_nan_f32", "f32", "f32.const nan", "f32.eq", "select"),
+    "f64": ("$isoline_nan_f64", "f64", "f64.const nan", "f64.eq", "select"),
+    "f32x4": ("$isoline_nan_v128", "v128", "v128.const f32x4 nan nan nan nan", "f32x4.eq", "v128.bitselect"),
+    "f64x2": ("$isoline_nan_v128", "v128", "v128.const f64x2 nan nan", "f64x2.eq", "v128.bitselect"),
+}
+
+NAN_MAKER_KINDS = {instruction: kind for kind, instructions in NAN_MAKERS.items() for instruction in instructions}
+
+
+def canonicalizationOf(kind):
+    """The instructions that canonicalize the NaN lanes of a result of kind on top of the stack: x itself where
+    x == x, else the canonical NaN (a positive quiet NaN of an empty payload)."""
+    local, _, canonical, equal, choose = CANONICALIZATIONS[kind]
+    return [f"local.tee {local}", canonical, f"local.get {local}", f"local.get {local}", equal, choose]
+
+
+def canonicalTwinText(text):
+    """The canonical twin of a module as `wasm-tools print` writes it, one instruction per line: each NaN maker
+    followed by canonicalizationOf() its result, and each function that has one given the locals it uses."""
+    lines = text.splitlines()
+    twin = []
+    function = None  # twin's index of the current function's header line, and the kinds it canonicalizes
+    kinds = set()
+
+    def closeFunction():
+        # The locals go after the function's own, so that the indices of those stay as they are.
+        if function is None or not kinds:
+            return
+        at = function + 1
+        while at < len(twin) and twin[at].strip().startswith("(local"):
+            at += 1
+        types = sorted({CANONICALIZATIONS[kind][:2] for kind in kinds})
+        twin.insert(at, " ".join(f"(local {local} {type})" for local, type in types))
+
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("(func "):
+            closeFunction()
+            function, kinds = len(twin), set()
+        elif function is not None and not line.startswith(" " * 4) and stripped.startswith("("):
+            closeFunction()
+            function, kinds = None, set()
+        twin.append(line)
+        kind = NAN_MAKER_KINDS.get(stripped)
+        if kind is not None and function is not None:
+            kinds.add(kind)
+            indent = line[: len(line) - len(line.lstrip())]
+            twin.extend(indent + instruction for instruction in canonicalizationOf(kind))
+    closeFunction()
+    return "\n".join(twin) + "\n"
 
 
 def loadFetchTools():
@@ -108,19 +196,41 @@ def smithFlags(corpusFeatures):
     return flags + COMMON_FLAGS
 
 
+def run(wasmTools, seed, arguments, data):
+    """wasm-tools run with arguments on data; its output, or None when it fails."""
+    result = subprocess.run([os.fspath(wasmTools), *arguments], input=data, capture_output=True)
+    return result.stdout if result.returncode == 0 else None
+
+
+def canonicalTwin(wasmTools, seed, module, corpusFeatures):
+    """The canonical twin of seed's module (canonicalTwinText()), validated with the corpus's features; None when
+    it does not validate."""
+    text = run(wasmTools, seed, ["print"], module)
+    if text is None:
+        raise SystemExit(f"seed {seed}: wasm-tools print failed")
+    twin = run(wasmTools, seed, ["parse", "-o", "/dev/stdout"], canonicalTwinText(text.decode()).encode())
+    if twin is None:
+        return None
+    return twin if run(wasmTools, seed, ["validate", "--features", corpusFeatures, "-"], twin) is not None else None
+
+
 def generate(wasmTools, seed, flags, corpusFeatures, out):
-    """Generates seed's module into out/<seed>.wasm; returns whether it validated (and was kept)."""
+    """Generates seed's module and its canonical twin into out; returns whether both validated (and were
+    kept)."""
     smith = subprocess.run([os.fspath(wasmTools), "smith", *flags], input=entropyOf(seed), capture_output=True)
     if smith.returncode != 0:
         raise SystemExit(f"seed {seed}: wasm-tools smith failed: {smith.stderr.decode(errors='replace')}")
-    validate = subprocess.run([os.fspath(wasmTools), "validate", "--features", corpusFeatures, "-"],
-                              input=smith.stdout, capture_output=True)
-    if validate.returncode != 0:
+    module = smith.stdout
+    if run(wasmTools, seed, ["validate", "--features", corpusFeatures, "-"], module) is None:
         return False
-    target = out / f"{seed}.wasm"
-    partial = target.with_name(target.name + ".part")
-    partial.write_bytes(smith.stdout)
-    partial.replace(target)
+    twin = canonicalTwin(wasmTools, seed, module, corpusFeatures)
+    if twin is None:
+        return False
+    for suffix, bytes in ((".wasm", module), (TWIN_SUFFIX, twin)):
+        target = out / f"{seed}{suffix}"
+        partial = target.with_name(target.name + ".part")
+        partial.write_bytes(bytes)
+        partial.replace(target)
     return True
 
 
@@ -152,7 +262,7 @@ def main():
               "the corpus is reproducible only with the pinned build", file=sys.stderr)
     seeds = range(arguments.first, arguments.first + arguments.seeds)
     kept = generateCorpus(wasmTools, seeds, lock["differential.features"], arguments.out, arguments.jobs)
-    print(f"{kept} of {len(seeds)} modules validated, in {arguments.out}")
+    print(f"{kept} of {len(seeds)} modules validated with their canonical twins, in {arguments.out}")
     return 0
 
 

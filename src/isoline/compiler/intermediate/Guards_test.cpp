@@ -36,7 +36,7 @@ constexpr auto All = std::numeric_limits<uint64_t>::max();
 template <typename Edge>
 std::optional<uint64_t> expected(Edge const& row)
 {
-    if (row.outcome == EdgeOutcome::Traps)
+    if (row.outcome != EdgeOutcome::Fits)
         return std::nullopt;
     return row.fits;
 }
@@ -68,11 +68,13 @@ TEST_CASE("Guards.tableIndexAtTheEdges")
 
 TEST_CASE("Guards.functionAddressAtTheEdges")
 {
-    // checkDispatch: a Ref's word holds its address in bits 32 to 63.
+    // checkFunctionReference's row of a non-null reference, and the row table.set writes: a Ref's word holds
+    // its address in bits 32 to 63; at or past the capacity, the select leaves 0 and nothing traps.
     for (auto const& row: DispatchGuardEdges)
     {
-        INFO("reference " << row.reference << ", rows " << row.rows);
-        CHECK(guardFunctionAddress(row.reference, row.rows) == expected(row));
+        INFO("reference " << row.reference << ", capacity " << row.capacity);
+        CHECK(row.outcome != EdgeOutcome::Traps);
+        CHECK(guardFunctionAddress(row.reference, row.capacity) == expected(row));
     }
 }
 
@@ -95,8 +97,14 @@ TEST_CASE("Guards.everyGuardHasItsRow")
     using isoline::compiler::intermediate::Operation;
     REQUIRE(guardRowOf(Operation::CheckMemory).has_value());
     CHECK(guardRowOf(Operation::CheckMemory)->bound == GuardBound::MemoryBytes);
-    REQUIRE(guardRowOf(Operation::CheckDispatch).has_value());
-    CHECK(guardRowOf(Operation::CheckDispatch)->bound == GuardBound::DispatchRows);
+    REQUIRE(guardRowOf(Operation::CheckFunctionReference).has_value());
+    CHECK(guardRowOf(Operation::CheckFunctionReference)->bound == GuardBound::DispatchCapacity);
+    CHECK(guardRowOf(Operation::CheckFunctionReference)->serves == Operation::CheckFunctionReference);
+    // call_indirect's row, read from the slot: it compares nothing but null, which traps naming the index.
+    REQUIRE(guardRowOf(Operation::LoadTableRow).has_value());
+    CHECK(guardRowOf(Operation::LoadTableRow)->bound == GuardBound::StoredRow);
+    CHECK(guardRowOf(Operation::LoadTableRow)->serves == Operation::CheckFunctionReference);
+    CHECK(guardRowOf(Operation::LoadTableRow)->indexOperand == 1);
     CHECK_FALSE(guardRowOf(Operation::Load).has_value());
     CHECK_FALSE(guardRowOf(Operation::I32Add).has_value());
 }
@@ -197,4 +205,85 @@ TEST_CASE("Guards.rootGuardOfANonGuardIsItself")
     auto const operations = std::vector { Operation::I32Add, Operation::GuardAddress };
     CHECK(isoline::compiler::intermediate::rootGuardOf(operations[0]) == Operation::I32Add);
     CHECK(isoline::compiler::intermediate::rootGuardOf(operations[1]) != Operation::I32Add);
+}
+
+TEST_CASE("Guards.memoryIndexAtTheEdges")
+{
+    // checkMemoryIndex compares the zero-extended index alone, and adds the offset after.
+    for (auto const& edge: isoline::compiler::intermediate::testing::MemoryIndexGuardEdges)
+    {
+        INFO("index " << edge.index << " offset " << edge.offset << " bound " << edge.bound);
+        auto const guarded =
+            isoline::compiler::intermediate::guardMemoryIndex(edge.index, edge.offset, edge.bound);
+        if (edge.outcome == EdgeOutcome::Traps)
+            CHECK_FALSE(guarded.has_value());
+        else
+            CHECK(guarded == std::optional { edge.fits });
+    }
+}
+
+TEST_CASE("Guards.onlyTheGuardPageGuardsMayFault")
+{
+    // The three guards of guard pages may fault, and only loads, stores and the atomic accesses take their
+    // pointers; every other guard and use is as it was.
+    using isoline::compiler::FaultMode;
+    using isoline::compiler::intermediate::FaultingRoot;
+    using isoline::compiler::intermediate::GuardedUseTable;
+    using isoline::compiler::intermediate::GuardTable;
+    using isoline::compiler::intermediate::Operation;
+    for (auto const& row: GuardTable)
+    {
+        auto const guardPages = row.operation == Operation::CheckMemoryIndex
+                                || row.operation == Operation::ClampAddress
+                                || row.operation == Operation::UnguardedAddress;
+        CHECK((row.faultMode == FaultMode::MayFault) == guardPages);
+        if (guardPages)
+            CHECK(row.serves == Operation::CheckMemory);
+        // Only checkMemoryIndex selects an index of its own, and only clampAddress takes a dominating one's.
+        using isoline::compiler::intermediate::IndexSelect;
+        CHECK((row.select == IndexSelect::Own) == (row.operation == Operation::CheckMemoryIndex));
+        CHECK((row.select == IndexSelect::Dominating) == (row.operation == Operation::ClampAddress));
+    }
+    for (auto const& row: GuardedUseTable)
+    {
+        auto const memoryAccess =
+            row.operation == Operation::Load || row.operation == Operation::Store
+            || row.operation == Operation::AtomicLoad || row.operation == Operation::AtomicStore
+            || row.operation == Operation::AtomicReadModifyWrite
+            || row.operation == Operation::AtomicCompareExchange || row.operation == Operation::LoadVector
+            || row.operation == Operation::LoadLane || row.operation == Operation::StoreLane;
+        CHECK((row.faultingRoot == FaultingRoot::Admitted) == memoryAccess);
+    }
+}
+
+TEST_CASE("Guards.onlyContainedGuardsNeedNoSelect")
+{
+    // A guard needs no select only where nothing the guest chooses can take its address outside what it may
+    // read: inBoundsAddress (the declared minimum), and unguardedAddress and checkMemoryContained (the
+    // layout's reservation and guard). checkMemoryContained is checkMemory's compare and trap without the
+    // select: it never faults, and serves checkMemory's uses.
+    using isoline::compiler::FaultMode;
+    using isoline::compiler::intermediate::GuardTable;
+    using isoline::compiler::intermediate::needsNoSelect;
+    using isoline::compiler::intermediate::Operation;
+    using isoline::compiler::intermediate::PointerClamp;
+    for (auto const& row: GuardTable)
+    {
+        CAPTURE(isoline::compiler::intermediate::nameOf(row.operation));
+        auto const withinReservation =
+            row.operation == Operation::UnguardedAddress || row.operation == Operation::CheckMemoryContained;
+        CHECK((row.clamp == PointerClamp::WithinReservation) == withinReservation);
+        CHECK((row.clamp == PointerClamp::WithinMinimum) == (row.operation == Operation::InBoundsAddress));
+        CHECK(needsNoSelect(row) == (row.clamp != PointerClamp::Selected));
+    }
+    auto const contained = isoline::compiler::intermediate::guardRowOf(Operation::CheckMemoryContained);
+    auto const check = isoline::compiler::intermediate::guardRowOf(Operation::CheckMemory);
+    REQUIRE(contained.has_value());
+    REQUIRE(check.has_value());
+    CHECK(contained->bound == check->bound);
+    CHECK(contained->serves == Operation::CheckMemory);
+    CHECK(contained->faultMode == FaultMode::CannotFault);
+    CHECK(isoline::compiler::intermediate::strategyGuardRowOf(isoline::runtime::BoundsStrategy::Contained)
+              .operation
+          == Operation::CheckMemoryContained);
 }

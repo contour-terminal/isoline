@@ -6,9 +6,18 @@
 // CompiledInstance instantiates it in a store of its own through a CompiledExecutor, and calls its functions
 // as an embedder does (runtime::invokeChecked()), or through another trampoline, or runs a stub within a lent
 // budget. Test support, linked into no shipped binary.
+//
+// A compile here may rewrite each function's IR between the passes and selection (IrRewrite), through a
+// target that wraps the real one: IR no translation emits, such as a function stripped of translation's own
+// numeric checks (withoutNumericChecks()), so that what a backend's lowering checks by itself decides a run.
+// The seam is this harness's alone; the Compiler has none. So is the other one the target gives: a compile
+// may name the features its target lowers (ITarget::loweredFeatures()), where a backend's executed tests run
+// the rows of a feature it lowers in part, before CompilerFeatureTable's lowered column names it (P5b's
+// staged SIMD on x86-64).
 
 #include <core/Assert.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -22,20 +31,26 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/Features.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/CompiledCode.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
+#include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/execution/CodeMemory.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/execution/CompiledModuleCode.hpp>
+#include <isoline/execution/FaultHandler.hpp>
 #include <isoline/execution/RuntimeStubs.hpp>
 #include <isoline/execution/StackBounds.hpp>
+#include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/PollGate.hpp>
 #include <isoline/runtime/RawValue.hpp>
 #include <isoline/runtime/Store.hpp>
@@ -46,16 +61,66 @@ namespace isoline::execution::testing
 {
 
 /// The validated module of the WebAssembly text @p wat (Require: it compiles and validates with every
-/// feature).
+/// feature), every proposal runnable, as the compiled engine validates it.
 [[nodiscard]] std::shared_ptr<validate::ValidatedModule const> moduleOf(std::string_view wat);
 
-/// A compile for this host's ABI on x86-64, in @p mode, with @p features: what code the tests run is compiled
-/// for (a feature the running CPU lacks is the test's to avoid).
+/// Where the last entry adapter of @p code ends: what lies past it are the typed entries, each after its pad,
+/// and the unwind table.
+/// @param code The code of a module with a function.
+/// @return The offset.
+[[nodiscard]] inline uint32_t adaptersEndOf(compiler::CompiledCode const& code)
+{
+    auto const frame = std::ranges::find(
+        code.frames, code.adapterOffsets.back(), &compiler::FrameDescription::functionOffset);
+    Require(frame != code.frames.end());
+    return frame->functionOffset + frame->functionBytes;
+}
+
+/// Whether @p frame of @p code is the pad before a typed entry: a frame of no records, all zeros, that ends
+/// where the entry begins.
+/// @param code The code.
+/// @param frame One of its frames.
+/// @return Whether it is.
+[[nodiscard]] inline bool isTypedEntryPad(compiler::CompiledCode const& code,
+                                          compiler::FrameDescription const& frame)
+{
+    return frame.recordCount == 0 && frame.prologueBytes == 0
+           && std::ranges::contains(code.typedEntryOffsets, frame.functionOffset + frame.functionBytes)
+           && std::ranges::all_of(std::span { code.code }.subspan(frame.functionOffset, frame.functionBytes),
+                                  [](std::byte value) { return value == std::byte { 0 }; });
+}
+
+/// A compile for @p architecture and this host's ABI, in @p mode, with @p features: what a backend's own
+/// suites compile for (a feature the running CPU lacks is the test's to avoid).
+[[nodiscard]] compiler::CompileConfig configFor(compiler::machine::Architecture architecture,
+                                                runtime::ExecutionMode mode,
+                                                compiler::machine::CpuFeatures features);
+
+/// A compile for this host's ABI and the backend the compiled engine offers on it (x86-64 where it offers
+/// none), in @p mode, with @p features: what code the engine's suites run is compiled for.
 [[nodiscard]] compiler::CompileConfig hostConfig(runtime::ExecutionMode mode,
                                                  compiler::machine::CpuFeatures features);
 
-/// Whether this host runs x86-64 code: where compiled code executes.
-[[nodiscard]] bool hostRunsCompiledCode() noexcept;
+/// hostConfig() of guard-page code (BoundsMode::GuardPages) relying on @p layout. A host whose backend
+/// withholds guard-page code refuses to compile it: a case that runs the code first calls
+/// requireGuardPageCode().
+/// @param mode The mode.
+/// @param layout The layout the code relies on; well-formed (checked).
+[[nodiscard]] compiler::CompileConfig guardConfig(runtime::ExecutionMode mode, runtime::MemoryLayout layout);
+
+/// guardConfig() where the host's backend offers guard-page code, else the same for the first backend whose
+/// target row does: what a case compiles, seals or registers on any host, and never runs.
+/// @param mode The mode.
+/// @param layout The layout the code relies on; well-formed (checked).
+[[nodiscard]] compiler::CompileConfig compileOnlyGuardConfig(runtime::ExecutionMode mode,
+                                                             runtime::MemoryLayout layout);
+
+/// Whether the engine's suites execute compiled code on this host (execution::hostRunsCompiledCode()).
+using execution::hostRunsCompiledCode;
+
+/// Whether this host runs @p architecture's code: where that backend's own suites execute it, offered by the
+/// engine or not.
+[[nodiscard]] bool hostRuns(compiler::machine::Architecture architecture) noexcept;
 
 /// Store limits whose requiredNativeStack() a test thread holds, the main thread of every platform included
 /// (Windows' 1 MiB too): what the harness's stores have unless a test says otherwise, so that Deterministic
@@ -63,10 +128,30 @@ namespace isoline::execution::testing
 inline constexpr auto HarnessLimits =
     runtime::StoreLimits { .maxCallDepth = 500, .maxStackValues = 4'096, .maxNestedInvocations = 4 };
 
-/// Compiles @p module for @p config through the Compiler (on a budget no test reaches), and seals it.
+/// A rewrite of each function's IR after the passes, right before selection: what a test compiles IR with
+/// that no translation emits. None for a compile as the engine's.
+using IrRewrite = std::function<void(compiler::intermediate::Function&)>;
+
+/// @p function without the trapIfs translation puts before a numeric instruction (translation's
+/// NumericRules checks): a division's zero divisor and overflowing quotient, a truncation's NaN and
+/// out-of-range operand. The instruction is left to trap by its backend's lowering alone.
+void withoutNumericChecks(compiler::intermediate::Function& function);
+
+/// Compiles @p module for @p config through the Compiler (on a budget no test reaches), and seals it,
+/// registering guard-page code with @p handler (Require: sealed and, for guard-page code, registered).
+/// @param handler The process's fault handler for guard-page code; null for explicit code.
+/// @param memory What seals it; the system's (systemCodeMemory()) when null.
+/// @param rewrite Applied to each function before selection; none for none.
+/// @param lowered The features the target lowers; none for its backend's (compiler::moduleFeatures() of the
+///                architecture).
 /// @return The module's code; or the compile error.
 [[nodiscard]] std::expected<std::shared_ptr<CompiledModuleCode const>, compiler::CompileError> compileModule(
-    validate::ValidatedModule const& module, compiler::CompileConfig const& config);
+    validate::ValidatedModule const& module,
+    compiler::CompileConfig const& config,
+    std::shared_ptr<FaultHandler> const& handler = nullptr,
+    ICodeMemory* memory = nullptr,
+    IrRewrite rewrite = {},
+    std::optional<FeatureSet> lowered = {});
 
 /// Whether a store is interrupted before its first call.
 enum class Interruption : uint8_t
@@ -91,6 +176,14 @@ struct InstanceOptions
     /// How the store's floating-point scopes switch the rounding mode; the C library's when null.
     /// Referenced, so it must outlive the instance.
     runtime::IRoundingMode* roundingMode = nullptr;
+    /// The process's fault handler, which guard-page code registers with (Require: set for it). The store of
+    /// guard-page code reserves its memories with the code's layout (runtime::ReservedMemoryAllocator).
+    std::shared_ptr<FaultHandler> faultHandler {};
+    /// What seals the code; the system's (systemCodeMemory()) when null. Referenced, so it must outlive the
+    /// instance.
+    ICodeMemory* codeMemory = nullptr;
+    /// The features the code's target lowers (compileModule()); none for its backend's.
+    std::optional<FeatureSet> lowered {};
 };
 
 /// A compiled module instantiated in a store of its own, run by a CompiledExecutor of its config's mode.
@@ -99,10 +192,21 @@ class CompiledInstance
   public:
     /// Compiles @p module for @p config and instantiates it through a CompiledExecutor (Require: the executor
     /// is created, and the instance is).
+    /// @param rewrite Applied to each function before selection (compileModule()); none for none.
     /// @return The instance; or the compile error.
     [[nodiscard]] static std::expected<std::unique_ptr<CompiledInstance>, compiler::CompileError> create(
         std::shared_ptr<validate::ValidatedModule const> module,
         compiler::CompileConfig const& config,
+        InstanceOptions options = {},
+        IrRewrite rewrite = {});
+
+    /// Instantiates @p code, compiled from @p module and sealed already (the code of a precompiled payload,
+    /// say, decoded and sealed by the test), through a CompiledExecutor of its mode (Require: the executor is
+    /// created, and the instance is).
+    /// @return The instance.
+    [[nodiscard]] static std::unique_ptr<CompiledInstance> fromCode(
+        std::shared_ptr<validate::ValidatedModule const> module,
+        std::shared_ptr<CompiledModuleCode const> code,
         InstanceOptions options = {});
 
     CompiledInstance(CompiledInstance const&) = delete;
@@ -155,6 +259,28 @@ class CompiledInstance
     [[nodiscard]] std::expected<std::vector<runtime::Value>, runtime::Abrupt> callThrough(
         compiler::EntryTrampoline entry, uint32_t codeIndex, std::span<runtime::Value const> arguments);
 
+    /// Compiles @p module with this instance's config and instantiates it in the same store, through the same
+    /// executor, with @p imports: a second instance that the first one's exports can be imported into, so
+    /// that a call crosses instances (Require: instantiated).
+    /// @return The new instance's functions' addresses, its imports' first; or the compile error.
+    [[nodiscard]] std::expected<std::vector<runtime::FuncAddr>, compiler::CompileError> instantiateBeside(
+        std::shared_ptr<validate::ValidatedModule const> const& module,
+        std::vector<runtime::ExternValue> imports);
+
+    /// instantiateBeside() of @p module compiled with @p config instead of this instance's: a module of other
+    /// features (one compiled without exception handling, whose calls are no sites) in the same store.
+    /// @return The new instance's functions' addresses, its imports' first; or the compile error.
+    [[nodiscard]] std::expected<std::vector<runtime::FuncAddr>, compiler::CompileError> instantiateBeside(
+        std::shared_ptr<validate::ValidatedModule const> const& module,
+        compiler::CompileConfig const& config,
+        std::vector<runtime::ExternValue> imports);
+
+    /// The code of every instance instantiateBeside() added, in the order it added them.
+    [[nodiscard]] std::span<std::shared_ptr<CompiledModuleCode const> const> besideCode() const noexcept
+    {
+        return _besideCode;
+    }
+
   private:
     CompiledInstance(std::shared_ptr<validate::ValidatedModule const> module,
                      std::shared_ptr<CompiledModuleCode const> code,
@@ -164,10 +290,14 @@ class CompiledInstance
     std::shared_ptr<CompiledModuleCode const> _code;
     InstanceOptions _options;
     ThreadStackBounds _threadBounds;
-    runtime::HeapMemoryAllocator _allocator;
+    platform::SystemVirtualMemory _virtualMemory;
+    /// The code's memories: reserved with its layout for guard-page code, on the heap otherwise.
+    std::unique_ptr<runtime::IMemoryAllocator> _allocator;
     runtime::Store _store;
     std::unique_ptr<CompiledExecutor> _executor;
     uint32_t _instance = 0;
+    /// The code of every instance instantiateBeside() added, kept as long as the store.
+    std::vector<std::shared_ptr<CompiledModuleCode const>> _besideCode;
 };
 
 /// What a test reaches of a CompiledExecutor's state, which it keeps to itself otherwise.
@@ -176,7 +306,7 @@ struct ExecutorInternals
     /// @p executor's execution state for @p store.
     [[nodiscard]] static compiler::ExecutionState& state(CompiledExecutor& executor, runtime::Store& store)
     {
-        return executor.bindingOf(store).state;
+        return *executor.bindingOf(store).state;
     }
 
     /// @p executor's record for @p store.
@@ -207,7 +337,7 @@ struct ExecutorInternals
     [[nodiscard]] static std::unique_ptr<CompiledExecutor> createOnAnyHost(CompiledExecutorConfig config,
                                                                            IStackBounds const& stackBounds)
     {
-        return std::unique_ptr<CompiledExecutor> { new CompiledExecutor { config, stackBounds } };
+        return std::unique_ptr<CompiledExecutor> { new CompiledExecutor { std::move(config), stackBounds } };
     }
 
     /// CompiledExecutor::invoke() through @p trampoline instead of the module's.
@@ -252,6 +382,7 @@ struct ReferenceRun
 {
     std::expected<std::vector<runtime::Value>, runtime::Abrupt> outcome; ///< Its results, or how it ended.
     uint64_t steps = 0;                                                  ///< The steps it took.
+    uint64_t collections = 0; ///< The collections its store completed (Store::completedCollections()).
 };
 
 /// Runs the function of code index @p codeIndex of @p module with @p arguments on the reference interpreter,

@@ -14,7 +14,9 @@
 // parameter. Every definition is a value, a definition in a loop the same value on every iteration: it is
 // removed from every place before it is written again. A physical register read with no definition before it
 // in its block reads what it held at the function's entry (in the entry block) and is not checked elsewhere,
-// but for a register the target never allocates, which holds its entry value in every block.
+// but for a register the target never allocates, which is expected to hold its entry value in every block:
+// a write to it is a value like any other (so a pinned register written in one block reads wrong in the
+// next), except where the target discards the write (its zero register).
 // Test support (reused by Task 15 on whole modules), linked into no shipped binary.
 
 #include <algorithm>
@@ -32,6 +34,7 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/compiler/machine/CallingConvention.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
@@ -126,6 +129,14 @@ namespace detail
                 _where.try_emplace(value).first->second.push_back(to);
         }
 
+        /// Removes from @p place every value @p lost says it loses: what a register a call preserves only in
+        /// part keeps of what it held (machine::PreservedWidth::Low64: no vector).
+        template <typename Lost>
+        void lose(uint32_t place, Lost const& lost)
+        {
+            std::erase_if(_contents[place], lost);
+        }
+
         /// @p place holds @p value alone.
         void set(uint32_t place, uint32_t value)
         {
@@ -184,6 +195,8 @@ namespace detail
             _target { target },
             _frame { frame },
             _allocatable { allocatable },
+            _discarded { target.discardedRegisters() },
+            _unallocatedClobbers { target.unallocatedClobbers() },
             _memory { memory },
             _slots { static_cast<uint32_t>(frame.spillBytes / 8) },
             _parameterBase(before.blockCount(), NoValue, &memory),
@@ -192,7 +205,8 @@ namespace detail
             _local(before.virtualRegisterCount(), NoValue, &memory),
             _localStamp(before.virtualRegisterCount(), NoValue, &memory),
             _physicalLocal(RegisterPlaces, NoValue, &memory),
-            _physicalStamp(RegisterPlaces, NoValue, &memory)
+            _physicalStamp(RegisterPlaces, NoValue, &memory),
+            _vectorValues(&memory)
         {
             // Value ids: the registers' entry values first, then each block's parameters and each written
             // operand, in block and instruction order.
@@ -201,7 +215,10 @@ namespace detail
             {
                 _parameterBase[block] = next;
                 for (auto const parameter: before.parameters(machine::BlockId { block }))
+                {
+                    markWidth(next, before.width(parameter));
                     _outValue[std::to_underlying(parameter)] = next++;
+                }
                 for (auto const instruction: before.instructions(machine::BlockId { block }))
                 {
                     _firstDefinition[instruction] = next;
@@ -210,7 +227,10 @@ namespace detail
                             reg != nullptr && reg->role != machine::OperandRole::Use)
                         {
                             if (reg->name.kind == machine::RegisterKind::Virtual)
+                            {
+                                markWidth(next, before.width(machine::VirtualRegister { reg->name.number }));
                                 _outValue[reg->name.number] = next;
+                            }
                             ++next;
                         }
                         else if (auto const* clobber = std::get_if<machine::ClobberOperand>(&operand))
@@ -280,8 +300,11 @@ namespace detail
                               * machine::MaximumRegistersPerClass)
                                  + location.index
                            : NoValue;
+            // A slot lies within the spill area, at a multiple of its width: 8 bytes, or a vector's 16.
+            auto const bytes = machine::bytesOf(location.width);
             if (location.kind != machine::LocationKind::Slot || location.index < _frame.spillOffset
-                || location.index % 8 != 0 || location.index >= _frame.spillOffset + _frame.spillBytes)
+                || location.index % bytes != 0
+                || uint64_t { location.index } + bytes > _frame.spillOffset + _frame.spillBytes)
                 return NoValue;
             return RegisterPlaces + static_cast<uint32_t>((location.index - _frame.spillOffset) / 8);
         }
@@ -394,13 +417,28 @@ namespace detail
             return state;
         }
 
-        /// How many registers @p clobber writes: one value each.
+        /// How many registers @p clobber writes: one value each, the target's unallocated clobbers among
+        /// them.
         [[nodiscard]] uint32_t clobberCount(machine::ClobberOperand const& clobber) const
         {
             auto count = uint32_t { 0 };
-            machine::forEachClobbered(
-                _target, clobber.convention, [&](machine::PhysicalRegister) { ++count; });
+            forEachWritten(clobber, [&](machine::PhysicalRegister) { ++count; });
             return count;
+        }
+
+        /// Visits every register @p clobber writes: its set (forEachClobbered()), then the registers the
+        /// allocator never assigns that a call writes too (ITarget::unallocatedClobbers()), so that a value
+        /// carried in one of those across the call reads wrong.
+        template <typename Visit>
+        void forEachWritten(machine::ClobberOperand const& clobber, Visit const& visit) const
+        {
+            machine::forEachClobbered(_target, clobber, visit);
+            for (auto const registerClass: { machine::RegisterClass::General, machine::RegisterClass::Float })
+                for (auto const number: std::views::iota(uint8_t { 0 }, machine::MaximumRegistersPerClass))
+                    if (auto const reg =
+                            machine::PhysicalRegister { .registerClass = registerClass, .number = number };
+                        _unallocatedClobbers.contains(reg))
+                        visit(reg);
         }
 
         /// Checks a read of @p was, allocated to @p now, by operand @p operand of @p instruction.
@@ -422,12 +460,18 @@ namespace detail
             return {};
         }
 
-        /// Writes @p value, the definition of @p was, to @p now.
+        /// Writes @p value, the definition of @p was, to @p now. A register whose writes the target discards
+        /// (ITarget::discardedRegisters(): arm64's zero register, which a compare names as its destination)
+        /// keeps its entry value; a write to any other register, a pinned or scratch one among them, changes
+        /// what it holds.
         void write(State& state,
                    machine::RegisterName const& was,
                    machine::RegisterName const& now,
                    uint32_t value)
         {
+            if (was.kind == machine::RegisterKind::Physical && was == now
+                && _discarded.contains(was.physicalRegister()))
+                return;
             state.kill(value);
             state.set(placeOf(now), value);
             if (was.kind == machine::RegisterKind::Virtual)
@@ -454,9 +498,10 @@ namespace detail
             if (was.scale != now.scale || was.displacement != now.displacement
                 || was.extension != now.extension)
                 return fault(AssignmentFaultKind::ShapeChanged, instruction, operand);
-            return read(state, was.base, now.base, instruction, operand).and_then([&] {
-                return read(state, was.index, now.index, instruction, operand);
-            });
+            // The countdown a fault site records must hold the countdown there, as the base and index must.
+            return read(state, was.base, now.base, instruction, operand)
+                .and_then([&] { return read(state, was.index, now.index, instruction, operand); })
+                .and_then([&] { return read(state, was.countdown, now.countdown, instruction, operand); });
         }
 
         /// One instruction: its early definitions are written, then its uses read, then the rest written.
@@ -529,12 +574,26 @@ namespace detail
                 if (!checked)
                     return checked;
             }
-            // The clobber set is written first, then the definitions, a result's register among them.
+            // The clobber set is written first, then the definitions, a result's register among them. A
+            // register the convention preserves only in part (AAPCS64's low 64 bits of v8–v15) keeps no
+            // vector across it (#210's review, S4): per value, stricter than the allocator's per-function
+            // rule.
             if (clobber != nullptr)
-                machine::forEachClobbered(_target, clobber->convention, [&](machine::PhysicalRegister reg) {
+            {
+                forEachWritten(*clobber, [&](machine::PhysicalRegister reg) {
                     auto const name = machine::RegisterName::of(reg);
                     write(state, name, name, clobberValue++);
                 });
+                auto const& row = _target.conventionRow(clobber->convention);
+                auto const whole = machine::calleeSavedFor(
+                    row, machine::RegisterClass::Float, machine::bytesOf(machine::ValueWidth::Vector));
+                for (auto const reg: _target.allocatable(machine::RegisterClass::Float))
+                    if (row.calleeSaved.contains(reg) && !whole.contains(reg))
+                        state.lose(placeOf(machine::RegisterName::of(reg)), [&](uint32_t value) {
+                            return value < _vectorValues.size()
+                                   && _vectorValues[value] == machine::ValueWidth::Vector;
+                        });
+            }
             return writeAll(machine::OperandRole::Def);
         }
 
@@ -542,7 +601,9 @@ namespace detail
         machine::MachineFunction const& _after;
         machine::ITarget const& _target;
         machine::FrameLayout const& _frame;
-        machine::RegisterSet _allocatable; ///< The registers the target allocates.
+        machine::RegisterSet _allocatable;         ///< The registers the target allocates.
+        machine::RegisterSet _discarded;           ///< The registers whose writes the target discards.
+        machine::RegisterSet _unallocatedClobbers; ///< The unallocated registers a call writes.
         std::pmr::memory_resource& _memory;
         uint32_t _slots = 0;
         uint32_t _epoch = 0; ///< Counts transfers: a local value is of the transfer that wrote it.
@@ -555,6 +616,18 @@ namespace detail
         std::pmr::vector<uint32_t> _localStamp;      ///< Per virtual register, the transfer _local is of.
         std::pmr::vector<uint32_t> _physicalLocal;   ///< Per register place, its value within the block.
         std::pmr::vector<uint32_t> _physicalStamp; ///< Per register place, the transfer _physicalLocal is of.
+        /// Per value id, the width of the virtual register it defines (Word past its end).
+        std::pmr::vector<machine::ValueWidth> _vectorValues;
+
+        /// Records that value @p value is of @p width.
+        void markWidth(uint32_t value, machine::ValueWidth width)
+        {
+            if (width != machine::ValueWidth::Vector)
+                return;
+            if (_vectorValues.size() <= value)
+                _vectorValues.resize(std::size_t { value } + 1, machine::ValueWidth::Word);
+            _vectorValues[value] = width;
+        }
     };
 } // namespace detail
 
@@ -582,7 +655,8 @@ namespace detail
         || !machine::verifyAllocatedMachineFunction(after, target))
         return std::unexpected { AssignmentFault { .kind = AssignmentFaultKind::ConstraintBroken } };
     auto const& host = target.conventionRow(machine::hostConvention(target.description()));
-    if (!machine::checkFrame(target.frameRule(), target.stackRule(), host, frameCost, frame))
+    if (!machine::checkFrame(
+            target.frameRule(), target.stackRule(), host, frameCost, after.wideValues(), frame))
         return std::unexpected { AssignmentFault { .kind = AssignmentFaultKind::FrameRefused } };
     if (!machine::checkOutgoingArea(after, frame))
         return std::unexpected { AssignmentFault { .kind = AssignmentFaultKind::OutgoingTooSmall } };
@@ -606,7 +680,7 @@ namespace detail
                                                            .instruction = instruction } };
             auto clobbersUnsaved = false;
             if (auto const* clobber = std::get_if<machine::ClobberOperand>(&operand))
-                machine::forEachClobbered(target, clobber->convention, [&](machine::PhysicalRegister reg) {
+                machine::forEachClobbered(target, *clobber, [&](machine::PhysicalRegister reg) {
                     clobbersUnsaved = clobbersUnsaved || unsaved(reg);
                 });
             if (clobbersUnsaved)

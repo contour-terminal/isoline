@@ -199,6 +199,7 @@ class EveryEncodingSource final: public IRootSource
             case RootEncoding::ReferenceWord: return &word;
             case RootEncoding::TwoWordReference: return twoWords.data();
             case RootEncoding::RefCell: return &ref;
+            case RootEncoding::TableSlot: return tableSlot.data();
         }
         return nullptr;
     }
@@ -209,6 +210,7 @@ class EveryEncodingSource final: public IRootSource
     uint64_t word = 0;
     std::array<uint64_t, 2> twoWords {};
     Ref ref {};
+    std::array<uint64_t, 2> tableSlot {}; ///< A table slot: the reference's word, then a dispatch row's.
 };
 
 /// A table of value cells reported as one span (RootVisitor::visitCells()), as a store's table is.
@@ -235,7 +237,7 @@ class TableSource final: public IRootSource
     while (!started)
     {
         ++slices;
-        started = collector.resume(context, PollMode::Polls);
+        started = collector.resumeCollection(context, PollMode::Polls);
     }
     return slices;
 }
@@ -295,6 +297,8 @@ TEST_CASE("CopyingCollector.updatesEveryRootEncoding")
     source.twoWords = { isoline::runtime::referenceWord(referenceOf(RootEncoding::TwoWordReference)),
                         codeWord };
     source.ref = referenceOf(RootEncoding::RefCell);
+    auto const rowWord = uint64_t { 0x0000'0020'0000'0008 };
+    source.tableSlot = { isoline::runtime::referenceWord(referenceOf(RootEncoding::TableSlot)), rowWord };
     auto poll = ScriptedPoll {};
     auto context = world.context(poll);
     context.roots.host = source;
@@ -310,8 +314,9 @@ TEST_CASE("CopyingCollector.updatesEveryRootEncoding")
         CHECK(inHalfB(reference.address));
         CHECK(world.leafValue(reference.address) == 100 + index);
     }
-    // The spill's code word is not a reference, and is never written.
+    // The spill's code word and the table slot's dispatch row are not references, and are never written.
     CHECK(source.twoWords[1] == codeWord);
+    CHECK(source.tableSlot[1] == rowWord);
 }
 
 TEST_CASE("CopyingCollector.preservesCyclesAndSharing")
@@ -574,7 +579,7 @@ TEST_CASE("CopyingCollector.collectionPollsChargeNoSteps")
     CHECK(collector->isPaused());
     // A host accessor's resume polls nothing, and completes it.
     auto const calls = budget.calls;
-    REQUIRE(collector->resume(context, PollMode::None));
+    REQUIRE(collector->resumeCollection(context, PollMode::None));
     CHECK(budget.calls == calls);
     CHECK_FALSE(collector->isPaused());
     checkShapes(world);
@@ -656,7 +661,7 @@ TEST_CASE("CopyingCollector.interruptPausesAndResumes")
         CHECK(world.heap.phase() == HeapPhase::Collecting);
         CHECK(world.exceptions.collections == 0);
 
-        REQUIRE(collector->resume(context, PollMode::Polls));
+        REQUIRE(collector->resumeCollection(context, PollMode::Polls));
         CHECK_FALSE(collector->isPaused());
         CHECK(world.heap.phase() == HeapPhase::Allocating);
         checkShapes(world);
@@ -686,7 +691,7 @@ TEST_CASE("CopyingCollector.interruptPausesAndResumes")
         auto context = world.context(poll);
         auto const collector = makeCopyingCollector(FromSpace::Release);
         CHECK_FALSE(collector->collect(CollectionCause::HeapFull, context));
-        REQUIRE(collector->resume(context, PollMode::Polls));
+        REQUIRE(collector->resumeCollection(context, PollMode::Polls));
         CHECK(world.activeBytes() == uninterrupted.activeBytes());
         CHECK(world.exceptions.payloads == uninterrupted.exceptions.payloads);
     }
@@ -702,7 +707,7 @@ TEST_CASE("CopyingCollector.interruptPausesAndResumes")
         auto const collector = makeCopyingCollector(FromSpace::Release);
         CHECK_FALSE(collector->collect(CollectionCause::HeapFull, context));
         world.registrations.cells.pop_back();
-        REQUIRE(collector->resume(context, PollMode::Polls));
+        REQUIRE(collector->resumeCollection(context, PollMode::Polls));
         checkShapes(world);
         CHECK(world.heap.usedBytes() == plain.heap.usedBytes() + 16);
     }
@@ -725,7 +730,7 @@ TEST_CASE("CopyingCollector.interruptAmongEscapedExceptions")
     CHECK(collector->isPaused());
     CHECK(world.exceptions.collections == 0);
 
-    REQUIRE(collector->resume(context, PollMode::Polls));
+    REQUIRE(collector->resumeCollection(context, PollMode::Polls));
     CHECK(world.heap.phase() == HeapPhase::Allocating);
     CHECK(world.leafValue(refOf(world.exceptions.payloads[1][0]).address) == 7);
     CHECK(world.heap.usedBytes() == 16);
@@ -763,7 +768,7 @@ TEST_CASE("CopyingCollector.resumeRevisitsForwardedRootsSafely")
         auto const collector = makeCopyingCollector(FromSpace::Release);
         CHECK_FALSE(collector->collect(CollectionCause::HeapFull, context));
         CHECK(world.heap.usedBytes() == CollectionPollItems * 16);
-        REQUIRE(collector->resume(context, PollMode::Polls));
+        REQUIRE(collector->resumeCollection(context, PollMode::Polls));
         checkLeaves(world);
     }
 
@@ -780,7 +785,7 @@ TEST_CASE("CopyingCollector.resumeRevisitsForwardedRootsSafely")
         while (!result && slices < 10)
         {
             ++slices;
-            result = collector->resume(context, PollMode::Polls);
+            result = collector->resumeCollection(context, PollMode::Polls);
         }
         // The roots, then CollectionPollItems granules, then the rest.
         CHECK(result.has_value());
@@ -796,7 +801,7 @@ TEST_CASE("CopyingCollector.resumeRevisitsForwardedRootsSafely")
         auto poll = ScriptedPoll {};
         auto context = world.context(poll);
         auto const collector = makeCopyingCollector(FromSpace::Release);
-        REQUIRE(collector->resume(context, PollMode::Polls));
+        REQUIRE(collector->resumeCollection(context, PollMode::Polls));
         CHECK(world.heap.phase() == HeapPhase::Allocating);
         CHECK(world.exceptions.collections == 0);
     }
@@ -849,7 +854,7 @@ TEST_CASE("CopyingCollector.resumePastTheRootsWalksNoRoot")
         auto const collector = makeCopyingCollector(FromSpace::Release);
         CHECK_FALSE(collector->collect(CollectionCause::HeapFull, context));
         REQUIRE(walks(world) == 4);
-        REQUIRE(collector->resume(context, PollMode::Polls));
+        REQUIRE(collector->resumeCollection(context, PollMode::Polls));
         CHECK(walks(world) == 4);
         auto const moved = refOf(world.store.cells[0]).address;
         CHECK(world.leafValue(world.field(moved, elementAt(4'999)).address) == 4'999);
@@ -985,6 +990,6 @@ TEST_CASE("Contract.CopyingCollector.resumeBeforeTheMutator", "[.contract]")
     std::ignore = collector->collect(CollectionCause::HeapFull, context);
     // The mutator allocates without resuming the collection first (D7's resume-first rule broken).
     std::ignore = world.leaf(1);
-    std::ignore = collector->resume(context, PollMode::Polls);
+    std::ignore = collector->resumeCollection(context, PollMode::Polls);
     FAIL("SURVIVED: a collection resumed after the mutator ran");
 }

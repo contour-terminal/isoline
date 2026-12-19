@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: Apache-2.0
+# The GCC 14 runner image (docs/ci.md, "Self-hosted runners"): the lane of the minimum GCC, built FROM the very image
+# the developers check GCC 14 with locally (BASE, install.sh's GCC14_CHECK_IMAGE: Ubuntu 24.04's g++-14 14.2.0), plus
+# only the runner and runtime packages. Its g++-14 then fingerprints as the local check's, so a CI build and a local
+# check share the Pace fleet's cache, and a CI node of this image serves that toolchain to the fleet (install.sh checks
+# the fingerprints after the build).
+ARG BASE
+
+# Pace, built from the commit the fleet runs, on the distribution it runs on: GCC 14 and a static libstdc++.
+FROM docker.io/library/ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS pace
+ARG PACE_COMMIT=9a165df22f0b13d9701f40a2a663b96a45582048
+ARG CMAKE_VERSION=3.31.6
+ARG CMAKE_SHA256=5a1133ff103c71eb5120e2cc3de922733e7d8a26a98ae716397e8676adb367bf
+ARG NINJA_VERSION=1.13.2
+ARG NINJA_SHA256=5749cbc4e668273514150a80e387a957f933c6ed3f5f11e03fb30955e2bbead6
+RUN apt-get update -q \
+ && apt-get install -qy --no-install-recommends ca-certificates curl git g++-14 make unzip \
+ && curl -fsSL -o /tmp/cmake.tgz "https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-linux-x86_64.tar.gz" \
+ && echo "${CMAKE_SHA256}  /tmp/cmake.tgz" | sha256sum --check --strict - \
+ && tar -xzf /tmp/cmake.tgz -C /usr/local --strip-components=1 \
+ && curl -fsSL -o /tmp/ninja.zip "https://github.com/ninja-build/ninja/releases/download/v${NINJA_VERSION}/ninja-linux.zip" \
+ && echo "${NINJA_SHA256}  /tmp/ninja.zip" | sha256sum --check --strict - \
+ && unzip -q /tmp/ninja.zip -d /usr/local/bin \
+ && git clone -q --filter=blob:none --no-checkout https://github.com/LASTRADA-Software/pace /src \
+ && git -C /src checkout -q "$PACE_COMMIT" && test "$(git -C /src rev-parse HEAD)" = "$PACE_COMMIT" \
+ && cmake -S /src -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 \
+      -DPACE_BUILD_TESTS=OFF -DPACE_ENABLE_TLS=OFF -DUSE_COMPILER_CACHE=OFF \
+      -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc" \
+ && cmake --build /build --target pace-cc pace-node pacectl \
+ && install -D -m 0755 -t /opt/pace/bin /build/target/pace-cc /build/target/pace-node /build/target/pacectl
+
+FROM ${BASE}
+ARG RUNNER_VERSION=2.339.0
+ARG RUNNER_SHA256=f0838d46be1acab720e7d01fdb60ff7b3b5b6c763c3de9d045aadfcbbb4a1599
+ENV DEBIAN_FRONTEND=noninteractive
+USER root
+# What a job's steps run beside the compiler: runtime tools alone, no -dev package (the include tree is the check
+# image's, untouched).
+RUN apt-get update -q \
+ && apt-get install -qy --no-install-recommends sudo curl wget ca-certificates jq zstd xz-utils unzip zip file \
+      rsync patch procps iproute2 locales \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=pace /opt/pace/bin /opt/pace/bin
+COPY --chmod=0755 runner-setup.sh /tmp/runner-setup.sh
+RUN /tmp/runner-setup.sh "$RUNNER_VERSION" "$RUNNER_SHA256" && rm /tmp/runner-setup.sh && rm -rf /var/lib/apt/lists/*
+COPY --chmod=0755 entrypoint.sh /usr/local/bin/isoline-runner-entrypoint
+COPY --chmod=0755 job-started.sh /usr/local/libexec/isoline-runner/job-started.sh
+
+USER runner
+RUN test -r /usr/local/libexec/isoline-runner/job-started.sh -a -x /usr/local/libexec/isoline-runner/job-started.sh \
+ && test "$(readlink -f /usr/local/libexec/isoline-runner/job-started.sh)" = /usr/local/libexec/isoline-runner/job-started.sh
+WORKDIR /opt/actions-runner
+ENV ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/libexec/isoline-runner/job-started.sh \
+    ISOLINE_PACE_BIN=/opt/pace/bin LANG=C.UTF-8 ImageOS=ubuntu24 \
+    RUNNER_TOOL_CACHE=/opt/hostedtoolcache AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache
+ENTRYPOINT ["/usr/local/bin/isoline-runner-entrypoint"]

@@ -42,7 +42,8 @@ struct CoreExternType
 /// @return Whether @p sub may stand where @p super is required.
 [[nodiscard]] bool limitsMatch(binary::Limits const& sub, binary::Limits const& super) noexcept;
 
-/// Whether memory type @p sub matches @p super: the same page size, and matching limits.
+/// Whether memory type @p sub matches @p super: the same page size and sharing (a shared memory never
+/// stands for an unshared one, nor the reverse), and matching limits.
 /// @param sub The memory type provided.
 /// @param super The memory type required.
 /// @return Whether @p sub may stand where @p super is required.

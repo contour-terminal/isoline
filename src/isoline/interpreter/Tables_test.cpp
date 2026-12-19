@@ -30,6 +30,7 @@
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/testing/PollCounter.hpp>
+#include <isoline/runtime/testing/TableElements.hpp>
 
 // Tables, references and the table bulk operations on the interpreter, against the reference: the same
 // results, traps, granules and partial writes; nulls stored as their hierarchy's bottom; and the Spectre
@@ -126,10 +127,12 @@ constexpr auto LargeElements = uint32_t { (2 * BulkPollElements) + 100 };
     return module;
 }
 
-/// The elements of table 0 of @p harness.
-[[nodiscard]] std::span<Ref> tableOf(Harness& harness)
+/// The references table 0 of @p harness holds.
+[[nodiscard]] std::vector<Ref> tableOf(Harness& harness)
 {
-    return harness.store().table(harness.instance().tables.at(0)).elements();
+    auto const elements =
+        isoline::runtime::testing::elementsOf(harness.store().table(harness.instance().tables.at(0)));
+    return { elements.begin(), elements.end() };
 }
 
 /// A funcref to function 0 of @p harness, null where @p present is false.
@@ -145,9 +148,9 @@ constexpr auto LargeElements = uint32_t { (2 * BulkPollElements) + 100 };
 /// Sets the elements of table 0 of @p harness to alternate: function 0 at the indices of @p parity.
 void alternate(Harness& harness, uint32_t parity)
 {
-    auto const elements = tableOf(harness);
-    for (auto const index: std::views::iota(std::size_t { 0 }, elements.size()))
-        elements[index] = functionOrNull(harness, index % 2 == parity);
+    auto const slots = harness.store().table(harness.instance().tables.at(0)).slots();
+    for (auto const index: std::views::iota(std::size_t { 0 }, slots.size()))
+        slots[index] = harness.store().slotOf(functionOrNull(harness, index % 2 == parity));
 }
 
 /// Whether each element of @p elements is null.
@@ -255,7 +258,7 @@ TEST_CASE("Tables.opsMatchReference")
                 harness.store(), harness.executor(), harness.function(2), args, results);
             REQUIRE(invoked.outcome.has_value());
             CHECK(results.front() == Value { I32 { 0xFFFF'FFFF } });
-            CHECK(invoked.refusedGrowth.table == Refusal::Limit);
+            CHECK(invoked.refusedGrowth.table() == Refusal::Limit);
             CHECK(tableOf(harness).size() == LargeElements);
         }
         // Past the type's maximum instead, and granted.
@@ -268,7 +271,7 @@ TEST_CASE("Tables.opsMatchReference")
                 harness.store(), harness.executor(), harness.function(2), args, results);
             REQUIRE(refused.outcome.has_value());
             CHECK(results.front() == Value { I32 { 0xFFFF'FFFF } });
-            CHECK(refused.refusedGrowth.table == Refusal::TypeMaximum);
+            CHECK(refused.refusedGrowth.table() == Refusal::TypeMaximum);
             CHECK(harness.result(2, { I32 { 2 } }) == Value { I32 { LargeElements } });
             CHECK(tableOf(harness).size() == LargeElements + 2);
             CHECK(tableOf(harness).back() == functionOrNull(harness, true));

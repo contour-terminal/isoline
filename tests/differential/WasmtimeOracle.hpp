@@ -2,6 +2,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -55,6 +56,32 @@ class DirectoryModuleFiles final: public IModuleFiles
     uint64_t _writes = 0; ///< The files written so far, which names each one's staging file.
 };
 
+/// One module file, overwritten by every write and removed with the object: a long run (a fuzzing campaign)
+/// leaves no file behind, or one where its process was killed, where DirectoryModuleFiles keeps one per
+/// distinct module. A path it returns holds its module until the next write, so it serves one caller at a
+/// time; each fuzzing worker is a process of its own, with an instance of its own.
+class ReusedModuleFile final: public IModuleFiles
+{
+  public:
+    /// A file in @p directory, which is created when it does not exist, named apart from every other
+    /// instance's.
+    /// @param directory The directory.
+    explicit ReusedModuleFile(std::filesystem::path directory);
+    ~ReusedModuleFile() override;
+    ReusedModuleFile(ReusedModuleFile const&) = delete;
+    ReusedModuleFile(ReusedModuleFile&&) = delete;
+    ReusedModuleFile& operator=(ReusedModuleFile const&) = delete;
+    ReusedModuleFile& operator=(ReusedModuleFile&&) = delete;
+
+    /// @copydoc IModuleFiles::write
+    [[nodiscard]] std::expected<std::filesystem::path, std::string> write(
+        std::span<std::byte const> module) override;
+
+  private:
+    std::filesystem::path _directory;
+    std::filesystem::path _path;
+};
+
 /// A trap Wasmtime reported: its message, and the TrapCodes that agree with it (TrapMapping.hpp).
 struct OracleTrap
 {
@@ -74,6 +101,11 @@ struct OracleThrown
 /// a trap, or an exception.
 using OracleResult = std::variant<std::vector<runtime::Value>, OracleTrap, OracleThrown>;
 
+/// @p result as a divergence or a replay's detail prints it: `results …`, `trap '…'` or `thrown exception`.
+/// @param result What Wasmtime made of a call.
+/// @return Its text.
+[[nodiscard]] std::string describe(OracleResult const& result);
+
 /// Why the oracle has no answer.
 enum class OracleErrorKind : uint8_t
 {
@@ -81,8 +113,8 @@ enum class OracleErrorKind : uint8_t
     Unrepresentable, ///< An argument is a NaN other than the canonical one, or the export's name holds a
                      ///< NUL: neither can Wasmtime's command line pass.
     ModuleFile,      ///< The module's file could not be written.
-    Process,         ///< Wasmtime could not be run: it did not start, crashed, ran past its deadline, exited
-                     ///< with a shell's 127, or failed without a word.
+    Process,         ///< Wasmtime could not be run: it did not start, crashed, exited with a shell's 127, or
+                     ///< failed without a word.
     UnmappedTrap,    ///< Wasmtime trapped with a message no TrapMappingRows row has.
     Unparsed,        ///< It succeeded, but its output is not the export's results.
     Refused,         ///< A limit of its own refused the module or the call: its error names a
@@ -90,10 +122,13 @@ enum class OracleErrorKind : uint8_t
     Rejected,        ///< It failed with an error that is neither a trap nor one of its limits: an option, an
                      ///< argument or a feature it refused, which the harness asked for.
     Exhausted,       ///< Wasmtime's own timeout ended the call: its answer would not compare.
+    Overran,         ///< The runner killed it, on the call's rerun too (OracleRecovery::Rerun): it used its
+             ///< timeout and the grace of CPU time, or reached the runner's wall-clock backstop (KillPolicy).
+             ///< A hang its own timeout cannot end, as a stall of the machine seldom strikes twice.
 };
 
 /// The last OracleErrorKind, for checking OracleErrorRows' size.
-inline constexpr auto LastOracleErrorKind = OracleErrorKind::Exhausted;
+inline constexpr auto LastOracleErrorKind = OracleErrorKind::Overran;
 
 /// Whose fault it is that the oracle has no answer.
 enum class OracleFault : uint8_t
@@ -102,25 +137,57 @@ enum class OracleFault : uint8_t
     HarnessFault, ///< The harness's: the oracle cannot be trusted, and the replay fails.
 };
 
-/// One OracleErrorKind: its name, and whose fault it is.
+/// One OracleErrorKind: its name, whose fault it is, and what the oracle does about it.
 struct OracleErrorRow
 {
-    OracleErrorKind kind;  ///< The kind.
-    std::string_view name; ///< Its name, as a replay's tally prints it.
-    OracleFault fault;     ///< Whose fault.
+    OracleErrorKind kind;    ///< The kind.
+    std::string_view name;   ///< Its name, as a replay's tally prints it.
+    OracleFault fault;       ///< Whose fault, as the call's answer.
+    OracleRecovery recovery; ///< What the oracle does about it before answering.
 };
 
 /// Every OracleErrorKind, in order.
 inline constexpr auto OracleErrorRows = std::to_array<OracleErrorRow>({
-    { .kind = OracleErrorKind::Ineligible, .name = "ineligible", .fault = OracleFault::Tolerated },
-    { .kind = OracleErrorKind::Unrepresentable, .name = "unrepresentable", .fault = OracleFault::Tolerated },
-    { .kind = OracleErrorKind::ModuleFile, .name = "module file", .fault = OracleFault::HarnessFault },
-    { .kind = OracleErrorKind::Process, .name = "process", .fault = OracleFault::HarnessFault },
-    { .kind = OracleErrorKind::UnmappedTrap, .name = "unmapped trap", .fault = OracleFault::HarnessFault },
-    { .kind = OracleErrorKind::Unparsed, .name = "unparsed", .fault = OracleFault::HarnessFault },
-    { .kind = OracleErrorKind::Refused, .name = "refused", .fault = OracleFault::Tolerated },
-    { .kind = OracleErrorKind::Rejected, .name = "rejected", .fault = OracleFault::HarnessFault },
-    { .kind = OracleErrorKind::Exhausted, .name = "exhausted", .fault = OracleFault::Tolerated },
+    { .kind = OracleErrorKind::Ineligible,
+      .name = "ineligible",
+      .fault = OracleFault::Tolerated,
+      .recovery = OracleRecovery::Report },
+    { .kind = OracleErrorKind::Unrepresentable,
+      .name = "unrepresentable",
+      .fault = OracleFault::Tolerated,
+      .recovery = OracleRecovery::Report },
+    { .kind = OracleErrorKind::ModuleFile,
+      .name = "module file",
+      .fault = OracleFault::HarnessFault,
+      .recovery = OracleRecovery::Report },
+    { .kind = OracleErrorKind::Process,
+      .name = "process",
+      .fault = OracleFault::HarnessFault,
+      .recovery = OracleRecovery::Report },
+    { .kind = OracleErrorKind::UnmappedTrap,
+      .name = "unmapped trap",
+      .fault = OracleFault::HarnessFault,
+      .recovery = OracleRecovery::Report },
+    { .kind = OracleErrorKind::Unparsed,
+      .name = "unparsed",
+      .fault = OracleFault::HarnessFault,
+      .recovery = OracleRecovery::Report },
+    { .kind = OracleErrorKind::Refused,
+      .name = "refused",
+      .fault = OracleFault::Tolerated,
+      .recovery = OracleRecovery::Report },
+    { .kind = OracleErrorKind::Rejected,
+      .name = "rejected",
+      .fault = OracleFault::HarnessFault,
+      .recovery = OracleRecovery::Report },
+    { .kind = OracleErrorKind::Exhausted,
+      .name = "exhausted",
+      .fault = OracleFault::Tolerated,
+      .recovery = OracleRecovery::Report },
+    { .kind = OracleErrorKind::Overran,
+      .name = "overran",
+      .fault = OracleFault::HarnessFault,
+      .recovery = OracleRecovery::Rerun },
 });
 
 /// One of Wasmtime's own limits, as its error words it: an instance it cannot allocate, a resource it runs
@@ -175,8 +242,10 @@ class WasmtimeOracle
   public:
     /// How long Wasmtime may run one call, by default.
     static constexpr auto DefaultTimeout = std::chrono::seconds { 10 };
-    /// How much longer than its own timeout the process may run before the runner kills it: start-up, and a
-    /// slow machine.
+    /// How much more than its own timeout the process may use before the runner kills it, by default:
+    /// start-up, and a slow machine. The sum is a CPU budget (ProcessRunner's KillRule); the wall time a
+    /// process may take is bounded by the runner's KillPolicy, which a fuzzer keeps below libFuzzer's
+    /// -timeout.
     static constexpr auto ProcessGrace = std::chrono::seconds { 50 };
 
     /// An oracle running @p wasmtime through @p runner, on files @p files writes.
@@ -184,12 +253,16 @@ class WasmtimeOracle
     /// @param runner Runs it; must outlive the oracle.
     /// @param files Writes the modules it reads; must outlive the oracle.
     /// @param timeout How long it may run one call.
+    /// @param grace How much more than @p timeout its process may use, of CPU time, before it is killed; the
+    ///              wall time it may take is @p runner's to bound.
     WasmtimeOracle(std::filesystem::path wasmtime,
                    IProcessRunner& runner,
                    IModuleFiles& files,
-                   std::chrono::seconds timeout = DefaultTimeout);
+                   std::chrono::seconds timeout = DefaultTimeout,
+                   std::chrono::seconds grace = ProcessGrace);
 
-    /// Calls export @p name of @p module with @p args in a fresh instance.
+    /// Calls export @p name of @p module with @p args in a fresh instance, and once more where the first
+    /// run's error asks for it (OracleErrorRow::recovery).
     /// @param module The module's bytes.
     /// @param name The export.
     /// @param args The arguments.
@@ -198,11 +271,24 @@ class WasmtimeOracle
                                                                 std::string_view name,
                                                                 std::span<runtime::Value const> args) const;
 
+    /// How many calls were run a second time (OracleRecovery::Rerun): how noisy the machine is.
+    /// @return The count, over the oracle's life.
+    [[nodiscard]] uint64_t reruns() const noexcept { return _reruns.load(std::memory_order_relaxed); }
+
   private:
+    /// One run of a call, its process killed past @p deadline.
+    [[nodiscard]] std::expected<OracleResult, OracleError> run(std::span<std::byte const> module,
+                                                               std::string_view name,
+                                                               std::span<runtime::Value const> args,
+                                                               std::chrono::milliseconds deadline) const;
+
     std::filesystem::path _wasmtime;
     IProcessRunner* _runner;
     IModuleFiles* _files;
     std::chrono::seconds _timeout;
+    std::chrono::seconds _grace;
+    /// The calls rerun: a statistic, so the const call() counts it.
+    mutable std::atomic<uint64_t> _reruns { 0 };
 };
 
 } // namespace isoline::differential

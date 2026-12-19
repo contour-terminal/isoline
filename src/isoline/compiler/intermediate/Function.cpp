@@ -50,7 +50,9 @@ Function::Function(std::pmr::memory_resource& memory):
     _instructions { &memory },
     _operands { &memory },
     _immediates { &memory },
-    _valueTypes { &memory }
+    _valueTypes { &memory },
+    _handlers { &memory },
+    _catches { &memory }
 {
 }
 
@@ -63,6 +65,8 @@ Function& Function::operator=(Function&& other) noexcept
     _operands = std::move(other._operands);
     _immediates = std::move(other._immediates);
     _valueTypes = std::move(other._valueTypes);
+    _handlers = std::move(other._handlers);
+    _catches = std::move(other._catches);
     return *this;
 }
 
@@ -153,10 +157,81 @@ std::optional<uint32_t> Function::terminator(BlockId block) const noexcept
 std::pmr::vector<BlockId> Function::successors(BlockId block) const
 {
     auto result = std::pmr::vector<BlockId> { _memory };
+    auto const add = [&result](BranchTarget const& target) {
+        result.push_back(target.block);
+    };
     if (auto const index = terminator(block))
-        forEachTarget(instruction(*index),
-                      [&result](BranchTarget const& target) { result.push_back(target.block); });
+    {
+        forEachTarget(instruction(*index), add);
+        if (auto const call = edgeCall(block))
+            forEachTarget(instruction(*call), add);
+    }
     return result;
+}
+
+std::optional<Safepoint> Function::safepointOf(Instruction const& instruction) const noexcept
+{
+    auto const values = immediates(instruction.immediates);
+    auto const layout = immediateLayoutOf(instruction.operation, values.size());
+    auto const at = layout.safepointAt();
+    if (!at)
+        return std::nullopt;
+    // The fields Roots, OpaqueCount, LabelDepth and Handler, then the edges: (target, argument count) pairs.
+    auto const roots = static_cast<uint32_t>(values[*at]);
+    auto edgeArguments = uint64_t { 0 };
+    auto edgeCount = uint32_t { 0 };
+    for (auto const index: std::views::iota(layout.fixedCount(), values.size()))
+        if (layout.fieldAt(index) == ImmediateField::ArgumentCount)
+        {
+            edgeArguments += values[index];
+            ++edgeCount;
+        }
+    auto const trailing = edgeArguments + roots;
+    ISOLINE_INVARIANT(trailing <= instruction.operands.count);
+    return Safepoint {
+        .site = SafepointSite { .opaqueCount = static_cast<uint32_t>(values[*at + 1]),
+                                .labelDepth = static_cast<uint32_t>(values[*at + 2]),
+                                .handler = static_cast<uint32_t>(values[*at + 3]) },
+        .roots = OperandRange { .begin = static_cast<uint32_t>(instruction.operands.begin
+                                                               + instruction.operands.count - trailing),
+                                .count = roots },
+        .edgeCount = edgeCount,
+    };
+}
+
+std::optional<uint32_t> Function::edgeCall(BlockId block) const noexcept
+{
+    // The last instruction before the terminator that is not removed.
+    auto seenTerminator = false;
+    for (auto const index: this->block(block).instructions | std::views::reverse)
+    {
+        auto const& listed = instruction(index);
+        if (listed.operation == Operation::Removed)
+            continue;
+        if (!seenTerminator)
+        {
+            seenTerminator = true;
+            continue;
+        }
+        if (isTerminator(listed.operation) || !mayCarrySafepoint(listed.operation))
+            return std::nullopt;
+        auto const safepoint = safepointOf(listed);
+        if (!safepoint || safepoint->edgeCount == 0)
+            return std::nullopt;
+        return index;
+    }
+    return std::nullopt;
+}
+
+uint32_t Function::addHandler(HandlerRecord const& record)
+{
+    _handlers.push_back(record);
+    return poolIndex(_handlers.size() - 1);
+}
+
+void Function::addCatch(CatchRecord const& clause)
+{
+    _catches.push_back(clause);
 }
 
 void Function::remove(uint32_t index) noexcept
@@ -192,18 +267,23 @@ void Function::removeBlocks(std::span<BlockId const> removed)
         auto const listed = terminator(BlockId { poolIndex(index) });
         if (!listed)
             continue;
-        auto const& kept = instruction(*listed);
-        auto const& schema = immediateSchemaRow(operationRow(kept.operation).immediates);
-        auto const values = immediates(kept.immediates);
-        for (auto const position: std::views::iota(std::size_t { 0 }, values.size()))
-        {
-            if (immediateFieldAt(schema, position) != ImmediateField::Target)
-                continue;
-            Require(values[position] < renumbered.size());
-            auto const target = renumbered[values[position]];
-            Require(target != Unnumbered); // a kept block branches to a removed one
-            values[position] = target;
-        }
+        auto const retarget = [&](uint32_t at) {
+            auto const& kept = instruction(at);
+            auto const values = immediates(kept.immediates);
+            auto const layout = immediateLayoutOf(kept.operation, values.size());
+            for (auto const position: std::views::iota(std::size_t { 0 }, values.size()))
+            {
+                if (layout.fieldAt(position) != ImmediateField::Target)
+                    continue;
+                Require(values[position] < renumbered.size());
+                auto const target = renumbered[values[position]];
+                Require(target != Unnumbered); // a kept block branches to a removed one
+                values[position] = target;
+            }
+        };
+        if (auto const call = edgeCall(BlockId { poolIndex(index) }))
+            retarget(*call);
+        retarget(*listed);
     }
     auto kept = std::size_t { 0 };
     for (auto const index: std::views::iota(std::size_t { 0 }, _blocks.size()))
@@ -314,6 +394,13 @@ Builder::Builder(Function& function) noexcept: _function { &function }
 {
 }
 
+void Builder::requireUnsizedParameters(BlockId block) const noexcept
+{
+    // Its parameters lie within its room, so a block without room has none either.
+    auto const capacity = _function->_parameterCapacity[std::to_underlying(block)];
+    ISOLINE_PRECONDITION(capacity == 0);
+}
+
 BlockId Builder::createBlock()
 {
     auto const id = BlockId { poolIndex(_function->_blocks.size()) };
@@ -324,26 +411,38 @@ BlockId Builder::createBlock()
     return id;
 }
 
+void Builder::reserveParameters(BlockId block, uint64_t count)
+{
+    requireUnsizedParameters(block);
+    if (count == 0)
+        return;
+    moveParameters(block, count);
+}
+
+void Builder::moveParameters(BlockId block, uint64_t capacity)
+{
+    // The room is counted in 64 bits: doubling a capacity of 2^31 must not wrap to 0.
+    auto& function = *_function;
+    auto& parameters = function.block(block).parameters;
+    auto& pool = function._operands;
+    auto const begin = poolIndex(pool.size());
+    auto const newCapacity = poolIndex(uint64_t { begin } + capacity) - begin;
+    pool.resize(pool.size() + newCapacity);
+    std::ranges::copy(pool.begin() + parameters.begin,
+                      pool.begin() + parameters.begin + parameters.count,
+                      pool.begin() + begin);
+    parameters.begin = begin;
+    function._parameterCapacity[std::to_underlying(block)] = newCapacity;
+}
+
 ValueId Builder::addParameter(BlockId block, Type type)
 {
     auto& function = *_function;
-    auto& parameters = function.block(block).parameters;
-    auto& capacity = function._parameterCapacity[std::to_underlying(block)];
+    // Past its reserved room, the run moves to the pool's end with twice the room, so that parameters
+    // added to a block while others grow cost amortized O(1) each.
     if (auto const growth = function.parameterGrowth(block); growth > 0)
-    {
-        // Move the run to the pool's end with twice the room, so that parameters added to a block
-        // while others grow cost amortized O(1) each. The room is counted in 64 bits: doubling a
-        // capacity of 2^31 must not wrap to 0.
-        auto& pool = function._operands;
-        auto const begin = poolIndex(pool.size());
-        auto const newCapacity = poolIndex(uint64_t { begin } + growth) - begin;
-        pool.resize(pool.size() + newCapacity);
-        std::ranges::copy(pool.begin() + parameters.begin,
-                          pool.begin() + parameters.begin + parameters.count,
-                          pool.begin() + begin);
-        parameters.begin = begin;
-        capacity = newCapacity;
-    }
+        moveParameters(block, growth);
+    auto& parameters = function.block(block).parameters;
     auto const value = createValue(type);
     function._operands[parameters.begin + parameters.count] = value;
     ++parameters.count;
@@ -422,6 +521,56 @@ void Builder::replaceImmediates(uint32_t index, std::span<uint64_t const> immedi
     function._instructions[index].immediates = ImmediateRange { .begin = run.begin, .count = run.count };
 }
 
+uint32_t Builder::splitLastResult(uint32_t index, Operation operation, std::span<uint64_t const> immediates)
+{
+    auto& function = *_function;
+    Require(index < function._instructions.size());
+    auto const split = function._instructions[index].results;
+    Require(split.count > 1);
+    auto const moved = std::array { function._operands[split.begin + split.count - 1] };
+    function._instructions[index].results.count = split.count - 1;
+    auto const results = appendRun(function._operands, std::span<ValueId const> { moved });
+    auto const immediateRun = appendRun(function._immediates, immediates);
+    auto const created = poolIndex(function._instructions.size());
+    function._instructions.push_back(Instruction {
+        .operation = operation,
+        .type = function.typeOf(moved[0]),
+        .operands = OperandRange { .begin = results.begin, .count = 0 },
+        .immediates = ImmediateRange { .begin = immediateRun.begin, .count = immediateRun.count },
+        .results = results,
+    });
+    return created;
+}
+
+std::span<ValueId const> Builder::emitSafepoint(Operation operation,
+                                                std::span<Type const> resultTypes,
+                                                std::span<ValueId const> operands,
+                                                std::span<uint64_t const> immediates,
+                                                SafepointSite const& site,
+                                                std::span<ValueId const> roots,
+                                                std::span<BranchTo const> edges)
+{
+    auto allImmediates = std::pmr::vector<uint64_t> { _function->_memory };
+    allImmediates.reserve(immediates.size() + 4 + (2 * edges.size()));
+    allImmediates.insert(allImmediates.end(), immediates.begin(), immediates.end());
+    allImmediates.insert(allImmediates.end(),
+                         { uint64_t { roots.size() },
+                           uint64_t { site.opaqueCount },
+                           uint64_t { site.labelDepth },
+                           uint64_t { site.handler } });
+    auto parts = std::pmr::vector<std::span<ValueId const>> { _function->_memory };
+    parts.reserve(2 + edges.size());
+    parts.push_back(operands);
+    parts.push_back(roots);
+    for (auto const& edge: edges)
+    {
+        allImmediates.push_back(uint64_t { std::to_underlying(edge.block) });
+        allImmediates.push_back(uint64_t { edge.arguments.size() });
+        parts.push_back(edge.arguments);
+    }
+    return append(operation, resultTypes, parts, allImmediates);
+}
+
 void Builder::ret(std::span<ValueId const> values)
 {
     std::ignore = emit(Operation::Return, {}, values);
@@ -488,7 +637,9 @@ WalkControl Function::release(InterruptionPoll& poll)
                                 giveBack(_immediates, poll),
                                 giveBack(_valueTypes, poll),
                                 giveBack(_parameterCapacity, poll),
-                                giveBack(_blocks, poll) })
+                                giveBack(_blocks, poll),
+                                giveBack(_handlers, poll),
+                                giveBack(_catches, poll) })
         if (answered == WalkControl::Stop)
             answer = WalkControl::Stop;
     return answer;

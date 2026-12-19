@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Derives spec scripts the compiled engine can run from imported ones that use a feature it defers.
 
-The compiler defers typed function references and exception handling to P5b, so the spec runner skips every
-command on a module that uses either (tests/spec/compiled-skips.txt), however few of the module's fields do.
+The compiler defers exception handling to P5b, so the spec runner skips every command on a module that uses it
+(tests/spec/compiled-skips.txt), however few of the module's fields do.
 Each row of tests/spec/derived/files.txt, `<source> <path> <skips>`, names an imported file, the verbatim
 tests/spec/<source>/<path>/<name>.wast, whose derivation lives in tests/spec/derived/<source>/<path>/: the
 script with every such use stripped, where stripping keeps the rest meaningful (DERIVATION), and the oracle
@@ -20,10 +20,11 @@ manifest and binaries scripts/import-spec-tests.py makes of it. The derivation i
 Each derived script starts with a provenance header naming the upstream file and its SHA-256, so a stale
 derivation is caught: `--check` re-derives every row from the in-tree import and fails unless the committed
 script is byte for byte what it derives (CTest's spec-derived-current, which needs no wasm-tools); it also fails
-unless docs/conformance.md's table of the compiled engine's totals pins the skips files.txt and
-tests/spec/compiled-skips.txt sum to. `--update`
+unless docs/conformance.md's tables of the compiled engine's totals pin, per target, the skips files.txt (over the
+files the compiled engine runs: a reference-only source's are not) and tests/spec/compiled-skips.txt sum to (a
+compiled-skips.txt row naming an architecture counts on that target alone). `--update`
 writes the scripts and runs the importer's oracle over them (the pinned wasm-tools), and fails unless each
-file's GC-cut skips are the row's pin.
+file's skips are the row's pin.
 
 Usage: python3 -I scripts/derive-spec-tests.py --check [--spec <tests/spec>]
        python3 -I scripts/derive-spec-tests.py --update [--wasm-tools <path>] [--spec <tests/spec>]
@@ -40,13 +41,11 @@ import tempfile
 SCRIPTS = pathlib.Path(__file__).resolve().parent
 ROOT = SCRIPTS.parent
 
-# The uses of a feature the compiler defers that a field's text shows: a reference to a concrete or a
-# non-nullable heap (typed function references), the instructions of typed function references, and tags,
-# exception references and their instructions (exception handling).
+# The uses of a feature the compiler defers that a field's text shows: tags, exception references and their
+# instructions (exception handling). Typed function references left the set when their row flipped to Compiled
+# (P5b Task 9), and with them the derivations that stripped nothing else.
 DEFERRED = re.compile(
-    r"\(ref\s+(?!null\s+(?:func|extern)\s*\))"
-    r"|\b(?:call_ref|return_call_ref|br_on_null|br_on_non_null|ref\.as_non_null)\b"
-    r"|\(tag\b|\bthrow(?:_ref)?\b|\btry_table\b|\bexnref\b|\(ref\s+null\s+exn\s*\)"
+    r"\(tag\b|\bthrow(?:_ref)?\b|\btry_table\b|\bexnref\b|\(ref\s+null\s+exn\s*\)"
 )
 
 # The commands whose modules no engine compiles: kept whatever their modules use.
@@ -241,28 +240,111 @@ def derivedText(spec, source, path):
     return header(source, path, upstream) + body
 
 
-# A row of docs/conformance.md's table of the compiled engine's pinned totals: the mode, then its counts.
-TOTALS_ROW = re.compile(r"^\| (Production|Deterministic) \| ([0-9']+) \| ([0-9']+) \| ([0-9']+) \| ([0-9']+) \|$")
+# A row of docs/conformance.md's tables of the compiled engine's pinned totals: on guard pages the layout first,
+# then the targets it pins (each by its TARGETS name, comma-separated), the mode, its counts and, on guard pages,
+# the derived commands.
+TOTALS_ROW = re.compile(r"^\| (?:`(?P<layout>parity|capped)` \| )?(?P<targets>[a-z0-9-]+(?:, [a-z0-9-]+)*)"
+                        r" \| (?P<mode>Production|Deterministic)"
+                        r" \| (?P<passed>[0-9']+) \| (?P<pinned>[0-9']+) \| (?P<deferred>[0-9']+)"
+                        r" \| (?P<failed>[0-9']+)"
+                        r" \|(?: (?P<derived>[0-9']+) \|)?$")
+
+# The guard-page layouts the guard totals table pins, each in both modes (tests/spec/CMakeLists.txt's
+# specGuardLayouts).
+GUARD_LAYOUTS = {"parity", "capped"}
+MODES = {"Production", "Deterministic"}
+
+# The targets as docs/conformance.md names them, and as compiled-skips.txt's architecture column does (a
+# compiler::machine::Architecture enumerator): one row per isolineCompiledArchitectures entry.
+TARGETS = {"x86-64": "X64", "arm64": "Arm64"}
+
+
+UNCOMPILED = re.compile(r"^set\(specUncompiled_([^ )]+) ", re.MULTILINE)
+COMPILED_ARCHITECTURES = re.compile(r"^set\(isolineCompiledArchitectures ([^)]+)\)$", re.MULTILINE)
+
+
+def uncompiledSources(spec):
+    """The suite sources tests/spec/CMakeLists.txt does not run on the compiled engine
+    (`specUncompiled_<source>`): it runs none of their files."""
+    return set(UNCOMPILED.findall((spec / "CMakeLists.txt").read_text(encoding="utf-8")))
+
+
+def compiledArchitectures(spec):
+    """The architectures a compiled backend generates code for: src/isoline/CMakeLists.txt's
+    isolineCompiledArchitectures, which TARGETS must name each of, and no other."""
+    found = COMPILED_ARCHITECTURES.findall((spec.parent.parent / "src" / "isoline" / "CMakeLists.txt").read_text(
+        encoding="utf-8"))
+    if len(found) != 1:
+        raise SystemExit("src/isoline/CMakeLists.txt: expected one set(isolineCompiledArchitectures ...)")
+    architectures = found[0].split()
+    if sorted(architectures) != sorted(TARGETS.values()):
+        raise SystemExit(f"scripts/derive-spec-tests.py: TARGETS names {sorted(TARGETS.values())}, but "
+                         f"isolineCompiledArchitectures is {architectures}")
+    return architectures
+
+
+def deferredSkips(path, architecture, architectures):
+    """The commands tests/spec/compiled-skips.txt skips on @p architecture: its rows without an architecture
+    and its rows of that one. Fails on a row naming an architecture @p architectures does not list."""
+    total = 0
+    for line in path.read_text(encoding="utf-8").splitlines():
+        fields = line.split()
+        if not fields or line.startswith("#"):
+            continue
+        if len(fields) == 4 and fields[3] not in architectures:
+            raise SystemExit(f"{path}: unknown architecture '{fields[3]}' in '{line}'")
+        if len(fields) == 3 or fields[3] == architecture:
+            total += int(fields[2])
+    return total
 
 
 def checkPinnedTotals(spec, doc):
-    """Fails unless docs/conformance.md pins, for each mode, the deferred skips tests/spec/compiled-skips.txt
-    sums to, and the skips files.txt pins."""
-    def total(path, column):
+    """Fails unless docs/conformance.md pins, for each target, each mode and each bounds mode (explicit, and guard
+    pages of each layout), the deferred skips tests/spec/compiled-skips.txt sums to on that target and the skips
+    files.txt pins over the files the compiled engine runs, no failure, and on guard pages the explicit run's
+    passed commands. A row may pin several targets at once, where their totals agree."""
+    def total(path, column, skippedSources=frozenset()):
         lines = path.read_text(encoding="utf-8").splitlines()
         fields = [line.split() for line in lines if line.strip() and not line.startswith("#")]
-        return sum(int(row[column]) for row in fields if len(row) > column and row[column].isdigit())
+        return sum(int(row[column]) for row in fields
+                   if len(row) > column and row[column].isdigit() and row[0] not in skippedSources)
 
-    deferred = total(spec / "compiled-skips.txt", 2)
-    pinned = total(spec / "files.txt", 2)
+    def number(text):
+        return int(text.replace("'", ""))
+
+    architectures = compiledArchitectures(spec)
+    deferred = {architecture: deferredSkips(spec / "compiled-skips.txt", architecture, architectures)
+                for architecture in architectures}
+    pinned = total(spec / "files.txt", 2, uncompiledSources(spec))
     rows = [TOTALS_ROW.match(line) for line in doc.read_text(encoding="utf-8").splitlines()]
     rows = [row for row in rows if row]
-    if {row[1] for row in rows} != {"Production", "Deterministic"}:
-        raise SystemExit(f"{doc}: expected the compiled engine's totals table with a row per mode")
+    keys = []
     for row in rows:
-        if int(row[3].replace("'", "")) != pinned or int(row[4].replace("'", "")) != deferred:
-            raise SystemExit(f"{doc}: the {row[1]} row pins {row[3]} pinned and {row[4]} deferred skips, but "
-                             f"files.txt sums to {pinned} and compiled-skips.txt to {deferred}")
+        for name in row["targets"].split(", "):
+            if name not in TARGETS:
+                raise SystemExit(f"{doc}: a totals row names the target '{name}', not one of {sorted(TARGETS)}")
+            keys.append((row["layout"], TARGETS[name], row["mode"]))
+    expected = [(layout, architecture, mode) for layout in [None, *sorted(GUARD_LAYOUTS)]
+                for architecture in architectures for mode in sorted(MODES)]
+    if sorted(keys, key=str) != sorted(expected, key=str):
+        raise SystemExit(f"{doc}: expected the compiled engine's totals with one row per target and mode, explicit "
+                         f"and on guard pages of {sorted(GUARD_LAYOUTS)}; found {sorted(keys, key=str)}")
+    explicit = {(TARGETS[name], row["mode"]): number(row["passed"])
+                for row in rows if row["layout"] is None for name in row["targets"].split(", ")}
+    for row in rows:
+        for name in row["targets"].split(", "):
+            architecture = TARGETS[name]
+            label = f"the {row['layout'] or 'explicit'} {name} {row['mode']} row"
+            if number(row["pinned"]) != pinned or number(row["deferred"]) != deferred[architecture]:
+                raise SystemExit(f"{doc}: {label} pins {row['pinned']} pinned and {row['deferred']} deferred skips, "
+                                 f"but files.txt sums to {pinned} and compiled-skips.txt to {deferred[architecture]} "
+                                 f"on {name}")
+            if number(row["failed"]) != 0:
+                raise SystemExit(f"{doc}: {label} pins {row['failed']} failed commands")
+            passed = explicit[(architecture, row["mode"])]
+            if row["layout"] is not None and (row["derived"] is None or number(row["passed"]) != passed):
+                raise SystemExit(f"{doc}: {label} must pin the explicit run's {passed} passed commands and its "
+                                 "derived commands")
 
 
 def main():
@@ -295,7 +377,7 @@ def main():
     fetchTools = importer.loadFetchTools()
     lock = fetchTools.readLock(importer.LOCK)
     wasmTools = arguments.wasm_tools or fetchTools.ensureWasmTools(importer.LOCK)
-    cutFeatures = lock.get("cut.features")
+    oracleFeatures = lock["oracle.features"]
     mismatches = []
     with tempfile.TemporaryDirectory(prefix="isoline-derived-") as temporary:
         temporary = pathlib.Path(temporary)
@@ -304,7 +386,7 @@ def main():
             script = temporary / "scripts" / source / path / f"{name}.wast"
             script.parent.mkdir(parents=True)
             script.write_text(derivedText(spec, source, path), encoding="utf-8", newline="\n")
-            commands, skipped = importer.convert(wasmTools, cutFeatures, script, spec / "derived" / source / path,
+            commands, skipped = importer.convert(wasmTools, oracleFeatures, script, spec / "derived" / source / path,
                                                  temporary / "json" / source / path, [])
             print(f"derived {source} {path}: {commands} commands, {skipped} skipped")
             if skipped != skips:

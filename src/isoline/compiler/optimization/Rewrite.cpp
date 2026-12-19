@@ -117,22 +117,23 @@ void dropParameters(Function& function, std::span<ParameterFate const> fates)
     for (auto const value: function.operands(function.block(BlockId { 0 }).parameters))
         Require(!isDropped(value));
 
-    // Every terminator's arguments first, while each target's parameters are still the ones they pass to.
-    for (auto const block: blocksOf(function))
-    {
-        auto const index = function.terminator(block);
-        if (!index)
-            continue;
-        auto& terminator = function.instruction(*index);
-        auto const& row = intermediate::operationRow(terminator.operation);
-        auto const& schema = intermediate::immediateSchemaRow(row.immediates);
-        auto const immediates = function.immediates(terminator.immediates);
-        auto const operands = function.operands(terminator.operands);
-        auto read = std::size_t { intermediate::operandSignatureRow(row.operands).count };
+    // Every terminator's arguments first, while each target's parameters are still the ones they pass to; and
+    // a call's exception edges' (P5b Decision D15). A target's arguments are its instruction's last operands.
+    auto const dropArguments = [&](uint32_t index) {
+        auto& instruction = function.instruction(index);
+        auto const immediates = function.immediates(instruction.immediates);
+        auto const layout = intermediate::immediateLayoutOf(instruction.operation, immediates.size());
+        auto const operands = function.operands(instruction.operands);
+        auto arguments = std::size_t { 0 };
+        for (auto const position: std::views::iota(std::size_t { 0 }, immediates.size()))
+            if (layout.fieldAt(position) == ImmediateField::ArgumentCount)
+                arguments += static_cast<std::size_t>(immediates[position]);
+        Require(arguments <= operands.size());
+        auto read = operands.size() - arguments;
         auto write = read;
         for (auto const position: std::views::iota(std::size_t { 0 }, immediates.size()))
         {
-            if (intermediate::immediateFieldAt(schema, position) != ImmediateField::Target)
+            if (layout.fieldAt(position) != ImmediateField::Target)
                 continue;
             auto const target = BlockId { static_cast<uint32_t>(immediates[position]) };
             auto const parameters = function.operands(function.block(target).parameters);
@@ -145,10 +146,17 @@ void dropParameters(Function& function, std::span<ParameterFate const> fates)
             immediates[position + 1] =
                 count - static_cast<std::size_t>(std::ranges::count_if(parameters, isDropped));
         }
-        // Operands past the targets' (a return's values) are no arguments: they stay as they are.
-        for (auto const operand: std::views::iota(read, operands.size()))
-            operands[write++] = operands[operand];
-        terminator.operands.count = static_cast<uint32_t>(write);
+        instruction.operands.count = static_cast<uint32_t>(write);
+    };
+    for (auto const block: blocksOf(function))
+    {
+        auto const index = function.terminator(block);
+        if (!index)
+            continue;
+        auto const call = function.edgeCall(block);
+        dropArguments(*index);
+        if (call)
+            dropArguments(*call);
     }
     for (auto const block: blocksOf(function))
     {
@@ -176,10 +184,16 @@ std::pmr::vector<BlockId> reversePostorderOf(Function const& function, std::pmr:
     auto targets = std::pmr::vector<BlockId> { &memory };
     auto const targetsOf = [&](BlockId block) {
         targets.clear();
+        // The terminator's targets, then a call's exception edges (P5b Decision D15): the block's successors.
+        auto const add = [&targets](intermediate::BranchTarget const& target) {
+            targets.push_back(target.block);
+        };
         if (auto const* terminator = terminatorOf(function, block))
-            function.forEachTarget(*terminator, [&targets](intermediate::BranchTarget const& target) {
-                targets.push_back(target.block);
-            });
+        {
+            function.forEachTarget(*terminator, add);
+            if (auto const call = function.edgeCall(block))
+                function.forEachTarget(function.instruction(*call), add);
+        }
     };
     auto successorBegins = std::pmr::vector<std::size_t> { &memory };
     auto successors = std::pmr::vector<BlockId> { &memory };
@@ -272,7 +286,12 @@ IncomingEdges incomingEdgesOf(Function const& function, std::pmr::memory_resourc
     auto const forEachEdge = [&function](auto const& visit) {
         for (auto const block: blocksOf(function))
             if (auto const* terminator = terminatorOf(function, block))
+            {
                 function.forEachTarget(*terminator, visit);
+                // A call's exception edges pass arguments too (P5b Decision D15).
+                if (auto const call = function.edgeCall(block))
+                    function.forEachTarget(function.instruction(*call), visit);
+            }
     };
     forEachEdge([&incoming](intermediate::BranchTarget const& target) {
         ++incoming.begins[std::to_underlying(target.block) + 1];

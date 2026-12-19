@@ -178,6 +178,7 @@ std::expected<Own<Tag>, isoline::api::HostFailure> Wasi02Subset::openStream(
         table.erase(*rep);
         return std::unexpected { failureOf(Wasi02Failure::OwnRefused) };
     }
+    ++_capture.streamsOpened;
     return std::move(*own);
 }
 
@@ -234,7 +235,7 @@ std::expected<void, api::LinkerError> Wasi02Subset::defineCheckWrite(api::Linker
         path,
         Self,
         [this](Borrow<OutputStream> self) noexcept -> std::expected<uint64_t, StreamError> {
-            auto* const stream = _outputs.find(self.rep());
+            auto* const stream = _outputs.find(self.hostRep());
             if (stream == nullptr)
                 return std::unexpected { StreamError { Case<"closed", Unit> {} } };
             stream->permit = _options.writeCapacity;
@@ -250,7 +251,7 @@ std::expected<void, api::LinkerError> Wasi02Subset::defineWrite(api::Linker& lin
         path,
         SelfContents,
         [this](Borrow<OutputStream> self, std::vector<uint8_t> contents) noexcept -> WriteOutcome {
-            auto* const stream = _outputs.find(self.rep());
+            auto* const stream = _outputs.find(self.hostRep());
             if (stream == nullptr)
                 return closedStream();
             if (contents.size() > stream->permit)
@@ -270,7 +271,7 @@ std::expected<void, api::LinkerError> Wasi02Subset::defineBlockingWriteAndFlush(
         path,
         SelfContents,
         [this](Borrow<OutputStream> self, std::vector<uint8_t> contents) noexcept -> WriteOutcome {
-            auto const* const stream = _outputs.find(self.rep());
+            auto const* const stream = _outputs.find(self.hostRep());
             if (stream == nullptr)
                 return closedStream();
             if (contents.size() > BlockingWriteLimit)
@@ -292,7 +293,7 @@ std::expected<void, api::LinkerError> Wasi02Subset::defineBlockingFlush(api::Lin
 {
     return defineTyped<std::expected<Unit, StreamError>(Borrow<OutputStream>)>(
         linker, path, Self, [this](Borrow<OutputStream> self) noexcept -> std::expected<Unit, StreamError> {
-            if (_outputs.find(self.rep()) == nullptr)
+            if (_outputs.find(self.hostRep()) == nullptr)
                 return std::unexpected { StreamError { Case<"closed", Unit> {} } };
             return Unit {};
         });

@@ -1,0 +1,4 @@
+commands 7
+0 1 wasm unlinkable.0.wasm
+2 7 wasm unlinkable.2.wasm
+5 16 wasm unlinkable.5.wasm

@@ -1,0 +1,743 @@
+{
+  "schema": 1,
+  "date": "2026-12-17",
+  "runs": 10,
+  "runners": [
+    "isoline-compiled",
+    "wasmtime-p5b",
+    "isoline-interpreter-tailcall"
+  ],
+  "kernels": {
+    "eh-deep-throw": {
+      "group": "exceptions",
+      "simd": false,
+      "checksum": 17168062508694892597,
+      "runners": {
+        "isoline-compiled": {
+          "iterations": 3549,
+          "pairs": [
+            [
+              0.9854591009999467,
+              0.006289893000030133
+            ],
+            [
+              0.9847473480000417,
+              0.005783441999938077
+            ],
+            [
+              0.98409849199993,
+              0.006164218999970217
+            ],
+            [
+              0.9823188479999772,
+              0.005732123999905525
+            ],
+            [
+              0.9839404519999562,
+              0.006271604000062325
+            ],
+            [
+              0.9846746480000093,
+              0.0057509149999077636
+            ],
+            [
+              0.9849351270000852,
+              0.006294650999961959
+            ],
+            [
+              0.9887797370000726,
+              0.006515357000012045
+            ],
+            [
+              0.9863776610000059,
+              0.0064029410000330245
+            ],
+            [
+              0.9820105320000039,
+              0.0058873369999901115
+            ]
+          ],
+          "median": 0.9787821045001124,
+          "per_iteration": 0.000275790956466642,
+          "cold_start": 0.006217911500016271,
+          "checksum": 6672429224473913437,
+          "aa_spread": 0.00022169739590715773
+        },
+        "wasmtime-p5b": {
+          "iterations": 1773,
+          "pairs": [
+            [
+              1.0106918940000469,
+              0.01354697900001156
+            ],
+            [
+              1.0098819219999768,
+              0.01164422299996204
+            ],
+            [
+              1.0126973029999817,
+              0.018520830999932514
+            ],
+            [
+              1.0119100870000466,
+              0.013570850000064638
+            ],
+            [
+              1.0113219219999792,
+              0.014728340000033313
+            ],
+            [
+              1.009974628000009,
+              0.013104757999940375
+            ],
+            [
+              1.0130277739999656,
+              0.014520870000069408
+            ],
+            [
+              1.011949864999906,
+              0.014570419999927253
+            ],
+            [
+              1.0104949550000129,
+              0.01417997999999443
+            ],
+            [
+              1.0142699009999205,
+              0.012590917000011359
+            ]
+          ],
+          "median": 0.997262180000007,
+          "per_iteration": 0.0005624716187253283,
+          "cold_start": 0.013875415000029534,
+          "checksum": 4626841857420769565,
+          "aa_spread": 0.000355885994623246
+        },
+        "isoline-interpreter-tailcall": {
+          "iterations": 1706,
+          "pairs": [
+            [
+              0.9943751329999486,
+              0.002657311000007212
+            ],
+            [
+              1.0066866119999531,
+              0.002836916999967798
+            ],
+            [
+              1.0067061949999925,
+              0.002794847000018308
+            ],
+            [
+              0.9948503030000211,
+              0.002888400999950136
+            ],
+            [
+              0.9958109170000853,
+              0.0027740159999893876
+            ],
+            [
+              0.9952894049999941,
+              0.002911550999897372
+            ],
+            [
+              0.9960175139999592,
+              0.0031916189999492417
+            ],
+            [
+              0.9955790760000127,
+              0.0026602760000287162
+            ],
+            [
+              1.0077374630000122,
+              0.0028422890000001644
+            ],
+            [
+              0.9947509180000225,
+              0.002695508999977392
+            ]
+          ],
+          "median": 0.992872347499997,
+          "per_iteration": 0.0005819884803634214,
+          "cold_start": 0.002815881999993053,
+          "checksum": 9726249632057505943,
+          "aa_spread": 0.00901552513753021
+        }
+      }
+    },
+    "eh-no-throw": {
+      "group": "exceptions",
+      "simd": false,
+      "checksum": 18326320890707599288,
+      "runners": {
+        "isoline-compiled": {
+          "iterations": 4259,
+          "pairs": [
+            [
+              0.9996517140000378,
+              0.007185384999957023
+            ],
+            [
+              0.9955209259999265,
+              0.005953661999910764
+            ],
+            [
+              1.0657302189999882,
+              0.006428878000065197
+            ],
+            [
+              0.996891327999947,
+              0.006028320999917014
+            ],
+            [
+              0.9987647899999956,
+              0.006473754000012377
+            ],
+            [
+              0.9953298109999196,
+              0.006201336000003721
+            ],
+            [
+              0.9954502759999286,
+              0.006432425000070907
+            ],
+            [
+              0.9970543439999346,
+              0.006075375000023087
+            ],
+            [
+              1.0042642160000241,
+              0.006234736999999768
+            ],
+            [
+              1.0062063720000651,
+              0.0059658820000549895
+            ]
+          ],
+          "median": 0.9916350024999474,
+          "per_iteration": 0.0002328328251936951,
+          "cold_start": 0.006218036500001745,
+          "checksum": 7418360834102101528,
+          "aa_spread": 0.0005693356614786933
+        },
+        "wasmtime-p5b": {
+          "iterations": 2431,
+          "pairs": [
+            [
+              0.9941237589999901,
+              0.01291426299997056
+            ],
+            [
+              0.9950190890000385,
+              0.015834724999990613
+            ],
+            [
+              0.9951790689999598,
+              0.015730835999988813
+            ],
+            [
+              0.9945960050000622,
+              0.011951432999921963
+            ],
+            [
+              0.9930503499999759,
+              0.012686653000059778
+            ],
+            [
+              0.9956354409999904,
+              0.012807318000000123
+            ],
+            [
+              0.9946590850000803,
+              0.01232149199995547
+            ],
+            [
+              0.9922017159999541,
+              0.012573180000003958
+            ],
+            [
+              0.9932109559999844,
+              0.01586675299995477
+            ],
+            [
+              0.9941356240000232,
+              0.012540564999994785
+            ]
+          ],
+          "median": 0.9807865964999678,
+          "per_iteration": 0.00040344985458657664,
+          "cold_start": 0.01274698550002995,
+          "checksum": 18382525606841307868,
+          "aa_spread": 0.0003103990632848646
+        },
+        "isoline-interpreter-tailcall": {
+          "iterations": 554,
+          "pairs": [
+            [
+              0.9932097820000081,
+              0.002892688999963866
+            ],
+            [
+              0.9921849419999944,
+              0.002727508000020862
+            ],
+            [
+              1.000713831999974,
+              0.0027165729999296673
+            ],
+            [
+              0.999948044000007,
+              0.0028083580000384245
+            ],
+            [
+              0.9931661619999659,
+              0.0029244270000390316
+            ],
+            [
+              0.9919601080000575,
+              0.002738367000006292
+            ],
+            [
+              1.0720667460000186,
+              0.002919887999951243
+            ],
+            [
+              1.0003962709999996,
+              0.0029370040000458175
+            ],
+            [
+              1.0224195030000374,
+              0.002958347000003414
+            ],
+            [
+              0.9926539929999763,
+              0.0028226190000850693
+            ]
+          ],
+          "median": 0.9937283895000064,
+          "per_iteration": 0.0017937335550541633,
+          "cold_start": 0.0028576540000244677,
+          "checksum": 2472119817196131243,
+          "aa_spread": 0.00386993307004942
+        }
+      }
+    },
+    "eh-cxx-expressions": {
+      "group": "exceptions",
+      "simd": false,
+      "checksum": 13138031625290427394,
+      "runners": {
+        "isoline-compiled": {
+          "iterations": 6710,
+          "pairs": [
+            [
+              1.0156217539999943,
+              0.03660952500001713
+            ],
+            [
+              1.0210281710000118,
+              0.03602683499991599
+            ],
+            [
+              1.0118490130000737,
+              0.03669567399992957
+            ],
+            [
+              1.0194477909999478,
+              0.0363107459999128
+            ],
+            [
+              1.0187679939999725,
+              0.036589121000019986
+            ],
+            [
+              1.0224886869999636,
+              0.03924679500005368
+            ],
+            [
+              1.0149848499999052,
+              0.03677531400001044
+            ],
+            [
+              1.0146217170000682,
+              0.036515073000032316
+            ],
+            [
+              1.0182581709999567,
+              0.03675564599996051
+            ],
+            [
+              1.0205681009999807,
+              0.03633810600001652
+            ]
+          ],
+          "median": 0.9818406989999744,
+          "per_iteration": 0.00014632499239940005,
+          "cold_start": 0.03659932300001856,
+          "checksum": 17072963985216101375,
+          "aa_spread": 0.001609325145444124
+        },
+        "wasmtime-p5b": {
+          "iterations": 4199,
+          "pairs": [
+            [
+              1.0409188220000942,
+              0.050414059999980054
+            ],
+            [
+              1.036604269999998,
+              0.04778047900003912
+            ],
+            [
+              1.0440779319999365,
+              0.04819018000000597
+            ],
+            [
+              1.038369475999957,
+              0.051330445000076
+            ],
+            [
+              1.040519060000065,
+              0.048081114999945385
+            ],
+            [
+              1.04381002599996,
+              0.0475872709999976
+            ],
+            [
+              1.035540241999911,
+              0.047282263999932184
+            ],
+            [
+              1.0446148319999793,
+              0.047787997999989784
+            ],
+            [
+              1.0345284669999728,
+              0.050145925000038005
+            ],
+            [
+              1.0354582679999567,
+              0.050293148000037036
+            ]
+          ],
+          "median": 0.9896642765000365,
+          "per_iteration": 0.00023569046832580055,
+          "cold_start": 0.048135647499975676,
+          "checksum": 8124141744491509235,
+          "aa_spread": 0.002233039794015592
+        },
+        "isoline-interpreter-tailcall": {
+          "iterations": 1723,
+          "pairs": [
+            [
+              0.9965660000000298,
+              0.00463600300008693
+            ],
+            [
+              0.9869599930000277,
+              0.004689647000077457
+            ],
+            [
+              0.9954178610000781,
+              0.004634003999967717
+            ],
+            [
+              0.996872145999987,
+              0.004666810000003352
+            ],
+            [
+              0.994320124000069,
+              0.005394535000050382
+            ],
+            [
+              0.9896768869999732,
+              0.004644322999979522
+            ],
+            [
+              0.9897582099999909,
+              0.004714431000024888
+            ],
+            [
+              0.983447341000101,
+              0.004660075000060715
+            ],
+            [
+              0.98791681900002,
+              0.004751789000010831
+            ],
+            [
+              0.998810795000054,
+              0.0047761069999978645
+            ]
+          ],
+          "median": 0.9869846839999923,
+          "per_iteration": 0.0005728291839814233,
+          "cold_start": 0.0046782285000404045,
+          "checksum": 4627789821970137900,
+          "aa_spread": 0.0007916031023229233
+        }
+      }
+    }
+  },
+  "aa": {
+    "isoline-compiled": [
+      0.001609325145444124,
+      "ok"
+    ],
+    "wasmtime-p5b": [
+      0.002233039794015592,
+      "ok"
+    ],
+    "isoline-interpreter-tailcall": [
+      0.00901552513753021,
+      "ok"
+    ]
+  },
+  "bar": {
+    "bar": 1.0,
+    "minimum": 19,
+    "rows": {},
+    "engines": {},
+    "met": null,
+    "refused": [
+      "floor: isoline-compiled has ratios over 0 shootout guests, fewer than the 19 the bar is computed over",
+      "wasmtime: its baseline wasmtime did not run"
+    ]
+  },
+  "failed": {},
+  "errors": [],
+  "provenance": {
+    "machine": {
+      "system": "Linux",
+      "machine": "aarch64",
+      "processor": "aarch64"
+    },
+    "flags": [
+      {
+        "flag": "-O2",
+        "stage": "compile",
+        "machines": [],
+        "reason": "the release optimization level distributions build with",
+        "family": "gnu"
+      },
+      {
+        "flag": "-DNDEBUG",
+        "stage": "compile",
+        "machines": [],
+        "reason": "assertions off, as in a release",
+        "family": "gnu"
+      },
+      {
+        "flag": "-fno-lto",
+        "stage": "both",
+        "machines": [],
+        "reason": "LTO off on both, so that neither is optimized across its library boundary",
+        "family": "gnu"
+      },
+      {
+        "flag": "-fPIE",
+        "stage": "compile",
+        "machines": [],
+        "reason": "Contour's hardening: a position-independent executable",
+        "family": "gnu"
+      },
+      {
+        "flag": "-U_FORTIFY_SOURCE",
+        "stage": "compile",
+        "machines": [],
+        "reason": "Contour's hardening: drop a predefined fortify level first",
+        "family": "gnu"
+      },
+      {
+        "flag": "-D_FORTIFY_SOURCE=3",
+        "stage": "compile",
+        "machines": [],
+        "reason": "Contour's hardening: checked libc calls",
+        "family": "gnu"
+      },
+      {
+        "flag": "-fstack-protector-strong",
+        "stage": "both",
+        "machines": [],
+        "reason": "Contour's hardening: stack protector",
+        "family": "gnu"
+      },
+      {
+        "flag": "-fstack-clash-protection",
+        "stage": "both",
+        "machines": [],
+        "reason": "Contour's hardening: stack clash protection",
+        "family": "gnu"
+      },
+      {
+        "flag": "-fcf-protection",
+        "stage": "both",
+        "machines": [
+          "x86_64"
+        ],
+        "reason": "Contour's hardening: control-flow protection (x86-64)",
+        "family": "gnu"
+      },
+      {
+        "flag": "-pie",
+        "stage": "link",
+        "machines": [],
+        "reason": "Contour's hardening: a position-independent executable",
+        "family": "gnu"
+      },
+      {
+        "flag": "-Wl,-z,relro",
+        "stage": "link",
+        "machines": [],
+        "reason": "Contour's hardening: read-only relocations",
+        "family": "gnu"
+      },
+      {
+        "flag": "-Wl,-z,now",
+        "stage": "link",
+        "machines": [],
+        "reason": "Contour's hardening: bind every symbol at load",
+        "family": "gnu"
+      },
+      {
+        "flag": "/O2",
+        "stage": "compile",
+        "machines": [],
+        "reason": "the release optimization level, CMake's for MSVC",
+        "family": "msvc"
+      },
+      {
+        "flag": "/Ob2",
+        "stage": "compile",
+        "machines": [],
+        "reason": "inline any suitable function, CMake's release row for MSVC",
+        "family": "msvc"
+      },
+      {
+        "flag": "/DNDEBUG",
+        "stage": "compile",
+        "machines": [],
+        "reason": "assertions off, as in a release",
+        "family": "msvc"
+      },
+      {
+        "flag": "/Gw",
+        "stage": "compile",
+        "machines": [],
+        "reason": "Contour's Windows rows: a section per global datum",
+        "family": "msvc"
+      },
+      {
+        "flag": "/Gy",
+        "stage": "compile",
+        "machines": [],
+        "reason": "Contour's Windows rows: a section per function",
+        "family": "msvc"
+      },
+      {
+        "flag": "/guard:cf",
+        "stage": "both",
+        "machines": [],
+        "reason": "Contour's Windows hardening: control-flow guard",
+        "family": "msvc"
+      },
+      {
+        "flag": "/OPT:REF",
+        "stage": "link",
+        "machines": [],
+        "reason": "Contour's Windows rows: drop unreferenced sections",
+        "family": "msvc"
+      },
+      {
+        "flag": "/OPT:ICF",
+        "stage": "link",
+        "machines": [],
+        "reason": "Contour's Windows rows: fold identical sections",
+        "family": "msvc"
+      },
+      {
+        "flag": "/CETCOMPAT",
+        "stage": "link",
+        "machines": [],
+        "reason": "Contour's Windows hardening: CET shadow stack compatible",
+        "family": "msvc"
+      }
+    ],
+    "flags_used": {
+      "compile": [
+        "-O2",
+        "-DNDEBUG",
+        "-fno-lto",
+        "-fPIE",
+        "-U_FORTIFY_SOURCE",
+        "-D_FORTIFY_SOURCE=3",
+        "-fstack-protector-strong",
+        "-fstack-clash-protection"
+      ],
+      "link": [
+        "-fno-lto",
+        "-fstack-protector-strong",
+        "-fstack-clash-protection",
+        "-pie",
+        "-Wl,-z,relro",
+        "-Wl,-z,now"
+      ]
+    },
+    "compilers": {
+      "clang": {
+        "c": "Ubuntu clang version 22.1.8 (++20260714014902+ca7933e47d3a-1~exp1~20260714135019.80)",
+        "cxx": "Ubuntu clang version 22.1.8 (++20260714014902+ca7933e47d3a-1~exp1~20260714135019.80)"
+      },
+      "gcc": {
+        "c": "gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
+        "cxx": "g++ (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0"
+      },
+      "gcc14": {
+        "c": "Trying to pull localhost/core-cpp-ub24:latest...",
+        "cxx": "Trying to pull localhost/core-cpp-ub24:latest..."
+      },
+      "msvc": {
+        "c": "unavailable: [Errno 2] No such file or directory: '/home/runner/work/isoline/isoline/out/benchmark-msvc/msvc-wine-bin/cl'",
+        "cxx": "unavailable: [Errno 2] No such file or directory: '/home/runner/work/isoline/isoline/out/benchmark-msvc/msvc-wine-bin/cl'",
+        "wine": "unavailable: [Errno 2] No such file or directory: 'wine'"
+      }
+    },
+    "guest_compiler": "clang version 23.1.0-wasi-sdk (https://github.com/llvm/llvm-project 895aa2c896ada719451be2e3673c83da8ddf1141)",
+    "guests": {
+      "eh-deep-throw.wasm": {
+        "sha256": "9cab24c2ed0e1ef3ba848e1df5a3058cbe661292a080f5028a53f5b33375f6f5",
+        "features": "mvp,mutable-global,sign-extension,saturating-float-to-int,bulk-memory,reference-types,exceptions"
+      },
+      "eh-no-throw.wasm": {
+        "sha256": "c84aff18220e88b0f4c42110619a5ac3e6e7706705f15b546cd1d62d670890b1",
+        "features": "mvp,mutable-global,sign-extension,saturating-float-to-int,bulk-memory,reference-types,exceptions"
+      },
+      "eh-cxx-expressions.wasm": {
+        "sha256": "b283f90844121724adb544486bb5f6897f24f25c3ee9bb5fafb77493b4cfdbc8",
+        "features": "mvp,mutable-global,sign-extension,saturating-float-to-int,bulk-memory,multi-value,reference-types,exceptions"
+      }
+    },
+    "wamr": {
+      "release": "2.4.5",
+      "commit": "25bd7eb63e828e4bd242cc9b38d260b4b31c6605",
+      "contour_commit": "54387ba8140a81e62e92a2b1beb9a76b591be04f",
+      "patches": {
+        "wamr-unlink-exec-env-under-cluster-lock.patch": "84bfa9f50b8b0836bb9165e3dc5f1abb7e58921c6f6cdb59bdb0c6c7e0e158e0",
+        "wamr-map-jit-only-for-executable-memory.patch": "5a0df0172e592b0c28e42e38614e96d1f4d6f5ead572e9cc28f93c3b8c7ee9f8"
+      }
+    },
+    "source": {
+      "source": {
+        "commit": "176afc48032266221cf76b9c98ddb3782cb4692e",
+        "dirty": false
+      },
+      "trees": {
+        "clang": {
+          "commit": "176afc48032266221cf76b9c98ddb3782cb4692e",
+          "dirty": false
+        }
+      }
+    }
+  }
+}

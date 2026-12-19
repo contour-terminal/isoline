@@ -66,21 +66,21 @@ namespace
                                     binary::TableType const& required,
                                     validate::ITypeContext const& types) noexcept
     {
-        auto const current =
-            binary::TableType { .element = table.type.element,
-                                .limits = currentLimits(table.elements().size(), table.type.limits) };
+        auto const current = binary::TableType { .element = table.type.element,
+                                                 .limits = currentLimits(table.size(), table.type.limits) };
         return validate::tableTypeMatches(current, required, types);
     }
 
     /// Whether @p memory matches the memory type @p required by its current size in pages: the rule
-    /// validation applies (validate::memoryTypeMatches()).
+    /// validation applies (validate::memoryTypeMatches(), its sharing exactly).
     [[nodiscard]] bool memoryMatches(MemoryInstance const& memory,
                                      binary::MemoryType const& required) noexcept
     {
-        auto const current = binary::MemoryType { .limits = currentLimits(memory.bytes().size()
-                                                                              / binary::pageSize(memory.type),
-                                                                          memory.type.limits),
-                                                  .pageSizeLog2 = memory.type.pageSizeLog2 };
+        auto const current =
+            binary::MemoryType { .limits = currentLimits(memory.sizeBytes() / binary::pageSize(memory.type),
+                                                         memory.type.limits),
+                                 .pageSizeLog2 = memory.type.pageSizeLog2,
+                                 .sharing = memory.type.sharing };
         return validate::memoryTypeMatches(current, required);
     }
 
@@ -119,6 +119,12 @@ namespace
     [[nodiscard]] constexpr uint64_t saturatingMultiply(uint64_t a, uint64_t b) noexcept
     {
         return a > std::numeric_limits<uint64_t>::max() / b ? std::numeric_limits<uint64_t>::max() : a * b;
+    }
+
+    /// The bytes of @p memory's minimum, saturated at 2^64 - 1.
+    [[nodiscard]] uint64_t minimumBytes(binary::MemoryType const& memory) noexcept
+    {
+        return saturatingMultiply(memory.limits.min, binary::pageSize(memory));
     }
 
     /// A store's refusal to allocate, as the instantiation error it is.
@@ -284,7 +290,11 @@ namespace
                     return tableMatches(_store.table(value.address),
                                         storeForm(import.table),
                                         StoreTypeContext { _store, _pendingKinds });
-                case ExternKind::Memory: return memoryMatches(_store.memory(value.address), import.memory);
+                case ExternKind::Memory:
+                    // Guard-page code relies on the guard and reach its own type requires of the memory,
+                    // which a memory handed in must provide as one the instance allocates does.
+                    return memoryMatches(_store.memory(value.address), import.memory)
+                           && _store.providesGuardPageLayout(value.address, import.memory);
                 case ExternKind::Global:
                     return globalMatches(_store.global(value.address),
                                          storeForm(import.global),
@@ -298,7 +308,8 @@ namespace
         // --- Allocation ---
 
         /// What the module's own entities claim of the store's limits: its defined memories and
-        /// tables with their minimum sizes, the types the store does not hold yet, and its tags.
+        /// tables with their minimum sizes, the types the store does not hold yet, its tags and its
+        /// functions.
         [[nodiscard]] InstanceDemand demand() const noexcept
         {
             auto demand = InstanceDemand { .memories = module().memories.size(),
@@ -306,26 +317,32 @@ namespace
                                            .memoryBytes = 0,
                                            .tableElements = 0,
                                            .typeUnits = _newTypeUnits,
-                                           .tags = module().tags.size() };
+                                           .tags = module().tags.size(),
+                                           .functions = module().functions.size() };
             for (auto const& memory: module().memories)
-                demand.memoryBytes = saturatingAdd(
-                    demand.memoryBytes, saturatingMultiply(memory.limits.min, binary::pageSize(memory)));
+                demand.memoryBytes = saturatingAdd(demand.memoryBytes, minimumBytes(memory));
             for (auto const& table: module().tables)
                 demand.tableElements = saturatingAdd(demand.tableElements, table.type.limits.min);
             return demand;
         }
 
-        /// Everything before the store changes: the module's TypeIds, the imports' check, its demand
-        /// against the store's limits, and the instance to be, with its imports in its index spaces.
-        /// It changes nothing in the store, so running out of memory here (std::bad_alloc or
-        /// std::length_error, which it lets through) leaves the store as it was.
+        /// Everything before the store changes: the module's TypeIds, the imports' check, the executor's
+        /// admission of its code, its demand against the store's limits, and the instance to be, with its
+        /// imports in its index spaces. It changes nothing in the store, so running out of memory here
+        /// (std::bad_alloc or std::length_error, which it lets through) leaves the store as it was.
         [[nodiscard]] std::expected<ModuleInstance, InstantiationError> prepare()
         {
             resolveTypes();
             if (auto const linked = checkImports(); !linked)
                 return std::unexpected { linked.error() };
+            if (auto const admitted = _executor.admitModule(_store, _code.get()); !admitted)
+                return std::unexpected { admitted.error() };
             if (auto const fits = _store.checkInstanceDemand(demand()); !fits)
                 return std::unexpected { InstantiationError { fits.error() } };
+            // The functions' dispatch rows, committed before anything is added: rows committed for an
+            // instantiation that fails later are only the store's room for the next one.
+            if (auto const room = _store.reserveFunctions(module().functions.size()); !room)
+                return std::unexpected { instantiationError(room.error()) };
             auto pending = ModuleInstance { .validated = _validated,
                                             .module = _module,
                                             .code = _code,
@@ -427,9 +444,13 @@ namespace
 
         [[nodiscard]] Step allocateMemories(ModuleInstance& pending)
         {
+            // A shared memory's clamp leaves the later memories their minimum bytes, which the demand counted
+            // (checkInstanceDemand()), so that it does not take them in its stead.
+            auto laterBytes = demand().memoryBytes;
             for (auto const& type: module().memories)
             {
-                auto const address = _store.addMemory(type);
+                laterBytes -= std::min(laterBytes, minimumBytes(type));
+                auto const address = _store.addMemory(type, laterBytes);
                 if (!address)
                     return std::unexpected { instantiationError(address.error()) };
                 pending.memories.push_back(*address);
@@ -466,8 +487,8 @@ namespace
                 if (!value)
                     return std::unexpected { value.error() };
                 Require(std::holds_alternative<Ref>(*value));
-                auto const elements = _store.table(instance().tables.at(imported + index)).elements();
-                std::ranges::fill(elements, std::get<Ref>(*value));
+                auto const slots = _store.table(instance().tables.at(imported + index)).slots();
+                std::ranges::fill(slots, _store.slotOf(std::get<Ref>(*value)));
             }
             return {};
         }
@@ -573,20 +594,39 @@ namespace
                 {
                     auto const offset = evaluateOffset(segment.offset);
                     auto const refs = std::span<Ref const> { *instance().elements[index] };
-                    auto const elements = _store.table(instance().tables[segment.table]).elements();
-                    if (auto const copied = copySegment(refs,
-                                                        0,
-                                                        refs.size(),
-                                                        std::span { elements },
-                                                        addressOf(offset),
-                                                        TrapCode::OutOfBoundsTableAccess,
-                                                        granulePoll());
+                    auto const slots = _store.table(instance().tables[segment.table]).slots();
+                    if (auto const copied =
+                            copySegment(refs,
+                                        0,
+                                        refs.size(),
+                                        slots,
+                                        addressOf(offset),
+                                        TrapCode::OutOfBoundsTableAccess,
+                                        granulePoll(),
+                                        [this](Ref const& reference) { return _store.slotOf(reference); });
                         !copied)
                         return std::unexpected { copied.error() };
                 }
                 instance().elements[index].reset();
             }
             return {};
+        }
+
+        /// Copies an active data segment's @p source into shared @p memory from @p offset on, in relaxed
+        /// steps, as memory.init does there (copySegmentToShared()); its bounds checked against one load of
+        /// the length, as instantiation's bounds checks are atomic.
+        [[nodiscard]] std::expected<void, Trap> copyToShared(SharedLinearMemory& memory,
+                                                             std::span<std::byte const> source,
+                                                             uint64_t offset)
+        {
+            return copySegmentToShared(source,
+                                       0,
+                                       source.size(),
+                                       memory.base(),
+                                       memory.sizeBytes(),
+                                       offset,
+                                       TrapCode::OutOfBoundsMemoryAccess,
+                                       granulePoll());
         }
 
         /// Copies each active data segment into its memory, as memory.init then data.drop. Traps at
@@ -600,15 +640,18 @@ namespace
                     continue;
                 auto const offset = evaluateOffset(segment.offset);
                 auto const source = std::span<std::byte const> { segment.bytes };
-                auto const bytes = _store.memory(instance().memories[segment.memory]).bytes();
-                if (auto const copied = copySegment(source,
-                                                    0,
-                                                    source.size(),
-                                                    bytes,
-                                                    addressOf(offset),
-                                                    TrapCode::OutOfBoundsMemoryAccess,
-                                                    granulePoll());
-                    !copied)
+                auto& memory = _store.memory(instance().memories[segment.memory]);
+                // A shared memory's bytes may be read by another agent meanwhile (D5): relaxed steps.
+                auto const copied = memory.shared() != nullptr
+                                        ? copyToShared(*memory.shared(), source, addressOf(offset))
+                                        : copySegment(source,
+                                                      0,
+                                                      source.size(),
+                                                      memory.bytes(),
+                                                      addressOf(offset),
+                                                      TrapCode::OutOfBoundsMemoryAccess,
+                                                      granulePoll());
+                if (!copied)
                     return std::unexpected { copied.error() };
                 instance().data[index].reset();
             }

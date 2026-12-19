@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/Features.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/machine/Target.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
@@ -70,14 +71,33 @@ class TableTarget final: public machine::ITarget
     }
     [[nodiscard]] machine::FrameRule frameRule() const noexcept override { return _inner.frameRule(); }
     [[nodiscard]] machine::StackRule stackRule() const noexcept override { return _inner.stackRule(); }
+    [[nodiscard]] uint64_t codeLimit() const noexcept override { return _inner.codeLimit(); }
+    [[nodiscard]] BranchTargetEnforcement branchTargets() const noexcept override
+    {
+        return _inner.branchTargets();
+    }
+    [[nodiscard]] FeatureSet loweredFeatures() const noexcept override { return _inner.loweredFeatures(); }
     [[nodiscard]] machine::ConventionRow const& conventionRow(machine::Convention convention) const override
     {
         return _inner.conventionRow(convention);
+    }
+    [[nodiscard]] machine::ConventionRow const& internalConventionRow(
+        machine::ContextReload reload) const noexcept override
+    {
+        return _inner.internalConventionRow(reload);
     }
     [[nodiscard]] std::span<machine::PhysicalRegister const> allocatable(
         machine::RegisterClass registerClass) const noexcept override
     {
         return _inner.allocatable(registerClass);
+    }
+    [[nodiscard]] machine::RegisterSet discardedRegisters() const noexcept override
+    {
+        return _inner.discardedRegisters();
+    }
+    [[nodiscard]] machine::RegisterSet unallocatedClobbers() const noexcept override
+    {
+        return _inner.unallocatedClobbers();
     }
     [[nodiscard]] std::span<machine::OperandConstraint const> constraints(
         uint16_t machineOpcode) const override
@@ -110,9 +130,10 @@ class TableTarget final: public machine::ITarget
     {
         return _inner.encode(function, frame, labels, buffer, interruption);
     }
-    void emitEntryAdapter(binary::FuncType const& type, machine::CodeBuffer& buffer) const override
+    [[nodiscard]] std::expected<void, CompileError> emitEntryAdapter(
+        binary::FuncType const& type, machine::CodeBuffer& buffer) const override
     {
-        _inner.emitEntryAdapter(type, buffer);
+        return _inner.emitEntryAdapter(type, buffer);
     }
     [[nodiscard]] uint64_t entryAdapterAreaBytes(binary::FuncType const& type) const override
     {
@@ -121,6 +142,26 @@ class TableTarget final: public machine::ITarget
     void emitEntryTrampoline(machine::CodeBuffer& buffer, machine::CodeLabel trapExit) const override
     {
         _inner.emitEntryTrampoline(buffer, trapExit);
+    }
+
+    void emitTypedEntry(binary::FuncType const& type,
+                        machine::CodeBuffer& buffer,
+                        machine::CodeLabel trapExit) const override
+    {
+        _inner.emitTypedEntry(type, buffer, trapExit);
+    }
+
+    [[nodiscard]] bool hasTypedEntry(binary::FuncType const& type) const override
+    {
+        return _inner.hasTypedEntry(type);
+    }
+
+    void emitHostAdapter(std::span<intermediate::Type const> parameters,
+                         std::span<intermediate::Type const> results,
+                         machine::CodeBuffer& buffer,
+                         machine::CodeLabel label) const override
+    {
+        _inner.emitHostAdapter(parameters, results, buffer, label);
     }
 
     /// The rows every select() so far selected.

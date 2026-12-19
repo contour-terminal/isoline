@@ -23,6 +23,7 @@ using isoline::runtime::BulkPollBytes;
 using isoline::runtime::copyItems;
 using isoline::runtime::copyOrder;
 using isoline::runtime::copySegment;
+using isoline::runtime::copySharedBytes;
 using isoline::runtime::fillItems;
 using isoline::runtime::fits;
 using isoline::runtime::forEachGranule;
@@ -270,6 +271,30 @@ TEST_CASE("Segment.granuleOrder")
     CHECK(visit(8, GranuleOrder::Descending) == Granules { { 4, 4 }, { 0, 4 } });
 }
 
+TEST_CASE("Segment.granuleSize")
+{
+    using isoline::runtime::granuleSize;
+    constexpr auto Max = std::numeric_limits<uint64_t>::max();
+    constexpr auto Big = uint64_t { std::numeric_limits<int64_t>::max() };
+
+    CHECK(granuleSize(10, 0, 4) == 4);  // offset below count: a full granule
+    CHECK(granuleSize(10, 8, 4) == 2);  // the last granule, partial
+    CHECK(granuleSize(8, 4, 4) == 4);   // the last granule, full
+    CHECK(granuleSize(10, 10, 4) == 0); // offset at count
+    CHECK(granuleSize(10, 12, 4) == 0); // offset past count: count - offset wraps, the granule is empty
+    CHECK(granuleSize(0, 0, 4) == 0);   // count 0, as a Spectre mask leaves it
+    CHECK(granuleSize(0, 4, 4) == 0);
+    CHECK(granuleSize(0, Max - 3, 4) == 0); // a descending order's ordinal wrapped past 0
+
+    CHECK(granuleSize(3, 0, Max) == 3); // a granule larger than the count
+    CHECK(granuleSize(Big, 0, 4) == 4); // the largest count, below 2^63
+    CHECK(granuleSize(Big, Big - 1, 4) == 1);
+    CHECK(granuleSize(Big, Big, 4) == 0);
+
+    static_assert(granuleSize(10, 8, 4) == 2);
+    static_assert(granuleSize(0, 65'536, 65'536) == 0);
+}
+
 TEST_CASE("Segment.granuleItems")
 {
     CHECK(GranuleItems<std::byte> == BulkPollBytes);
@@ -421,6 +446,46 @@ TEST_CASE("Segment.copyItems")
                           TrapCode::OutOfBoundsTableAccess,
                           poll));
         CHECK(to == from);
+    }
+}
+
+TEST_CASE("Segment.copySharedBytesOverlapping")
+{
+    // memory.copy on a shared memory (D5): within one memory, an overlapping copy in either direction is a
+    // memmove, across granules and within one, polling once per granule. Each row is a source and a
+    // destination, a shift by less than a granule and by more, upwards and downwards.
+    struct Overlap
+    {
+        uint64_t source;      ///< The first byte copied.
+        uint64_t destination; ///< Where it goes.
+    };
+    constexpr auto Overlaps = std::to_array<Overlap>({
+        { .source = 0, .destination = 3 },
+        { .source = 3, .destination = 0 },
+        { .source = 0, .destination = BulkPollBytes + 5 },
+        { .source = BulkPollBytes + 5, .destination = 0 },
+    });
+    constexpr auto Count = 3 * BulkPollBytes;
+    auto const original = patterned((4 * BulkPollBytes) + 8);
+    for (auto const& [source, destination]: Overlaps)
+    {
+        INFO("source " << source << ", destination " << destination);
+        auto bytes = original;
+        auto expected = original;
+        std::memmove(expected.data() + destination, expected.data() + source, Count);
+        auto polls = 0;
+        auto poll = failingAt(0, polls);
+        REQUIRE(copySharedBytes(bytes.data(),
+                                bytes.size(),
+                                source,
+                                bytes.data(),
+                                bytes.size(),
+                                destination,
+                                Count,
+                                TrapCode::OutOfBoundsMemoryAccess,
+                                poll));
+        CHECK(polls == 3);
+        CHECK(bytes == expected);
     }
 }
 

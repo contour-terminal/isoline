@@ -13,6 +13,7 @@ import pathlib
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPT = pathlib.Path(__file__).resolve().parent / "benchmark.py"
 _spec = importlib.util.spec_from_file_location("benchmark", SCRIPT)
@@ -54,6 +55,11 @@ def fakeCommandOf(runner, guest, iterations, invocations):
     return [runner.name, guest.file, str(iterations)]
 
 
+# How many guests benchmarks/guests.lock pins: the 19 shootout guests, 6 micro-kernels, 3 JavaScript guests and the
+# 20 of P5b.
+COMMITTED_GUESTS = 48
+
+
 def guest(file, features="mvp,bulk-memory"):
     return benchmark.Guest(file, "0" * 64, features)
 
@@ -78,6 +84,44 @@ def compiledKernels(overInterpreter, overWasmtime):
 def engineRunners():
     """The rows the compiled engine's bars are over, and the engine."""
     return [benchmark.runnerNamed(name) for name in ("isoline-compiled", "isoline-interpreter-tailcall", "wasmtime")]
+
+
+def guardKernels(guardOverExplicit, guardOverWasmtime, layout="capped"):
+    """Kernels of the compiled engine on guard pages of @p layout taking each ratio of guardOverExplicit times the
+    explicitly checking engine's time per iteration, and each of guardOverWasmtime times Wasmtime's with the same
+    layout, guest by guest."""
+    guard = f"isoline-compiled-guard-{layout}"
+    return {f"k{index}": {"group": "shootout", "runners": {
+                "isoline-compiled": {"per_iteration": 1e-3},
+                guard: {"per_iteration": overExplicit * 1e-3},
+                f"wasmtime-guard-{layout}": {"per_iteration": overExplicit * 1e-3 / overWasmtime},
+                "isoline-interpreter-tailcall": {"per_iteration": 2e-3}, "wasmtime": {"per_iteration": 2e-3}}}
+            for index, (overExplicit, overWasmtime) in enumerate(zip(guardOverExplicit, guardOverWasmtime))}
+
+
+def guardRunners(layout="capped"):
+    """The guard row of @p layout, its explicit denominator and Wasmtime with the same layout, and the rows the
+    explicit engine's own bars are over."""
+    return [benchmark.runnerNamed(name) for name in (f"isoline-compiled-guard-{layout}", "isoline-compiled",
+                                                     f"wasmtime-guard-{layout}", "isoline-interpreter-tailcall",
+                                                     "wasmtime")]
+
+
+def allGuardRunners():
+    """Both layouts' guard rows and their Wasmtime denominators."""
+    return [benchmark.runnerNamed(f"{row}-guard-{layout}") for layout in ("parity", "capped")
+            for row in ("isoline-compiled", "wasmtime")]
+
+
+def withGuardRows(kernels, overExplicit=0.95, overWasmtime=0.9):
+    """@p kernels with both layouts' guard rows at overExplicit times the compiled engine's time per iteration,
+    and their Wasmtime denominators at 1 / overWasmtime times that."""
+    for entry in kernels.values():
+        explicit = entry["runners"]["isoline-compiled"]["per_iteration"]
+        for layout in ("parity", "capped"):
+            entry["runners"][f"isoline-compiled-guard-{layout}"] = {"per_iteration": explicit * overExplicit}
+            entry["runners"][f"wasmtime-guard-{layout}"] = {"per_iteration": explicit * overExplicit / overWasmtime}
+    return kernels
 
 
 class BenchmarkTest(unittest.TestCase):
@@ -170,8 +214,9 @@ class BenchmarkTest(unittest.TestCase):
         self.assertTrue(verdict["met"])
         self.assertEqual(set(benchmark.ratiosOver(kernels, "isoline-interpreter-tailcall", "wamr-contour")),
                          {"k0", "k1"})
-        self.assertFalse(benchmark.runnerNamed("wamr-contour").simd)
-        self.assertFalse(benchmark.runnerNamed("wamr-default").simd)
+        simd = benchmark.Guest("micro-simd.wasm", "0" * 64, "mvp,simd")
+        self.assertFalse(benchmark.runnerNamed("wamr-contour").runs(simd))
+        self.assertFalse(benchmark.runnerNamed("wamr-default").runs(simd))
         # measureGuest leaves the WAMR runners out of the SIMD guest.
         clock = FakeClock()
         executor = FakeExecutor(clock, {"isoline-interpreter-tailcall": 0.001, "wamr-contour": 0.001})
@@ -339,8 +384,18 @@ class BenchmarkTest(unittest.TestCase):
                             f"a.wasm = {digest}\na.wasm.features = mvp\n")
             with self.assertRaisesRegex(benchmark.Refused, "in no guest group"):
                 benchmark.checkGuests(lock, directory)
+            # A frozen kernel is checked against its SHA-256: an edited one is refused.
+            (directory / "a.wasm").unlink()
+            (directory / "kernel.wat").write_text("(module)\n")
+            kernelDigest = hashlib.sha256(b"(module)\n").hexdigest()
+            lock.write_text(f"micro-a.wasm = {digest}\nmicro-a.wasm.features = mvp\n"
+                            f"micro-a.wasm.source = kernel.wat\nmicro-a.wasm.source-sha256 = {kernelDigest}\n")
+            self.assertEqual(len(benchmark.checkGuests(lock, directory, directory)), 1)
+            (directory / "kernel.wat").write_text("(module (func))\n")
+            with self.assertRaisesRegex(benchmark.Refused, "is not the kernel"):
+                benchmark.checkGuests(lock, directory, directory)
         # The committed guests hold to their lock.
-        self.assertEqual(len(benchmark.checkGuests()), 28)
+        self.assertEqual(len(benchmark.checkGuests()), COMMITTED_GUESTS)
 
     def test_guest_groups(self):
         # Every guest is in the group its prefix names; the JavaScript guests are information only: no run takes
@@ -360,6 +415,28 @@ class BenchmarkTest(unittest.TestCase):
         self.assertEqual(names("js-json.wasm,shootout-fib2"), ["shootout-fib2", "js-json"])
         committed = {g.group for g in benchmark.checkGuests()}
         self.assertEqual(committed, {group.name for group in benchmark.GUEST_GROUPS})
+
+    def test_runners_run_the_guests_their_features_hold(self):
+        # A P5b guest runs on Isoline's interpreters and on Wasmtime; not on WAMR, and on the compiled engine
+        # only once its gate flipped its feature (tail calls since P5b-a, SIMD since P5b-c); an MVP guest
+        # runs everywhere. P5b's groups are taken only where --guests names them.
+        p5b = guest("tailcall-mutual.wasm", "mvp,bulk-memory,tail-call")
+        simd = guest("simd-fir.wasm", "mvp,simd")
+        mvp = guest("shootout-fib2.wasm")
+        self.assertEqual([r.name for r in benchmark.RUNNERS if not r.runs(mvp)], [])
+        running = {r.name for r in benchmark.RUNNERS if r.runs(p5b)}
+        self.assertIn("isoline-interpreter-tailcall", running)
+        self.assertIn("isoline-reference", running)
+        self.assertIn("wasmtime", running)
+        self.assertIn("isoline-compiled", running)
+        self.assertNotIn("wamr-contour", running)
+        self.assertNotIn("wasmtime-guard-parity", running)
+        self.assertIn("isoline-compiled", {r.name for r in benchmark.RUNNERS if r.runs(simd)})
+        self.assertEqual(p5b.group, "tailcall")
+        self.assertEqual(benchmark.guestGroupOf("simd-fir.wasm").selection, "on-request")
+        # Every committed guest's features are known to the runners' sets.
+        for committed in benchmark.checkGuests():
+            self.assertLessEqual(set(committed.features.split(",")), benchmark.EVERY_FEATURE, committed.file)
 
     def test_instruction_rows_count_the_round_trip_with_its_guest(self):
         # Counting the JavaScript guests leaves the round trip alone; a selection with micro-loop counts it.
@@ -439,7 +516,7 @@ class BenchmarkTest(unittest.TestCase):
                          ["/guard:cf", "/OPT:REF", "/OPT:ICF", "/CETCOMPAT"])
         self.assertIn("wasi-sdk", recorded["guest_compiler"])
         self.assertEqual(recorded["wamr"]["commit"], "25bd7eb63e828e4bd242cc9b38d260b4b31c6605")
-        self.assertEqual(len(recorded["guests"]), 28)
+        self.assertEqual(len(recorded["guests"]), COMMITTED_GUESTS)
 
     def test_checksums_must_agree(self):
         clock = FakeClock()
@@ -752,11 +829,14 @@ class BenchmarkTest(unittest.TestCase):
         self.assertEqual(combined["problems"], ["isoline-interpreter-tailcall-gcc: no lane ran this blocking row",
                                                 "isoline-interpreter-threaded-gcc14: no lane ran this blocking row",
                                                 "floor: no lane ran this blocking bar",
-                                                "wasmtime: no lane ran this blocking bar"])
+                                                "wasmtime: no lane ran this blocking bar",
+                                                "guard-parity: no lane ran this blocking bar",
+                                                "guard-capped: no lane ran this blocking bar"])
         lanes["gcc16"] = lane("isoline-interpreter-tailcall-gcc", [0.8, 0.9], 0.9)
         lanes["gcc14"] = lane("isoline-interpreter-threaded-gcc14", [0.8, 0.9], 0.9)
-        lanes["compiled"] = {"bar": benchmark.barVerdict(compiledKernels([0.3, 0.3], [0.9, 0.9]), engineRunners(),
-                                                         minimum=2), "failed": {}, "errors": []}
+        lanes["compiled"] = {"bar": benchmark.barVerdict(withGuardRows(compiledKernels([0.3, 0.3], [0.9, 0.9])),
+                                                         engineRunners() + allGuardRunners(), minimum=2),
+                             "failed": {}, "errors": []}
         combined = benchmark.combineLanes(lanes)
         self.assertEqual(combined["problems"], [])
         self.assertTrue(combined["met"])
@@ -852,6 +932,92 @@ class BenchmarkTest(unittest.TestCase):
         kernels["k1"]["runners"]["isoline-compiled"]["per_iteration"] = -1e-6
         self.assertFalse(benchmark.barVerdict(kernels, engineRunners(), minimum=3)["engines"]["floor"]["met"])
 
+    def gateRun(self, overInterpreter, overWasmtime, machine="aarch64", aa=None, guardOverExplicit=0.95):
+        """A benchmark.json of the compiled engine's bars on @p machine, as `run` writes it, with both guard
+        layouts at guardOverExplicit times the explicit engine (None: no guard rows), and gate's exit status and
+        output over it."""
+        kernels = compiledKernels(overInterpreter, overWasmtime)
+        runners = engineRunners()
+        if guardOverExplicit is not None:
+            kernels = withGuardRows(kernels, guardOverExplicit)
+            runners += allGuardRunners()
+        result = {"bar": benchmark.barVerdict(kernels, runners, minimum=3),
+                  "aa": aa or {}, "provenance": {"machine": {"machine": machine}}}
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "benchmark.json"
+            path.write_text(json.dumps(result))
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                status = benchmark.main(["gate", "--json", str(path)])
+        return status, output.getvalue()
+
+    def test_arm64_floor_blocks(self):
+        # On arm64 as on x86-64, the floor is blocking: a compiled geomean over the fast interpreter past 1.00
+        # fails the gate, and one at or below it passes where the Wasmtime bar is met too.
+        status, output = self.gateRun([1.1, 1.2, 0.9], [0.5, 0.5, 0.5])
+        self.assertEqual(status, benchmark.EXIT_MISSED)
+        self.assertIn("floor: missed", output)
+        status, output = self.gateRun([0.4, 0.6, 0.9], [0.5, 0.5, 0.5])
+        self.assertEqual(status, 0)
+        self.assertIn("floor: met", output)
+
+    def test_guard_bars_bind_only_where_guard_pages_compile(self):
+        # The guard bars are blocking on the machines that compile guard-page code (GUARD_PAGE_MACHINES): an
+        # x86-64 or arm64 run without the guard rows is unmeasured; a machine with no guard-page code (riscv64) is
+        # gated on its other bars alone.
+        self.assertEqual(benchmark.GUARD_PAGE_MACHINES, ("x86_64", "AMD64", "aarch64", "arm64"))
+        for machine in benchmark.GUARD_PAGE_MACHINES:
+            status, output = self.gateRun([0.4, 0.6, 0.9], [0.5, 0.5, 0.5], machine=machine, guardOverExplicit=None)
+            self.assertEqual(status, benchmark.EXIT_UNMEASURED, machine)
+            self.assertIn("guard-parity: unmeasured", output)
+            self.assertIn("guard-capped: unmeasured", output)
+            status, output = self.gateRun([0.4, 0.6, 0.9], [0.5, 0.5, 0.5], machine=machine)
+            self.assertEqual(status, 0, machine)
+            self.assertIn("guard-parity: met", output)
+            self.assertIn("guard-capped: met", output)
+        status, output = self.gateRun([0.4, 0.6, 0.9], [0.5, 0.5, 0.5], machine="riscv64", guardOverExplicit=None)
+        self.assertEqual(status, 0)
+        self.assertNotIn("guard-", output)
+
+    def test_arm64_guard_bars_block(self):
+        # arm64 compiles guard-page code (P6's Task 16), so its guard rows are held to P7's bars: a guard layout
+        # slower than explicit checks over the shootout geomean fails the gate.
+        status, output = self.gateRun([0.4, 0.6, 0.9], [0.5, 0.5, 0.5], guardOverExplicit=1.05)
+        self.assertEqual(status, benchmark.EXIT_MISSED)
+        self.assertIn("guard-parity: missed", output)
+        self.assertIn("guard-capped: missed", output)
+
+    def test_arm64_wasmtime_bar_blocks(self):
+        # The owner's ruling (match or beat the reference before merging): a cell past Wasmtime fails the gate.
+        status, output = self.gateRun([0.2, 0.2, 0.2], [0.8, 0.9, 1.05])
+        self.assertEqual(status, benchmark.EXIT_MISSED)
+        self.assertIn("wasmtime: missed", output)
+
+    def test_unmeasured_after_three_noisy_runs(self):
+        # A run whose A/A spread says the machine was not quiet is unmeasured, never met, however its ratios read.
+        noisy = {"isoline-compiled": [0.03, benchmark.AA_VERDICT_REPEAT]}
+        status, output = self.gateRun([0.4, 0.6, 0.9], [0.5, 0.5, 0.5], aa=noisy)
+        self.assertEqual(status, benchmark.EXIT_UNMEASURED)
+        self.assertIn("floor: unmeasured", output)
+        self.assertNotIn(": met", output)
+
+    def test_unmeasured_floor_exits_non_zero(self):
+        # A floor without a verdict (the fast interpreter did not run) exits non-zero; a missed bar outranks it.
+        result = {"bar": benchmark.barVerdict(compiledKernels([0.4], [0.5]), engineRunners(), minimum=3), "aa": {}}
+        self.assertEqual(benchmark.gateOf(result)["floor"][0], "unmeasured")
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "benchmark.json"
+            path.write_text(json.dumps(result))
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(benchmark.main(["gate", "--json", str(path)]), benchmark.EXIT_UNMEASURED)
+
+    def test_wasmtime_runs_with_explicit_bounds_checks(self):
+        # Wasmtime checks every access explicitly, as the compiled engine does: no virtual reservation and no
+        # guard pages.
+        arguments = benchmark.runnerNamed("wasmtime").arguments
+        self.assertIn("memory-reservation=0", arguments)
+        self.assertIn("memory-guard-size=0", arguments)
+
     def test_wasmtime_bar_blocks(self):
         # The owner's ruling (Task 19) overrides the plan's published bar: compiled / wasmtime is held to P4's rule,
         # every shootout cell's ratio plus its A/A spread below 1.00, and a miss blocks the merge.
@@ -891,19 +1057,122 @@ class BenchmarkTest(unittest.TestCase):
                       "its ratio plus its A/A spread: geomean", report)
         self.assertIn("missed, 1 of 3 guests at or above 1.00 with their A/A spread.", report)
 
+    def test_guard_rows_exist(self):
+        # Both published layouts are runner rows of the compiled engine (isoline-benchmark --bounds), and Wasmtime
+        # in its signals-based mode with each layout is their denominator: 4 GiB reserved and a 32 MiB guard, and
+        # the capped layout's 32 MiB reserved, nothing more for growth, the same guard.
+        for layout in ("parity", "capped"):
+            guard = benchmark.runnerNamed(f"isoline-compiled-guard-{layout}")
+            self.assertEqual((guard.kind, guard.build, guard.roles, guard.features),
+                             ("isoline", "clang", ("engine",), benchmark.COMPILED_FEATURES))
+            self.assertEqual(guard.arguments, ("--engine", "compiled", "--bounds", f"guard-{layout}"))
+            wasmtime = benchmark.runnerNamed(f"wasmtime-guard-{layout}")
+            self.assertEqual((wasmtime.kind, wasmtime.roles), ("wasmtime", ("baseline",)))
+        self.assertIn("memory-reservation=4294967296", benchmark.runnerNamed("wasmtime-guard-parity").arguments)
+        capped = benchmark.runnerNamed("wasmtime-guard-capped").arguments
+        for option in ("memory-reservation=33554432", "memory-guard-size=33554432", "memory-reservation-for-growth=0"):
+            self.assertIn(option, capped)
+        commandOf = benchmark.commandFactory({"clang": "/tree"}, "/wasmtime")
+        self.assertEqual(commandOf(benchmark.runnerNamed("isoline-compiled-guard-capped"), guest("shootout-fib2.wasm"),
+                                   7, 1)[2:],
+                         ["7", "--engine", "compiled", "--bounds", "guard-capped"])
+        self.assertEqual(benchmark.FIRST_FAULT_RUNNERS, ("isoline-compiled", "isoline-compiled-guard-parity",
+                                                         "isoline-compiled-guard-capped"))
+
+    def test_guard_not_slower_than_explicit_blocks(self):
+        # Guard pages over explicit checks, each layout's shootout geomean at or below 1.00: blocking.
+        for layout in ("parity", "capped"):
+            verdict = benchmark.barVerdict(guardKernels([0.9, 0.95, 1.05], [0.9, 0.9, 0.9], layout),
+                                           guardRunners(layout), minimum=3)
+            bar = verdict["engines"][f"guard-{layout}"]
+            self.assertEqual((bar["runner"], bar["against"], bar["role"], bar["rule"]),
+                             (f"isoline-compiled-guard-{layout}", "isoline-compiled", "blocking", "geomean"))
+            self.assertTrue(bar["met"])
+            self.assertTrue(verdict["met"])
+            verdict = benchmark.barVerdict(guardKernels([1.01, 1.02, 0.99], [0.9, 0.9, 0.9], layout),
+                                           guardRunners(layout), minimum=3)
+            self.assertGreater(verdict["engines"][f"guard-{layout}"]["geomean"], 1.00)
+            self.assertFalse(verdict["engines"][f"guard-{layout}"]["met"])
+            self.assertFalse(verdict["met"])
+        # A combined run lacks its verdict until a lane ran the guard rows with their denominator.
+        self.assertIn("guard-capped: no lane ran this blocking bar", benchmark.combineLanes({})["problems"])
+
+    def test_wasmtime_guard_bar_is_published(self):
+        # guard-capped over Wasmtime's capped layout is published: a miss is recorded with its follow-up (P9 makes
+        # it Contour's gate), and leaves the bar met.
+        kernels = guardKernels([0.9, 0.9, 0.9], [0.8, 1.2, 0.9])
+        verdict = benchmark.barVerdict(kernels, guardRunners(), minimum=3)
+        bar = verdict["engines"]["wasmtime-guard-capped"]
+        self.assertEqual((bar["runner"], bar["against"], bar["role"], bar["rule"]),
+                         ("isoline-compiled-guard-capped", "wasmtime-guard-capped", "published", "cells"))
+        self.assertFalse(bar["met"])
+        self.assertTrue(verdict["met"])
+        for entry in kernels.values():
+            for row in entry["runners"].values():
+                row.update(iterations=10, cold_start=0.01)
+        report = benchmark.reportMarkdown({
+            "kernels": kernels, "runners": [r.name for r in guardRunners()], "runs": 1, "aa": {}, "bar": verdict,
+            "provenance": {"machine": {"machine": "x86_64"}, "flags": []}})
+        self.assertIn("**Wasmtime guard-capped bar** (published) isoline-compiled-guard-capped over "
+                      "wasmtime-guard-capped", report)
+        self.assertIn("missed, 1 of 3 guests at or above 1.00 with their A/A spread; follow-up: P9 makes this bar "
+                      "Contour's gate", report)
+        # Met, it carries no follow-up.
+        verdict = benchmark.barVerdict(guardKernels([0.9, 0.9, 0.9], [0.8, 0.9, 0.9]), guardRunners(), minimum=3)
+        self.assertNotIn("follow-up", benchmark.engineBarMarkdown(verdict["engines"]["wasmtime-guard-capped"]))
+        # The run's exit status does not read it: a bar is published, never an exit status.
+        self.assertEqual(benchmark.EngineBar("x", "a", "b", "cells", 1.0, "published", "X").followUp, "")
+
+    def test_first_fault_is_a_cold_row(self):
+        # Every round runs each runner's process once in turn; each sample is the process's own call time to its
+        # trap; the report states the median and the slowest.
+        calls = []
+
+        class Executor:
+            def run(self, command):
+                calls.append(command)
+                runner = command[-1]
+                return json.dumps({"checksum": 0, "load_ns": 1, "invoke_ns": 2000 if runner == "guard-capped" else 1000})
+
+        runners = [benchmark.runnerNamed(name) for name in benchmark.FIRST_FAULT_RUNNERS]
+        commandOf = benchmark.firstFaultCommandFactory({"clang": "/tree"})
+        self.assertEqual(commandOf(runners[2]), ["/tree/benchmarks/isoline-benchmark", "--measure", "first-fault",
+                                                 "--engine", "compiled", "--bounds", "guard-capped"])
+        faults = benchmark.measureFirstFaults(commandOf, Executor(), runners, 3, ["taskset", "-c", "6"])
+        self.assertEqual([command[-1] for command in calls[:3]], ["compiled", "guard-parity", "guard-capped"])
+        self.assertEqual(calls[0][:3], ["taskset", "-c", "6"])
+        self.assertEqual(len(calls), 9)
+        self.assertAlmostEqual(faults["isoline-compiled-guard-capped"]["median"], 2e-6)
+        self.assertEqual(len(faults["isoline-compiled"]["samples"]), 3)
+        with self.assertRaises(benchmark.Refused):
+            commandOf(benchmark.runnerNamed("wasmtime"))
+        report = benchmark.reportMarkdown({
+            "kernels": {}, "runners": [], "runs": 1, "aa": {}, "bar": {}, "first_fault": faults,
+            "provenance": {"machine": {"machine": "x86_64"}, "flags": []}})
+        self.assertIn("### First fault", report)
+        self.assertIn("| isoline-compiled-guard-capped | 2.0 µs | 2.0 µs |", report)
+
     def test_engine_bars_are_data(self):
         # A bar is a row: its engine, its baseline, a rule of BAR_RULES and its limit.
         self.assertEqual([(bar.name, bar.runner, bar.against, bar.rule, bar.limit, bar.role)
                           for bar in benchmark.ENGINE_BARS],
                          [("floor", "isoline-compiled", "isoline-interpreter-tailcall", "geomean", 1.00, "blocking"),
-                          ("wasmtime", "isoline-compiled", "wasmtime", "cells", 1.00, "blocking")])
+                          ("wasmtime", "isoline-compiled", "wasmtime", "cells", 1.00, "blocking"),
+                          ("guard-parity", "isoline-compiled-guard-parity", "isoline-compiled", "geomean", 1.00,
+                           "blocking"),
+                          ("guard-capped", "isoline-compiled-guard-capped", "isoline-compiled", "geomean", 1.00,
+                           "blocking"),
+                          ("wasmtime-guard-parity", "isoline-compiled-guard-parity", "wasmtime-guard-parity", "cells",
+                           1.00, "published"),
+                          ("wasmtime-guard-capped", "isoline-compiled-guard-capped", "wasmtime-guard-capped", "cells",
+                           1.00, "published")])
         for bar in benchmark.ENGINE_BARS:
             self.assertIn(bar.rule, benchmark.BAR_RULES)
             benchmark.runnerNamed(bar.runner)
             benchmark.runnerNamed(bar.against)
-        # The compiled engine does not compile SIMD before P5b, so it has no SIMD cell; it is no dispatch row.
+        # The compiled engine compiles SIMD since P5b-c, and runs the SIMD guest; it is no dispatch row.
         compiled = benchmark.runnerNamed("isoline-compiled")
-        self.assertFalse(compiled.simd)
+        self.assertTrue(compiled.runs(benchmark.Guest("micro-simd.wasm", "0" * 64, "mvp,simd")))
         self.assertNotIn("blocking", compiled.roles)
         self.assertNotIn("published", compiled.roles)
 
@@ -940,10 +1209,13 @@ class BenchmarkTest(unittest.TestCase):
         combined = benchmark.combineLanes(lanes)
         self.assertFalse(combined["met"])
         self.assertEqual(combined["problems"], ["floor: no lane ran this blocking bar",
-                                                "wasmtime: no lane ran this blocking bar"])
+                                                "wasmtime: no lane ran this blocking bar",
+                                                "guard-parity: no lane ran this blocking bar",
+                                                "guard-capped: no lane ran this blocking bar"])
         def engineLane(overWasmtime):
-            return {"bar": benchmark.barVerdict(compiledKernels([0.3, 0.3], overWasmtime), engineRunners(),
-                                                minimum=2), "failed": {}, "errors": []}
+            return {"bar": benchmark.barVerdict(withGuardRows(compiledKernels([0.3, 0.3], overWasmtime)),
+                                                engineRunners() + allGuardRunners(), minimum=2),
+                    "failed": {}, "errors": []}
         lanes["compiled"] = engineLane([0.9, 0.9])
         combined = benchmark.combineLanes(lanes)
         self.assertEqual(combined["problems"], [])
@@ -1006,12 +1278,515 @@ class BenchmarkTest(unittest.TestCase):
                          benchmark.INSTRUCTION_COUNTERS["callgrind"])
         self.assertEqual(benchmark.iterationsOf(benchmark.INSTRUCTION_COUNTERS["callgrind"], "shootout-a", baseline),
                          benchmark.INSTRUCTION_ITERATIONS)
+        # The runners a ratio compares count a guest at the same iterations, the most any of their counters asks
+        # for: Isoline's callgrind at Wasmtime's sized N, so that a guest whose later iterations take shorter paths
+        # compares like work.
+        a = guest("shootout-a.wasm")
+        self.assertEqual(benchmark.guestIterations(benchmark.runnerNamed("isoline-compiled"), a, baseline),
+                         counter.sizedTo // 40_000)
+        self.assertEqual(benchmark.guestIterations(benchmark.runnerNamed("isoline-compiled"), a, baseline,
+                                                   [benchmark.runnerNamed("isoline-compiled")]),
+                         benchmark.INSTRUCTION_ITERATIONS)
+        _, sized = benchmark.instructionRows([benchmark.runnerNamed("isoline-compiled")], [guest("shootout-a.wasm")],
+                                             lambda runner, guest, iterations, invocations, extra=(): [iterations],
+                                             baseline)
+        self.assertEqual([point for point, _ in sized[0][4]], [counter.sizedTo // 40_000, 0])
         # It calls run() once: no host→guest call row.
         self.assertIn("wasmtime", benchmark.SINGLE_CALL_KINDS)
         _, rows = benchmark.instructionRows([benchmark.runnerNamed("wasmtime")], [guest(benchmark.CALLS_GUEST)],
                                             lambda runner, guest, iterations, invocations, extra=(): [*extra], {})
         self.assertEqual([row[1] for row in rows], ["micro-loop"])
         self.assertEqual(rows[0][4][0][1], ["-C", "parallel-compilation=n"])
+
+
+    def test_only_compared_runners_share_iterations(self):
+        # A ratio's two runners count a guest at one N; a runner no ratio compares (the reference engine, WAMR's
+        # classic interpreter: information rows) counts at its own counter's, not at a sized counter's N, which
+        # would cost it hours under callgrind.
+        a = guest("shootout-a.wasm")
+        baseline = {"isoline-compiled": {"shootout-a": 100_000}, "wasmtime": {"shootout-a": 40_000},
+                    "isoline-reference": {"shootout-a": 1_000_000_000}}
+        sized = benchmark.INSTRUCTION_COUNTERS["callgrind-jit"].sizedTo // 40_000
+        compared = benchmark.comparedRunners(benchmark.runnerNamed("isoline-compiled"))
+        self.assertTrue({"wasmtime", "wasmtime-guard-capped", "isoline-compiled-guard-capped",
+                         "isoline-interpreter-tailcall", "wamr-contour"} <= compared)
+        self.assertNotIn("isoline-reference", compared)
+        self.assertNotIn("wamr-classic", compared)
+        self.assertEqual(benchmark.comparedRunners(benchmark.runnerNamed("isoline-reference")), {"isoline-reference"})
+        for name in ("isoline-reference", "wamr-classic"):
+            self.assertEqual(benchmark.guestIterations(benchmark.runnerNamed(name), a, baseline),
+                             benchmark.INSTRUCTION_ITERATIONS)
+        # MSVC's rows are over its own WAMR: their counter's N, not Wasmtime's.
+        self.assertEqual(benchmark.guestIterations(benchmark.runnerNamed("isoline-interpreter-switch-msvc"), a,
+                                                   baseline), benchmark.INSTRUCTION_COUNTERS["perf"].iterations)
+        # Every pair a ratio reads shares its N: each dispatch row with its baseline, each engine bar's two rows,
+        # each cell bar's (the arm64 cells are decided by these counts).
+        pairs = [(runner.name, runner.against) for runner in benchmark.RUNNERS
+                 if {"blocking", "published"} & set(runner.roles)]
+        pairs += [(bar.runner, bar.against) for bar in benchmark.ENGINE_BARS]
+        pairs += [(bar.runner, bar.against) for gate in benchmark.CELL_GATES for bar in gate.bars]
+        self.assertIn("wasmtime-p5b", benchmark.comparedRunners(benchmark.runnerNamed("isoline-compiled")))
+        for first, second in pairs:
+            self.assertEqual(benchmark.guestIterations(benchmark.runnerNamed(first), a, baseline),
+                             benchmark.guestIterations(benchmark.runnerNamed(second), a, baseline), (first, second))
+        self.assertEqual(benchmark.guestIterations(benchmark.runnerNamed("isoline-compiled-guard-capped"), a,
+                                                   baseline), sized)
+        _, rows = benchmark.instructionRows([benchmark.runnerNamed("isoline-reference"),
+                                             benchmark.runnerNamed("isoline-compiled")], [a],
+                                            lambda runner, guest, iterations, invocations, extra=(): [iterations],
+                                            baseline)
+        self.assertEqual({row[0].name: [point for point, _ in row[4]] for row in rows},
+                         {"isoline-reference": [benchmark.INSTRUCTION_ITERATIONS, 0], "isoline-compiled": [sized, 0]})
+
+
+
+def cellRun(ratios, machine="aarch64", spread=0.005, overInterpreter=0.5, gate="p5b-a"):
+    """A benchmark.json of @p gate's cells as `run --cells` writes it: guest by guest, the compiled engine at
+    ratios[guest] times wasmtime-p5b's time per iteration and @p overInterpreter times the fast interpreter's,
+    every row with A/A @p spread (None: no A/A run). A guest @p ratios does not name was not measured."""
+    kernels = {}
+    for name, ratio in ratios.items():
+        rows = {"isoline-compiled": 1e-3, "wasmtime-p5b": 1e-3 / ratio, "isoline-interpreter-tailcall":
+                1e-3 / overInterpreter}
+        kernels[name] = {"group": benchmark.guestGroupOf(name + ".wasm").name, "runners": {
+            row: {"per_iteration": time, "iterations": 100, **({"aa_spread": spread} if spread is not None else {})}
+            for row, time in rows.items()}}
+    return {"date": "2026-12-12", "runs": 3, "kernels": kernels, "aa": {}, "failed": {},
+            "provenance": {"machine": {"machine": machine}}}
+
+
+def cellCounts(ratios, machine="aarch64", overInterpreter=0.5):
+    """The instruction counts of the P5b cells as `instructions --cells GATE --json` writes them (writeCellCounts()):
+    guest by guest, the compiled engine at ratios[guest] times wasmtime-p5b's count and @p overInterpreter times the
+    fast interpreter's. A guest @p ratios does not name was not counted."""
+    with tempfile.TemporaryDirectory() as directory:
+        path = pathlib.Path(directory) / "counts.json"
+        measured = {"isoline-compiled": {}, "wasmtime-p5b": {}, "isoline-interpreter-tailcall": {}}
+        for name, ratio in ratios.items():
+            measured["isoline-compiled"][name] = 1_000_000
+            measured["wasmtime-p5b"][name] = round(1_000_000 / ratio)
+            measured["isoline-interpreter-tailcall"][name] = round(1_000_000 / overInterpreter)
+        benchmark.writeCellCounts(path, measured, machine=machine, date="2026-12-14")
+        return json.loads(path.read_text())
+
+
+class HostCallsTest(unittest.TestCase):
+    """benchmark.py host-calls: the rows interleaved, their spreads, the ratio and a blocking row's verdict."""
+
+    ROWS = (benchmark.HostCallRow("typed", "isoline", "typed", blocking=True),
+            benchmark.HostCallRow(benchmark.HOST_CALLS_AGAINST, "wasmtime", "unchecked"))
+
+    def measure(self, times, checksum=10):
+        """measureHostCalls() of ROWS over @p times ({kind: each run's nanoseconds}), and the commands it ran."""
+        commands = []
+        left = {kind: iter(values) for kind, values in times.items()}
+
+        class Executor:
+            def run(self, command):
+                commands.append(command)
+                return f"{command[-2]} {next(left[command[-2]])} {checksum}\n"
+
+        return benchmark.measureHostCalls(self.ROWS, "tree", 10, 2, Executor(), ("pin",)), commands
+
+    def test_rows_interleave_and_a_blocking_row_is_held_to_the_bar(self):
+        table, commands = self.measure({"typed": [6, 6, 6, 6], "unchecked": [8, 8, 8, 8]})
+        self.assertEqual([command[2] for command in commands], ["typed", "unchecked"] * 4)
+        self.assertEqual(commands[0], ["pin", str(pathlib.Path("tree") / "isoline"), "typed", "10"])
+        self.assertAlmostEqual(table["typed"]["ratio"], 0.75)
+        self.assertTrue(table["typed"]["met"])
+        self.assertNotIn("met", table[benchmark.HOST_CALLS_AGAINST])
+
+    def test_a_match_is_not_a_win(self):
+        table, _ = self.measure({"typed": [8, 8, 8, 8], "unchecked": [8, 8, 8, 8]})
+        self.assertFalse(table["typed"]["met"])
+        # The other row's noise counts as much as its own.
+        table, _ = self.measure({"typed": [7.8, 7.8, 7.8, 7.8], "unchecked": [7.8, 7.8, 8.2, 8.2]})
+        self.assertFalse(table["typed"]["met"])
+
+    def test_a_run_of_something_else_is_refused(self):
+        with self.assertRaises(benchmark.Refused):
+            self.measure({"typed": [6] * 4, "unchecked": [8] * 4}, checksum=9)
+
+
+class GuestCallsTest(unittest.TestCase):
+    """benchmark.py guest-calls: the guest→host rows (docs/design/typed-host-functions.md), timed as host-calls' are."""
+
+    def test_every_row_is_held_against_a_row_of_its_own_benchmark(self):
+        for table in benchmark.CALL_BENCHMARKS:
+            names = {row.name for row in table.rows}
+            for row in table.rows:
+                self.assertIn(row.against, names, f"{table.command}: {row.name}")
+
+    def test_guest_rows_run_the_guest_kinds_against_wasmtimes_unchecked_host_function(self):
+        rows = {row.name: row for row in benchmark.GUEST_CALL_ROWS}
+        self.assertEqual(benchmark.GUEST_CALLS_AGAINST, "wasmtime-guest-unchecked")
+        self.assertEqual((rows["wasmtime-guest-unchecked"].runner, rows["wasmtime-guest-unchecked"].kind),
+                         ("wasmtime-calls-runner", "guest-unchecked"))
+        self.assertEqual(rows["isoline-guest-generic"].kind, "guest-generic")
+        self.assertEqual(rows["isoline-guest-floor"].kind, "guest-floor")
+        self.assertEqual(rows["isoline-guest-typed"].kind, "guest-typed")
+        self.assertTrue(rows["isoline-guest-typed"].blocking)
+        for row in benchmark.GUEST_CALL_ROWS:
+            shape = next((shape for shape in benchmark.GUEST_CALL_SHAPES if row.name.endswith(f"-{shape}")), None)
+            expected = f"{benchmark.GUEST_CALLS_AGAINST}-{shape}" if shape else benchmark.GUEST_CALLS_AGAINST
+            self.assertEqual(row.against, expected, row.name)
+        for shape in benchmark.GUEST_CALL_SHAPES:
+            self.assertTrue(rows[f"isoline-guest-typed-{shape}"].blocking)
+
+    def test_each_call_benchmark_is_a_command(self):
+        self.assertEqual({table.command for table in benchmark.CALL_BENCHMARKS}, {"host-calls", "guest-calls"})
+        with mock.patch.object(benchmark, "measureHostCalls", return_value={}) as measure, \
+                tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "guest.json"
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(benchmark.main(["guest-calls", "--rounds", "1", "--json", str(path)]), 0)
+            self.assertIs(measure.call_args.args[0], benchmark.GUEST_CALL_ROWS)
+            self.assertIn("guest_calls", json.loads(path.read_text()))
+
+
+class CellGateTest(unittest.TestCase):
+    """The cell gates (CELL_GATES): P5b's per-cell bar (D20) over the P5b-a cells, decided by callgrind instruction
+    counts on Linux arm64 with the wall clock published beside them (the owner's ruling of 2026-12-14), its
+    Wasmtime row with the lock's feature flags, its selection, gate and report."""
+
+    gate = benchmark.cellGateNamed("p5b-a")
+    cells = ("tailcall-threaded-interpreter", "tailcall-mutual", "callref-dispatch", "wide-bignum-mul")
+
+    def gateStatus(self, counts, wallClock=None):
+        """gate --cells p5b-a's exit status and output over @p counts (None: no counts file) and @p wallClock (None:
+        no run)."""
+        with tempfile.TemporaryDirectory() as directory:
+            countsPath = pathlib.Path(directory) / "counts.json"
+            runPath = pathlib.Path(directory) / "benchmark.json"
+            if counts is not None:
+                countsPath.write_text(json.dumps(counts))
+            if wallClock is not None:
+                runPath.write_text(json.dumps(wallClock))
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                status = benchmark.main(["gate", "--json", str(runPath), "--instructions", str(countsPath),
+                                         "--cells", "p5b-a"])
+        return status, output.getvalue()
+
+    def test_arm64_cells_are_decided_by_instruction_counts(self):
+        # The owner's ruling of 2026-12-14: every P5b cell gate decides its cells by callgrind instruction count,
+        # on Linux arm64 (aarch64) alone; the wall clock is a metric of its own, published beside them.
+        self.assertEqual(set(benchmark.CELL_METRICS), {"instructions", "wall-clock"})
+        for gate in benchmark.CELL_GATES:
+            self.assertEqual((gate.metric, gate.machines), ("instructions", ("aarch64",)), gate.name)
+        self.assertEqual(benchmark.CELL_METRICS["instructions"].command, "instructions")
+
+    def test_p5b_a_cells_are_committed_guests_every_bar_row_runs(self):
+        # D20's P5b-a cells: the tail-call, typed-reference and wide-arithmetic kernels, each pinned in the guest
+        # lock and run by both of each bar's rows; the bars are the Wasmtime bar and the floor, over no guard layout.
+        self.assertEqual(self.gate.guests, self.cells)
+        self.assertEqual(self.gate.runners, ("isoline-compiled", "wasmtime-p5b", "isoline-interpreter-tailcall"))
+        committed = {g.name: g for g in benchmark.checkGuests()}
+        for name in self.gate.guests:
+            for runner in self.gate.runners:
+                self.assertTrue(benchmark.runnerNamed(runner).runs(committed[name]), (runner, name))
+        with self.assertRaises(benchmark.Refused):
+            benchmark.cellGateNamed("p5b-z")
+
+    def test_p5b_b_cells_are_committed_guests_every_bar_row_runs(self):
+        # D20's P5b-b cells (#89): the throwing and the non-throwing exception kernels and the C++ exnref guest,
+        # each pinned in the guest lock and run by both of each bar's rows.
+        gate = benchmark.cellGateNamed("p5b-b")
+        self.assertEqual(gate.guests, ("eh-deep-throw", "eh-no-throw", "eh-cxx-expressions"))
+        committed = {g.name: g for g in benchmark.checkGuests()}
+        for name in gate.guests:
+            for runner in gate.runners:
+                self.assertTrue(benchmark.runnerNamed(runner).runs(committed[name]), (runner, name))
+
+    def test_wasmtime_p5b_row_adds_the_locks_feature_flags(self):
+        # D20's baseline: the wasmtime row with wasmtime.flags.p5b-features of scripts/tools.lock, the flags' one
+        # source, after the row's own arguments.
+        commandOf = benchmark.commandFactory({}, pathlib.Path("/w/wasmtime"))
+        g = guest("tailcall-mutual.wasm", "mvp,tail-call")
+        path = str(benchmark.GUESTS / g.file)
+        features = benchmark.readLock(benchmark.TOOLS_LOCK)["wasmtime.flags.p5b-features"].split()
+        self.assertEqual(features[0], "-W")
+        self.assertEqual(commandOf(benchmark.runnerNamed("wasmtime-p5b"), g, 5, 1),
+                         [str(pathlib.Path("/w/wasmtime")), "run", *benchmark.runnerNamed("wasmtime").arguments,
+                          *features, "-C", "cache=n", "--invoke", "run", path, "5"])
+        with tempfile.TemporaryDirectory() as directory:
+            lock = pathlib.Path(directory) / "tools.lock"
+            lock.write_text("other = -x\n")
+            with self.assertRaises(benchmark.Refused):
+                benchmark.lockedFlags(benchmark.runnerNamed("wasmtime-p5b"), lock)
+
+    def test_cells_select_their_rows_and_guests(self):
+        # run --cells p5b-a takes the gate's rows and cells; --runners and --guests still override them.
+        guests = [guest(name + ".wasm") for name in (*self.cells, "eh-no-throw", "shootout-fib2")]
+        arguments = argparse.Namespace(runners="", guests="", cells="p5b-a")
+        runners, chosen = benchmark.selected(arguments, guests)
+        self.assertEqual([r.name for r in runners], list(self.gate.runners))
+        self.assertEqual([g.name for g in chosen], list(self.cells))
+        arguments = argparse.Namespace(runners="wasmtime", guests="tailcall", cells="p5b-a")
+        runners, chosen = benchmark.selected(arguments, guests)
+        self.assertEqual([r.name for r in runners], ["wasmtime"])
+        self.assertEqual([g.name for g in chosen], ["tailcall-threaded-interpreter", "tailcall-mutual"])
+
+    def test_every_cell_below_wasmtime_meets_the_gate(self):
+        status, output = self.gateStatus(cellCounts(dict.fromkeys(self.cells, 0.9)))
+        self.assertEqual(status, 0)
+        self.assertEqual(output.count(": met"), 8)
+
+    def test_a_count_at_wasmtime_misses_whatever_the_wall_clock(self):
+        # Instruction counts are exact: no spread, and a ratio of 1.00 is not below 1.00. The wall clock decides
+        # nothing: a cell met by count stays met when its time is behind, and is published beside it.
+        ratios = dict.fromkeys(self.cells, 0.9)
+        ratios["callref-dispatch"] = 1.0
+        del ratios["wide-bignum-mul"]
+        wallClock = cellRun(dict.fromkeys(self.cells, 1.2), spread=0.015)
+        status, output = self.gateStatus(cellCounts(ratios), wallClock)
+        self.assertEqual(status, benchmark.EXIT_MISSED)
+        self.assertIn("wasmtime callref-dispatch: missed (1.0000; wall clock 1.2000 +1.5 % A/A, published)", output)
+        self.assertIn("wasmtime tailcall-mutual: met (0.9000; wall clock 1.2000 +1.5 % A/A, published)", output)
+        self.assertIn("wasmtime wide-bignum-mul: unmeasured (wide-bignum-mul was not counted on isoline-compiled "
+                      "and wasmtime-p5b", output)
+
+    def test_floor_is_held_per_cell(self):
+        status, output = self.gateStatus(cellCounts(dict.fromkeys(self.cells, 0.9), overInterpreter=1.01))
+        self.assertEqual(status, benchmark.EXIT_MISSED)
+        self.assertIn("floor tailcall-mutual: missed", output)
+        self.assertNotIn("wasmtime tailcall-mutual: missed", output)
+
+    def test_unmeasured_cells_are_never_met(self):
+        # An unmeasured cell fails the gate: no counts (a wall-clock run alone, however fast, decides nothing), a
+        # guest not counted, or counts of a machine that does not decide the cell (Apple Silicon's arm64; x86-64's
+        # cells are counted on the reference machine).
+        met = dict.fromkeys(self.cells, 0.9)
+        for counts, why in ((None, "no callgrind instruction count"), (cellCounts({}), "was not counted"),
+                            (cellCounts(met, machine="arm64"), "measured on arm64"),
+                            (cellCounts(met, machine="x86_64"), "measured on x86_64")):
+            status, output = self.gateStatus(counts, cellRun(dict.fromkeys(self.cells, 0.5)))
+            self.assertEqual(status, benchmark.EXIT_UNMEASURED, why)
+            self.assertIn(why, output)
+            self.assertNotIn(": met", output)
+
+    def test_the_wall_clock_is_published_with_its_own_reasons(self):
+        # The published wall clock keeps its A/A rule and its failures, as information beside the decided cell.
+        failed = cellRun({})
+        failed["failed"] = {"tailcall-mutual": "Refused: the runner crashed"}
+        output = self.gateStatus(cellCounts(dict.fromkeys(self.cells, 0.9)), failed)[1]
+        self.assertIn("wasmtime tailcall-mutual: met (0.9000; wall clock failed: Refused: the runner crashed, "
+                      "published)", output)
+        noisy = cellRun(dict.fromkeys(self.cells, 0.9), spread=0.02)
+        status, output = self.gateStatus(cellCounts(dict.fromkeys(self.cells, 0.9)), noisy)
+        self.assertEqual(status, 0)
+        self.assertIn("A/A spread is 2 % or more, published", output)
+
+    def test_report_writes_the_cells_into_their_own_block(self):
+        # report --cells writes the gate's block alone, so that the run's report and the cells' share one document.
+        begin, end = benchmark.reportMarkers("p5b-a")
+        self.assertEqual((begin, end), ("<!-- benchmark:p5b-a:begin -->", "<!-- benchmark:p5b-a:end -->"))
+        ratios = dict.fromkeys(self.cells, 0.9)
+        ratios["wide-bignum-mul"] = 1.2
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "benchmark.json"
+            path.write_text(json.dumps(cellRun(dict.fromkeys(self.cells, 1.1))))
+            counts = pathlib.Path(directory) / "counts.json"
+            counts.write_text(json.dumps(cellCounts(ratios)))
+            doc = pathlib.Path(directory) / "performance.md"
+            doc.write_text(f"{benchmark.REPORT_BEGIN}\nrun\n{benchmark.REPORT_END}\n{begin}\nold\n{end}\n")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(benchmark.main(["report", "--json", str(path), "--instructions", str(counts),
+                                                 "--doc", str(doc), "--cells", "p5b-a"]), 0)
+            text = doc.read_text()
+        self.assertIn(f"{benchmark.REPORT_BEGIN}\nrun\n{benchmark.REPORT_END}", text)
+        self.assertNotIn("old", text)
+        self.assertIn("Callgrind instruction count counted 2026-12-14 on aarch64", text)
+        self.assertIn("**P5b-a cells (D20)**", text)
+        self.assertIn("decided by callgrind instruction count on aarch64 alone, wall clock published beside it", text)
+        self.assertIn("7 met, 1 missed, 0 unmeasured", text)
+        self.assertIn("| wide-bignum-mul | missed (1.2000) | met (0.5000) |", text)
+        self.assertIn("| wide-bignum-mul | 1.1000 +0.5 % A/A | 0.5000 +0.5 % A/A |", text)
+        self.assertIn("| wide-bignum-mul | 1'000'000 | 833'333 | 2'000'000 |", text)
+
+
+class ThreadsGroupTest(unittest.TestCase):
+    """The threads group (D14): its rows, standings, commands and measurement, run as a dry run."""
+
+    def test_every_row_has_its_kernel(self):
+        for row in benchmark.THREADS_ROWS:
+            self.assertTrue((benchmark.THREADS_SOURCES / f"{row.name}.wat").exists(), row.name)
+            self.assertIn(row.metric, ("instructions", "wall-clock"))
+            self.assertEqual(row.metric == "instructions", row.agents == 1, row.name)
+
+    def test_contended_rows_are_published_only_and_two_agent_rows_block_with_their_bar(self):
+        for name in ("isoline", "isoline-compiled", "isoline-compiled-llsc"):
+            column = benchmark.threadsColumnNamed(name)
+            standings = {row.name: benchmark.threadsStanding(row, column) for row in benchmark.THREADS_ROWS}
+            self.assertEqual(standings["contended-counter"], "published-only", name)
+            self.assertEqual(standings["spinlock-handoff"], "published-only", name)
+            self.assertEqual(standings["wait-notify-pingpong"], "blocking", name)
+            self.assertEqual(standings["spsc-ring"], "blocking", name)
+            self.assertEqual(standings["atomic-counter"], "blocking", name)
+        reference = benchmark.threadsColumnNamed("wasmtime-explicit")
+        self.assertEqual(benchmark.threadsStanding(benchmark.THREADS_ROWS[0], reference), "reference")
+
+    def test_every_bar_names_a_column_and_compiled_bars_are_wasmtime_with_explicit_checks(self):
+        names = {column.name for column in benchmark.THREADS_COLUMNS}
+        for column in benchmark.THREADS_COLUMNS:
+            if column.bar:
+                self.assertIn(column.bar, names, column.name)
+                self.assertEqual(column.machines, benchmark.threadsColumnNamed(column.bar).machines, column.name)
+        self.assertIn("signals-based-traps=n", benchmark.threadsColumnNamed("wasmtime-explicit").arguments)
+        self.assertIn("cranelift.has_lse=false", benchmark.threadsColumnNamed("wasmtime-explicit-nolse").arguments)
+        self.assertEqual(benchmark.threadsColumnNamed("isoline-compiled-llsc").arguments, ("compiled.llsc",))
+
+    def test_spin_columns_are_their_participant_with_the_park_spin_and_its_bar(self):
+        for name, participant in (("isoline-compiled", "compiled"), ("isoline-compiled-llsc", "compiled.llsc")):
+            plain = benchmark.threadsColumnNamed(name)
+            spinning = benchmark.threadsColumnNamed(f"{name}-spin256")
+            self.assertEqual(spinning.arguments, (participant, "park-spin=256"))
+            self.assertEqual((spinning.bar, spinning.machines), (plain.bar, plain.machines))
+            self.assertEqual(spinning.rows, benchmark.THREADS_WAIT_ROWS)
+
+    def test_spin_columns_measure_the_wait_rows_alone(self):
+        with tempfile.TemporaryDirectory() as tree:
+            plan = benchmark.threadsPlan(benchmark.THREADS_ROWS, benchmark.THREADS_COLUMNS, tree)
+            spinRows = {cell["row"] for cell in plan if cell["column"].endswith("-spin256")}
+            self.assertEqual(spinRows, set(benchmark.THREADS_WAIT_ROWS))
+            plainRows = {cell["row"] for cell in plan if cell["column"] == "isoline-compiled"}
+            self.assertEqual(plainRows, {row.name for row in benchmark.THREADS_ROWS})
+            for name in benchmark.THREADS_WAIT_ROWS:
+                self.assertIn(name, {row.name for row in benchmark.THREADS_ROWS})
+
+    def test_wamr_kernels_define_their_memory_and_carry_an_auxiliary_stack(self):
+        for row in benchmark.THREADS_ROWS:
+            text = benchmark.wamrThreadsText((benchmark.THREADS_SOURCES / f"{row.name}.wat").read_text())
+            self.assertNotIn('(import "env" "mem"', text, row.name)
+            self.assertIn("$__stack_pointer", text, row.name)
+            self.assertIn('(export "__heap_base"', text, row.name)
+        self.assertIn(benchmark.WAMR_THREADS_MEMORY,
+                      benchmark.wamrThreadsText((benchmark.THREADS_SOURCES / "atomic-counter.wat").read_text()))
+        with self.assertRaises(benchmark.Refused):
+            benchmark.wamrThreadsText("(module (global i32 (i32.const 0)))")
+
+    def test_plan_skips_with_a_reason_and_forms_the_protocol(self):
+        with tempfile.TemporaryDirectory() as tree:
+            plan = benchmark.threadsPlan(benchmark.THREADS_ROWS, benchmark.THREADS_COLUMNS, tree)
+            self.assertEqual(len(plan), sum(len(column.rows) or len(benchmark.THREADS_ROWS)
+                                            for column in benchmark.THREADS_COLUMNS))
+            for cell in plan:
+                self.assertTrue(cell["skipped"], cell)  # nothing is built in an empty tree
+                self.assertIsNone(cell["command"])
+            (pathlib.Path(tree) / "wasmtime-threads-runner").write_text("")
+            plan = benchmark.threadsPlan(benchmark.THREADS_ROWS, benchmark.THREADS_COLUMNS, tree)
+            cells = {(cell["row"], cell["column"]): cell for cell in plan}
+            ring = cells[("spsc-ring", "wasmtime")]
+            self.assertIsNone(ring["skipped"])
+            self.assertEqual(ring["command"][-3:], ["2", "0", str(benchmark.THREADS_DEADLINE_MS)])
+            counter = cells[("atomic-counter", "wasmtime")]
+            self.assertEqual(counter["command"][0], "valgrind")
+            pinned = benchmark.threadsPlan(benchmark.THREADS_ROWS, benchmark.THREADS_COLUMNS, tree, core=6)
+            pinnedCells = {(cell["row"], cell["column"]): cell for cell in pinned}
+            self.assertEqual(pinnedCells[("atomic-counter", "wasmtime")]["command"][:3], ["taskset", "-c", "6"])
+            self.assertEqual(pinnedCells[("spsc-ring", "wasmtime")]["command"], ring["command"])
+            self.assertTrue(cells[("atomic-counter", "wamr")]["skipped"])
+
+    def test_plan_passes_each_columns_arguments_and_skips_another_hosts_columns(self):
+        with tempfile.TemporaryDirectory() as tree:
+            (pathlib.Path(tree) / "wasmtime-threads-runner").write_text("")
+            (pathlib.Path(tree) / "benchmarks").mkdir()
+            (pathlib.Path(tree) / "benchmarks" / "isoline-threads-runner").write_text("")
+            for machine, arm64 in (("x86_64", False), ("aarch64", True)):
+                plan = benchmark.threadsPlan(benchmark.THREADS_ROWS, benchmark.THREADS_COLUMNS, tree,
+                                             machine=machine)
+                cells = {(cell["row"], cell["column"]): cell for cell in plan}
+                compiled = cells[("spsc-ring", "isoline-compiled")]
+                self.assertEqual(compiled["command"][-1], "compiled")
+                self.assertEqual(compiled["bar"], "wasmtime-explicit")
+                self.assertEqual(cells[("spsc-ring", "wasmtime-explicit")]["command"][-1], "signals-based-traps=n")
+                self.assertEqual(cells[("spsc-ring", "wasmtime")]["command"][-1], str(benchmark.THREADS_DEADLINE_MS))
+                for name in ("isoline-compiled-llsc", "wasmtime-explicit-nolse"):
+                    self.assertEqual(cells[("spsc-ring", name)]["skipped"] is None, arm64, (machine, name))
+                if arm64:
+                    self.assertEqual(cells[("spsc-ring", "wasmtime-explicit-nolse")]["command"][-2:],
+                                     ["signals-based-traps=n", "cranelift.has_lse=false"])
+                    counter = cells[("atomic-counter", "isoline-compiled-llsc")]["command"]
+                    self.assertEqual(counter[0], "valgrind")
+                    self.assertEqual(counter[-1], "compiled.llsc")
+
+    def test_measurement_takes_the_median_time_and_callgrind_count(self):
+        plan = [
+            {"row": "spsc-ring", "column": "wasmtime", "metric": "wall-clock", "skipped": None,
+             "command": ["runner", "m.wasm", "2", "0", "600000"]},
+            {"row": "atomic-counter", "column": "wasmtime", "metric": "instructions", "skipped": None,
+             "command": ["valgrind", "--callgrind-out-file={out}", "runner"]},
+            {"row": "atomic-counter", "column": "wamr", "metric": "instructions", "skipped": "no runner",
+             "command": None},
+        ]
+        times = iter([3_000, 1_000, 2_000])
+        commands = []
+
+        def execute(command):
+            commands.append(command)
+            return f"agent 0 ok 1 2 3 4 5\nmemory 1 9\ntime {next(times, 0)}\n"
+
+        measured = benchmark.measureThreads(plan, 3, execute, lambda path: "summary: 12345\n")
+        self.assertAlmostEqual(measured[0]["value"], 2e-6)
+        self.assertEqual(measured[1]["value"], 12345)
+        self.assertNotIn("value", measured[2])
+        self.assertNotIn("{out}", " ".join(commands[-1]))
+
+    def test_table_takes_the_start_from_counts_and_judges_each_bar_by_p4s_rule(self):
+        def cell(row, column, metric, value, bar=None, standing="blocking"):
+            return {"row": row, "column": column, "agents": 1, "metric": metric, "standing": standing, "bar": bar,
+                    "skipped": None, "value": value}
+
+        def plan(compiled, wasmtime, ring, ringBar):
+            return [cell("start", "isoline-compiled", "instructions", 1_000, standing="start"),
+                    cell("start", "wasmtime-explicit", "instructions", 5_000, standing="start"),
+                    cell("atomic-counter", "isoline-compiled", "instructions", compiled, "wasmtime-explicit"),
+                    cell("atomic-counter", "wasmtime-explicit", "instructions", wasmtime, standing="reference"),
+                    cell("spsc-ring", "isoline-compiled", "wall-clock", ring, "wasmtime-explicit"),
+                    cell("spsc-ring", "wasmtime-explicit", "wall-clock", ringBar, standing="reference"),
+                    {key: value for key, value in cell("atomic-counter", "wamr", "instructions", None).items()
+                     if key != "value"} | {"skipped": "no runner"}]
+
+        def compiledOf(table, row):
+            return next(entry for entry in table if entry["row"] == row and entry["column"] == "isoline-compiled")
+
+        passes = [plan(2_900, 7_000, 0.90, 1.0), plan(2_900, 7_000, 0.92, 1.0)]
+        table = {(entry["row"], entry["column"]): entry for entry in benchmark.threadsTable(passes)}
+        self.assertNotIn(("start", "isoline-compiled"), table)
+        self.assertNotIn(("atomic-counter", "wamr"), table)
+        counter = table[("atomic-counter", "isoline-compiled")]
+        self.assertEqual(counter["value"], 1_900)
+        self.assertEqual(table[("atomic-counter", "wasmtime-explicit")]["value"], 2_000)
+        self.assertAlmostEqual(counter["ratio"], 0.95)
+        self.assertTrue(counter["met"])
+        ring = table[("spsc-ring", "isoline-compiled")]
+        self.assertAlmostEqual(ring["value"], 0.91)
+        self.assertAlmostEqual(ring["barSpread"], 0.02 / 0.91)
+        self.assertTrue(ring["met"])
+        # A ratio of exactly 1.00 misses, and the spread counts against the measured runner, never for it.
+        even = benchmark.threadsTable([plan(3_000, 7_000, 1.0, 1.0)])
+        self.assertFalse(compiledOf(even, "atomic-counter")["met"])
+        noisy = benchmark.threadsTable([plan(2_900, 7_000, 0.95, 1.0), plan(2_900, 7_000, 1.03, 1.0)])
+        self.assertAlmostEqual(compiledOf(noisy, "spsc-ring")["ratio"], 0.99)
+        self.assertFalse(compiledOf(noisy, "spsc-ring")["met"])
+        with self.assertRaises(benchmark.Refused):
+            benchmark.threadsTable([plan(3_000, 7_000, 1.0, 1.0)[2:]])
+
+    def test_dry_run_runs_nothing(self):
+        with tempfile.TemporaryDirectory() as tree, contextlib.redirect_stdout(io.StringIO()) as printed:
+            self.assertEqual(benchmark.main(["threads", "--dry-run", "--tree", tree, "--rows", "spsc-ring"]), 0)
+        # Every column but the spin columns, which measure the wait rows alone.
+        self.assertEqual(len(printed.getvalue().splitlines()),
+                         sum(1 for column in benchmark.THREADS_COLUMNS if not column.rows))
+        self.assertIn("skipped", printed.getvalue())
+
+    def test_columns_select_and_an_unknown_one_is_refused(self):
+        with tempfile.TemporaryDirectory() as tree, contextlib.redirect_stdout(io.StringIO()) as printed:
+            self.assertEqual(benchmark.main(["threads", "--dry-run", "--tree", tree, "--rows", "spsc-ring",
+                                             "--columns", "isoline-compiled,wasmtime-explicit"]), 0)
+        self.assertEqual(len(printed.getvalue().splitlines()), 2)
+        with tempfile.TemporaryDirectory() as tree, contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(benchmark.main(["threads", "--dry-run", "--tree", tree, "--columns", "nothing"]), 1)
 
 
 def aaOf(first, second):

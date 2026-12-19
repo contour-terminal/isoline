@@ -4,6 +4,7 @@
 #include <core/Assert.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <ranges>
@@ -408,6 +409,69 @@ std::pmr::vector<uint32_t> loopEndPositions(BlockOrder const& order,
             ends[std::to_underlying(block)] = extent.last;
     }
     return ends;
+}
+
+namespace
+{
+    /// What a latch rotation (latchesBeforeHeaders()) does with a block.
+    enum class Rotation : uint8_t
+    {
+        None,     ///< It keeps its place, and takes part in no rotation.
+        Involved, ///< It keeps its place, as the header, or the block before or after the latch of one.
+        Moved,    ///< It is a latch, moved to just before its header.
+    };
+} // namespace
+
+BlockOrder latchesBeforeHeaders(MachineFunction const& function,
+                                intermediate::ControlFlowGraph const& graph,
+                                BlockOrder const& order,
+                                uint16_t jumpOpcode)
+{
+    auto& memory = order.memory();
+    auto const layout = order.blocks();
+    auto const blockCount = function.blockCount();
+    auto rotations = std::pmr::vector<Rotation>(blockCount, Rotation::None, &memory);
+    auto latchOf = std::pmr::vector<std::optional<BlockId>>(blockCount, std::nullopt, &memory);
+    auto const roleOf = [&](BlockId block) {
+        return rotations[std::to_underlying(block)];
+    };
+    auto const stays = [&](BlockId block) {
+        return roleOf(block) != Rotation::Moved;
+    };
+    for (auto const position: std::views::iota(uint32_t { 1 }, static_cast<uint32_t>(layout.size())))
+    {
+        auto const latch = layout[position];
+        auto const instructions = function.instructions(latch);
+        auto const jumps = graph.successors(latch);
+        if (instructions.empty() || position + 1 >= layout.size() || jumps.size() != 1
+            || function.instruction(instructions.back()).opcode != jumpOpcode)
+            continue;
+        auto const header = jumps.front();
+        auto const headerPosition = order.position(header);
+        auto const before = layout[position - 1];
+        auto const after = layout[position + 1];
+        auto const branches = graph.successors(before);
+        if (!headerPosition || *headerPosition == 0 || *headerPosition >= position || branches.size() != 2
+            || !std::ranges::contains(branches, latch) || !std::ranges::contains(branches, after)
+            || roleOf(latch) != Rotation::None || latchOf[std::to_underlying(header)]
+            || !std::ranges::all_of(std::array { header, before, after }, stays))
+            continue;
+        latchOf[std::to_underlying(header)] = latch;
+        for (auto const block: { header, before, after })
+            rotations[std::to_underlying(block)] = Rotation::Involved;
+        rotations[std::to_underlying(latch)] = Rotation::Moved;
+    }
+    auto rotated = std::pmr::vector<BlockId> { &memory };
+    rotated.reserve(layout.size());
+    for (auto const block: layout)
+    {
+        if (rotations[std::to_underlying(block)] == Rotation::Moved)
+            continue;
+        if (auto const latch = latchOf[std::to_underlying(block)])
+            rotated.push_back(*latch);
+        rotated.push_back(block);
+    }
+    return BlockOrder { std::move(rotated), blockCount, memory };
 }
 
 } // namespace isoline::compiler::machine

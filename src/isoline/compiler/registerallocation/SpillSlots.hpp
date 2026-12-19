@@ -9,6 +9,7 @@
 // partner's slot where that is free by its start, so that the copy between them, a move from one slot to
 // another on every pass of a loop's back edge, vanishes.
 
+#include <array>
 #include <cstdint>
 #include <expected>
 #include <memory_resource>
@@ -24,21 +25,50 @@ namespace isoline::compiler::registerallocation
 /// No partner.
 inline constexpr auto NoSlotPartner = UINT32_MAX;
 
+/// How wide a spilled value's slot is: a word, or a v128's 16 bytes (P5b Decision D4). Slots of one size are
+/// shared only among values of that size.
+enum class SlotSize : uint8_t
+{
+    Bytes8,  ///< A scalar or a reference: one word.
+    Bytes16, ///< A v128.
+};
+
+/// One SlotSize: its bytes. The rows are in the order the sizes are laid out in the spill area, the widest
+/// first, so that every slot sits at a multiple of its own size from the area's base.
+struct SlotSizeRow
+{
+    SlotSize size;  ///< The size.
+    uint32_t bytes; ///< Its bytes.
+};
+
+/// Every SlotSize, widest first: the order of the spill area.
+inline constexpr auto SlotSizeTable = std::to_array<SlotSizeRow>({
+    { .size = SlotSize::Bytes16, .bytes = 16 },
+    { .size = SlotSize::Bytes8, .bytes = 8 },
+});
+
+static_assert(SlotSizeTable.size() == 2 && SlotSizeTable[0].bytes > SlotSizeTable[1].bytes,
+              "SlotSizeTable must hold every SlotSize once, widest first");
+
 /// The positions a spilled value's slot is in use: [start, end).
 struct SlotLifetime
 {
     uint32_t start = 0; ///< Its first position.
     uint32_t end = 0;   ///< One past its last.
     /// The index of the lifetime of a value it is copied to or from, whose slot it prefers; NoSlotPartner.
+    /// A partner of another size is none.
     uint32_t partner = NoSlotPartner;
+    SlotSize size = SlotSize::Bytes8; ///< Its slot's width.
 };
 
 /// Where each lifetime's value is spilled.
 struct SlotPacking
 {
-    std::pmr::vector<uint32_t> slots; ///< Per lifetime, in the input's order, its slot's index.
-    uint32_t slotCount = 0;           ///< How many slots there are.
-    uint64_t steps = 0;               ///< The slot candidates looked at and the heap's comparisons: the work.
+    std::pmr::vector<uint32_t> slots;   ///< Per lifetime, in the input's order, its slot's index.
+    std::pmr::vector<uint32_t> offsets; ///< Per lifetime, in the input's order, its slot's byte offset.
+    uint32_t slotCount = 0;             ///< How many slots there are.
+    uint64_t bytes = 0;                 ///< The bytes they take together: the spill area's size.
+    uint64_t steps = 0; ///< The slot candidates looked at and the heap's comparisons: the work.
 };
 
 /// Packs @p lifetimes into as few slots as the most of them that overlap, deterministically: lifetimes are
@@ -47,11 +77,13 @@ struct SlotPacking
 /// start; else the slot a partner taken before it kept for it; else a slot is reused from the first one to
 /// free. A lifetime whose partner starts after it ends keeps its slot out of the heap for that partner, so
 /// that no lifetime in between takes it. A slot taken out of turn leaves its entry in the heap behind, stale
-/// and skipped once it comes up, so the work stays O(n log n).
+/// and skipped once it comes up, so the work stays O(n log n). Each SlotSize packs apart, in SlotSizeTable's
+/// order: the 16-byte slots first, from offset 0, then the 8-byte ones, so no two slots overlap.
 /// @param lifetimes The spilled values' lifetimes, in any order.
 /// @param poll The compile's cancellation: the count's work and each lifetime taken are counted on it.
 /// @param memory What the result and the temporaries allocate from.
-/// @return Each lifetime's slot, the slot count, and the work done (O(n log n)); or Cancelled.
+/// @return Each lifetime's slot and its offset, the slot count, the area's bytes, and the work done
+///         (O(n log n)); or Cancelled.
 [[nodiscard]] std::expected<SlotPacking, CompileError> packSpillSlots(std::span<SlotLifetime const> lifetimes,
                                                                       CancellationPoll& poll,
                                                                       std::pmr::memory_resource& memory);

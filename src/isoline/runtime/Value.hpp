@@ -225,6 +225,36 @@ template <CompositeKindLookup Kinds>
     return reference;
 }
 
+/// The bit at which a Ref's word holds its heap's kind: the word is kind | heap.kind << 8 | address << 32.
+inline constexpr auto RefWordHeapKindShift = 8U;
+/// The bit at which a Ref's word holds its address: the word is kind | heap.kind << 8 | address << 32.
+inline constexpr auto RefWordAddressShift = 32U;
+
+/// The one-word form of @p reference that compiled code and table slots hold: kind | heap.kind << 8 |
+/// address << 32, the bytes between zero. A heap's type index has no place in it: a stored reference's is
+/// always 0, a null's (nullReference()) and a non-null one's alike (storedFormOf()).
+/// @param reference A reference in its stored form.
+/// @return Its word.
+[[nodiscard]] constexpr uint64_t wordOf(Ref const& reference) noexcept
+{
+    return uint64_t { static_cast<uint8_t>(reference.kind) }
+           | (uint64_t { static_cast<uint8_t>(reference.heap.kind) } << RefWordHeapKindShift)
+           | (uint64_t { reference.address } << RefWordAddressShift);
+}
+
+/// The reference whose word is @p word: wordOf()'s inverse on every stored form.
+/// @param word A reference's word.
+/// @return The reference, its heap's type index 0.
+[[nodiscard]] constexpr Ref refOf(uint64_t word) noexcept
+{
+    constexpr auto Byte = uint64_t { 0xFF };
+    return Ref { .kind = static_cast<RefKind>(word & Byte),
+                 .heap = binary::HeapType { .kind = static_cast<binary::AbstractHeapType>(
+                                                (word >> RefWordHeapKindShift) & Byte),
+                                            .typeIndex = 0 },
+                 .address = static_cast<uint32_t>(word >> RefWordAddressShift) };
+}
+
 /// A WebAssembly value.
 using Value = std::variant<I32, I64, F32, F64, V128, Ref>;
 

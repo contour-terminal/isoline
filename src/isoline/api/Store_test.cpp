@@ -37,13 +37,18 @@
 #include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/api/testing/EngineRows.hpp>
+#include <isoline/api/testing/ModuleAccess.hpp>
 #include <isoline/api/testing/RuntimeAccess.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/compiler/CompiledCode.hpp>
+#include <isoline/execution/CompiledModuleCode.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/execution/testing/SystemCodeMemory.hpp>
 #include <isoline/garbagecollection/CollectionPoll.hpp>
 #include <isoline/garbagecollection/Collector.hpp>
+#include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/NestedInvocationBytes.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
 #include <isoline/runtime/testing/SmallStackThread.hpp>
@@ -338,7 +343,8 @@ TEST_CASE("Store.outerGrowthRecordSurvivesNestedCall", "[memory]")
     auto reentry = Reentry { reentryPath() };
     auto const failed = reentry.instance().call(reentry.function("grow-absorb-then-trap"), {}, {});
     CHECK(errorOf(failed).failure() == CallFailure::Trap);
-    CHECK(errorOf(failed).refusedGrowth == GrowthRecord { .memory = Refusal::Limit, .table = {} });
+    CHECK(errorOf(failed).refusedGrowth
+          == GrowthRecord { { .memory = Refusal::Limit, .table = {}, .sharedMaximum = {} } });
 }
 
 TEST_CASE("Store.instantiationReportsItsRefusedGrowth", "[memory]")
@@ -358,7 +364,8 @@ TEST_CASE("Store.instantiationReportsItsRefusedGrowth", "[memory]")
     REQUIRE(std::holds_alternative<CallError>(failed.error()));
     auto const& error = std::get<CallError>(failed.error());
     CHECK(error.failure() == CallFailure::Trap);
-    CHECK(error.refusedGrowth == GrowthRecord { .memory = Refusal::Limit, .table = {} });
+    CHECK(error.refusedGrowth
+          == GrowthRecord { { .memory = Refusal::Limit, .table = {}, .sharedMaximum = {} } });
 }
 
 TEST_CASE("Store.nestedRefusalDoesNotLeak", "[memory]")
@@ -1388,15 +1395,17 @@ TEST_CASE("Store.invocationScopeSharesGrowth", "[api]")
     // GrowthRecord, which the callee's error and the scope report; alone, each call has its own.
     auto const row = GENERATE(from_range(engineRows()));
     auto fixture = InvocationFixture { row, invocationLimits(100), invocationModule() };
-    auto const both = GrowthRecord { .memory = Refusal::Limit, .table = Refusal::Limit };
+    auto const both =
+        GrowthRecord { { .memory = Refusal::Limit, .table = Refusal::Limit, .sharedMaximum = {} } };
     CHECK(fixture.call("realloc").has_value());
     CHECK(errorOf(fixture.call("callee")).refusedGrowth
-          == GrowthRecord { .memory = {}, .table = Refusal::Limit });
+          == GrowthRecord { { .memory = {}, .table = Refusal::Limit, .sharedMaximum = {} } });
     {
         auto const invocation = fixture.store.openInvocation();
         CHECK(invocation.refusedGrowth() == GrowthRecord {});
         CHECK(fixture.call("realloc").has_value());
-        CHECK(invocation.refusedGrowth() == GrowthRecord { .memory = Refusal::Limit, .table = {} });
+        CHECK(invocation.refusedGrowth()
+              == GrowthRecord { { .memory = Refusal::Limit, .table = {}, .sharedMaximum = {} } });
         auto const failed = fixture.call("callee");
         CHECK(errorOf(failed).failure() == CallFailure::Trap);
         CHECK(errorOf(failed).refusedGrowth == both);
@@ -1404,7 +1413,7 @@ TEST_CASE("Store.invocationScopeSharesGrowth", "[api]")
         CHECK(invocation.refusedGrowth() == both);
     }
     CHECK(errorOf(fixture.call("callee")).refusedGrowth
-          == GrowthRecord { .memory = {}, .table = Refusal::Limit });
+          == GrowthRecord { { .memory = {}, .table = Refusal::Limit, .sharedMaximum = {} } });
 }
 
 TEST_CASE("Store.invocationScopeNesting", "[api]")
@@ -1474,7 +1483,8 @@ TEST_CASE("Store.invocationScopeJoinsWhenNested", "[api]")
         }
         // The joined scope closed and the outer one holds on: its budget and its record.
         CHECK(fixture.store.used(Limit::Steps) == 2);
-        CHECK(outer.refusedGrowth() == GrowthRecord { .memory = Refusal::Limit, .table = {} });
+        CHECK(outer.refusedGrowth()
+              == GrowthRecord { { .memory = Refusal::Limit, .table = {}, .sharedMaximum = {} } });
         CHECK(fixture.call("post-return").has_value());
         CHECK(fixture.store.used(Limit::Steps) == 3);
     }
@@ -1533,21 +1543,25 @@ TEST_CASE("Store.invocationScopeInAHostFunction", "[api]")
     growTable = exportedFunction(*fixture.instance, "grow-table");
     auto const failed = fixture.call("grow-then-hop");
     CHECK(errorOf(failed).failure() == CallFailure::Trap);
-    CHECK(errorOf(failed).refusedGrowth == GrowthRecord { .memory = Refusal::Limit, .table = {} });
+    CHECK(errorOf(failed).refusedGrowth
+          == GrowthRecord { { .memory = Refusal::Limit, .table = {}, .sharedMaximum = {} } });
     CHECK(stepsAtOpen == std::optional<uint64_t> { 2 });
     CHECK(scopeRecord
-          == std::optional<GrowthRecord> { GrowthRecord { .memory = {}, .table = Refusal::Limit } });
+          == std::optional<GrowthRecord> {
+              GrowthRecord { { .memory = {}, .table = Refusal::Limit, .sharedMaximum = {} } } });
 
     // Within an outer scope alike; once the host's scope ends, the outer one holds on, and a later call
     // made in it records into it.
     scopeRecord.reset();
     auto const outer = fixture.store.openInvocation();
     CHECK(errorOf(fixture.call("grow-then-hop")).refusedGrowth
-          == GrowthRecord { .memory = Refusal::Limit, .table = {} });
+          == GrowthRecord { { .memory = Refusal::Limit, .table = {}, .sharedMaximum = {} } });
     CHECK(scopeRecord
-          == std::optional<GrowthRecord> { GrowthRecord { .memory = {}, .table = Refusal::Limit } });
+          == std::optional<GrowthRecord> {
+              GrowthRecord { { .memory = {}, .table = Refusal::Limit, .sharedMaximum = {} } } });
     CHECK(fixture.store.call(*growTable, {}, {}).has_value());
-    CHECK(outer.refusedGrowth() == GrowthRecord { .memory = Refusal::Limit, .table = Refusal::Limit });
+    CHECK(outer.refusedGrowth()
+          == GrowthRecord { { .memory = Refusal::Limit, .table = Refusal::Limit, .sharedMaximum = {} } });
 }
 
 TEST_CASE("Store.instantiationInsideAScope", "[api]")
@@ -1707,7 +1721,8 @@ TEST_CASE("Store.hopOutsideAScopeKeepsItsRecord", "[api]")
     CHECK(fixture.call("hop").has_value());
     REQUIRE(hop.has_value());
     CHECK(hop->failure() == CallFailure::Trap);
-    CHECK(hop->refusedGrowth == GrowthRecord { .memory = {}, .table = Refusal::Limit });
+    CHECK(hop->refusedGrowth
+          == GrowthRecord { { .memory = {}, .table = Refusal::Limit, .sharedMaximum = {} } });
     CHECK(outer.refusedGrowth() == GrowthRecord {});
 }
 
@@ -1799,7 +1814,71 @@ class ExhaustedStackBounds final: public isoline::api::IStackBounds
     return created.error();
 }
 
+/// The system's address space, which refuses every reservation once told to: an engine made over it before
+/// reserves what it needs, and what is reserved after finds no room.
+class ExhaustibleVirtualMemory final: public isoline::platform::IVirtualMemory
+{
+  public:
+    /// Refuses every reserve() from now on.
+    void exhaust() noexcept { _state = State::Exhausted; }
+
+    [[nodiscard]] uint64_t pageSize() const noexcept override { return _system.pageSize(); }
+    [[nodiscard]] uint64_t allocationGranularity() const noexcept override
+    {
+        return _system.allocationGranularity();
+    }
+    [[nodiscard]] uint64_t reservableBytes() const noexcept override { return _system.reservableBytes(); }
+    [[nodiscard]] isoline::platform::DecommitKind decommitKind() const noexcept override
+    {
+        return _system.decommitKind();
+    }
+    [[nodiscard]] std::expected<isoline::platform::Region, isoline::platform::VirtualMemoryFailure> reserve(
+        uint64_t bytes) noexcept override
+    {
+        if (_state == State::Exhausted)
+            return std::unexpected { isoline::platform::VirtualMemoryFailure {} };
+        return _system.reserve(bytes);
+    }
+    [[nodiscard]] std::expected<void, isoline::platform::VirtualMemoryFailure> protect(
+        isoline::platform::Region region, isoline::platform::Protection protection) noexcept override
+    {
+        return _system.protect(region, protection);
+    }
+    [[nodiscard]] std::expected<void, isoline::platform::VirtualMemoryFailure> release(
+        isoline::platform::Region region) noexcept override
+    {
+        return _system.release(region);
+    }
+
+  private:
+    /// Whether reservations are still passed on.
+    enum class State : uint8_t
+    {
+        Reserving, ///< They are.
+        Exhausted, ///< They are refused.
+    };
+
+    State _state = State::Reserving;
+    isoline::platform::SystemVirtualMemory _system {};
+};
+
 } // namespace
+
+TEST_CASE("Store.createRefusesDispatchRowsItCannotReserve", "[api]")
+{
+    // A compiled store reserves its dispatch rows in its engine's address space: where that refuses them, so
+    // does Store::create(), with HostMemory.
+    if (!isoline::api::hostFrameRule())
+        SKIP("no compiled backend on this host");
+    auto memory = std::make_shared<ExhaustibleVirtualMemory>();
+    auto config = compiledStoreConfig();
+    config.virtualMemory = memory;
+    auto const engine = Engine { config };
+    auto allocator = HeapMemoryAllocator {};
+    REQUIRE(Store::create(engine, allocator).has_value());
+    memory->exhaust();
+    CHECK(refusalOf(Store::create(engine, allocator)) == StoreError::HostMemory);
+}
 
 TEST_CASE("Store.createChecksTheNativeStack", "[api]")
 {
@@ -1996,7 +2075,8 @@ TEST_CASE("Store.createFitChecksACompiledGrantAgainstTheWholeThread", "[api]")
     auto config = compiledStoreConfig();
     config.mode = ExecutionMode::Deterministic;
     config.store = isoline::execution::testing::HarnessLimits;
-    config.nativeStackBytes = isoline::api::requiredNativeStack(*isoline::api::hostFrameRule(), config.store);
+    config.nativeStackBytes = isoline::api::requiredNativeStack(
+        *isoline::api::hostFrameRule(), config.store, isoline::compiler::machine::WideValues::No);
     config.stackBounds = std::make_shared<ShallowStackBounds>(config.nativeStackBytes / 2);
     auto allocator = HeapMemoryAllocator {};
     auto const grant = config.nativeStackBytes + isoline::execution::StubReserve;
@@ -2049,12 +2129,27 @@ TEST_CASE("Store.fittedNestingsTrapOnASmallStack", "[api]")
     // fitted depth, a host function with a large frame on top of the deepest, and the next nesting traps
     // (CallStackExhausted): never a stack overflow. An interpreter asks for every nesting uint32_t counts, so
     // that only the fit bounds it; the compiled engine, which needs none of the thread for its nestings and
-    // traps at its native stack limit, keeps its 100.
+    // traps at its native stack limit, keeps its cap: the nestings the small thread holds beside the reserve
+    // at execution::NestedInvocationBytes each, the most one takes, less one for the frames below the first.
+    // Its grant is what its limits require (execution::requiredNativeStack()), so that the thread's end, not
+    // the default 1 MiB grant, is its native stack limit: under the default a Production store traps where
+    // its grant runs out, after 77 of 78 nestings under ASan on arm64, whose nestings take more than 1 MiB
+    // over 78; Store.compiledNestingStackCostIsPublished holds each within NestedInvocationBytes.
+    // The small thread is sized for the interpreters' nestings, not the compiled engine's: 88 MSVC Debug
+    // nestings fill its 3 MiB.
     auto const row = GENERATE(from_range(engineRows()));
     INFO(row.name);
     auto config = configOf(StoreLimits {}, row);
     auto const isInterpreter = row.engine != ExecutionEngine::Compiled;
-    config.store.maxNestedInvocations = isInterpreter ? std::numeric_limits<uint32_t>::max() : 100;
+    constexpr auto CompiledNestings = static_cast<uint32_t>(
+        ((isoline::runtime::testing::SmallStackBytes - isoline::api::DefaultReservedStackBytes)
+         / isoline::execution::NestedInvocationBytes)
+        - 1);
+    config.store.maxNestedInvocations =
+        isInterpreter ? std::numeric_limits<uint32_t>::max() : CompiledNestings;
+    if (auto const rule = isoline::api::hostFrameRule(); !isInterpreter && rule)
+        config.nativeStackBytes = isoline::api::requiredNativeStack(
+            *rule, config.store, isoline::compiler::machine::WideValues::No);
     auto const engine = Engine { config };
     auto builder = ModuleBuilder {};
     builder.type(FuncType {})
@@ -2099,7 +2194,7 @@ TEST_CASE("Store.fittedNestingsTrapOnASmallStack", "[api]")
                       >= fitted + (isoline::api::DefaultReservedStackBytes / nestingBytesOf(row)) - 1);
             }
             else
-                CHECK(fitted == 100);
+                CHECK(fitted == CompiledNestings);
             ceiling = uint64_t { fitted } + 2;
             auto const instance = (*created)->instantiate(*module, imports);
             REQUIRE(instance.has_value());
@@ -2119,7 +2214,8 @@ TEST_CASE("Store.createChecksTheCompiledGrant", "[api]")
     auto config = compiledStoreConfig();
     config.mode = ExecutionMode::Deterministic;
     config.store = isoline::execution::testing::HarnessLimits;
-    config.nativeStackBytes = isoline::api::requiredNativeStack(*isoline::api::hostFrameRule(), config.store);
+    config.nativeStackBytes = isoline::api::requiredNativeStack(
+        *isoline::api::hostFrameRule(), config.store, isoline::compiler::machine::WideValues::No);
     auto const engine = Engine { config };
     SECTION("its engine's limits fit its grant")
     {
@@ -2157,14 +2253,55 @@ TEST_CASE("Store.createChecksTheCompiledGrant", "[api]")
     }
 }
 
+TEST_CASE("Store.instantiateRefusesAWideModuleBelowTheWideGrant", "[api]")
+{
+    // P5b Decision D5 through the embedding API: a Deterministic store granted the narrow figure runs scalar
+    // modules and refuses one that involves a v128, naming the figure it needs. No v128 compiles before the
+    // SIMD tasks, so the wide module is a scalar one's code marked wide: the executor reads only the mark,
+    // and refuses before the code could run.
+    if (!isoline::execution::testing::hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    using isoline::compiler::machine::WideValues;
+    auto config = compiledStoreConfig();
+    config.mode = ExecutionMode::Deterministic;
+    config.store = isoline::execution::testing::HarnessLimits;
+    auto const rule = isoline::api::hostFrameRule();
+    REQUIRE(rule.has_value());
+    auto const narrow = isoline::api::requiredNativeStack(*rule, config.store, WideValues::No);
+    auto const wide = isoline::api::requiredNativeStack(*rule, config.store, WideValues::Yes);
+    REQUIRE(narrow < wide);
+    config.nativeStackBytes = narrow;
+    auto fixture = Fixture { config };
+    auto builder = ModuleBuilder {};
+    builder.memory(pages(1));
+    auto const scalar = fixture.load(builder);
+    auto const& validated = isoline::api::testing::ModuleAccess::validatedOf(scalar);
+    auto const compiled = isoline::execution::testing::compileModule(
+        *validated, isoline::execution::testing::hostConfig(ExecutionMode::Deterministic, {}));
+    REQUIRE(compiled.has_value());
+    auto marked = std::make_shared<isoline::compiler::CompiledCode>((*compiled)->compiled());
+    marked->wideValues = WideValues::Yes;
+    auto const wideCode = isoline::execution::CompiledModuleCode::create(
+        std::move(marked), isoline::execution::testing::systemCodeMemory(), nullptr, {});
+    REQUIRE(wideCode.has_value());
+    auto const refused = errorOf(
+        fixture.store.instantiate(isoline::api::testing::ModuleAccess::withCode(scalar, *wideCode), {}));
+    auto const* const grant = std::get_if<isoline::api::NativeGrantBelowRequired>(&refused);
+    REQUIRE(grant != nullptr);
+    CHECK(*grant == isoline::api::NativeGrantBelowRequired { .required = wide, .granted = narrow });
+    // The narrow grant still runs the module its engine compiled.
+    CHECK(fixture.store.instantiate(scalar, {}).has_value());
+}
+
 TEST_CASE("Store.compiledNestingStackCostIsPublished", "[api]")
 {
     // The host stack one nesting of host re-entry takes on the compiled engine, measured between the host
     // frames of consecutive nestings, is within execution::NestedInvocationBytes, which requiredNativeStack()
     // counts per nesting: for a function of no parameters, and for one of a thousand (the decode limit's),
-    // whose entry adapter's area is the widest an entry takes.
-    if (!isoline::api::hostFrameRule())
-        SKIP("no compiled backend on this host");
+    // whose entry adapter's area is the widest an entry takes. It loads compiled code, which a host with a
+    // frame rule but no pinned float row (MSVC on arm64) refuses.
+    if (!isoline::execution::testing::hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
     constexpr auto Nestings = uint32_t { 12 };
     for (auto const parameters: { std::size_t { 0 }, std::size_t { 1'000 } })
     {
@@ -2227,8 +2364,10 @@ TEST_CASE("Store.compiledStoresKeepDispatchRows", "[api]")
     REQUIRE(module.has_value());
     auto store = Store { engine, allocator };
     REQUIRE(store.instantiate(*module, Imports {}).has_value());
-    auto const rows = isoline::api::testing::runtimeOf(store).dispatchView().rows;
-    CHECK((rows > 0) == (row.engine == ExecutionEngine::Compiled));
+    auto const& runtime = isoline::api::testing::runtimeOf(store);
+    CHECK((runtime.dispatchRows() != nullptr) == (row.engine == ExecutionEngine::Compiled));
+    CHECK(runtime.dispatchCapacity()
+          == (row.engine == ExecutionEngine::Compiled ? StoreLimits {}.maxFunctionInstances : 0));
 }
 
 TEST_CASE("Store.rootChangesCompleteAPausedCollection", "[api]")
@@ -2346,11 +2485,26 @@ TEST_CASE("Contract.Store.constructorNeedsAnExecutor", "[.contract]")
     config.mode = ExecutionMode::Deterministic;
     config.store = isoline::execution::testing::HarnessLimits;
     if (auto const rule = isoline::api::hostFrameRule())
-        config.nativeStackBytes = isoline::api::requiredNativeStack(*rule, config.store);
+        config.nativeStackBytes = isoline::api::requiredNativeStack(
+            *rule, config.store, isoline::compiler::machine::WideValues::No);
     auto const engine = Engine { config };
     auto options = StoreOptions { .limits = config.store };
     options.limits->maxCallDepth += 1;
     auto const store = std::make_unique<Store>(engine, allocator, options);
     CHECK(store->used(Limit::NestedInvocations) == 0);
     FAIL("SURVIVED: a store whose executor cannot be made");
+}
+
+TEST_CASE("Store.defineMemoryRefusesShared")
+{
+    // A shared memory belongs to no store: the host makes one with SharedMemory::create() and binds it with
+    // Imports::define(), so a store refuses to define one, as an invalid type, and adds nothing.
+    auto fixture = Fixture {};
+    auto const memories = fixture.store.used(Limit::Memories);
+    auto const refused = fixture.store.defineMemory(isoline::api::MemoryType {
+        .limits = { .min = 1, .max = 1 }, .sharing = isoline::binary::Sharing::Shared });
+    CHECK(refused
+          == std::unexpected { isoline::api::DefineError {
+              isoline::api::InvalidType { .reason = isoline::api::InvalidTypeReason::Shared } } });
+    CHECK(fixture.store.used(Limit::Memories) == memories);
 }

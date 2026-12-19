@@ -2,8 +2,9 @@
 #pragma once
 
 // How the system protects the page holding an address, for the code memory tests. The platform's half is
-// CMake-selected (PageProtectionLinux.cpp reads /proc/self/maps, PageProtectionMacOS.cpp asks mach_vm_region,
-// PageProtectionWindows.cpp VirtualQuery). Tests only.
+// CMake-selected (PageProtectionLinux.cpp reads /proc/self/maps, PageProtectionFreeBSD.cpp the
+// KERN_PROC_VMMAP sysctl, PageProtectionMacOS.cpp asks mach_vm_region, PageProtectionWindows.cpp
+// VirtualQuery). Tests only.
 
 #include <optional>
 #include <string>

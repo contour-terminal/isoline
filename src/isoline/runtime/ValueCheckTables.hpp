@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -97,6 +98,36 @@ inline constexpr auto CastTable = std::to_array<CastRow>({
     { .heap = binary::AbstractHeapType::Array, .kind = RefKind::Array },
     { .heap = binary::AbstractHeapType::I31, .kind = RefKind::I31 },
 });
+
+/// @p reference as every engine stores it: a null as its hierarchy's bottom (nullReference()), and anything
+/// else with the top of the hierarchy viewing it as its heap (D2, ViewTable), type index 0, since a non-null
+/// reference's heap depends only on its view. What a host's reference becomes in a table slot
+/// (Store::slotOf()): a non-null one naming a heap below its top is stored with that top, and one naming a
+/// concrete heap with its kind's first view.
+/// @param reference Any reference.
+/// @param kinds What a concrete heap of a null @p reference names.
+/// @return Its stored form; a reference of no RefKind as it is.
+template <CompositeKindLookup Kinds>
+[[nodiscard]] constexpr Ref storedFormOf(Ref const& reference, Kinds const& kinds) noexcept
+{
+    if (static_cast<std::size_t>(reference.kind) >= ReferenceTable.size())
+        return reference;
+    if (reference.kind == RefKind::Null)
+        return nullReference(reference.heap, kinds);
+    auto view = reference.heap.kind;
+    if (view == binary::AbstractHeapType::Concrete)
+    {
+        auto const row = std::ranges::find(ViewTable, reference.kind, &ViewRow::kind);
+        if (row != ViewTable.end())
+            view = row->view;
+    }
+    else if (view != binary::AbstractHeapType::Bot
+             && static_cast<std::size_t>(view) < validate::HeapTable.size())
+        view = validate::topOf(view);
+    return Ref { .kind = reference.kind,
+                 .heap = binary::HeapType { .kind = view, .typeIndex = 0 },
+                 .address = reference.address };
+}
 
 /// Which non-null references of its hierarchy a heap of some rank accepts.
 enum class Acceptance : uint8_t

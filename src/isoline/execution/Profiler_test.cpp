@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <core/platform/NativeFileSystem.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -11,8 +13,6 @@
 #include <expected>
 #include <filesystem>
 #include <format>
-#include <fstream>
-#include <iterator>
 #include <memory>
 #include <mutex>
 #include <ranges>
@@ -33,6 +33,10 @@
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
+
+#ifdef __linux__
+    #include <sys/stat.h> // mkfifo: the sink's system is Linux's alone (ProfilerSinkLinux.cpp)
+#endif
 
 using isoline::compiler::CodeRegion;
 using isoline::compiler::CodeRegionKind;
@@ -177,7 +181,7 @@ struct ReadLoad
     return std::move(*bytes);
 }
 
-/// A map of a pad, two functions and an adapter, as codeMapOf() would make one.
+/// A map of a pad, two functions, an adapter and an unwind table, as codeMapOf() would make one.
 [[nodiscard]] std::vector<CodeRegion> sampleMap()
 {
     return {
@@ -194,7 +198,12 @@ struct ReadLoad
                      .functionIndex = 0,
                      .name = "f (entry adapter)",
                      .offset = 74,
-                     .size = 6 }
+                     .size = 6 },
+        CodeRegion { .kind = CodeRegionKind::UnwindTable,
+                     .functionIndex = {},
+                     .name = "unwind table",
+                     .offset = 80,
+                     .size = 40 }
     };
 }
 
@@ -208,7 +217,7 @@ TEST_CASE("Profiler.outputsAreNamedByTheirRows")
     CHECK(isoline::execution::profilerOutputNamed("vtune") == std::nullopt);
 }
 
-TEST_CASE("Profiler.perfMapNamesEveryRegionButThePad")
+TEST_CASE("Profiler.perfMapNamesEveryRegionButThePadAndTheUnwindTable")
 {
     CHECK(isoline::execution::perfMapLinesOf(sampleMap(), 0x7f00'0000'1000)
           == "7f0000001010 20 f\n7f0000001030 1a func[1]\n7f000000104a 6 f (entry adapter)\n");
@@ -639,12 +648,14 @@ TEST_CASE("Profiler.anEngineTellsItsSinkOfSealedCode")
     CHECK(text.contains(" trampoline\n"));
     CHECK(text.contains(" trap exit\n"));
     CHECK(text.contains(" square (entry adapter)\n"));
-    CHECK(std::ranges::count(text, '\n') == 6);
+    CHECK(text.contains(" square (typed entry)\n"));
+    // Its six regions of code and the typed entries of its two types; no pad.
+    CHECK(std::ranges::count(text, '\n') == 8);
     // A jitdump: one code load per region, in a second load's own code indices.
     auto const jitSink = std::make_shared<RecordingSink>();
     REQUIRE(engineFor(ProfilerOutput::JitDump, jitSink).load(bytesOf(Named)).has_value());
     REQUIRE(jitSink->appends().size() == 1);
-    CHECK(loadsOf(jitSink->appends()[0].record).size() == 6);
+    CHECK(loadsOf(jitSink->appends()[0].record).size() == 8);
 }
 
 TEST_CASE("Profiler.concurrentLoadsShareOneSink", "[threading]")
@@ -655,7 +666,7 @@ TEST_CASE("Profiler.concurrentLoadsShareOneSink", "[threading]")
     // every code load has an index of its own, and every append arrives whole.
     constexpr auto Threads = std::size_t { 6 };
     constexpr auto LoadsPerThread = std::size_t { 4 };
-    constexpr auto RegionsPerLoad = std::size_t { 6 };
+    constexpr auto RegionsPerLoad = std::size_t { 8 }; // Named's six and its two typed entries
     auto const sink = std::make_shared<RecordingSink>();
     auto const [record, fileSink] = recordedSink();
     auto const engine = engineFor(ProfilerOutput::JitDump, sink);
@@ -778,13 +789,9 @@ class ScratchDirectory
 /// The bytes of the file at @p path.
 [[nodiscard]] std::string contentsOf(std::filesystem::path const& path)
 {
-    // Sized and read at once, not through istreambuf_iterator: Ubuntu's GCC 14 reads the iterator's buffer
-    // pointers as possible null dereferences (-Wnull-dereference).
-    auto contents = std::string(static_cast<std::size_t>(std::filesystem::file_size(path)), '\0');
-    auto stream = std::ifstream { path, std::ios::binary };
-    stream.read(contents.data(), static_cast<std::streamsize>(contents.size()));
-    REQUIRE(stream.gcount() == static_cast<std::streamsize>(contents.size()));
-    return contents;
+    auto contents = core::platform::NativeFileSystem::instance().readFile(path);
+    REQUIRE(contents.has_value());
+    return std::move(*contents);
 }
 
 } // namespace
@@ -840,9 +847,19 @@ TEST_CASE("Profiler.hostSystemIsLinuxs")
     CHECK(posix.open(link.string(), FileCreation::Append) == std::unexpected { FileFailure::Refused });
     CHECK(posix.open((scratch.path() / "missing" / "file").string(), FileCreation::Append)
           == std::unexpected { FileFailure::Refused });
-    // A device that refuses writes, and has no mapping.
+    // A device that refuses writes.
     auto full = posix.open("/dev/full", FileCreation::Append);
     REQUIRE(full.has_value());
     CHECK((*full)->write(bytesOfText("x")) == std::unexpected { FileFailure::Refused });
-    CHECK((*full)->mapExecutable() == std::unexpected { FileFailure::Refused });
+#ifdef __linux__
+    // A file that has no mapping: a FIFO of the test's own (mmap answers ENODEV). Not /dev/full, whose
+    // mapping SELinux denies with an audit alert on every run; the FIFO is an ordinary temporary file to it.
+    // The sink opens O_RDWR, which on Linux, the one system this sink runs on, opens a FIFO without waiting
+    // for a peer.
+    auto const fifo = scratch.path() / "fifo";
+    REQUIRE(::mkfifo(fifo.c_str(), 0600) == 0);
+    auto pipe = posix.open(fifo.string(), FileCreation::Append);
+    REQUIRE(pipe.has_value());
+    CHECK((*pipe)->mapExecutable() == std::unexpected { FileFailure::Refused });
+#endif
 }

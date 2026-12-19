@@ -1,0 +1,13 @@
+# The files scripts/import-spec-tests.py imports in part, one per line: `<source> <path> <line>…`, the
+# lines its selected commands start on. Every other command of the file is blanked, its newlines kept, so
+# that each selected one keeps its line. A proposal's suite that forks an older core file contributes its
+# own cases this way, and the core file its source supersedes stays excluded for everything else.
+# docs/conformance.md lists every selection.
+#
+# The threads fork's binary.wast: the shared limits flags, on a table (0x02, malformed in any case) and on a
+# memory (0x02 without a minimum, 0x03 without a maximum).
+threads core/binary 776 785 823 833
+# memory.wast: the shared memory types, and a shared memory without a maximum.
+threads core/memory 9 10 12
+# exports.wast: the six ways to export a shared memory.
+threads core/exports 204 205 206 207 208 209

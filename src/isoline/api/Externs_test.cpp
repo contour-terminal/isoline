@@ -684,8 +684,8 @@ TEST_CASE("Externs.hostRefusedTableGrowthIsTheCallers", "[api][memory]")
     auto const called = instance.call(exported(instance.function("run")), {}, {});
     CHECK(refused == Refusal::Limit);
     CHECK(errorOf(called).failure() == CallFailure::HostFailure);
-    CHECK(errorOf(called).refusedGrowth.table == Refusal::Limit);
-    CHECK(errorOf(called).refusedGrowth.memory == std::nullopt);
+    CHECK(errorOf(called).refusedGrowth.table() == Refusal::Limit);
+    CHECK(errorOf(called).refusedGrowth.memory() == std::nullopt);
 }
 
 TEST_CASE("Externs.hostMemoryHasNoInstance", "[api]")
@@ -976,8 +976,8 @@ TEST_CASE("Externs.hostRefusedMemoryGrowthIsTheCallers", "[api][memory]")
     auto const called = instance.call(exported(instance.function("run")), {}, {});
     CHECK(refused == Refusal::Limit);
     CHECK(errorOf(called).failure() == CallFailure::HostFailure);
-    CHECK(errorOf(called).refusedGrowth.memory == Refusal::Limit);
-    CHECK(errorOf(called).refusedGrowth.table == std::nullopt);
+    CHECK(errorOf(called).refusedGrowth.memory() == Refusal::Limit);
+    CHECK(errorOf(called).refusedGrowth.table() == std::nullopt);
 }
 
 TEST_CASE("Externs.defineRefusesInvalidTypes", "[api]")

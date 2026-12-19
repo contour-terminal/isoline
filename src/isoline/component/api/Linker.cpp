@@ -5,6 +5,7 @@
 #include <core/Utils.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -364,10 +365,7 @@ class Linker::Walk
     {
         auto const& actual = _linker._arena[provided];
         auto const& expected = componentTypes()[required];
-        // A host function is sync (FunctionTypeSpec has no asyncness), and an async import is refused at
-        // validation until P12 (ComponentFeature::Async), so the two never differ yet.
         if (actual.asyncness != expected.asyncness)
-        // uncovered-begin(unnamed-async)
         {
             auto const word = [](binary::Asyncness asyncness) {
                 return std::string { asyncness == binary::Asyncness::Async ? "async" : "sync" };
@@ -375,7 +373,6 @@ class Linker::Walk
             return std::unexpected { relationText(
                 validate::RelationErrorCode::Asyncness, word(actual.asyncness), word(expected.asyncness)) };
         }
-        // uncovered-end(unnamed-async)
         if (actual.params.size() != expected.params.size())
             return std::unexpected { relationText(validate::RelationErrorCode::ParameterCount,
                                                   std::to_string(expected.params.size()),
@@ -602,10 +599,10 @@ class Linker::Walk
         }
     }
 
-    [[nodiscard]] std::shared_ptr<runtime::IHostCallee> callee(FunctionDefinition const& function)
+    [[nodiscard]] runtime::ResolvedValue callee(FunctionDefinition const& function)
     {
         if (_store == nullptr)
-            return nullptr;
+            return std::monostate {};
         return hostCallee(*_store, function.function, function.maxCallBytes);
     }
 
@@ -784,6 +781,28 @@ std::expected<void, LinkerError> Linker::defineFunction(std::string path,
 {
     if (function == nullptr)
         return std::unexpected { linkerError(LinkerErrorCode::NullDefinition, std::move(path)) };
+    return defineBody(std::move(path), type, std::move(function));
+}
+
+std::expected<void, LinkerError> Linker::defineAsyncFunction(
+    std::string path, FunctionTypeSpec const& type, std::shared_ptr<IAsyncHostComponentFunction> function)
+{
+    if (function == nullptr)
+        return std::unexpected { linkerError(LinkerErrorCode::NullDefinition, std::move(path)) };
+    return defineBody(std::move(path), type, std::move(function));
+}
+
+std::expected<void, LinkerError> Linker::defineBody(std::string path,
+                                                    FunctionTypeSpec const& type,
+                                                    FunctionBody function)
+{
+    // The body's kind is the type's asyncness: one row per kind, the variant's index.
+    constexpr auto BodyAsyncness = std::to_array({ binary::Asyncness::Sync, binary::Asyncness::Async });
+    static_assert(BodyAsyncness.size() == std::variant_size_v<FunctionBody>);
+    if (BodyAsyncness[function.index()] != type.asyncness)
+        return std::unexpected { linkerError(LinkerErrorCode::AsyncnessMismatch,
+                                             std::move(path),
+                                             type.asyncness == binary::Asyncness::Async ? "async" : "sync") };
     if (auto checked = checkPath(path); !checked)
         return std::unexpected { std::move(checked.error()) };
     auto const isOfArena = [&](types::TypeId id) {
@@ -805,6 +824,7 @@ std::expected<void, LinkerError> Linker::defineFunction(std::string path,
     if (type.result && !isOfArena(*type.result))
         return std::unexpected { linkerError(LinkerErrorCode::InvalidType, std::move(path), "the result") };
     info.result = type.result;
+    info.asyncness = type.asyncness;
     auto added = _arena.add(std::move(info));
     if (!added)
         return std::unexpected { linkerError(
@@ -848,12 +868,20 @@ std::expected<void, LinkerError> Linker::defineComponent(std::string path, Compo
     return define(std::move(path), ComponentDefinition { .component = component });
 }
 
-std::shared_ptr<runtime::IHostCallee> Linker::hostCallee(
-    StoreState& store,
-    std::shared_ptr<IHostComponentFunction> const& function,
-    std::optional<uint64_t> maxCallBytes)
+runtime::ResolvedValue Linker::hostCallee(StoreState& store,
+                                          FunctionBody const& function,
+                                          std::optional<uint64_t> maxCallBytes)
 {
-    return ComponentStore::hostCallee(store, function, maxCallBytes);
+    return std::visit(
+        core::Overloaded {
+            [&](std::shared_ptr<IHostComponentFunction> const& body) -> runtime::ResolvedValue {
+                return ComponentStore::hostCallee(store, body, maxCallBytes);
+            },
+            [&](std::shared_ptr<IAsyncHostComponentFunction> const& body) -> runtime::ResolvedValue {
+                return ComponentStore::asyncHostCallee(store, body, maxCallBytes);
+            },
+        },
+        function);
 }
 
 Linker::Resolution Linker::resolveFor(Component const& component, StoreState* store) const

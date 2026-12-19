@@ -4,47 +4,74 @@
 # per .wast file: the verbatim .wast script with its oracle manifest and the oracle's .wasm files. The
 # import is committed, so running it needs neither the network nor wasm-tools.
 
-add_library(isoline_spectest STATIC ComponentSpectest.cpp ComponentValues.cpp Hex.cpp Oracle.cpp SpecCheck.cpp SpecEngine.cpp
-            WastReader.cpp)
+add_library(isoline_spectest STATIC ComponentSpectest.cpp ComponentValues.cpp Hex.cpp Oracle.cpp ScriptRunner.cpp SpecCheck.cpp
+            SpecEngine.cpp WastReader.cpp)
 target_include_directories(isoline_spectest PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 # The component model's suites run through the same reader and runner (D12), so the harness links it.
 target_link_libraries(isoline_spectest PUBLIC isoline::core isoline::text isoline::component isoline::component_text)
+# A script's threads run on std::threads, each waiting for its agent on a thread of the host-stack row's stack
+# (ScriptRunner).
+find_package(Threads REQUIRED)
+target_link_libraries(isoline_spectest PUBLIC Threads::Threads isoline_small_stack_thread)
+# ThreadSchedule::Interleaved runs each batch of a script's threads on the interleaving scheduler (D15).
+target_link_libraries(isoline_spectest PUBLIC isoline_threads_testing)
 isoline_apply_target_policy(isoline_spectest)
 
 # The runner runs a Deterministic compiled script on a thread of the stack its grant needs
-# (runtime/testing/SmallStackThread.hpp), the platform's half selected as the unit tests select it.
-if(WIN32)
-    set(specSmallStackThread "${PROJECT_SOURCE_DIR}/src/isoline/runtime/testing/SmallStackThreadWindows.cpp")
-else()
-    set(specSmallStackThread "${PROJECT_SOURCE_DIR}/src/isoline/runtime/testing/SmallStackThreadPosix.cpp")
-endif()
-get_property(specSmallStackBytes GLOBAL PROPERTY ISOLINE_SMALL_STACK_BYTES)
-add_executable(isoline_spec_runner SpecRunner.cpp "${specSmallStackThread}")
-target_link_libraries(isoline_spec_runner PRIVATE isoline_spectest)
-target_compile_definitions(isoline_spec_runner PRIVATE ISOLINE_SMALL_STACK_BYTES=${specSmallStackBytes})
-if(NOT WIN32)
-    find_package(Threads REQUIRED)
-    target_link_libraries(isoline_spec_runner PRIVATE Threads::Threads)
-endif()
+# (runtime/testing/SmallStackThread.hpp), which it reaches through the harness's isoline_small_stack_thread.
+add_executable(isoline_spec_runner SpecRunner.cpp)
+target_link_libraries(isoline_spec_runner PRIVATE isoline_spectest core::platform)
 # TEST: it is run by ctest alone, so a failing spec file must end it rather than open a dialog.
 isoline_apply_target_policy(isoline_spec_runner TEST)
+
+target_link_libraries(isoline_spec_runner PRIVATE isoline_cache_testing)
+
+# Verifies the objects `isoline_spec_runner --write-objects` wrote (VerifyObjects.cpp).
+add_executable(isoline_verify_objects VerifyObjects.cpp)
+target_link_libraries(isoline_verify_objects PRIVATE isoline_cache_testing core::platform)
+isoline_apply_target_policy(isoline_verify_objects TEST)
 
 add_executable(isoline_spectest_test
                ComponentSpectest_test.cpp
                ComponentValues_test.cpp
                CoreTrapWording_test.cpp
                Oracle_test.cpp
+               ScriptRunner_test.cpp
                SpecCheck_test.cpp
+               SpecThreads_test.cpp
                SpecEngine_test.cpp
                SpecFeatures_test.cpp
-               WastReader_test.cpp)
-target_link_libraries(isoline_spectest_test PRIVATE isoline_spectest Catch2::Catch2WithMain)
+               SpecSimdProbe_test.cpp
+               WastReader_test.cpp
+               # Spec.simdUnderAMaskedProbe compiles x86-64 code through the compiled-code harness's seam.
+               "${PROJECT_SOURCE_DIR}/src/isoline/execution/testing/CompileOne.cpp")
+target_link_libraries(isoline_spectest_test PRIVATE isoline_spectest core::platform Catch2::Catch2WithMain)
 # WastReader.ordinalsMatchWasmTools reads its fixture, tests/spec/ordinals, from the source tree.
 target_compile_definitions(isoline_spectest_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 isoline_apply_target_policy(isoline_spectest_test TEST)
+# The cases tagged [threading] or [atomics] run again as a test of their own, labelled threading, which the TSan
+# gate selects (ctest -L threading).
 add_test(NAME isoline_spectest_test COMMAND isoline_spectest_test)
+add_test(NAME isoline_spectest_test.threading COMMAND isoline_spectest_test "[threading],[atomics]")
 math(EXPR isolineSpecUnitTestTimeout "600 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
 set_tests_properties(isoline_spectest_test PROPERTIES LABELS unit TIMEOUT ${isolineSpecUnitTestTimeout})
+set_tests_properties(isoline_spectest_test.threading PROPERTIES LABELS "unit;threading"
+                     TIMEOUT ${isolineSpecUnitTestTimeout})
+# The hidden cases of a thread stuck past its interrupt, which end the process: each judged by the run's report
+# alone (PASS_REGULAR_EXPRESSION, which ignores the exit status), which only the abort path prints, naming the
+# stuck thread (each up to the `;` of the report, which would split the property into a list whose every item
+# alone passes). Each aborts within a second; its own bound fails a run that hangs instead, long before the
+# preset's.
+math(EXPR isolineSpecAbandonTimeout "30 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
+add_test(NAME isoline_spectest_test.abandon
+         COMMAND isoline_spectest_test "ScriptRunner.abortsOverAThreadStuckPastItsInterrupt")
+set_tests_properties(isoline_spectest_test.abandon PROPERTIES LABELS "unit;threading" TIMEOUT ${isolineSpecAbandonTimeout}
+                     PASS_REGULAR_EXPRESSION "stuck.wast:1: the thread of command 0 did not end within 200 ms of its interrupt")
+add_test(NAME isoline_spectest_test.abandonNested
+         COMMAND isoline_spectest_test "ScriptRunner.abortsNamingTheInnermostStuckThread")
+set_tests_properties(isoline_spectest_test.abandonNested PROPERTIES LABELS "unit;threading"
+                     TIMEOUT ${isolineSpecAbandonTimeout}
+                     PASS_REGULAR_EXPRESSION "nested.wast:2: the thread of command 1 did not end within 200 ms of its interrupt")
 
 # The feature set each suite source runs with: the 3.0 release its own standard, a proposal's suite
 # every feature Isoline knows, as its tests build on 3.0.
@@ -52,25 +79,56 @@ set(specFeatures_wasm3 wasm3)
 set(specFeatures_wide-arithmetic all)
 set(specFeatures_custom-page-sizes all)
 set(specFeatures_compact-imports all)
+set(specFeatures_threads all)
+# The suite sources whose scripts that start threads run again under so many seeds, their threads interleaved
+# by the deterministic scheduler (D15): what each litmus `either` set must hold under too.
+set(specSeeds_threads 64)
+# The suite sources the compiled engine does not run, as specUncompiled_<source> "<why>": none since P21b,
+# whose compiler runs the threads suite too.
 
 # The bound of one spec file's test: four times the slowest one under ASan (return_call_ref, 30 s), so that a
 # hang fails instead of running to the preset's limit; ISOLINE_TEST_TIMEOUT_FACTOR multiplies it under an
 # emulator, as it does each unit-test area's.
 math(EXPR isolineSpecTestTimeout "120 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
 
+# The guard-page layouts the compiled engine's spec runs leave bounds checks to (SpecRunner --bounds), by the
+# name a test carries: Wasmtime parity (checks elided) and Contour's 32 MiB cap (index checked, offsets
+# folded). Their faults need Isoline's handler over AddressSanitizer's (ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT).
+set(specGuardLayouts parity capped)
+set(specGuardEnvironment "${ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT}")
+# A guard-page run on a host whose backend withholds guard-page code exits with this status (SpecRunner.cpp's
+# GuardPageCodeWithheldStatus), which its test counts as skipped.
+set(specGuardWithheldStatus 4)
+
 ## @brief Registers the test of one imported .wast file on one engine: the reference interpreter as
 ## spec.<source>.<path with / as .> (label spec), the interpreter under a dispatch as
 ## spec.interpreter.<dispatch>.<source>.<path> (labels spec and interpreter), the compiled one in an execution mode
-## as spec.compiled.<mode>.<source>.<path> (labels spec and compiled). Each fails unless the file's script skips
-## exactly as many commands as files.txt pins, the same on every engine, and exactly as many are pending on the
-## engine; the compiled engine skips besides the commands on modules its compiler defers (compiled-skips.txt).
-## @param engine reference, interpreter or compiled.
+## as spec.compiled.<mode>.<source>.<path> (labels spec and compiled), and the compiled one on guard pages of a
+## layout in a mode as spec.compiled-guard.<layout>.<mode>.<source>.<path> (labels spec, compiled and
+## guardpages). The compiled engine's code also goes through sealed objects (SpecRunner --via-object: precompile,
+## seal under a fixed test key, verify or accept from the trusted channel, load), as
+## spec.compiled-object.<mode>.<source>.<path> (labels spec and object) and, on guard pages,
+## spec.compiled-object-guard.<layout>.<mode>.<source>.<path> (labels spec, object and guardpages). Each fails unless the file's script skips exactly as many commands as files.txt pins, the same
+## on every engine, and exactly as many are pending on the engine; the compiled engine skips besides the commands on modules its compiler defers
+## (compiled-skips.txt), in either bounds mode. A source with a count in specSeeds_<source> runs each script
+## that starts threads again under that many seeds (isoline_spec_runner --seeds).
+## @param engine reference, interpreter, compiled, compiled-guard, compiled-object or compiled-object-guard.
 ## @param variant The interpreter's dispatch (switch, threaded or tailcall), the compiled engine's mode
-##                (production or deterministic); empty for the reference.
+##                (production or deterministic), the guard-page run's <layout>.<mode> (specGuardLayouts);
+##                empty for the reference.
 ## @param pending How many commands files.txt pins pending on the engine.
 function(isoline_add_spec_test engine variant source path skips pending)
+    # Every object-route run pins how many modules fall outside the route (object-outside.txt): none unless a row says.
+    set(outsideArguments --expect-outside 0)
+    if(DEFINED "specObjectOutside_${source}/${path}")
+        set(outsideArguments --expect-outside ${specObjectOutside_${source}/${path}})
+    endif()
     string(REPLACE "/" "." testName "${source}.${path}")
     set(engineArguments)
+    set(seedArguments)
+    if(DEFINED specSeeds_${source})
+        set(seedArguments --seeds ${specSeeds_${source}})
+    endif()
     if(engine STREQUAL "reference")
         set(testName "spec.${testName}")
         set(labels spec)
@@ -78,16 +136,57 @@ function(isoline_add_spec_test engine variant source path skips pending)
         set(testName "spec.${engine}.${variant}.${testName}")
         set(engineArguments --engine ${engine} --dispatch ${variant})
         set(labels spec ${engine})
-    else()
+    elseif(engine STREQUAL "compiled")
         set(testName "spec.${engine}.${variant}.${testName}")
         set(engineArguments --engine ${engine} --mode ${variant})
         set(labels spec ${engine})
+    elseif(engine STREQUAL "compiled-object")
+        set(testName "spec.${engine}.${variant}.${testName}")
+        set(engineArguments --engine compiled --mode ${variant} --via-object alternate ${outsideArguments})
+        set(labels spec object)
+    else()
+        set(testName "spec.${engine}.${variant}.${testName}")
+        string(REPLACE "." ";" layoutAndMode "${variant}")
+        list(GET layoutAndMode 0 layout)
+        list(GET layoutAndMode 1 mode)
+        set(engineArguments --engine compiled --mode ${mode} --bounds guard-${layout})
+        set(labels spec compiled guardpages)
+        if(engine STREQUAL "compiled-object-guard")
+            list(APPEND engineArguments --via-object alternate ${outsideArguments})
+            set(labels spec object guardpages)
+        endif()
     endif()
     add_test(NAME ${testName}
              COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/${source}/${path}" "${skips}"
-                     --features "${specFeatures_${source}}" --pending "${pending}" ${engineArguments})
+                     --features "${specFeatures_${source}}" --pending "${pending}" ${engineArguments} ${seedArguments})
     set_tests_properties(${testName} PROPERTIES LABELS "${labels}" TIMEOUT ${isolineSpecTestTimeout})
+    if(engine MATCHES "-guard$")
+        set_tests_properties(${testName} PROPERTIES SKIP_RETURN_CODE ${specGuardWithheldStatus})
+        if(specGuardEnvironment)
+            set_tests_properties(${testName} PROPERTIES ENVIRONMENT_MODIFICATION "${specGuardEnvironment}")
+        endif()
+    endif()
 endfunction()
+
+# The modules the object route leaves outside it, per file (`<source> <path> <count> [<architecture>]`; derived
+# files have the source `derived/<source>`; a file without a row has none): `--via-object` falls back to the engine's
+# own code for a module the object route's api::Engine cannot decode or validate (a Staged feature's, which the
+# compiler compiles but the engine does not offer: typed references where no value of a concrete type occurs, wide
+# arithmetic, tail calls, until their rows flipped with P5b Task 9, which emptied the file), and the runner fails on
+# any count but the pinned one, so the fallback cannot widen unseen.
+# A row naming an architecture (X64 or Arm64, as compiled-skips.txt names them) counts on that target alone: a
+# feature staged for one target first compiles, and so falls back, there alone (CompilerFeatureTable's lowered
+# column). Every row the host counts must name a file the object route runs.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS object-outside.txt)
+file(STRINGS object-outside.txt specObjectOutsideRows REGEX "^[^#]" ENCODING UTF-8)
+include("${CMAKE_CURRENT_SOURCE_DIR}/CompiledSkips.cmake")
+get_property(specObjectOutsideArchitectures GLOBAL PROPERTY ISOLINE_COMPILED_ARCHITECTURES)
+get_property(specObjectOutsideHost GLOBAL PROPERTY ISOLINE_HOST_ARCHITECTURE)
+# The same rows as compiled-skips.txt's, read alike (CompiledSkips_test.cmake pins how): every row's file is one
+# the object route must run, its count the host's.
+isoline_read_compiled_skips(PREFIX specObjectOutside HOST "${specObjectOutsideHost}"
+                            ARCHITECTURES ${specObjectOutsideArchitectures} ROWS ${specObjectOutsideRows}
+                            FILE tests/spec/object-outside.txt)
 
 get_property(specDispatches GLOBAL PROPERTY ISOLINE_INTERPRETER_DISPATCH_NAMES)
 if(NOT specDispatches)
@@ -96,18 +195,35 @@ if(NOT specDispatches)
 endif()
 
 # The commands the compiled engine skips beyond files.txt's, per file: those on a module whose compiler
-# refuses a feature it defers to P5b, and on every module importing from one (`<source> <path> <skips>`, a
-# file without a row skips none). docs/conformance.md pins their total.
+# refuses a feature it defers to P5b, and on every module importing from one (`<source> <path> <skips>
+# [<architecture>]`, a file without a row skips none). A row naming an architecture adds its skips on that target
+# alone: a feature staged for one target while the other's lowering is open (CompilerFeatureTable's lowered
+# column). docs/conformance.md pins their totals per target.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS compiled-skips.txt)
 file(STRINGS compiled-skips.txt specCompiledSkipRows REGEX "^[^#]" ENCODING UTF-8)
-foreach(entry IN LISTS specCompiledSkipRows)
-    if(NOT entry MATCHES "^([^ ]+) +([^ ]+) +([0-9]+)$")
-        message(FATAL_ERROR "tests/spec/compiled-skips.txt: expected '<source> <path> <skips>', got '${entry}'")
-    endif()
-    set("specCompiledSkips_${CMAKE_MATCH_1}/${CMAKE_MATCH_2}" "${CMAKE_MATCH_3}")
-    list(APPEND specCompiledSkipFiles "${CMAKE_MATCH_1}/${CMAKE_MATCH_2}")
+get_property(specCompiledArchitectures GLOBAL PROPERTY ISOLINE_COMPILED_ARCHITECTURES)
+get_property(specHostArchitecture GLOBAL PROPERTY ISOLINE_HOST_ARCHITECTURE)
+isoline_read_compiled_skips(PREFIX specCompiledSkips HOST "${specHostArchitecture}"
+                            ARCHITECTURES ${specCompiledArchitectures} ROWS ${specCompiledSkipRows})
+# How CompiledSkips.cmake reads the rows: an architecture's row on its target alone, and a malformed architecture
+# name, a trailing blank or two rows of one file and architecture refused at configure time.
+add_test(NAME spec-compiled-skips-rows
+         COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/CompiledSkips_test.cmake")
+set_tests_properties(spec-compiled-skips-rows PROPERTIES LABELS lint PASS_REGULAR_EXPRESSION "compiled-skips: ok")
+foreach(case IN ITEMS unknown-architecture empty-architecture duplicate object-outside)
+    add_test(NAME spec-compiled-skips-refuses-${case}
+             COMMAND "${CMAKE_COMMAND}" -DCASE=${case} -P "${CMAKE_CURRENT_SOURCE_DIR}/CompiledSkips_test.cmake")
 endforeach()
-# The compiled engine's tests run where a backend generates code for the host (src/isoline/CMakeLists.txt).
+set_tests_properties(spec-compiled-skips-refuses-unknown-architecture PROPERTIES LABELS lint
+                     PASS_REGULAR_EXPRESSION "unknown architecture 'aarch64'")
+set_tests_properties(spec-compiled-skips-refuses-empty-architecture PROPERTIES LABELS lint
+                     PASS_REGULAR_EXPRESSION "\\[<architecture>\\]', got 'wasm3 core/a 3 '")
+set_tests_properties(spec-compiled-skips-refuses-duplicate PROPERTIES LABELS lint
+                     PASS_REGULAR_EXPRESSION "names wasm3/core/a twice for Arm64")
+set_tests_properties(spec-compiled-skips-refuses-object-outside PROPERTIES LABELS lint
+                     PASS_REGULAR_EXPRESSION "tests/spec/object-outside.txt: names wasm3/core/a twice for X64")
+# The compiled engine's tests run where a backend generates code for the host and its float row pins the
+# control register (src/isoline/CMakeLists.txt).
 get_property(specHostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE)
 set(specCompiledModes production deterministic)
 
@@ -142,6 +258,9 @@ foreach(entry IN LISTS specFiles)
         isoline_add_spec_test(interpreter "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
     endforeach()
     list(REMOVE_ITEM specCompiledSkipFiles "${source}/${path}")
+    if(DEFINED specUncompiled_${source})
+        continue()
+    endif()
     if(specHostRunsCompiledCode)
         set(compiledSkips "${skips}")
         if(DEFINED "specCompiledSkips_${source}/${path}")
@@ -151,6 +270,17 @@ foreach(entry IN LISTS specFiles)
             # The compiled engine defers a GC module, so its commands skip there (compiled-skips.txt) rather
             # than pend.
             isoline_add_spec_test(compiled "${mode}" "${source}" "${path}" "${compiledSkips}" 0)
+            foreach(layout IN LISTS specGuardLayouts)
+                isoline_add_spec_test(compiled-guard "${layout}.${mode}" "${source}" "${path}" "${compiledSkips}" 0)
+            endforeach()
+        endforeach()
+        # Through sealed objects, in the production mode: what an object carries is mode-independent, and
+        # the deterministic mode's code is the same sealing route over other code.
+        list(REMOVE_ITEM specObjectOutsideFiles "${source}/${path}")
+        isoline_add_spec_test(compiled-object production "${source}" "${path}" "${compiledSkips}" 0)
+        foreach(layout IN LISTS specGuardLayouts)
+            isoline_add_spec_test(compiled-object-guard "${layout}.production" "${source}" "${path}"
+                                  "${compiledSkips}" 0)
         endforeach()
     endif()
 endforeach()
@@ -161,7 +291,10 @@ endif()
 # The derivations the compiled engine runs of imported files that use a feature it defers
 # (scripts/derive-spec-tests.py, tests/spec/derived/files.txt): on the reference interpreter as
 # spec.derived.<source>.<path>, which shows the derivation meaningful, and on the compiled engine in both modes as
-# spec.compiled.<mode>.derived.<source>.<path>; spec-derived-current fails when a derivation is stale.
+# spec.compiled.<mode>.derived.<source>.<path>, and on guard pages of each layout as
+# spec.compiled-guard.<layout>.<mode>.derived.<source>.<path> (the production mode also through sealed objects, as
+# spec.compiled-object[-guard].*); spec-derived-current fails when a derivation is
+# stale.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS derived/files.txt)
 file(STRINGS derived/files.txt specDerivedFiles REGEX "^[^#]" ENCODING UTF-8)
 foreach(entry IN LISTS specDerivedFiles)
@@ -174,6 +307,11 @@ foreach(entry IN LISTS specDerivedFiles)
     string(REPLACE "/" "." derivedName "derived.${source}.${path}")
     set(derivedArguments "${CMAKE_CURRENT_SOURCE_DIR}/derived/${source}/${path}" "${skips}" --features
                          "${specFeatures_${source}}")
+    set(derivedOutside --expect-outside 0)
+    if(DEFINED "specObjectOutside_derived/${source}/${path}")
+        set(derivedOutside --expect-outside ${specObjectOutside_derived/${source}/${path}})
+    endif()
+    list(REMOVE_ITEM specObjectOutsideFiles "derived/${source}/${path}")
     add_test(NAME spec.${derivedName} COMMAND isoline_spec_runner ${derivedArguments})
     set_tests_properties(spec.${derivedName} PROPERTIES LABELS spec)
     if(specHostRunsCompiledCode)
@@ -181,6 +319,88 @@ foreach(entry IN LISTS specDerivedFiles)
             add_test(NAME spec.compiled.${mode}.${derivedName}
                      COMMAND isoline_spec_runner ${derivedArguments} --engine compiled --mode ${mode})
             set_tests_properties(spec.compiled.${mode}.${derivedName} PROPERTIES LABELS "spec;compiled")
+            if(mode STREQUAL "production")
+                add_test(NAME spec.compiled-object.${mode}.${derivedName}
+                         COMMAND isoline_spec_runner ${derivedArguments} --engine compiled --mode ${mode}
+                                 --via-object alternate ${derivedOutside})
+                set_tests_properties(spec.compiled-object.${mode}.${derivedName} PROPERTIES LABELS "spec;object")
+            endif()
+            foreach(layout IN LISTS specGuardLayouts)
+                set(guardName spec.compiled-guard.${layout}.${mode}.${derivedName})
+                add_test(NAME ${guardName}
+                         COMMAND isoline_spec_runner ${derivedArguments} --engine compiled --mode ${mode}
+                                 --bounds guard-${layout})
+                set_tests_properties(${guardName} PROPERTIES LABELS "spec;compiled;guardpages"
+                                     SKIP_RETURN_CODE ${specGuardWithheldStatus})
+                if(specGuardEnvironment)
+                    set_tests_properties(${guardName} PROPERTIES ENVIRONMENT_MODIFICATION "${specGuardEnvironment}")
+                endif()
+                if(mode STREQUAL "production")
+                    set(objectGuardName spec.compiled-object-guard.${layout}.${mode}.${derivedName})
+                    add_test(NAME ${objectGuardName}
+                             COMMAND isoline_spec_runner ${derivedArguments} --engine compiled --mode ${mode}
+                                     --bounds guard-${layout} --via-object alternate ${derivedOutside})
+                    set_tests_properties(${objectGuardName} PROPERTIES LABELS "spec;object;guardpages"
+                                         SKIP_RETURN_CODE ${specGuardWithheldStatus})
+                    if(specGuardEnvironment)
+                        set_tests_properties(${objectGuardName} PROPERTIES
+                                             ENVIRONMENT_MODIFICATION "${specGuardEnvironment}")
+                    endif()
+                endif()
+            endforeach()
         endforeach()
     endif()
 endforeach()
+if(specHostRunsCompiledCode AND specObjectOutsideFiles)
+    message(FATAL_ERROR "tests/spec/object-outside.txt: no object-route run covers ${specObjectOutsideFiles}")
+endif()
+
+# --write-objects: the runner writes the sealed object of each module of one spec file to a directory, which
+# tests/fuzz seeds its object corpus from, and a second process verifies every one of them under the test key.
+if(specHostRunsCompiledCode)
+    set(specObjectDirectory "${CMAKE_CURRENT_BINARY_DIR}/objects")
+    add_test(NAME spec.write-objects.write
+             COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/address" 0
+                     --features "${specFeatures_wasm3}" --engine compiled --via-object alternate
+                     --write-objects "${specObjectDirectory}")
+    set_tests_properties(spec.write-objects.write PROPERTIES
+                         LABELS "spec;object" TIMEOUT ${isolineSpecTestTimeout}
+                         FIXTURES_SETUP isoline-spec-objects PASS_REGULAR_EXPRESSION "object\t[^\t]+[.]isoline\t[0-9a-f]+"
+                         FAIL_REGULAR_EXPRESSION "failed [1-9]")
+    add_test(NAME spec.write-objects.verify COMMAND isoline_verify_objects "${specObjectDirectory}")
+    set_tests_properties(spec.write-objects.verify PROPERTIES
+                         LABELS "spec;object" FIXTURES_REQUIRED isoline-spec-objects
+                         PASS_REGULAR_EXPRESSION "verified [1-9][0-9]*")
+    # Each route of --via-object runs a whole file, and its count line says which way the objects came back:
+    # `sealed` verifies every one, `channel` accepts every one, `alternate` does both; none falls outside
+    # the object route (a module its engine could not load would run on engine code instead, masked). The
+    # regular expressions replace the exit status, so a failed command fails them too.
+    foreach(route IN ITEMS sealed channel alternate)
+        add_test(NAME spec.object-route.${route}
+                 COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/address" 0
+                         --features "${specFeatures_wasm3}" --engine compiled --via-object ${route})
+    endforeach()
+    set(specRouteLine "objects: [1-9][0-9]* modules through sealed objects, ")
+    set_tests_properties(spec.object-route.sealed PROPERTIES PASS_REGULAR_EXPRESSION
+                         "${specRouteLine}[1-9][0-9]* verified, 0 accepted from the channel, 0 outside")
+    set_tests_properties(spec.object-route.channel PROPERTIES PASS_REGULAR_EXPRESSION
+                         "${specRouteLine}0 verified, [1-9][0-9]* accepted from the channel, 0 outside")
+    set_tests_properties(spec.object-route.alternate PROPERTIES PASS_REGULAR_EXPRESSION
+                         "${specRouteLine}[1-9][0-9]* verified, [1-9][0-9]* accepted from the channel, 0 outside")
+    set_tests_properties(spec.object-route.sealed spec.object-route.channel spec.object-route.alternate
+                         PROPERTIES LABELS "spec;object" TIMEOUT ${isolineSpecTestTimeout}
+                         FAIL_REGULAR_EXPRESSION "failed [1-9]")
+    # The runner refuses what would write nothing: objects need the object route.
+    add_test(NAME spec.write-objects.needs-route
+             COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/address" 0
+                     --features "${specFeatures_wasm3}" --engine compiled --write-objects "${specObjectDirectory}")
+    set_tests_properties(spec.write-objects.needs-route PROPERTIES
+                         LABELS "spec;object" PASS_REGULAR_EXPRESSION "--write-objects needs --via-object")
+    # An objects directory that cannot be made is reported as a value, with its reason, and fails the run.
+    add_test(NAME spec.write-objects.bad-directory
+             COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/address" 0
+                     --features "${specFeatures_wasm3}" --engine compiled --via-object alternate
+                     --write-objects "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt/objects")
+    set_tests_properties(spec.write-objects.bad-directory PROPERTIES
+                         LABELS "spec;object" PASS_REGULAR_EXPRESSION "cannot create .*CMakeLists.txt/objects")
+endif()

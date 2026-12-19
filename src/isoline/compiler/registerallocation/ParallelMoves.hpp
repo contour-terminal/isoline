@@ -29,8 +29,8 @@ using machine::Move;
 /// cycle unwinds. Deterministic: the order depends only on @p moves' order. O(n log n) in the moves.
 /// @param moves The moves, each destination a different place (Require), none of them @p scratch's
 ///              (Require). A move whose source is its destination is dropped.
-/// @param scratch A place no move names: the register allocator's scratch slot. It takes the class of the
-///                value it saves.
+/// @param scratch A place no move names: the register allocator's scratch slot. It takes the class and the
+///                width of the value it saves, so it is as wide as the widest value a cycle may save.
 /// @param memory What the result and the temporaries allocate from.
 /// @return The sequential moves: at most one more than the moves that change something per cycle.
 [[nodiscard]] std::pmr::vector<Move> sequentializeParallelMoves(std::span<Move const> moves,

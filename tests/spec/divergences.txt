@@ -2,7 +2,9 @@
 # the natively imported files, one per line, each for one command:
 # - `<source> <path> <ordinal> <line> message <Isoline's message…>`: an assert_malformed or
 #   assert_malformed_custom of a module given as text, where Isoline reports another of the text's
-#   errors first than the reference interpreter does; the runner requires exactly this message.
+#   errors first than the reference interpreter does; or an assert_malformed of a binary module, where
+#   Isoline's decoder names the error otherwise than the suite's interpreter does. The runner requires
+#   exactly this message.
 # - `<source> <path> <ordinal> <line> parity 0x<offset> sha256:<digest> <reason…>`: a module given as
 #   text whose oracle binary is known to be wrong, so that Isoline's canonical encoding differs from it;
 #   the runner requires the parity check to fail at exactly this offset (lower-case hex, no leading
@@ -17,3 +19,11 @@ wasm3 core/type-rec 22 185 parity 0x9 sha256:6a1e443ba9cbe7844b86d121207b766e28d
 wasm3 core/type-rec 24 197 parity 0x9 sha256:da5252406cfe8cc3f7b57689ee2126eb59cd6f7e124e04a027eb414e5b3f0aca wasm-tools never takes a type written in (rec …) as a function's implicit type; the reference parser's inline_functype takes the first final function type alone in its group, $t
 wasm3 core/gc/type-subtyping 25 290 parity 0x18 sha256:b45171669dba4808fd0caea5d13b6fbf5e55d494c9c2227134cf8757aae1a489 wasm-tools takes the open (sub (func)) $t1 as an implicit type; the reference parser's inline_functype takes only a final one, $t2
 wasm3 core/gc/type-subtyping 30 319 parity 0x24 sha256:d6c5605c0bae65a39c291b26feface6da6fae9f12f0f845f5ae6175f531a8fd4 wasm-tools takes the open (sub (func)) $t1 as an implicit type; the reference parser's inline_functype takes only a final one, $t4
+
+# The threads fork's interpreter predates 3.0's limits flags, and reads a table's shared flag (0x02) as a
+# flag it knows, refused afterwards ("tables cannot be shared (yet)", or a missing minimum). The 3.0
+# interpreter, whose binary format Isoline decodes, knows no shared table at all: 0x02 is a malformed
+# flag of a table's limits, as the wasm3 suite's own binary.wast expects of every unknown flag. Isoline
+# keeps the 3.0 message.
+threads core/binary 0 777 message malformed limits flags
+threads core/binary 1 786 message malformed limits flags

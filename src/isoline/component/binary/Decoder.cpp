@@ -1325,11 +1325,23 @@ namespace
         return function;
     }
 
+    /// The component decoder's error for one the core decoder reported while reading a core type:
+    /// ByteReader's errors as everywhere, the core grammar's own as MalformedCoreType.
+    [[nodiscard]] DecodeError fromCoreType(isoline::binary::DecodeError const& error)
+    {
+        if (std::ranges::find(CoreReadErrors, error.code, &CoreReadErrorRow::core) != CoreReadErrors.end())
+            return fromCore(error);
+        return DecodeError { DecodeErrorCode::MalformedCoreType,
+                             error.offset,
+                             static_cast<uint64_t>(error.code) };
+    }
+
     Result<ResourceTypeDefinition> ComponentDecoder::resourceType(Reader& reader)
     {
-        auto const rep = coreValueKind(reader);
+        // A full core value type (types.rs:290, `rep: reader.read()?`); validation narrows it.
+        auto const rep = isoline::binary::decodeEmbeddedValueType(reader, CoreTypeFeatures);
         if (!rep)
-            return std::unexpected { rep.error() };
+            return std::unexpected { fromCoreType(rep.error()) };
         auto resource = ResourceTypeDefinition { .rep = *rep, .destructor = std::nullopt };
         auto const offset = reader.offset();
         auto const byte = u8(reader);
@@ -1465,17 +1477,6 @@ namespace
             return std::unexpected { type.error() };
         return addDefinition(
             frame.scope, offset, ExportDeclaration { .name = std::move(*exportName), .type = *type });
-    }
-
-    /// The component decoder's error for one the core decoder reported while reading a core type:
-    /// ByteReader's errors as everywhere, the core grammar's own as MalformedCoreType.
-    [[nodiscard]] DecodeError fromCoreType(isoline::binary::DecodeError const& error)
-    {
-        if (std::ranges::find(CoreReadErrors, error.code, &CoreReadErrorRow::core) != CoreReadErrors.end())
-            return fromCore(error);
-        return DecodeError { DecodeErrorCode::MalformedCoreType,
-                             error.offset,
-                             static_cast<uint64_t>(error.code) };
     }
 
     Result<isoline::binary::FuncType> ComponentDecoder::coreFuncType(Reader& reader)

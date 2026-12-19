@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <string_view>
 #include <utility>
 #include <variant>
 
@@ -16,6 +17,18 @@
 
 namespace isoline::component::runtime
 {
+
+std::string_view handleKindWords(HandleEntry const& entry) noexcept
+{
+    if (auto const* const waitable = std::get_if<WaitableEntry>(&entry))
+        return WaitableKindWords[static_cast<std::size_t>(waitable->kind)];
+    return HandleKindWords[entry.index()];
+}
+
+Trap wrongHandleKind(uint32_t index, std::string_view expected, HandleEntry const& found)
+{
+    return canonical::trapOf(canonical::TrapCode::WrongHandleType, index, expected, handleKindWords(found));
+}
 
 namespace
 {
@@ -75,6 +88,23 @@ HandleTable::HandleTable(HandleBudget& budget, uint32_t maxIndex) noexcept:
 HandleTable::~HandleTable()
 {
     _budget->release(_length - 1);
+}
+
+void HandleTable::endLends() noexcept
+{
+    forEachSlot([&](uint32_t, HandleEntry& entry) {
+        if (auto* const handle = std::get_if<ResourceHandle>(&entry))
+            _budget->release(std::exchange(handle->lendCount, 0));
+    });
+}
+
+void HandleTable::clear() noexcept
+{
+    _budget->release(_length - 1);
+    _length = 1;
+    for (auto& chunk: _chunks)
+        std::vector<HandleEntry> {}.swap(chunk);
+    std::vector<uint32_t> {}.swap(_free);
 }
 
 std::expected<uint32_t, Trap> HandleTable::add(HandleEntry entry)

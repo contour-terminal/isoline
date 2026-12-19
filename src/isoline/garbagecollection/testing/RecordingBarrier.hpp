@@ -51,10 +51,10 @@ class RecordingBarrier final: public ICollector
 
     [[nodiscard]] bool isPaused() const noexcept override { return _inner->isPaused(); }
 
-    [[nodiscard]] std::expected<void, CollectionStop> resume(CollectionContext& context,
-                                                             PollMode mode) override
+    [[nodiscard]] std::expected<void, CollectionStop> resumeCollection(CollectionContext& context,
+                                                                       PollMode mode) override
     {
-        return _inner->resume(context, mode);
+        return _inner->resumeCollection(context, mode);
     }
 
     /// Records a reference store into the field at @p fieldOffset of the object at @p object.

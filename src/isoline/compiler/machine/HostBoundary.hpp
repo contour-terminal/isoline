@@ -8,11 +8,14 @@
 // extension a convention leaves to one side or the other (Apple arm64's caller-extends rule), and no member
 // function, whose `this` shifts Microsoft x64's hidden result pointer.
 
+#include <array>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
 #include <utility>
+
+#include <isoline/compiler/intermediate/Operation.hpp>
 
 namespace isoline::compiler::machine
 {
@@ -67,6 +70,53 @@ namespace detail
             HostBoundaryResult<Result> && (HostBoundaryArgument<Parameters> && ...);
     };
 } // namespace detail
+
+/// How a value fills the RawValue cell it crosses the host boundary in (runtime::encodeWords()): the host
+/// scratch a CallHost marshals through, the entry trampoline's argument and result cells. Every target writes
+/// and reads a cell by its type's row (HostCellTable), as the runtime decodes it (runtime::decodeValue()).
+enum class HostCellForm : uint8_t
+{
+    LowWord,        ///< Its bits in the first word, zero-extended, and 0 in the second: a number.
+    ReferenceWords, ///< Its RefWord split: {kind | heap.kind << 8, address} (refWordToCell()).
+    /// Its 128 bits, the low 64 in the first word and the high 64 in the second (runtime::V128::lanes): a
+    /// v128, one 16-byte move on a little-endian host (P5b Decision D4). Stubs stay word-only: a stub that
+    /// takes a v128 takes its two words, and one that returns it a struct of two.
+    TwoWords,
+};
+
+/// One IR type's cell form.
+struct HostCellRow
+{
+    intermediate::Type type; ///< The type; equal to the row's index.
+    HostCellForm form;       ///< How a value of it fills a cell.
+};
+
+/// Every IR type's cell form, in Type order. A Pointer never crosses as a WebAssembly value; its row is a
+/// word's, as the trampoline passes the execution state and the context.
+inline constexpr auto HostCellTable = std::to_array<HostCellRow>({
+    { .type = intermediate::Type::I32, .form = HostCellForm::LowWord },
+    { .type = intermediate::Type::I64, .form = HostCellForm::LowWord },
+    { .type = intermediate::Type::F32, .form = HostCellForm::LowWord },
+    { .type = intermediate::Type::F64, .form = HostCellForm::LowWord },
+    { .type = intermediate::Type::Ref, .form = HostCellForm::ReferenceWords },
+    { .type = intermediate::Type::Pointer, .form = HostCellForm::LowWord },
+    { .type = intermediate::Type::V128, .form = HostCellForm::TwoWords },
+});
+
+static_assert(HostCellTable.size() == std::to_underlying(intermediate::LastType) + 1
+                  && intermediate::detail::isInEnumeratorOrder(HostCellTable,
+                                                               [](HostCellRow const& row) {
+                                                                   return row.type;
+                                                               }),
+              "HostCellTable must hold one row per Type, at the index of its enumerator");
+
+/// How a value of @p type fills a RawValue cell at the host boundary.
+/// @param type The value's type.
+/// @return Its HostCellTable row's form.
+[[nodiscard]] constexpr HostCellForm hostCellFormOf(intermediate::Type type) noexcept
+{
+    return HostCellTable[std::to_underlying(type)].form;
+}
 
 /// Whether @p Function, the type of a pointer to a runtime stub or the trampoline's host-facing entry, keeps
 /// the host-call boundary's rule (ledger carry to T11): a non-member function, so that no `this` shifts its

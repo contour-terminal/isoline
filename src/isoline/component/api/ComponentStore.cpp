@@ -26,12 +26,21 @@
 #include <vector>
 
 #include <isoline/component/api/Linker.hpp>
+#include <isoline/component/api/StoreDetail.hpp>
 #include <isoline/component/runtime/Calls.hpp>
+#include <isoline/component/runtime/PassedValues.hpp>
 #include <isoline/component/validate/Subtyping.hpp>
 #include <isoline/meta/Check.hpp>
 
 namespace isoline::component::api
 {
+
+using detail::checkArguments;
+using detail::fromRuntime;
+using detail::hold;
+using detail::isBusyState;
+using detail::pendingOr;
+using detail::release;
 
 namespace
 {
@@ -46,24 +55,6 @@ namespace
             case isoline::api::HostFailureKind::ArgumentMismatch: return "arguments not of their types";
         }
         return "host failure"; // uncovered(exhaustive-switch)
-    }
-
-    /// The call error a runtime call failed with: a trap (Interrupted for the interrupter, R13) or a host
-    /// failure.
-    [[nodiscard]] ComponentCallError fromRuntime(runtime::CallError error)
-    {
-        return std::visit(core::Overloaded {
-                              [](canonical::Trap trap) {
-                                  auto const failure = trap.code == canonical::TrapCode::Interrupted
-                                                           ? ComponentCallFailure::Interrupted
-                                                           : ComponentCallFailure::Trap;
-                                  return callError(failure, std::move(trap));
-                              },
-                              [](isoline::api::HostFailure failure) {
-                                  return callError(ComponentCallFailure::HostFailure, failure);
-                              },
-                          },
-                          std::move(error));
     }
 
     [[nodiscard]] ComponentCallError argumentMismatch(canonical::ValueErrorCode code,
@@ -83,7 +74,7 @@ namespace
         return next.fetch_add(1, std::memory_order_relaxed);
     }
 
-    using HostOwnKey = std::pair<uint32_t, uint32_t>;
+    using HostOwnKey = std::pair<uint32_t, uint64_t>;
 
     /// Makes the live-bytes budget hold HostOwnEntryBytes per entry of the host's owns table: it charges
     /// what entries were added, refusing when the budget is full, and releases what entries were removed.
@@ -107,78 +98,15 @@ namespace
         state.hostOwnCount += owns.size();
     }
 
-    /// The host holds @p owns now: each is counted in the store's table, within maxHostOwns and the
-    /// live-bytes budget, or none is.
-    [[nodiscard]] std::expected<void, canonical::Trap> hold(StoreState& state,
-                                                            std::span<ResourceValue const> owns)
-    {
-        if (state.hostOwnCount + owns.size() > state.limits.maxHostOwns)
-            return std::unexpected { canonical::trapOf(canonical::TrapCode::HostOwns,
-                                                       state.limits.maxHostOwns) };
-        auto fresh = std::set<HostOwnKey> {};
-        for (auto const& own: owns)
-            if (auto const key = HostOwnKey { own.type.value, own.rep }; !state.hostOwns.contains(key))
-                fresh.insert(key);
-        if (!settleEntryCharge(state, std::max(state.chargedEntries, state.hostOwns.size() + fresh.size())))
-            return std::unexpected { canonical::trapOf(canonical::TrapCode::LiveValueBytes,
-                                                       state.runtime.liveBytes()->limit()) };
-        holdUnchecked(state, owns);
-        return {};
-    }
-
-    /// The host gives up @p owns: each must be held (as often as it occurs), else nothing is taken.
-    [[nodiscard]] std::expected<void, canonical::ValueError> release(StoreState& state,
-                                                                     std::span<ResourceValue const> owns)
-    {
-        auto wanted = std::map<HostOwnKey, uint32_t> {};
-        for (auto const& own: owns)
-            ++wanted[HostOwnKey { own.type.value, own.rep }];
-        for (auto const& [key, count]: wanted)
-            if (auto const held = state.hostOwns.find(key);
-                held == state.hostOwns.end() || held->second < count)
-                return std::unexpected { canonical::ValueError {
-                    .code = canonical::ValueErrorCode::TypeMismatch,
-                    .path = {},
-                    .detail = std::format("an own of resource type {} rep {} the host does not hold",
-                                          key.first,
-                                          key.second) } };
-        for (auto const& [key, count]: wanted)
-        {
-            auto const held = state.hostOwns.find(key);
-            held->second -= count;
-            if (held->second == 0)
-                state.hostOwns.erase(held);
-        }
-        state.hostOwnCount -= owns.size();
-        std::ignore = settleEntryCharge(state, state.hostOwns.size()); // a release never fails
-        return {};
-    }
-
-    /// A HostFailure standing for the failure a host callee recorded in StoreState::pendingFailure.
-    [[nodiscard]] isoline::api::HostFailure pendingMarker() noexcept
-    {
-        return isoline::api::HostFailure { .kind = isoline::api::HostFailureKind::Embedder,
-                                           .code = 0,
-                                           .mismatch = std::nullopt };
-    }
-
-    /// @p error, or the failure a host callee of the call recorded instead (StoreState::pendingFailure).
-    [[nodiscard]] ComponentCallError pendingOr(StoreState& state, ComponentCallError error)
-    {
-        if (!state.pendingFailure)
-            return error;
-        auto pending = std::move(*state.pendingFailure);
-        state.pendingFailure.reset();
-        return pending;
-    }
-
     /// The runtime's view of a linker's host function in one store.
     class LinkedFunction final: public runtime::IHostCallee, public runtime::IDirectHostCallee
     {
       public:
         LinkedFunction(StoreState& state,
                        std::shared_ptr<IHostComponentFunction> function,
-                       std::optional<uint64_t> maxCallBytes) noexcept:
+                       std::optional<uint64_t> maxCallBytes,
+                       HostContextPermit permit) noexcept:
+            _permit { permit },
             _state { &state },
             _function { std::move(function) },
             _direct { _function->direct() },
@@ -196,20 +124,20 @@ namespace
             canonical::Values const& args,
             canonical::ValueBuilder& results) noexcept override
         {
-            // The store's ComponentStore cannot move while a call runs (checked there). The owns lifted
-            // into the arguments left the guest's table: the host holds them (R12).
-            auto const owns = runtime::ownsOf(args);
-            if (auto held = hold(*_state, owns); !held)
-            {
-                // The owns left the guest's table and the host cannot hold them: the store destroys the host
-                // resources among them at its end, and the call fails ResourceExhausted.
-                _state->runtime.resources().adoptOrphans(owns);
-                _state->pendingFailure =
-                    callError(ComponentCallFailure::ResourceExhausted, std::move(held.error()));
-                return std::unexpected { pendingMarker() };
-            }
-            auto context = HostComponentContext { *_state->owner };
+            // The store's ComponentStore cannot move while a call runs on a thread (checked there); it can
+            // while a call is blocked on a fiber, so context.store() names where the store is now. The owns
+            // lifted into the arguments left the guest's table: the host holds them (R12).
+            if (auto held = detail::holdArguments(*_state, args); !held)
+                return held;
+            auto context = HostComponentContext { *_state, _permit };
             return _function->call(context, args, results);
+        }
+
+        void argumentEndsSettled(runtime::ComponentStore&,
+                                 std::span<canonical::EndValue const> unreturned) noexcept override
+        {
+            // The ends the function was passed are held until its call settled: it may adopt one until then.
+            detail::dropUnclaimed(*_state, unreturned);
         }
 
         [[nodiscard]] runtime::IDirectHostCallee* directFor(
@@ -222,23 +150,18 @@ namespace
             runtime::DirectHostCall& call) noexcept override
         {
             // directFor() gave this route only for a function that has one.
-            auto context = HostComponentContext { *_state->owner };
+            auto context = HostComponentContext { *_state, _permit };
             return _direct->call(context, call);
         }
 
         [[nodiscard]] std::expected<void, isoline::api::HostFailure> checkResults(
             runtime::ComponentStore&, canonical::Values const& results) noexcept override
         {
-            // The owns returned go to the guest: the host must hold each, and holds it no more.
-            if (!release(*_state, runtime::ownsOf(results)))
-                return std::unexpected { isoline::api::HostFailure {
-                    .kind = isoline::api::HostFailureKind::ArgumentMismatch,
-                    .code = 0,
-                    .mismatch = std::nullopt } };
-            return {};
+            return detail::releaseResults(*_state, results);
         }
 
       private:
+        HostContextPermit _permit; ///< What lets it make its calls' contexts from the state.
         StoreState* _state;
         std::shared_ptr<IHostComponentFunction> _function;
         /// The function's direct route (IHostComponentFunction::direct()), asked once; null for none.
@@ -304,6 +227,166 @@ namespace
         return {};
     }
 
+    /// The type of the function a component exports at @p path (ComponentInstance::function()'s paths),
+    /// in its arena: what a host function it re-exports is called as.
+    [[nodiscard]] types::FunctionTypeId exportedFunctionType(validate::ValidatedComponent const& validated,
+                                                             std::string_view path)
+    {
+        auto const& arena = validated.types;
+        Require(validated.typeId.has_value()); // an instance's component has its type
+        auto const* exports = &arena[*validated.typeId].exports;
+        auto type = std::optional<types::ExternType> {};
+        for (auto const segment: std::views::split(path, PathSeparator))
+        {
+            if (type)
+                exports = &arena[std::get<types::InstanceTypeId>(*type)].exports;
+            auto const name = std::string_view { segment.begin(), segment.end() };
+            auto const found = std::ranges::find_if(
+                *exports, [name](types::NamedExtern const& entry) { return entry.name.str() == name; });
+            Require(found != exports->end()); // the instance exports what its type does
+            type = found->type;
+        }
+        return std::get<types::FunctionTypeId>(*type);
+    }
+
+    /// The ends among @p values the host does not hold yet: what holding them adds to its count.
+    [[nodiscard]] std::size_t unheldEnds(StoreState& state, canonical::Values const& values) noexcept
+    {
+        auto& ends = state.runtime.ends();
+        return static_cast<std::size_t>(
+            std::ranges::count_if(values.ends(), [&ends](canonical::EndValue end) {
+                auto const* const found = ends.find(end);
+                return found != nullptr && !found->hostHold().has_value();
+            }));
+    }
+
+    /// The host holds the ends among @p values for no handle (hold 0): one it held already, by a handle or
+    /// not, is held for none now, so that no handle made before it reached a guest claims it afterwards.
+    void holdEnds(StoreState& state, canonical::Values const& values) noexcept
+    {
+        auto& ends = state.runtime.ends();
+        for (auto const end: values.ends())
+            if (auto* const found = ends.find(end); found != nullptr)
+                found->holdForHost(0);
+    }
+
+    /// The host holds @p owns now, and @p ends more ends beside them: each own is counted in the store's
+    /// table, within maxHostOwns (with the ends) and the live-bytes budget, or none is.
+    [[nodiscard]] std::expected<void, canonical::Trap> holdBeside(StoreState& state,
+                                                                  std::span<ResourceValue const> owns,
+                                                                  std::size_t ends)
+    {
+        if (state.hostOwnCount + state.runtime.ends().hostHeld() + owns.size() + ends
+            > state.limits.maxHostOwns)
+            return std::unexpected { canonical::trapOf(canonical::TrapCode::HostOwns,
+                                                       state.limits.maxHostOwns) };
+        auto fresh = std::set<HostOwnKey> {};
+        for (auto const& own: owns)
+            if (auto const key = HostOwnKey { own.type.value, own.rep }; !state.hostOwns.contains(key))
+                fresh.insert(key);
+        if (!settleEntryCharge(state, std::max(state.chargedEntries, state.hostOwns.size() + fresh.size())))
+            return std::unexpected { canonical::trapOf(canonical::TrapCode::LiveValueBytes,
+                                                       state.runtime.liveBytes()->limit()) };
+        holdUnchecked(state, owns);
+        return {};
+    }
+} // namespace
+
+namespace detail
+{
+
+    /// The call error a runtime call failed with: a trap (Interrupted for the interrupter, R13) or a host
+    /// failure.
+    ComponentCallError fromRuntime(runtime::CallError error)
+    {
+        return std::visit(core::Overloaded {
+                              [](canonical::Trap trap) {
+                                  auto const failure = trap.code == canonical::TrapCode::Interrupted
+                                                           ? ComponentCallFailure::Interrupted
+                                                           : ComponentCallFailure::Trap;
+                                  return callError(failure, std::move(trap));
+                              },
+                              [](isoline::api::HostFailure failure) {
+                                  return callError(ComponentCallFailure::HostFailure, failure);
+                              },
+                          },
+                          std::move(error));
+    }
+
+    /// The host holds @p owns now: each is counted in the store's table, within maxHostOwns and the
+    /// live-bytes budget, or none is.
+    [[nodiscard]] std::expected<void, canonical::Trap> hold(StoreState& state,
+                                                            std::span<ResourceValue const> owns)
+    {
+        return holdBeside(state, owns, 0);
+    }
+
+    std::expected<void, canonical::Trap> holdResults(StoreState& state,
+                                                     canonical::Values const& results,
+                                                     types::HandleContent handles)
+    {
+        auto const ends = types::holds(handles, types::HandleContent::End) ? unheldEnds(state, results) : 0;
+        if (types::holds(handles, types::HandleContent::Own))
+        {
+            if (auto held = holdBeside(state, runtime::ownsOf(results), ends); !held)
+                return held;
+        }
+        else if (state.hostOwnCount + state.runtime.ends().hostHeld() + ends > state.limits.maxHostOwns)
+            return std::unexpected { canonical::trapOf(canonical::TrapCode::HostOwns,
+                                                       state.limits.maxHostOwns) };
+        if (types::holds(handles, types::HandleContent::End))
+            holdEnds(state, results);
+        return {};
+    }
+
+    /// The host gives up @p owns: each must be held (as often as it occurs), else nothing is taken.
+    [[nodiscard]] std::expected<void, canonical::ValueError> release(StoreState& state,
+                                                                     std::span<ResourceValue const> owns)
+    {
+        auto wanted = std::map<HostOwnKey, uint32_t> {};
+        for (auto const& own: owns)
+            ++wanted[HostOwnKey { own.type.value, own.rep }];
+        for (auto const& [key, count]: wanted)
+            if (auto const held = state.hostOwns.find(key);
+                held == state.hostOwns.end() || held->second < count)
+                return std::unexpected { canonical::ValueError {
+                    .code = canonical::ValueErrorCode::TypeMismatch,
+                    .path = {},
+                    .detail = std::format("an own of resource type {} rep {} the host does not hold",
+                                          key.first,
+                                          key.second) } };
+        for (auto const& [key, count]: wanted)
+        {
+            auto const held = state.hostOwns.find(key);
+            held->second -= count;
+            if (held->second == 0)
+                state.hostOwns.erase(held);
+        }
+        state.hostOwnCount -= owns.size();
+        std::ignore = settleEntryCharge(state, state.hostOwns.size()); // a release never fails
+        return {};
+    }
+
+    /// A HostFailure standing for the failure a host callee recorded in StoreState::pendingFailure.
+    [[nodiscard]] isoline::api::HostFailure pendingMarker() noexcept
+    {
+        return isoline::api::HostFailure { .kind = isoline::api::HostFailureKind::Embedder,
+                                           .code = 0,
+                                           .mismatch = std::nullopt };
+    }
+
+    /// @p error, or the failure a host callee of the call recorded instead (StoreState::pendingFailure). A
+    /// call that ends as the store unwinds leaves it alone: it is of the call whose failure locked the store
+    /// down, which takes it once the unwind is done (D13).
+    [[nodiscard]] ComponentCallError pendingOr(StoreState& state, ComponentCallError error)
+    {
+        if (!state.pendingFailure || state.runtime.scheduler().isUnwinding())
+            return error;
+        auto pending = std::move(*state.pendingFailure);
+        state.pendingFailure.reset();
+        return pending;
+    }
+
     /// Whether @p args fit the parameters of @p type in @p side: its arena, one root per parameter, each of
     /// the parameter's type, every handle of its resource type.
     [[nodiscard]] std::expected<void, ComponentCallError> checkArguments(StoreState const& state,
@@ -338,29 +421,64 @@ namespace
         return checkHandles(state, store, side, args);
     }
 
-    /// The type of the function a component exports at @p path (ComponentInstance::function()'s paths),
-    /// in its arena: what a host function it re-exports is called as.
-    [[nodiscard]] types::FunctionTypeId exportedFunctionType(validate::ValidatedComponent const& validated,
-                                                             std::string_view path)
+    std::expected<void, isoline::api::HostFailure> holdArguments(StoreState& state,
+                                                                 canonical::Values const& args)
     {
-        auto const& arena = validated.types;
-        Require(validated.typeId.has_value()); // an instance's component has its type
-        auto const* exports = &arena[*validated.typeId].exports;
-        auto type = std::optional<types::ExternType> {};
-        for (auto const segment: std::views::split(path, PathSeparator))
+        auto const owns = runtime::ownsOf(args);
+        if (auto held = hold(state, owns); !held)
         {
-            if (type)
-                exports = &arena[std::get<types::InstanceTypeId>(*type)].exports;
-            auto const name = std::string_view { segment.begin(), segment.end() };
-            auto const found = std::ranges::find_if(
-                *exports, [name](types::NamedExtern const& entry) { return entry.name.str() == name; });
-            Require(found != exports->end()); // the instance exports what its type does
-            type = found->type;
+            // The owns left the guest's table and the host cannot hold them: the store destroys the host
+            // resources among them as it locks down (D13), and the call fails ResourceExhausted.
+            state.runtime.resources().adoptOrphans(owns);
+            state.pendingFailure =
+                callError(ComponentCallFailure::ResourceExhausted, std::move(held.error()));
+            return std::unexpected { pendingMarker() };
         }
-        return std::get<types::FunctionTypeId>(*type);
+        // The ends lifted into the arguments left the guest's table too: the host holds them (P12 D11), to
+        // adopt and pipe, hand on or close, within maxHostOwns, as the owns; each end is charged as it is
+        // made. Past the cap, no one holds them: they are dropped, their writers told.
+        if (state.hostOwnCount + state.runtime.ends().hostHeld() + unheldEnds(state, args)
+            > state.limits.maxHostOwns)
+        {
+            for (auto const end: args.ends())
+                dropEnd(state, end);
+            state.pendingFailure =
+                callError(ComponentCallFailure::ResourceExhausted,
+                          canonical::trapOf(canonical::TrapCode::HostOwns, state.limits.maxHostOwns));
+            return std::unexpected { pendingMarker() };
+        }
+        holdEnds(state, args);
+        return {};
     }
 
-} // namespace
+    void dropEnd(StoreState& state, canonical::EndValue end) noexcept
+    {
+        if (auto* const found = state.runtime.ends().find(end);
+            found != nullptr && !found->owner().has_value() && found->state() == runtime::EndState::Idle)
+            found->dropUnchecked();
+    }
+
+    void dropUnclaimed(StoreState& state, std::span<canonical::EndValue const> unreturned) noexcept
+    {
+        auto& ends = state.runtime.ends();
+        for (auto const end: unreturned)
+            // Adopted (a handle's hold), or gone from the host already: not the store's to drop.
+            if (auto const* const found = ends.find(end); found != nullptr && found->hostHold() == 0)
+                dropEnd(state, end);
+    }
+
+    std::expected<void, isoline::api::HostFailure> releaseResults(StoreState& state,
+                                                                  canonical::Values const& results)
+    {
+        if (!release(state, runtime::ownsOf(results)))
+            return std::unexpected { isoline::api::HostFailure {
+                .kind = isoline::api::HostFailureKind::ArgumentMismatch,
+                .code = 0,
+                .mismatch = std::nullopt } };
+        return {};
+    }
+
+} // namespace detail
 
 std::string ComponentCallError::message() const
 {
@@ -393,15 +511,25 @@ HostResourceType::HostResourceType(std::string name, std::shared_ptr<IHostResour
 {
 }
 
+HostComponentContext::HostComponentContext(ComponentStore& store) noexcept: _state { store._state.get() }
+{
+    ISOLINE_PRECONDITION(_state != nullptr);
+}
+
+ComponentStore& HostComponentContext::store() noexcept
+{
+    return *_state->owner;
+}
+
 std::expected<ResourceValue, canonical::Trap> HostComponentContext::newOwn(HostResourceType const& type,
                                                                            uint32_t rep) const
 {
-    return _store->hostResource(type, rep, canonical::Ownership::Own);
+    return _state->owner->hostResource(type, rep, canonical::Ownership::Own);
 }
 
 std::expected<void, ComponentCallError> HostComponentContext::drop(ResourceValue value) const noexcept
 {
-    return _store->drop(value);
+    return _state->owner->drop(value);
 }
 
 types::FunctionTypeInfo const* ComponentFunction::type() const noexcept
@@ -454,8 +582,8 @@ bool ComponentFunction::operator==(ComponentFunction const& other) const noexcep
                    [](runtime::LiftedRef mine, runtime::LiftedRef theirs) {
                        return mine.index == theirs.index;
                    },
-                   [](std::shared_ptr<runtime::IHostCallee> const& mine,
-                      std::shared_ptr<runtime::IHostCallee> const& theirs) { return mine == theirs; },
+                   []<typename Callee>(std::shared_ptr<Callee> const& mine,
+                                       std::shared_ptr<Callee> const& theirs) { return mine == theirs; },
                    [](auto const&, auto const&) { return false; },
                },
                _function,
@@ -535,36 +663,51 @@ std::expected<canonical::Values, ComponentCallError> ComponentInstance::call(
     if (auto checked = checkArguments(*state, store, state->limits, function._side, function._type, args);
         !checked)
         return std::unexpected { std::move(checked.error()) };
+    auto const handles = (*function._side.arena)[function._type].handles;
+    auto const passesOwns = types::holds(handles, types::HandleContent::Own);
     // The owns passed go to the guest's table: the host must hold each, and holds it no more.
-    auto const owns = runtime::ownsOf(args);
-    if (auto released = release(*state, owns); !released)
-        return std::unexpected { callError(ComponentCallFailure::ArgumentMismatch,
-                                           std::move(released.error())) };
-    auto results = std::optional<canonical::Values> {};
-    auto start = [&]() -> std::expected<runtime::CallArguments, runtime::CallError> {
-        return runtime::CallArguments { std::cref(args) };
+    if (passesOwns)
+        if (auto released = release(*state, runtime::ownsOf(args)); !released)
+            return std::unexpected { callError(ComponentCallFailure::ArgumentMismatch,
+                                               std::move(released.error())) };
+    // In flight from here, whatever the call reaches: a callee that never starts, or whose lowering fails,
+    // leaves the host holding them again (StoreState::returned()), and a host function re-exported holds them
+    // as its arguments (LinkedFunction::call()).
+    auto arguments = runtime::PassedValues { store, std::cref(args), handles, runtime::OwnHolder::Host };
+    auto results = std::optional<runtime::PassedValues> {};
+    auto start = [&]() -> std::expected<runtime::PassedValues, runtime::CallError> {
+        return std::move(arguments);
     };
-    auto resolve = [&](canonical::Values values) -> std::expected<void, runtime::CallError> {
+    auto resolve = [&](runtime::PassedValues values) -> std::expected<void, runtime::CallError> {
         results.emplace(std::move(values));
         return {};
     };
-    // The owns were taken before the call: a lowering that fails hands them back (StoreState::returned()),
-    // and a host function re-exported holds them as its arguments (LinkedFunction::call()).
     if (auto called = runtime::callComponentFunction(
             store, function._function, function._side, function._type, start, resolve);
         !called)
-        return std::unexpected { pendingOr(*state, fromRuntime(std::move(called.error()))) };
-    // The owns returned left the guest's table: the host holds them (R12), or, past its caps, the store
-    // destroys their host resources at its end and locks down, as the row says.
-    auto const returned = runtime::ownsOf(*results);
-    if (auto held = hold(*state, returned); !held)
     {
-        store.resources().adoptOrphans(returned);
-        store.lockDown();
-        return std::unexpected { callError(ComponentCallFailure::ResourceExhausted,
-                                           std::move(held.error())) };
+        if (results)
+        {
+            // It returned and failed after (its post-return, the rest of an async task): nobody has the owns
+            // it returned, and the records its lockdown released are released again, with them (D13).
+            results.reset();
+            store.unwindIfLockedDown();
+        }
+        return std::unexpected { pendingOr(*state, fromRuntime(std::move(called.error()))) };
     }
-    return std::move(*results);
+    // The owns and the ends returned left the guest's table: the host holds them (R12, P12 D11: an end for
+    // no handle, to adopt), or, past its caps, the store locks down, as the row says, and destroys their host
+    // resources with the records it releases (D13).
+    if (types::holds(handles, types::HandleContent::Own | types::HandleContent::End))
+        if (auto held = detail::holdResults(*state, results->values(), handles); !held)
+        {
+            results.reset();
+            store.lockDown();
+            store.unwindIfLockedDown();
+            return std::unexpected { callError(ComponentCallFailure::ResourceExhausted,
+                                               std::move(held.error())) };
+        }
+    return results->take();
 }
 
 std::optional<runtime::DirectPlan> ComponentInstance::planDirect(ComponentFunction const& function,
@@ -602,6 +745,9 @@ ComponentCallError ComponentInstance::directFailure(runtime::CallError error) co
 {
     auto* const state = live();
     ISOLINE_INVARIANT(state != nullptr); // the call ran in it
+    // The call locked the store down and is no longer counted: the outermost entry unwinds the threads left
+    // blocked (D13). Here, on the cold side of the caller's one test of the outcome (D19).
+    state->runtime.unwindIfLockedDown();
     return pendingOr(*state, fromRuntime(std::move(error)));
 }
 
@@ -655,6 +801,11 @@ uint32_t hostHoldsIn(StoreState const& state, ResourceValue const& own) noexcept
     return held == state.hostOwns.end() ? 0 : held->second;
 }
 
+std::size_t ComponentStore::pendingCallCount() const noexcept
+{
+    return _state == nullptr ? 0 : _state->pendingCalls.size();
+}
+
 uint32_t ComponentStore::hostHolds(ResourceValue const& own) const noexcept
 {
     return _state == nullptr ? 0 : hostHoldsIn(*_state, own);
@@ -669,9 +820,15 @@ StoreState::StoreState(isoline::api::Engine const& engine,
                        isoline::api::IMemoryAllocator& allocator,
                        ComponentConfig const& config,
                        isoline::api::IPollObserver* observer):
-    runtime { engine, allocator, config.limits, observer, this },
+    runtime { engine,
+              allocator,
+              runtime::ComponentStoreConfig { .limits = config.limits,
+                                              .observer = observer,
+                                              .hostOwns = this,
+                                              .fiberStacks = nullptr,
+                                              .concurrency = config.concurrency } },
     serial { nextSerial() },
-    engine { engine.config().identity() },
+    engine { engine.identity() },
     limits { config.limits }
 {
 }
@@ -682,7 +839,15 @@ StoreState::~StoreState()
     // reaches refuses (StoreDeleted); the ComponentStore no longer names this state, so the store refuses
     // too.
     alive.reset();
-    // The owns the host still holds are destroyed once each, as a guest table's are: a host type's
+    // A call that returned may have left threads blocked, some in a host function's frames, which may name
+    // any record here: they unwind first, while all of it lives, and the guests' records go with them (D13),
+    // as at a lockdown. A store its lockdown released has nothing left to do here.
+    runtime.lockDown();
+    runtime.unwindIfLockedDown();
+    // The embedder's calls go next, with what they still hold in flight (their arguments, their untaken
+    // results): its owns go back to who passed them, the host's into the table destroyed below.
+    std::exchange(pendingCalls, {}).clear();
+    // The owns the host still holds are destroyed once each, as a guest table's were: a host type's
     // destructor runs, and no guest code (R12, D6). The table is moved out first, so nothing a destructor
     // does reaches the nodes the loop walks.
     auto const held = std::exchange(hostOwns, {});
@@ -695,7 +860,7 @@ StoreState::~StoreState()
         if (host == nullptr || host->destructor == nullptr)
             continue;
         for ([[maybe_unused]] auto const each: std::views::iota(uint32_t { 0 }, count))
-            host->destructor->destroy(key.second);
+            host->destructor->destroy(runtime::hostRepresentation(key.second));
     }
     runtime.liveBytes()->release(chargedEntries * HostOwnEntryBytes);
 }
@@ -717,15 +882,11 @@ ComponentStore::ComponentStore(isoline::api::Engine const& engine,
     _state->owner = this;
 }
 
-namespace
+bool detail::isBusyState(StoreState const& state) noexcept
 {
-    /// Whether a call or an instantiation of @p state runs: what forbids moving its store.
-    [[nodiscard]] bool isBusyState(StoreState const& state) noexcept
-    {
-        return state.runtime.activeCalls() != 0
-               || state.runtime.state() == runtime::StoreState::Instantiating;
-    }
-} // namespace
+    // A call on one of its fibers counts in no activeCalls(): the thread running is what tells it.
+    return state.runtime.activeCalls() != 0 || state.runtime.currentThread() != nullptr;
+}
 
 ComponentStore::ComponentStore(ComponentStore&& other) noexcept
 {
@@ -805,7 +966,7 @@ bool ComponentStore::isLockedDown() const noexcept
 std::shared_ptr<runtime::IHostCallee> ComponentStore::hostCallee(
     StoreState& state, std::shared_ptr<IHostComponentFunction> function, std::optional<uint64_t> maxCallBytes)
 {
-    return std::make_shared<LinkedFunction>(state, std::move(function), maxCallBytes);
+    return std::make_shared<LinkedFunction>(state, std::move(function), maxCallBytes, HostContextPermit {});
 }
 
 std::expected<ComponentInstance, InstantiateComponentError> ComponentStore::instantiate(
@@ -826,8 +987,11 @@ std::expected<ComponentInstance, InstantiateComponentError> ComponentStore::inst
         if (resolution.refusal)
             return std::unexpected { std::move(*resolution.refusal) };
         auto root = _state->runtime.instantiate(component.code(), resolution.imports);
-        // A host callee's ResourceExhausted during a start function is the instantiation's failure.
-        _state->pendingFailure.reset();
+        // A host callee's ResourceExhausted during a start function is the instantiation's failure. One
+        // pending while the store is busy is another entry's: that of the call this instantiation was refused
+        // in, or of the one whose lockdown ran the host destructor that asked for it.
+        if (!isBusyState(*_state))
+            _state->pendingFailure.reset();
         if (!root)
             return std::unexpected { InstantiateComponentError { std::move(root.error()) } };
         return ComponentInstance { *_state, _state->serial, *root, component };
@@ -878,7 +1042,7 @@ std::expected<void, ComponentCallError> ComponentStore::drop(ResourceValue value
             [&](runtime::HostImplementor const& host) -> std::expected<void, ComponentCallError> {
                 // Host code only: a host resource is destroyed even in a locked-down store.
                 if (host.destructor != nullptr)
-                    host.destructor->destroy(value.rep);
+                    host.destructor->destroy(runtime::hostRepresentation(value.rep));
                 return {};
             },
             [&](runtime::GuestImplementor const& guest) -> std::expected<void, ComponentCallError> {
@@ -892,7 +1056,10 @@ std::expected<void, ComponentCallError> ComponentStore::drop(ResourceValue value
                     auto error =
                         pendingOr(*_state, fromRuntime(runtime::CallError { std::move(destroyed.error()) }));
                     if (componentCallFailureRow(error.failure).effect == StoreEffect::LocksDown)
+                    {
                         store.lockDown();
+                        store.unwindIfLockedDown();
+                    }
                     return std::unexpected { std::move(error) };
                 }
                 return {};

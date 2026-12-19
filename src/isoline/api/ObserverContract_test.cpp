@@ -24,6 +24,7 @@
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
+#include <isoline/runtime/PollGate.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
 
@@ -186,6 +187,18 @@ std::vector<RefusedAct> const& refusedActs()
         { "runtime::Store::addMemory",
           [](Runtime& r) { std::ignore = r.store.addMemory(MemoryType { .limits = OnePage }); },
           {} },
+        { "runtime::Store::importSharedMemory",
+          [](Runtime& r) {
+              auto creator =
+                  isoline::runtime::Store { isoline::runtime::StoreLimits {},
+                                            isoline::runtime::StoreServices { .allocator = r.allocator } };
+              auto const shared = creator.addMemory(
+                  MemoryType { .limits = { .min = 1, .max = 1, .addressType = AddressType::I32 },
+                               .sharing = isoline::binary::Sharing::Shared });
+              REQUIRE(shared.has_value());
+              std::ignore = r.store.importSharedMemory(creator.memory(*shared).shared());
+          },
+          {} },
         { "runtime::Store::addGlobal",
           [](Runtime& r) { std::ignore = r.store.addGlobal(MutableI32, I32 { .bits = 1 }); },
           {} },
@@ -203,7 +216,7 @@ std::vector<RefusedAct> const& refusedActs()
         { "runtime::Store::chargeFrame", [](Runtime& r) { std::ignore = r.store.chargeFrame(1); }, {} },
         { "runtime::Store::releaseFrame", [](Runtime& r) { r.store.releaseFrame(0); }, {} },
         { "runtime::Store::bindDispatch",
-          [](Runtime& r) { r.store.bindDispatch(0, 0, nullptr, nullptr); },
+          [](Runtime& r) { r.store.bindDispatch(0, 0, isoline::runtime::DispatchTargets {}); },
           {} },
         { "runtime::InvocationScope",
           [](Runtime& r) { auto const invocation = InvocationScope { r.store }; },
@@ -325,6 +338,10 @@ TEST_CASE("Contract.Observer.addMemory", "[.contract]")
 {
     refuse("runtime::Store::addMemory");
 }
+TEST_CASE("Contract.Observer.importSharedMemory", "[.contract]")
+{
+    refuse("runtime::Store::importSharedMemory");
+}
 TEST_CASE("Contract.Observer.addGlobal", "[.contract]")
 {
     refuse("runtime::Store::addGlobal");
@@ -384,4 +401,31 @@ TEST_CASE("Contract.Observer.instanceMemoryRange", "[.contract]")
 TEST_CASE("Contract.Observer.memoryRange", "[.contract]")
 {
     refuse("api::Store::memoryRange");
+}
+
+// A frame Requires both states at once (Store::chargeFrame(), releaseFrame()): no observer running, and the
+// budget Settled. With both violated, the frame still ends the process, on the observer's check, which is
+// the one it makes first.
+TEST_CASE("Contract.Observer.chargeFrameWithTheBudgetLent", "[.contract]")
+{
+    isoline::runtime::testing::endAtContractViolation();
+    auto observed = ObservedRuntime {};
+    observed.pollActing([](ObservedRuntime& r) {
+        auto gate = isoline::runtime::PollGate { r.store };
+        std::ignore = gate.lend();
+        std::ignore = r.store.chargeFrame(1);
+    });
+    FAIL("SURVIVED: a poll observer charged a frame with the budget lent");
+}
+TEST_CASE("Contract.Observer.releaseFrameWithTheBudgetLent", "[.contract]")
+{
+    isoline::runtime::testing::endAtContractViolation();
+    auto observed = ObservedRuntime {};
+    REQUIRE(observed.store.chargeFrame(1).has_value());
+    observed.pollActing([](ObservedRuntime& r) {
+        auto gate = isoline::runtime::PollGate { r.store };
+        std::ignore = gate.lend();
+        r.store.releaseFrame(1);
+    });
+    FAIL("SURVIVED: a poll observer released a frame with the budget lent");
 }

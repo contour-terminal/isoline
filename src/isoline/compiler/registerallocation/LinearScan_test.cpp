@@ -15,11 +15,14 @@
 #include <print>
 #include <ranges>
 #include <span>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
 
+#include <isoline/Features.hpp>
+#include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
@@ -28,6 +31,7 @@
 #include <isoline/compiler/intermediate/Interruption.hpp>
 #include <isoline/compiler/intermediate/testing/FixedInterruption.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
+#include <isoline/compiler/machine/ContextReload.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/testing/FakeTarget.hpp>
@@ -35,7 +39,11 @@
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/registerallocation/testing/AssignmentChecker.hpp>
 #include <isoline/compiler/testing/AllocationArena.hpp>
+#include <isoline/compiler/translation/TailCalls.hpp>
 #include <isoline/compiler/x86_64/testing/X64FakeTarget.hpp>
+#include <isoline/text/TextLimits.hpp>
+#include <isoline/text/TopLevel.hpp>
+#include <isoline/validate/ValidatedModule.hpp>
 
 using isoline::compiler::CancellationInterruption;
 using isoline::compiler::CompileCancellation;
@@ -118,6 +126,12 @@ class Builder
 
     VirtualRegister general() { return _function.createVirtualRegister(RegisterClass::General); }
     VirtualRegister floating() { return _function.createVirtualRegister(RegisterClass::Float); }
+    /// A v128's virtual register: Float class, 16 bytes wide (P5b Decision D4).
+    VirtualRegister vector()
+    {
+        return _function.createVirtualRegister(RegisterClass::Float,
+                                               isoline::compiler::machine::ValueWidth::Vector);
+    }
 
     uint32_t constant(BlockId block, VirtualRegister reg, int64_t value = 0)
     {
@@ -140,6 +154,12 @@ class Builder
         return append(block, FakeOpcode::CopyFloat, { def(_function, result), use(_function, source) });
     }
 
+    /// Reads @p value in one of the first sixteen Float registers: x86-64's vptest (P5b D26).
+    uint32_t testFloat(BlockId block, VirtualRegister value)
+    {
+        return append(block, FakeOpcode::TestFloat, { use(_function, value) });
+    }
+
     /// Stores @p value at [@p displacement]: a stack argument, or the host call's scratch.
     uint32_t store(BlockId block, VirtualRegister value, int32_t displacement = 0)
     {
@@ -160,6 +180,16 @@ class Builder
     uint32_t call(BlockId block)
     {
         auto const operands = clobbers();
+        return _function.append(block, opcodeOf(FakeOpcode::Call), operands);
+    }
+
+    /// A call with exception edges (P5b Decision D15): it clobbers every allocatable register, the ones its
+    /// convention preserves included.
+    uint32_t edgeCall(BlockId block)
+    {
+        auto const operands = std::to_array<MachineOperand>({ isoline::compiler::machine::ClobberOperand {
+            .convention = Convention::WasmInternal,
+            .scope = isoline::compiler::machine::ClobberScope::Everything } });
         return _function.append(block, opcodeOf(FakeOpcode::Call), operands);
     }
 
@@ -1537,6 +1567,47 @@ TEST_CASE("LinearScan.stopsAtEveryPoll")
     }
 }
 
+TEST_CASE("LinearScan.stopsAtEveryPollOfARootsStores")
+{
+    // As stopsAtEveryPoll, over a function with a root (P5b Decision D16): a value in a safepoint's root
+    // set, values live across the call. A Stop lands at every poll of the allocation, the walk that stores
+    // each root into its cell included, and the run no answer stops allocates.
+    auto root = VirtualRegister {};
+    auto const build = [&root](Builder& b) {
+        auto& f = b.function();
+        auto const block = f.createBlock(Hotness::Normal);
+        root = b.general();
+        b.constant(block, root, 7);
+        auto values = std::vector<VirtualRegister> {};
+        for (auto const index: std::views::iota(0, 4))
+        {
+            values.push_back(b.general());
+            b.constant(block, values.back(), index);
+        }
+        auto const call = b.call(block);
+        f.addSafepoint(isoline::compiler::machine::MachineSafepoint { .instruction = call, .opaqueCount = 4 },
+                       std::array { root });
+        b.ret(block, b.sum(block, values));
+    };
+    for (auto const continues: std::views::iota(uint64_t { 0 }))
+    {
+        INFO("stopped at question " << continues + 1);
+        REQUIRE(continues < 100'000);
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto const interruption =
+            isoline::compiler::intermediate::testing::StoppingInterruption { continues, 1 };
+        auto const allocation = allocateAsking(build, FakeTarget {}, 64, memory, interruption);
+        if (allocation.frame.has_value())
+        {
+            CHECK(continues > 10);
+            CHECK(allocation.after.rootCell(root) != isoline::compiler::machine::NoRootCell);
+            break;
+        }
+        CHECK(allocation.frame.error().code == CompileErrorCode::Cancelled);
+        CHECK(interruption.questions() == continues + 1);
+    }
+}
+
 TEST_CASE("LinearScan.randomFunctionsCheck")
 {
     // Each seed's function is allocated and re-simulated by the AssignmentChecker: every read finds its
@@ -2163,6 +2234,110 @@ TEST_CASE("LinearScan.slotToSlotMovesGoThroughAFreeRegister")
     });
 }
 
+TEST_CASE("LinearScan.slotToSlotMovesGoThroughAFreeFloatRegister")
+{
+    // #42 (chacha20's rounds loop): a loop keeps as many values as there are General registers, which it
+    // reads in every iteration, and rotates three more it never reads, which wait in their slots. Its back
+    // edge moves each of those from one slot to another while every General register is taken; a Float
+    // register none holds carries the word instead (a load and a store, not a push and a pop of memory
+    // operands). The checker sees every value arrive.
+    onEachRegisterFile([&](isoline::compiler::machine::ITarget const& target) {
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto const allocation = allocateAndCheck(
+            [&](Builder& b) {
+                auto& f = b.function();
+                auto const entry = f.createBlock(Hotness::Normal);
+                auto const header = f.createBlock(Hotness::Normal);
+                auto const latch = f.createBlock(Hotness::Normal);
+                auto const exit = f.createBlock(Hotness::Normal);
+                auto initial = std::vector<VirtualRegister> {};
+                auto parameters = std::vector<VirtualRegister> {};
+                auto const kept = registerCount(target, RegisterClass::General);
+                for (auto const index: std::views::iota(uint32_t { 0 }, kept + 3))
+                {
+                    initial.push_back(b.general());
+                    b.constant(entry, initial.back(), index);
+                    parameters.push_back(b.general());
+                }
+                b.jumpWith(entry, header, initial);
+                f.setParameters(header, parameters);
+                auto const keptValues = std::span { parameters }.first(kept);
+                for (auto const value: keptValues)
+                    b.store(header, value);
+                b.branch(header, parameters.front(), latch, exit);
+                auto passed = std::vector<VirtualRegister> { keptValues.begin(), keptValues.end() };
+                passed.push_back(parameters[kept + 1]);
+                passed.push_back(parameters[kept + 2]);
+                passed.push_back(parameters[kept]);
+                b.jumpWith(latch, header, passed);
+                b.ret(exit, b.sum(exit, parameters));
+            },
+            memory,
+            target);
+        auto const moves = allMoves(allocation.after);
+        for (auto const& move: moves)
+            UNSCOPED_INFO(static_cast<int>(move.from.kind)
+                          << ":" << static_cast<int>(move.from.registerClass) << ":" << move.from.index
+                          << " -> " << static_cast<int>(move.to.kind) << ":"
+                          << static_cast<int>(move.to.registerClass) << ":" << move.to.index);
+        CHECK(std::ranges::none_of(moves, [](Move const& move) {
+            return move.from.kind == LocationKind::Slot && move.to.kind == LocationKind::Slot;
+        }));
+    });
+}
+
+TEST_CASE("LinearScan.aLoopParameterLivePastALaterCallSharesItsPartnersRegister")
+{
+    // #42 (micro-memory's countdown after #413): a loop's parameter, which its header tests before the body
+    // copies it, lives past a call after the loop, so no register is free for it throughout; its value comes
+    // in from a divide, in g0, which hints g0. In the body its partner, the value the back edge passes, lives
+    // across a divide, which takes g0. Among the registers free as long, the parameter takes one its partner
+    // can keep too, not the hint: the back edge moves nothing, rather than a move into it on every
+    // iteration. Five values live across the loop and the call take the registers the call preserves. The
+    // checker sees every value arrive.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto const allocation = allocateAndCheck(
+        [&](Builder& b) {
+            auto& f = b.function();
+            auto const entry = f.createBlock(Hotness::Normal);
+            auto const header = f.createBlock(Hotness::Normal);
+            auto const body = f.createBlock(Hotness::Normal);
+            auto const exit = f.createBlock(Hotness::Normal);
+            auto kept = std::vector<VirtualRegister> {};
+            for (auto const index: std::views::iota(0, 5))
+            {
+                kept.push_back(b.general());
+                b.constant(entry, kept.back(), index);
+            }
+            auto const hundred = b.general();
+            b.constant(entry, hundred, 100);
+            auto const seven = b.general();
+            b.constant(entry, seven, 7);
+            auto const initial = b.general();
+            b.append(entry, FakeOpcode::Divide, { def(f, initial), use(f, hundred), use(f, seven) });
+            b.jumpWith(entry, header, std::vector<VirtualRegister> { initial });
+            auto const carried = b.general();
+            f.setParameters(header, std::vector<VirtualRegister> { carried });
+            b.branch(header, carried, body, exit);
+            auto const step = b.general();
+            b.append(body, FakeOpcode::Copy, { def(f, step), use(f, carried) });
+            auto const quotient = b.general();
+            b.append(body, FakeOpcode::Divide, { def(f, quotient), use(f, hundred), use(f, seven) });
+            b.append(body, FakeOpcode::AddTied, { useDef(f, step), use(f, quotient) });
+            b.jumpWith(body, header, std::vector<VirtualRegister> { step });
+            b.call(exit);
+            auto values = kept;
+            values.push_back(carried);
+            b.ret(exit, b.sum(exit, values));
+        },
+        memory,
+        X64FakeTarget {});
+    // The back edge's moves: none where the partners share a register.
+    auto const& after = allocation.after;
+    auto const jump = after.instructions(BlockId { 2 }).back();
+    CHECK(after.movesBefore(jump).empty());
+}
+
 TEST_CASE("LinearScan.loopParametersALoopDoesNotTouchStayInTheirSlots")
 {
     // A loop carries a value it neither reads nor writes, and passes two arguments in every iteration,
@@ -2248,6 +2423,98 @@ TEST_CASE("LinearScan.moveCyclesGoThroughAFreeRegister")
                                               || move.to.kind == LocationKind::Slot;
                                    })
               == spare);
+    });
+}
+
+TEST_CASE("LinearScan.loopCarriedValuesTakeTheirParametersRegisters")
+{
+    // A sum and a bound a loop carries, the bound read in the body and reloaded on the back edge (as a shared
+    // memory's is after an atomic access), the sum's operands both dying where the next sum is made: the next
+    // sum takes the sum parameter's register and the reloaded bound the bound's, so that the back edge moves
+    // nothing. Placed by the register order alone, they crossed, and the edge was a three-move swap cycle.
+    onEachRegisterFile([&](isoline::compiler::machine::ITarget const& target) {
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto backEdge = uint32_t { 0 };
+        auto const allocation = allocateAndCheck(
+            [&](Builder& b) {
+                auto& f = b.function();
+                auto const entry = f.createBlock(Hotness::Normal);
+                auto const header = f.createBlock(Hotness::Normal);
+                auto const latch = f.createBlock(Hotness::Normal);
+                auto const exit = f.createBlock(Hotness::Normal);
+                auto const initialSum = b.general();
+                auto const initialBound = b.general();
+                b.constant(entry, initialSum, 0);
+                b.load(entry, initialBound);
+                b.jump(entry, header, { initialSum, initialBound });
+                auto const sum = b.general();
+                auto const bound = b.general();
+                f.setParameters(header, std::to_array({ sum, bound }));
+                auto const checked = b.general();
+                b.add(header, checked, bound, bound);
+                auto const loaded = b.general();
+                b.load(header, loaded);
+                auto const next = b.general();
+                b.add(header, next, sum, loaded);
+                b.branch(header, checked, latch, exit);
+                auto const reloaded = b.general();
+                b.load(latch, reloaded, 8);
+                b.jump(latch, header, { next, reloaded });
+                backEdge = f.instructionCount() - 1;
+                b.ret(exit, next);
+            },
+            memory,
+            target);
+        REQUIRE(allocation.frame.has_value());
+        CHECK(allocation.after.movesBefore(backEdge).empty());
+    });
+}
+
+TEST_CASE("LinearScan.aValueCopiedOutOfALoopKeepsItsHint")
+{
+    // A parameter of the block after a loop, given a value the loop made and, from another path, a constant,
+    // and returned: it takes the return register its copy at the return goes to, not the loop value's, which
+    // only an exit edge joins it to and which would cost a move on the way out (shootout-fib2's base case).
+    onEachRegisterFile([&](isoline::compiler::machine::ITarget const& target) {
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto returned = uint32_t { 0 };
+        auto const allocation = allocateAndCheck(
+            [&](Builder& b) {
+                auto& f = b.function();
+                auto const entry = f.createBlock(Hotness::Normal);
+                auto const base = f.createBlock(Hotness::Normal);
+                auto const preheader = f.createBlock(Hotness::Normal);
+                auto const header = f.createBlock(Hotness::Normal);
+                auto const latch = f.createBlock(Hotness::Normal);
+                auto const exit = f.createBlock(Hotness::Normal);
+                auto const after = f.createBlock(Hotness::Normal);
+                auto const initial = b.general();
+                auto const taken = b.general();
+                b.load(entry, initial);
+                b.load(entry, taken, 8);
+                b.branch(entry, taken, preheader, base);
+                auto const one = b.general();
+                b.constant(base, one, 1);
+                b.jump(base, after, { one });
+                b.jump(preheader, header, { initial });
+                auto const counter = b.general();
+                f.setParameters(header, std::to_array({ counter }));
+                auto const next = b.general();
+                b.add(header, next, counter, counter);
+                auto const again = b.general();
+                b.load(header, again, 16);
+                b.branch(header, again, latch, exit);
+                b.jump(latch, header, { next });
+                b.jump(exit, after, { next });
+                auto const result = b.general();
+                f.setParameters(after, std::to_array({ result }));
+                b.ret(after, result);
+                returned = f.instructionCount() - 1;
+            },
+            memory,
+            target);
+        REQUIRE(allocation.frame.has_value());
+        CHECK(allocation.after.movesBefore(returned).empty());
     });
 }
 
@@ -2561,4 +2828,600 @@ TEST_CASE("LinearScan.checkerRefusesAnUnsavedCalleeSavedRegister")
     auto const checked = checkAssignment(allocation.before, allocation.after, target, unsaved, 64, memory);
     REQUIRE_FALSE(checked.has_value());
     CHECK(checked.error().kind == AssignmentFaultKind::UnsavedRegister);
+}
+
+TEST_CASE("FrameLayout.contextSlotOnlyWhereCrossInstanceTailCallsExist")
+{
+    // P5b Decisions D6 and D7: a function keeps its InstanceContext in a frame slot only in a module with a
+    // cross-instance tail call (return_call_indirect, return_call_ref, a return_call of an import), which may
+    // return to it with another instance's context in the register. A module whose only tail calls are
+    // return_calls of its own functions, or that makes only P5's calls, keeps P5's frames, with no slot.
+    using isoline::compiler::machine::ContextReload;
+    struct Row
+    {
+        std::string_view name;
+        std::string_view wat;
+        ContextReload reload;
+    };
+    auto const rows = std::to_array<Row>({
+        { .name = "P5's calls",
+          .wat = R"((module (import "m" "f" (func $f)) (type $t (func)) (table 1 funcref)
+                      (func $g (call $f) (call_indirect (type $t) (i32.const 0)))))",
+          .reload = ContextReload::None },
+        { .name = "only same-module return_calls",
+          .wat = R"((module (import "m" "f" (func $f)) (func $g (call $f)) (func (return_call $g))))",
+          .reload = ContextReload::None },
+        { .name = "a return_call of an import",
+          .wat = R"((module (import "m" "f" (func $f)) (func (return_call $f))))",
+          .reload = ContextReload::AfterEveryCall },
+        { .name = "a return_call_indirect",
+          .wat = R"((module (type $t (func)) (table 1 funcref)
+                      (func (return_call_indirect (type $t) (i32.const 0)))))",
+          .reload = ContextReload::AfterEveryCall },
+        { .name = "a return_call_ref, in dead code",
+          .wat = R"((module (type $t (func))
+                      (func (param (ref null $t)) (return) (return_call_ref $t (local.get 0)))))",
+          .reload = ContextReload::AfterEveryCall },
+    });
+    auto const frameOf = [](ContextReload reload) {
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto function = MachineFunction { memory, reload };
+        auto builder = Builder { function, defaultTarget };
+        auto const block = function.createBlock(Hotness::Normal);
+        auto const x = builder.general();
+        builder.constant(block, x, 1);
+        builder.ret(block, x);
+        auto allocationArena = isoline::compiler::testing::AllocationArena { memory };
+        auto const cancellation = CompileCancellation {};
+        auto frame = LinearScanAllocator { CompileLimits {} }.allocate(
+            function, defaultTarget, 64, CancellationInterruption { cancellation }, *allocationArena);
+        REQUIRE(frame.has_value());
+        return *frame;
+    };
+    auto const plain = frameOf(ContextReload::None);
+    CHECK(plain.contextSlotBytes == 0);
+    for (auto const& row: rows)
+    {
+        INFO(row.name);
+        auto const bytes = isoline::text::compileText(row.wat, isoline::text::TextLimits {});
+        REQUIRE(bytes.has_value());
+        auto const module = isoline::validate::ValidatedModule::load(
+            *bytes, isoline::FeatureSet::all(), isoline::binary::DecodeLimits {});
+        REQUIRE(module.has_value());
+        auto const reload = isoline::compiler::translation::contextReloadOf(**module);
+        CHECK(reload == row.reload);
+        auto const frame = frameOf(reload);
+        CHECK(frame.contextSlotBytes == isoline::compiler::machine::contextSlotBytesOf(row.reload));
+        // The slot is part of the frame: it grows by the slot, aligned, and by nothing else.
+        auto const alignment = uint64_t { defaultTarget.stackRule().alignment };
+        CHECK(frame.totalBytes % alignment == 0);
+        CHECK(frame.totalBytes >= plain.totalBytes + frame.contextSlotBytes);
+        CHECK(frame.totalBytes < plain.totalBytes + frame.contextSlotBytes + alignment);
+        CHECK(frame.spillOffset == plain.spillOffset);
+        CHECK(frame.calleeSaved == plain.calleeSaved);
+    }
+}
+
+TEST_CASE("FrameLayout.contextSlotKeptWithoutTheReloadRow")
+{
+    // The frame's context slot is the function's own (MachineFunction::contextSlotBytes()), not its module's
+    // ContextReload's: a function may keep the slot without reloading its context after every call (P5b-b's
+    // try_table functions, whose landing pads read it), and its frame then has the slot as a reloading one's
+    // does, while its saves are the plain WasmInternal row's. A frame sized by the reload alone would leave
+    // such a function's slot to its saved registers.
+    using isoline::compiler::machine::ContextReload;
+    using isoline::compiler::machine::ContextSlot;
+    auto const frameOf = [](ContextReload reload, ContextSlot slot) {
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto function = MachineFunction { memory, reload, slot };
+        CHECK(function.contextSlotBytes() == isoline::compiler::machine::contextSlotBytesOf(slot));
+        auto builder = Builder { function, defaultTarget };
+        auto const block = function.createBlock(Hotness::Normal);
+        auto const x = builder.general();
+        builder.constant(block, x, 1);
+        builder.ret(block, x);
+        auto allocationArena = isoline::compiler::testing::AllocationArena { memory };
+        auto const cancellation = CompileCancellation {};
+        auto frame = LinearScanAllocator { CompileLimits {} }.allocate(
+            function, defaultTarget, 64, CancellationInterruption { cancellation }, *allocationArena);
+        REQUIRE(frame.has_value());
+        return *frame;
+    };
+    auto const plain = frameOf(ContextReload::None, ContextSlot::None);
+    auto const reloading = frameOf(ContextReload::AfterEveryCall, ContextSlot::Kept);
+    auto const kept = frameOf(ContextReload::None, ContextSlot::Kept);
+    CHECK(plain.contextSlotBytes == 0);
+    CHECK(kept.contextSlotBytes == isoline::compiler::machine::ContextSlotBytes);
+    CHECK(kept.contextSlotBytes == reloading.contextSlotBytes);
+    CHECK(kept.totalBytes == reloading.totalBytes);
+    CHECK(kept.calleeSaved == plain.calleeSaved);
+    // The one-argument constructor keeps the slot exactly where the module reloads.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    CHECK(MachineFunction { memory, ContextReload::AfterEveryCall }.contextSlotBytes()
+          == isoline::compiler::machine::ContextSlotBytes);
+    CHECK(MachineFunction { memory, ContextReload::None }.contextSlotBytes() == 0);
+}
+
+namespace
+{
+
+/// @p count values of the Float class live at once, each of @p width, and a general result.
+Build floatsLiveAtOnce(uint32_t count, isoline::compiler::machine::ValueWidth width)
+{
+    return [count, width](Builder& b) {
+        auto& f = b.function();
+        auto const block = f.createBlock(Hotness::Normal);
+        auto values = std::vector<VirtualRegister> {};
+        for (auto const index: std::views::iota(0U, count))
+        {
+            values.push_back(f.createVirtualRegister(RegisterClass::Float, width));
+            b.constantFloat(block, values.back(), index);
+        }
+        for (auto const value: values)
+            b.copyFloat(block, f.createVirtualRegister(RegisterClass::Float, width), value);
+        auto const result = b.general();
+        b.constant(block, result);
+        b.ret(block, result);
+    };
+}
+
+} // namespace
+
+TEST_CASE("LinearScan.vectorSpillsTakeSixteenByteSlotsWithinTheWideBound")
+{
+    // A v128 spilled takes a 16-byte slot, at a 16-byte offset from the frame's bottom: the spill area starts
+    // 16-aligned once any such slot exists, and a word never shares one (P5b Decision D4; Task 2's review). A
+    // function that involves a v128 is held to the frame rule's wide rate, one of words only to the narrow
+    // one (D5).
+    using isoline::compiler::machine::LocationKind;
+    using isoline::compiler::machine::ValueWidth;
+    onEachRegisterFile([&](isoline::compiler::machine::ITarget const& target) {
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto const spilled = 3U;
+        auto const count = registerCount(target, RegisterClass::Float) + spilled;
+        auto const allocation =
+            allocateAndCheck(floatsLiveAtOnce(count, ValueWidth::Vector), memory, target, 64);
+        auto const& frame = *allocation.frame;
+        CHECK(frame.spillOffset % 16 == 0);
+        CHECK(frame.spillBytes >= uint64_t { 16 } * spilled);
+        auto vectorSlots = 0;
+        for (auto const& move: allMoves(allocation.after))
+            for (auto const& location: { move.from, move.to })
+            {
+                if (location.kind != LocationKind::Slot || location.width != ValueWidth::Vector)
+                    continue;
+                ++vectorSlots;
+                CHECK(location.index % 16 == 0);
+                CHECK(location.index >= frame.spillOffset);
+                CHECK(location.index + 16 <= frame.spillOffset + frame.spillBytes);
+            }
+        CHECK(vectorSlots >= 2 * static_cast<int>(spilled)); // each stored and reloaded
+    });
+    SECTION("the wide rate bounds a function of v128 values, the narrow one a function of words")
+    {
+        auto const rule =
+            FrameRule { .bytesPerStackValue = 4, .bytesPerWideStackValue = 64, .frameOverhead = 0 };
+        auto const target = FakeTarget { rule };
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto const count = registerCount(target, RegisterClass::Float) + 3;
+        auto const vectors = allocateBuilt(floatsLiveAtOnce(count, ValueWidth::Vector), target, 4, memory);
+        CHECK(vectors.frame.has_value());
+        auto const words = allocateBuilt(floatsLiveAtOnce(count, ValueWidth::Word), target, 4, memory);
+        REQUIRE_FALSE(words.frame.has_value());
+        CHECK(words.frame.error().code == CompileErrorCode::FrameTooLarge);
+        CHECK(words.frame.error().limit == 16);
+    }
+}
+
+TEST_CASE("LinearScan.exceptionEdgeCallClobbersEverything")
+{
+    // A call with exception edges clobbers every allocatable register (P5b Decision D15): a value live across
+    // it waits in its slot even where an ordinary call's callee-saved register would keep it, and the frame
+    // saves every callee-saved register, which the call wrote, whether a value used it or not.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto const target = FakeTarget { FakeFrameRule, FakeSaves::SecondGeneral };
+    auto const g1 = PhysicalRegister { .registerClass = RegisterClass::General, .number = 1 };
+    enum class CallKind : uint8_t
+    {
+        Ordinary,  ///< Its convention's unpreserved registers only.
+        WithEdges, ///< Every register.
+    };
+    auto const across = [&](CallKind kind) {
+        return allocateAndCheck(
+            [kind](Builder& b) {
+                auto& f = b.function();
+                auto const block = f.createBlock(Hotness::Normal);
+                auto const x = b.general();
+                b.constant(block, x, 1);
+                std::ignore = kind == CallKind::WithEdges ? b.edgeCall(block) : b.call(block);
+                auto const y = b.general();
+                b.add(block, y, x, x);
+                b.ret(block, y);
+            },
+            memory,
+            target);
+    };
+    auto const reloads = [](Allocation const& allocation) {
+        auto const moves = allMoves(allocation.after);
+        return std::ranges::any_of(moves,
+                                   [](Move const& move) { return move.from.kind == LocationKind::Slot; });
+    };
+    // An ordinary call keeps x in g1, which its convention preserves; one with edges sends it to its slot.
+    auto const ordinary = across(CallKind::Ordinary);
+    CHECK_FALSE(reloads(ordinary));
+    auto const withEdges = across(CallKind::WithEdges);
+    CHECK(reloads(withEdges));
+    CHECK(spillSlots(*withEdges.frame) >= 1);
+    CHECK(withEdges.frame->calleeSaved.contains(g1));
+
+    // No value lives across it, and still the frame saves g1, which the call wrote.
+    auto const alone = allocateAndCheck(
+        [](Builder& b) {
+            auto& f = b.function();
+            auto const block = f.createBlock(Hotness::Normal);
+            std::ignore = b.edgeCall(block);
+            auto const x = b.general();
+            b.constant(block, x, 1);
+            b.ret(block, x);
+        },
+        memory,
+        target);
+    CHECK(alone.frame->calleeSaved.contains(g1));
+    auto const plain = allocateAndCheck(
+        [](Builder& b) {
+            auto& f = b.function();
+            auto const block = f.createBlock(Hotness::Normal);
+            std::ignore = b.call(block);
+            auto const x = b.general();
+            b.constant(block, x, 1);
+            b.ret(block, x);
+        },
+        memory,
+        target);
+    CHECK_FALSE(plain.frame->calleeSaved.contains(g1));
+}
+
+TEST_CASE("LinearScan.rootSetValueKeepsItsSlot")
+{
+    // An exnref that no instruction reads again but that is in a safepoint's root set keeps a root cell of
+    // its own (P5b Decision D16): stored once, in the gap after its definition, inside the spill area, and no
+    // other value is ever moved into it, however many slots the values around it take and free.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto root = VirtualRegister {};
+    auto definition = uint32_t { 0 };
+    auto const allocation = allocateAndCheck(
+        [&](Builder& b) {
+            auto& f = b.function();
+            auto const block = f.createBlock(Hotness::Normal);
+            root = b.general();
+            definition = b.constant(block, root, 7); // dead in SSA: nothing reads it
+            // Values live across calls, in slots, which free and are reused around the root's cell.
+            auto values = std::vector<VirtualRegister> {};
+            for (auto const index: std::views::iota(0, 6))
+            {
+                values.push_back(b.general());
+                b.constant(block, values.back(), index);
+            }
+            auto const first = b.call(block);
+            f.addSafepoint(
+                isoline::compiler::machine::MachineSafepoint { .instruction = first, .opaqueCount = 6 },
+                std::array { root });
+            auto const sum = b.sum(block, values);
+            auto more = std::vector<VirtualRegister> { sum };
+            for (auto const index: std::views::iota(0, 6))
+            {
+                more.push_back(b.general());
+                b.constant(block, more.back(), index);
+            }
+            auto const second = b.call(block);
+            f.addSafepoint(
+                isoline::compiler::machine::MachineSafepoint { .instruction = second, .opaqueCount = 7 },
+                std::array { root });
+            b.ret(block, b.sum(block, more));
+        },
+        memory);
+    auto const& function = allocation.after;
+    auto const cell = function.rootCell(root);
+    REQUIRE(cell != isoline::compiler::machine::NoRootCell);
+    auto const& frame = *allocation.frame;
+    CHECK(cell >= frame.spillOffset);
+    CHECK(uint64_t { cell } + 8 <= frame.spillOffset + frame.spillBytes);
+    // The one move into the cell is the store right after the definition.
+    auto writes = std::vector<uint32_t> {};
+    for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+        for (auto const& move: function.movesBefore(index))
+            if (move.to.kind == LocationKind::Slot && move.to.index == cell)
+                writes.push_back(index);
+    CHECK(writes == std::vector { definition + 1 });
+    // Nothing reads it back: it is dead in SSA, kept for the sweep alone.
+    for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+        for (auto const& move: function.movesBefore(index))
+            CHECK_FALSE((move.from.kind == LocationKind::Slot && move.from.index == cell));
+}
+
+TEST_CASE("LinearScan.rootSplitIntoItsCellAtItsDefinitionIsStored")
+{
+    // A root live across a call whose split into its slot falls in the gap right after its definition: the
+    // child there is the root cell itself, so the store must come from where it was defined, in the split.
+    // Without it the cell is never written (the verifier refuses the function), for an ordinary call and for
+    // one with exception edges alike.
+    enum class CallKind : uint8_t
+    {
+        Ordinary,  ///< Its convention's unpreserved registers only.
+        WithEdges, ///< Every register.
+    };
+    for (auto const kind: { CallKind::Ordinary, CallKind::WithEdges })
+    {
+        INFO("call kind " << static_cast<int>(kind));
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto root = VirtualRegister {};
+        auto definition = uint32_t { 0 };
+        auto const allocation = allocateAndCheck(
+            [&](Builder& b) {
+                auto& f = b.function();
+                auto const block = f.createBlock(Hotness::Normal);
+                root = b.general();
+                definition = b.constant(block, root, 1);
+                auto const call = kind == CallKind::WithEdges ? b.edgeCall(block) : b.call(block);
+                f.addSafepoint(isoline::compiler::machine::MachineSafepoint { .instruction = call },
+                               std::array { root });
+                auto const y = b.general();
+                b.add(block, y, root, root);
+                b.ret(block, y);
+            },
+            memory);
+        auto const& function = allocation.after;
+        auto const cell = function.rootCell(root);
+        REQUIRE(cell != isoline::compiler::machine::NoRootCell);
+        auto const moves = function.movesBefore(definition + 1);
+        CHECK(std::ranges::any_of(moves, [cell](Move const& move) {
+            return move.to.kind == LocationKind::Slot && move.to.index == cell
+                   && move.from.kind == LocationKind::Register;
+        }));
+    }
+}
+
+TEST_CASE("LinearScan.rootCopiedOutIntoItsCellIsStoredOnce")
+{
+    // A call's result that is a root and lives across a call with exception edges: the allocator may place
+    // it in its slot, the root cell, straight from the copy out of its fixed register. The copy out is then
+    // the store into the cell, and the root's own store adds no second move into it, which the gap's parallel
+    // moves would refuse (two moves into one place).
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto root = VirtualRegister {};
+    auto definition = uint32_t { 0 };
+    auto const allocation = allocateAndCheck(
+        [&](Builder& b) {
+            auto& f = b.function();
+            auto const block = f.createBlock(Hotness::Normal);
+            auto const target = b.general();
+            b.constant(block, target, 1);
+            root = b.general();
+            definition = b.callIndirect(block, target, root);
+            auto const call = b.edgeCall(block);
+            f.addSafepoint(isoline::compiler::machine::MachineSafepoint { .instruction = call },
+                           std::array { root });
+            auto const y = b.general();
+            b.add(block, y, root, root);
+            b.ret(block, y);
+        },
+        memory);
+    auto const& function = allocation.after;
+    auto const cell = function.rootCell(root);
+    REQUIRE(cell != isoline::compiler::machine::NoRootCell);
+    auto const intoCell =
+        std::ranges::count_if(function.movesBefore(definition + 1), [cell](Move const& move) {
+            return move.to.kind == LocationKind::Slot && move.to.index == cell;
+        });
+    CHECK(intoCell == 1);
+}
+
+namespace
+{
+
+/// FakeConvention, but preserving f1 in part (AAPCS64's low 64 bits of v8–v15, PreservedWidth::Low64): the
+/// shape of arm64's WasmInternal row on the two-register file, which no x86-64 row has (#210's review, S4).
+inline constexpr auto LowHalfConvention = [] {
+    auto row = isoline::compiler::machine::testing::FakeConvention;
+    row.calleeSaved = row.calleeSaved.with(isoline::compiler::machine::testing::FakeFloatRegisters[1]);
+    row.preservedWidth = isoline::compiler::machine::PreservedWidth::Low64;
+    return row;
+}();
+
+/// The two-register file under LowHalfConvention.
+inline constexpr auto LowHalfFile = [] {
+    auto file = isoline::compiler::machine::testing::TwoRegisterFile;
+    file.internal = &LowHalfConvention;
+    file.savingInternal = &LowHalfConvention;
+    return file;
+}();
+
+} // namespace
+
+TEST_CASE("LinearScan.vectorLeavesAPartlyPreservedRegisterAcrossACall")
+{
+    // A v128 and an f64 both live across a call of a convention that preserves f1's low 64 bits alone: in a
+    // function of vectors neither stays in f1 across it (the per-function rule, P5b Decision D4), so the
+    // vector, which f0 cannot keep either, is spilled; the checker, which drops a vector from a partly
+    // preserved register at a clobber, accepts the result. In a function of words the f64 may stay in f1.
+    auto const target = isoline::compiler::machine::testing::BasicFakeTarget<LowHalfFile> {};
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    // The vector alone across the call, which f1 would keep but for the rule; then beside an f64.
+    for (auto const withScalar: { false, true })
+    {
+        auto const acrossACall = [withScalar](isoline::compiler::machine::ValueWidth width) {
+            return [width, withScalar](Builder& b) {
+                auto& f = b.function();
+                auto const block = f.createBlock(Hotness::Normal);
+                auto const vector = f.createVirtualRegister(RegisterClass::Float, width);
+                b.constantFloat(block, vector, 1);
+                auto const scalar = b.floating();
+                b.constantFloat(block, scalar, 2);
+                if (!withScalar)
+                    b.copyFloat(block, b.floating(), scalar);
+                b.call(block);
+                if (withScalar)
+                    b.copyFloat(block, b.floating(), scalar);
+                b.copyFloat(block, f.createVirtualRegister(RegisterClass::Float, width), vector);
+                auto const result = b.general();
+                b.constant(block, result);
+                b.ret(block, result);
+            };
+        };
+        auto const wide =
+            allocateAndCheck(acrossACall(isoline::compiler::machine::ValueWidth::Vector), memory, target);
+        auto vectorSlots = 0;
+        for (auto const& move: allMoves(wide.after))
+            for (auto const& location: { move.from, move.to })
+                if (location.kind == isoline::compiler::machine::LocationKind::Slot
+                    && location.width == isoline::compiler::machine::ValueWidth::Vector)
+                    ++vectorSlots;
+        CHECK(vectorSlots >= 2); // the vector stored before the call and loaded after it
+        auto const narrow =
+            allocateAndCheck(acrossACall(isoline::compiler::machine::ValueWidth::Word), memory, target);
+        CHECK(narrow.frame->calleeSaved.contains(isoline::compiler::machine::testing::FakeFloatRegisters[1]));
+    }
+}
+
+namespace
+{
+
+/// A Float register past RegisterSubset::Low16's sixteen: x86-64's xmm16 (P5b D26).
+inline constexpr auto UpperFloat = PhysicalRegister { .registerClass = RegisterClass::Float, .number = 16 };
+
+/// The two-register file's Float registers f0 and f16, in that order of preference: one inside Low16, one
+/// outside it.
+inline constexpr auto LowThenUpperFloats = std::to_array<PhysicalRegister>(
+    { isoline::compiler::machine::testing::FakeFloatRegisters[0], UpperFloat });
+
+/// The same two, f16 preferred.
+inline constexpr auto UpperThenLowFloats = std::to_array<PhysicalRegister>(
+    { UpperFloat, isoline::compiler::machine::testing::FakeFloatRegisters[0] });
+
+/// The two-register file with LowThenUpperFloats as its Float registers.
+inline constexpr auto LowThenUpperFile = [] {
+    auto file = isoline::compiler::machine::testing::TwoRegisterFile;
+    file.floats = LowThenUpperFloats;
+    return file;
+}();
+
+/// The two-register file with UpperThenLowFloats as its Float registers.
+inline constexpr auto UpperThenLowFile = [] {
+    auto file = isoline::compiler::machine::testing::TwoRegisterFile;
+    file.floats = UpperThenLowFloats;
+    return file;
+}();
+
+} // namespace
+
+TEST_CASE("LinearScan.low16ConstraintIsHonoured")
+{
+    // P5b D26: an operand of a row without an EVEX form (vptest) takes one of the first sixteen registers,
+    // never xmm16 to xmm31, on a file of one register inside RegisterSubset::Low16 (f0) and one past it
+    // (f16).
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    SECTION("preferred or not, the upper register never reaches the operand")
+    {
+        // A value read only by the test, on a file that prefers f16: it takes f0 from its definition.
+        auto const target = isoline::compiler::machine::testing::BasicFakeTarget<UpperThenLowFile> {};
+        auto test = uint32_t { 0 };
+        auto value = VirtualRegister {};
+        auto const allocation = allocateAndCheck(
+            [&](Builder& b) {
+                auto& f = b.function();
+                auto const block = f.createBlock(Hotness::Normal);
+                value = b.floating();
+                b.constantFloat(block, value, 1);
+                test = b.testFloat(block, value);
+                auto const result = b.general();
+                b.constant(block, result);
+                b.ret(block, result);
+            },
+            memory,
+            target);
+        CHECK(nameOf(allocation.after, test, 0).number == 0);
+        CHECK(nameOf(allocation.after, 0, 0).number == 0); // defined there: no copy
+        CHECK(allMoves(allocation.after).empty());
+    }
+    SECTION("a value that lives high is copied into a low register at the use")
+    {
+        // a takes f0 and lives past the test; b, defined while a holds f0, lives in f16 until the gap before
+        // the test, where it is copied into f0 (a leaving it for its slot), as a fixed operand's value is.
+        auto const target = isoline::compiler::machine::testing::BasicFakeTarget<LowThenUpperFile> {};
+        auto test = uint32_t { 0 };
+        auto definition = uint32_t { 0 };
+        auto const allocation = allocateAndCheck(
+            [&](Builder& b) {
+                auto& f = b.function();
+                auto const block = f.createBlock(Hotness::Normal);
+                auto const a = b.floating();
+                b.constantFloat(block, a, 1);
+                auto const value = b.floating();
+                definition = b.constantFloat(block, value, 2);
+                b.constant(block, b.general(), 3);
+                test = b.testFloat(block, value);
+                b.copyFloat(block, b.floating(), a);
+                auto const result = b.general();
+                b.constant(block, result);
+                b.ret(block, result);
+            },
+            memory,
+            target);
+        CHECK(nameOf(allocation.after, definition, 0).physicalRegister() == UpperFloat);
+        CHECK(nameOf(allocation.after, test, 0).number < 16);
+        auto const intoLow = std::ranges::count_if(allocation.after.movesBefore(test), [](Move const& move) {
+            return move.from.kind == LocationKind::Register && move.from.physicalRegister() == UpperFloat
+                   && move.to.kind == LocationKind::Register && move.to.physicalRegister().number < 16;
+        });
+        CHECK(intoLow == 1);
+    }
+    SECTION("the verifier refuses the upper register at the operand")
+    {
+        // The allocation's check, by the machine verifier: the test naming f16 breaks its row.
+        auto const target = isoline::compiler::machine::testing::BasicFakeTarget<LowThenUpperFile> {};
+        auto function = MachineFunction { memory };
+        auto const block = function.createBlock(Hotness::Normal);
+        auto const operand = std::to_array<MachineOperand>({ physical(UpperFloat, OperandRole::Use) });
+        std::ignore = function.append(block, opcodeOf(FakeOpcode::TestFloat), operand);
+        CHECK_FALSE(isoline::compiler::machine::verifyAllocatedMachineFunction(function, target).has_value());
+        auto const low = std::to_array<MachineOperand>(
+            { physical(isoline::compiler::machine::testing::FakeFloatRegisters[0], OperandRole::Use) });
+        auto lowFunction = MachineFunction { memory };
+        std::ignore = lowFunction.append(
+            lowFunction.createBlock(Hotness::Normal), opcodeOf(FakeOpcode::TestFloat), low);
+        CHECK(isoline::compiler::machine::verifyAllocatedMachineFunction(lowFunction, target).has_value());
+    }
+}
+
+TEST_CASE("LinearScan.eachChildMeetsItsOwnSubsetUses")
+{
+    // P5b D26: a value read by two vptests, evicted before them by two values defined after it and read
+    // first, on a file of f0 inside RegisterSubset::Low16 and f16 past it. Each window of the value is held
+    // to the narrow uses up to its own end, the later test's being its later window's: both tests read f0.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto const target = isoline::compiler::machine::testing::BasicFakeTarget<LowThenUpperFile> {};
+    auto first = uint32_t { 0 };
+    auto second = uint32_t { 0 };
+    auto const allocation = allocateAndCheck(
+        [&](Builder& b) {
+            auto& f = b.function();
+            auto const block = f.createBlock(Hotness::Normal);
+            auto const value = b.floating();
+            b.constantFloat(block, value, 1);
+            auto const left = b.floating();
+            b.constantFloat(block, left, 2);
+            auto const right = b.floating();
+            b.constantFloat(block, right, 3);
+            std::ignore = b.testFloat(block, left);
+            std::ignore = b.testFloat(block, right);
+            first = b.testFloat(block, value);
+            second = b.testFloat(block, value);
+            auto const result = b.general();
+            b.constant(block, result);
+            b.ret(block, result);
+        },
+        memory,
+        target);
+    CHECK(nameOf(allocation.after, first, 0).number == 0);
+    CHECK(nameOf(allocation.after, second, 0).number == 0);
 }

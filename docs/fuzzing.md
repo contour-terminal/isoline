@@ -7,7 +7,7 @@ the module generator works inside.
 **The rule for local campaigns: no fuzzing on the owner's machines between 22:00 and 08:00.** A smoke run of a
 minute is fine at any hour; a campaign is not. Run campaigns niced (`nice -n 19`), and one at a time.
 
-## The seven tools
+## The eight tools
 
 Every tool prints its own usage with `-h` or `--help`, and exits with status 2 on an option it does not know.
 
@@ -16,8 +16,9 @@ Every tool prints its own usage with `-h` or `--help`, and exits with status 2 o
 | `isoline_differential_fuzzer` | A fuzz target: runs a generated module on every engine and compares them |
 | `isoline_load_fuzzer` | A fuzz target: decodes, validates and lowers a binary module |
 | `isoline_text_fuzzer` | A fuzz target: compiles the text format, then lowers what compiles |
-| `isoline_compile_fuzzer` | A fuzz target: compiles a generated or raw module for x86-64, running nothing |
+| `isoline_compile_fuzzer` | A fuzz target: compiles a generated or raw module for x86-64 or arm64, running nothing |
 | `isoline_disassembler_fuzzer` | A fuzz target: disassembles x86-64 machine code and dumps it as assembly |
+| `isoline_threads_fuzzer` | A fuzz target: runs a generated program of several agents sharing one memory on every engine |
 | `isoline-fuzz-seeds` | Writes the load and text targets' generated seeds |
 | `isoline-fuzz-module` | Turns a differential input into the module it generates: a regression |
 
@@ -41,12 +42,44 @@ observables exactly, in this order (`ObservationFields`, `tests/differential/REA
 The first difference is a finding. It also checks the instantiation, and a generated module that does not
 validate is a finding against the generator (participant `generator`, field `validation`).
 
+*One instance at a time.* The target instantiates one generated module per store, whose imports are the
+recording host's functions: no call it makes crosses into another instance, so a callee's context load
+(the dispatch rows', P5b Decision D7) and a caller's reload after a call into another instance are not
+fuzzed. A property test stands in for a linked-pair target until one exists
+(`Differential.crossInstanceTailCallsAgree`, `tests/differential/CrossInstance.cpp`): random pairs of a
+provider and a consumer that imports its functions and table reach it by `return_call`,
+`return_call_indirect` through either instance's table, `return_call_ref` and `call_ref` of an import's
+reference, every callee and caller reading its own instance's global and memory, and every engine of the
+host agrees in both lanes call by call and on both instances' state. Its seed count is a row of
+`SeedCountTable`, which `ISOLINE_CROSS_INSTANCE_SEEDS` names: `unit` (48 pairs) in the unit run, `differential`
+(2'000) in the `isoline_differential_cross_instance` entry of the `differential` label, which CI's differential
+job and the nightly run.
+
 *Lanes.* A lane is an execution mode, and how its modules are generated (`DifferentialLanes`). Both are
 active. Lane 1, `deterministic`, generates with `NanPolicy::Raw`, in the harness's mode or the compiled one (the
 seed's high half picks), and compares every observable exactly. Lane 2, `production`, where the compiled engine
 leaves a NaN as the CPU made it, generates in the compiled mode with `NanPolicy::Canonicalize`, and so compares
-exactly too. On any other module, the corpus's, lane 2 tolerates a difference solely in NaN-valued float
-results, globals and memory words (`Comparison.hpp`'s `LaneRules`). A compiled participant that refuses a
+exactly too. The generated corpus keeps the same contract: lane 2 replays each seed's canonical twin
+(`<seed>.canonical.wasm`: the module with each NaN result canonicalized, nothing else changed), never the raw
+module, which lane 1 replays with its signalling NaNs, because a CPU-made NaN is any
+arithmetic NaN by the text, and once its bits reach an integer (a reinterpret, an `extract_lane`, a `bitmask`)
+the [2026-12-09 ruling](design/rulings/p5b/2026-12-09-lane-2-vector-nan-lanes-need-a-canonical-reference.md)
+compares that integer exactly, so a right difference would read as a finding (`tests/differential/README.md`).
+On any other module, a spec binary or a regression recorded `arbitrary`, lane 2 tolerates a difference solely
+in NaN-valued float results, globals and memory words (`Comparison.hpp`'s `LaneRules`); a vector result or global only in lanes that
+are NaNs on both sides, and a canonical NaN (of either sign) in the reference's, under the f32x4 or the f64x2 view:
+an integer lane that only reads as a NaN is compared exactly. `NanPolicy::Canonicalize` covers vectors too: a
+vector operation that may make a NaN is canonicalized at once, in its own lanes' view. A relaxed SIMD operator
+may give any of a few results, which `numerics/RelaxedResults.hpp` numbers, each with the parameter of the
+wg-3.0 text it is a result of and its value, or none. The text's deterministic profile is
+`RelaxedChoicePolicy::deterministic()`, every parameter at 0 (unfused `madd`, saturating signed dot products):
+numerics' kernels compute it, so the interpreter does in both modes and the reference does by default, and lane 1
+compares them exactly. Choice 0 is the spec's reference interpreter's and Wasmtime's deterministic profile
+(`RelaxedChoicePolicy::wasmtimeDeterministic()`), and `checkNormative()` holds a production policy to results of
+the text, each parameter at one value. Lane 2 compares a production lowering on any operands against the reference
+at that lowering's choices (`referenceParticipant(RelaxedChoicePolicy)`, once compiled code has relaxed rows),
+and `RelaxedOperands::Unambiguous` generates only operands every choice agrees on, for a participant whose
+choices are not Isoline's. A compiled participant that refuses a
 feature it defers makes a run `Inconclusive`, never a pass of a finding. `ISOLINE_FUZZ_LANE=deterministic` or
 `ISOLINE_FUZZ_LANE=production` runs that one lane; unset, every active lane runs. The fuzzer's first line says
 which.
@@ -63,7 +96,7 @@ not linear in its source shows as a timeout.
 
 **`isoline_compile_fuzzer`.** Its first byte is a set of flags: bit 0 takes the rest as a raw module, else as
 the generator's entropy (within the compiled engine's features); bit 1 compiles for Deterministic mode; bit 2
-with every CPU feature; bit 3 generates with canonicalized NaNs. It compiles through the compiler alone, so it
+with every CPU feature; bit 3 generates with canonicalized NaNs; bit 4 compiles for arm64 rather than x86-64. It compiles through the compiler alone, so it
 fuzzes on every host. A crash or an assertion is a finding, and so is a generated module the compiler refuses,
 or a raw one refused for a compiler bug (`RawCompileFindings`). A compile past the RSS limit or the timeout is
 one too.
@@ -72,6 +105,53 @@ one too.
 as one function's assembly: the disassembler meets truncated and hostile bytes in a dump of any code. A read
 past the bytes is AddressSanitizer's finding; an instruction longer than its bytes or 15, or one without a text,
 is the target's.
+
+### The object loader's target
+
+**`isoline_object_fuzzer`** is not among the eight tools: it has the component targets' mains and no row in
+`FuzzTools`. It fuzzes the loader of a precompiled object (spec D5, D7), in modes picked by an input's first
+byte; the rest of the input is that mode's. Each mode is a row of `objectModes()` in
+`tests/fuzz/ObjectFuzzTargets.cpp`, so adding one is adding a row.
+
+| Byte | Mode | What it does with the rest |
+|---|---|---|
+| 0 | `verify-object` | `verifyObject()` under a fixed key: the path before the MAC, which reads fixed offsets only. A mutated seed fails the MAC, so this mode finds the reads that come before it; an object that does verify must not be torn and must fit its limits |
+| 1 | `load-precompiled` | The rest as an envelope (`acceptFromTrustedChannel()`, no MAC) whose identity is spliced to the compiled engine's own (the build identity is the running build's by sealing), re-sealed with the fixed key and loaded through the `loadPrecompiled()` overloads on a recording, non-executing code memory (a MAC-valid object's instructions are trusted, D5; the fuzzer copies them and never runs them). The object is loaded through one of the two overloads (alternating with a bit of the input), after the sealed view and the parsed view of the re-sealed object are compared field by field. An input whose re-sealing would exceed the object limits is no object here. A host that runs no compiled code does nothing here. Oracles: the two views agree, a refusal seals nothing, a load seals |
+| 2 | `decode-payload` | `decodePayload()` as a payload alone, then `checkStructure()` of what decodes, against a fixed validated module (the first of `Modules`) |
+
+The seeds are not committed. `tests/fuzz/make-object-corpus.py` writes them into `out/corpus/object/`, from two
+sources, both sealed under `cache::testing::fixedSealingKey()`, which is the fuzzer's key:
+
+- `isoline-object-seeds`: the sealed objects (mode 0) and bare payloads (mode 2) of three sample modules, for
+  x86-64 **and** arm64 System V in Deterministic mode (the compiler cross-compiles either on any host, so the
+  arm64 seeds need no cross tree), and, on a host that runs compiled code, the engine's own envelopes (mode 1).
+  Mode 2 decodes every payload under both architectures' configurations.
+- `isoline_spec_runner --write-objects`: the objects of thirteen spec files' modules, each written as a mode-0 and
+  a mode-1 input. (Built by `clang-fuzz`; left out with a notice when the runner is absent.)
+
+`isoline-object-seeds stats <path>...` runs mode 1 on the mode-1 files of a corpus and prints how far they got:
+refused as no object, refused by `loadPrecompiled()`, loaded, and how many reached `checkStructure()`, with the refusals counted by reason (named by `PrecompiledRefusalTable`).
+
+The target ships libFuzzer's custom mutator (`ObjectFuzzerMutator.cpp`, `mutateObjectInput()`): a mode-1 input that is
+an envelope keeps its envelope and has one payload section's body mutated (the size is never larger unless the
+mutation is one of the growing ones, and mostly unchanged, so counts and offsets still agree), or, one mutation in
+four, the core module's bytes mutated with the source's and the payload's module hash recomputed, so that the loader
+checks code against a module other than the one it was compiled from. It is sealed again under the fixed key, so the
+mutant is still an object; a mutant that would seal beyond the object limits or the caller's size is mutated plainly
+instead. One mutation in 16 is
+a plain byte mutation of the whole input, which keeps the envelope parser covered; other modes are mutated as before.
+
+```sh
+cmake --build --preset clang-fuzz --target isoline_object_fuzzer isoline-object-seeds isoline_spec_runner
+tests/fuzz/make-object-corpus.py out/clang-fuzz out/corpus/object
+mkdir -p out/fuzz/object
+out/clang-fuzz/tests/fuzz/isoline_object_fuzzer -max_total_time=60 -rss_limit_mb=4096 -max_len=1048576 \
+    -timeout=10 -print_final_stats=1 out/fuzz/object tests/fuzz/regressions/object out/corpus/object
+```
+
+The CTest `object-fuzzer-smoke` (label `fuzz`, every `ISOLINE_FUZZING` preset: `clang-fuzz` and `clang-fuzz-asan`) is that run (in its own `fuzz/object-smoke` under the build tree, emptied before each run, so it starts from the seeds alone), and must exit 0. In every other
+preset `isoline_object_fuzzer.replay` replays `tests/fuzz/regressions/object/` (empty until a finding
+lands there) and the seed writer's objects (`isoline_object_fuzzer.seeds`), and fails if it replays nothing; a finding is committed there and becomes a unit test in the file of the task that owns the code.
 
 ## Building
 
@@ -91,6 +171,108 @@ each file you name, and every file of each directory you name, and exits with 1 
 how a finding replays in an ordinary build (`out/clang-asan/tests/fuzz/isoline_load_fuzzer crash-…`), and how
 the unit run replays the committed inputs (`<target>.replay`).
 
+**`isoline_threads_fuzzer`.** It splits each input as the differential target does: an 8-byte seed, then
+entropy. From the entropy, `generateThreadsModule()` (`tests/fuzz/ThreadsGenerator.hpp`) builds a program of
+one to four agents, each a store of its own that instantiates the same module and calls its `agent` export
+with its index; the stores share one memory of one to four pages. The bodies race on it with plain accesses,
+atomics (mostly aligned), `wait` and `notify`, and grows interleaved with accesses to the pages they add. Each
+agent returns a digest of each kind of value it saw (`AgentResult`). The program runs on the reference
+interpreter, on the interpreter under each dispatch and on the compiled engine under each CPU feature set the
+host has (`threadsParticipants()`: on arm64 with LSE also without it), in each of three lanes
+(`ThreadsLanes`):
+
+- `t1` serializes the agents under the interleaving scheduler of the seed, whose clock is virtual, and
+  compares everything exactly: each agent's trap and digests, its steps, the memory's pages and bytes. Its
+  programs come in three shapes (the seed's high half picks): unrestricted, weighted to growing the memory
+  while an agent is parked, and race-free.
+- `t2` runs race-free programs on real threads, production code with no observer, and compares only what no
+  schedule changes: the traps, the plain values, the memory. A race-free program keeps each agent's plain
+  accesses in its own region, makes only commutative read-modify-writes on cells of one operation each, waits
+  only in barriers whose timeout is infinite, and drops every schedule-dependent value. Where
+  `ISOLINE_WASMTIME_THREADS_RUNNER` names Wasmtime's runner process (built in Release configurations only), it
+  compares Wasmtime too. A runner killed (past its deadline and grace of CPU time, or past the wall-clock
+  backstop) is run once more with four times that CPU budget, as `t2s` does with Wasmtime below
+  (`stat::wasmtime_threads_runner_reruns` counts these reruns).
+- `t2s` runs one agent with the unrestricted generator on production code, and compares everything exactly;
+  where `ISOLINE_WASMTIME` names Wasmtime, its results and traps too. A Wasmtime process is judged by its CPU
+  time (`ProcessRunner`, isoline#113): it is killed once it used its own 2 s timeout and a 3 s grace of CPU
+  time, or once it took 12 s of wall time whatever it used (`ThreadsWasmtimeBackstop`, for a process blocked
+  where no CPU time passes). A process killed is run once more with four times that CPU budget, as a stalled
+  machine is the likelier cause, and that run's answer is compared; killed again, it is a finding. The rerun
+  gets more CPU time, not more wall time: the same 12 s backstop bounds it. The final statistics count these
+  reruns as `stat::wasmtime_oracle_reruns`.
+
+The target takes `-timeout=30`, not the other targets' 10, so that a blocked Wasmtime and its rerun (12 s
+each) end before libFuzzer's timeout does. The bound is per lane: with `ISOLINE_FUZZ_LANE` unset, `t2` and
+`t2s` each run Wasmtime on the same input, and an input that is starved but ends may take that twice.
+
+Each engine's run of an input has a guard (`ThreadsGuard`, `tests/differential/ThreadsRunner.hpp`), so that a
+hang names the engine instead of ending in libFuzzer's anonymous timeout: 2 s of CPU time of the threads the run
+started for its agents (`ThreadsCpuClock`), which only their work spends, for a run that spins, and 25 s of the
+wall clock for a run blocked where no CPU time passes (an
+agent waiting forever for a wake-up that was lost). A run past its budget runs once more with four times it
+(`RunFailureRows`), as the kernel's work for the agents' threads counts too and a loaded machine short of memory
+can charge them seconds of it that are no engine's; a spinning engine strikes the rerun too, and the final
+statistics count these reruns as `stat::threads_engine_reruns`. A run a guard ends for good is that engine's hang (`failure`, `a
+hang: …`), the reference's too, and nothing of it is compared, as where the guard cut the agents off is the
+machine's to decide. A machine that starves the process stretches every run on the wall clock without its
+spending more CPU time: under `SCHED_IDLE`, P21b's local campaign saw runs of a few milliseconds take up to
+19 s, which the 2 s wall-clock deadline the guard was until then cut off and compared, as a divergence in
+`failure` or, both runs cut off, in `memoryDigest`.
+
+`ISOLINE_FUZZ_LANE=t1`, `t2` or `t2s` runs that one lane; unset, every lane runs. Why the lanes compare what
+they do, and the memory model they hold the engines to, is in [threads.md](threads.md#determinism-and-the-lanes).
+
+A run of `t1` in `clang-fuzz-asan` longer than a few minutes takes `ASAN_OPTIONS=malloc_context_size=8`, as
+`fuzz.yml` gives it. ASan keeps every allocation stack it records, and under the interleaving scheduler the
+scheduler allocates with compiled code, at an address new for every module, within 12 frames: at ASan's default
+depth a process passes 2 GB after some two hours.
+
+## The fuzz-target table
+
+Every fuzz target, and every way it is run, is a row of `tests/fuzz/targets.txt` (P15a D1). A row names a run
+configuration: its target, the lane, the engines a differential target compares, the generator's feature set, the
+hosts and build kinds it runs in, its libFuzzer limits and, for a milestone's campaign, its budget. Several rows
+may share a target, which CMake builds once (`tests/fuzz/FuzzTargets.cmake`); the file's header says what each
+column holds. Two smaller tables go with it: `scripts/build-kinds.txt`, each build kind's preset and how it caps a
+process (P15a D2: 12 GiB of address space without a sanitizer, the sanitizer's RSS limit with one, as the capped
+unit tests), and `tests/fuzz/campaign-policy.txt`, how a campaign credits its hours (D3).
+
+`scripts/fuzz-tables.py` reads the three and refuses an unknown value by name; `scripts/fuzz-tables.py check`
+checks them. The workflows read the table through it: `fuzz-tables.py runs --host $(uname -m)` prints the runs
+`fuzz.yml` fuzzes, every row whose `smoke` column is `run` for CI's smoke run, or the rows its `runs` input names
+for a campaign. Two lints (label `lint`) hold the tables against what they describe: `tests/fuzz/targets_test.py`
+(every harness has a row, the rows of one target agree on how it is built, the guard-page rows run unsanitized and
+leave the faults to Isoline, the M-Contour rows compare one engine pair each, the table agrees with
+`FuzzTools.hpp` and with the build presets) and `scripts/build-kinds_test.py`.
+
+A differential row's `participants`, `lane` and `feature-set` reach its target as flags of its command line,
+which libFuzzer warns about, ignores, and passes on to the children of `-fork`; the target reads them at
+initialization (`tests/fuzz/FuzzRowOptions.hpp`), and so does its replay main, so that a finding replays as its row
+ran it:
+
+- `-isoline_participants=reference,interpreter` compares the reference interpreter with the interpreter under each
+  dispatch alone; `compiled-explicit` is the compiled engine with explicit bounds checks, `compiled-guard` the
+  compiled engine on guard pages (which brings its exact peer, `compiled-explicit`, that it is compared with bit for
+  bit), `compiled-typed` the compiled engine called by its typed entries, and `every` every engine of the target, as without the flag. The reference comes first.
+- `-isoline_lane=deterministic|production` runs that lane alone, as `ISOLINE_FUZZ_LANE` does (when both are given,
+  they must agree).
+- `-isoline_features=m-contour` generates every module within the compiled engine's features
+  (`GeneratorMode::Compiled`), which every engine runs; `full`, the default, each lane's own generator modes.
+
+An unknown value, or a participant the build or host cannot run (the compiled engine on a host without a code
+generator, guard pages under a sanitizer or outside the guard-page target), refuses the run at initialization,
+naming it: a row never runs with fewer engines than it names. Every other target refuses the flags.
+
+`isoline_canary_crash_fuzzer` (`CanaryCrashFuzzer.cpp`, row `canary`) is no campaign's: it crashes on an input that
+starts with `ISOLINE-CANARY-1` (`tests/fuzz/seeds/canary/marker`), printing the marker in hex and in Base64 as
+libFuzzer prints a short input, so that the campaign workflow's custody check (P15a Task 4) always has a crash to
+look for in what a run leaves. Its replay passes when it reports the marker.
+
+Adding a target is adding its source and a row; adding a run of a target is adding a row. The M-Contour rows
+(milestone `m-contour`, one engine pair and one lane each, 50 CPU-hours per row: 100 per engine pair, spec §2) are
+the gate P9 waits for; they are no smoke rows, as the every-engine rows the smoke run fuzzes compare what they do.
+
 ## Seeds and committed inputs
 
 A run starts from directories of inputs. libFuzzer adds what it finds to the first one, its corpus, and only
@@ -107,11 +289,14 @@ reads the others.
   out/clang-fuzz-asan/tests/fuzz/isoline-fuzz-seeds text out/fuzz/seeds/text 262144
   ```
 
-  The differential target needs no seeds: any bytes generate a module.
-- `isoline-fuzz-module <input> <directory>` writes the module a differential input generates, as
-  `<directory>/<seed>.wasm`. That is the form of `tests/differential/regressions/`, which
-  `isoline-differential-replay <module> <seed>` replays and `CorpusReplay.everyRegressionAgrees` keeps
-  checking. It never overwrites a file.
+  The differential and threads targets need no seeds: any bytes generate a module.
+- `isoline-fuzz-module <input> <directory> [deterministic|production [explicit|guard-pages]]` writes the
+  module a differential input generates in the lane for the engine set (the guard-page target's:
+  `guard-pages`), as `<directory>/<seed>.wasm`. That is the form of `tests/differential/regressions/`, which
+  `isoline-differential-replay <module> <seed>` replays (`--engines guard-pages` for a guard-page finding,
+  within the limits the fuzzer ran it with) and `CorpusReplay.everyRegressionAgrees` keeps checking. It never
+  overwrites a file. Minimize a finding with `tests/fuzz/shrink-predicate.py` (its docstring has the command
+  line; `ISOLINE_ENGINES=guard-pages` for a guard-page finding).
 
 `out/` is never committed. Use this layout:
 
@@ -119,6 +304,7 @@ reads the others.
 |---|---|
 | `out/fuzz/<target>/` | The run's corpus, which grows as it finds coverage; keep it between runs to resume |
 | `out/fuzz/seeds/<target>/` | Generated seeds |
+| `out/corpus/object/` | The object target's seeds (`tests/fuzz/make-object-corpus.py`) |
 | `out/fuzz/<target>-findings/` | `-artifact_prefix`: where libFuzzer writes `crash-`, `timeout-`, `oom-` and `slow-unit-` files |
 
 ## A smoke run
@@ -136,6 +322,13 @@ $B/isoline_text_fuzzer -max_total_time=60 -max_len=262144 -timeout=10 -print_fin
     out/fuzz/text tests/fuzz/regressions/text out/fuzz/seeds/text
 ```
 
+Each threads lane has a smoke CTest in a `clang-fuzz-asan` (or `clang-fuzz`) tree, label `fuzz-smoke`, which no
+test preset selects; `ISOLINE_FUZZ_SMOKE_SECONDS` (60 by default) is each run's length:
+
+```sh
+ctest --test-dir out/clang-fuzz-asan -L fuzz-smoke --output-on-failure
+```
+
 Ctrl+C (SIGINT) or SIGTERM stops a run at any time with exit status 72, and with libFuzzer's final statistics
 when `-print_final_stats=1` is given. The stop waits for the input that runs to end, which is at most
 `-timeout` seconds: give `-timeout` always, as libFuzzer's default is 1200 s. A second Ctrl+C stops the run at
@@ -151,6 +344,7 @@ finding. They are the project's policy:
 | Lane | Budget |
 |---|---|
 | Differential, each active lane (today: `deterministic`) | ≥ 8 CPU-hours, of which ≥ 2 under `clang-fuzz-asan` |
+| Threads, each lane (`t1`, `t2`, `t2s`) | P21a's campaign: ≥ 100 CPU-hours each for `t1` and for `t2`/`t2s` against Wasmtime, plus 25 of `t2` under `clang-tsan` |
 | Load | 1 CPU-hour |
 | Text | none beyond CI's smoke run |
 
@@ -170,6 +364,36 @@ ISOLINE_FUZZ_LANE=deterministic nice -n 19 $B/isoline_differential_fuzzer -fork=
 Run 2 of the 8 hours with `out/clang-fuzz-asan` in place of `out/clang-fuzz`. Note the hours and the corpus
 sizes where the change is reviewed.
 
+CI's `linux-clang-fuzz-smoke` job (`.github/workflows/fuzz.yml`) runs each target and active lane for five minutes
+under `clang-fuzz-asan`, on x86-64 and on arm64, where the differential target's compiled participant is arm64's
+code. A campaign on a CI runner dispatches the same workflow with hours per process and several processes per run,
+sharing each run's corpus: `gh workflow run fuzz.yml -f runner=ubuntu-24.04-arm -f runs=differential -f
+seconds=7200 -f processes=4` is eight CPU-hours of lane 1 on arm64's four cores, and
+`runs=differential-production` the same of lane 2; `differential-guard` and `differential-guard-production` are
+the guard-page target's lanes, on either architecture, without a sanitizer (spec §7); `threads-t1`, `threads-t2`
+and `threads-t2s` the threads target's, with the pinned Wasmtime as `t2s`'s oracle: one row each of the fuzz-target
+table ([below](#the-fuzz-target-table)), under `clang-fuzz-asan`, `-max_len=4096`, the row's lane passed as `ISOLINE_FUZZ_LANE`, each with a
+corpus of its own and the `threads` seeds and regressions. The 25 CPU-hours of `t2` under ThreadSanitizer that
+P21a's campaign asks for are no row of it. A push of a branch `fuzz/<anything>/<run>` starts the same campaign, on
+arm64, before the workflow reaches the default branch, where a dispatch needs it: `git push origin
+HEAD:fuzz/p6/differential-guard` is eight CPU-hours of that run.
+
+A dispatched campaign can force an x86-64 tier with `-f cap=<cap>`: every process of the job runs under
+`ISOLINE_CPU_FEATURE_CAP`, a row of `CpuFeatureCapTable` (`baseline`, `ssse3`, `sse4.1`, `sse4.2`, `avx2`, `avx512`,
+`avx512-full`; `src/isoline/execution/CpuFeatureCap.hpp`), and selects its code by the CPU within that cap; `none`,
+the default, runs the runner's own CPU. The fuzz presets build with `ISOLINE_TESTING`, so their trees read the cap.
+A cap only masks features, so on a CPU below it the probe would quietly report the CPU's own tier. Before it fuzzes,
+the job therefore runs `isoline-fuzz-cpu` (`tests/fuzz/CheckCpuCap.cpp`), which prints the CPU's features, the
+highest cap they reach, the cap and the features in force, and fails the job when the cap is above the CPU (`avx512`
+on a runner without AVX-512), is an x86-64 tier on arm64, or is not in force. What it prints goes into the log, the
+job's summary and the artifact (`cpu.txt`), whose name ends in `-cap-<cap>`: the campaign's record counts its hours
+by tier from them. P5b's D21 and D27 split lane 1's 100 CPU-hours into 40 at AVX-512, 30 at AVX2, 15 at SSE4.1 and
+15 at SSE2, and lane 2's into 50 at AVX-512 and 50 at AVX2. Lane 1's 15 hours at SSE4.1, for instance, are one run of
+`gh workflow run fuzz.yml -f runner=ubuntu-24.04 -f runs=differential -f seconds=13500 -f processes=4 -f cap=sse4.1`
+(4 × 13'500 s); `baseline` is SSE2, and `avx512-full` the AVX-512 tier. Hosted
+x86-64 runners mostly lack AVX-512, so a run capped there at `avx512` or `avx512-full` fails at the check on most of
+them rather than counting AVX2 hours as AVX-512 ones.
+
 - **`-fork=N`, not `-jobs`.** `-fork=N` fuzzes in N child processes, shares one corpus, and stops them all on
   Ctrl+C. `-jobs=J -workers=W` runs J separate runs, W at a time, each with its own log (`fuzz-<n>.log` in the
   working directory). Its parent ignores Ctrl+C while a job runs, so a job that Ctrl+C stops is replaced by the
@@ -188,7 +412,7 @@ These lines are from real runs. Each section shows what one fuzzer printed for a
 ### The start
 
 ```text
-isoline_differential_fuzzer: comparing every engine against the reference interpreter in every active lane (deterministic and production)
+isoline_differential_fuzzer: comparing against the reference interpreter: every engine of the build in every active lane (deterministic and production), modules of feature set full
 INFO: Running with entropic power schedule (0xFF, 100).
 INFO: Seed: 4061222197
 INFO: Loaded 1 modules   (71430 inline 8-bit counters): 71430 [0xea1d18, 0xeb341e),
@@ -385,6 +609,9 @@ A file name instead of a directory runs that input once and exits. Then decide w
   observation modes, shares a quarter of `FuzzTimeoutSeconds` (10) at the plain build's measured speed, over
   the build's `BuildCosts` factor (ASan's is 8). So a differential timeout is work that no step charges, a
   hang or a cost a poll does not account for, and a finding: fix the engine or the charge, not the budget.
+  Work no step can charge, as compiling and lowering each function the module defines, is bounded in the
+  generator instead: `budgetedFunctions()` caps the extra functions at what fits the same share on the
+  slowest runner (`timeout-wide-functions-production.bin`).
   When the input's work is legal and a factor is just wrong for a new runner or build, measure it and correct
   that row. An out-of-memory within the other limits (`FuzzLimits` in `tests/differential/Observation.hpp`: a
   million stack values, 64 MiB per memory, eight nested invocations), or one that only ASan's quarantine
@@ -409,20 +636,84 @@ Every finding becomes a committed input and a unit test in the task that owns th
 - The input goes to `tests/fuzz/regressions/<target>/`, under a name that says what it is (for example,
   `timeout-reentry-fanout.bin`). `FuzzRegressions.everyInputPasses` and `<target>.replay` replay it in every
   unit run, and every later run starts from it.
+- An input of the `differential` or `compile` target names its feature set: an `input <target>/<file> <set>` line
+  in `tests/fuzz/regressions/pinned-features.txt` (below), the set the fuzzer drew from where it was found.
+  `FuzzRegressions.everyInputPasses` fails for an input of those targets without one.
 - A divergence's module goes to `tests/differential/regressions/` too:
   `isoline-fuzz-module crash-… tests/differential/regressions` (or the shrunk `<seed>.wasm`), which
   `CorpusReplay.everyRegressionAgrees` keeps checking on every engine.
 - The unit test that pins the fix goes with the code it fixes.
 
+## Pinned feature sets
+
+The generator's `GeneratorMode::Compiled` draws from `GeneratorLimits::compiledFeatures`. The live fuzzer's is
+`CompiledGeneratorFeatures` (`tests/fuzz/ModuleGenerator.hpp`): `GeneratorFeatures` without every row of
+`compiler::CompilerFeatureTable` that is not `Compiled`. So each row's flip grows the candidates, and the same
+entropy generates another module: a drift no test could tell from a generator regression. Every generated input the
+repository pins therefore names the set it was pinned under, and no flip changes it:
+
+- A digest test generates within a constant of its own, spelled out: `ModuleGenerator.rareEdgesGenerateAsBefore`
+  within `RareEdgesFeatures` (P5's compiled features, `P5CompiledGeneratorFeatures`).
+- A committed input of a target that replays through the generator (`differential`, `compile`) names its set in
+  `tests/fuzz/regressions/pinned-features.txt`, beside the target directories rather than in one, which libFuzzer
+  would read as an input. `set <name> <feature>…` names a set by `FeatureTable`'s names, and
+  `input <target>/<file> <set>` pins an input to a set defined above it. The unit replay
+  (`FuzzRegressions.everyInputPasses`) and the tests that read one input (`DifferentialFuzzer.boundsTheWideFunctionTail`)
+  generate within it. A new input names the live `CompiledGeneratorFeatures` of the commit it was found on, with a
+  new `set` line when none spells it.
+- A campaign, a smoke run and `<target>.replay` start from the same inputs as corpus, under the live set: they fuzz
+  what the compiler offers now.
+
+`ModuleGenerator.pinnedFeaturesIgnoreTableFlips` makes each of P5b's gate flips (`TailCall`,
+`TypedFunctionReferences`, `WideArithmetic`, `ExceptionHandling`, `Simd` with `RelaxedSimd`) in a test-local copy of
+the table: the live set it yields changes the pinned digest, which is what the digest test would do if it read the
+table again; the pinned set keeps it.
+
+## Guard pages
+
+`isoline_differential_guard_fuzzer` is the differential target built with `ISOLINE_FUZZ_GUARD_PAGES`
+(`DifferentialFuzzer.cpp`). It runs `everyEngineWithGuardPages()` (`DifferentialRunner.hpp`): every engine,
+and the compiled engine on guard pages (spec §7) on each `MemoryLayoutTable` row, its code registered with
+the process's fault handler, which the target installs at initialization. Its modules are generated with
+`AccessEdges::Biased` (`ModuleGenerator.hpp`): half the addresses an edge seed (the last in-bounds index, one
+straddling the end, the end, the top of the address space, an i32 wrapped from an i64 whose upper word is not
+zero), a quarter of the static offsets the guard's (guard − size, guard), so that the faults and the explicit
+checks the layout leaves are both reached. `AccessEdges::Rare`, every other target's, generates what it did
+before (`ModuleGenerator.rareEdgesGenerateAsBefore`), so the committed inputs keep their modules, each within its
+pinned feature set ("Pinned feature sets").
+
+It runs without a sanitizer (P7 Decision "Sanitizers coexist by mode"): CMake builds it only where
+`ISOLINE_SANITIZE` is empty, in `clang-fuzz` and in the replay builds, and libFuzzer runs it with
+`-handle_segv=0 -handle_bus=0`, so that its own handler leaves the guests' faults to Isoline's, which chains
+every other fault to the default action, a crash libFuzzer reports as one. It writes no crash file for it,
+though: a fault Isoline's handler chains kills the process outside libFuzzer's handler. So, with
+`ISOLINE_FUZZ_LAST_INPUT=<file>` set, the differential targets write each input there before running it, and
+CI's smoke job uploads `out/fuzz/differential-guard*` (the lanes' corpora and logs) and every
+`out/fuzz/*-last-input` when it fails: the input that killed the lane is its last input. Installing a handler
+over libFuzzer's instead is ruled out (P7 Decision "Sanitizers coexist by mode"). Its unit cases run apart
+(`[guardpages]`, never under ThreadSanitizer, under AddressSanitizer with `allow_user_segv_handler=1`).
+
+```sh
+cmake --preset clang-fuzz && cmake --build --preset clang-fuzz --target isoline_differential_guard_fuzzer
+mkdir -p out/fuzz/differential-guard
+ISOLINE_FUZZ_LANE=deterministic out/clang-fuzz/tests/fuzz/isoline_differential_guard_fuzzer \
+    -handle_segv=0 -handle_bus=0 -max_total_time=300 -rss_limit_mb=2048 -timeout=10 -max_len=8192 \
+    out/fuzz/differential-guard tests/fuzz/regressions/differential
+```
+
 ## CI
 
-The `linux-clang-fuzz-smoke` job (`.github/workflows/build.yml`) builds `clang-fuzz-asan` on every push. It
-writes the generated seeds, adds the spec suite's binaries to the load seeds, and runs each target and active
-lane for five minutes side by side. The runs start from the committed inputs, the seeds and, for the text
-target, `tests/differential/edges`. A finding fails the job, and its files and logs are uploaded as the
-`fuzz-findings` artifact: download it, and triage as above. The job's run table holds each target's
-`-max_len` (8192 for the differential target, 262144 for load and text), the same values as each target's
-`-h`.
+The `linux-clang-fuzz-smoke` job (`.github/workflows/build.yml`) runs every smoke row of the fuzz-target table for
+five minutes, on x86-64 and on arm64, in two parts side by side split by build tree (the workflow's `trees`
+input), each well inside the hour one job of all four trees outgrew. The `libFuzzer + ASan` part builds
+`clang-fuzz-asan`, writes the generated seeds, adds the spec suite's binaries to the load seeds, and runs each
+target and active lane under it (the threads target once per lane, with the pinned Wasmtime as its `t2s`
+oracle). The `guard pages + TSan` part runs the guard-page target in each lane under `clang-fuzz` and lane `t2`
+under `clang-fuzz-tsan`, then replays what the guard-page lanes grew under `clang-release`. The runs start from
+the committed inputs, the seeds and, for the text target, `tests/differential/edges`. A finding fails the job,
+and its files and logs are uploaded as a `fuzz-findings-<runner>-<trees>` artifact: download it, and triage as
+above. The table holds each target's `-max_len` (8192 for the differential target, 4096 for threads, 262144
+for load and text), the same values as each target's `-h`.
 
 The unit run of every other build replays the committed inputs through each target's replay main, and
-`isoline_fuzz_tools_test` runs the seven tools with `-h`, an unknown option and Ctrl+C.
+`isoline_fuzz_tools_test` runs the eight tools with `-h`, an unknown option and Ctrl+C.

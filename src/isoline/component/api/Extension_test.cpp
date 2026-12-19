@@ -281,7 +281,7 @@ class ExtensionHost
             Named,
             [this](Borrow<Surface> self,
                    std::vector<uint8_t> bytes) noexcept -> std::expected<void, isoline::api::HostFailure> {
-                auto* const object = surfaces.find(self.rep());
+                auto* const object = surfaces.find(self.hostRep());
                 if (object == nullptr)
                     return std::unexpected { hostFailure(HostError::UnknownSurface) };
                 object->bytes.insert(object->bytes.end(), bytes.begin(), bytes.end());
@@ -339,7 +339,7 @@ class ExtensionHost
                                    Named,
                                    [this](HostComponentContext& context, Own<Surface> presented) noexcept
                                        -> std::expected<void, isoline::api::HostFailure> {
-                                       if (auto const* const object = surfaces.find(presented.rep()))
+                                       if (auto const* const object = surfaces.find(presented.hostRep()))
                                            journal.presented.push_back(object->bytes);
                                        if (_options.present == PresentPolicy::Forget)
                                            return {};
@@ -686,6 +686,19 @@ constexpr auto CallFailureMappings = std::to_array<CallFailureMapping>({
     { .failure = ComponentCallFailure::ResourceExhausted,
       .trap = std::nullopt,
       .error = ExtensionError::Trapped },
+    // The host's own misuse of the loop or of a PendingCall: nothing ran, but the host has no better word.
+    { .failure = ComponentCallFailure::LoopReentered,
+      .trap = std::nullopt,
+      .error = ExtensionError::Trapped },
+    { .failure = ComponentCallFailure::NotResolved, .trap = std::nullopt, .error = ExtensionError::Trapped },
+    // The host cancels only a call it stopped waiting for.
+    { .failure = ComponentCallFailure::Cancelled,
+      .trap = std::nullopt,
+      .error = ExtensionError::DeadlineExceeded },
+    // Its arguments past the store's maxLiveValueBytes, Contour's maxRenderBytes.
+    { .failure = ComponentCallFailure::NoRoomForArguments,
+      .trap = std::nullopt,
+      .error = ExtensionError::OutputTooLarge },
 });
 
 /// What the extension host makes of a failed call: its row's ExtensionError.
@@ -939,7 +952,8 @@ TEST_CASE("Extension.hostOwnedSurface")
         else
         {
             // The forgotten surface holds the one own: the next surface the host would hand out passes the
-            // cap, so the call fails and locks the store down; the store's end destroys the forgotten one.
+            // cap, so the call fails and locks the store down. The lockdown destroys what the guest held
+            // (D13), not this one, which the host holds until its store ends.
             CHECK(hostErrorOf(again) == HostError::OwnRefused);
             CHECK(run.host.journal.refusedOwns == std::vector<TrapCode> { TrapCode::HostOwns });
             CHECK(run.store.isLockedDown());
@@ -1251,7 +1265,7 @@ TEST_CASE("Extension.hostileGuestIsContained", "[memory]")
     SECTION("a guest that keeps every surface")
     {
         // The host's surfaces table holds 64: the guest keeps one per paint, so the 65th paint finds the
-        // table full, and the store's end destroys the 64 the guest kept.
+        // table full, and the lockdown that follows destroys the 64 the guest kept (D13).
         auto run = ExtensionRun { fixture, engine };
         auto instance = run.instance();
         auto exports = exportsOf(instance);
@@ -1262,7 +1276,8 @@ TEST_CASE("Extension.hostileGuestIsContained", "[memory]")
         auto const full = exports.paint(bytesOf("a"));
         CHECK(hostErrorOf(full) == HostError::SurfaceTableFull);
         lockedDown(run, exports);
-        CHECK(run.host.journal.destroyed.empty());
+        // The lockdown destroyed the surfaces the guest held (D13); the restart destroys none again.
+        CHECK(run.host.journal.destroyed.size() == 64);
         run.restart();
         CHECK(run.host.journal.destroyed.size() == 64);
         CHECK(run.host.surfaces.size() == 0);
@@ -1296,6 +1311,7 @@ TEST_CASE("Extension.hostCallBytesCapped")
     auto exports = exportsOf(instance);
     CHECK(valueOf(exports.load(noConfig())) == TitleAndCwd);
     CHECK(valueOf(exports.paint(std::vector<uint8_t>(32 << 10, 'a'))) == Size { .cols = 80, .rows = 1 });
+    auto const destroyedBefore = run.host.journal.destroyed.size();
     auto const painted = exports.paint(std::vector<uint8_t>(80 << 10, 'a'));
     REQUIRE_FALSE(painted.has_value());
     auto const* const trap = std::get_if<Trap>(&painted.error().detail);
@@ -1304,8 +1320,9 @@ TEST_CASE("Extension.hostCallBytesCapped")
     CHECK(trap->message() == "host call arguments exceed the limit of 65536 bytes");
     CHECK(extensionErrorOf(painted.error()) == ExtensionError::OutputTooLarge);
     CHECK(run.store.isLockedDown());
-    // The surface the refused write was for was never written to.
-    CHECK(run.host.surfaces.size() == 1);
+    // The surface the refused write was for, which the guest held, went with the lockdown (D13).
+    CHECK(run.host.journal.destroyed.size() == destroyedBefore + 1);
+    CHECK(run.host.surfaces.size() == 0);
 }
 
 TEST_CASE("Extension.hostCallWithinTheStoresCap")

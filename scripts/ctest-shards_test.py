@@ -65,8 +65,26 @@ class CtestShardsTest(unittest.TestCase):
         for _, members in ctestShards.partition(names, {"a": 3.0, "b": 2.0, "c": 2.0, "d": 1.0}, 2):
             self.assertEqual(members, [name for name in names if name in members])
 
+    def test_entriesSharingAFixtureShareAShard(self):
+        # ctest runs a selected entry's fixture setups wherever it runs: a split group would run them twice.
+        showOnly = {"tests": [
+            {"name": "part.0", "properties": [{"name": "FIXTURES_SETUP", "value": ["cache"]}]},
+            {"name": "other", "properties": [{"name": "LABELS", "value": ["lint"]}]},
+            {"name": "part.1", "properties": [{"name": "FIXTURES_SETUP", "value": ["cache"]}]},
+            {"name": "merge", "properties": [{"name": "FIXTURES_REQUIRED", "value": ["cache", "more"]}]},
+            {"name": "more.setup", "properties": [{"name": "FIXTURES_SETUP", "value": ["more"]}]},
+            {"name": "lone", "properties": [{"name": "FIXTURES_SETUP", "value": ["alone"]}]}]}
+        groups = ctestShards.fixtureGroups(showOnly)
+        self.assertEqual(groups, [["part.0", "part.1", "merge", "more.setup"], ["lone"]])
+        names = ctestShards.testNames(showOnly)
+        times = {"part.0": 50.0, "part.1": 50.0, "merge": 1.0, "other": 60.0, "lone": 40.0}
+        parts = ctestShards.partition(names, times, 3, groups)
+        self.assertEqual(parts, [(101.05, ["part.0", "part.1", "merge", "more.setup"]), (60.0, ["other"]),
+                                 (40.0, ["lone"])])
+
     def test_theLogBecomesTheTable(self):
-        table = ctestShards.formatTimes(ctestShards.measuredTimes([LOG]))
+        table = ctestShards.formatTimes(ctestShards.measuredTimes([LOG]), "asan")
+        self.assertIn("under the asan build", table)
         self.assertEqual(ctestShards.parseTimes(table), {"slow.case.1": 32.11, "broken": 3.53})
         self.assertIn("32.11 slow.case.1\n3.53 broken\n", table)
 
@@ -100,10 +118,54 @@ class CtestShardsTest(unittest.TestCase):
                     ctestShards.main(["shard", "--tests", str(tests), "--times", str(times),
                                       "--shard", "2", "--shards", "2"])
 
-    def test_theCheckedInTableParses(self):
-        table = ctestShards.parseTimes((SCRIPTS / "coverage-test-times.txt").read_text(encoding="utf-8"))
-        self.assertTrue(table)
-        self.assertTrue(all(seconds >= ctestShards.RECORDED_SECONDS for seconds in table.values()))
+    def test_theQuickLaneLeavesOutTheHeavyExecutablesAndTheSlowEntries(self):
+        names = ["isoline_test.Fast.case", "isoline_test.Slow.case", "isoline_hostile.budget",
+                 "isoline_differential_test.spec-seeds.0", "isoline_fuzz_test", "isoline_benchmark_test",
+                 "isoline_test_memory", "isoline_text_memory_test", "isoline_test.MemoryTranslation.case",
+                 "isoline_fuzz_tools_test", "spec.interpreter.i32"]
+        times = {"isoline_test.Slow.case": ctestShards.QUICK_MAX_SECONDS + 1.0,
+                 "isoline_test.Fast.case": ctestShards.QUICK_MAX_SECONDS}
+        kept, leftOut = ctestShards.quickSelection(names, times)
+        # A case named after memory is not a memory-cap run: only the executable's name is matched.
+        self.assertEqual(kept, ["isoline_test.Fast.case", "isoline_test.MemoryTranslation.case",
+                                "isoline_fuzz_tools_test", "spec.interpreter.i32"])
+        self.assertEqual(sorted(kept + leftOut), sorted(names))
+
+    def test_theQuickLaneLeavesOutTheThreadsLanesT1PartsAndKeepsTheRest(self):
+        names = ["isoline_threads_lanes_test.t1.0", "isoline_threads_lanes_test.t1.3",
+                 "isoline_threads_lanes_test.raceFreeModeIsScheduleIndependent", "isoline_threads_lanes_test"]
+        slow = ctestShards.QUICK_MAX_SECONDS * 2
+        times = {name: slow for name in names[2:]} | {name: ctestShards.QUICK_MAX_SECONDS / 2 for name in names[:2]}
+        kept, leftOut = ctestShards.quickSelection(names, times)
+        self.assertEqual((kept, leftOut), (names[2:], names[:2]))
+
+    def test_theQuickLaneKeepsOrLeavesOutAFixtureGroupWhole(self):
+        names = ["part.0", "part.1", "merge", "other"]
+        groups = [["part.0", "part.1", "merge"]]
+        times = {"part.1": ctestShards.QUICK_MAX_SECONDS * 2}
+        kept, leftOut = ctestShards.quickSelection(names, times, groups)
+        self.assertEqual((kept, leftOut), (["other"], ["part.0", "part.1", "merge"]))
+
+    def test_theQuickLaneCommandShardsTheKeptEntriesOnly(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tests = pathlib.Path(directory, "tests.json")
+            tests.write_text(json.dumps({"tests": [{"name": name} for name in ("a", "isoline_hostile.b", "c")]}))
+            times = pathlib.Path(directory, "times.txt")
+            times.write_text("9.0 a\n500.0 c\n")
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(ctestShards.main(["shard", "--tests", str(tests), "--times", str(times),
+                                                   "--shard", "1", "--shards", "1", "--lane", "quick"]), 0)
+            self.assertEqual(output.getvalue(), "a\n")
+
+    def test_theCheckedInTablesParse(self):
+        for build in ctestShards.BUILDS:
+            with self.subTest(build=build):
+                text = (SCRIPTS / f"{build}-test-times.txt").read_text(encoding="utf-8")
+                self.assertTrue(text.startswith(ctestShards.TIMES_HEADER.format(build=build)))
+                table = ctestShards.parseTimes(text)
+                self.assertTrue(table)
+                self.assertTrue(all(seconds >= ctestShards.RECORDED_SECONDS for seconds in table.values()))
 
 
 if __name__ == "__main__":

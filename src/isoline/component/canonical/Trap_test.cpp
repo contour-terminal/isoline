@@ -71,10 +71,13 @@ TEST_CASE("Trap.messagesCarryValues")
     }
 
     // The caps read as their LimitTable rows do.
-    for (auto const& [code, limit]: { std::pair { TrapCode::LiveValueBytes, ComponentLimit::LiveValueBytes },
-                                      std::pair { TrapCode::Handles, ComponentLimit::Handles },
-                                      std::pair { TrapCode::ResourceTypes, ComponentLimit::ResourceTypes },
-                                      std::pair { TrapCode::HostOwns, ComponentLimit::HostOwns } })
+    for (auto const& [code, limit]:
+         { std::pair { TrapCode::LiveValueBytes, ComponentLimit::LiveValueBytes },
+           std::pair { TrapCode::Handles, ComponentLimit::Handles },
+           std::pair { TrapCode::ResourceTypes, ComponentLimit::ResourceTypes },
+           std::pair { TrapCode::HostOwns, ComponentLimit::HostOwns },
+           std::pair { TrapCode::Threads, ComponentLimit::Threads },
+           std::pair { TrapCode::FiberStackBytes, ComponentLimit::FiberStackBytes } })
         CHECK(trapOf(code, 7).message() == isoline::component::limitMessage(limit, 7));
 
     // One wording per trap: the component-model tests' as a prefix, the values after it.
@@ -84,6 +87,88 @@ TEST_CASE("Trap.messagesCarryValues")
     CHECK(trapOf(TrapCode::UnalignedPointer, 4, 8).message().starts_with("unaligned pointer"));
     CHECK(outOfBounds(4092, 8, 4096).message()
           == "out of bounds of memory: 8 bytes at 4092 pass its end at 4096");
+}
+
+TEST_CASE("Trap.asyncRows")
+{
+    // The async canonical ABI's traps: the reference suites' wording where they assert one (deadlock.wast,
+    // through the spec runner's ComponentWording), Wasmtime 51's trap_encoding.rs text for the waitables.
+    CHECK(trapOf(TrapCode::BlockSync).message() == "cannot block a synchronous task before returning");
+    CHECK(trapOf(TrapCode::Deadlock).message()
+          == "deadlock detected: event loop cannot make further progress");
+    CHECK(trapOf(TrapCode::CallbackCode).message() == "unsupported callback code");
+    CHECK(trapOf(TrapCode::TaskResolved).message() == "task already resolved");
+    CHECK(trapOf(TrapCode::TaskSynchronous, "task.wait").message()
+          == "`task.wait` called by a synchronous task");
+    CHECK(trapOf(TrapCode::TaskReturnMismatch).message()
+          == "invalid `task.return` signature and/or options for current task");
+    CHECK(trapOf(TrapCode::TaskUnresolved).message() == "task exited without resolving");
+    CHECK(trapOf(TrapCode::FiberUnavailable, "out of memory").message()
+          == "fiber stack unavailable: out of memory");
+    CHECK(trapOf(TrapCode::Unwound).message() == "thread unwound by its store");
+    CHECK(trapOf(TrapCode::HostCallOutOfMemory).message() == "out of host memory for a host call");
+    CHECK(trapOf(TrapCode::ForwardHostToHost, "stream").message()
+          == "cannot forward a host's stream to a host");
+    CHECK(trapOf(TrapCode::WaitableSyncAndAsync).message()
+          == "waitable cannot be used synchronously while added to a waitable set");
+    CHECK(trapOf(TrapCode::DropSetWithWaiters).message() == "cannot drop waitable set with waiters");
+    CHECK(trapOf(TrapCode::DropSetWithMembers).message() == "cannot drop waitable set with members");
+    CHECK(trapOf(TrapCode::TaskNotCancelled).message()
+          == "`task.cancel` called by task which has not been cancelled");
+    CHECK(trapOf(TrapCode::ResumeNotSuspended).message() == "cannot resume thread which is not suspended");
+    CHECK(trapOf(TrapCode::DropUnresolvedSubtask).message()
+          == "cannot drop a subtask which has not yet resolved");
+    CHECK(trapOf(TrapCode::BackpressureOverflow).message() == "backpressure counter overflow");
+    CHECK(trapOf(TrapCode::BackpressureUnderflow).message() == "backpressure counter underflow");
+    CHECK(trapOf(TrapCode::SubtaskDelivered).message() == "subtask has already delivered its resolution");
+    CHECK(trapOf(TrapCode::CancelRequested).message() == "subtask cancellation was already requested");
+    CHECK(trapOf(TrapCode::UnknownThread, 7).message() == "unknown thread index 7");
+
+    // The streams' and futures' rows (P12 Task 6): Wasmtime 51's trap_encoding.rs, handle_table.rs and
+    // futures_and_streams.rs texts.
+    CHECK(trapOf(TrapCode::StreamOpTooBig).message() == "stream read/write count too large");
+    CHECK(trapOf(TrapCode::ConcurrentFutureStreamOp).message()
+          == "cannot have concurrent operations active on a future/stream");
+    CHECK(trapOf(TrapCode::ReadFromDroppedStream).message()
+          == "cannot read from stream after being notified that the writable end dropped");
+    CHECK(trapOf(TrapCode::WriteToDroppedStream).message()
+          == "cannot write to stream after being notified that the readable end dropped");
+    CHECK(trapOf(TrapCode::WriteToDroppedFuture).message()
+          == "cannot write to future after previous write succeeded or readable end dropped");
+    CHECK(trapOf(TrapCode::ReadFromDoneFuture).message()
+          == "cannot read from future after previous read succeeded");
+    CHECK(trapOf(TrapCode::IntraComponentNonNumeric).message()
+          == "cannot read from and write to intra-component future/stream with non-numeric payload");
+    CHECK(trapOf(TrapCode::DropBusyStream).message() == "cannot drop busy stream");
+    CHECK(trapOf(TrapCode::DropBusyFuture).message() == "cannot drop busy future");
+    CHECK(trapOf(TrapCode::RemoveBusyStream).message() == "cannot remove busy stream");
+    CHECK(trapOf(TrapCode::RemoveBusyFuture).message() == "cannot remove busy future");
+    CHECK(trapOf(TrapCode::DropUnwrittenFuture).message()
+          == "cannot drop future write end without first writing a value");
+    CHECK(trapOf(TrapCode::LiftDroppedStream).message()
+          == "cannot lift stream after being notified that the writable end dropped");
+    CHECK(trapOf(TrapCode::LiftDoneFuture).message() == "cannot lift future after previous read succeeded");
+    CHECK(trapOf(TrapCode::LowerWrongEnd, "future").message()
+          == "cannot lower future: it is gone, held by an instance, or of another type");
+    CHECK(trapOf(TrapCode::LiftInWaitableSet, "stream").message()
+          == "cannot lift stream while it's in a waitable set");
+    CHECK(trapOf(TrapCode::ForwardBusy, "future").message() == "cannot forward busy future");
+    CHECK(trapOf(TrapCode::ForwardInWaitableSet, "stream").message()
+          == "cannot forward stream while it's in a waitable set");
+    CHECK(trapOf(TrapCode::ForwardAfterWritableDropped).message()
+          == "cannot forward stream after being notified that the writable end dropped");
+    CHECK(trapOf(TrapCode::ForwardAfterReadableDropped).message()
+          == "cannot forward stream after being notified that the readable end dropped");
+    CHECK(trapOf(TrapCode::CancelWithoutCopy, "read", "read").message()
+          == "stream or future read cancelled when no read is pending");
+
+    // The caps read as their LimitTable rows do.
+    CHECK(trapOf(TrapCode::Threads, 3).message() == "threads count exceeds limit of 3");
+    CHECK(trapOf(TrapCode::FiberStackBytes, 7).message()
+          == isoline::component::limitMessage(ComponentLimit::FiberStackBytes, 7));
+
+    // A core trap stays the last row, so every async row reads its own text, not a core trap's.
+    CHECK(TrapCodeTable.back().code == TrapCode::Core);
 }
 
 TEST_CASE("Trap.fromCore")

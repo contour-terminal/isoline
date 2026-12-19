@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# How a fuzz campaign credits its hours and measures its plateau (P15a D3, D4; docs/fuzzing.md, "The fuzz-target
+# table"), one key and its value per line. scripts/fuzz-tables.py reads it and refuses an unknown key or value.
+#
+#   hour-credit            per-pair: an hour counts toward the one engine pair its row compares (so every
+#                          M-Contour row names two participants); every-pair would count an hour of a run of N
+#                          participants toward each pair it holds. An owner's decision (P15a owner input 4).
+#   checkpoint-percent     a row's coverage is measured every this many percent of its budget
+#   extension-percent      a row whose coverage has not plateaued at its budget runs this many percent more, again
+#                          until it does
+#   default-plateau-edges  the plateau-edges of a row that names none
+hour-credit           per-pair
+checkpoint-percent    10
+extension-percent     25
+default-plateau-edges 5

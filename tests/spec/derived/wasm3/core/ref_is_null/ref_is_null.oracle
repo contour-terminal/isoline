@@ -1,5 +1,0 @@
-commands 12
-0 4 wasm ref_is_null.0.wasm
-9 58 wasm ref_is_null.9.wasm
-10 63 wasm ref_is_null.10.wasm
-11 67 wasm ref_is_null.11.wasm

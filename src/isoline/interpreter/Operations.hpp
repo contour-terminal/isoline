@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -15,6 +16,7 @@
 #include <type_traits>
 #include <utility>
 
+#include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/MemoryAccess.hpp>
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
@@ -30,10 +32,16 @@
 #include <isoline/numerics/SimdKernels.hpp>
 #include <isoline/numerics/SimdLanes.hpp>
 #include <isoline/numerics/SimdShape.hpp>
+#include <isoline/runtime/AtomicAccess.hpp>
+#include <isoline/runtime/AtomicExecution.hpp>
+#include <isoline/runtime/AtomicKernels.hpp>
+#include <isoline/runtime/AtomicTrapOrder.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Segment.hpp>
+#include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/Waiting.hpp>
 
 // The body of every operation, written once: operation<Id>(State&), which every dispatch instantiates,
 // the switch and threaded ones in their loops (placedOperation()) and the tail-call backend in its handlers.
@@ -640,7 +648,10 @@ using MemoryWord = std::conditional_t<
 ///
 /// A memory of i32 addresses has an address and an offset below 2^32 (validation), so their sum and the
 /// width fit 64 bits and one comparison decides. A memory of i64 addresses (memory64) adds the two with a
-/// check for the carry, and compares the width against what is left.
+/// check for the carry, and compares the width against what is left. What is left, not the effective
+/// offset against size - Width: that bound is the same in every memory64 row of a width, and Clang's -O3
+/// computes one per width after every call and return of the switch dispatch, spills them and reloads them
+/// in the rows, which made each call and return 11 instructions dearer; what is left depends on the access.
 ///
 /// A predicate and no std::optional of the offset: GCC keeps an optional's value and flag in memory across
 /// the unlikely branch, and reads them back as one 16-byte load, which no store forwards (issue #21).
@@ -651,7 +662,7 @@ template <binary::AddressType Addressing, uint32_t Width>
     if constexpr (Addressing == binary::AddressType::I32)
         return effective + Width <= size;
     else
-        return effective >= address && size >= Width && effective <= size - Width;
+        return effective >= address && effective <= size && size - effective >= Width;
 }
 
 /// The offset an access of @p Width bytes that fits (accessFits()) reads or writes at, @p effective into a
@@ -667,11 +678,7 @@ template <binary::AddressType Addressing, uint32_t Width>
 [[nodiscard]] constexpr uint64_t maskedOffset(uint64_t effective, uint64_t size) noexcept
 {
     if constexpr (Addressing == binary::AddressType::I32)
-    {
-        constexpr auto SignShift = std::numeric_limits<int64_t>::digits;
-        auto const left = static_cast<int64_t>(size - Width - effective);
-        return effective & ~static_cast<uint64_t>(left >> SignShift);
-    }
+        return effective & runtime::maskOfSign(bytesLeftAfter<Width>(effective, size));
     else
         return effective & accessMask(effective, size, Width);
 }
@@ -689,64 +696,105 @@ inline void storeVector(Slot* fp, uint32_t slot, runtime::V128 vector) noexcept
     fp[slot + 1] = vector.lanes[1];
 }
 
+/// How an access reaches the bytes of an unshared memory, which only its own agent reaches: plainly,
+/// little-endian on every host.
+struct PlainBytes
+{
+    /// The little-endian @p T at @p bytes.
+    template <typename T>
+    [[nodiscard]] static T load(std::byte const* bytes) noexcept
+    {
+        return loadLittleEndian<T>(bytes);
+    }
+
+    /// Writes @p value little-endian to @p bytes.
+    template <typename T>
+    static void store(std::byte* bytes, T value) noexcept
+    {
+        storeLittleEndian<T>(bytes, value);
+    }
+};
+
+/// How a plain access reaches the bytes of a shared memory, which other agents may access at once: through
+/// the relaxed primitives, one access where aligned to its width and one per byte otherwise (D5), so that a
+/// racy guest is never a data race of the interpreter's.
+struct SharedBytes
+{
+    /// The little-endian @p T at @p bytes, read relaxed.
+    template <typename T>
+    [[nodiscard]] static T load(std::byte const* bytes) noexcept
+    {
+        return runtime::sharedPlainLoad<T>(bytes);
+    }
+
+    /// Writes @p value little-endian to @p bytes, relaxed.
+    template <typename T>
+    static void store(std::byte* bytes, T value) noexcept
+    {
+        runtime::sharedPlainStore<T>(bytes, value);
+    }
+};
+
 /// The v128 a vector load of @p Access reads from @p bytes, its width's worth, little-endian on every host:
 /// the 16 bytes whole; 8 bytes of narrow lanes, each widened as Access says; one lane's worth copied to every
 /// lane, or to lane 0 of a zeroed vector; or, for a lane load, @p vector with lane @p lane replaced.
-template <binary::MemoryAccess Access>
+template <binary::MemoryAccess Access, typename Bytes>
 [[nodiscard]] inline runtime::V128 loadVector(std::byte const* bytes,
                                               [[maybe_unused]] runtime::V128 vector,
                                               [[maybe_unused]] uint8_t lane) noexcept
 {
     using Lane = MemoryWord<Access.memoryLaneWidth()>;
     if constexpr (Access.shape == binary::VectorShape::Whole)
-        return runtime::V128 { .lanes = { loadLittleEndian<uint64_t>(bytes),
-                                          loadLittleEndian<uint64_t>(bytes + 8) } };
+        return runtime::V128 { .lanes = { Bytes::template load<uint64_t>(bytes),
+                                          Bytes::template load<uint64_t>(bytes + 8) } };
     else if constexpr (Access.shape == binary::VectorShape::Extend8x8
                        || Access.shape == binary::VectorShape::Extend16x4
                        || Access.shape == binary::VectorShape::Extend32x2)
     {
+        // The 8 bytes in one access, so that a shared memory's are one relaxed load where aligned (D5).
         using Wide = MemoryWord<2 * Access.memoryLaneWidth()>;
+        auto const word = Bytes::template load<uint64_t>(bytes);
         auto result = runtime::V128 {};
         for (auto const index: std::views::iota(0U, numerics::LaneCount<Wide>))
             numerics::setLane<Wide>(result,
                                     index,
                                     numerics::widened<Wide, Access.extension>(
-                                        loadLittleEndian<Lane>(bytes + (index * sizeof(Lane)))));
+                                        static_cast<Lane>(word >> (8U * sizeof(Lane) * index))));
         return result;
     }
     else if constexpr (Access.shape == binary::VectorShape::Splat)
     {
-        auto const value = loadLittleEndian<Lane>(bytes);
+        auto const value = Bytes::template load<Lane>(bytes);
         auto result = runtime::V128 {};
         for (auto const index: std::views::iota(0U, numerics::LaneCount<Lane>))
             numerics::setLane<Lane>(result, index, value);
         return result;
     }
     else if constexpr (Access.shape == binary::VectorShape::Zero)
-        return runtime::V128 { .lanes = { uint64_t { loadLittleEndian<Lane>(bytes) }, 0 } };
+        return runtime::V128 { .lanes = { uint64_t { Bytes::template load<Lane>(bytes) }, 0 } };
     else
     {
         static_assert(Access.shape == binary::VectorShape::Lane);
-        numerics::setLane<Lane>(vector, lane, loadLittleEndian<Lane>(bytes));
+        numerics::setLane<Lane>(vector, lane, Bytes::template load<Lane>(bytes));
         return vector;
     }
 }
 
 /// Writes what a vector store of @p Access stores of @p vector to @p bytes, little-endian on every host: the
 /// 16 bytes whole, or lane @p lane.
-template <binary::MemoryAccess Access>
+template <binary::MemoryAccess Access, typename Bytes>
 inline void storeVectorBytes(std::byte* bytes, runtime::V128 vector, [[maybe_unused]] uint8_t lane) noexcept
 {
     if constexpr (Access.shape == binary::VectorShape::Whole)
     {
-        storeLittleEndian<uint64_t>(bytes, vector.lanes[0]);
-        storeLittleEndian<uint64_t>(bytes + 8, vector.lanes[1]);
+        Bytes::template store<uint64_t>(bytes, vector.lanes[0]);
+        Bytes::template store<uint64_t>(bytes + 8, vector.lanes[1]);
     }
     else
     {
         static_assert(Access.shape == binary::VectorShape::Lane);
         using Lane = MemoryWord<Access.width>;
-        storeLittleEndian<Lane>(bytes, numerics::laneOf<Lane>(vector, lane));
+        Bytes::template store<Lane>(bytes, numerics::laneOf<Lane>(vector, lane));
     }
 }
 
@@ -754,12 +802,13 @@ inline void storeVectorBytes(std::byte* bytes, runtime::V128 vector, [[maybe_unu
 /// a load writes the value it reads, widened as binary::MemoryAccessTable says, to slot operand 0; a store
 /// writes the low bytes of slot operand 1. A vector load writes the two slots from slot operand 0, a lane
 /// load reading the vector it changes from the two after them, and a vector store reads the two from slot
-/// operand 1. Scalar and vector alike, the offset is bounds-checked, and masked against speculation, by
-/// accessFits() at the access's own width. The pc stays at the operation.
+/// operand 1. @p Bytes reaches the bytes (PlainBytes, SharedBytes). Scalar and vector alike, the offset is
+/// bounds-checked, and masked against speculation, by accessFits() at the access's own width. The pc stays at
+/// the operation.
 /// @param offset The access's static offset.
 /// @param lane The lane a lane access reads or writes; ignored by any other.
 /// @return Flow::Continue, or what leaving with OutOfBoundsMemoryAccess gives.
-template <OperationId Id>
+template <OperationId Id, typename Bytes = PlainBytes>
 [[nodiscard]] ISOLINE_INTERPRETER_BODY Flow accessMemory(
     State& state, std::byte* base, uint64_t size, uint64_t offset, [[maybe_unused]] uint8_t lane) noexcept
 {
@@ -789,7 +838,7 @@ template <OperationId Id>
         auto const left = bytesLeftAfter<Width>(effective, size);
         if (left < 0) [[unlikely]]
             return trapFlow(runtime::TrapCode::OutOfBoundsMemoryAccess);
-        bytes += effective & maskOfBytesLeft(left);
+        bytes += effective & runtime::maskOfSign(left);
     }
     else
     {
@@ -798,7 +847,7 @@ template <OperationId Id>
         bytes += maskedOffset<Addressing, Width>(address + offset, size);
     }
     if constexpr (Vector && Access.access == binary::MemoryAccessKind::Store)
-        storeVectorBytes<Access>(bytes, vectorAt(fp, slotOperand<1>(state.pc)), lane);
+        storeVectorBytes<Access, Bytes>(bytes, vectorAt(fp, slotOperand<1>(state.pc)), lane);
     else if constexpr (Vector)
     {
         // A lane load's vector sits in the two slots above its address, which the result replaces.
@@ -806,16 +855,16 @@ template <OperationId Id>
         auto vector = runtime::V128 {};
         if constexpr (Access.shape == binary::VectorShape::Lane)
             vector = vectorAt(fp, destination + 1);
-        storeVector(fp, destination, loadVector<Access>(bytes, vector, lane));
+        storeVector(fp, destination, loadVector<Access, Bytes>(bytes, vector, lane));
     }
     else
     {
         using Moved = MemoryWord<Width>;
         if constexpr (Access.access == binary::MemoryAccessKind::Store)
-            storeLittleEndian<Moved>(bytes, static_cast<Moved>(fp[slotOperand<1>(state.pc)]));
+            Bytes::template store<Moved>(bytes, static_cast<Moved>(fp[slotOperand<1>(state.pc)]));
         else
         {
-            auto const loaded = loadLittleEndian<Moved>(bytes);
+            auto const loaded = Bytes::template load<Moved>(bytes);
             auto value = uint64_t { loaded };
             if constexpr (Access.extension == binary::Extension::Sign)
                 value = static_cast<uint64_t>(
@@ -849,7 +898,9 @@ namespace detail
     /// An access of a memory other than memory 0, by the memory 0 operation whose body it runs.
     using IndexedAccessFunction = Flow (*)(State&, std::byte*, uint64_t, uint64_t, uint8_t) noexcept;
 
-    /// accessMemory() of every memory 0 operation, by OperationId; null for every other operation.
+    /// accessMemory() of every memory 0 operation reaching the bytes as @p Bytes does, by OperationId; null
+    /// for every other operation.
+    template <typename Bytes>
     [[nodiscard]] consteval std::array<IndexedAccessFunction, OperationCount>
     indexedAccessFunctions() noexcept
     {
@@ -858,15 +909,18 @@ namespace detail
                 // No named constant for the id: MSVC takes one the else branch does not read for unused
                 // (C4189).
                 if constexpr (memoryRowOf(static_cast<OperationId>(Index)) != NoRow)
-                    return IndexedAccessFunction { &accessMemory<static_cast<OperationId>(Index)> };
+                    return IndexedAccessFunction { &accessMemory<static_cast<OperationId>(Index), Bytes> };
                 else
                     return IndexedAccessFunction { nullptr };
             }()... };
         }(std::make_index_sequence<OperationCount> {});
     }
 
-    /// indexedAccessFunctions(), built once.
-    inline constexpr auto IndexedAccessFunctions = indexedAccessFunctions();
+    /// indexedAccessFunctions() of an unshared memory's bytes, built once.
+    inline constexpr auto IndexedAccessFunctions = indexedAccessFunctions<PlainBytes>();
+
+    /// indexedAccessFunctions() of a shared memory's bytes, built once.
+    inline constexpr auto SharedAccessFunctions = indexedAccessFunctions<SharedBytes>();
 } // namespace detail
 
 /// A load or store of a memory other than memory 0 (LoadIndexed, StoreIndexed): its memory 0 twin's access,
@@ -875,8 +929,34 @@ template <OperationId Id>
 [[nodiscard]] ISOLINE_INTERPRETER_BODY Flow indexedMemoryOperation(State& state) noexcept
 {
     auto const named = indexedAccessOf(immediateOperand<Id, 1>(state.pc));
-    auto const bytes = state.context->store.memory(state.context->instance->memories[named.memory]).bytes();
+    // Lowering sends only an unshared memory's accesses here (a shared one's are LoadShared, StoreShared).
+    auto const bytes =
+        state.context->store.memory(state.context->instance->memories[named.memory]).unsharedBytes();
     auto const access = detail::IndexedAccessFunctions[std::to_underlying(named.access)];
+    if (auto const flow =
+            access(state, bytes.data(), bytes.size(), immediateOperand<Id, 0>(state.pc), named.lane);
+        flow != Flow::Continue) [[unlikely]]
+        return flow;
+    return next<Id>(state);
+}
+
+/// The bytes of the shared memory @p shared as they are now: its base and its length, a relaxed load fresh at
+/// every call (D4), so that a grow by another agent is seen at once. A shared memory's bytes are reached
+/// through the relaxed primitives only (D5).
+[[nodiscard]] inline std::span<std::byte> sharedBytesNowOf(runtime::SharedLinearMemory& shared) noexcept
+{
+    return { shared.base(), static_cast<std::size_t>(shared.relaxedSizeBytes()) };
+}
+
+/// A plain load or store of a shared memory (LoadShared, StoreShared): its memory 0 twin's access, through
+/// the relaxed primitives, to the memory's bytes up to its length now (runtime::bytesNowOf()).
+template <OperationId Id>
+[[nodiscard]] ISOLINE_INTERPRETER_BODY Flow sharedMemoryOperation(State& state) noexcept
+{
+    auto const named = indexedAccessOf(immediateOperand<Id, 1>(state.pc));
+    auto const bytes =
+        runtime::bytesNowOf(state.context->store.memory(state.context->instance->memories[named.memory]));
+    auto const access = detail::SharedAccessFunctions[std::to_underlying(named.access)];
     if (auto const flow =
             access(state, bytes.data(), bytes.size(), immediateOperand<Id, 0>(state.pc), named.lane);
         flow != Flow::Continue) [[unlikely]]
@@ -908,47 +988,92 @@ template <OperationId Id, typename Poll>
     {
         auto& memory = context.store.memory(instance.memories[firstIndexOf(indices)]);
         auto const type = memory.type.limits.addressType;
-        done = runtime::fillItems(memory.bytes(),
-                                  narrowToAddressType(destination, type),
-                                  narrowToAddressType(count, type),
-                                  static_cast<std::byte>(source),
-                                  runtime::TrapCode::OutOfBoundsMemoryAccess,
-                                  poll);
+        if (auto const& shared = memory.shared())
+        {
+            auto const bytes = sharedBytesNowOf(*shared);
+            done = runtime::fillSharedBytes(bytes.data(),
+                                            bytes.size(),
+                                            narrowToAddressType(destination, type),
+                                            narrowToAddressType(count, type),
+                                            static_cast<uint8_t>(source),
+                                            runtime::TrapCode::OutOfBoundsMemoryAccess,
+                                            poll);
+        }
+        else
+            done = runtime::fillItems(memory.unsharedBytes(),
+                                      narrowToAddressType(destination, type),
+                                      narrowToAddressType(count, type),
+                                      static_cast<std::byte>(source),
+                                      runtime::TrapCode::OutOfBoundsMemoryAccess,
+                                      poll);
     }
     else if constexpr (Id == OperationId::MemoryInit)
     {
         auto& memory = context.store.memory(instance.memories[secondIndexOf(indices)]);
-        done =
-            runtime::copySegment(instance.data[firstIndexOf(indices)].value_or(std::span<std::byte const> {}),
-                                 static_cast<uint32_t>(source),
-                                 static_cast<uint32_t>(count),
-                                 memory.bytes(),
-                                 narrowToAddressType(destination, memory.type.limits.addressType),
-                                 runtime::TrapCode::OutOfBoundsMemoryAccess,
-                                 poll);
+        auto const segment = instance.data[firstIndexOf(indices)].value_or(std::span<std::byte const> {});
+        auto const at = narrowToAddressType(destination, memory.type.limits.addressType);
+        if (auto const& shared = memory.shared())
+        {
+            auto const bytes = sharedBytesNowOf(*shared);
+            done = runtime::copySegmentToShared(segment,
+                                                static_cast<uint32_t>(source),
+                                                static_cast<uint32_t>(count),
+                                                bytes.data(),
+                                                bytes.size(),
+                                                at,
+                                                runtime::TrapCode::OutOfBoundsMemoryAccess,
+                                                poll);
+        }
+        else
+            done = runtime::copySegment(segment,
+                                        static_cast<uint32_t>(source),
+                                        static_cast<uint32_t>(count),
+                                        memory.unsharedBytes(),
+                                        at,
+                                        runtime::TrapCode::OutOfBoundsMemoryAccess,
+                                        poll);
     }
     else if constexpr (Id == OperationId::MemoryCopy)
     {
         auto& to = context.store.memory(instance.memories[firstIndexOf(indices)]);
-        auto const& from = context.store.memory(instance.memories[secondIndexOf(indices)]);
+        auto& from = context.store.memory(instance.memories[secondIndexOf(indices)]);
         auto const toType = to.type.limits.addressType;
         auto const fromType = from.type.limits.addressType;
-        done = runtime::copyItems(from.bytes(),
-                                  narrowToAddressType(source, fromType),
-                                  to.bytes(),
-                                  narrowToAddressType(destination, toType),
-                                  narrowToAddressType(count, binary::copyCountType(toType, fromType)),
-                                  runtime::TrapCode::OutOfBoundsMemoryAccess,
-                                  poll);
+        auto const fromAt = narrowToAddressType(source, fromType);
+        auto const toAt = narrowToAddressType(destination, toType);
+        auto const items = narrowToAddressType(count, binary::copyCountType(toType, fromType));
+        if (from.shared() || to.shared())
+        {
+            // Either side shared: both through the relaxed copy (D5).
+            auto const fromBytes = runtime::bytesNowOf(from);
+            auto const toBytes = runtime::bytesNowOf(to);
+            done = runtime::copySharedBytes(fromBytes.data(),
+                                            fromBytes.size(),
+                                            fromAt,
+                                            toBytes.data(),
+                                            toBytes.size(),
+                                            toAt,
+                                            items,
+                                            runtime::TrapCode::OutOfBoundsMemoryAccess,
+                                            poll);
+        }
+        else
+            done = runtime::copyItems(std::as_const(from).unsharedBytes(),
+                                      fromAt,
+                                      to.unsharedBytes(),
+                                      toAt,
+                                      items,
+                                      runtime::TrapCode::OutOfBoundsMemoryAccess,
+                                      poll);
     }
     else if constexpr (Id == OperationId::TableFill)
     {
         auto& table = context.store.table(instance.tables[firstIndexOf(indices)]);
         auto const type = table.type.limits.addressType;
-        done = runtime::fillItems(table.elements(),
+        done = runtime::fillItems(table.slots(),
                                   narrowToAddressType(destination, type),
                                   narrowToAddressType(count, type),
-                                  loadReference(referenceSlots(fp, slotOperand<1>(pc))),
+                                  context.store.slotOf(loadReference(referenceSlots(fp, slotOperand<1>(pc)))),
                                   runtime::TrapCode::OutOfBoundsTableAccess,
                                   poll);
     }
@@ -958,9 +1083,9 @@ template <OperationId Id, typename Poll>
         auto const& from = context.store.table(instance.tables[secondIndexOf(indices)]);
         auto const toType = to.type.limits.addressType;
         auto const fromType = from.type.limits.addressType;
-        done = runtime::copyItems(std::span<runtime::Ref const> { from.elements() },
+        done = runtime::copyItems(from.slots(),
                                   narrowToAddressType(source, fromType),
-                                  to.elements(),
+                                  to.slots(),
                                   narrowToAddressType(destination, toType),
                                   narrowToAddressType(count, binary::copyCountType(toType, fromType)),
                                   runtime::TrapCode::OutOfBoundsTableAccess,
@@ -971,14 +1096,15 @@ template <OperationId Id, typename Poll>
         static_assert(Id == OperationId::TableInit, "every bulk operation has a body");
         auto& table = context.store.table(instance.tables[secondIndexOf(indices)]);
         auto const& segment = instance.elements[firstIndexOf(indices)];
-        done = runtime::copySegment(segment ? std::span<runtime::Ref const> { *segment }
-                                            : std::span<runtime::Ref const> {},
-                                    static_cast<uint32_t>(source),
-                                    static_cast<uint32_t>(count),
-                                    table.elements(),
-                                    narrowToAddressType(destination, table.type.limits.addressType),
-                                    runtime::TrapCode::OutOfBoundsTableAccess,
-                                    poll);
+        done = runtime::copySegment(
+            segment ? std::span<runtime::Ref const> { *segment } : std::span<runtime::Ref const> {},
+            static_cast<uint32_t>(source),
+            static_cast<uint32_t>(count),
+            table.slots(),
+            narrowToAddressType(destination, table.type.limits.addressType),
+            runtime::TrapCode::OutOfBoundsTableAccess,
+            poll,
+            [&context](runtime::Ref const& reference) { return context.store.slotOf(reference); });
     }
     return done;
 }
@@ -1046,7 +1172,7 @@ template <OperationId Id>
     auto const type = table.type.limits.addressType;
     if constexpr (Id == OperationId::TableSize)
     {
-        fp[slotOperand<0>(pc)] = narrowToAddressType(table.elements().size(), type);
+        fp[slotOperand<0>(pc)] = narrowToAddressType(table.size(), type);
         return next<Id>(state);
     }
     else if constexpr (Id == OperationId::TableGrow)
@@ -1064,14 +1190,15 @@ template <OperationId Id>
     else
     {
         constexpr auto IndexOperand = Id == OperationId::TableGet ? 1U : 0U;
-        auto const index = elementChecked(narrowToAddressType(fp[slotOperand<IndexOperand>(pc)], type),
-                                          table.elements().size());
+        auto const index =
+            elementChecked(narrowToAddressType(fp[slotOperand<IndexOperand>(pc)], type), table.size());
         if (!index) [[unlikely]]
             return trapFlow(runtime::TrapCode::OutOfBoundsTableAccess);
         if constexpr (Id == OperationId::TableGet)
-            storeReference(table.elements()[*index], referenceSlots(fp, slotOperand<0>(pc)));
+            storeReference(table.slots()[*index].ref(), referenceSlots(fp, slotOperand<0>(pc)));
         else
-            table.elements()[*index] = loadReference(referenceSlots(fp, slotOperand<1>(pc)));
+            table.slots()[*index] =
+                context.store.slotOf(loadReference(referenceSlots(fp, slotOperand<1>(pc))));
         return next<Id>(state);
     }
 }
@@ -1341,6 +1468,272 @@ template <OperationId Id>
     return next<Id>(state);
 }
 
+/// Runs reference operation @p Id: ref.null, ref.func, ref.is_null or ref.as_non_null.
+/// @param state The registers; pc is left at the operation that runs next.
+/// @return Flow::Continue to go on, or the null reference's trap.
+template <OperationId Id>
+[[nodiscard]] ISOLINE_INTERPRETER_BODY Flow referenceOperation(State& state) noexcept
+{
+    auto* fp = state.fp;
+    auto const* pc = state.pc;
+    if constexpr (Id == OperationId::RefNull)
+    {
+        // The immediate is the bottom of the null's hierarchy, which names no type (lowerRefNull()).
+        auto const null = nullSlots(heapOf(immediateOperand<Id, 0>(pc)));
+        std::ranges::copy(null, fp + slotOperand<0>(pc));
+        return next<Id>(state);
+    }
+    else if constexpr (Id == OperationId::RefFunc)
+    {
+        auto const function =
+            state.context->instance->functions[static_cast<std::size_t>(immediateOperand<Id, 0>(pc))];
+        storeReference(runtime::Ref { .kind = runtime::RefKind::Func,
+                                      .heap = { .kind = binary::AbstractHeapType::Func },
+                                      .address = function },
+                       referenceSlots(fp, slotOperand<0>(pc)));
+        return next<Id>(state);
+    }
+    else if constexpr (Id == OperationId::RefIsNull)
+    {
+        fp[slotOperand<0>(pc)] = isNullReference(fp[slotOperand<1>(pc)]) ? 1U : 0U;
+        return next<Id>(state);
+    }
+    else if constexpr (Id == OperationId::RefAsNonNull)
+    {
+        if (isNullReference(fp[slotOperand<1>(pc)])) [[unlikely]]
+            return trapFlow(runtime::TrapCode::NullReference);
+        moveSlots(fp, slotOperand<0>(pc), slotOperand<1>(pc), 2);
+        return next<Id>(state);
+    }
+}
+
+/// Runs memory.size or memory.grow, operation @p Id.
+/// @param state The registers; pc is left at the operation that runs next.
+/// @return Flow::Continue to go on, or how execution stops.
+template <OperationId Id>
+[[nodiscard]] ISOLINE_INTERPRETER_BODY Flow memoryPagesOperation(State& state) noexcept
+{
+    auto* fp = state.fp;
+    auto const* pc = state.pc;
+    if constexpr (Id == OperationId::MemorySize)
+    {
+        auto const& memory = state.context->store.memory(
+            state.context->instance->memories[static_cast<std::size_t>(immediateOperand<Id, 0>(pc))]);
+        // Pages of a memory of i32 addresses number below 2^32, so the slot holds them zero-extended. A
+        // shared memory's length is loaded sequentially consistently (D3, D4).
+        fp[slotOperand<0>(pc)] = memory.sizeBytes() / binary::pageSize(memory.type);
+        return next<Id>(state);
+    }
+    else if constexpr (Id == OperationId::MemoryGrow)
+    {
+        static_cast<void>(runStep(state,
+                                  growMemory,
+                                  slotOperand<0>(pc),
+                                  slotOperand<1>(pc),
+                                  static_cast<uint32_t>(immediateOperand<Id, 0>(pc))));
+        return next<Id>(state);
+    }
+}
+
+/// An atomic load, store or read-modify-write (AtomicAccess): its checks in runtime::AtomicTrapOrderTable's
+/// order against the length read now, after an observed body's AtomicPoll before it (D4), then the access
+/// (runtime::executeAtomicAccess()), as the reference runs it.
+[[nodiscard]] inline Flow atomicAccess(State& state) noexcept
+{
+    constexpr auto Id = OperationId::AtomicAccess;
+    auto* const fp = state.fp;
+    auto const* pc = state.pc;
+    auto const named = immediateOperand<Id, 1>(pc);
+    auto const& row = binary::AtomicAccessTable[secondIndexOf(named)];
+    auto const& operation = binary::atomicOperationRow(row.operation);
+    auto const base = slotOperand<0>(pc);
+    auto operands = runtime::AtomicOperands {};
+    std::ranges::copy(std::span { fp + base + 1, operation.valueOperands }, operands.begin());
+    auto& memory = state.context->store.memory(state.context->instance->memories[firstIndexOf(named)]);
+    auto const address = narrowToAddressType(fp[base], memory.type.limits.addressType);
+    auto const view = runtime::atomicMemoryOf(memory);
+    auto const effective = runtime::checkAtomicAddress(
+        runtime::AtomicAddressUse::Access, view, address, immediateOperand<Id, 0>(pc), row.widthBytes);
+    if (!effective) [[unlikely]]
+        return leaveTrapped(*state.context, state.stepsLeft, effective.error());
+    auto const result = runtime::executeAtomicAccess(
+        row, view, runtime::maskedAtomicAddress(*effective, view, row.widthBytes), operands);
+    if (operation.valueResults != 0)
+        fp[base] = result;
+    return next<Id>(state);
+}
+
+/// memory.atomic.wait32 and wait64 (AtomicWait, D7): the checks in runtime::AtomicTrapOrderTable's order (an
+/// unshared memory traps), the AtomicWait poll, its only one, then the store's wait.
+[[nodiscard]] inline Flow atomicWait(State& state) noexcept
+{
+    constexpr auto Id = OperationId::AtomicWait;
+    auto* const fp = state.fp;
+    auto const* pc = state.pc;
+    auto const base = slotOperand<0>(pc);
+    auto const named = immediateOperand<Id, 1>(pc);
+    auto const width = secondIndexOf(named);
+    auto& memory = state.context->store.memory(state.context->instance->memories[firstIndexOf(named)]);
+    auto const address = narrowToAddressType(fp[base], memory.type.limits.addressType);
+    auto const view = runtime::atomicMemoryOf(memory);
+    auto const effective = runtime::checkAtomicAddress(
+        runtime::AtomicAddressUse::Wait, view, address, immediateOperand<Id, 0>(pc), width);
+    if (!effective) [[unlikely]]
+        return leaveTrapped(*state.context, state.stepsLeft, effective.error());
+    if (auto const polled = state.context->gate.poll(runtime::PollSite::AtomicWait, state.stepsLeft); !polled)
+        [[unlikely]]
+        return leaveTrapped(*state.context, state.stepsLeft, polled.error());
+    // The wait's checks trap on an unshared memory before this, so it has a shared one.
+    static_assert(runtime::checksAddress(runtime::AtomicAddressUse::Wait, runtime::AtomicCheck::Sharing),
+                  "memory.atomic.wait checks sharing, so that it never waits on an unshared memory");
+    auto const outcome = state.context->store.atomicWait(
+        *memory.shared(),
+        runtime::maskedAtomicAddress(*effective, view, width),
+        runtime::ExpectedValue { .value = fp[base + 1], .widthBytes = static_cast<uint8_t>(width) },
+        static_cast<int64_t>(fp[base + 2]));
+    if (!outcome) [[unlikely]]
+        return leaveTrapped(*state.context, state.stepsLeft, outcome.error());
+    fp[base] = runtime::WaitOutcomeTable[std::to_underlying(*outcome)].resultCode;
+    return next<Id>(state);
+}
+
+/// memory.atomic.notify (AtomicNotify), after an observed body's AtomicPoll before it: the checks in
+/// runtime::AtomicTrapOrderTable's order, then the wake of up to the count of waiters on the address in FIFO
+/// order; an unshared memory has none.
+[[nodiscard]] inline Flow atomicNotify(State& state) noexcept
+{
+    constexpr auto Id = OperationId::AtomicNotify;
+    auto* const fp = state.fp;
+    auto const* pc = state.pc;
+    auto const base = slotOperand<0>(pc);
+    auto const named = immediateOperand<Id, 1>(pc);
+    auto const count = static_cast<uint32_t>(fp[base + 1]);
+    auto& memory = state.context->store.memory(state.context->instance->memories[firstIndexOf(named)]);
+    auto const address = narrowToAddressType(fp[base], memory.type.limits.addressType);
+    auto const view = runtime::atomicMemoryOf(memory);
+    auto const effective = runtime::checkAtomicAddress(
+        runtime::AtomicAddressUse::Notify, view, address, immediateOperand<Id, 0>(pc), secondIndexOf(named));
+    if (!effective) [[unlikely]]
+        return leaveTrapped(*state.context, state.stepsLeft, effective.error());
+    fp[base] = view.sharing == binary::Sharing::Shared
+                   ? memory.shared()->waiters().notify(
+                         runtime::maskedAtomicAddress(*effective, view, secondIndexOf(named)), count)
+                   : 0U;
+    return next<Id>(state);
+}
+
+namespace detail
+{
+    /// The InlineAtomicTable row whose operation, on either memory, @p id is, or NoRow.
+    [[nodiscard]] consteval std::size_t inlineAtomicRowOf(OperationId id) noexcept
+    {
+        auto const row = std::ranges::find_if(InlineAtomicTable, [id](InlineAtomicRow const& row) {
+            return row.unshared == id || row.shared == id;
+        });
+        return row == InlineAtomicTable.end() ? NoRow
+                                              : static_cast<std::size_t>(row - InlineAtomicTable.begin());
+    }
+} // namespace detail
+
+/// An atomic access of the common case (InlineAtomicTable), its checks and its access inline: no call, no
+/// table of kernels. The address is i32, so the effective address is below 2^33 and one subtraction gives the
+/// bytes left after the access (bytesLeftAfter()), which both the bounds check and the Spectre mask read. The
+/// checks run in runtime::AtomicTrapOrderTable's order, after an observed body's AtomicPoll before it (D4):
+/// the first that fails is the trap. On an unshared memory 0, the registers' (State::memory0), the access is
+/// a plain read and a plain write of the bytes, which no other agent reaches
+/// (binary::UnsharedLowering::Plain); on a shared memory, whose length is read sequentially consistently and
+/// afresh (D4), it is one sequentially consistent primitive; both kernels are runtime/AtomicKernels.hpp's.
+/// Operands wrap to the access's width, and what it reads is zero-extended, as the value's slot holds it.
+/// @param state The registers; pc is left at the operation that runs next.
+/// @return Flow::Continue to go on, or the trap of the first check that fails.
+template <OperationId Id>
+[[nodiscard]] ISOLINE_INTERPRETER_BODY Flow inlineAtomicAccess(State& state) noexcept
+{
+    constexpr auto Row = InlineAtomicTable[detail::inlineAtomicRowOf(Id)];
+    constexpr auto Width = uint32_t { Row.widthBytes };
+    constexpr auto Shared = Id == Row.shared;
+    using T = MemoryWord<Width>;
+    using enum binary::AtomicOperation;
+    auto* const fp = state.fp;
+    auto const* pc = state.pc;
+    auto const base = slotOperand<0>(pc);
+    auto* bytes = state.memory0;
+    auto size = state.memory0Size;
+    if constexpr (Shared)
+    {
+        auto const& shared =
+            *state.context->store
+                 .memory(
+                     state.context->instance->memories[static_cast<std::size_t>(immediateOperand<Id, 1>(pc))])
+                 .shared();
+        bytes = shared.base();
+        size = shared.sizeBytes();
+    }
+    // An i32 address is held zero-extended, and read as 32 bits all the same (accessMemory()).
+    auto const effective = uint64_t { static_cast<uint32_t>(fp[base]) } + immediateOperand<Id, 0>(pc);
+    auto const left = bytesLeftAfter<Width>(effective, size);
+    if (auto const failed = runtime::firstFailedAtomicCheck(
+            runtime::AtomicAddressUse::Access,
+            runtime::AtomicAddressFacts {
+                .effective = effective,
+                .width = Width,
+                .sharing = Shared ? binary::Sharing::Shared : binary::Sharing::Unshared,
+                .extent = left < 0 ? runtime::AtomicExtent::Beyond : runtime::AtomicExtent::Within }))
+        [[unlikely]]
+        return trapFlow(*failed);
+    // The mask is the sign of the bytes left, spread from the value (runtime::maskOfSign(), maskedOffset()),
+    // never from the checks' outcome.
+    if constexpr (runtime::HasOptimizationBarrier)
+        bytes += effective & runtime::maskOfSign(left);
+    else
+        bytes += maskedOffset<binary::AddressType::I32, Width>(effective, size);
+    // A load has no operand: the slot above its address may lie past the frame; only a compare-exchange has
+    // a replacement.
+    [[maybe_unused]] auto operand = T {};
+    [[maybe_unused]] auto replacement = T {};
+    if constexpr (Row.operation != Load)
+        operand = static_cast<T>(fp[base + 1]);
+    if constexpr (Row.operation == CompareExchange)
+        replacement = static_cast<T>(fp[base + 2]);
+    auto const old = [&] {
+        if constexpr (Shared)
+            return runtime::sharedAtomicKernel<Row.operation, T>(bytes, operand, replacement);
+        else
+            return runtime::plainAtomicKernel<Row.operation, T>(bytes, operand, replacement);
+    }();
+    if constexpr (Row.operation != Store)
+        fp[base] = old;
+    return next<Id>(state);
+}
+
+/// Runs threads operation @p Id (OperationFamily::Atomics), each as the reference runs its instruction.
+/// @param state The registers; pc is left at the operation that runs next.
+/// @return Flow::Continue to go on, or how execution stops.
+template <OperationId Id>
+[[nodiscard]] ISOLINE_INTERPRETER_BODY Flow atomicOperation(State& state) noexcept
+{
+    if constexpr (Id == OperationId::AtomicAccess)
+        return atomicAccess(state);
+    else if constexpr (Id == OperationId::AtomicWait)
+        return atomicWait(state);
+    else if constexpr (Id == OperationId::AtomicNotify)
+        return atomicNotify(state);
+    else if constexpr (Id == OperationId::AtomicFence)
+    {
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        return next<Id>(state);
+    }
+    else
+    {
+        // Only an observed body has one, which only a store with a poll observer runs (D10).
+        static_assert(Id == OperationId::AtomicPoll, "every threads operation has a body");
+        if (auto const polled = state.context->gate.poll(runtime::PollSite::Atomic, state.stepsLeft); !polled)
+            [[unlikely]]
+            return leaveTrapped(*state.context, state.stepsLeft, polled.error());
+        return next<Id>(state);
+    }
+}
+
 /// The operations of a body of their own: control without operands, moves, constants, selects, globals,
 /// the accesses of memories other than memory 0, memory.size and memory.grow, the bulk operations, the table
 /// operations, the drops, the reference operations, unconditional branches, if, br_table, return, throw and
@@ -1412,6 +1805,8 @@ template <OperationId Id>
     }
     else if constexpr (Id == OperationId::LoadIndexed || Id == OperationId::StoreIndexed)
         return indexedMemoryOperation<Id>(state);
+    else if constexpr (Id == OperationId::LoadShared || Id == OperationId::StoreShared)
+        return sharedMemoryOperation<Id>(state);
     else if constexpr (operationRow(Id).form == OperationForm::Bulk)
         return bulkOperation<Id>(state);
     else if constexpr (Id == OperationId::TableGet || Id == OperationId::TableSet
@@ -1426,52 +1821,11 @@ template <OperationId Id>
             dropElementSegment(*state.context, segment);
         return next<Id>(state);
     }
-    else if constexpr (Id == OperationId::RefNull)
-    {
-        // The immediate is the bottom of the null's hierarchy, which names no type (lowerRefNull()).
-        auto const null = nullSlots(heapOf(immediateOperand<Id, 0>(pc)));
-        std::ranges::copy(null, fp + slotOperand<0>(pc));
-        return next<Id>(state);
-    }
-    else if constexpr (Id == OperationId::RefFunc)
-    {
-        auto const function =
-            state.context->instance->functions[static_cast<std::size_t>(immediateOperand<Id, 0>(pc))];
-        storeReference(runtime::Ref { .kind = runtime::RefKind::Func,
-                                      .heap = { .kind = binary::AbstractHeapType::Func },
-                                      .address = function },
-                       referenceSlots(fp, slotOperand<0>(pc)));
-        return next<Id>(state);
-    }
-    else if constexpr (Id == OperationId::RefIsNull)
-    {
-        fp[slotOperand<0>(pc)] = isNullReference(fp[slotOperand<1>(pc)]) ? 1U : 0U;
-        return next<Id>(state);
-    }
-    else if constexpr (Id == OperationId::RefAsNonNull)
-    {
-        if (isNullReference(fp[slotOperand<1>(pc)])) [[unlikely]]
-            return trapFlow(runtime::TrapCode::NullReference);
-        moveSlots(fp, slotOperand<0>(pc), slotOperand<1>(pc), 2);
-        return next<Id>(state);
-    }
-    else if constexpr (Id == OperationId::MemorySize)
-    {
-        auto const& memory = state.context->store.memory(
-            state.context->instance->memories[static_cast<std::size_t>(immediateOperand<Id, 0>(pc))]);
-        // Pages of a memory of i32 addresses number below 2^32, so the slot holds them zero-extended.
-        fp[slotOperand<0>(pc)] = std::as_const(memory).bytes().size() / binary::pageSize(memory.type);
-        return next<Id>(state);
-    }
-    else if constexpr (Id == OperationId::MemoryGrow)
-    {
-        static_cast<void>(runStep(state,
-                                  growMemory,
-                                  slotOperand<0>(pc),
-                                  slotOperand<1>(pc),
-                                  static_cast<uint32_t>(immediateOperand<Id, 0>(pc))));
-        return next<Id>(state);
-    }
+    else if constexpr (Id == OperationId::RefNull || Id == OperationId::RefFunc
+                       || Id == OperationId::RefIsNull || Id == OperationId::RefAsNonNull)
+        return referenceOperation<Id>(state);
+    else if constexpr (Id == OperationId::MemorySize || Id == OperationId::MemoryGrow)
+        return memoryPagesOperation<Id>(state);
     else if constexpr (Id == OperationId::Select64 || Id == OperationId::Select128)
     {
         // The result goes to the first value's slot, so both values are read before it is written.
@@ -1522,7 +1876,8 @@ template <OperationId Id>
         return laneOperation<Id>(state);
     else if constexpr (operationRow(Id).family == OperationFamily::Simd)
         return simdOperation<Id>(state);
-    else if constexpr (operationRow(Id).family == OperationFamily::Memory)
+    else if constexpr (operationRow(Id).family == OperationFamily::Memory
+                       || operationRow(Id).family == OperationFamily::Memory64)
         return memoryOperation<Id>(state);
     else if constexpr (detail::fusionRowOf(Id) != detail::NoRow)
         return fusedBranch<Id>(state);
@@ -1530,6 +1885,10 @@ template <OperationId Id>
         return conditionalBranch<Id>(state);
     else if constexpr (detail::callRowOf(Id) != detail::NoRow)
         return callOperation<Id>(state);
+    else if constexpr (operationRow(Id).family == OperationFamily::InlineAtomics)
+        return inlineAtomicAccess<Id>(state);
+    else if constexpr (operationRow(Id).family == OperationFamily::Atomics)
+        return atomicOperation<Id>(state);
     else
         return specialOperation<Id>(state);
 }

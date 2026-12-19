@@ -1,0 +1,4 @@
+commands 3
+0 9 wasm memory.0.wasm
+1 10 wasm memory.1.wasm
+2 12 wasm memory.2.wasm

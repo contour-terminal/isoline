@@ -1,0 +1,207 @@
+name: Benchmark arm64
+
+# The compiled engine's merge bars on arm64 (docs/performance.md): its shootout geomean over the fast interpreter
+# of its build at or below 1.00 (the floor), and every shootout cell at or below Wasmtime's (the owner's ruling:
+# match or beat the reference before merging). Measured by scripts/benchmark.py with P4's method on GitHub's
+# Cobalt 100 runners, natively: a shared runner is not a quiet machine, so a run whose A/A spread is 2 % or more
+# is measured again, at most three times, and is then unmeasured, which fails the gate as a miss does.
+# P5b's cells (D20 of docs/design/p5b-compiler-language-completion.md) are measured after the shootout, in a run and a
+# JSON of their own, and gated one by one: each cell gate of CELL_GATES in scripts/benchmark.py, by --cells, the
+# compiled engine over Wasmtime with the lock's P5b feature flags and over the fast interpreter, P4's rule per cell.
+# An arm64 cell is measured on Linux arm64 (the owner's ruling of 2026-12-09), not on Apple Silicon, and decided by
+# its callgrind instruction count there, as an x86-64 cell is (the owner's ruling of 2026-12-14,
+# docs/design/rulings/p5b/2026-12-14-arm64-cells-counted-by-instructions.md); its wall clock is published beside
+# it and decides nothing.
+# A branch without a pull request (or before this workflow reaches master, where workflow_dispatch needs it) is
+# measured by pushing a tag bench-arm64/<anything> at its commit.
+# On a pull request it is the job group bench-arm64 (docs/ci.md, scripts/ci-plan.py), nightly-tier: a run of hours,
+# it runs only on a pull request labelled ci:bench, never through ci:full or a changed path. A plan job decides, so
+# the rule is the table's. Per pull request, performance is guarded by the instruction counts each train member
+# measures (CONTRIBUTING.md, "Merge flow"); a CI gate on them is #149. A draft runs nothing until it
+# is marked ready for review. Every night the bars measure master: the nightly lane runs every group, this one too.
+on:
+  push:
+    tags: ["bench-arm64/*"]
+  # 03:07 UTC: after Build's nightly run (01:23) has released most of its arm64 runners, the ASan and coverage
+  # shards, and after differential-nightly.yml (02:17); its nightly lane (scripts/ci-plan.py) enables the bars.
+  schedule:
+    - cron: "7 3 * * *"
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+concurrency:
+  # A dispatch or a tag push does not cancel the nightly run, nor it them.
+  group: ${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'schedule' && '-schedule' || '' }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  LLVM_VERSION: "22"
+
+jobs:
+  # A late scheduled run cancels itself when a timer of ours made the night's run (docs/ci.md, "The nightly runs").
+  # Beside the other jobs, never before them: a job whose need was skipped is skipped with everything behind it.
+  yield-to-the-night:
+    name: Yield to the night's run
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts
+      - name: Cancel this run if the night has one
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/nightly-run.py yield benchmark-arm64.yml "$GITHUB_RUN_ID"
+
+  # The groups the run enables (scripts/ci-plan.py), of which this workflow reads bench-arm64's alone. The schedule
+  # takes the nightly lane, which enables it; a tag push and a dispatch ask for the bars by the group's name.
+  plan:
+    name: Plan the lane
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      groups: ${{ steps.plan.outputs.groups }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts
+          # A pull request's merge commit and its base, the first parent: the plan reads the changed files (for the
+          # other groups' path rules), and warns when it cannot.
+          fetch-depth: ${{ github.event_name == 'pull_request' && '2' || '1' }}
+      - name: Plan
+        id: plan
+        env:
+          ISOLINE_CI_GROUPS: >-
+            ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && 'bench-arm64' || '' }}
+        run: python3 -I scripts/ci-plan.py >> "$GITHUB_OUTPUT"
+
+  bars:
+    name: Floor and Wasmtime bars (arm64)
+    env:
+      # The cell gates this job measures and gates (scripts/benchmark.py CELL_GATES). Adding one is adding a name.
+      CELL_GATES: p5b-a p5b-b p5b-c
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.groups), 'bench-arm64')
+    runs-on: ubuntu-24.04-arm
+    # The shootout's run took 205 minutes on 2026-12-12; the cells' counts and times take an hour or more beside it.
+    # 360 minutes is a hosted runner's limit.
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Valgrind counts the cells (callgrind), installed by the action as the other arm64 callgrind jobs install it
+      # (build.yml's Linux arm64 Clang, benchmark-threads-arm64.yml).
+      - name: Install LLVM ${{ env.LLVM_VERSION }}, Ninja and Valgrind
+        uses: ./.github/actions/install-llvm
+        # Three bounded attempts of a normally 30- to 53-second install (the action's).
+        timeout-minutes: 8
+        with:
+          version: ${{ env.LLVM_VERSION }}
+          packages: ninja-build valgrind
+      # benchmark.py's clang tree names the compiler clang/clang++, as the flag table's builds do.
+      - name: Select Clang ${{ env.LLVM_VERSION }}
+        run: |
+          sudo ln -sf "/usr/bin/clang-$LLVM_VERSION" /usr/local/bin/clang
+          sudo ln -sf "/usr/bin/clang++-$LLVM_VERSION" /usr/local/bin/clang++
+      - name: Build the runners
+        id: build
+        run: python3 -I scripts/benchmark.py build --builds clang --jobs "$(nproc)"
+      - name: Count the cells
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        # Each cell gate's cells on its rows under callgrind (`instructions --cells --json`), in a JSON of its own:
+        # the counts `Gate the cells` decides by. Deterministic, so counted once, before anything is timed.
+        timeout-minutes: 90
+        run: |
+          failed=0
+          for cells in $CELL_GATES; do
+            status=0
+            python3 -I scripts/benchmark.py instructions --cells "$cells" --jobs "$(nproc)" \
+              --json "out/instructions-arm64-$cells.json" || status=$?
+            echo "$cells: exit $status"
+            if [ "$status" -ne 0 ]; then failed=$status; fi
+          done
+          exit "$failed"
+      - name: Run the cells
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        # Each cell gate's cells on its rows (`run --cells`), in a JSON of its own: their wall clock, published
+        # beside the counts. Before the shootout, whose repeats may take the rest of the job: these are minutes.
+        # Exit 3 is a noisy A/A spread: measured again, at most three times in all; a time still noisy is published
+        # as unmeasured.
+        timeout-minutes: 60
+        run: |
+          failed=0
+          for cells in $CELL_GATES; do
+            for attempt in 1 2 3; do
+              status=0
+              python3 -I scripts/benchmark.py run --cells "$cells" --json "out/benchmark-arm64-$cells.json" \
+                || status=$?
+              echo "$cells attempt $attempt: exit $status"
+              [ "$status" -ne 3 ] && break
+            done
+            if [ "$status" -ne 0 ] && [ "$status" -ne 3 ]; then failed=$status; fi
+          done
+          exit "$failed"
+      - name: Run
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        # The engine, the fast interpreter its build ships, Wasmtime, and Contour's WAMR (every table's
+        # baseline), and both guard-page layouts with Wasmtime on each (arm64 compiles guard-page code, so the gate
+        # holds it to the guard bars). Exit 3 is a noisy A/A spread: measured again, at most three times in all.
+        run: |
+          runners=isoline-compiled,isoline-interpreter-tailcall,wasmtime,wamr-contour
+          runners="$runners,isoline-compiled-guard-parity,isoline-compiled-guard-capped"
+          runners="$runners,wasmtime-guard-parity,wasmtime-guard-capped"
+          for attempt in 1 2 3; do
+            status=0
+            python3 -I scripts/benchmark.py run --runners "$runners" --json out/benchmark-arm64.json || status=$?
+            echo "attempt $attempt: exit $status"
+            [ "$status" -ne 3 ] && break
+          done
+          if [ "$status" -ne 0 ] && [ "$status" -ne 3 ]; then exit "$status"; fi
+      - name: Report
+        if: always()
+        # The report's block of docs/performance.md, and each cell gate's own block (its counts, and its wall clock
+        # beside them), written into a copy of it.
+        run: |
+          cp docs/performance.md out/performance-arm64.md
+          status=0
+          python3 -I scripts/benchmark.py report --json out/benchmark-arm64.json --doc out/performance-arm64.md \
+            || status=$?
+          for cells in $CELL_GATES; do
+            python3 -I scripts/benchmark.py report --cells "$cells" --json "out/benchmark-arm64-$cells.json" \
+              --instructions "out/instructions-arm64-$cells.json" --doc out/performance-arm64.md || status=$?
+          done
+          exit "$status"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: benchmark-arm64
+          path: |
+            out/benchmark-arm64.json
+            out/benchmark-arm64.samples.json
+            out/benchmark-arm64-*.json
+            out/instructions-arm64-*.json
+            out/performance-arm64.md
+      - name: Gate
+        if: ${{ !cancelled() }}
+        run: python3 -I scripts/benchmark.py gate --json out/benchmark-arm64.json
+      - name: Gate the cells
+        # Every cell met by its instruction count, or the exit status of the worst (5 a miss, 6 an unmeasured
+        # cell), whatever the shootout's; the wall clock is printed beside each cell and decides nothing.
+        if: ${{ !cancelled() }}
+        run: |
+          worst=0
+          for cells in $CELL_GATES; do
+            status=0
+            python3 -I scripts/benchmark.py gate --cells "$cells" --json "out/benchmark-arm64-$cells.json" \
+              --instructions "out/instructions-arm64-$cells.json" || status=$?
+            if [ "$status" -eq 5 ] || { [ "$status" -ne 0 ] && [ "$worst" -eq 0 ]; }; then worst=$status; fi
+          done
+          exit "$worst"

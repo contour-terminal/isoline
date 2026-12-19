@@ -13,7 +13,7 @@
 // The SIMD operators of the reference interpreter: the shared kernels of numerics/SimdKernels.hpp,
 // looked up by opcode, and the lane operations (splat, extract_lane, replace_lane) and
 // i8x16.shuffle, which take a boxed scalar or an immediate, in Simd.cpp. The relaxed SIMD
-// operators follow the Wasmtime-deterministic profile SimdKernels.hpp documents.
+// operators follow the text's deterministic profile SimdKernels.hpp documents.
 //
 // Cost: an operator is a table lookup by opcode and a call of its kernel, which computes each lane
 // with the typed scalar kernel of numerics, on bits; no lane is boxed in a runtime::Value.

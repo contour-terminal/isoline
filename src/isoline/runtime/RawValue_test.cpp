@@ -34,7 +34,6 @@ using isoline::runtime::I64;
 using isoline::runtime::RawValue;
 using isoline::runtime::Ref;
 using isoline::runtime::RefKind;
-using isoline::runtime::RefLayoutOfRef;
 using isoline::runtime::V128;
 using isoline::runtime::Value;
 
@@ -209,26 +208,6 @@ TEST_CASE("RawValue.refEncodingIsCanonical")
     REQUIRE(*refA == *refB);
     CHECK(encodeValue(Value { *refA }) == encodeValue(Value { *refB }));
     CHECK(encodeValue(Value { *refA }) == RawValue { .words = { 0x0001, 7 } });
-}
-
-TEST_CASE("RawValue.refLayoutLocatesEveryField")
-{
-    // Each field read from a Ref's bytes at its RefLayoutOfRef offset is the field.
-    auto const reference = Ref { .kind = RefKind::Extern,
-                                 .heap = { .kind = AbstractHeapType::Concrete, .typeIndex = 0x0102'0304 },
-                                 .address = 0x0A0B'0C0D };
-    auto bytes = std::array<std::byte, sizeof(Ref)> {};
-    std::memcpy(bytes.data(), &reference, sizeof(Ref));
-    auto const read = [&bytes]<typename T>(std::size_t offset, T /*type*/) {
-        auto field = T {};
-        std::memcpy(&field, bytes.data() + offset, sizeof(T));
-        return field;
-    };
-    CHECK(RefLayoutOfRef.size == sizeof(Ref));
-    CHECK(read(RefLayoutOfRef.kindOffset, RefKind {}) == RefKind::Extern);
-    CHECK(read(RefLayoutOfRef.heapKindOffset, AbstractHeapType {}) == AbstractHeapType::Concrete);
-    CHECK(read(RefLayoutOfRef.heapTypeIndexOffset, uint32_t {}) == 0x0102'0304);
-    CHECK(read(RefLayoutOfRef.addressOffset, uint32_t {}) == 0x0A0B'0C0D);
 }
 
 TEST_CASE("RawValue.globalCellsHoldTheirValue")

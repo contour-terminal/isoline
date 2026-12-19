@@ -39,6 +39,7 @@
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/PollGate.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
@@ -1788,11 +1789,15 @@ TEST_CASE("Interpreter.everyOperationAgreesWithTheReference")
 
     // No lowering emits nop, which lowers to nothing; the vector operations, the v128 accesses and wide
     // arithmetic are Simd_test.cpp's, which checks that every one of them runs (isVectorOperation()), and the
-    // exception operations Exceptions_test.cpp's (Exceptions.everyExceptionOperationRuns).
+    // exception operations Exceptions_test.cpp's (Exceptions.everyExceptionOperationRuns), and the threads
+    // operations and shared memories' plain accesses InterpreterThreads'.
     for (auto const& row: OperationTable)
     {
         INFO(row.name);
-        if (isVectorOperation(row.id) || row.family == isoline::interpreter::OperationFamily::Exceptions)
+        if (isVectorOperation(row.id) || row.family == isoline::interpreter::OperationFamily::Exceptions
+            || row.family == isoline::interpreter::OperationFamily::Atomics
+            || row.family == isoline::interpreter::OperationFamily::InlineAtomics
+            || row.id == OperationId::LoadShared || row.id == OperationId::StoreShared)
             continue;
         CHECK(agreement.executed().contains(row.id) != (row.id == OperationId::Nop));
     }
@@ -1809,4 +1814,51 @@ TEST_CASE("Contract.Interpreter.dispatchMustBeAvailable", "[.contract]")
         std::to_underlying(isoline::interpreter::Dispatch::TailCall) + 1);
     std::ignore = isoline::interpreter::Interpreter { uncompiled };
     FAIL("SURVIVED: an interpreter for a dispatch this build did not compile");
+}
+
+// An interpreter frame charged with the store's budget lent (PollGate::lend()) ends the process at the frame
+// (Store::chargeFrame()), not at the invocation's end: the entry frame of a call the embedder makes with a
+// lease outstanding, and that of a call a host function makes back into the guest after lending the budget,
+// which is what a compiled stub that forgot to settle would do. The rows' text is the frame's check, not
+// ~InvocationScope's.
+
+TEST_CASE("Contract.Interpreter.lentBudgetEndsAtTheEntryFrame", "[.contract]")
+{
+    isoline::runtime::testing::endAtContractViolation();
+    auto harness = Harness { factorial(), interpreterUnder(isoline::interpreter::bestDispatch()) };
+    auto gate = isoline::runtime::PollGate { harness.store() };
+    std::ignore = gate.lend();
+    std::ignore = harness.outcome(0, { I64 { 3 } });
+    FAIL("SURVIVED: an interpreter frame charged with the budget lent");
+}
+
+TEST_CASE("Contract.Interpreter.lentBudgetEndsAtAReentryFrame", "[.contract]")
+{
+    isoline::runtime::testing::endAtContractViolation();
+    // f1() calls the host, which lends the budget and calls f2() back.
+    auto module = ModuleBuilder {};
+    module.type(FuncType {});
+    module.importFunction("env", "lendAndCall", 0);
+    module.function(0, {}, code({ op(0x10, 0) }));
+    module.function(0, {}, {});
+    auto reentry = isoline::runtime::FuncAddr {};
+    auto const imports = [&reentry](isoline::runtime::Store& store) {
+        auto const host = store.addHostFunction(
+            FuncType {},
+            isoline::runtime::makeHostFunction([&store, &reentry](isoline::runtime::HostContext& context,
+                                                                  std::span<Value const>,
+                                                                  std::span<Value>) noexcept
+                                                   -> std::expected<void, isoline::runtime::Abrupt> {
+                auto gate = isoline::runtime::PollGate { store };
+                std::ignore = gate.lend();
+                return context.invoke(reentry, {}, {});
+            }));
+        REQUIRE(host.has_value());
+        return std::vector { isoline::runtime::ExternValue { .kind = binary::ExternKind::Func,
+                                                             .address = *host } };
+    };
+    auto harness = Harness { module, interpreterUnder(isoline::interpreter::bestDispatch()), imports };
+    reentry = harness.function(2);
+    std::ignore = harness.outcome(1);
+    FAIL("SURVIVED: an interpreter frame re-entered with the budget lent");
 }

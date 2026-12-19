@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+# This machine's GCC 14 node of the Pace fleet (docs/ci.md, "Self-hosted runners"): a worker serving the GCC 14 check's
+# toolchain to the fleet. It runs in pace.slice, beside the host's own node: it compiles the fleet's dispatched work,
+# not the runners', and its weight is the host node's (the laptop's is 20, agreed with the session working there).
+[Unit]
+Description=Isoline GCC 14 node of the Pace fleet (the GCC 14 check image's toolchain)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Slice=pace.slice
+ExecStart=/usr/local/libexec/isoline-runner/isoline-pace-node
+Restart=always
+RestartSec=15
+MemoryMax=8G
+MemorySwapMax=0
+KillMode=control-group
+TimeoutStopSec=130
+
+[Install]
+WantedBy=multi-user.target

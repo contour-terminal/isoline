@@ -106,24 +106,34 @@ inline constexpr auto TranscodeTable = std::to_array<TranscodeRow>({
 /// load_string_from_range): its length first, then its alignment and its bounds in 64-bit arithmetic.
 /// @param context The lifting side; it has a memory (checked).
 /// @param address The string's first byte.
-/// @param taggedCodeUnits Its tagged code units.
+/// @param taggedCodeUnits Its tagged code units, as Values tags them (Utf16Tag).
 /// @return Its bytes in the context's encoding; or OutOfBounds past MaxStringByteLength or the memory's
 ///         end, or UnalignedPointer.
 /// @throws std::bad_alloc When the trap's message cannot be stored.
 [[nodiscard]] std::expected<uint64_t, Trap> checkString(LiftContext& context,
-                                                        uint32_t address,
+                                                        uint64_t address,
                                                         uint32_t taggedCodeUnits);
+
+/// A guest's tagged code units, of the context's pointer type (its PointerTypeRow::utf16Tag), as Values
+/// tags them (Utf16Tag): definitions.py's load_string_from_range's first check, the byte length at most
+/// MaxStringByteLength, which leaves the count 31 bits.
+/// @param context The lifting side.
+/// @param guestCodeUnits The tagged code units the guest passed.
+/// @return The same count and tag in Values' form; or OutOfBounds past MaxStringByteLength.
+/// @throws std::bad_alloc When the trap's message cannot be stored.
+[[nodiscard]] std::expected<uint32_t, Trap> valuesCodeUnits(LiftContext const& context,
+                                                            uint64_t guestCodeUnits);
 
 /// Copies the string checkString() admitted into @p bytes, as many as it returned: in api::BulkPollBytes
 /// granules, polling after each, and validated in the context's encoding as they arrive.
 /// @param context The lifting side; it has a memory (checked).
 /// @param address The string's first byte.
-/// @param taggedCodeUnits Its tagged code units.
+/// @param taggedCodeUnits Its tagged code units, as Values tags them.
 /// @param bytes Where its bytes go, in the context's encoding.
 /// @return Nothing; or InvalidEncoding, or the trap of a read or a poll.
 /// @throws std::bad_alloc When a trap's message cannot be stored.
 [[nodiscard]] std::expected<void, Trap> copyString(LiftContext& context,
-                                                   uint32_t address,
+                                                   uint64_t address,
                                                    uint32_t taggedCodeUnits,
                                                    std::span<std::byte> bytes);
 
@@ -157,14 +167,14 @@ enum class SourceText : uint8_t
 /// @param context The lifting side; it has a memory (checked).
 /// @param builder The builder whose next value is the string.
 /// @param address The string's first byte.
-/// @param taggedCodeUnits Its tagged code units.
+/// @param guestCodeUnits Its tagged code units as the guest passed them, of the context's pointer type.
 /// @return Nothing; or OutOfBounds past MaxStringByteLength or the memory's end, UnalignedPointer,
 ///         LiveValueBytes, InvalidEncoding, or the trap of a read or a poll.
 /// @throws std::bad_alloc When the host cannot allocate what the budget allowed.
 [[nodiscard]] std::expected<void, Trap> liftString(LiftContext& context,
                                                    ValueBuilder& builder,
-                                                   uint32_t address,
-                                                   uint32_t taggedCodeUnits);
+                                                   uint64_t address,
+                                                   uint64_t guestCodeUnits);
 
 /// Stores @p value in the context's encoding into a block its `realloc` allocates (definitions.py's
 /// store_string_into_range): TranscodeTable's function for the pair, with the reference's `realloc`
@@ -173,12 +183,13 @@ enum class SourceText : uint8_t
 /// api::BulkPollBytes of bytes written or transcoded polls.
 /// @param context The lowering side; it has a memory (checked).
 /// @param value The string.
-/// @return The block's address and the string's tagged code units in the destination; or OutOfBounds
+/// @return The block's address and the string's tagged code units in the destination, tagged with its
+///         pointer type's utf16Tag; or OutOfBounds
 ///         for a string of more than MaxStringByteLength bytes, the trap of a `realloc`, a write or a
 ///         poll, or InvalidEncoding for bytes that are not text (which a host's
 ///         ValueBuilder::encodedString() can hold; no guest receives them).
 /// @throws std::bad_alloc When a trap's message cannot be stored.
-[[nodiscard]] std::expected<std::pair<uint32_t, uint32_t>, Trap> storeString(LiftContext& context,
+[[nodiscard]] std::expected<std::pair<uint64_t, uint64_t>, Trap> storeString(LiftContext& context,
                                                                              StringValue const& value);
 
 /// storeString() of a string whose bytes are known to be text in their encoding and at most
@@ -189,7 +200,7 @@ enum class SourceText : uint8_t
 /// @param value The string.
 /// @return As storeString().
 /// @throws std::bad_alloc When a trap's message cannot be stored.
-[[nodiscard]] std::expected<std::pair<uint32_t, uint32_t>, Trap> storeValidString(LiftContext& context,
+[[nodiscard]] std::expected<std::pair<uint64_t, uint64_t>, Trap> storeValidString(LiftContext& context,
                                                                                   StringValue const& value);
 
 } // namespace isoline::component::canonical

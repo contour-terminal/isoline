@@ -5,10 +5,12 @@
 // has not first checked to lie within the function, so it may be given any function a pass or a hostile
 // test built, and it walks with explicit worklists only.
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -55,10 +57,24 @@ enum class VerifierErrorCode : uint8_t
     /// A guarded pointer is used in another stretch than its guard ran in (MemoryStretches): an operation
     /// that may grow or move a memory or table lies between, which may have left the pointer dangling.
     AddressAcrossMemoryMotion,
+    /// A tail call's terminator does not come right after leaveFrame: its frame must be released after
+    /// every check and before it leaves, as the reference's tailCall releases it (P5b Decision D7).
+    FrameNotReleased,
+    /// A call with exception edges is followed by anything but its block's jump (P5b Decision D15).
+    EdgesNotBeforeJump,
+    /// A handler record's parent is not below its own index, or its clauses leave the catch records.
+    HandlerOutOfOrder,
+    /// A safepoint's exception edges do not number the clauses of its handler and the handlers around it.
+    EdgeCountMismatch,
+    /// A caughtValue is not at the start of a landing pad (a target of exception edges), before anything
+    /// else.
+    CaughtValueOutsidePad,
+    /// An exception edge's landing pad has another predecessor: each (site, clause) has its own (P5b D15).
+    PadNotAlone,
 };
 
 /// The last VerifierErrorCode enumerator.
-inline constexpr auto LastVerifierErrorCode = VerifierErrorCode::AddressAcrossMemoryMotion;
+inline constexpr auto LastVerifierErrorCode = VerifierErrorCode::PadNotAlone;
 
 /// How many VerifierErrorCode enumerators there are.
 inline constexpr auto VerifierErrorCodeCount = std::size_t { std::to_underlying(LastVerifierErrorCode) } + 1;
@@ -99,6 +115,15 @@ inline constexpr auto VerifierErrorTable = std::to_array<VerifierErrorRow>({
     { .code = VerifierErrorCode::CountdownNotStored, .text = "trap site with the countdown not stored" },
     { .code = VerifierErrorCode::AddressAcrossMemoryMotion,
       .text = "guarded address used across memory motion" },
+    { .code = VerifierErrorCode::FrameNotReleased, .text = "tail call not right after leave_frame" },
+    { .code = VerifierErrorCode::EdgesNotBeforeJump,
+      .text = "call with exception edges not followed only by its block's jump" },
+    { .code = VerifierErrorCode::HandlerOutOfOrder, .text = "handler record out of order or out of bounds" },
+    { .code = VerifierErrorCode::EdgeCountMismatch,
+      .text = "exception edges do not match the clauses around the safepoint" },
+    { .code = VerifierErrorCode::CaughtValueOutsidePad,
+      .text = "caught value outside the start of a landing pad" },
+    { .code = VerifierErrorCode::PadNotAlone, .text = "landing pad entered by another edge" },
 });
 
 static_assert(
@@ -115,8 +140,12 @@ static_assert(
 /// a trap exits with the countdown the state holds, so the live one must be stored there before it.
 enum class CountdownRule : uint8_t
 {
-    Neutral,  ///< Nothing.
-    TrapSite, ///< May trap: the live countdown must be stored.
+    Neutral, ///< Nothing.
+    /// May trap: the live countdown must be stored, or named to the block's trap paths (TrapsStore). Also
+    /// every load and store through a pointer a guard-page guard returns (GuardRow::faultMode MayFault),
+    /// though its operation's rule is Neutral: it may fault, and the fault handler reads the named countdown
+    /// from the register its fault site records, else the stored one (FaultSite::stepCountdown).
+    TrapSite,
     /// A trap site. The callee leaves the state holding its countdown, which the caller reloads: the state
     /// stays stored, and the caller's countdown from before the call is stale.
     Call,
@@ -128,6 +157,9 @@ enum class CountdownRule : uint8_t
     TrapsStore,
     /// Reads the stored countdown as its own (pollStored): a trap site whose countdown must be stored.
     ReadsStored,
+    /// Names the countdown a call left stored as the live one, derived from the one before the call
+    /// (countdownPastEntry): the state must hold the live countdown, and still does.
+    FollowsStored,
 };
 
 /// One operation whose CountdownRule its effect does not give.
@@ -138,19 +170,49 @@ struct CountdownRuleRow
 };
 
 /// The operations whose rule is not their effect's: every MayTrap operation is a TrapSite and every Call one
-/// a Call; of the rest, these.
+/// a Call; of the rest, these. An operation's rule, not an instruction's: the verifier also holds an access
+/// through a MayFault guard to TrapSite, whatever its operation's row (CountdownRule::TrapSite).
 inline constexpr auto CountdownRuleTable = std::to_array<CountdownRuleRow>({
     { .operation = Operation::LoadContext, .rule = CountdownRule::Reloads },
     { .operation = Operation::StoreContext, .rule = CountdownRule::Stores },
     { .operation = Operation::TrapCountdown, .rule = CountdownRule::TrapsStore },
+    { .operation = Operation::CountdownPastEntry, .rule = CountdownRule::FollowsStored },
     { .operation = Operation::Poll, .rule = CountdownRule::Changes },
+    { .operation = Operation::PollCountdown, .rule = CountdownRule::Changes },
     { .operation = Operation::PollStored, .rule = CountdownRule::ReadsStored },
     { .operation = Operation::EnterFrame, .rule = CountdownRule::TrapSite },
+    // A tail call's callee reads the countdown its caller stored, at its FunctionEntry poll.
+    { .operation = Operation::ReturnCall, .rule = CountdownRule::ReadsStored },
+    { .operation = Operation::ReturnCallIndirect, .rule = CountdownRule::ReadsStored },
+    { .operation = Operation::ReturnCallReference, .rule = CountdownRule::ReadsStored },
+    // A throw's stub reads the countdown its sweep charges and its unwinding leaves for the landing pad,
+    // which reloads it (P5b Decision D15).
+    { .operation = Operation::Throw, .rule = CountdownRule::ReadsStored },
+    { .operation = Operation::ThrowReference, .rule = CountdownRule::ReadsStored },
     { .operation = Operation::Trap, .rule = CountdownRule::TrapSite },
 });
 
 static_assert(isInOperationOrder(CountdownRuleTable, &CountdownRuleRow::operation),
               "CountdownRuleTable must name each operation once, in Operation order");
+
+/// The terminators that leave with their function's frame already released: the tail calls (P5b Decision D7).
+/// Each must come right after leaveFrame in its block (VerifierErrorCode::FrameNotReleased), so that every
+/// check of its callee traps with the frame still charged, and nothing runs between the release and the jump.
+inline constexpr auto FrameReleasingTerminators = std::to_array({
+    Operation::ReturnCall,
+    Operation::ReturnCallIndirect,
+    Operation::ReturnCallReference,
+});
+
+static_assert(isInOperationOrder(FrameReleasingTerminators, std::identity {})
+                  && std::ranges::all_of(FrameReleasingTerminators, isTerminator),
+              "FrameReleasingTerminators must name terminators, each once, in Operation order");
+
+/// Whether @p operation leaves with its function's frame already released (FrameReleasingTerminators).
+[[nodiscard]] constexpr bool releasesFrameFirst(Operation operation) noexcept
+{
+    return std::ranges::contains(FrameReleasingTerminators, operation);
+}
 
 /// What @p operation does to the step countdown's place.
 [[nodiscard]] constexpr CountdownRule countdownRuleOf(Operation operation) noexcept
@@ -188,7 +250,9 @@ struct VerifierError
 /// typed as its row says, an access's `size` fitting its type (at most as wide, a float exactly as wide,
 /// a sign extension only when narrower); each target a block other than the entry, passed as many
 /// arguments as it has parameters, of their types; every return of the same values' types; and every trap
-/// site (CountdownRule) reached on every path with the live step countdown stored: no poll since the last
+/// site (CountdownRule, and every load or store through a pointer a guard-page guard returns, whose fault the
+/// handler raises with the countdown the state holds) reached on every path with the live step countdown
+/// stored: no poll since the last
 /// store or reload of it (a call leaves the callee's stored), where a block's entry is stored only when every
 /// edge into it leaves it stored (the entry's always is); and every store of the countdown stores the live
 /// one on every path: the result of the last poll or reload, or a block parameter every edge passed the live
@@ -213,6 +277,19 @@ struct VerifierError
 [[nodiscard]] std::expected<void, VerifierError> verify(Function const& function,
                                                         std::span<uint64_t const> memoryMinimumBytes);
 
+/// verify(), knowing each memory's declared minimum and its page size: a guard-page guard
+/// (GuardRow::faultMode MayFault) or a check the reservation contains (PointerClamp::WithinReservation:
+/// checkMemoryContained) serves a memory of 64 KiB pages only, as runtime::boundsStrategyFor()
+/// decides (spec §7). Without the page sizes every such guard is refused (UnguardedAddress), as every
+/// inBoundsAddress is without minimums.
+/// @param function The function, however it was built.
+/// @param memoryMinimumBytes Per memory of the module's index space, imports first, its declared minimum.
+/// @param memoryPageSizeLog2s Per memory of the module's index space, imports first, its page size's log2.
+/// @return As verify().
+[[nodiscard]] std::expected<void, VerifierError> verify(Function const& function,
+                                                        std::span<uint64_t const> memoryMinimumBytes,
+                                                        std::span<uint8_t const> memoryPageSizeLog2s);
+
 /// verify(function, memoryMinimumBytes), asking @p interruption every InterruptionPoll::Interval instructions
 /// whether to go on, so that a cancelled compile stops verifying a large function promptly.
 /// @param function The function, however it was built.
@@ -222,6 +299,18 @@ struct VerifierError
 ///         there, the rest unchecked); or the first fault.
 [[nodiscard]] std::expected<WalkControl, VerifierError> verify(Function const& function,
                                                                std::span<uint64_t const> memoryMinimumBytes,
+                                                               IInterruption const& interruption);
+
+/// verify(function, memoryMinimumBytes, memoryPageSizeLog2s), asking @p interruption as the overload above
+/// does: what a compile's passes run, knowing both the minimums and the page sizes.
+/// @param function The function, however it was built.
+/// @param memoryMinimumBytes Per memory of the module's index space, imports first, its declared minimum.
+/// @param memoryPageSizeLog2s Per memory of the module's index space, imports first, its page size's log2.
+/// @param interruption Asked whether to go on.
+/// @return As the overload above.
+[[nodiscard]] std::expected<WalkControl, VerifierError> verify(Function const& function,
+                                                               std::span<uint64_t const> memoryMinimumBytes,
+                                                               std::span<uint8_t const> memoryPageSizeLog2s,
                                                                IInterruption const& interruption);
 
 } // namespace isoline::compiler::intermediate

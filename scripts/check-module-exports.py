@@ -89,7 +89,15 @@ EXIT_TOOL_ERROR = 2
 # The ceiling of the filtered AST dump. Above it the lint stops with a tool error naming the size, so
 # that growth of an internal namespace (which the root filter dumps too) is noticed rather than becoming
 # slow. Measured for module isoline (Clang 22.1.8, 2026-11-27): 94.1 MB in 40 roots; with P5's compiler
-# (2026-11-30): 711.8 MB.
+# (2026-11-30): 711.8 MB; with P8's objects and P21's threads (2026-12-06): 1249.5 MB; on master at a95447d60
+# (2026-12-10): 1595.3 MB; with P5b Task 18's vector IR (the generated SIMD rows and their tables): 1848.6 MB; with
+# P12's fibers and their Windows and ucontext backends (2026-12-11, measured without the vector IR): 1537.2 MB; with
+# the execution contexts as well (likewise): 1539.4 MB; with P5b Task 23b's AVX-512 rows and the EVEX tables (at
+# 36641652, on the reference machine): 2'223'023'808 B; with P5b Task 21's integer SIMD rows as well (on
+# 9530043d, likewise): 2'478'293'707 B; with P5b Tasks 23b and 23c's remaining rows and #303's SIMD compile weights
+# (on tree 7fd781c8, likewise): 2'697'868'858 B; on master of 2026-12-18 (likewise): 2'790'003'778 B. From then on
+# measured compacted (compactDumpLine, #409), which strips the indentation that was 70 % of those bytes: on master of
+# 2026-12-18, 831'685'298 B.
 DUMP_SIZE_LIMIT_BYTES = 1024 * 1024 * 1024
 
 # The last components that make a namespace internal wherever it is.
@@ -459,14 +467,17 @@ def dumpAst(manifest, clang, workDirectory, dumpSizeLimitBytes):
     arguments += ["-Xclang", "-ast-dump=json", "-Xclang", "-ast-dump-filter", "-Xclang", root, str(umbrella)]
     dump = workDirectory / f"{manifest.name}.ast.json"
     try:
-        with dump.open("wb") as output:
-            result = subprocess.run(arguments, stdout=output, stderr=subprocess.PIPE, check=False)
+        with dump.open("wb") as output, tempfile.TemporaryFile() as errors:
+            with subprocess.Popen(arguments, stdout=subprocess.PIPE, stderr=errors) as process:
+                for line in process.stdout:
+                    output.write(compactDumpLine(line))
+            errors.seek(0)
+            diagnostics = errors.read().decode("utf-8", "replace").splitlines()
     except OSError as error:
         raise ToolError(f"cannot run Clang {clang}: {error.strerror}") from error
-    if result.returncode != 0:
-        diagnostics = result.stderr.decode("utf-8", "replace").splitlines()
+    if process.returncode != 0:
         errors = [line for line in diagnostics if "error:" in line] or diagnostics
-        raise ToolError(f"Clang failed on the header set of {manifest.path} (exit {result.returncode}): "
+        raise ToolError(f"Clang failed on the header set of {manifest.path} (exit {process.returncode}): "
                         + " | ".join(errors[:3]))
     size = dump.stat().st_size
     if size > dumpSizeLimitBytes:
@@ -476,23 +487,41 @@ def dumpAst(manifest, clang, workDirectory, dumpSizeLimitBytes):
     return dump, root
 
 
+def compactDumpLine(line):
+    """@p line of Clang's pretty-printed dump with its indentation cut to one space, or to none at the start
+    of a top-level value's line, which readRoots tells the values apart by. The indentation is most of the
+    dump's bytes: 70 % on master of 2026-12-18 (#409). A JSON string cannot hold a raw line break, so every
+    line starts outside one."""
+    stripped = line.lstrip(b" ")
+    return stripped if len(stripped) == len(line) else b" " + stripped
+
+
 def readRoots(dump):
     """The dump's top-level JSON values, one at a time: Clang writes one per declaration the filter
-    matches, concatenated."""
+    matches, concatenated, each pretty-printed with its closing brace alone at the start of a line, and
+    compacted (compactDumpLine) so that only a top-level value's lines start there. Read line
+    by line and decoded value by value, so that no more than one value's text is held at once: the whole dump
+    is gigabytes (#409)."""
     try:
-        text = dump.read_text(encoding="utf-8")
+        with dump.open(encoding="utf-8") as lines:
+            chunk = []
+            for line in lines:
+                chunk.append(line)
+                if line.startswith("}"):
+                    yield decodeRoot("".join(chunk))
+                    chunk = []
+            if "".join(chunk).strip():
+                yield decodeRoot("".join(chunk))
     except UnicodeDecodeError as error:
         raise ToolError(f"unreadable AST dump: {error}") from error
-    decoder = json.JSONDecoder()
-    whitespace = re.compile(r"\s*")
-    position = whitespace.match(text, 0).end()
-    while position < len(text):
-        try:
-            value, position = decoder.raw_decode(text, position)
-        except ValueError as error:
-            raise ToolError(f"unreadable AST dump: {error}") from error
-        yield value
-        position = whitespace.match(text, position).end()
+
+
+def decodeRoot(text):
+    """One top-level value of the dump, decoded from @p text."""
+    try:
+        return json.loads(text)
+    except ValueError as error:
+        raise ToolError(f"unreadable AST dump: {error}") from error
 
 
 def lastFileIn(value, skipInner=False):

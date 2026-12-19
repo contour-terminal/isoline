@@ -1,0 +1,35 @@
+name: Build and test in a FreeBSD VM
+description: >
+  The FreeBSD jobs' one step, shared by the x86-64 and the arm64 job (each its own CI group, docs/ci.md): in a
+  FreeBSD VM, the native fault contexts and the fault-code rows, the platform code memory (W^X sealing by its row,
+  the instruction cache), the CPU feature probe (elf_aux_info's hardware capability words on arm64, which the
+  compiler's rows read), the guard-page cases in both protection-fault translations, and the subprocess fault
+  probes (fault.*: chaining, sent signals, a write to sealed code).
+inputs:
+  architecture:
+    description: The VM's architecture, as vmactions/freebsd-vm names it (x86_64 or aarch64).
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Build and test in a FreeBSD VM
+      uses: vmactions/freebsd-vm@v1
+      with:
+        release: "14.3"
+        arch: ${{ inputs.architecture }}
+        usesh: true
+        prepare: pkg install -y cmake ninja git python3 pkgconf
+        # The guard-page tests run twice: in FreeBSD's default protection-fault translation (SIGSEGV's
+        # SEGV_ACCERR), and in its compatibility translation (SIGBUS with UCODE_PAGEFLT).
+        run: |
+          set -e
+          cmake --preset clang-release -DISOLINE_CLANG_TIDY=OFF -DISOLINE_FETCH_DEPS=ON
+          cmake --build --preset clang-release --target isoline_test isoline_fault_probe
+          out/clang-release/src/isoline/isoline_test "FaultContext.*,FaultCodes.*,ChainAction.*,FaultInterception.*"
+          out/clang-release/src/isoline/isoline_test "PlatformCodeMemory.*,InstructionCache.*,CpuFeatureProbe.*"
+          out/clang-release/src/isoline/isoline_test "[guardpages]"
+          ctest --test-dir out/clang-release -R '^fault\.' --output-on-failure
+          sysctl machdep.prot_fault_translation=1
+          out/clang-release/src/isoline/isoline_test "[guardpages]"
+          ctest --test-dir out/clang-release -R '^fault\.' --output-on-failure
+          sysctl machdep.prot_fault_translation=0

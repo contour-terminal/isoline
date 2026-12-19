@@ -7,8 +7,10 @@
 
 add_executable(isoline_quickjs_guest_test QuickJsGuest_test.cpp)
 # GuestRun.hpp's guest-lock parser reads guest.lock, which has the benchmark guests' format.
-target_link_libraries(isoline_quickjs_guest_test PRIVATE isoline_benchmarks Catch2::Catch2WithMain)
-target_compile_definitions(isoline_quickjs_guest_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+target_link_libraries(isoline_quickjs_guest_test PRIVATE isoline_benchmarks core::platform Catch2::Catch2WithMain)
+# api/testing/EngineRows.hpp's guard-page row follows the build's rule (cmake/IsolineOptions.cmake).
+target_compile_definitions(isoline_quickjs_guest_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+                                                              ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES})
 isoline_apply_target_policy(isoline_quickjs_guest_test TEST)
 math(EXPR isolineQuickJsGuestTimeout "900 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
 # A CTest entry per script, from expected/ (QuickJsGuest.scriptTableIsTheGuests holds each file to a row of

@@ -27,6 +27,8 @@ namespace
         .flushes = Flushes,
         .traps = TrapEnables,
         .rounding = RoundingMode,
+        .alternate = DefaultNan | AlternateBehaviour,
+        .defaultNan = DefaultNan,
     };
 } // namespace
 

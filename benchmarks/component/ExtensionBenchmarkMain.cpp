@@ -11,14 +11,14 @@
 // named from, one row a line (`path <name>`, `phase <name> <iterations> <warmup>`, `engine <name>`), as
 // measure.py reads them.
 
+#include <core/platform/NativeFileSystem.hpp>
+
 #include <array>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <format>
-#include <fstream>
-#include <iterator>
 #include <optional>
 #include <span>
 #include <string>
@@ -54,15 +54,11 @@ constexpr int ExitUsage = 2;
 /// The bytes of the file at @p path; none when it cannot be read.
 [[nodiscard]] std::optional<std::vector<std::byte>> bytesOf(std::string const& path)
 {
-    auto stream = std::ifstream { path, std::ios::binary };
-    if (!stream.is_open())
+    auto const text = core::platform::NativeFileSystem::instance().readFile(path);
+    if (!text)
         return std::nullopt;
-    auto const characters = std::vector<char> { std::istreambuf_iterator<char> { stream }, {} };
-    auto bytes = std::vector<std::byte> {};
-    bytes.reserve(characters.size());
-    for (auto const character: characters)
-        bytes.push_back(static_cast<std::byte>(character));
-    return bytes;
+    auto const bytes = std::as_bytes(std::span { *text });
+    return std::vector<std::byte> { bytes.begin(), bytes.end() };
 }
 
 /// Prints the tables a run is named from, in their order.

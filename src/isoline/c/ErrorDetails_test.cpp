@@ -139,26 +139,29 @@ TEST_CASE("ErrorDetails.ValidationErrorCodeIsPinned", "[c-api]")
                     { 27, validate::ValidationErrorCode::UninitializedLocal },
                     { 28, validate::ValidationErrorCode::NonEmptyTagResultType },
                     { 29, validate::ValidationErrorCode::OperandStackLimitExceeded },
-                    { 30, validate::ValidationErrorCode::NonFunctionType },
-                    { 31, validate::ValidationErrorCode::UnsupportedGarbageCollection },
-                    { 32, validate::ValidationErrorCode::MultipleSupertypes },
-                    { 33, validate::ValidationErrorCode::ForwardSupertype },
-                    { 34, validate::ValidationErrorCode::FinalSupertype },
-                    { 35, validate::ValidationErrorCode::SubtypeMismatch },
-                    { 36, validate::ValidationErrorCode::SubtypeHierarchyTooDeep },
-                    { 37, validate::ValidationErrorCode::NonStructType },
-                    { 38, validate::ValidationErrorCode::NonArrayType },
-                    { 39, validate::ValidationErrorCode::UnknownField },
-                    { 40, validate::ValidationErrorCode::PackedField },
-                    { 41, validate::ValidationErrorCode::UnpackedField },
-                    { 42, validate::ValidationErrorCode::ImmutableField },
-                    { 43, validate::ValidationErrorCode::NonDefaultableField },
-                    { 44, validate::ValidationErrorCode::PackedArray },
-                    { 45, validate::ValidationErrorCode::UnpackedArray },
-                    { 46, validate::ValidationErrorCode::ImmutableArray },
-                    { 47, validate::ValidationErrorCode::NonDefaultableArray },
-                    { 48, validate::ValidationErrorCode::NonNumericArray },
-                    { 49, validate::ValidationErrorCode::ArrayTypesDoNotMatch },
+                    { 30, validate::ValidationErrorCode::UnsupportedProposal },
+                    { 31, validate::ValidationErrorCode::SharedMemoryMustHaveMaximum },
+                    { 32, validate::ValidationErrorCode::AtomicAlignmentMustBeNatural },
+                    { 33, validate::ValidationErrorCode::NonFunctionType },
+                    { 34, validate::ValidationErrorCode::UnsupportedGarbageCollection },
+                    { 35, validate::ValidationErrorCode::MultipleSupertypes },
+                    { 36, validate::ValidationErrorCode::ForwardSupertype },
+                    { 37, validate::ValidationErrorCode::FinalSupertype },
+                    { 38, validate::ValidationErrorCode::SubtypeMismatch },
+                    { 39, validate::ValidationErrorCode::SubtypeHierarchyTooDeep },
+                    { 40, validate::ValidationErrorCode::NonStructType },
+                    { 41, validate::ValidationErrorCode::NonArrayType },
+                    { 42, validate::ValidationErrorCode::UnknownField },
+                    { 43, validate::ValidationErrorCode::PackedField },
+                    { 44, validate::ValidationErrorCode::UnpackedField },
+                    { 45, validate::ValidationErrorCode::ImmutableField },
+                    { 46, validate::ValidationErrorCode::NonDefaultableField },
+                    { 47, validate::ValidationErrorCode::PackedArray },
+                    { 48, validate::ValidationErrorCode::UnpackedArray },
+                    { 49, validate::ValidationErrorCode::ImmutableArray },
+                    { 50, validate::ValidationErrorCode::NonDefaultableArray },
+                    { 51, validate::ValidationErrorCode::NonNumericArray },
+                    { 52, validate::ValidationErrorCode::ArrayTypesDoNotMatch },
                 }));
 }
 
@@ -180,8 +183,9 @@ TEST_CASE("ErrorDetails.LimitIsPinned", "[c-api]")
                     { 11, runtime::Limit::Types },
                     { 12, runtime::Limit::Tags },
                     { 13, runtime::Limit::Steps },
-                    { 14, runtime::Limit::GcHeapBytes },
-                    { 15, runtime::Limit::HostRoots },
+                    { 14, runtime::Limit::Functions },
+                    { 15, runtime::Limit::GcHeapBytes },
+                    { 16, runtime::Limit::HostRoots },
                 }));
 }
 
@@ -220,7 +224,8 @@ TEST_CASE("ErrorDetails.InvalidTypeReasonIsPinned", "[c-api]")
                     { 2, api::InvalidTypeReason::PageSize },
                     { 3, api::InvalidTypeReason::BottomHeap },
                     { 4, api::InvalidTypeReason::NonReferenceElement },
-                    { 5, api::InvalidTypeReason::GarbageCollectionHeap },
+                    { 5, api::InvalidTypeReason::Shared },
+                    { 6, api::InvalidTypeReason::GarbageCollectionHeap },
                 }));
     // error.h publishes this family as C constants too.
     CHECK(detailOf(ISOLINE_ERROR_INVALID_ARGUMENT, api::InvalidTypeReason::ConcreteTypeIndex)
@@ -231,6 +236,8 @@ TEST_CASE("ErrorDetails.InvalidTypeReasonIsPinned", "[c-api]")
           == ISOLINE_INVALID_TYPE_BOTTOM_HEAP);
     CHECK(detailOf(ISOLINE_ERROR_INVALID_ARGUMENT, api::InvalidTypeReason::NonReferenceElement)
           == ISOLINE_INVALID_TYPE_NON_REFERENCE_ELEMENT);
+    CHECK(detailOf(ISOLINE_ERROR_INVALID_ARGUMENT, api::InvalidTypeReason::Shared)
+          == ISOLINE_INVALID_TYPE_SHARED);
     CHECK(detailOf(ISOLINE_ERROR_INVALID_ARGUMENT, api::InvalidTypeReason::GarbageCollectionHeap)
           == ISOLINE_INVALID_TYPE_GARBAGE_COLLECTION_HEAP);
 }
@@ -256,6 +263,7 @@ TEST_CASE("ErrorDetails.PrepareErrorIsPinned", "[c-api]")
                 api::LastPrepareError,
                 std::to_array<Pinned<api::PrepareError>>({
                     { 1, api::PrepareError::Unavailable },
+                    { 2, api::PrepareError::AlternateStackRefused },
                 }));
 }
 
@@ -271,6 +279,9 @@ TEST_CASE("ErrorDetails.EngineUnavailableReasonIsPinned", "[c-api]")
                     { 4, api::EngineUnavailableReason::CodeMemoryRefused },
                     { 5, api::EngineUnavailableReason::TargetRefused },
                     { 6, api::EngineUnavailableReason::ProfilerUnavailable },
+                    { 7, api::EngineUnavailableReason::CodeRegistryFull },
+                    { 8, api::EngineUnavailableReason::FloatEnvironmentUnpinned },
+                    { 9, api::EngineUnavailableReason::GuardPagesWithheld },
                 }));
     checkPinned(ISOLINE_ERROR_CPU_FEATURES_MISSING,
                 api::LastEngineUnavailableReason,
@@ -281,6 +292,9 @@ TEST_CASE("ErrorDetails.EngineUnavailableReasonIsPinned", "[c-api]")
                     { 4, api::EngineUnavailableReason::CodeMemoryRefused },
                     { 5, api::EngineUnavailableReason::TargetRefused },
                     { 6, api::EngineUnavailableReason::ProfilerUnavailable },
+                    { 7, api::EngineUnavailableReason::CodeRegistryFull },
+                    { 8, api::EngineUnavailableReason::FloatEnvironmentUnpinned },
+                    { 9, api::EngineUnavailableReason::GuardPagesWithheld },
                 }));
 }
 

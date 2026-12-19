@@ -21,6 +21,7 @@ namespace
     constexpr auto GarbageCollectionPrefix = uint8_t { 0xFB };
     constexpr auto MiscPrefix = uint8_t { 0xFC };
     constexpr auto SimdPrefix = uint8_t { 0xFD };
+    constexpr auto ThreadsPrefix = uint8_t { 0xFE };
 
     /// A lookup slot: zero when no opcode has that encoding, else the opcode's index plus one. An
     /// integer rather than an optional keeps the arrays constants on every standard library.
@@ -53,6 +54,7 @@ namespace
     constexpr auto GarbageCollectionSlots = buildSlots<GarbageCollectionPrefix>();
     constexpr auto MiscSlots = buildSlots<MiscPrefix>();
     constexpr auto SimdSlots = buildSlots<SimdPrefix>();
+    constexpr auto ThreadsSlots = buildSlots<ThreadsPrefix>();
 
     /// The lookup array of one prefix.
     struct PrefixRow
@@ -67,6 +69,7 @@ namespace
         { .prefix = GarbageCollectionPrefix, .slots = GarbageCollectionSlots },
         { .prefix = MiscPrefix, .slots = MiscSlots },
         { .prefix = SimdPrefix, .slots = SimdSlots },
+        { .prefix = ThreadsPrefix, .slots = ThreadsSlots },
     });
 
     static_assert(

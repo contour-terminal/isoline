@@ -15,9 +15,7 @@
 #include <cstring>
 #include <expected>
 #include <format>
-#include <fstream>
 #include <iostream>
-#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -29,6 +27,8 @@
 #include <vector>
 
 #include <wasm_export.h>
+
+#include "ReadFile.hpp"
 
 namespace
 {
@@ -96,22 +96,6 @@ std::expected<Arguments, std::string> parse(std::span<char const* const> argv)
         return std::unexpected { std::string { "the iteration count is no number from 0 to 2^31-1" } };
     arguments.iterations = *iterations;
     return arguments;
-}
-
-/// The bytes of the file at @p path, or nothing when it cannot be read. Read at its size in one read: slurped
-/// through an istreambuf_iterator instead, GCC 14's release build reports a null dereference in streambuf.
-std::optional<std::vector<uint8_t>> readFile(std::string const& path)
-{
-    auto file = std::ifstream { path, std::ios::binary | std::ios::ate };
-    if (!file)
-        return std::nullopt;
-    auto const size = static_cast<std::streamoff>(file.tellg());
-    if (size < 0)
-        return std::nullopt;
-    auto bytes = std::vector<uint8_t>(static_cast<std::size_t>(size));
-    if (!file.seekg(0).read(reinterpret_cast<char*>(bytes.data()), size))
-        return std::nullopt;
-    return bytes;
 }
 
 /// The runtime, initialized for the process and destroyed at its end.
@@ -227,7 +211,7 @@ int main(int argc, char const* argv[])
                   << "\nusage: isoline-benchmark-wamr <module.wasm> <iterations> [--invocations <count>]\n";
         return static_cast<int>(ExitStatus::Usage);
     }
-    auto bytes = readFile(arguments->module);
+    auto bytes = isoline::benchmarks::wamr::readFile(arguments->module);
     if (!bytes)
     {
         std::cerr << "isoline-benchmark-wamr: cannot read " << arguments->module << '\n';

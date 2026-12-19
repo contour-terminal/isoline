@@ -225,7 +225,7 @@ class Side
                                                 std::vector<TypeId> const& types,
                                                 Values const& values,
                                                 uint32_t maxFlat = MaxFlatParams,
-                                                std::optional<uint32_t> resultPointer = {})
+                                                std::optional<uint64_t> resultPointer = {})
 {
     auto flat = lowerFlat(context, types, rootsOf(values), maxFlat, resultPointer);
     if (!flat)

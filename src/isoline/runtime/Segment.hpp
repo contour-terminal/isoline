@@ -8,13 +8,16 @@
 #include <cstdint>
 #include <cstring>
 #include <expected>
+#include <functional>
 #include <limits>
 #include <ranges>
 #include <span>
 #include <type_traits>
+#include <utility>
 
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/OptimizationBarrier.hpp>
+#include <isoline/runtime/SharedBulk.hpp>
 #include <isoline/runtime/Trap.hpp>
 
 namespace isoline::runtime
@@ -28,6 +31,34 @@ namespace isoline::runtime
 [[nodiscard]] constexpr bool fits(uint64_t offset, uint64_t count, uint64_t size) noexcept
 {
     return offset <= size && count <= size - offset;
+}
+
+/// The Spectre mask spread from @p signs, whose sign is set exactly where a check fails: all ones where it
+/// passes, zero where it fails. Every mask of this file and of the interpreter's checks is spread here.
+///
+/// Outside constant evaluation, where the compiler has an optimization barrier, two values pass through it:
+/// - the value before its sign is spread: the mask is computed from the data on the path the check lets
+///   through, never folded into the check's outcome, which the compiler knows there;
+/// - the spread sign: a mask the compiler knows to be 0 or all ones it may turn into a select on the sign,
+///   and that into a branch, as Clang 20 does in the threaded dispatch's narrow loads (#388). Its complement
+///   is taken after the barrier, so that arm64 takes it with the caller's and, in one bic.
+/// @param signs The value whose sign decides.
+/// @return The mask.
+[[nodiscard]] constexpr uint64_t maskOfSign(int64_t signs) noexcept
+{
+    constexpr auto SignShift = std::numeric_limits<int64_t>::digits;
+    if !consteval
+    {
+        if constexpr (HasOptimizationBarrier)
+            signs = barrierValue(signs);
+    }
+    auto spread = signs >> SignShift;
+    if !consteval
+    {
+        if constexpr (HasOptimizationBarrier)
+            spread = barrierValue(spread);
+    }
+    return static_cast<uint64_t>(~spread);
 }
 
 /// The Spectre mask of @p count items from @p offset in something of @p size items: all ones where they fit
@@ -49,11 +80,10 @@ template <std::unsigned_integral U>
 [[nodiscard]] constexpr U rangeMask(U offset, U count, U size) noexcept
 {
     using Signed = std::make_signed_t<U>;
-    constexpr auto SignShift = std::numeric_limits<U>::digits - 1;
     auto const room = static_cast<Signed>(static_cast<U>(size - offset));
     auto const left = static_cast<Signed>(static_cast<U>(size - offset - count));
     auto const signs = left | room | static_cast<Signed>(offset) | static_cast<Signed>(count);
-    return static_cast<U>(~static_cast<U>(signs >> SignShift));
+    return static_cast<U>(maskOfSign(signs)); // A narrower sign extends to the 64 bits it is spread over.
 }
 
 /// How large a bulk operation's offsets and counts may be, which decides how its ranges are checked.
@@ -83,18 +113,16 @@ struct CheckedRanges
 /// rangeMask()). Where the compiler has an optimization barrier, the check is the sign of `left`, the items
 /// left after each range or'ed with, for a wide range, rangeMask()'s other terms: the items left after its
 /// first item, and the offset and the count themselves. With every size below 2^63 (memories and tables are
-/// allocated), that sign is set exactly where a range does not fit, and the mask spreads it after the
-/// barrier, so that it is computed from the data on the path the check lets through, never folded into the
-/// branch. A narrow range's end is below 2^33, so the items left after it decide alone. Without a barrier
-/// (MSVC), wide ranges take fits() and rangeMask(), every term of them. Two words, not an optional: GCC
-/// keeps an optional's flag in memory.
+/// allocated), that sign is set exactly where a range does not fit, and the mask is spread from it
+/// (maskOfSign()). A narrow range's end is below 2^33, so the items left after it decide alone. Without a
+/// barrier (MSVC), wide ranges take fits() and rangeMask(), every term of them. Two words, not an optional:
+/// GCC keeps an optional's flag in memory.
 /// @param ranges The ranges.
 /// @return The check and the mask.
 template <RangeWidth Width, std::size_t Count>
 [[nodiscard]] ISOLINE_RUNTIME_BULK CheckedRanges
 checkedRanges(std::array<ItemRange, Count> const& ranges) noexcept
 {
-    constexpr auto SignShift = std::numeric_limits<int64_t>::digits;
     if constexpr (HasOptimizationBarrier)
     {
         auto left = int64_t { 0 };
@@ -105,8 +133,7 @@ checkedRanges(std::array<ItemRange, Count> const& ranges) noexcept
                 left |= static_cast<int64_t>(range.size - range.offset) | static_cast<int64_t>(range.offset)
                         | static_cast<int64_t>(range.count);
         }
-        return CheckedRanges { .left = left,
-                               .mask = ~static_cast<uint64_t>(barrierValue(left) >> SignShift) };
+        return CheckedRanges { .left = left, .mask = maskOfSign(left) };
     }
     else
     {
@@ -116,8 +143,7 @@ checkedRanges(std::array<ItemRange, Count> const& ranges) noexcept
             if (!fits(range.offset, range.count, range.size))
                 checked.left = -1;
             if constexpr (Width == RangeWidth::Narrow)
-                checked.mask &= ~static_cast<uint64_t>(
-                    static_cast<int64_t>(range.size - range.offset - range.count) >> SignShift);
+                checked.mask &= maskOfSign(static_cast<int64_t>(range.size - range.offset - range.count));
             else
                 checked.mask &= rangeMask<uint64_t>(range.offset, range.count, range.size);
         }
@@ -147,9 +173,39 @@ enum class GranuleOrder : uint8_t
     return destination > source ? GranuleOrder::Descending : GranuleOrder::Ascending;
 }
 
+/// The size of the granule of @p granule items at @p offset of a bulk operation over @p count items: what is
+/// left from @p offset, at most @p granule, and 0 where @p offset is not below @p count. Computed without a
+/// branch, an and-mask spread from the sign of the items left after @p offset's item or'ed with @p offset
+/// itself, so that code running past a mispredicted loop exit, at an offset beyond the (possibly masked to 0)
+/// count, works on an empty granule rather than one of @p granule items where `count - offset` wrapped. The
+/// count stays below 2^63 (what it covers is allocated), so the difference cannot wrap past the sign, and an
+/// offset of 2^63 or more, a descending order's wrapped ordinal, is never inside. Outside constant evaluation
+/// the spread mask, not the sign, passes through barrierValue() where the compiler has one: a mask it knows
+/// to be 0 or all ones it turns into a branch on the sign that hands memset the unmasked size, while one it
+/// cannot relate to anything it must and into the size. The Spectre lint (scripts/check-spectre-select.py)
+/// does not yet check the size handed to memset or memmove; a bulk call should pass it only when one bound
+/// covers both its address and its count.
+/// @param count How many items the operation covers; below 2^63.
+/// @param offset The granule's first item.
+/// @param granule The items of a full granule.
+/// @return The granule's size: min(@p granule, @p count - @p offset) where @p offset < @p count, else 0.
+[[nodiscard]] constexpr uint64_t granuleSize(uint64_t count, uint64_t offset, uint64_t granule) noexcept
+{
+    constexpr auto SignShift = std::numeric_limits<int64_t>::digits;
+    auto const left = static_cast<int64_t>(count - offset - 1) | static_cast<int64_t>(offset);
+    auto inside = ~(left >> SignShift);
+    if !consteval
+    {
+        if constexpr (HasOptimizationBarrier)
+            inside = barrierValue(inside);
+    }
+    return std::min(granule, count - offset) & static_cast<uint64_t>(inside);
+}
+
 /// forEachGranule() over more than one granule: its loop. Inlined as forEachGranule() is, so that neither
 /// the poll nor the work has its address taken: their state would otherwise stay in memory on the common,
-/// one-granule path too.
+/// one-granule path too. Spectre: past a mispredicted exit the offset is beyond the count, whose granule is
+/// empty (granuleSize()).
 template <GranulePoll Poll, typename Work>
 [[nodiscard]] ISOLINE_RUNTIME_BULK std::expected<void, Trap> forEachOfGranules(
     uint64_t count, uint64_t granule, GranuleOrder order, Poll& poll, Work const& work)
@@ -161,7 +217,7 @@ template <GranulePoll Poll, typename Work>
         auto const offset = ordinal * granule;
         if (auto const polled = poll(); !polled)
             return polled;
-        work(offset, std::min(granule, count - offset));
+        work(offset, granuleSize(count, offset, granule));
     }
     return {};
 }
@@ -232,9 +288,15 @@ template <RangeWidth Width = RangeWidth::Wide, typename T, GranulePoll Poll>
                           poll,
                           // By value: a captured local's address would keep it in memory, granules or not.
                           [target, destination, &value](uint64_t offset, uint64_t size) {
-                              std::ranges::fill(target.subspan(static_cast<std::size_t>(destination + offset),
-                                                               static_cast<std::size_t>(size)),
-                                                value);
+                              auto const items =
+                                  target.subspan(static_cast<std::size_t>(destination + offset),
+                                                 static_cast<std::size_t>(size));
+                              // A memory's bytes through the fill kernel at the host's tier (unsharedFill());
+                              // a table's elements item by item.
+                              if constexpr (std::same_as<std::remove_const_t<T>, std::byte>)
+                                  unsharedFill(items.data(), std::to_integer<uint8_t>(value), items.size());
+                              else
+                                  std::ranges::fill(items, value);
                           });
 }
 
@@ -300,26 +362,28 @@ template <RangeWidth Width = RangeWidth::Wide, typename T, GranulePoll Poll>
 }
 
 /// Copies part of a segment into a table or memory, as table.init and memory.init do, and as
-/// instantiation does with each whole active segment: both ranges are checked before anything is
-/// copied, so an out-of-bounds copy changes nothing, and masked by rangeMask(), so that code ahead of a
-/// mispredicted check copies nothing. The copy runs in granules of BulkPollBytes
-/// bytes, polling before each, so a poll that fails leaves the granules before it copied.
+/// instantiation does with each whole active segment, each item made what @p target holds by @p project:
+/// both ranges are checked before anything is copied, so an out-of-bounds copy changes nothing, and masked by
+/// rangeMask(), so that code ahead of a mispredicted check copies nothing. The copy runs in granules of
+/// BulkPollBytes bytes, polling before each, so a poll that fails leaves the granules before it copied.
 /// @param segment The segment's items: element references or data bytes; empty once dropped.
 /// @param source The first item of @p segment to copy.
 /// @param count How many items to copy.
-/// @param target The table's elements or the memory's bytes; of the item type @p segment names.
+/// @param target The table's slots or the memory's bytes.
 /// @param destination Where in @p target the first item goes.
 /// @param outOfBounds The trap either range out of bounds ends with.
 /// @param poll Polled before each granule.
+/// @param project What a segment's item is in @p target: a reference's table slot (Store::slotOf()).
 /// @return Nothing, the trap @p outOfBounds, or the poll's error.
-template <typename T, GranulePoll Poll>
-[[nodiscard]] std::expected<void, Trap> copySegment(std::span<T const> segment,
+template <typename S, typename T, GranulePoll Poll, std::invocable<S const&> Project>
+[[nodiscard]] std::expected<void, Trap> copySegment(std::span<S const> segment,
                                                     uint64_t source,
                                                     uint64_t count,
-                                                    std::type_identity_t<std::span<T>> target,
+                                                    std::span<T> target,
                                                     uint64_t destination,
                                                     TrapCode outOfBounds,
-                                                    Poll poll)
+                                                    Poll poll,
+                                                    Project project)
 {
     // Spectre: ahead of a mispredicted check both ranges are masked to empty ones at the start (rangeMask()).
     auto const checked = checkedRanges<RangeWidth::Wide>(std::array {
@@ -333,15 +397,158 @@ template <typename T, GranulePoll Poll>
     // A segment is never the table or memory it is copied into, so the granules go upwards. By value: a
     // captured local's address would keep it in memory, where the mask's value reaches the copy only through
     // it.
+    return forEachGranule(
+        count,
+        GranuleItems<T>,
+        GranuleOrder::Ascending,
+        poll,
+        [segment, target, source, destination, &project](uint64_t offset, uint64_t size) {
+            std::ranges::transform(
+                segment.subspan(static_cast<std::size_t>(source + offset), static_cast<std::size_t>(size)),
+                target.begin() + static_cast<std::ptrdiff_t>(destination + offset),
+                project);
+        });
+}
+
+/// copySegment() of items @p target holds as they are: a data segment's bytes.
+/// @param segment The segment's items; empty once dropped.
+/// @param source The first item of @p segment to copy.
+/// @param count How many items to copy.
+/// @param target The memory's bytes; of the item type @p segment names.
+/// @param destination Where in @p target the first item goes.
+/// @param outOfBounds The trap either range out of bounds ends with.
+/// @param poll Polled before each granule.
+/// @return Nothing, the trap @p outOfBounds, or the poll's error.
+template <typename T, GranulePoll Poll>
+[[nodiscard]] std::expected<void, Trap> copySegment(std::span<T const> segment,
+                                                    uint64_t source,
+                                                    uint64_t count,
+                                                    std::type_identity_t<std::span<T>> target,
+                                                    uint64_t destination,
+                                                    TrapCode outOfBounds,
+                                                    Poll poll)
+{
+    return copySegment(
+        segment, source, count, target, destination, outOfBounds, std::move(poll), std::identity {});
+}
+
+/// copySegment() of a data segment into a shared memory, as memory.init and an active data segment do there:
+/// the same checks, masking and granules, each granule written in relaxed steps (sharedWrite()), since
+/// another agent may read the bytes while they are written (D5).
+/// @param segment The segment's bytes; empty once dropped.
+/// @param source The first byte of @p segment to copy.
+/// @param count How many bytes to copy.
+/// @param target The shared memory's first byte.
+/// @param targetBytes The memory's size, read once for the check, as instantiation's bounds checks are
+///                    atomic.
+/// @param destination Where in the memory the first byte goes.
+/// @param outOfBounds The trap either range out of bounds ends with.
+/// @param poll Polled before each granule.
+/// @return Nothing, the trap @p outOfBounds, or the poll's error.
+template <GranulePoll Poll>
+[[nodiscard]] std::expected<void, Trap> copySegmentToShared(std::span<std::byte const> segment,
+                                                            uint64_t source,
+                                                            uint64_t count,
+                                                            std::byte* target,
+                                                            uint64_t targetBytes,
+                                                            uint64_t destination,
+                                                            TrapCode outOfBounds,
+                                                            Poll poll)
+{
+    auto const checked = checkedRanges<RangeWidth::Wide>(std::array {
+        ItemRange { source, count, segment.size() }, ItemRange { destination, count, targetBytes } });
+    if (checked.left < 0)
+        return trap(outOfBounds);
+    auto const mask = checked.mask;
+    source &= mask;
+    destination &= mask;
+    count &= mask;
     return forEachGranule(count,
-                          GranuleItems<T>,
+                          GranuleItems<std::byte>,
                           GranuleOrder::Ascending,
                           poll,
                           [segment, target, source, destination](uint64_t offset, uint64_t size) {
-                              std::ranges::copy(segment.subspan(static_cast<std::size_t>(source + offset),
-                                                                static_cast<std::size_t>(size)),
-                                                target.begin()
-                                                    + static_cast<std::ptrdiff_t>(destination + offset));
+                              sharedWrite(target + destination + offset,
+                                          segment.subspan(static_cast<std::size_t>(source + offset),
+                                                          static_cast<std::size_t>(size)));
+                          });
+}
+
+/// fillItems() of a shared memory's bytes, as memory.fill does there: the same checks, masking and granules,
+/// each granule written by sharedFill() (the fill kernel at the host's tier, x86-64's or arm64's, or relaxed
+/// steps where the build has none), since another agent may read the bytes while they are written (D5).
+/// @param target The memory's first byte.
+/// @param targetBytes The memory's length, read once for the check.
+/// @param destination The first byte filled.
+/// @param count How many bytes.
+/// @param value What each becomes.
+/// @param outOfBounds The trap an out-of-bounds range ends with.
+/// @param poll Polled before each granule.
+/// @return Nothing, the trap @p outOfBounds, or the poll's error.
+template <GranulePoll Poll>
+[[nodiscard]] std::expected<void, Trap> fillSharedBytes(std::byte* target,
+                                                        uint64_t targetBytes,
+                                                        uint64_t destination,
+                                                        uint64_t count,
+                                                        uint8_t value,
+                                                        TrapCode outOfBounds,
+                                                        Poll& poll)
+{
+    auto const checked =
+        checkedRanges<RangeWidth::Wide>(std::array { ItemRange { destination, count, targetBytes } });
+    if (checked.left < 0)
+        return trap(outOfBounds);
+    auto const mask = checked.mask;
+    destination &= mask;
+    count &= mask;
+    return forEachGranule(count,
+                          GranuleItems<std::byte>,
+                          GranuleOrder::Ascending,
+                          poll,
+                          [target, destination, value](uint64_t offset, uint64_t size) {
+                              sharedFill(target + destination + offset, value, size);
+                          });
+}
+
+/// copyItems() of bytes where either memory is shared, as memory.copy does there: the same checks, masking,
+/// granules and order, each granule copied by sharedCopy() (the copy kernel at the host's tier, x86-64's or
+/// arm64's, or relaxed steps where the build has none), overlap-safe, since another agent may access the
+/// bytes while they are copied (D5).
+/// @param from The source memory's first byte.
+/// @param fromBytes The source's length, read once for the check.
+/// @param source The first byte copied.
+/// @param to The destination memory's first byte; may be @p from.
+/// @param toBytes The destination's length, read once for the check.
+/// @param destination Where the first byte goes.
+/// @param count How many bytes.
+/// @param outOfBounds The trap either range out of bounds ends with.
+/// @param poll Polled before each granule.
+/// @return Nothing, the trap @p outOfBounds, or the poll's error.
+template <GranulePoll Poll>
+[[nodiscard]] std::expected<void, Trap> copySharedBytes(std::byte const* from,
+                                                        uint64_t fromBytes,
+                                                        uint64_t source,
+                                                        std::byte* to,
+                                                        uint64_t toBytes,
+                                                        uint64_t destination,
+                                                        uint64_t count,
+                                                        TrapCode outOfBounds,
+                                                        Poll& poll)
+{
+    auto const checked = checkedRanges<RangeWidth::Wide>(
+        std::array { ItemRange { source, count, fromBytes }, ItemRange { destination, count, toBytes } });
+    if (checked.left < 0)
+        return trap(outOfBounds);
+    auto const mask = checked.mask;
+    source &= mask;
+    destination &= mask;
+    count &= mask;
+    return forEachGranule(count,
+                          GranuleItems<std::byte>,
+                          copyOrder(source, destination),
+                          poll,
+                          [from, to, source, destination](uint64_t offset, uint64_t size) {
+                              sharedCopy(to + destination + offset, from + source + offset, size);
                           });
 }
 

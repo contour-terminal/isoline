@@ -7,6 +7,7 @@
 #include <expected>
 #include <functional>
 #include <ranges>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -21,13 +22,24 @@ using canonical::ResourceTypeIndex;
 using canonical::Trap;
 
 /// A task, as a borrow handle names the call it was lent to (definitions.py's borrow_scope): a serial
-/// TaskStack hands out, never reused, so a handle naming a task that has ended names no task at all.
+/// TaskTable hands out, never reused, so a handle naming a task that has ended names no task at all.
 struct TaskId
 {
     uint64_t value = 0; ///< The serial; 0 names no task.
 
     /// Ids compare by their serial.
     auto operator<=>(TaskId const&) const = default;
+};
+
+/// A handle lent to a call in progress, by where it is: its instance and index. A lent handle cannot be
+/// removed (LendOutstanding), so the pair names it until the call returns, however its table grows.
+struct Lender
+{
+    uint32_t componentInstance = 0; ///< The instance whose table holds it.
+    uint32_t handleIndex = 0;       ///< Its index there.
+
+    /// Two lenders are equal when their members are.
+    bool operator==(Lender const&) const = default;
 };
 
 /// A handle table's slot that holds nothing: never allocated past, or freed.
@@ -42,7 +54,7 @@ struct FreeSlot
 struct ResourceHandle
 {
     ResourceTypeIndex type {};            ///< Its runtime resource type.
-    uint32_t rep = 0;                     ///< The resource's representation.
+    uint64_t rep = 0;                     ///< The resource's representation: an i32's or an i64's bits.
     Ownership ownership = Ownership::Own; ///< Whether it owns the resource.
     TaskId borrowScope {};                ///< For a borrow, the task it was lent to; else none.
     uint32_t lendCount = 0;               ///< The calls in progress it is lent to (num_lends).
@@ -51,9 +63,75 @@ struct ResourceHandle
     bool operator==(ResourceHandle const&) const = default;
 };
 
-/// What a handle table's slot holds. P12 appends Waitable, WaitableSet, Subtask, StreamEnd, FutureEnd
-/// and ErrorContext.
-using HandleEntry = std::variant<FreeSlot, ResourceHandle>;
+class Waitable;
+class WaitableSet;
+
+/// Which waitable a WaitableEntry holds (definitions.py's Waitable subclasses): a subtask, or one end of
+/// a stream or a future. Each built-in names the kind it expects, and traps WrongHandleType on another.
+enum class WaitableKind : uint8_t
+{
+    Subtask,
+    ReadableStream,
+    WritableStream,
+    ReadableFuture,
+    WritableFuture,
+};
+
+/// A waitable's handle: its kind, and the waitable, which the handle does not own: the store's WaitableStore
+/// owns a subtask, its EndTable (Streams.hpp) an end of a stream or a future.
+struct WaitableEntry
+{
+    WaitableKind kind = WaitableKind::Subtask; ///< Which waitable it is.
+    Waitable* waitable = nullptr;              ///< It; its owner outlives the handle.
+
+    /// Two entries are equal when they name the same waitable as the same kind.
+    bool operator==(WaitableEntry const&) const = default;
+};
+
+/// A waitable set's handle.
+struct WaitableSetEntry
+{
+    WaitableSet* set = nullptr; ///< It; owned by the store's WaitableStore.
+
+    /// Two entries are equal when they name the same set.
+    bool operator==(WaitableSetEntry const&) const = default;
+};
+
+/// What a handle table's slot holds (D8). Later P12 tasks append ErrorContext.
+using HandleEntry = std::variant<FreeSlot, ResourceHandle, WaitableEntry, WaitableSetEntry>;
+
+/// How a trap names each kind of HandleEntry, one row per alternative, in alternative order; a
+/// WaitableEntry is named by its kind instead (WaitableKindWords).
+inline constexpr auto HandleKindWords =
+    std::to_array<std::string_view>({ "free slot", "resource", "waitable", "waitable set" });
+
+static_assert(HandleKindWords.size() == std::variant_size_v<HandleEntry>,
+              "HandleKindWords must hold one row per HandleEntry alternative");
+
+/// How a trap names each WaitableKind, one row per enumerator, in enumerator order.
+inline constexpr auto WaitableKindWords = std::to_array<std::string_view>({
+    "subtask",
+    "readable stream end",
+    "writable stream end",
+    "readable future end",
+    "writable future end",
+});
+
+static_assert(WaitableKindWords.size() == static_cast<std::size_t>(WaitableKind::WritableFuture) + 1,
+              "WaitableKindWords must hold one row per WaitableKind");
+
+/// How a trap names what @p entry holds.
+/// @param entry A handle table's entry.
+/// @return Its WaitableKindWords row for a waitable, else its HandleKindWords row.
+[[nodiscard]] std::string_view handleKindWords(HandleEntry const& entry) noexcept;
+
+/// The trap of a handle of another kind than the one an operation expects (WrongHandleType).
+/// @param index The guest's handle index.
+/// @param expected How the kind expected reads, as HandleKindWords and WaitableKindWords word it.
+/// @param found The entry at @p index.
+/// @return The trap, naming both kinds.
+/// @throws std::bad_alloc When its message cannot be stored.
+[[nodiscard]] Trap wrongHandleKind(uint32_t index, std::string_view expected, HandleEntry const& found);
 
 /// The greatest index one handle table hands out (definitions.py's Table.MAX_LENGTH, which an add()
 /// past traps): an index fits 28 bits, so P12 packs it beside a 4-bit state.
@@ -154,6 +232,17 @@ class HandleTable
     /// The table's slots, slot 0 and free slots included.
     /// @return The length definitions.py's array would have.
     [[nodiscard]] uint32_t length() const noexcept { return _length; }
+
+    /// Ends every lend of its handles, releasing the lends' charges: what a locked-down store does before it
+    /// destroys the subtasks they were lent to, none of which may deliver its resolution afterwards
+    /// (Subtask::deliverResolve()).
+    void endLends() noexcept;
+
+    /// Empties the table, releasing every slot it charged (its lends were ended: endLends()): what a
+    /// locked-down store does with its handles once its threads unwound
+    /// (ComponentStore::unwindIfLockedDown()). It holds no handle afterwards and may grow again; whatever its
+    /// handles named is the caller's to have released.
+    void clear() noexcept;
 
     /// Calls @p visit with each slot's index and entry, free slots included, in index order: for a
     /// store's teardown, which runs no guest code.

@@ -78,10 +78,13 @@ struct EngineRow
 };
 
 /// Every execution engine the build provides, each at the dispatch EngineConfig defaults to (bestDispatch()).
-/// The plan's Compiled (P7) row joins when its engine lands.
+/// The compiled engine is given the probe's CPU features and the proposals its compiler compiles
+/// (engineConfigOf()); it is the engine Contour ships, so its typed / hand-written ratio is the one that
+/// weighs most (isoline#55).
 inline constexpr auto Engines = std::to_array<EngineRow>({
     { .engine = isoline::api::ExecutionEngine::Reference, .name = "reference" },
     { .engine = isoline::api::ExecutionEngine::Interpreter, .name = "interpreter" },
+    { .engine = isoline::api::ExecutionEngine::Compiled, .name = "compiled" },
 });
 
 /// The surface `render` is called for: Contour's status line, 120 columns by one row.

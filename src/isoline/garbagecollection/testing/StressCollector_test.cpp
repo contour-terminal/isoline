@@ -240,7 +240,7 @@ TEST_CASE("StressCollector.collectsAtEverySafepoint")
     world.store.visits.assign(5'000, 0);
     CHECK_FALSE(stress->collect(CollectionCause::Stress, context));
     CHECK(stress->isPaused());
-    REQUIRE(stress->resume(context, PollMode::None));
+    REQUIRE(stress->resumeCollection(context, PollMode::None));
     CHECK_FALSE(stress->isPaused());
 }
 
@@ -294,7 +294,7 @@ TEST_CASE("RecordingBarrier.recordsEveryStoreInOrder")
     world.store.visits.assign(5'000, 0);
     CHECK_FALSE(barrier.collect(CollectionCause::HeapFull, context));
     CHECK(barrier.isPaused());
-    REQUIRE(barrier.resume(context, PollMode::Polls));
+    REQUIRE(barrier.resumeCollection(context, PollMode::Polls));
     CHECK_FALSE(barrier.isPaused());
     CHECK(world.heap.activeHalf() == HeapHalf::B);
     CHECK(world.leafValue(refOf(world.store.cells[0]).address) == 5);

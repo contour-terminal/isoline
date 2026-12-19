@@ -39,6 +39,10 @@ wit-bindgen.sha256.aarch64-linux = 1f9b4fb9f3af15374e2a2d026f6a1fcd8b48f37655f59
 wit-bindgen.sha256.aarch64-macos = cccbf4b17e00c11b020b389ddfcd4d3a214bc072295566263fc8b358b336815a
 wit-bindgen.sha256.x86_64-windows = 213393e4a8b4875a3f19856e943e43067d0315141fca5743e4cfb7795bc9af14
 
+# wasi-sdk's clang (34.0 is clang 23.1.0) also builds P5b's guests: checked on 2026-12-09 that it emits exnref
+# (`-fwasm-exceptions -mllvm -wasm-use-legacy-eh=false`: try_table, throw_ref, catch_ref, and no legacy try/catch),
+# return_call (`-mtail-call`), i64.add128/sub128/mul_wide_{s,u} (`-mwide-arithmetic`) and the relaxed SIMD
+# instructions (`-mrelaxed-simd`), and that an exnref C++ program links (`-lunwind`) and runs under the Wasmtime below.
 wasi-sdk.version = 34.0
 wasi-sdk.url = https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/{archive}
 wasi-sdk.archive.x86_64-linux = wasi-sdk-{version}-x86_64-linux.tar.gz
@@ -180,9 +184,23 @@ wasmtime.sha256.aarch64-linux = c6aabff1e38536c05b0cb90d60a6a93770f3c49bacd5f788
 wasmtime.sha256.aarch64-macos = b16fc3c60341fb20b85adb3ba04549eeb3e99b9e56a6d317a142584c07a505d4
 wasmtime.sha256.x86_64-windows = d1e3fbca4af955381104065afc5147770a58d02abb768cba547909c8bf0b455a
 
-# The x86-64 encoding oracle's disassembler (scripts/check-encodings.py, tests/encoding): only bin/llvm-mc of the
-# LLVM release is extracted. 22.1.8 is the LLVM the lint lanes pin (one LLVM release for the repository's LLVM
-# tools), and the one tests/encoding/x86_64.golden was checked with. The SHA-256 is of the archive whose detached
+# P5b's performance baseline (D20): this release with every P5b feature on, added to the `wasmtime` runner row of
+# scripts/benchmark.py (P5's like-for-like Production flags). 50.0.3 enables all six by default; the cells name them
+# so that a later pin's defaults cannot move the baseline. Checked on 2026-12-09: each `-W <feature>=n` refuses a
+# module using the feature, and this row accepts all of them.
+wasmtime.flags.p5b-features = -W simd=y,relaxed-simd=y,exceptions=y,tail-call=y,function-references=y,wide-arithmetic=y
+# D28's AVX2-tier cells: Cranelift's AVX-512 and AVX-VNNI settings off on an AVX-512 host (`wasmtime settings`
+# spells them; Cranelift has no has_avx512bw). All seven are needed: with has_avx512f off alone, Cranelift still
+# emits vpmullq, vpopcntb and vpermi2b. Checked on 2026-12-09 by `wasmtime compile` + `objdump -d` on the Zen 5
+# reference machine: host defaults emit vpmullq, vpopcntb, vpabsq, vpsraq, vcvtudq2ps and vpermi2b; this row, none.
+wasmtime.flags.avx2-tier = -C cranelift-has_avx512f=false -C cranelift-has_avx512vl=false -C cranelift-has_avx512dq=false -C cranelift-has_avx512bitalg=false -C cranelift-has_avx512vbmi=false -C cranelift-has_avx512vnni=false -C cranelift-has_avx_vnni=false
+
+# The encoding oracles' disassembler and assembler (scripts/check-encodings.py, tests/encoding): only bin/llvm-mc
+# of the LLVM release is extracted. 22.1.8 is the LLVM the lint lanes pin (one LLVM release for the repository's
+# LLVM tools), and the one tests/encoding/x86_64.golden, arm64.golden and arm64-sequences.golden were checked with. arm64's
+# intended text restates this release's AArch64InstPrinter rules (the aliases it prints under -M no-aliases: the
+# PrintedAlias column of compiler/arm64/Encodings.def, and register offsets' lsl), so a new pin re-checks both
+# goldens and those rules. The SHA-256 is of the archive whose detached
 # signature (.sig) verified against releases.llvm.org's release keys (Douglas Yung's,
 # FFB3368980F3E6BB5737145A316C56D064CACBA5) on 2026-11-27, and equals the digest GitHub reports for the asset.
 llvm-mc.version = 22.1.8
@@ -191,6 +209,38 @@ llvm-mc.archive.x86_64-linux = LLVM-{version}-Linux-X64.tar.xz
 llvm-mc.executable.x86_64-linux = LLVM-{version}-Linux-X64/bin/llvm-mc
 llvm-mc.members.x86_64-linux = LLVM-{version}-Linux-X64/bin/llvm-mc
 llvm-mc.sha256.x86_64-linux = df0e1ecf16caf3489a272a5eea4eec9b0d82878f6477fa309504f918a0006384
+
+# Intel SDE (P5b D27, D29): the x86-simd-tiers-sde job runs the [simd] tests under `sde64 -hsw` (its chip check
+# aborts on any EVEX instruction, which the AVX2 tier must not contain) and `sde64 -icx` (the AVX-512 tier on a
+# runner without AVX-512). Downloaded and cached, never committed. The mirror id 924984 is Intel's for this release
+# (downloadmirror.intel.com serves it without the download page's click-through). The SHA-256 is the one Intel's
+# download page (intel.com/content/www/us/en/download/684897) lists for the asset, verified by
+# scripts/fetch-tools.py on 2026-12-09.
+sde.version = 10.13.1
+sde.url = https://downloadmirror.intel.com/924984/{archive}
+sde.archive.x86_64-linux = sde-external-{version}-2026-07-28-lin.tar.xz
+sde.executable.x86_64-linux = sde-external-{version}-2026-07-28-lin/sde64
+sde.sha256.x86_64-linux = 94e97d623fec54385686e1e7ba65ebc9941748c05ee451423948334892bf2b50
+
+# The C API of the same Wasmtime release, for the threads oracle and benchmarks (benchmarks/WasmtimeThreadsRunner.cpp):
+# several stores, each on its own thread, import one shared memory, which the CLI cannot do without wasi-threads.
+# Only a Release runner process without sanitizers links it, never an Isoline test binary. A library, not a tool:
+# `executable` names the static library the runner links. Each SHA-256 equals the digest GitHub reports for the
+# release asset.
+wasmtime-c-api.version = 50.0.3
+wasmtime-c-api.url = https://github.com/bytecodealliance/wasmtime/releases/download/v{version}/{archive}
+wasmtime-c-api.archive.x86_64-linux = wasmtime-v{version}-x86_64-linux-c-api.tar.xz
+wasmtime-c-api.archive.aarch64-linux = wasmtime-v{version}-aarch64-linux-c-api.tar.xz
+wasmtime-c-api.archive.aarch64-macos = wasmtime-v{version}-aarch64-macos-c-api.tar.xz
+wasmtime-c-api.archive.x86_64-windows = wasmtime-v{version}-x86_64-windows-c-api.zip
+wasmtime-c-api.executable.x86_64-linux = wasmtime-v{version}-x86_64-linux-c-api/lib/libwasmtime.a
+wasmtime-c-api.executable.aarch64-linux = wasmtime-v{version}-aarch64-linux-c-api/lib/libwasmtime.a
+wasmtime-c-api.executable.aarch64-macos = wasmtime-v{version}-aarch64-macos-c-api/lib/libwasmtime.a
+wasmtime-c-api.executable.x86_64-windows = wasmtime-v{version}-x86_64-windows-c-api/lib/wasmtime.lib
+wasmtime-c-api.sha256.x86_64-linux = e46e022c3bf91494510199ed897639681cc02929636b8d690bc67612f52b344c
+wasmtime-c-api.sha256.aarch64-linux = 9e4c3efb75ffc85939bbe13bd2d901f278624d7dc25bce08d8ffd9ce73c497e4
+wasmtime-c-api.sha256.aarch64-macos = 17d1bbcb9679cf22a5c948857e1b72e69da8b5360bf7dcbaffdc1e730f615226
+wasmtime-c-api.sha256.x86_64-windows = b00badf321957e9f0031bbc91980c93a2fda1fc59da17b314f09dd71b5b095df
 
 # The WAMR the benchmarks compare with: Contour's pin (cmake/ContourThirdParties.cmake), built from source
 # with Contour's patches, so it is a source archive rather than a tool: no `wamr.version` row, which would
@@ -206,6 +256,18 @@ wamr.source.sha256 = 4ea552d9d979f3c3d5f9e298a1594150820d2b76e8328ad68779578edea
 quickjs.release = 0.18.0
 quickjs.source.url = https://github.com/quickjs-ng/quickjs/releases/download/v{release}/quickjs-amalgam.zip
 quickjs.source.sha256 = 6c05066a6b62b483e2ba0f83d7a16688c6958182b214bfd693529434cef84a9e
+
+# The third-party code of the Sightglass SIMD guests (benchmarks/sources/sightglass/, P5b D20), at the commits
+# Sightglass's own benchmarks build (their Dockerfiles at Sightglass f0d2040f1b): BLAKE3's C implementation, which
+# sightglass-blake3-simd hashes with, and intgemm, which sightglass-intgemm-simd multiplies with. Source archives
+# like WAMR's, so no `.version` row; benchmarks/build-guests.sh fetches and patches them. Each SHA-256 is of
+# GitHub's archive of the commit, fetched on 2026-12-09.
+blake3.commit = 8aa5145039b972ba30e98e788752d37d14568824
+blake3.source.url = https://github.com/BLAKE3-team/BLAKE3/archive/{commit}.tar.gz
+blake3.source.sha256 = 4a4c27185216b9dd3219ce12045ec22cd7b264b51feae7eab9cdec9cf6e9de54
+intgemm.commit = be3053515a8a04d19c6959a370eaf8b5a6eab686
+intgemm.source.url = https://github.com/kpu/intgemm/archive/{commit}.tar.gz
+intgemm.source.sha256 = b569d19be6085aa9eb9975e3f8ee44a873d1a388951a32cb85afc808ca0151f3
 
 # The Octane benchmarks the QuickJS benchmark guests run (benchmarks/guests/js-*.wasm), one file each from
 # the repository's last commit (Octane 2.0 is retired; the sources are final). Each is BSD-3-Clause, by its own
@@ -258,11 +320,17 @@ source.custom-page-sizes.commit = 61c873a1860acad2772539164f284cc5110f1b1b
 source.compact-imports.repository = https://github.com/WebAssembly/compact-import-section
 source.compact-imports.commit = 0624de829e2663da799e708444dec80337a3fe54
 
+# The threads proposal's suite (test/core/threads), the head of its main branch (2026-07-30). The fork predates
+# multi-memory and the rest of 3.0, so only its threads-specific files are imported; the wasm3 source
+# supersedes its copies of the core files.
+source.threads.repository = https://github.com/WebAssembly/threads
+source.threads.commit = cc535ada1aa21cfaa3cabf3ac73b89acef78a0a0
+
 # The oracle's features: the language Isoline accepts is what the pinned wasm-tools validates with
 # these, the 3.0 release (GC included) plus the proposals above. scripts/import-spec-tests.py checks
 # the module of every command of every source against it, and a disagreement with the suite fails the
 # import; nothing is skipped.
-oracle.features = wasm3,wide-arithmetic,compact-imports,custom-page-sizes
+oracle.features = wasm3,threads,wide-arithmetic,compact-imports,custom-page-sizes
 
 # The features scripts/make-differential-corpus.py generates and validates the differential corpus with:
 # the oracle's without GC, which no engine executes yet; P20 Task 14 brings GC module generation.
@@ -276,8 +344,10 @@ source.component-model.repository = https://github.com/WebAssembly/component-mod
 source.component-model.commit = f78ac03c178ad0f51b307852087792f1f164dc34
 source.component-model.tests = test
 source.component-model.features-from = lock
-# The features test/README.md runs the reference tests with, as Wasmtime's `-W` flags name them.
-source.component-model.features = cm-more-async-builtins,cm-threading,cm-async-stackful,cm-implements,cm-fixed-length-lists,cm-map
+# The features test/README.md runs the reference tests with, as Wasmtime's `-W` flags name them, and
+# cm-forward, which README.md leaves out because the files that need it (forward.wast, post-return.wast) are
+# in the suite's nyi.txt for Wasmtime; the pinned wasm-tools validates them with it.
+source.component-model.features = cm-more-async-builtins,cm-threading,cm-async-stackful,cm-implements,cm-fixed-length-lists,cm-map,cm-forward
 # The wasm-tools release the oracle is (wasm-tools.version above).
 source.component-wasm-tools.repository = https://github.com/bytecodealliance/wasm-tools
 source.component-wasm-tools.commit = 7a2fa422cdf9aeeaf488a2acac8bc94a078bfa32
@@ -291,7 +361,21 @@ source.component-wasmtime.features-from = directives
 
 # The component cut: the language Isoline's component layer accepts is what the pinned wasm-tools validates
 # with these features: the oracle's, less GC and the shared memories of threads (which the core suites
-# never reach, and Isoline does not implement), with the component model and the two gates Isoline
+# never reach, and Isoline does not implement), with the component model and the gates Isoline
 # implements (src/isoline/component/Features.hpp); every other gate is off, as `wasm3` resets them. A command
 # whose verdict the cut changes is skipped for the gate (or core feature) that gives the suite's verdict back.
-component.cut.features = wasm3,-gc,-threads,wide-arithmetic,compact-imports,custom-page-sizes,component-model,cm-map,cm-implements
+component.cut.features = wasm3,-gc,-threads,wide-arithmetic,compact-imports,custom-page-sizes,component-model,cm-map,cm-implements,cm-fixed-length-lists,cm64,cm-async,cm-async-stackful,cm-threading,cm-more-async-builtins,cm-forward
+
+# Mull (docs/mutation-testing.md): mutation testing, run natively on Apple silicon. Its runner (and reporter), and the
+# IR frontend plugin the instrumented build loads, built for LLVM 23. Mull's Linux releases are packages (.deb, .rpm),
+# not archives, so only aarch64-macos is pinned here. The SHA-256 were verified by scripts/fetch-tools.py on 2026-12-10.
+mull.version = 0.39.1
+mull.url = https://github.com/mull-project/mull/releases/download/{version}/{archive}
+mull.archive.aarch64-macos = Mull-{version}-macOS-aarch64-26.7.2.zip
+mull.executable.aarch64-macos = bin/mull-runner
+mull.sha256.aarch64-macos = 2ffeb4d0d91199c4c7588b26f018e70a057b2fd784f01421bcbdea0592106e3b
+mull-ir-frontend.version = 0.39.1
+mull-ir-frontend.url = https://github.com/mull-project/mull/releases/download/{version}/{archive}
+mull-ir-frontend.archive.aarch64-macos = Mull-23-{version}-LLVM-23.1.4-macOS-aarch64-26.7.2.zip
+mull-ir-frontend.executable.aarch64-macos = lib/mull-ir-frontend-23
+mull-ir-frontend.sha256.aarch64-macos = 73521db507f6483b01cb72a263f7c3079164b34c77a771fbc873d87df7ba04bd

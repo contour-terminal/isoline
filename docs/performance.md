@@ -29,16 +29,74 @@ own (`ENGINE_BARS`, each decided by a rule of `BAR_RULES`):
 | floor | `isoline-interpreter-tailcall` | the geomean over the 19 shootout guests at or below 1.00, every cell valid |
 | Wasmtime bar | `wasmtime` | P4's rule: each shootout guest's ratio plus its A/A spread below 1.00 |
 
+Guard pages (`isoline-compiled-guard-parity` and `-capped`, from P7) are held to four more, the same table's rows:
+
+| bar | row | over | rule | role |
+|---|---|---|---|---|
+| guard parity over explicit | `isoline-compiled-guard-parity` | `isoline-compiled` | the shootout geomean at or below 1.00 | blocking |
+| guard capped over explicit | `isoline-compiled-guard-capped` | `isoline-compiled` | the shootout geomean at or below 1.00 | blocking |
+| Wasmtime guard-parity bar | `isoline-compiled-guard-parity` | `wasmtime-guard-parity` | P4's rule | published |
+| Wasmtime guard-capped bar | `isoline-compiled-guard-capped` | `wasmtime-guard-capped` | P4's rule | published, a miss recorded with its follow-up: P9 makes it Contour's gate |
+
 The Wasmtime bar blocks the merge as the WAMR bar did (the owner's ruling, Task 19: match or beat each phase's
 reference before merging), where the plan had it published with a follow-up on a miss. A run's bar is met where
 every blocking row and every blocking engine bar it ran is; `combine` requires every one of both. The compiled
-engine compiles no SIMD before P5b, so it has no SIMD cell.
+engine compiles SIMD since P5b-c, whose SIMD guests are its cells (below).
+
+On arm64 the engine bars are measured natively on GitHub's Cobalt 100 runners (`ubuntu-24.04-arm`) by the
+`Benchmark arm64` workflow (`.github/workflows/benchmark-arm64.yml`): the Clang tree with the flag table, the
+compiled engine given the host's features and on both guard-page layouts, the fast interpreter its build ships,
+Wasmtime (explicit and on each layout) and Contour's WAMR: arm64 compiles guard-page code, so its gate holds the
+guard bars as x86-64's does. A shared runner is not a quiet machine, so a run whose A/A spread is 2 % or more is
+measured again, at most three times in all. `benchmark.py gate` then reads the run: it exits 0 where every
+blocking engine bar is met, 5 where one is missed, and 6 where one is **unmeasured** (no verdict, or a noisy A/A
+spread) and none missed. An unmeasured bar is never met.
+
+**P5b's cells** ([D20](design/p5b-compiler-language-completion.md)) are gated one by one, a table of their own
+(`CELL_GATES`): each guest using a P5b feature is a cell, held to two bars under P4's rule, its ratio below 1.00.
+The Wasmtime bar is `isoline-compiled` over `wasmtime-p5b`; the floor is `isoline-compiled` over
+`isoline-interpreter-tailcall`. D20 asks no guard-page layout of them.
+
+**The arm64 method.** An arm64 cell is measured on Linux arm64 CI (`aarch64`; the owner's ruling of 2026-12-09),
+never on Apple Silicon, and is decided by its **callgrind instruction count** there, as an x86-64 cell is on the
+reference machine (the owner's ruling of 2026-12-14,
+[rulings/p5b/2026-12-14-arm64-cells-counted-by-instructions.md](design/rulings/p5b/2026-12-14-arm64-cells-counted-by-instructions.md)).
+Each gate names its metric (`CellGate.metric`, a row of `CELL_METRICS`) and the machines whose measurement of
+it decides; the other metric is published beside it. `instructions --cells p5b-a --json FILE` counts the P5b-a
+cells (`tailcall-threaded-interpreter`, `tailcall-mutual`, `callref-dispatch`, `wide-bignum-mul`) on the three rows
+as `instructions` counts every kernel (an iteration less none, each pair of a bar at one N), and writes the counts
+with the machine; a count is exact, so a cell's ratio carries no spread and meets the bar only strictly below
+1.00. `run --cells p5b-a` times the same cells (P4's method and its A/A rule), and that wall clock is **published
+beside the count and decides nothing**. `gate --cells p5b-a --instructions FILE` exits as `gate` does (0, 5 or 6),
+each cell's line giving its count ratio and the published wall clock, and `report --cells p5b-a` (with
+`--instructions` and `--json`) writes the cells' own block of this page. A cell is **unmeasured**, and so not met,
+where it has no count (no counts file, or its guest or either row was not counted) or its counts were taken on a
+machine that does not decide it. `Benchmark arm64` installs Valgrind and counts all three gates first, then times
+them, before the shootout bars (minutes, before the shootout's hours), each in a JSON of its own
+(`instructions-arm64-<gate>.json`, `benchmark-arm64-<gate>.json`); its shootout bars are unchanged, decided by wall
+clock.
+
+**arm64 against Wasmtime, honestly, per guest.** By geomean over the 19 shootout guests arm64 meets the explicit
+and the capped bars (0.980 and 0.953 of Wasmtime, probe of 2026-12-03) and misses guard parity (1.026 of Wasmtime
+on the same layout). The geomean hides guests that miss on their own, and `benchmark.py gate` reads guests, not
+the geomean, so it exits 5 on arm64 today:
+
+| Bar | Guests above Wasmtime (time ratio) | Probe |
+| --- | --- | --- |
+| explicit | fib2 1.21, nestedloop 1.15, sieve 1.09, matrix 1.09 | probe 8 |
+| guard parity | fib2 1.38, sieve 1.35, ratelimit 1.24, ackermann 1.22, nestedloop 1.16, base64 1.13, xchacha20 1.08, xblabla20 1.07, switch 1.03, memmove 1.03, heapsort 1.03 | probe 12, 2026-12-03 |
+| capped | fib2 1.39, ackermann 1.22, nestedloop 1.15, ratelimit 1.07, memmove 1.02, keccak 1.01, gimli 1.01 | probe 12, 2026-12-03 |
+
+Most of the gap is not the guard itself: fib2 and ackermann trail by as much with explicit checks, and the rest
+is calls, the back-edge poll and ratelimit's stores. All of it is deferred to issue #42, the owner's decision of
+2026-12-03 for the guard-parity gap; the per-guest misses of the explicit bar were deferred by the owner on
+2026-12-04 to #42 (item 4), a recorded exception: the bar is unchanged. Final numbers at the merge head are re-measured by the arm64 benchmark job.
 
 ## The guests
 
-`benchmarks/guests/` holds 28 guests, each exporting `run(i32 iterations) -> i64 checksum` and importing
+`benchmarks/guests/` holds 48 guests, each exporting `run(i32 iterations) -> i64 checksum` and importing
 nothing: the 19 Sightglass `shootout-*` kernels, 6 micro-kernels (`loop`, `call`, `call_indirect`, `memory`,
-`float`, `simd`) and 3 JavaScript guests (`js-*`). The kernels' sources are in `benchmarks/sources/`
+`float`, `simd`), 3 JavaScript guests (`js-*`), and the 20 guests of P5b's cells (below). The kernels' sources are in `benchmarks/sources/`
 (`PROVENANCE.md` there has each one's licence chain), rebuilt freestanding against
 `benchmarks/shim/benchmark.h`: a bump allocator over a static arena, the `mem*` and `str*` functions, no
 output, and a defined checksum. The JavaScript guests are not: they are QuickJS-ng with one benchmark each,
@@ -49,8 +107,29 @@ wasi-sdk and a pinned feature list (the MVP, mutable globals, sign extension, sa
 memory; SIMD for the SIMD guest alone; reference types for the JavaScript guests, whose `libc.a` members encode
 `call_indirect`'s table index in that form), validates each with wasm-tools and pins its SHA-256 in
 `benchmarks/guests.lock`, which `benchmark.py` and the `isoline_benchmark_test` suite check. That suite also
-runs every guest on every engine of the build and compares the checksums, and loads every non-SIMD guest under
-the features of Contour's WAMR build.
+runs every guest's `run(0)` and `run(3)` on every engine of the build and compares the checksums, and loads every
+guest built within the features of Contour's WAMR build under them.
+
+P5b's guests (`docs/design/p5b-compiler-language-completion.md` D20, D28, D29) measure the compiled engine's
+P5b features against Wasmtime:
+
+- the `.wat` kernels of `benchmarks/sources/{simd,exceptions,tailcall,references,wide}/`, assembled by the pinned
+  wasm-tools, each naming its features on a `;; build-guests: features = ...` line;
+- `eh-cxx-expressions`, C++ exceptions in Wasm's exnref form with wasi-sdk's libc++abi and libunwind;
+- `sightglass-blake3-simd` and `sightglass-intgemm-simd`, Sightglass's SIMD benchmarks, built from their
+  libraries at pinned commits.
+
+Their relaxed SIMD kernels take only operands for which every lowering gives the same result, so their checksums
+agree on every engine. Every guest built from a kernel in `benchmarks/sources/` is frozen: the lock records the
+kernel's SHA-256 (`<guest>.wasm.source-sha256`). `isoline_benchmark_test` and `benchmark.py` check it, so a kernel
+is never tuned in place. Each runner row of `benchmark.py` names the features it runs: Isoline's interpreters
+and Wasmtime run every P5b guest. The compiled engine runs none until each P5b gate (Tasks 9, 17, 28) adds its
+features to `COMPILED_FEATURES`, and WAMR runs none. P5b's groups (`simd`, `exceptions`, `tailcall`,
+`references`, `wide`, `sightglass`) are measured only where `--guests` names them.
+
+CI's *The benchmark guests match their sources* job runs `benchmarks/build-guests.sh --check`. It rebuilds every
+guest with the pinned toolchain and compares each, and the lock, byte for byte. The build passes `--no-wasm-opt`,
+because clang otherwise runs any `wasm-opt` it finds on the `PATH` over its output.
 
 ## The runners
 
@@ -62,10 +141,15 @@ A table in `scripts/benchmark.py` (`RUNNERS`):
 | `isoline-interpreter-switch-gcc` | `isoline-benchmark`, GCC, the Switch dispatch |
 | `isoline-reference` | `isoline-benchmark`, Clang, the reference interpreter (information) |
 | `isoline-compiled` | `isoline-benchmark --engine compiled`, Clang, the compiled engine in Production mode, Spectre guard on, given the running CPU's features (`HostCpuFeatureProbe`) as an embedder that runs its code where it compiles it names them |
+| `isoline-compiled-guard-parity` | `isoline-benchmark --engine compiled --bounds guard-parity`: the same engine on guard pages of the `wasmtime-parity` layout (4 GiB reserved, a 32 MiB guard), every bounds check elided, the process's fault handler turning an out-of-bounds access into its trap |
+| `isoline-compiled-guard-capped` | `--bounds guard-capped`: the `capped` layout under a 32 MiB memory cap (Contour's), 32 MiB reserved and a 32 MiB guard: the index checked, the offset left to the guard |
 | `wamr-contour` | `isoline-benchmark-wamr`: WAMR 2.4.5 at 25bd7eb with Contour's two patches, built with exactly Contour's options |
 | `wamr-classic` | `isoline-benchmark-wamr`: Contour's WAMR with its classic interpreter instead of the fast one (information) |
 | `wamr-default` | `isoline-benchmark-wamr`: the same WAMR, unpatched, with WAMR's default options (information) |
 | `wasmtime` | the pinned Wasmtime's `wasmtime run -W timeout=86400s -O memory-reservation=0 -O memory-guard-size=0 --invoke`, the engine bar's baseline |
+| `wasmtime-p5b` | the `wasmtime` row with every P5b feature pinned on: `wasmtime.flags.p5b-features` of `scripts/tools.lock`, the flags' one source, after its arguments; P5b's cells' Wasmtime bar (D20) |
+| `wasmtime-guard-parity` | the same, in its default signals-based mode with its own default layout on 64-bit hosts, named (`-O memory-reservation=4294967296 -O memory-guard-size=33554432`) |
+| `wasmtime-guard-capped` | the same with the capped layout: `-O memory-reservation=33554432 -O memory-guard-size=33554432 -O memory-reservation-for-growth=0` |
 
 `wamr-contour` is what Contour ships: the fast interpreter alone, with the thread manager on, so that it
 checks for termination as Isoline polls its interrupt; no hardware bounds checks; bulk memory, reference
@@ -88,7 +172,7 @@ null, and the access traps through the null page's fault. It has no trap branch,
 branches to an out-of-line trap and then clamps. With signals-based traps off, Cranelift emits no masking and
 branches to a trap stub at every check: 136 of them in `shootout-seqhash`, whose count is 42 % lower with them on.
 Wasmtime's defaults (4 GiB reservations and guard pages) measure the platform's
-guard mode, not the compiler; that comparison belongs to P7, which adds guard mode. Its compiled code is not cached between processes
+guard mode, not the compiler; that comparison is the guard rows' (`wasmtime-guard-parity`, `-capped`). Its compiled code is not cached between processes
 (`-C cache=n`), so `t(0)` includes its compilation as the compiled engine's does.
 
 Every C and C++ build of the runners takes one flag table (`FLAG_TABLE`): the release optimization flags
@@ -119,13 +203,35 @@ instead of calibrating, refusing a guest or runner the file has none for. When t
 pays at every extension start. Every series is timed twice (A/A); a spread of 2 % or more between a runner's two medians
 means the machine was not quiet, and the run is repeated (exit status 3).
 
+`benchmark.py host-calls` compares one host→guest call with Wasmtime's: a function that returns its argument, called
+through `Store::call()` and through Wasmtime's C API, checked and unchecked (the call its typed functions make, the
+one a typed call of Isoline's has to beat: [typed-host-calls.md](design/typed-host-calls.md)). It needs a Release tree
+with `ISOLINE_BENCHMARKS=ON` and the pinned Wasmtime C API.
+
+`benchmark.py guest-calls` measures the other direction, one guest→host call
+([typed-host-functions.md](design/typed-host-functions.md)): a guest loop calling an imported `(i32) -> i32` that
+returns its argument. The import is made by `makeHostFunction()` (`isoline-guest-generic`), and by Wasmtime's
+`wasmtime_func_new_unchecked()` (`wasmtime-guest-unchecked`), the fastest host function a C or C++ embedder can make
+there and the row every other is held against. `isoline-guest-floor` is the same loop in C++ through a function
+pointer: the floor a typed host function aims for. After an untimed warm-up run, a run of n calls less a run of
+n / 10, over their difference, leaves the call alone. The same tree as `host-calls`.
+
 `benchmark.py calls` measures the host→guest call round trip: `run(0)` of `micro-loop` called 100'000 times
 in one process, by the runner's own clock.
 
+`benchmark.py faults` times the first fault of a process, a cold row: `isoline-benchmark --measure first-fault`
+loads a one-page module whose run() loads 8 bytes at its argument plus a page (the index in bounds, the offset
+past the end), calls it once, and reports the call's time from its entry to its out-of-bounds trap returned.
+Under guard pages the access faults in the guard and the process's fault handler turns it into the trap, the
+handler's first run in the process; under explicit checks (`isoline-compiled`, its denominator) the check traps
+without a fault. 30 interleaved rounds by default, a process per runner each; the median and the slowest.
+
 `benchmark.py instructions --update|--compare` counts the instructions of `isoline-benchmark`, of
 `wamr-contour` and `wamr-classic`, and of Wasmtime on every guest under callgrind (not `wamr-default`, whose
-hardware bounds checks catch SIGSEGV, which valgrind does not pass on), at 1 iteration less at 0 (so the count
-is the kernel's, without the start, load and lowering or compilation). Wasmtime is counted with its compiler on
+hardware bounds checks catch SIGSEGV, which valgrind does not pass on), at N iterations less at 0 (so the count
+is the kernel's, without the start, load and lowering or compilation). N is 1 unless a counter asks for more, and
+every runner a ratio compares (a dispatch row and its baseline, an engine bar's two rows) counts a guest at the same
+N, the most any of their counters asks for: a guest whose later iterations take shorter paths compares like work. Wasmtime is counted with its compiler on
 the calling thread (`-C parallel-compilation=n`: a pool's idle threads spin), its JIT code checked as written
 (`--smc-check=all-non-file`), and at as many iterations as make a kernel of 20 million instructions by the
 smallest count the baseline holds of the guest (at most 5'000), so that its start, which varies by thousands of
@@ -191,9 +297,212 @@ Bar: met.
 
 The worst cell is memmove under GCC 16, 0.946 ±3.1 %. The round trip is 59.0 ns against WAMR's 65.7 ns under Clang
 (58.2 against 64.6 under GCC 16, 58.2 against 64.7 under GCC 14; 112 ns against 2'611 under MSVC and Wine) and, in
-instructions, 1'491 against 1'962 (0.760; GCC 16 0.782, GCC 14 0.781, MSVC 0.260 over WAMR's MSVC build,
-`benchmarks/baseline-instructions.json`). WAMR's fast interpreter under MSVC falls back to a switch, which the
-MSVC row's small ratios show; its keccak cell, the one MSVC cell near the others, is 0.730.
+instructions, 1'559 against 1'962 (0.795; GCC 16 0.814, GCC 14 0.819, MSVC 0.283 over WAMR's MSVC build,
+`benchmarks/baseline-instructions.json`, recounted 2026-12-03). Task 19b counted 1'491 (0.760); the 68 instructions
+since are master's, all landed with PR #32 before P7 began (each commit counted, Clang, tail-call): +23 at
+`4daaa026a` (host arguments normalized once), +19 at `aa5b5f3e6` and `7c2aae64a` (the store-level bulk poll and
+the invocation scope across calls), +30 at `02d2f1603` (dispatch rows, moving views and the lendable budget, whose
+`callFunction` and `returnFrom` also take 8 more each on every guest call: about 2 % on micro-call, ackermann and
+fib2), less 4 before them. Under MSVC the same range adds 199 to 2'265, and PR #43 10 more. Master after PR #32
+adds none, P7 none (its harness's per-call outcome test, 3, is gone). Tracked in issue #44, by whose fix the round
+trip is 1'530 (0.780) since 2026-12-10 (the call path, below). WAMR's
+fast interpreter under MSVC falls back to a switch, which the MSVC row's small ratios show; its keccak cell, the one
+MSVC cell near the others, is 0.730.
+
+### The host→guest call path (issue #44, 2026-12-10)
+
+Master had added 76 instructions to the round trip since Task 19b's 1'491 (1'567 at P21b's head, `3974001c5`; the
+attribution is issue #44's), and 8 to every guest→guest call. The fix took back what costs no check: 37 per round
+trip on every Clang dispatch, 48 on every GCC 16 one, 24 in the compiled engine, and 4 per guest→guest call under
+Clang (7 under GCC 16). Counted as `benchmark.py instructions` counts (callgrind, the flag table's trees, the round
+trip 1'001 calls less one, a kernel run(1) less run(0)), Clang 22, tail-call dispatch, each step on top of the one
+before, on master `36917730f` (P21b and merge train A; the interpreters' round trip is still P21b's 1'567). Steps 2
+to 4 leave the guest-call kernels where step 1 put them, within 6 instructions, which is callgrind's spread here (two
+counts of one binary differed by as much); those cells read =:
+
+| step | host→guest call | micro-call | ackermann | fib2 |
+|---|---:|---:|---:|---:|
+| master `36917730f` | 1'567 | 39'900'371 | 129'694'138 | 50'131'753 |
+| the frame's two checks in one compare | 1'556 (−11) | 39'500'374 (−399'997) | 128'308'222 (−1'385'916) | 49'646'180 (−485'573) |
+| `PollGate` reads the stack limit where it lends | 1'554 (−2) | = | = | = |
+| nulls normalized only for a reference parameter | 1'543 (−11) | = | = | = |
+| `GrowthRecord` one word, `growthRecord()` inline | 1'530 (−13) | = | = | = |
+| total | **−37 (−2.4 %)** | **−1.0 %** | **−1.1 %** | **−1.0 %** |
+
+The round trip's rows of `benchmarks/baseline-instructions.json` were recounted with it, against the same count of
+master `36917730f`: −37 on each Clang dispatch (switch 1'663 → 1'626, threaded 1'601 → 1'564), −48 on each GCC 16
+one (switch 1'639 → 1'591, tail calls 1'600 → 1'552, threaded 1'586 → 1'538; GCC 16's micro-call −700'004,
+ackermann −1.9 %, fib2 −2.0 %), −24 on the compiled engine and both guard-page layouts (1'118 → 1'094, 1'119 →
+1'095 guard-capped, 1'110 → 1'086 guard-parity, on top of PR #115's entry check, which had taken 1'138 to 1'118), −36
+on the reference interpreter (8'545 → 8'509: its 6'981 had grown before P21b's head, as had its micro-loop kernel,
+not here). GCC 14's and MSVC's rows are recounted on CI.
+Rebased onto master `d748ade07` (2026-12-11), the compiled rows were recounted there: 1'183 → 1'159, 1'184 →
+1'160 guard-capped, 1'175 → 1'151 guard-parity, the same −24; master's compiled call row had grown by 53 since the
+baseline's recount of 2026-12-03, and its reference rows by about 30 %, neither this change's (issue #237).
+
+What stays, and why (the owner's ruling on issue #44: correctness first):
+
+- **Both frame checks, on every frame.** `Store::chargeFrame()` and `releaseFrame()` Require that no poll observer
+  runs and that the budget is Settled: a lent budget that reaches an interpreter's frame must end the process at
+  the frame, not rest on an argument that none can. The two states are one 16-bit word now (`FrameAdmission`),
+  zero when a frame is legal, tested by one compare (2 instructions a check, not 4); a word that is not zero goes out
+  of line to Require each state, so the process ends on the same text as before. That function is `[[noreturn]]`:
+  a returning call there kept the frame's registers in memory across it and cost 21 more per round trip than the
+  two checks it replaced. `Contract.Interpreter.lentBudgetEndsAt*` and `Contract.Observer.*FrameWithTheBudgetLent`
+  pin it. Taking the checks off the interpreters' frames instead would have saved about 11 more per round trip.
+- **`InvocationScope`'s checks**: no observer at entry, the budget Settled at the end (2 each per round trip).
+- **The null normalization**, at `invokeChecked()`, the one checked entry for every engine: a function with a
+  reference parameter has its arguments scanned and, for a null not yet in its stored form, copied. A function of
+  numbers alone, which `checkCall()` recognizes on its fast path, skips both.
+- **The growth record's three copies per call** (saved and cleared, restored, reported): each is one 32-bit load
+  and store now.
+
+### Typed host calls (issue #385, 2026-12-18): every row beats Wasmtime, by time and by instructions
+
+`api::TypedCall` ([typed-host-calls.md](design/typed-host-calls.md)) against Wasmtime 50.0.3's unchecked typed
+call, `wasmtime_func_call_unchecked()`, of the same signature: `typed` and `typed-thread` are `(i32) -> i32`, the
+others `ShapesModule`'s exports (`benchmarks/CallGuest.hpp`). Below 1.00 Isoline is ahead.
+
+By time, `benchmark.py host-calls` (15 rounds of each series, every A/A spread under 2 %): the M1 Max at `95f11cdb`,
+before the x86-64 entry's commits and with the lane still reading the floating-point control, which it no longer does
+(the owner's ruling of 2026-12-18); the reference machine at the merged head `0f14fa56`, `--core 7`:
+
+| row | M1 Max | reference machine (x86-64) |
+|---|---:|---:|
+| typed | 0.606 (9.43 ns against 15.57) | 0.815 |
+| typed-thread | | 0.888 |
+| none | 0.623 | 0.805 |
+| mixed | 0.582 | 0.782 |
+| swap | 0.736 | 0.914 |
+| vector | 0.697 | 0.896 |
+
+By instructions, on master `4f6575d9`: callgrind's count at 12'000 calls less its count at 2'000, over 10'000, so
+that setup cancels and both runners' loops count alike. Clang 22 Release, libstdc++ 14, Ubuntu 24.04: arm64
+natively and x86-64 through Rosetta, in containers on the M1 Max (callgrind counts the instructions the program
+runs, whatever executes them):
+
+| row | x86-64 Isoline | x86-64 Wasmtime | ratio | arm64 Isoline | arm64 Wasmtime | ratio |
+|---|---:|---:|---:|---:|---:|---:|
+| typed | 172.1 | 245.9 | 0.70 | 192.0 | 253.2 | 0.76 |
+| none | 166.0 | 231.0 | 0.72 | 186.0 | 238.0 | 0.78 |
+| mixed | 199.0 | 270.6 | 0.74 | 216.0 | 270.6 | 0.80 |
+| swap | 196.0 | 253.6 | 0.77 | 217.0 | 263.8 | 0.82 |
+| vector | 188.0 | 249.7 | 0.75 | 209.0 | 245.4 | 0.85 |
+
+An earlier count had Wasmtime's `swap` and `vector` at 131 and 139; counted as its `(i32) -> i32` call is, they are
+the figures above. The checked `Store::call()` stays where it was: the typed call is a second path beside it.
+
+What the entries cost a module, on `tests/guests/quickjs/quickjs.wasm` (`isoline aot`, Release, the M1 Max, 21
+interleaved rounds after two warm-ups): compile time unchanged, a median of 1'017.1 ms against 1'017.7 before #408
+(`f7dca180` and the merge `dfcfae0b`; the fastest runs 1'009.3 and 1'005.6 ms, +0.4 %); its object 0.67 % larger,
+4'834'547 bytes against 4'802'542, with every byte of the code before it master's.
+
+### Typed host functions (issue #416, 2026-12-19): every row beats Wasmtime, by time and by instructions
+
+A guest's call of a host function made with `makeTypedHostFunction()` ([typed-host-functions.md](design/typed-host-functions.md))
+against Wasmtime 50.0.3's `wasmtime_func_new_unchecked()` host function of the same signature, epoch interruption on:
+`typed` is `(i32) -> i32`, `context` the same signature taking a `HostContext&`, the others leaves of
+`GuestShapesText`'s signatures (`benchmarks/CallGuest.hpp`). `generic` is the same call of a `makeHostFunction()`,
+and `floor` a C++ call through a function pointer. Below 1.00 Isoline is ahead.
+
+By time, `benchmark.py guest-calls` on the M1 Max at `710bf9b9` (15 rounds of each series, 5M calls a process
+after a warm-up, every A/A spread at most 1.1 %):
+
+| row | Isoline | Wasmtime | ratio |
+|---|---:|---:|---:|
+| typed | 2.97 ns | 3.96 ns | 0.749 |
+| none | 2.98 ns | 3.63 ns | 0.821 |
+| mixed | 3.63 ns | 3.96 ns | 0.916 |
+| swap | 3.31 ns | 3.96 ns | 0.835 |
+| vector | 3.97 ns | 6.93 ns | 0.572 |
+| context | 30.67 ns | 50.07 ns | 0.613 |
+| generic | 45.07 ns | | |
+| floor | 0.99 ns | | |
+
+By instructions, callgrind as for #385 above (the count at 1.2 n calls, a tenth of them the warm-up, less the count
+at 0.2 n, over n), at `fc5d0dd3`; what followed it moved code, not instructions:
+
+| row | x86-64 Isoline | x86-64 Wasmtime | ratio | arm64 Isoline | arm64 Wasmtime | ratio |
+|---|---:|---:|---:|---:|---:|---:|
+| typed | 64.0 | 83.1 | 0.77 | 59.0 | 69.9 | 0.84 |
+| none | 61.0 | 68.9 | 0.89 | 54.0 | 66.5 | 0.81 |
+| mixed | 91.1 | 96.8 | 0.94 | 79.0 | 84.1 | 0.94 |
+| swap | 76.0 | 83.7 | 0.91 | 70.0 | 81.5 | 0.86 |
+| vector | 67.0 | 84.7 | 0.79 | 58.0 | 75.2 | 0.77 |
+| context | 640.0 | 795.2 | 0.80 | 601.0 | 712.0 | 0.84 |
+
+Wasmtime's counts move by a few instructions between runs (its `typed` row was 73.6 and 69.9 on arm64, 75.1 and 83.1
+on x86-64); Isoline's do not. The x86-64 wall clock waits on the reference machine.
+
+What the adapters cost a module, on `tests/guests/quickjs/quickjs.wasm` (`isoline aot`, Release, the M1 Max, 21
+interleaved rounds after two warm-ups): compile time unchanged, a median of 1'018.0 ms against 1'019.3 before; its
+object 0.78 % larger, 4'880'991 bytes against 4'843'292: one adapter per signature a host-call path reaches, and at
+each such path the record's load, its branch and the adapter's call.
+
+### Guard pages (2026-12-02, counts 2026-12-03): both blocking bars met by instructions; no timed verdict yet
+
+Measured at P7's head `4d00882c` plus the harness commit, 2026-12-02 12:14-13:16, on a loaded machine (other
+work running, load average 45-58): `benchmark.py run --guests shootout --core 6 --runs 12 --target-seconds 1.0`
+over `isoline-compiled`, both guard rows, `wasmtime`, both `wasmtime-guard-*` rows, `isoline-interpreter-tailcall`
+and `wamr-contour`, the harness on cores 0-3; then `calls --rounds 15 --invocations 1000000` and `faults
+--rounds 30`, both on core 6. The raw runs are `benchmarks/results/2026-12-02/` (`provenance.txt` the head and the
+load). **Every runner's A/A spread is 7.8-12.2 %, past the 2 % limit: the timed bars get no verdict from this
+run, which is to be repeated in a quiet window.** The instruction counts (callgrind, deterministic whatever the
+load, `benchmarks/baseline-instructions.json`) are the bars' verdict until then. They are the counts of P7's final
+head (the index clamp and the register-resident countdown, Task 19), 2026-12-03, every runner recounted on the
+corrected basis below; the timed column is the 2026-12-02 run's, before those two changes:
+
+| bar | rule | instructions (geomean, worst) | time (geomean, worst, under load, 2026-12-02) |
+|---|---|---|---|
+| guard parity over explicit | blocking, geomean ≤ 1.00 | **0.849, met**, random 1.000 | 0.954, nestedloop 1.621 |
+| guard capped over explicit | blocking, geomean ≤ 1.00 | **0.955, met**, gimli 1.011, base64 1.010 | 1.123, nestedloop 2.561 |
+| Wasmtime guard-parity bar | published, P4's rule | 0.909, 2 of 19 cells missed: ratelimit 1.080, seqhash 1.015 | 1.030, 12 of 19 cells missed |
+| Wasmtime guard-capped bar | published, P4's rule | 0.858, met, memmove 0.998 | 1.016, 10 of 19 cells missed; follow-up: P9 makes it Contour's gate |
+
+The counting basis was corrected with these counts: callgrind had counted Isoline at `run(1)` and Wasmtime at its
+sized N (about a hundred), and a guest whose state persists from one iteration to the next takes shorter paths in
+later ones. ratelimit's slot table is the case studied: guard parity over Wasmtime's was 1.112 on the mixed basis
+and is 1.080 with both at one N (per hit, 189.4 against 175.3 instructions, both at Wasmtime's 115 iterations),
+so about a quarter of its gap was the harness; the rest is call overhead (the frame lease's charge and
+release, the countdown stored around a call, the memory base reloaded after one) and zero extensions. Now every
+runner a ratio compares (a dispatch row and its baseline, an engine bar's two rows) counts a guest at one N, the
+most any of their counters asks for; a runner no ratio compares keeps its own counter's.
+
+At the 2026-12-02 head the capped layout ran more instructions than explicit checks on 15 of 19 guests
+(nestedloop 2.02×). Task 19 clamps the index once and lets a dominated access reuse it, and keeps a faulting
+access's countdown in a register: capped over explicit is 0.955, no guest above
+1.011 (gimli; base64 1.010, switch 1.001). `instructions --matrix` still lists it, as it lists P5's Wasmtime
+memmove (0.998) and random (0.970) cells: its tuning target is 0.95, below the bar, since instructions undershoot
+time. Guard parity elides every check and runs fewer instructions than explicit mode on every guest but random, where
+it is level (1.000015: 800'019 against 800'007 instructions).
+
+The P5 bars at this head: the floor holds (compiled over the tail-call interpreter, geomean 0.174). The
+Wasmtime bar's timed cells are missed under this load (fib2 1.043 + 1.7 %), where P5 measured fib2 at 0.979;
+by instructions the compiled engine is where P5 left it, geomean 1.002 over P5's counts, the most ackermann
++2.1 %: wasm-to-wasm calls are one instruction longer (`endbr64` at every function entry, Task 6). The P4 bar's
+tail-call row is met in every cell (geomean 0.556, worst memmove 0.850) and in the round trip (0.941 + 1.6 %).
+
+The host→guest round trip is the explicit-mode cost of P7's trampoline (the shadow-stack save, `endbr64`, the
+16-byte call-target padding and the frame description's prologue): 1'139 instructions per call against P5's
+1'037, of which master already had 1'086 (+53 for P7); in time 100.4 ns against 99.1 ns for the same harness at
+master's `f55d3cea` (+1.3 %). Guard mode's round trip is explicit mode's (99.5 and 99.9 ns).
+
+The first fault, cold (a process's one out-of-bounds access, from the call to its trap returned): 25.1 µs under
+guard parity and 24.8 µs under guard capped, the median of 30 processes (the slowest 40.8 and 39.7 µs), against
+19.4 µs for the explicit check's trap without a fault (slowest 56.7 µs).
+
+CET marking at the interpreter's dispatch targets (the ruling at Task 6: measured against the P4 bar, opted out
+per target if it costs). Every benchmark build already takes `-fcf-protection` from the flag table, which is
+what `ISOLINE_CONTROL_FLOW_MARKING` adds to an installed package, so the P4 bar above was met with `endbr64` at every
+dispatch target, and it is met again at this head (the tail-call row's geomean 0.556 over `wamr-contour`). An
+unmarked build (`-fcf-protection=none`, `ISOLINE_CONTROL_FLOW_MARKING=OFF`, 6 `endbr64` left of 7'054, all the C
+runtime's) runs 6.6 % fewer instructions on the tail-call dispatch (geomean over the shootout guests, keccak
+9.8 %, memmove 0.5 %), but no measurable time: its geomean over the same WAMR is 0.559 against the marked
+build's 0.556, the ratio of the two 0.995, within the run's A/A spread. The dispatch targets keep their marking.
+
+The interrupt latency (spec §7, P7 Task 17's carried gate): `Latency.interruptToReturnP99` in a `clang-release`
+build pinned to core 6, every engine row including `compiled-guard`: its p99 interrupt-to-return over 200
+trials is 12.8 µs (p50 4.1 µs, max 15.4 µs), the bound 10 ms; every row's p99 is at most 14.4 µs.
 
 ### The compiled engine (2026-12-01): the Wasmtime bar met in all 19 cells
 
@@ -239,7 +548,8 @@ geomean bar (0.7933) is the one the owner's ruling replaced.
   not price; micro-call_indirect takes 2.7× at 1.57× its instructions, so it also does more work. The
   host→guest round trip was then 3.1× WAMR's (214 ns against 68 ns) at 2.1× its instructions (4'216 against
   1'962, the `host-to-guest-call` row, which `instructions --compare` holds to 1 %); the call-path work of
-  Task 19b took it to 0.897 of WAMR's time at 0.760 of its instructions (1'491), the bar above.
+  Task 19b took it to 0.897 of WAMR's time at 0.760 of its instructions (1'491); master's PR #32 then
+  added 68, 76 by P21b's head (issue #44), of which the fix took 37 back: 0.780 (1'530) now, the call path above.
 - **IPC.** micro-loop's tail-call dispatch runs at 6.4 instructions per cycle (user-space
   `perf_event_open`, 2'000 iterations less 0, core 2, AMD Ryzen 9 9950X3D): 8.40 M instructions and
   1.31 M cycles per iteration, 3 branch misses; WAMR's fast interpreter runs 11.5 M instructions at 4.3.
@@ -342,39 +652,453 @@ t(0): process start, load, lowering or compilation, and instantiation, the media
 
 callgrind's (cachegrind for the javascript guests) instruction count of one run() iteration (1 iteration less 0), and its ratio over wamr-contour's: deterministic, whatever the machine's load (`benchmark.py instructions`).
 
-| guest | isoline-compiled | isoline-interpreter-switch | isoline-interpreter-switch-gcc | isoline-interpreter-switch-msvc | isoline-interpreter-tailcall | isoline-interpreter-tailcall-gcc | isoline-interpreter-threaded | isoline-interpreter-threaded-gcc | isoline-interpreter-threaded-gcc14 | isoline-reference | wamr-classic | wamr-contour | wamr-contour-msvc | wasmtime |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| host-to-guest-call | 1'037 (0.53×) | 1'596 (0.81×) | 1'576 (0.80×) | 2'273 (1.16×) | 1'491 (0.76×) | 1'535 (0.78×) | 1'536 (0.78×) | 1'520 (0.77×) | 1'533 (0.78×) | 6'855 (3.49×) | 2'830 (1.44×) | 1'962 | 8'751 (4.46×) | – |
-| micro-call | 4'400'042 (0.07×) | 43'000'400 (0.72×) | 40'800'377 (0.68×) | 57'500'487 (0.96×) | 39'900'360 (0.66×) | 39'100'358 (0.65×) | 39'600'392 (0.66×) | 36'500'346 (0.61×) | 37'100'332 (0.62×) | 266'203'475 (4.43×) | 93'799'701 (1.56×) | 60'100'536 | 295'103'299 (4.91×) | 4'600'783 (0.08×) |
-| micro-call_indirect | 11'172'786 (0.19×) | 59'476'558 (1.01×) | 55'924'215 (0.95×) | 79'380'193 (1.34×) | 55'128'747 (0.93×) | 53'552'617 (0.90×) | 55'526'469 (0.94×) | 51'124'158 (0.86×) | 51'174'173 (0.86×) | 302'179'647 (5.11×) | 91'368'130 (1.54×) | 59'176'663 | 261'205'480 (4.41×) | 7'423'933 (0.13×) |
-| micro-float | 1'000'067 (0.14×) | 11'175'476 (1.61×) | 10'650'453 (1.54×) | 18'301'886 (2.64×) | 8'700'461 (1.26×) | 9'075'457 (1.31×) | 9'150'481 (1.32×) | 8'350'402 (1.21×) | 8'250'365 (1.19×) | 97'880'145 (14.13×) | 14'899'349 (2.15×) | 6'925'579 | 35'478'208 (5.12×) | 824'545 (0.12×) |
-| micro-loop | 1'100'042 (0.10×) | 11'200'376 (0.98×) | 10'675'355 (0.93×) | 15'375'485 (1.34×) | 8'550'329 (0.75×) | 8'425'381 (0.73×) | 9'250'368 (0.81×) | 8'075'346 (0.70×) | 8'050'356 (0.70×) | 179'378'470 (15.63×) | 22'648'833 (1.97×) | 11'475'512 | 51'427'842 (4.48×) | 1'175'085 (0.10×) |
-| micro-memory | 2'100'039 (0.15×) | 16'200'381 (1.15×) | 15'400'365 (1.09×) | 23'875'529 (1.69×) | 12'175'407 (0.86×) | 13'225'373 (0.94×) | 13'625'346 (0.96×) | 12'100'302 (0.86×) | 12'075'336 (0.85×) | 244'378'595 (17.30×) | 35'948'320 (2.54×) | 14'125'515 | 57'177'831 (4.05×) | 2'401'264 (0.17×) |
-| micro-simd | – | 36'607'386 | 42'780'473 | 69'881'646 | 31'932'372 | 38'867'989 | 34'894'827 | 41'155'431 | 41'716'766 | 96'498'928 | – | – | – | 637'584 |
-| shootout-ackermann | 16'298'658 (0.06×) | 138'358'777 (0.51×) | 130'735'371 (0.48×) | 175'182'048 (0.64×) | 129'693'817 (0.48×) | 124'141'222 (0.46×) | 127'603'823 (0.47×) | 117'202'517 (0.43×) | 119'629'922 (0.44×) | 1'130'691'694 (4.15×) | 400'365'220 (1.47×) | 272'313'881 | 1'556'499'987 (5.72×) | 18'384'473 (0.07×) |
-| shootout-base64 | 197'772 (0.09×) | 2'258'242 (0.98×) | 2'255'157 (0.98×) | 3'206'839 (1.40×) | 1'572'163 (0.69×) | 1'656'909 (0.72×) | 1'855'694 (0.81×) | 1'719'733 (0.75×) | 1'717'088 (0.75×) | 35'744'764 (15.59×) | 6'171'772 (2.69×) | 2'292'678 | 11'350'953 (4.95×) | 222'369 (0.10×) |
-| shootout-ctype | 3'650'047 (0.10×) | 30'100'372 (0.82×) | 29'750'342 (0.81×) | 44'350'369 (1.21×) | 21'300'365 (0.58×) | 22'950'334 (0.62×) | 25'050'277 (0.68×) | 22'950'294 (0.62×) | 22'900'329 (0.62×) | 479'752'872 (13.04×) | 98'699'310 (2.68×) | 36'800'511 | 190'302'903 (5.17×) | 3'873'679 (0.11×) |
-| shootout-ed25519 | 5'934'110 (0.10×) | 55'933'181 (0.98×) | 53'615'801 (0.94×) | 81'721'019 (1.44×) | 45'239'784 (0.80×) | 48'401'285 (0.85×) | 49'003'977 (0.86×) | 44'648'013 (0.79×) | 45'005'899 (0.79×) | 620'282'587 (10.92×) | 116'554'198 (2.05×) | 56'793'635 | 207'800'543 (3.66×) | 7'382'489 (0.13×) |
-| shootout-fib2 | 5'462'766 (0.06×) | 53'394'266 (0.61×) | 51'087'761 (0.58×) | 75'881'218 (0.87×) | 50'131'778 (0.57×) | 49'599'812 (0.57×) | 49'381'495 (0.56×) | 46'282'556 (0.53×) | 46'935'911 (0.54×) | 421'437'981 (4.81×) | 126'810'700 (1.45×) | 87'702'190 | 459'058'606 (5.23×) | 6'235'599 (0.07×) |
-| shootout-gimli | 3'344 (0.14×) | 28'603 (1.16×) | 27'438 (1.11×) | 37'180 (1.51×) | 20'974 (0.85×) | 21'146 (0.86×) | 23'667 (0.96×) | 20'739 (0.84×) | 20'716 (0.84×) | 514'192 (20.84×) | 59'504 (2.41×) | 24'668 | 108'526 (4.40×) | 3'582 (0.15×) |
-| shootout-heapsort | 5'750'817 (0.06×) | 48'678'433 (0.54×) | 47'231'976 (0.53×) | 77'618'898 (0.87×) | 38'845'636 (0.43×) | 41'272'103 (0.46×) | 41'667'944 (0.47×) | 36'855'249 (0.41×) | 36'732'583 (0.41×) | 887'955'411 (9.92×) | 171'123'528 (1.91×) | 89'555'597 | 545'700'986 (6.09×) | 7'324'516 (0.08×) |
-| shootout-keccak | 7'217 (0.13×) | 72'537 (1.27×) | 68'422 (1.20×) | 114'636 (2.01×) | 48'442 (0.85×) | 53'397 (0.93×) | 59'844 (1.05×) | 51'183 (0.90×) | 51'189 (0.90×) | 1'102'152 (19.29×) | 158'610 (2.78×) | 57'133 | 197'935 (3.46×) | 10'251 (0.18×) |
-| shootout-matrix | 14'225 (0.18×) | 84'254 (1.06×) | 76'156 (0.96×) | 126'179 (1.59×) | 68'693 (0.87×) | 73'278 (0.93×) | 70'914 (0.90×) | 62'260 (0.79×) | 62'162 (0.79×) | 1'246'007 (15.75×) | 151'444 (1.91×) | 79'121 | 289'752 (3.66×) | 19'233 (0.24×) |
-| shootout-memmove | 25'783'617 (0.87×) | 28'856'969 (0.97×) | 28'723'631 (0.97×) | 17'662'583 (0.59×) | 27'983'727 (0.94×) | 27'930'359 (0.94×) | 28'436'958 (0.96×) | 28'236'959 (0.95×) | 28'170'335 (0.95×) | 72'688'691 (2.45×) | 33'954'384 (1.14×) | 29'712'036 | 37'747'867 (1.27×) | 25'834'726 (0.87×) |
-| shootout-minicsv | 9'650 (0.09×) | 58'192 (0.52×) | 58'227 (0.52×) | 101'549 (0.90×) | 54'820 (0.49×) | 55'882 (0.50×) | 50'263 (0.45×) | 47'159 (0.42×) | 46'923 (0.42×) | 886'578 (7.89×) | 216'935 (1.93×) | 112'384 | 730'304 (6.50×) | 11'180 (0.10×) |
-| shootout-nestedloop | 9'007'174 (0.07×) | 89'588'988 (0.70×) | 87'189'025 (0.68×) | 146'312'244 (1.15×) | 77'722'299 (0.61×) | 84'011'189 (0.66×) | 75'900'093 (0.60×) | 69'455'617 (0.54×) | 69'155'647 (0.54×) | 1'293'892'258 (10.15×) | 245'974'576 (1.93×) | 127'455'745 | 734'489'360 (5.76×) | 9'812'300 (0.08×) |
-| shootout-random | 800'027 (0.13×) | 5'900'157 (0.93×) | 6'175'164 (0.97×) | 9'274'963 (1.45×) | 4'650'138 (0.73×) | 4'825'147 (0.76×) | 4'850'108 (0.76×) | 4'775'123 (0.75×) | 4'750'103 (0.75×) | 82'954'341 (13.01×) | 23'849'572 (3.74×) | 6'375'610 | 32'528'496 (5.10×) | 825'758 (0.13×) |
-| shootout-ratelimit | 244'996 (0.09×) | 2'716'017 (1.01×) | 2'546'019 (0.94×) | 4'225'058 (1.57×) | 2'020'032 (0.75×) | 2'133'006 (0.79×) | 2'286'013 (0.85×) | 1'991'011 (0.74×) | 2'001'013 (0.74×) | 38'702'775 (14.36×) | 5'618'160 (2.08×) | 2'696'021 | 11'543'598 (4.28×) | 247'480 (0.09×) |
-| shootout-seqhash | 10'572'703 (0.13×) | 94'892'843 (1.13×) | 88'962'171 (1.06×) | 234'667'980 (2.79×) | 67'973'434 (0.81×) | 70'320'322 (0.83×) | 78'896'622 (0.94×) | 67'984'221 (0.81×) | 67'946'244 (0.81×) | 1'552'434'396 (18.43×) | 183'761'449 (2.18×) | 84'221'891 | 561'715'720 (6.67×) | 13'002'196 (0.15×) |
-| shootout-sieve | 402'376 (0.08×) | 2'477'915 (0.48×) | 2'441'454 (0.48×) | 4'944'943 (0.96×) | 2'291'212 (0.45×) | 2'485'626 (0.48×) | 2'094'029 (0.41×) | 1'926'083 (0.37×) | 1'899'745 (0.37×) | 40'452'351 (7.87×) | 11'620'335 (2.26×) | 5'136'956 | 34'079'801 (6.63×) | 472'376 (0.09×) |
-| shootout-switch | 119'820 (0.08×) | 661'201 (0.43×) | 665'034 (0.43×) | 1'229'171 (0.80×) | 618'701 (0.40×) | 672'782 (0.44×) | 553'000 (0.36×) | 525'932 (0.34×) | 522'085 (0.34×) | 1'229'742'357 (799.46×) | 1'392'874'930 (905.51×) | 1'538'225 | 10'527'271 (6.84×) | 151'097 (0.10×) |
-| shootout-xblabla20 | 13'462 (0.12×) | 119'796 (1.04×) | 113'090 (0.99×) | 191'213 (1.67×) | 86'439 (0.75×) | 92'749 (0.81×) | 100'001 (0.87×) | 86'723 (0.76×) | 86'737 (0.76×) | 2'004'066 (17.47×) | 237'171 (2.07×) | 114'707 | 425'732 (3.71×) | 14'876 (0.13×) |
-| shootout-xchacha20 | 25'673 (0.12×) | 227'750 (1.05×) | 214'567 (0.99×) | 305'674 (1.41×) | 164'017 (0.76×) | 168'978 (0.78×) | 189'644 (0.87×) | 164'572 (0.76×) | 164'538 (0.76×) | 3'774'749 (17.41×) | 441'268 (2.04×) | 216'768 | 810'514 (3.74×) | 28'105 (0.13×) |
+| guest | isoline-compiled | isoline-compiled-guard-capped | isoline-compiled-guard-parity | isoline-interpreter-switch | isoline-interpreter-switch-gcc | isoline-interpreter-switch-msvc | isoline-interpreter-tailcall | isoline-interpreter-tailcall-gcc | isoline-interpreter-threaded | isoline-interpreter-threaded-gcc | isoline-interpreter-threaded-gcc14 | isoline-reference | wamr-classic | wamr-contour | wamr-contour-msvc | wasmtime | wasmtime-guard-capped | wasmtime-guard-parity |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| host-to-guest-call | 1'094 (0.56×) | 1'095 (0.56×) | 1'086 (0.55×) | 1'626 (0.83×) | 1'591 (0.81×) | 2'479 (1.26×) | 1'530 (0.78×) | 1'552 (0.79×) | 1'564 (0.80×) | 1'538 (0.78×) | 1'606 (0.82×) | 8'509 (4.34×) | 2'830 (1.44×) | 1'962 | 8'755 (4.46×) | – | – | – |
+| js-json | – | – | – | 408'454'740 (0.59×) | – | – | 336'752'349 (0.49×) | – | 358'915'158 (0.52×) | – | – | – | 4'946'815'847 (7.16×) | 690'986'673 | – | – | – | – |
+| js-richards | – | – | – | 759'019'953 (0.58×) | – | – | 596'436'625 (0.46×) | – | 640'167'533 (0.49×) | – | – | – | 225'884'108'477 (172.41×) | 1'310'170'439 | – | – | – | – |
+| js-splay | – | – | – | 355'620'882 (0.62×) | – | – | 286'613'966 (0.50×) | – | 307'212'499 (0.53×) | – | – | – | 41'870'069'608 (72.90×) | 574'370'438 | – | – | – | – |
+| micro-call | 4'500'057 (0.07×) | 4'400'049 (0.07×) | 4'300'047 (0.07×) | 43'700'390 (0.73×) | 41'900'374 (0.70×) | 62'200'702 (1.03×) | 40'600'378 (0.68×) | 40'200'382 (0.67×) | 40'300'365 (0.67×) | 37'600'346 (0.63×) | 38'000'349 (0.63×) | 269'403'510 (4.48×) | 93'799'702 (1.56×) | 60'100'512 | 295'102'774 (4.91×) | 4'599'234 (0.08×) | 4'599'377 (0.08×) | 4'500'280 (0.07×) |
+| micro-call_indirect | 11'272'626 (0.19×) | 10'822'623 (0.18×) | 10'122'616 (0.17×) | 60'276'444 (1.02×) | 57'124'272 (0.97×) | 84'178'910 (1.42×) | 55'928'590 (0.95×) | 54'752'513 (0.93×) | 56'326'418 (0.95×) | 52'324'253 (0.88×) | 51'774'255 (0.87×) | 306'579'560 (5.18×) | 91'368'127 (1.54×) | 59'176'574 | 261'205'183 (4.41×) | 7'425'705 (0.13×) | 7'225'143 (0.12×) | 6'373'380 (0.11×) |
+| micro-float | 1'000'078 (0.14×) | 1'000'054 (0.14×) | 1'000'046 (0.14×) | 11'175'485 (1.61×) | 10'650'461 (1.54×) | 18'300'758 (2.64×) | 8'700'450 (1.26×) | 9'075'475 (1.31×) | 9'150'444 (1.32×) | 8'350'416 (1.21×) | 8'250'420 (1.19×) | 98'455'295 (14.22×) | 14'899'350 (2.15×) | 6'925'572 | 35'478'037 (5.12×) | 825'064 (0.12×) | 825'253 (0.12×) | 850'062 (0.12×) |
+| micro-loop | 1'100'054 (0.10×) | 1'100'050 (0.10×) | 1'100'044 (0.10×) | 11'200'387 (0.98×) | 10'675'372 (0.93×) | 15'375'605 (1.34×) | 8'550'368 (0.75×) | 8'425'380 (0.73×) | 9'250'359 (0.81×) | 8'075'341 (0.70×) | 8'050'347 (0.70×) | 180'478'509 (15.73×) | 22'648'834 (1.97×) | 11'475'507 | 51'427'913 (4.48×) | 1'175'004 (0.10×) | 1'175'209 (0.10×) | 1'175'007 (0.10×) |
+| micro-memory | 2'100'051 (0.15×) | 1'800'050 (0.13×) | 1'325'045 (0.09×) | 16'200'379 (1.15×) | 15'400'364 (1.09×) | 23'875'559 (1.69×) | 12'175'364 (0.86×) | 13'225'367 (0.94×) | 13'625'350 (0.96×) | 12'100'332 (0.86×) | 12'075'338 (0.85×) | 247'028'620 (17.49×) | 35'948'296 (2.54×) | 14'125'501 | 57'177'847 (4.05×) | 2'400'104 (0.17×) | 2'074'960 (0.15×) | 1'324'694 (0.09×) |
+| micro-simd | – | – | – | 36'607'496 | 42'780'703 | 69'881'760 | 31'932'459 | 38'868'201 | 34'894'958 | 41'155'655 | 41'716'981 | 96'948'932 | – | – | – | 637'569 | – | – |
+| shootout-ackermann | 16'645'132 (0.06×) | 16'645'136 (0.06×) | 16'645'125 (0.06×) | 140'783'562 (0.52×) | 134'548'025 (0.49×) | 191'466'654 (0.70×) | 132'118'595 (0.49×) | 127'953'857 (0.47×) | 130'028'547 (0.48×) | 121'015'146 (0.44×) | 122'747'540 (0.45×) | 1'143'526'547 (4.20×) | 400'365'216 (1.47×) | 272'313'854 | 1'556'500'040 (5.72×) | 18'377'596 (0.07×) | 18'379'880 (0.07×) | 18'374'194 (0.07×) |
+| shootout-base64 | 197'766 (0.09×) | 199'757 (0.09×) | 187'719 (0.08×) | 2'258'229 (0.98×) | 2'255'148 (0.98×) | 3'207'332 (1.40×) | 1'572'174 (0.69×) | 1'656'939 (0.72×) | 1'855'661 (0.81×) | 1'719'729 (0.75×) | 1'717'078 (0.75×) | 35'975'494 (15.69×) | 6'171'772 (2.69×) | 2'292'749 | 11'350'692 (4.95×) | 222'431 (0.10×) | 220'588 (0.10×) | 191'026 (0.08×) |
+| shootout-ctype | 3'575'038 (0.10×) | 3'325'036 (0.09×) | 2'825'037 (0.08×) | 29'625'325 (0.82×) | 29'225'321 (0.81×) | 46'600'512 (1.29×) | 20'950'326 (0.58×) | 22'500'324 (0.62×) | 24'625'304 (0.68×) | 22'525'299 (0.62×) | 22'475'305 (0.62×) | 484'002'560 (13.40×) | 98'699'317 (2.73×) | 36'125'477 | 190'302'492 (5.27×) | 3'874'020 (0.11×) | 3'726'040 (0.10×) | 2'825'116 (0.08×) |
+| shootout-ed25519 | 5'872'675 (0.10×) | 5'417'788 (0.10×) | 4'923'053 (0.09×) | 56'348'788 (0.99×) | 54'330'734 (0.96×) | 84'619'217 (1.49×) | 45'655'922 (0.80×) | 49'116'753 (0.86×) | 49'419'852 (0.87×) | 45'363'322 (0.80×) | 45'421'773 (0.80×) | 625'632'678 (11.02×) | 116'554'198 (2.05×) | 56'792'740 | 207'800'631 (3.66×) | 7'409'920 (0.13×) | 6'861'596 (0.12×) | 5'738'218 (0.10×) |
+| shootout-fib2 | 5'341'378 (0.06×) | 5'341'365 (0.06×) | 5'341'354 (0.06×) | 54'244'022 (0.62×) | 52'544'495 (0.60×) | 81'466'641 (0.93×) | 50'981'518 (0.58×) | 51'056'540 (0.58×) | 50'231'244 (0.57×) | 47'739'290 (0.54×) | 47'785'665 (0.54×) | 424'976'131 (4.85×) | 126'810'712 (1.45×) | 87'702'171 | 459'058'648 (5.23×) | 6'234'104 (0.07×) | 6'236'716 (0.07×) | 6'237'370 (0.07×) |
+| shootout-gimli | 3'261 (0.13×) | 3'296 (0.14×) | 3'247 (0.13×) | 28'058 (1.15×) | 26'948 (1.11×) | 37'210 (1.53×) | 20'505 (0.84×) | 20'656 (0.85×) | 23'196 (0.95×) | 20'336 (0.84×) | 20'312 (0.84×) | 516'977 (21.27×) | 59'492 (2.45×) | 24'308 | 108'591 (4.47×) | 3'583 (0.15×) | 3'515 (0.14×) | 3'496 (0.14×) |
+| shootout-heapsort | 5'751'691 (0.06×) | 5'741'695 (0.06×) | 4'224'554 (0.05×) | 48'685'911 (0.54×) | 47'239'449 (0.53×) | 77'619'163 (0.87×) | 38'851'154 (0.43×) | 41'278'001 (0.46×) | 41'674'442 (0.47×) | 36'861'024 (0.41×) | 36'738'324 (0.41×) | 895'346'908 (10.00×) | 171'123'528 (1.91×) | 89'570'004 | 545'700'418 (6.09×) | 7'327'827 (0.08×) | 7'038'049 (0.08×) | 4'548'973 (0.05×) |
+| shootout-keccak | 7'219 (0.13×) | 7'218 (0.13×) | 7'214 (0.13×) | 72'557 (1.27×) | 68'445 (1.20×) | 114'905 (2.01×) | 48'468 (0.85×) | 53'423 (0.94×) | 59'863 (1.05×) | 51'206 (0.90×) | 51'204 (0.90×) | 1'108'217 (19.40×) | 158'610 (2.78×) | 57'130 | 198'028 (3.47×) | 10'250 (0.18×) | 10'264 (0.18×) | 10'232 (0.18×) |
+| shootout-matrix | 14'209 (0.18×) | 10'309 (0.13×) | 6'540 (0.08×) | 83'994 (1.06×) | 75'924 (0.96×) | 127'057 (1.61×) | 68'487 (0.87×) | 73'066 (0.93×) | 70'696 (0.90×) | 62'072 (0.79×) | 61'972 (0.78×) | 1'253'493 (15.88×) | 151'444 (1.92×) | 78'950 | 289'878 (3.67×) | 19'232 (0.24×) | 17'322 (0.22×) | 10'456 (0.13×) |
+| shootout-memmove | 25'783'606 (0.87×) | 25'732'006 (0.87×) | 25'648'682 (0.86×) | 28'856'964 (0.97×) | 28'723'628 (0.97×) | 17'662'253 (0.59×) | 27'983'722 (0.94×) | 27'930'372 (0.94×) | 28'436'987 (0.96×) | 28'236'978 (0.95×) | 28'170'336 (0.95×) | 73'262'014 (2.47×) | 33'954'406 (1.14×) | 29'712'039 | 37'747'771 (1.27×) | 25'836'694 (0.87×) | 25'789'142 (0.87×) | 25'716'612 (0.87×) |
+| shootout-minicsv | 9'664 (0.09×) | 9'518 (0.08×) | 7'397 (0.07×) | 58'360 (0.52×) | 58'489 (0.52×) | 102'779 (0.91×) | 54'992 (0.49×) | 56'152 (0.50×) | 50'457 (0.45×) | 47'444 (0.42×) | 47'099 (0.42×) | 895'770 (7.97×) | 216'936 (1.93×) | 112'373 | 730'410 (6.50×) | 11'178 (0.10×) | 11'100 (0.10×) | 8'913 (0.08×) |
+| shootout-nestedloop | 9'007'178 (0.07×) | 8'607'169 (0.07×) | 7'206'760 (0.06×) | 89'588'922 (0.70×) | 87'188'927 (0.68×) | 147'311'235 (1.16×) | 77'722'246 (0.61×) | 84'011'136 (0.66×) | 75'900'028 (0.60×) | 69'455'587 (0.54×) | 69'155'584 (0.54×) | 1'314'681'279 (10.31×) | 245'974'577 (1.93×) | 127'455'608 | 734'489'262 (5.76×) | 9'812'082 (0.08×) | 9'413'563 (0.07×) | 7'721'899 (0.06×) |
+| shootout-random | 800'007 (0.13×) | 800'015 (0.13×) | 800'019 (0.13×) | 5'900'086 (0.93×) | 6'175'090 (0.97×) | 9'274'848 (1.45×) | 4'650'066 (0.73×) | 4'825'074 (0.76×) | 4'850'072 (0.76×) | 4'775'066 (0.75×) | 4'750'066 (0.75×) | 83'479'359 (13.09×) | 23'849'574 (3.74×) | 6'375'450 | 32'528'514 (5.10×) | 825'029 (0.13×) | 824'799 (0.13×) | 825'053 (0.13×) |
+| shootout-ratelimit | 228'408 (0.09×) | 209'408 (0.08×) | 189'408 (0.07×) | 2'627'922 (1.00×) | 2'465'652 (0.94×) | 4'281'240 (1.63×) | 1'961'751 (0.75×) | 2'073'158 (0.79×) | 2'214'701 (0.84×) | 1'933'023 (0.73×) | 1'941'023 (0.74×) | 39'010'775 (14.83×) | 5'618'160 (2.14×) | 2'630'751 | 11'543'664 (4.39×) | 247'240 (0.09×) | 232'352 (0.09×) | 175'322 (0.07×) |
+| shootout-seqhash | 12'334'758 (0.13×) | 11'308'338 (0.12×) | 10'869'444 (0.11×) | 110'707'608 (1.13×) | 103'788'528 (1.06×) | 235'491'103 (2.40×) | 79'301'776 (0.81×) | 82'039'815 (0.83×) | 92'045'444 (0.94×) | 79'314'388 (0.81×) | 79'270'074 (0.81×) | 1'566'602'472 (15.94×) | 183'761'449 (1.87×) | 98'258'320 | 561'715'638 (5.72×) | 13'009'932 (0.13×) | 12'594'220 (0.13×) | 10'713'860 (0.11×) |
+| shootout-sieve | 402'382 (0.08×) | 394'189 (0.08×) | 313'542 (0.06×) | 2'477'921 (0.48×) | 2'441'457 (0.48×) | 4'945'040 (0.96×) | 2'291'242 (0.45×) | 2'485'651 (0.48×) | 2'094'011 (0.41×) | 1'926'086 (0.37×) | 1'899'773 (0.37×) | 41'028'687 (7.99×) | 11'620'335 (2.26×) | 5'137'043 | 34'079'707 (6.63×) | 472'440 (0.09×) | 464'067 (0.09×) | 350'814 (0.07×) |
+| shootout-switch | 119'737 (0.08×) | 119'816 (0.08×) | 92'775 (0.06×) | 661'240 (0.43×) | 665'077 (0.43×) | 1'233'243 (0.80×) | 618'732 (0.40×) | 672'823 (0.44×) | 553'035 (0.36×) | 525'972 (0.34×) | 522'118 (0.34×) | 1'239'782'360 (805.93×) | 1'392'874'930 (905.45×) | 1'538'318 | 10'527'322 (6.84×) | 150'719 (0.10×) | 142'187 (0.09×) | 96'816 (0.06×) |
+| shootout-xblabla20 | 13'467 (0.12×) | 12'391 (0.11×) | 11'900 (0.10×) | 119'833 (1.04×) | 113'182 (0.99×) | 191'636 (1.67×) | 86'521 (0.75×) | 92'848 (0.81×) | 100'044 (0.87×) | 86'819 (0.76×) | 86'758 (0.76×) | 2'019'006 (17.61×) | 237'171 (2.07×) | 114'680 | 425'758 (3.71×) | 14'895 (0.13×) | 14'058 (0.12×) | 12'373 (0.11×) |
+| shootout-xchacha20 | 25'553 (0.12×) | 23'744 (0.11×) | 22'804 (0.11×) | 227'866 (1.05×) | 214'781 (0.99×) | 306'976 (1.42×) | 164'159 (0.76×) | 169'205 (0.78×) | 189'785 (0.88×) | 164'814 (0.76×) | 164'697 (0.76×) | 3'803'176 (17.55×) | 441'266 (2.04×) | 216'752 | 810'562 (3.74×) | 28'124 (0.13×) | 26'534 (0.12×) | 23'430 (0.11×) |
 
 
 The flag table of every C and C++ build: `-O2` `-DNDEBUG` `-fno-lto` `-fPIE` `-U_FORTIFY_SOURCE` `-D_FORTIFY_SOURCE=3` `-fstack-protector-strong` `-fstack-clash-protection` `-fcf-protection` `-pie` `-Wl,-z,relro` `-Wl,-z,now` `/O2` `/Ob2` `/DNDEBUG` `/Gw` `/Gy` `/guard:cf` `/OPT:REF` `/OPT:ICF` `/CETCOMPAT`.
 
 <!-- benchmark:end -->
+
+### P5b-a cells (D20)
+
+P5b's cells are gated one by one, not over the shootout (see *P5b's cells* under *The bar*). `Benchmark arm64`
+writes this block into its artifact's copy of this page (`performance-arm64.md`), from
+`instructions-arm64-p5b-a.json` (the counts, which decide) and `benchmark-arm64-p5b-a.json` (the wall clock, published).
+
+<!-- benchmark:p5b-a:begin -->
+Callgrind instruction count counted 2026-12-16 on aarch64, an iteration less none, by `scripts/benchmark.py instructions --cells p5b-a`. Wall clock measured 2026-12-16 on aarch64, 10 pairs per runner and guest, by `scripts/benchmark.py run --cells p5b-a`.
+
+**P5b-a cells (D20)**: each cell's ratio, plus its A/A spread where it has one, below 1.00 over each bar's row; decided by callgrind instruction count on aarch64 alone, wall clock published beside it. 8 met, 0 missed, 0 unmeasured.
+
+| cell | Wasmtime bar: isoline-compiled over wasmtime-p5b | Floor: isoline-compiled over isoline-interpreter-tailcall |
+|---|---|---|
+| tailcall-threaded-interpreter | met (0.9709) | met (0.1212) |
+| tailcall-mutual | met (0.8147) | met (0.0789) |
+| callref-dispatch | met (0.9202) | met (0.0985) |
+| wide-bignum-mul | met (0.8164) | met (0.1149) |
+
+| guest (callgrind instruction count) | isoline-compiled | wasmtime-p5b | isoline-interpreter-tailcall |
+|---|---:|---:|---:|
+| tailcall-threaded-interpreter | 5'971'776 | 6'150'823 | 49'265'681 |
+| tailcall-mutual | 2'634'006 | 3'233'229 | 33'383'154 |
+| callref-dispatch | 3'216'763 | 3'495'597 | 32'674'006 |
+| wide-bignum-mul | 29'896 | 36'619 | 260'285 |
+
+Wall clock, published: each bar's ratio.
+
+| cell | Wasmtime bar | Floor |
+|---|---:|---:|
+| tailcall-threaded-interpreter | 0.9660 +0.1 % A/A | 0.1306 +0.2 % A/A |
+| tailcall-mutual | 1.0266 +0.0 % A/A | 0.1272 +0.0 % A/A |
+| callref-dispatch | 1.1374 +0.1 % A/A | 0.1697 +0.5 % A/A |
+| wide-bignum-mul | 0.8734 +0.3 % A/A | 0.0694 +0.1 % A/A |
+
+| guest (wall clock) | isoline-compiled | wasmtime-p5b | isoline-interpreter-tailcall |
+|---|---:|---:|---:|
+| tailcall-threaded-interpreter | 631 µs (N 1582) | 653 µs (N 1536) | 4.83 ms (N 209) |
+| tailcall-mutual | 446 µs (N 2231) | 435 µs (N 2262) | 3.51 ms (N 286) |
+| callref-dispatch | 587 µs (N 1698) | 516 µs (N 1926) | 3.46 ms (N 288) |
+| wide-bignum-mul | 1.78 µs (N 557660) | 2.04 µs (N 485237) | 25.6 µs (N 37782) |
+
+| runner | worst A/A spread | verdict |
+|---|---:|---|
+| isoline-compiled | 0.06 % | ok |
+| isoline-interpreter-tailcall | 0.49 % | ok |
+| wasmtime-p5b | 0.30 % | ok |
+
+<!-- benchmark:p5b-a:end -->
+
+**x86-64 (2026-12-17): all four Wasmtime cells met by count.** Isoline compiled over Wasmtime 50.0.3 on the reference
+machine at master `f56cc48b`, 12 pairs (#81 and #396), the A/A spread beside the time. Three take more time than
+Wasmtime's code though they take fewer instructions; #396 follows that up.
+
+| cell | instructions | wall clock |
+|---|---:|---:|
+| tailcall-threaded-interpreter | 0.9916 | 1.1023 +0.1 % |
+| tailcall-mutual | 0.8390 | 1.0016 +0.1 % |
+| callref-dispatch | 0.9690 | 1.0580 +0.1 % |
+| wide-bignum-mul | 0.8375 | 0.9755 +0.4 % |
+
+### P5b-b cells (D20)
+
+The exception-handling guests on arm64: `eh-deep-throw`, `eh-no-throw` (the normal-path cost of a `try_table`
+that never catches) and the C++ exnref guest `eh-cxx-expressions`. `Benchmark arm64` writes this block into its
+artifact's copy of this page (`performance-arm64.md`), from `instructions-arm64-p5b-b.json` (the counts,
+which decide) and `benchmark-arm64-p5b-b.json` (the wall clock, published).
+
+<!-- benchmark:p5b-b:begin -->
+Callgrind instruction count counted 2026-12-16 on aarch64, an iteration less none, by `scripts/benchmark.py instructions --cells p5b-b`. Wall clock measured 2026-12-17 on aarch64, 10 pairs per runner and guest, by `scripts/benchmark.py run --cells p5b-b`.
+
+**P5b-b cells (D20)**: each cell's ratio, plus its A/A spread where it has one, below 1.00 over each bar's row; decided by callgrind instruction count on aarch64 alone, wall clock published beside it. 6 met, 0 missed, 0 unmeasured.
+
+| cell | Wasmtime bar: isoline-compiled over wasmtime-p5b | Floor: isoline-compiled over isoline-interpreter-tailcall |
+|---|---|---|
+| eh-deep-throw | met (0.4619) | met (0.4802) |
+| eh-no-throw | met (0.8493) | met (0.1457) |
+| eh-cxx-expressions | met (0.6672) | met (0.3004) |
+
+| guest (callgrind instruction count) | isoline-compiled | wasmtime-p5b | isoline-interpreter-tailcall |
+|---|---:|---:|---:|
+| eh-deep-throw | 2'718'842 | 5'886'701 | 5'662'006 |
+| eh-no-throw | 2'920'052 | 3'438'192 | 20'040'693 |
+| eh-cxx-expressions | 1'495'148 | 2'240'852 | 4'977'367 |
+
+Wall clock, published: each bar's ratio.
+
+| cell | Wasmtime bar | Floor |
+|---|---:|---:|
+| eh-deep-throw | 0.4903 +0.0 % A/A | 0.4739 +0.9 % A/A |
+| eh-no-throw | 0.5771 +0.1 % A/A | 0.1298 +0.4 % A/A |
+| eh-cxx-expressions | 0.6208 +0.2 % A/A | 0.2554 +0.2 % A/A |
+
+| guest (wall clock) | isoline-compiled | wasmtime-p5b | isoline-interpreter-tailcall |
+|---|---:|---:|---:|
+| eh-deep-throw | 276 µs (N 3549) | 562 µs (N 1773) | 582 µs (N 1706) |
+| eh-no-throw | 233 µs (N 4259) | 403 µs (N 2431) | 1.79 ms (N 554) |
+| eh-cxx-expressions | 146 µs (N 6710) | 236 µs (N 4199) | 573 µs (N 1723) |
+
+| runner | worst A/A spread | verdict |
+|---|---:|---|
+| isoline-compiled | 0.16 % | ok |
+| isoline-interpreter-tailcall | 0.90 % | ok |
+| wasmtime-p5b | 0.22 % | ok |
+
+<!-- benchmark:p5b-b:end -->
+
+**x86-64 (2026-12-17): all three Wasmtime cells met.** Isoline compiled over Wasmtime 50.0.3 on the reference machine at
+master `f56cc48b` (#89).
+
+| cell | instructions | wall clock |
+|---|---:|---:|
+| eh-deep-throw | 0.440 | 0.447 |
+| eh-no-throw | 0.850 | 0.734 |
+| eh-cxx-expressions | 0.659 | 0.551 |
+
+### P5b-c cells (D20, D28)
+
+The SIMD guests on arm64. `Benchmark arm64` writes this block into its artifact's copy of this page
+(`performance-arm64.md`), from `instructions-arm64-p5b-c.json` (the counts, which decide) and
+`benchmark-arm64-p5b-c.json` (the wall clock, published). D28's x86-64 cells, at the AVX2 and AVX-512 tiers, are
+counted on the reference machine: callgrind where it runs both sides, Intel SDE's `-icount` where it does not
+(`docs/design/rulings/p5b/2026-12-13-avx512-cells-counted-by-sde.md`).
+
+**arm64 (2026-12-17): all 13 Wasmtime cells met.** The block below is `Benchmark arm64` run
+[49934520863](https://github.com/contour-terminal/isoline/actions/runs/49934520863) at master `176afc48`, committed with its
+raw counts and times in `benchmarks/results/2026-12-17/` (`provenance.txt` the head and the run). The cells are decided by
+callgrind instruction count (`docs/design/rulings/p5b/2026-12-14-arm64-cells-counted-by-instructions.md`); the wall clock
+is published beside it. The worst cell is `sightglass-intgemm-simd` at 0.8687, after #361's cut of its checksum loops
+(0.8913 before it, in `benchmarks/results/2026-12-15/`).
+
+<!-- benchmark:p5b-c:begin -->
+Callgrind instruction count counted 2026-12-16 on aarch64, an iteration less none, by `scripts/benchmark.py instructions --cells p5b-c`. Wall clock measured 2026-12-17 on aarch64, 10 pairs per runner and guest, by `scripts/benchmark.py run --cells p5b-c`.
+
+**P5b-c cells (D20, D28)**: each cell's ratio, plus its A/A spread where it has one, below 1.00 over each bar's row; decided by callgrind instruction count on aarch64 alone, wall clock published beside it. 26 met, 0 missed, 0 unmeasured.
+
+| cell | Wasmtime bar: isoline-compiled over wasmtime-p5b | Floor: isoline-compiled over isoline-interpreter-tailcall |
+|---|---|---|
+| simd-convert-unsigned | met (0.7460) | met (0.0176) |
+| simd-fir | met (0.6820) | met (0.0871) |
+| simd-i64-arith | met (0.7824) | met (0.0896) |
+| simd-i8-shift | met (0.7416) | met (0.0271) |
+| simd-mandelbrot | met (0.6974) | met (0.0345) |
+| simd-matmul-f32 | met (0.6160) | met (0.0526) |
+| simd-memchr | met (0.7146) | met (0.0878) |
+| simd-popcount | met (0.7887) | met (0.0545) |
+| simd-relaxed-dot | met (0.8575) | met (0.0716) |
+| simd-relaxed-madd | met (0.7572) | met (0.0365) |
+| simd-transpose-shuffle | met (0.8318) | met (0.0134) |
+| sightglass-blake3-simd | met (0.8141) | met (0.0125) |
+| sightglass-intgemm-simd | met (0.8687) | met (0.0241) |
+
+| guest (callgrind instruction count) | isoline-compiled | wasmtime-p5b | isoline-interpreter-tailcall |
+|---|---:|---:|---:|
+| simd-convert-unsigned | 32'867 | 44'055 | 1'870'735 |
+| simd-fir | 705'653 | 1'034'627 | 8'097'922 |
+| simd-i64-arith | 30'817 | 39'386 | 344'068 |
+| simd-i8-shift | 65'634 | 88'502 | 2'423'840 |
+| simd-mandelbrot | 491'890 | 705'335 | 14'255'969 |
+| simd-matmul-f32 | 602'847 | 978'596 | 11'460'434 |
+| simd-memchr | 191'303 | 267'697 | 2'177'806 |
+| simd-popcount | 61'530 | 78'013 | 1'129'625 |
+| simd-relaxed-dot | 28'722 | 33'494 | 401'418 |
+| simd-relaxed-madd | 71'255 | 94'102 | 1'954'198 |
+| simd-transpose-shuffle | 16'594 | 19'950 | 1'235'020 |
+| sightglass-blake3-simd | 382'708 | 470'117 | 30'583'559 |
+| sightglass-intgemm-simd | 7'994'291 | 9'202'132 | 332'136'610 |
+
+Wall clock, published: each bar's ratio.
+
+| cell | Wasmtime bar | Floor |
+|---|---:|---:|
+| simd-convert-unsigned | 0.8596 +0.3 % A/A | 0.0275 +0.0 % A/A |
+| simd-fir | 0.6094 +0.1 % A/A | 0.0580 +0.1 % A/A |
+| simd-i64-arith | 0.7849 +0.2 % A/A | 0.0868 +0.0 % A/A |
+| simd-i8-shift | 0.9192 +0.0 % A/A | 0.0263 +0.1 % A/A |
+| simd-mandelbrot | 0.8389 +0.1 % A/A | 0.0754 +0.0 % A/A |
+| simd-matmul-f32 | 0.5935 +0.0 % A/A | 0.0346 +0.0 % A/A |
+| simd-memchr | 0.7854 +0.1 % A/A | 0.0772 +0.0 % A/A |
+| simd-popcount | 0.7987 +0.0 % A/A | 0.0360 +0.1 % A/A |
+| simd-relaxed-dot | 0.7743 +0.1 % A/A | 0.0506 +0.1 % A/A |
+| simd-relaxed-madd | 0.7978 +0.0 % A/A | 0.0359 +0.3 % A/A |
+| simd-transpose-shuffle | 0.7882 +0.1 % A/A | 0.0100 +0.1 % A/A |
+| sightglass-blake3-simd | 0.8238 +0.0 % A/A | 0.0270 +0.1 % A/A |
+| sightglass-intgemm-simd | 0.8995 +0.0 % A/A | 0.0254 +0.1 % A/A |
+
+| guest (wall clock) | isoline-compiled | wasmtime-p5b | isoline-interpreter-tailcall |
+|---|---:|---:|---:|
+| simd-convert-unsigned | 3.51 µs (N 282871) | 4.09 µs (N 243451) | 128 µs (N 7723) |
+| simd-fir | 39.6 µs (N 25146) | 65 µs (N 15224) | 683 µs (N 1461) |
+| simd-i64-arith | 2.23 µs (N 447731) | 2.84 µs (N 352775) | 25.6 µs (N 38854) |
+| simd-i8-shift | 5.27 µs (N 188894) | 5.74 µs (N 176169) | 200 µs (N 4987) |
+| simd-mandelbrot | 79.5 µs (N 12505) | 94.8 µs (N 10264) | 1.05 ms (N 944) |
+| simd-matmul-f32 | 33.7 µs (N 29597) | 56.7 µs (N 17667) | 972 µs (N 1030) |
+| simd-memchr | 16.4 µs (N 60348) | 20.9 µs (N 48017) | 212 µs (N 4688) |
+| simd-popcount | 4.17 µs (N 238412) | 5.22 µs (N 193798) | 116 µs (N 8617) |
+| simd-relaxed-dot | 1.57 µs (N 636285) | 2.02 µs (N 496922) | 31 µs (N 32373) |
+| simd-relaxed-madd | 5.73 µs (N 174060) | 7.19 µs (N 141731) | 160 µs (N 6264) |
+| simd-transpose-shuffle | 917 ns (N 1077131) | 1.16 µs (N 847076) | 92.1 µs (N 10839) |
+| sightglass-blake3-simd | 65.1 µs (N 15445) | 79 µs (N 12630) | 2.41 ms (N 416) |
+| sightglass-intgemm-simd | 683 µs (N 1464) | 759 µs (N 1349) | 26.9 ms (N 38) |
+
+| runner | worst A/A spread | verdict |
+|---|---:|---|
+| isoline-compiled | 0.06 % | ok |
+| isoline-interpreter-tailcall | 0.35 % | ok |
+| wasmtime-p5b | 0.29 % | ok |
+
+<!-- benchmark:p5b-c:end -->
+
+**x86-64 (D28).** Isoline compiled over Wasmtime 50.0.3 at the same tier, on the reference machine. All 26 cells are met.
+
+- **AVX2 instructions:** callgrind's, at master `f56cc48b` (#104, 2026-12-17).
+- **AVX-512 instructions:** Intel SDE `-icount`'s, which decide that tier
+  (`docs/design/rulings/p5b/2026-12-13-avx512-cells-counted-by-sde.md`), at master `b139c613` (#104, 2026-12-14).
+- **Wall clock:** at master `f56cc48b`, 12 pairs, the machine idle, with the A/A spread. This CPU runs the AVX-512 tier,
+  so the AVX2 tier has no time of its own.
+- **Spills:** the instructions in the generated code that store to and reload from a spill slot, in brackets those that move
+  a vector register (static counts, explicit bounds checks). `micro-simd`, the 14th SIMD guest, spills nothing at either
+  tier; it is no cell of the gate.
+
+| cell | AVX2 instructions | AVX-512 instructions (SDE) | wall clock (AVX-512) | spills, AVX2 | spills, AVX-512 |
+|---|---:|---:|---:|---:|---:|
+| simd-convert-unsigned | 0.876 | 0.597 | 0.4759 +0.1 % | 1 (1) / 1 (1) | 1 (1) / 1 (1) |
+| simd-fir | 0.672 | 0.773 | 0.3766 +0.2 % | 1 (1) / 1 (1) | 1 (1) / 1 (1) |
+| simd-i64-arith | 0.831 | 0.688 | 0.2548 +0.1 % | 1 (1) / 1 (1) | 1 (1) / 1 (1) |
+| simd-i8-shift | 0.855 | 0.712 | 0.5368 +0.3 % | 1 (1) / 1 (1) | 1 (1) / 1 (1) |
+| simd-mandelbrot | 0.905 | 0.904 | 0.5966 +0.1 % | 0 / 0 | 0 / 0 |
+| simd-matmul-f32 | 0.522 | 0.754 | 0.3758 +0.1 % | 0 / 0 | 0 / 0 |
+| simd-memchr | 0.729 | 0.724 | 0.5337 +1.4 % | 1 (0) / 2 (0) | 1 (0) / 2 (0) |
+| simd-popcount | 0.788 | 0.742 | 0.3762 +0.1 % | 0 / 0 | 0 / 0 |
+| simd-relaxed-dot | 0.729 | 0.773 | 0.4748 +0.2 % | 1 (1) / 1 (1) | 1 (1) / 1 (1) |
+| simd-relaxed-madd | 0.859 | 0.918 | 0.7841 +0.1 % | 24 (24) / 14 (14) | 24 (24) / 14 (14) |
+| simd-transpose-shuffle | 0.825 | 0.916 | 0.5746 +0.2 % | 3 (1) / 5 (1) | 3 (1) / 5 (1) |
+| sightglass-blake3-simd | 0.946 | 0.701 | 0.7610 +0.1 % | 346 (98) / 501 (173) | 295 (47) / 415 (87) |
+| sightglass-intgemm-simd | 0.847 | 0.866 | 0.8449 +0.1 % | 180 (0) / 236 (0) | 180 (0) / 236 (0) |
+
+## Threads
+
+Shared memories, atomics and waits ([threads.md](threads.md)) are held to bars of their own, P4's bar shape
+applied to the threads rows. Their guests are hand-written `.wat` kernels in `benchmarks/sources/threads/`,
+small and licence-free, built by Isoline's own text format.
+
+**The interpreter bar (P21a, blocking).** The fast interpreter, each shipped dispatch, strictly below WAMR's
+fast interpreter built with shared memory (`WAMR_BUILD_SHARED_MEMORY=1`) on each blocking single-agent row,
+ratio plus A/A spread. Single-agent rows are measured by instructions, as the shootout's are; threaded rows by
+wall-clock time (the median of P4's repetitions, with the A/A spread), since instructions summed over threads
+say nothing of latency or contention. Rows with several agents are blocking only where WAMR's embedding API can
+give instances on several threads one shared memory; otherwise they are published with Isoline's figures alone.
+
+| Row | Agents | Measures | Metric | Role | Ratio over WAMR |
+|---|---|---|---|---|---|
+| `atomic-counter` | 1 | an uncontended `i32.atomic.rmw.add` loop | instructions | blocking | 0.293 / 0.255 / 0.281 (tail-call / threaded / switch): met |
+| `atomic-cas-loop` | 1 | a compare-exchange loop | instructions | blocking | 0.278 / 0.244 / 0.271: met |
+| `atomic-load-acquire-loop` | 1 | atomic loads in a loop | instructions | blocking | 0.333 / 0.309 / 0.349: met |
+| `shared-array-sum` | 1 | plain loads of a shared memory: the bound read at every access | instructions | blocking | 0.562 / 0.570 / 0.614: met |
+| `shared-memory-copy` | 1 | `memory.copy` of a shared memory: the shared copy kernel | instructions | blocking | 0.115 / 0.116 / 0.116: met |
+| `shared-memory-copy-backward` | 1 | an overlapping copy whose destination lies above its source | instructions | blocking | 0.954 / 0.959 / 0.962: met |
+| `shared-memory-fill` | 1 | `memory.fill` of a shared memory: the shared fill kernel | instructions | blocking | added in P21b, after this run: not in it |
+| `unshared-atomics` | 1 | atomics on an unshared memory, lowered as plain accesses | instructions | blocking | 0.489 / 0.437 / 0.495: met |
+| `wait-notify-pingpong` | 2 | the round trip of a wait woken by a notify | wall clock | blocking | 0.926 / 0.861 (A / B, 101 runs a pass), A/A spread 5.2 %: **met** (P4's 2 % rule alone could not decide it; Isoline's slower pass median 45.91 ms is below WAMR's faster pass median 49.60 ms by 7.4 %, more than its own 5.2 % spread, and below WAMR at every quartile of both passes) |
+| `spsc-ring` | 2 | a single-producer, single-consumer ring | wall clock | blocking | 0.132 / 0.130 (A / B), A/A spread 1.9 %: met |
+| `contended-counter` | 4 | one counter, every agent adding | wall clock | published | 0.095 / 0.095 (A / B) |
+| `spinlock-handoff` | 4 | a spinlock passed among the agents | wall clock | published | 0.116 / 0.115 (A / B) |
+
+The contended rows are published only: their time measures the cache-coherence fabric more than the engine,
+and their spread is too wide for a bar. Wasmtime 50.0.3, with threads and shared memory on, is the compiled
+engine's bar (below), not the interpreter's.
+
+**These interpreter counts predate the start subtraction.** They are P21a's whole-process counts. Since P21b,
+`benchmark.py threads` subtracts each column's start from every instruction column, the count of
+`benchmarks/sources/threads/start.wat`, an agent that returns at once, so a re-measured interpreter row reads
+about 3.4 M instructions lower than the table above. The ratios over WAMR were not re-measured.
+
+**The compiled bar (P21b, blocking).** The compiled engine against Wasmtime 50.0.3 with threads and shared
+memory on, both with explicit bounds checks (Wasmtime's runner with `signals-based-traps=n`), on each blocking
+row: a row is met where its ratio plus its A/A spread is below 1.00 (P4's rule). The columns are
+`isoline-compiled` over `wasmtime-explicit`, and on arm64 also `isoline-compiled-llsc` (the host's features
+without LSE) over `wasmtime-explicit-nolse` (Cranelift's `has_lse=false`), so that each pair runs the same
+instruction class. Both bars block, as the interpreter's does:
+
+- **Instructions** for the single-agent rows: callgrind over the whole process, less each column's start
+  (Isoline 3.89 M and Wasmtime 5.66 M on x86-64, 2.78 M and 4.89 M on arm64). The counts are deterministic, so
+  their A/A spread is 0 or close to it. On x86-64 valgrind hides AVX-512 from CPUID, so callgrind counts the
+  AVX2 bulk kernels on both sides; the copy and fill rows are therefore also timed.
+- **Wall clock** for the rows with several agents: the median of the runs of a pass, over two passes (31 for
+  `wait-notify-pingpong`), whose spread is the A/A.
+
+x86-64 is measured on the reference machine (AMD Ryzen 9 9950X3D, Zen 5; single-agent rows on core 6,
+threaded rows under `taskset -c 6,22`); arm64 natively on GitHub's free `ubuntu-24.04-arm` runner (a
+Neoverse-N2 with LSE) by `.github/workflows/benchmark-threads-arm64.yml`, triggered by `workflow_dispatch` or a
+`bench-threads-arm64/*` tag. Each figure is from the final bar (2026-12-09), measured on the integrated tree,
+taken from its run's JSON; the run is named below each table. Since that tree the code has changed only by
+arm64's fill kernel, whose row was measured on its own tree, so the figures hold for the code as merged.
+
+The **guard pages** column is information only (D13): the compiled engine's guard-page layouts have no
+threads column in `benchmark.py` yet, so no row has an Isoline figure there (—). The one guard-page figure
+measured is Wasmtime's own default, guard pages, on `shared-array-sum` (x86-64, one pass): 158,782,000
+instructions, which Isoline's explicit checks beat too (158,480,000 then, 0.998).
+
+*x86-64:*
+
+| Row | Agents | Metric | Isoline | Wasmtime | Ratio | A/A | Verdict | Guard pages |
+|---|---|---|---|---|---|---|---|---|
+| `atomic-counter` | 1 | instructions | 70,420,508 | 80,574,701 | 0.874 | 0 | met | — |
+| `atomic-cas-loop` | 1 | instructions | 130,718,304 | 190,966,028 | 0.685 | 0 | met | — |
+| `atomic-load-acquire-loop` | 1 | instructions | 170,550,327 | 220,813,882 | 0.772 | 0 | met | — |
+| `shared-array-sum` | 1 | instructions | 158,567,031 | 222,120,178 | 0.714 | 0 | met | — (Wasmtime: 158,782,000) |
+| `shared-memory-copy` | 1 | instructions | 656,920,140 | 657,468,996 | 0.999 | 0 | met | — |
+| | | wall clock | 4.941 ms | 7.328 ms | 0.674 | | (information) | |
+| `shared-memory-copy-backward` | 1 | instructions | 86.68 M | 95.31 M | 0.909 | 0 | met | — |
+| | | wall clock | 3.504 ms | 3.470 ms | 1.010 | | **exception** (below) | |
+| `shared-memory-fill` | 1 | instructions | 55.37 M | 985.38 M | 0.056 | 0 | met | — |
+| | | wall clock | 3.225 ms | 3.205 ms | 1.006 | | (information) | |
+| `unshared-atomics` | 1 | instructions | 70,488,652 | 80,550,603 | 0.875 | 0 | met | — |
+| `wait-notify-pingpong` | 2 | wall clock | 49.56 ms | 47.51 ms | 1.043 | 26.1 % | **exception** (below) | — |
+| `spsc-ring` | 2 | wall clock | 20.31 ms | 25.32 ms | 0.802 | 2.6 % | met | — |
+| `contended-counter` | 4 | wall clock | 51.08 ms | 51.56 ms | 0.991 | 0.3 % | published | — |
+| `spinlock-handoff` | 4 | wall clock | 31.09 ms | 14.34 ms | 2.169 | 29.2 % | published | — |
+
+Runs: the final bar of 2026-12-09, the box at load average 16–24 from other builds. The single-agent rows by
+callgrind, two passes on core 6, and by wall clock over five passes of 10 runs on core 6 with the columns'
+order alternated, on the host's `Evex512` tier: the copy-backward row was slower in 4 of the 5.
+`shared-memory-fill` also by `perf stat -e instructions:u`, which sees the `Evex512` tier: 28.3 M against
+29.2 M, 0.970. The threaded rows two passes of 10 runs under `taskset -c 6,22`; `spsc-ring` also over 20 passes
+with the order alternated, 0.856, no pass slower. `wait-notify-pingpong` over 31 passes at `parkSpin` 0 (1.043),
+and over 31 passes with the order alternated (1.043, 25 of them slower).
+
+*arm64 (Neoverse-N2):*
+
+| Row | Agents | Metric | LSE: ratio (A/A) | LL/SC: ratio (A/A) | Verdict | Guard pages |
+|---|---|---|---|---|---|---|
+| `atomic-counter` | 1 | instructions | 0.9983 (0.02 %) | 0.9987 (0.02 %) | met | — |
+| `atomic-cas-loop` | 1 | instructions | 0.9989 (0.02 %) | 0.9997 (0.02 %) | met | — |
+| `atomic-load-acquire-loop` | 1 | instructions | 0.904 (0.01 %) | 0.904 (0) | met | — |
+| `shared-array-sum` | 1 | instructions | 0.940 (0.01 %) | 0.940 (0.01 %) | met | — |
+| `shared-memory-copy` | 1 | instructions | 0.791 (0) | 0.791 (0.03 %) | met | — |
+| `shared-memory-copy-backward` | 1 | instructions | 0.694 (0.01 %) | 0.694 (0) | met | — |
+| `shared-memory-fill` | 1 | instructions | 0.797 (0.07 %) | 0.797 (0.07 %) | met | — |
+| `unshared-atomics` | 1 | instructions | 1.282 (0) | 0.899 (0) | LL/SC met; LSE an **exception** (below) | — |
+| `wait-notify-pingpong` | 2 | wall clock | 0.994 (3.2 %) | 0.993 (3.9 %) | **at parity**: an **exception** (below) | — |
+| `spsc-ring` | 2 | wall clock | 1.022 (36 %) | 1.027 (28 %) | **exception** (below) | — |
+| `contended-counter` | 4 | wall clock | 0.997 (3.5 %) | 1.075 (9.8 %) | published | — |
+| `spinlock-handoff` | 4 | wall clock | 1.120 (13.2 %) | 1.021 (8.6 %) | published | — |
+
+Runs: every row but `shared-memory-fill` in run 48250959800, on the integrated tree. The single-agent rows two
+passes (`atomic-counter` 70,430,880 against 70,552,128 instructions with LSE, 100,444,898 against 100,578,898
+with LL/SC); the published rows two passes of 10 runs; `wait-notify-pingpong` 31 passes at `parkSpin` 0 (243.01
+against 244.49 ms with LSE, 242.90 against 244.69 ms with LL/SC; two passes read 1.000 and 0.994); `spsc-ring`
+40 passes, the order of its four columns rotated, each figure the median of the passes' ratios (two
+passes in the same run read 0.964 and 1.039). `shared-memory-fill` in run 48257962997, on arm64's fill kernel:
+50.84 M against 63.79 M instructions with LSE, 50.85 M against 63.82 M with LL/SC, where the relaxed steps
+before it took 2,953.8 M (46.3); the other single-agent rows read the same there as in 48250959800, to within
+0.0005. A/A spreads of the single-agent rows are the larger of the two columns' passes.
+
+**The documented exceptions.** Each row below misses `ratio + A/A < 1.00` with its reason; the owner accepted
+each (2026-12-08 and 2026-12-09), and further work on each is tracked in
+[isoline#65](https://github.com/contour-terminal/isoline/issues/65).
+
+- **arm64 `unshared-atomics` with LSE: 1.28 by instructions (1.42 when the owner ruled), 2.25× faster by wall
+  clock.** An atomic on an unshared memory runs as a plain access (*Atomics on an unshared memory*,
+  [threads.md](threads.md#the-memory-model)), so Isoline emits `ldr; add; str`, where Wasmtime keeps `ldaddal`.
+  The plain form takes more instructions and runs faster: 17.94 ms against Wasmtime's 40.33 ms (three passes
+  of 15 runs each, all within 0.02 ms). The only form that nears the instruction bar, a relaxed `stadd`, read
+  1.140 and ran 38.59 ms, 2.15× slower than plain, and still missed. The instruction metric rewards the slower
+  code here, so wall clock decides this row (owner, 2026-12-08). The LL/SC column, where Wasmtime also loops,
+  is met.
+- **`wait-notify-pingpong`: at parity on arm64 (0.993–0.994), about 1.04 on x86-64.** With `parkSpin` 0, the
+  default, both engines block in the futex at every round trip: every wait blocks once, in each engine. On
+  arm64 Isoline's median is below Wasmtime's, and the row misses only by its run-to-run spread (3–4 %). On
+  x86-64 the ratio follows the machine's load, not the code: over 214 passes with the columns' order rotated it
+  read 1.049 at load average below 10, 1.078 at 10–20 and 0.979 at 20 and above, where longer wake-ups dilute
+  the difference (the 0.99 first recorded here was measured on a box at load 37). What remains on a quiet
+  machine is Isoline's user path from the stub to the futex (the memory lookup, the poll, the stripe lock and
+  the park): about 900 instructions per wait and notify against Wasmtime's 675, some 225 on the critical path
+  of a hand-over of about 1.2 µs. With `parkSpin` at 256 the row runs about 20× faster (0.051 with LSE and
+  0.048 with LL/SC on arm64), which is why the spin is the embedder's to choose
+  ([threads.md](threads.md#waiting-and-notifying)).
+- **x86-64 `shared-memory-copy-backward`: 1.010 by wall clock, the instructions met (0.909).** Per call the
+  copy is cheaper than Wasmtime's (128 B: 3.39 against 3.70 ns), and the kernel alone ties glibc's `memmove`
+  (3.215 against 3.214 ms in one process). The residual follows the benchmark's shape: the guest's byte store
+  to the copy's first source byte, just before the copy, a store-to-load forwarding interaction with the
+  copy's first wide load. With that store moved elsewhere the row ties, 0.999.
+- **arm64 `spsc-ring`: at parity with LSE, about 3 % slower with LL/SC.** Over 40 passes with the columns'
+  order rotated, Isoline was slower in 25 with LSE (sign test p = 0.15: parity, the passes' ratios
+  0.96–1.09 between their quartiles) and in 30 with LL/SC (p = 0.002, the pre-LSE fallback). The free
+  runner's A/A spread over those passes, 22–36 % on every column, Wasmtime's included, puts `ratio + A/A`
+  below 1.00 out of reach for any row within about 10 % of parity; the swings of earlier rounds, 0.90 to
+  1.24, were that noise around these two values. Isoline runs 1.078 when it goes first in a pass and
+  0.99–1.02 otherwise, which the rotation balances.
+
+**No regression without threads.** The rows without shared memories must not regress against
+`benchmarks/baseline-instructions.json` by P4's noise rule: what "an unshared memory pays nothing" means in
+numbers. Result: met. No kernel went up against the baseline on any dispatch (tail-call: 20 kernels moved, every
+one down, from -1.0 % to -12.1 %; switch and threaded: 51 moved, every one down), before and after the inline
+atomics. P21b holds the compiled engine to the same rule, on explicit checks and on both guard-page layouts
+(`benchmark.py instructions --compare`): nothing went up, and 15 rows went down by 1.06 % to 4.84 %, from the
+loop rotation, the loop constants and the shorter poll (shootout-minicsv −3.2 %, −4.8 % on guard parity;
+xchacha20 −2.5 %; host-to-guest-call −2.8 %).
+
+**`Wait.interruptLatencyP99`.** The time from `Store::interrupt()` to the end of a guest's parked
+`memory.atomic.wait`, over 1,000 rounds on real threads, for each wake seam of `ParkWakeTable` and for the
+slice fallback (`EngineConfig::waitInterruptSlice`, 1 ms). The requirement (spec §7) is **p99 ≤ 10 ms** on
+each; the Release performance job measures it.
+
+| Wait environment | p50 | p99 | Requirement |
+|---|---|---|---|
+| `futex` (Linux) | 3.0 us | 13.3 us | p99 ≤ 10 ms |
+| `eventfd` (Linux) | 3.9 us | 27.3 us | p99 ≤ 10 ms |
+| `pipe` (POSIX) | 4.3 us | 12.1 us | p99 ≤ 10 ms |
+| slices of 1 ms (every host) | 52.3 us | 82.1 us | p99 ≤ 10 ms |
 
 ## JavaScript guests
 

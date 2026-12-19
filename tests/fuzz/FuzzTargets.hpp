@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -14,9 +15,12 @@
 #include "ModuleGenerator.hpp"
 #include <DifferentialRunner.hpp>
 #include <Observation.hpp>
+#include <WorkBudget.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/interpreter/Lowering.hpp>
+#include <isoline/meta/EnumRows.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
@@ -106,6 +110,15 @@ static_assert(
 /// @return The mode.
 [[nodiscard]] GeneratorMode generatorModeFor(DifferentialLaneRow const& row, uint64_t seed) noexcept;
 
+/// generatorModeFor() among @p modes in place of the lane's own, when any are given.
+/// @param row The lane.
+/// @param modes The modes to pick from; none for the lane's own (DifferentialLaneRow::modes).
+/// @param seed The input's argument seed.
+/// @return The mode.
+[[nodiscard]] GeneratorMode generatorModeFor(DifferentialLaneRow const& row,
+                                             std::span<GeneratorMode const> modes,
+                                             uint64_t seed) noexcept;
+
 /// The lanes a differential run compares.
 enum class LaneSelection : uint8_t
 {
@@ -115,8 +128,37 @@ enum class LaneSelection : uint8_t
 };
 
 /// The generator limits the differential target builds its modules with: the defaults, with each lane's
-/// NanPolicy.
-inline constexpr auto DifferentialGeneratorLimits = GeneratorLimits {};
+/// NanPolicy and its engine set's AccessEdges, but the extra functions its work budget has room for
+/// (differential::budgetedFunctions()): every participant compiles or lowers each, which no step charges, so
+/// the default's 8,192 took an input past libFuzzer's timeout on the arm64 runner under ASan.
+inline constexpr auto DifferentialGeneratorLimits =
+    GeneratorLimits { .maxExtraFunctions = differential::budgetedFunctions() };
+
+/// Which engines the differential target compares: differential::EngineSets.
+using differential::EngineSet;
+using differential::engineSetNamed;
+
+/// How the differential target generates its modules for one engine set.
+struct EngineSetGeneration
+{
+    EngineSet set = EngineSet::Explicit;         ///< The set.
+    AccessEdges accessEdges = AccessEdges::Rare; ///< How often its modules' accesses lie at an edge.
+};
+
+/// Every EngineSet's generation, at its enumerator's index. The guard-page set biases its modules' accesses
+/// to the edges (AccessEdges::Biased), where guard-page code faults and explicit code branches. It runs only
+/// where Isoline's handler may install over every other (differential::everyEngineWithGuardPages()): its
+/// fuzzer is built only without sanitizers, and run with -handle_segv=0 -handle_bus=0
+/// (tests/fuzz/CMakeLists.txt).
+inline constexpr auto EngineSetGenerations = std::to_array<EngineSetGeneration>({
+    { .set = EngineSet::Explicit, .accessEdges = AccessEdges::Rare },
+    { .set = EngineSet::WithGuardPages, .accessEdges = AccessEdges::Biased },
+});
+
+static_assert(meta::firstMisplacedRow<differential::LastEngineSet>(EngineSetGenerations,
+                                                                   &EngineSetGeneration::set)
+                  == meta::NoMisplacedRow,
+              "EngineSetGenerations has one row per enumerator, at its index");
 
 /// Whether a run's verdict on a module of @p mode is a finding: a Finding, and an Inconclusive one of
 /// GeneratorMode::Compiled, whose modules are within the compiled engine's features.
@@ -133,9 +175,69 @@ inline constexpr auto DifferentialGeneratorLimits = GeneratorLimits {};
 [[nodiscard]] std::vector<std::byte> differentialModule(DifferentialInput const& input,
                                                         DifferentialLaneRow const& row);
 
+/// differentialModule() for engine set @p engines: its accesses as often at an edge as the set's row says.
+/// @param input The input, split.
+/// @param row The lane.
+/// @param engines The engine set.
+/// @return The module's bytes.
+[[nodiscard]] std::vector<std::byte> differentialModule(DifferentialInput const& input,
+                                                        DifferentialLaneRow const& row,
+                                                        EngineSet engines);
+
+/// differentialModule() for engine set @p engines among generator modes @p modes (generatorModeFor()).
+/// @param input The input, split.
+/// @param row The lane.
+/// @param engines The engine set.
+/// @param modes The generator modes to pick from; none for the lane's own.
+/// @return The module's bytes.
+[[nodiscard]] std::vector<std::byte> differentialModule(DifferentialInput const& input,
+                                                        DifferentialLaneRow const& row,
+                                                        EngineSet engines,
+                                                        std::span<GeneratorMode const> modes);
+
+/// differentialModule() whose GeneratorMode::Compiled modules draw from @p compiledFeatures
+/// (GeneratorLimits::compiledFeatures): what a committed input replays with, the set it names.
+/// @param input The input, split.
+/// @param row The lane.
+/// @param engines The engine set.
+/// @param modes The generator modes to pick from; none for the lane's own.
+/// @param compiledFeatures The features a compiled-mode module draws from.
+/// @return The module's bytes.
+[[nodiscard]] std::vector<std::byte> differentialModule(DifferentialInput const& input,
+                                                        DifferentialLaneRow const& row,
+                                                        EngineSet engines,
+                                                        std::span<GeneratorMode const> modes,
+                                                        FeatureSet compiledFeatures);
+
 /// How many of a lane's runs the differential target observes: one in eight (P5 Decision "Differential
 /// lanes"), since the observer forces the slow path of every poll, and the rest keep the fast paths fuzzed.
 inline constexpr auto DifferentialObservers = differential::ObserverPlan { .observedOneIn = 8 };
+
+/// The runner the differential target compares @p module with in @p row's lane: @p engines' participants,
+/// within the module's limits for them (differential::laneLimitsFor(), as the replay's:
+/// differential::replayRunner()), interrupted by @p seed's plan and observed one run in
+/// DifferentialObservers.
+/// @param module The module's bytes.
+/// @param row The lane.
+/// @param engines The engine set.
+/// @param seed The argument seed.
+/// @return The runner.
+[[nodiscard]] differential::DifferentialRunner differentialRunnerFor(std::span<std::byte const> module,
+                                                                     DifferentialLaneRow const& row,
+                                                                     EngineSet engines,
+                                                                     std::span<std::byte const> seed);
+
+/// differentialRunnerFor() of a module differential::loadForComparison() already loaded, so that it is not
+/// decoded again: what the differential target compares with.
+/// @param module The loaded module.
+/// @param row The lane.
+/// @param engines The engine set.
+/// @param seed The argument seed.
+/// @return The runner.
+[[nodiscard]] differential::DifferentialRunner differentialRunnerFor(validate::ValidatedModule const& module,
+                                                                     DifferentialLaneRow const& row,
+                                                                     EngineSet engines,
+                                                                     std::span<std::byte const> seed);
 
 /// Generates a module from @p input for each selected lane (its row's NanPolicy and generator mode) and runs
 /// it on every engine of the build for the lane, under differential::laneLimitsFor() (FuzzLimits, its steps
@@ -147,6 +249,36 @@ inline constexpr auto DifferentialObservers = differential::ObserverPlan { .obse
 /// @return The most severe verdict of the lanes (never Finding), or the first divergence.
 [[nodiscard]] std::expected<differential::Verdict, differential::Divergence> runDifferential(
     std::span<std::byte const> input, LaneSelection lanes);
+
+/// What a differential run compares, and on which modules: what a fuzz-table row selects
+/// (FuzzRowOptions.hpp).
+struct DifferentialSelection
+{
+    LaneSelection lanes = LaneSelection::Active; ///< The lanes it runs.
+    EngineSet engines = EngineSet::Explicit; ///< The target's engine set, which its modules' edges follow.
+    /// The generator modes its modules come in, one picked per input by its seed; none for each lane's own.
+    std::span<GeneratorMode const> modes {};
+    /// Its participants in a lane, the reference first; none for the engine set's own (EngineSets).
+    std::function<std::vector<differential::Participant>(differential::Lane)> participants {};
+    /// The features its GeneratorMode::Compiled modules draw from: the live fuzzer's, or the set a committed
+    /// input names (GeneratorLimits::compiledFeatures).
+    FeatureSet compiledFeatures = CompiledGeneratorFeatures;
+};
+
+/// runDifferential() of @p selection: its lanes, its participants, its modules' generator modes.
+/// @param input The fuzzer's bytes (splitDifferentialInput()).
+/// @param selection What it compares.
+/// @return As runDifferential().
+[[nodiscard]] std::expected<differential::Verdict, differential::Divergence> runDifferential(
+    std::span<std::byte const> input, DifferentialSelection const& selection);
+
+/// runDifferential() on engine set @p engines, its modules generated by the set's row (EngineSets).
+/// @param input The fuzzer's bytes (splitDifferentialInput()).
+/// @param lanes The lanes.
+/// @param engines The engine set.
+/// @return As runDifferential().
+[[nodiscard]] std::expected<differential::Verdict, differential::Divergence> runDifferential(
+    std::span<std::byte const> input, LaneSelection lanes, EngineSet engines);
 
 /// How a module fed to the load target ended.
 enum class LoadVerdict : uint8_t
@@ -215,12 +347,19 @@ struct CompileInput
     CompileSource source = CompileSource::Generated; ///< Bit 0.
     runtime::ExecutionMode mode =
         runtime::ExecutionMode::Production; ///< Bit 1: Production, or Deterministic.
-    /// Bit 2: the target's CPU features, the x86-64 baseline or every CpuFeature (code that is compiled
-    /// only, never run, may use them all).
+    /// Bit 2: the target's CPU features, its architecture's baseline or every CpuFeature of it (code that is
+    /// compiled only, never run, may use them all; another architecture's its target refuses).
     compiler::machine::CpuFeatures features {};
-    NanPolicy nans = NanPolicy::Raw;        ///< Bit 3: what a generated module does with its NaNs.
+    NanPolicy nans = NanPolicy::Raw; ///< Bit 3: what a generated module does with its NaNs.
+    /// Bit 4: the architecture compiled for (CompileArchitectures), under the host's OS ABI.
+    compiler::machine::Architecture architecture = compiler::machine::Architecture::X64;
     std::span<std::byte const> moduleBytes; ///< The rest: the module, or its entropy.
 };
+
+/// The architectures the compile target compiles for, by bit 4 of its first byte: every backend's, on every
+/// host, since nothing compiled runs.
+inline constexpr auto CompileArchitectures =
+    std::to_array({ compiler::machine::Architecture::X64, compiler::machine::Architecture::Arm64 });
 
 /// Splits a compile target input (an empty one is a generated module of empty entropy).
 /// @param input The fuzzer's bytes.
@@ -247,16 +386,19 @@ inline constexpr auto RawCompileFindings = std::to_array<compiler::CompileErrorC
 });
 
 /// Whether a compile error of a module from @p source is a finding: any for a generated module; for raw
-/// bytes one of RawCompileFindings, an UnsupportedFeature of a feature the compiler does not defer
-/// (refusalOf(): the compiler refused what its CompilerFeatureTable says it compiles), or an ArtifactTooLarge
-/// that is not above @p artifactBound (the code grew past a cap the compiler did not derive).
+/// bytes one of RawCompileFindings, an UnsupportedFeature of a feature the compiler does not defer for
+/// @p target (refusalOf(): the compiler refused what its CompilerFeatureTable says @p target compiles), or an
+/// ArtifactTooLarge that is not above @p artifactBound (the code grew past a cap the compiler did not
+/// derive).
 /// @param source Where the module came from.
 /// @param error The error.
 /// @param artifactBound The cap an ArtifactTooLarge of @p error must name (artifactBoundOf()).
+/// @param target The architecture the module was compiled for.
 /// @return Whether it is.
 [[nodiscard]] bool isCompileFinding(CompileSource source,
                                     compiler::CompileError const& error,
-                                    uint64_t artifactBound) noexcept;
+                                    uint64_t artifactBound,
+                                    compiler::machine::Architecture target) noexcept;
 
 /// The code cap an ArtifactTooLarge @p error of @p module may name: its function's, derived from the
 /// function's shape (compiler::artifactCapOf()); compiler::MaxModuleCodeBytes when it names none (only the
@@ -279,6 +421,14 @@ inline constexpr auto CompileFuzzBudget = uint64_t { 256 } << 20;
 /// @return The verdict; or, for a compile error that is a finding (RawCompileFindings, or any for a generated
 ///         module), the error as text.
 [[nodiscard]] std::expected<CompileVerdict, std::string> runCompile(std::span<std::byte const> input);
+
+/// runCompile() whose generated module draws from @p compiledFeatures (GeneratorLimits::compiledFeatures):
+/// what a committed input replays with, the set it names.
+/// @param input The fuzzer's bytes.
+/// @param compiledFeatures The features a generated module draws from.
+/// @return As runCompile().
+[[nodiscard]] std::expected<CompileVerdict, std::string> runCompile(std::span<std::byte const> input,
+                                                                    FeatureSet compiledFeatures);
 
 /// The most bytes an x86-64 instruction takes.
 inline constexpr auto LongestInstructionBytes = std::size_t { 15 };

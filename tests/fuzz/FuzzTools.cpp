@@ -22,18 +22,34 @@ namespace isoline::fuzz
 namespace
 {
 
-    /// How @p tool's last operand reads in its usage text: repeatable (`INPUT...`), optional (`[LANE]`) or
-    /// plain.
-    [[nodiscard]] std::string lastPlaceholder(FuzzToolRow const& tool)
+    /// How many operands of @p tool a command line must give: those before its first Optional one.
+    [[nodiscard]] std::size_t requiredOperandsOf(FuzzToolRow const& tool) noexcept
     {
-        auto const& last = tool.operands.back();
-        switch (tool.operandCount)
+        return static_cast<std::size_t>(
+            std::ranges::count(tool.operands, OperandPresence::Required, &FuzzToolOperand::presence));
+    }
+
+    /// How @p tool's operands read in its usage text: plain, the last repeatable (`INPUT...`), the optional
+    /// ones nested from the first on (`[LANE [ENGINES]]`).
+    [[nodiscard]] std::string placeholdersOf(FuzzToolRow const& tool)
+    {
+        auto text = std::string {};
+        auto closing = std::string {};
+        for (auto const& operand: tool.operands)
         {
-            case OperandCount::Exactly: return std::string { last.placeholder };
-            case OperandCount::AtLeast: return std::format("{}...", last.placeholder);
-            case OperandCount::LastOptional: return std::format("[{}]", last.placeholder);
+            if (!text.empty())
+                text += ' ';
+            if (tool.operandCount == OperandCount::TrailingOptional
+                && operand.presence == OperandPresence::Optional)
+            {
+                text += '[';
+                closing += ']';
+            }
+            text += operand.placeholder;
         }
-        return std::string { last.placeholder };
+        if (tool.operandCount == OperandCount::AtLeast)
+            text += "...";
+        return text + closing;
     }
 
     /// Whether @p given operands are as many as @p tool takes.
@@ -44,7 +60,7 @@ namespace
         {
             case OperandCount::Exactly: return given == rows;
             case OperandCount::AtLeast: return given >= rows;
-            case OperandCount::LastOptional: return given == rows || given + 1 == rows;
+            case OperandCount::TrailingOptional: return given >= requiredOperandsOf(tool) && given <= rows;
         }
         return false;
     }
@@ -57,7 +73,11 @@ namespace
         {
             case OperandCount::Exactly: return std::format("exactly {}", rows);
             case OperandCount::AtLeast: return std::format("at least {}", rows);
-            case OperandCount::LastOptional: return std::format("{} or {}", rows - 1, rows);
+            case OperandCount::TrailingOptional: {
+                auto const required = requiredOperandsOf(tool);
+                return required + 1 == rows ? std::format("{} or {}", required, rows)
+                                            : std::format("{} to {}", required, rows);
+            }
         }
         return {};
     }
@@ -112,15 +132,10 @@ namespace
                 .v = corecli::Value { false },
                 .helpText = row.help,
             });
-        auto placeholder = std::string {};
+        auto placeholder = placeholdersOf(tool);
         auto help = std::string {};
         for (auto const& operand: tool.operands)
-        {
-            placeholder += &operand == &tool.operands.back() ? std::format("{} ", lastPlaceholder(tool))
-                                                             : std::format("{} ", operand.placeholder);
             help += std::format("{}: {} ", operand.placeholder, operand.help);
-        }
-        placeholder.pop_back();
         help += "An operand named like an option (h, help) follows --.";
         return corecli::Command { .name = tool.name,
                                   .options = std::move(options),
@@ -225,17 +240,19 @@ namespace
         for (auto const& row: LibFuzzerFlags)
             text += std::format("  {:<{}}  {}\n", row.flag, width, row.help);
         text += std::format("\nA smoke run of one minute:\n  mkdir -p out/fuzz/{}\n  {} -max_total_time=60 "
-                            "-max_len={} -timeout=10 -print_final_stats=1\n      {}\n",
+                            "-max_len={} -timeout={} -print_final_stats=1\n      {}\n",
                             tool.inputs,
                             tool.name,
                             tool.maxLength,
+                            tool.libFuzzerTimeout.count(),
                             corpusOf(tool));
         text +=
             std::format("\nA campaign (docs/fuzzing.md has the budgets; never locally from 22:00 to 08:00):\n"
-                        "  nice -n 19 {} -fork=8 -max_total_time={} -rss_limit_mb=2048 -timeout=10 "
+                        "  nice -n 19 {} -fork=8 -max_total_time={} -rss_limit_mb=2048 -timeout={} "
                         "-max_len={} -print_final_stats=1\n      -artifact_prefix=out/fuzz/{}-findings/ {}\n",
                         tool.name,
                         CampaignSeconds,
+                        tool.libFuzzerTimeout.count(),
                         tool.maxLength,
                         tool.inputs,
                         corpusOf(tool));

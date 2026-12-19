@@ -15,7 +15,10 @@
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/machine/VectorConstantPool.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/registerallocation/testing/AssignmentChecker.hpp>
 #include <isoline/compiler/testing/AllocationArena.hpp>
@@ -52,6 +55,13 @@ TEST_CASE("Target.refusesAnotherArchitecture")
     auto const arm = X64Target::create(TargetDescription { .architecture = Architecture::Arm64 });
     REQUIRE_FALSE(arm.has_value());
     CHECK(arm.error().code == CompileErrorCode::UnsupportedTarget);
+    // An arm64 feature on x86-64 names no instruction it may use.
+    auto const cssc =
+        X64Target::create(TargetDescription { .architecture = Architecture::X64,
+                                              .features = isoline::compiler::machine::CpuFeatures {}.with(
+                                                  isoline::compiler::machine::CpuFeature::Cssc) });
+    REQUIRE_FALSE(cssc.has_value());
+    CHECK(cssc.error().code == CompileErrorCode::UnsupportedTarget);
     for (auto const abi:
          { OperatingSystemAbi::SystemV, OperatingSystemAbi::Windows, OperatingSystemAbi::Apple })
     {
@@ -83,17 +93,23 @@ TEST_CASE("Target.constraintsFollowTheEncodingTable")
     CHECK(divide[1].role == isoline::compiler::machine::OperandRole::UseDef);
     CHECK(divide[2].fixed == 2);
     CHECK(target->constraints(opcodeOf(Mnemonic::Push64R)).size() == 1);
-    // A Wasm call's rows: the target, six General and eight Float arguments, one clobber set (not one row per
-    // register it clobbers), two General and two Float results; a stub's the host's General ones.
+    // A Wasm call's rows: the target, the bytes it pops and the callee's ContextOnReturn, six General and
+    // eight Float arguments, one clobber set (not one row per register it clobbers), two General and two
+    // Float results; a stub's the host's General ones. A tail call's: its four leading operands, the
+    // arguments and the clobbers, no result.
     auto const direct = target->constraints(opcodeOf(Pseudo::CallDirect));
-    CHECK(direct.size() == 1 + 6 + 8 + 1 + 4);
-    CHECK(direct[1 + 6 + 8].role == isoline::compiler::machine::OperandRole::Clobber);
-    CHECK(direct[1 + 6 + 8 + 1].fixed == 0);
+    CHECK(direct.size() == 3 + 6 + 8 + 1 + 4);
+    CHECK(direct[3 + 6 + 8].role == isoline::compiler::machine::OperandRole::Clobber);
+    CHECK(direct[3 + 6 + 8 + 1].fixed == 0);
+    auto const tail = target->constraints(opcodeOf(Pseudo::TailCallDirect));
+    CHECK(tail.size() == 4 + 6 + 8 + 1);
+    CHECK(tail.back().role == isoline::compiler::machine::OperandRole::Clobber);
     auto const windows = X64Target::create(TargetDescription { .abi = OperatingSystemAbi::Windows });
     REQUIRE(windows.has_value());
     CHECK(windows->constraints(opcodeOf(Pseudo::CallStub)).size() == 1 + 4 + 1 + 1);
     CHECK(target->constraints(opcodeOf(Pseudo::CallStub)).size() == 1 + 6 + 1 + 2);
-    CHECK(target->constraints(opcodeOf(Pseudo::Poll)).size() == 2 + 1);
+    // The countdown, the interrupt flag's address and the site, then the clobbers.
+    CHECK(target->constraints(opcodeOf(Pseudo::Poll)).size() == 3 + 1);
 }
 
 TEST_CASE("Target.allocatesAndEncodesEveryOpcodeOnItsRegisterFile")
@@ -116,7 +132,8 @@ TEST_CASE("Target.allocatesAndEncodesEveryOpcodeOnItsRegisterFile")
         isoline::compiler::registerallocation::LinearScanAllocator { isoline::compiler::CompileLimits {} };
     for (auto const& run: runs)
         for (auto const placement: { Placement::Body, Placement::InLoop })
-            for (auto const& sample: everyCompiledOpcode(placement))
+            for (auto const& sample:
+                 everyCompiledOpcode(placement, isoline::compiler::x86_64::testing::sampledFeatures()))
             {
                 INFO(run.name << ": " << sample.info->text);
                 auto const before = selectOf(sample.module, run.options);
@@ -139,7 +156,11 @@ TEST_CASE("Target.allocatesAndEncodesEveryOpcodeOnItsRegisterFile")
                                                    << checked.error().operand.value_or(~0U));
                 auto buffer = CodeBuffer { memory };
                 auto const functions = std::vector<CodeLabel> { buffer.createLabel(), buffer.createLabel() };
-                auto const labels = ModuleLabels { .functions = functions, .trapExit = buffer.createLabel() };
+                // The module's vector constants, emitted after the function as the Compiler does (P5b D11).
+                auto constants = isoline::compiler::machine::VectorConstantPool { buffer, memory };
+                auto const labels = ModuleLabels { .functions = functions,
+                                                   .trapExit = buffer.createLabel(),
+                                                   .vectorConstants = &constants };
                 auto const encoded =
                     after->target->encode(*after->function,
                                           *frame,
@@ -147,6 +168,7 @@ TEST_CASE("Target.allocatesAndEncodesEveryOpcodeOnItsRegisterFile")
                                           buffer,
                                           isoline::compiler::x86_64::testing::neverInterrupted);
                 REQUIRE(encoded.has_value());
+                constants.emit();
                 for (auto const label: functions)
                     buffer.bind(label);
                 buffer.bind(labels.trapExit);
@@ -343,7 +365,7 @@ TEST_CASE("Target.constraintTablesRebuildAtRuntime")
                                  std::span { built.rows }.first(built.count)));
     }
     using Constraints = x64::PseudoConstraints<x64::SystemVConvention>;
-    auto lead = std::array { x64::detail::NotRead };
+    auto lead = std::array { x64::detail::NotRead, x64::detail::NotRead, x64::detail::NotRead };
     auto const direct = x64::detail::callRows<Constraints::DirectLayout.size()>(
         lead, x64::WasmInternalConvention, x64::detail::Positions::Each, x64::detail::Positions::Each);
     CHECK(std::ranges::equal(direct, Constraints::CallDirect));
@@ -351,8 +373,10 @@ TEST_CASE("Target.constraintTablesRebuildAtRuntime")
     auto const bare = x64::detail::callRows<Constraints::DirectLayout.size()>(
         lead, x64::WasmInternalConvention, x64::detail::Positions::None, x64::detail::Positions::None);
     CHECK(bare[0] == lead[0]);
-    CHECK(bare[1].role == isoline::compiler::machine::OperandRole::Clobber);
-    CHECK(std::ranges::all_of(std::span { bare }.subspan(2), [](auto const& row) {
+    CHECK(bare[1] == lead[1]);
+    CHECK(bare[2] == lead[2]);
+    CHECK(bare[3].role == isoline::compiler::machine::OperandRole::Clobber);
+    CHECK(std::ranges::all_of(std::span { bare }.subspan(4), [](auto const& row) {
         return row == isoline::compiler::machine::OperandConstraint {};
     }));
     auto const leadCount = lead.size();
@@ -394,4 +418,18 @@ TEST_CASE("Target.copiesClampFromTheFunctionsZero")
         ++clamps;
     }
     CHECK(clamps == 1);
+}
+
+TEST_CASE("Target.codeLimitIsARowPerTarget")
+{
+    // x86-64's call and jump forms take a rel32: a module's code spans at most 2 GiB − 1, under every ABI.
+    // (arm64's 128 MiB row is checked with Arm64Target, P6 Task 9.)
+    for (auto const abi:
+         { OperatingSystemAbi::SystemV, OperatingSystemAbi::Windows, OperatingSystemAbi::Apple })
+    {
+        auto const target =
+            X64Target::create(TargetDescription { .architecture = Architecture::X64, .abi = abi });
+        REQUIRE(target.has_value());
+        CHECK(target->codeLimit() == (uint64_t { 1 } << 31U) - 1);
+    }
 }

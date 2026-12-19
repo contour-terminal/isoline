@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# The build kinds a fuzz run runs in (P15a D2; docs/fuzzing.md, "The fuzz-target table"), one row each:
+# tests/fuzz/targets.txt's build-kinds column names them. scripts/fuzz-tables.py reads the table, and
+# scripts/build-kinds_test.py (label lint) holds it against the presets and the capped tests.
+#
+#   kind               the name a targets.txt row gives it
+#   preset             the configure and build preset of its tree (CMakePresets.json)
+#   cap-mechanism      how one process is capped: prlimit (cap-value is prlimit's limit), environment (cap-value is
+#                      the sanitizer's options), or - (none); each is cmake/IsolineCappedTest.cmake's row of that
+#                      kind of build, so a campaign's process and a capped unit test meet the same cap
+#   cap-value          prlimit's limit, or the variable assignment
+#   outer-headroom-mb  the room an outer memory scope leaves above its processes' RSS limits: a campaign of N
+#                      processes runs in one of N × rss-mb + this many megabytes (systemd-run's MemoryMax)
+#   timeout-factor     what libFuzzer's -timeout of a row (timeout-s) is multiplied by in this kind
+#
+# unsanitized: 12 GiB of address space, room for P7's two Wasmtime-parity reservations (4 GiB + 32 MiB each)
+# beside the process, so that a runaway still dies small. asan and tsan cap resident memory instead: a sanitizer
+# reserves terabytes of shadow memory, which an address-space cap would refuse at start. The timeout factor is 1 in
+# every kind: the differential target already sizes each input's steps to the build (WorkBudget.hpp's BuildCosts),
+# and CI's smoke runs every kind at the row's own -timeout.
+kind        preset          cap-mechanism cap-value                                                                                 outer-headroom-mb timeout-factor
+unsanitized clang-fuzz      prlimit       --as=12884901888                                                                          2048              1
+asan        clang-fuzz-asan environment   ASAN_OPTIONS=hard_rss_limit_mb=4096:allocator_may_return_null=1:allow_user_segv_handler=1 2048              1
+tsan        clang-fuzz-tsan environment   TSAN_OPTIONS=hard_rss_limit_mb=4096:allocator_may_return_null=1                           2048              1

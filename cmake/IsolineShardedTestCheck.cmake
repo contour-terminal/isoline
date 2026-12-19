@@ -5,6 +5,8 @@
 #
 #   -DBINARY=<test binary> -DEMULATOR=<|-separated, may be empty> -DARGUMENTS=<|-separated> -DSHARDS=<count>
 
+cmake_minimum_required(VERSION 3.25)
+
 foreach(required BINARY SHARDS)
     if(NOT DEFINED ${required})
         message(FATAL_ERROR "IsolineShardedTestCheck: -D${required}= is required")

@@ -382,6 +382,9 @@ class FieldReader
     [[nodiscard]] std::expected<binary::StorageType, TextError> readStorageType(NodeId node) const;
     /// Binds a field identifier of struct type @p type to @p field, and names the field after it.
     [[nodiscard]] Outcome bindField(uint32_t type, NodeId identifier, uint32_t field);
+    /// Reads the rest of a memory type after its address type: `limits shared? (pagesize n)?`.
+    [[nodiscard]] std::expected<binary::MemoryType, TextError> readMemoryType(
+        Cursor& cursor, binary::AddressType addressType) const;
     [[nodiscard]] Outcome readParams(NodeId list, TypeUse& use, ParamNames names) const;
     [[nodiscard]] Outcome readSignature(Cursor& cursor, TypeUse& use, ParamNames names) const;
     [[nodiscard]] std::expected<uint32_t, TextError> paramCountOf(TypeUse const& use) const;

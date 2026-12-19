@@ -24,6 +24,7 @@
 #include <isoline/component/api/ComponentStore.hpp>
 #include <isoline/component/api/Linker.hpp>
 #include <isoline/component/canonical/Values.hpp>
+#include <isoline/component/runtime/testing/StoreFixtures.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 #include <isoline/component/validate/Validator.hpp>
 
@@ -34,9 +35,9 @@ namespace isoline::component::api::testing
 class ApiHarness
 {
   public:
-    /// @param engine The execution engine.
+    /// @param engine The execution engine (the compiled one with the subset it compiles).
     explicit ApiHarness(isoline::api::ExecutionEngine engine = isoline::api::ExecutionEngine::Reference):
-        engine { isoline::api::EngineConfig { .engine = engine } },
+        engine { runtime::testing::engineConfigOf(engine) },
         loader { this->engine },
         validator { this->engine }
     {
@@ -44,10 +45,11 @@ class ApiHarness
 
     /// Loads @p bytes, REQUIREd to load.
     /// @param bytes The component.
+    /// @param config The configuration it is loaded with: its gated features.
     /// @return It.
-    [[nodiscard]] Component load(std::span<std::byte const> bytes)
+    [[nodiscard]] Component load(std::span<std::byte const> bytes, ComponentConfig const& config = {})
     {
-        auto loaded = Component::load(engine, bytes, ComponentConfig {}, loader, validator);
+        auto loaded = Component::load(engine, bytes, config, loader, validator);
         if (!loaded)
         {
             if (auto const* invalid = std::get_if<validate::ValidationError>(&loaded.error()))

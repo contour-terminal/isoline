@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # The fuzz targets (docs/fuzzing.md): the module generator, the seeds, what each target does with one input, and
-# the seven tools' command lines (FuzzTools.hpp), as a library the unit tests, the tools and the entry points share.
+# the eight tools' command lines (FuzzTools.hpp), as a library the unit tests, the tools and the entry points share.
 
-add_library(isoline_fuzz STATIC FuzzTargets.cpp FuzzTools.cpp ModuleGenerator.cpp Seeds.cpp)
+add_library(isoline_fuzz STATIC FuzzRowOptions.cpp FuzzTargets.cpp FuzzTools.cpp ModuleGenerator.cpp PinnedInputs.cpp
+            Seeds.cpp ThreadsGenerator.cpp ThreadsLanes.cpp)
 target_include_directories(isoline_fuzz PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(isoline_fuzz PUBLIC isoline_differential isoline::text core::cli)
 isoline_apply_target_policy(isoline_fuzz)
@@ -21,32 +22,91 @@ foreach(row IN LISTS isolineFuzzTools)
     target_link_libraries(${tool} PRIVATE isoline_fuzz)
     isoline_apply_target_policy(${tool} TEST)
 endforeach()
+# The module writer reads its input whole through core::platform's file system.
+target_link_libraries(isoline-fuzz-module PRIVATE core::platform)
 
-add_executable(isoline_fuzz_test FuzzTargets_test.cpp FuzzTools_test.cpp ModuleGenerator_test.cpp OracleReplay_test.cpp)
-target_link_libraries(isoline_fuzz_test PRIVATE isoline_fuzz Catch2::Catch2WithMain)
+# isoline-fuzz-cpu: the CPU a campaign runs on and the CPU feature cap in force, which fuzz.yml logs before it
+# fuzzes, refusing a cap above the CPU (CheckCpuCap.cpp). A helper of CI's, not one of the tools above.
+add_executable(isoline-fuzz-cpu CheckCpuCap.cpp)
+target_link_libraries(isoline-fuzz-cpu PRIVATE isoline_fuzz)
+isoline_apply_target_policy(isoline-fuzz-cpu TEST)
+
+add_executable(isoline_fuzz_test FuzzRowOptions_test.cpp FuzzTargets_test.cpp FuzzTools_test.cpp ModuleGenerator_test.cpp
+               OracleReplay_test.cpp)
+target_link_libraries(isoline_fuzz_test PRIVATE isoline_fuzz core::platform Catch2::Catch2WithMain)
 # FuzzRegressions reads the committed inputs from the source tree.
 target_compile_definitions(isoline_fuzz_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 isoline_apply_target_policy(isoline_fuzz_test TEST)
 math(EXPR isolineFuzzTestTimeout "900 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
 # The cases that each take minutes under ASan, run apart so that no test nears its timeout (one row each:
-# the case and its timeout in seconds); isoline_fuzz_test runs the rest.
+# the case, its timeout in seconds, and how many ctest entries <case>.<part> its seeds are split into, which
+# the case reads as ISOLINE_FUZZ_SEED_PART of ISOLINE_FUZZ_SEED_PARTS); isoline_fuzz_test runs the rest.
+# canonicalizedModulesAgreeExactlyInLane2 compiles each of its 1'000 modules: 930 s on arm64 under ASan
+# whole, so four parts. canonicalizesBeforeEverySink generates and validates its 10'000 modules: 471 s on arm64
+# under ASan whole (2026-12-04), and once past its 600-second timeout, so five parts.
+# unambiguousRelaxedOperandsHaveOneResult runs the reference twice on each of its 5'000 SIMD modules: 384 s on
+# x86-64 under ASan whole, on a loaded machine (2026-12-09), so four parts; canonicalizeCoversVectorLanes
+# generates and validates them, 112 s, so two. mContourDrawsOnlyCompiledFeatures generates and validates its 5'000
+# modules through a fuzz-table row's selection: 65 s under x86-64 ASan alone (2026-12-11), which took the entry it
+# ran in past its 900 s on a loaded machine.
 set(isolineFuzzTestApartCases
-    "ModuleGenerator.canonicalizedModulesKeepTheMemoryOperandRows|900"
-    "ModuleGenerator.canonicalizeLeavesNoNaNPayloads|900"
-    "ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2|900"
-    "ModuleGenerator.canonicalizesBeforeEverySink|600")
+    "ModuleGenerator.canonicalizedModulesKeepTheMemoryOperandRows|900|1"
+    "ModuleGenerator.canonicalizeLeavesNoNaNPayloads|900|1"
+    "ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2|900|4"
+    "ModuleGenerator.canonicalizesBeforeEverySink|600|5"
+    "ModuleGenerator.canonicalizeCoversVectorLanes|600|2"
+    "ModuleGenerator.unambiguousRelaxedOperandsHaveOneResult|900|4"
+    "ModuleGenerator.mContourDrawsOnlyCompiledFeatures|600|1")
 set(isolineFuzzTestApart)
 foreach(row IN LISTS isolineFuzzTestApartCases)
     string(REPLACE "|" ";" fields "${row}")
     list(GET fields 0 case)
     list(GET fields 1 seconds)
+    list(GET fields 2 parts)
     math(EXPR timeout "${seconds} * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
     string(APPEND isolineFuzzTestApart " ~\"${case}\"")
-    add_test(NAME isoline_fuzz_test.${case} COMMAND isoline_fuzz_test "~[.] ~[memory] ~[differential] ${case}")
-    set_tests_properties(isoline_fuzz_test.${case} PROPERTIES LABELS unit TIMEOUT ${timeout})
+    set(command isoline_fuzz_test "~[.] ~[memory] ~[differential] ~[guardpages] ${case}")
+    if(parts EQUAL 1)
+        add_test(NAME isoline_fuzz_test.${case} COMMAND ${command})
+        set_tests_properties(isoline_fuzz_test.${case} PROPERTIES LABELS unit TIMEOUT ${timeout})
+    else()
+        math(EXPR lastPart "${parts} - 1")
+        foreach(part RANGE ${lastPart})
+            add_test(NAME isoline_fuzz_test.${case}.${part} COMMAND ${command})
+            set_tests_properties(isoline_fuzz_test.${case}.${part} PROPERTIES LABELS unit TIMEOUT ${timeout}
+                                 ENVIRONMENT "ISOLINE_FUZZ_SEED_PART=${part};ISOLINE_FUZZ_SEED_PARTS=${parts}")
+        endforeach()
+    endif()
 endforeach()
-add_test(NAME isoline_fuzz_test COMMAND isoline_fuzz_test "~[.] ~[memory] ~[differential]${isolineFuzzTestApart}")
+add_test(NAME isoline_fuzz_test COMMAND isoline_fuzz_test "~[.] ~[memory] ~[differential] ~[guardpages]${isolineFuzzTestApart}")
 set_tests_properties(isoline_fuzz_test PROPERTIES LABELS unit TIMEOUT ${isolineFuzzTestTimeout})
+# The [guardpages] cases run the compiled engine on guard pages and fault on purpose: apart, with the
+# guardpages label (which a ThreadSanitizer run excludes), and under AddressSanitizer with Isoline's handler
+# allowed over its own (ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT). Where the host runs no compiled code every
+# case skips (exit status 4).
+# Differential.guardOutOfBoundsAgrees runs its 1'000 seeds in ISOLINE_GUARD_SEED_SHARDS shards side by side
+# (under ASan, about 90 s each with all four running at once), each a test of its own; the other cases run in
+# one more.
+set(ISOLINE_GUARD_SEED_SHARDS 4 CACHE STRING
+    "How many ctest entries Differential.guardOutOfBoundsAgrees's seeds are split into")
+set(isolineGuardOutOfBounds "\"Differential.guardOutOfBoundsAgrees\"")
+add_test(NAME isoline_fuzz_test_guardpages
+         COMMAND isoline_fuzz_test "~[.] ~[memory] ~[differential] [guardpages] ~${isolineGuardOutOfBounds}")
+set(isolineGuardFuzzTests isoline_fuzz_test_guardpages)
+math(EXPR isolineLastGuardSeedShard "${ISOLINE_GUARD_SEED_SHARDS} - 1")
+foreach(shard RANGE ${isolineLastGuardSeedShard})
+    set(name isoline_fuzz_test_guardpages.out-of-bounds.${shard})
+    add_test(NAME ${name} COMMAND isoline_fuzz_test "${isolineGuardOutOfBounds}")
+    set_tests_properties(${name} PROPERTIES
+                         ENVIRONMENT "ISOLINE_GUARD_SEED_SHARD=${shard};ISOLINE_GUARD_SEED_SHARDS=${ISOLINE_GUARD_SEED_SHARDS}")
+    list(APPEND isolineGuardFuzzTests ${name})
+endforeach()
+set_tests_properties(${isolineGuardFuzzTests} PROPERTIES
+                     LABELS "unit;guardpages" TIMEOUT ${isolineFuzzTestTimeout} SKIP_RETURN_CODE 4)
+if(ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT)
+    set_tests_properties(${isolineGuardFuzzTests} PROPERTIES
+                         ENVIRONMENT_MODIFICATION "${ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT}")
+endif()
 # The hostile seeds lower within the compile budget, under the build's memory cap.
 isoline_add_capped_test(NAME isoline_fuzz_test_memory TARGET isoline_fuzz_test LABELS unit ARGS "[memory]"
                         TIMEOUT ${isolineFuzzTestTimeout})
@@ -55,39 +115,82 @@ isoline_add_capped_test(NAME isoline_fuzz_test_memory TARGET isoline_fuzz_test L
 add_test(NAME isoline_fuzz_oracle COMMAND isoline_fuzz_test "GeneratedOracle.agreesWithWasmtime")
 set_tests_properties(isoline_fuzz_oracle PROPERTIES LABELS oracle-nightly SKIP_RETURN_CODE 4 TIMEOUT 3600)
 
-# The fuzz targets, one row each: its name, its source, and its committed inputs (regressions/<inputs>). Each
-# source defines the target's FuzzerEntry (FuzzerEntry.hpp), and a main is linked with it. Under ISOLINE_FUZZING
-# (the clang-fuzz presets) -fsanitize=fuzzer links libFuzzer's main into them, which calls LibFuzzerMain.cpp's
-# entry points, and every other Isoline target is only instrumented for it (cmake/IsolinePedantic.cmake). In
-# every other build they link FuzzReplayMain.cpp instead, which runs the inputs it is given: so clang-tidy checks
-# the entry points, and the unit run replays the committed inputs through them.
-set(isolineFuzzTargets
-    "isoline_differential_fuzzer|DifferentialFuzzer.cpp|differential"
-    "isoline_load_fuzzer|LoadFuzzer.cpp|load"
-    "isoline_compile_fuzzer|CompileFuzzer.cpp|compile"
-    "isoline_text_fuzzer|TextFuzzer.cpp|text"
-    "isoline_disassembler_fuzzer|DisassemblerFuzzer.cpp|disassembler")
-set(isolineFuzzToolTargets isoline-fuzz-module isoline-fuzz-seeds)
-foreach(row IN LISTS isolineFuzzTargets)
-    string(REPLACE "|" ";" fields "${row}")
-    list(GET fields 0 target)
-    list(GET fields 1 source)
-    list(GET fields 2 inputs)
-    if(ISOLINE_FUZZING)
-        add_executable(${target} ${source} LibFuzzerMain.cpp)
-        target_compile_options(${target} PRIVATE -fsanitize=fuzzer)
-        target_link_options(${target} PRIVATE -fsanitize=fuzzer)
-    else()
-        add_executable(${target} ${source} FuzzReplayMain.cpp)
-        add_test(NAME ${target}.replay COMMAND ${target} "${CMAKE_CURRENT_SOURCE_DIR}/regressions/${inputs}")
-        set_tests_properties(${target}.replay PROPERTIES LABELS unit TIMEOUT ${isolineFuzzTestTimeout})
-    endif()
-    target_link_libraries(${target} PRIVATE isoline_fuzz)
-    isoline_apply_target_policy(${target} TEST)
-    list(APPEND isolineFuzzToolTargets ${target})
-endforeach()
+# The fuzz targets, one row each of the fuzz-target table, tests/fuzz/targets.txt (FuzzTargets.cmake): each
+# target built once, and in a build without libFuzzer its committed inputs replayed as <target>.replay.
+include(FuzzTargets.cmake)
+set(isolineFuzzToolTargets isoline-fuzz-module isoline-fuzz-seeds ${isolineFuzzEntryTargets})
 
-# The seven tools as a person runs them (FuzzToolProcess_test.cpp): -h, an unknown option, and SIGINT and SIGTERM,
+# The threads lanes (P21 D10): the generator's shapes and every lane on every engine. Every case drives
+# several threads, so the TSan gate (ctest -L threading) runs them all. The stand-in speaks the Wasmtime
+# runner's protocol; the real runner, where a Release build has it, is named by ISOLINE_WASMTIME_THREADS_RUNNER.
+add_executable(isoline_threads_lanes_test ThreadsGenerator_test.cpp ThreadsLanes_test.cpp)
+target_link_libraries(isoline_threads_lanes_test PRIVATE isoline_fuzz Catch2::Catch2WithMain)
+add_dependencies(isoline_threads_lanes_test isoline_threads_runner_standin)
+isoline_apply_target_policy(isoline_threads_lanes_test TEST)
+# The cases that take minutes under a sanitizer once the compiled participants joined (one per CPU feature set,
+# two on arm64), run apart as isoline_fuzz_test's are (one row each: the case, the entry's name, and how many
+# entries <name>.<part> its inputs are split into, which requireLaneAgrees() reads as ISOLINE_FUZZ_SEED_PART of
+# ISOLINE_FUZZ_SEED_PARTS); isoline_threads_lanes_test runs the rest. T1's 1'000 inputs took 253 s whole under
+# x86-64 ASan (2026-12-08), so four parts; raceFreeModeIsScheduleIndependent 86 s.
+set(isolineThreadsLanesApartCases
+    "Differential.threadsT1EveryEngineMatchesReference|t1|4"
+    "ModuleGenerator.raceFreeModeIsScheduleIndependent|raceFreeModeIsScheduleIndependent|1")
+set(isolineThreadsLanesEnvironment
+    "ISOLINE_THREADS_RUNNER_STANDIN=$<TARGET_FILE:isoline_threads_runner_standin>;${ISOLINE_EMULATED_CHILD_ENVIRONMENT}")
+set(isolineThreadsLanesApart)
+foreach(row IN LISTS isolineThreadsLanesApartCases)
+    string(REPLACE "|" ";" fields "${row}")
+    list(GET fields 0 case)
+    list(GET fields 1 name)
+    list(GET fields 2 parts)
+    string(APPEND isolineThreadsLanesApart " ~\"${case}\"")
+    if(parts EQUAL 1)
+        add_test(NAME isoline_threads_lanes_test.${name} COMMAND isoline_threads_lanes_test "${case}")
+        set_tests_properties(isoline_threads_lanes_test.${name} PROPERTIES
+                             LABELS "unit;threading" TIMEOUT ${isolineFuzzTestTimeout}
+                             ENVIRONMENT "${isolineThreadsLanesEnvironment}")
+    else()
+        math(EXPR lastPart "${parts} - 1")
+        foreach(part RANGE ${lastPart})
+            add_test(NAME isoline_threads_lanes_test.${name}.${part} COMMAND isoline_threads_lanes_test "${case}")
+            set_tests_properties(isoline_threads_lanes_test.${name}.${part} PROPERTIES
+                                 LABELS "unit;threading" TIMEOUT ${isolineFuzzTestTimeout}
+                                 ENVIRONMENT "${isolineThreadsLanesEnvironment};ISOLINE_FUZZ_SEED_PART=${part};ISOLINE_FUZZ_SEED_PARTS=${parts}")
+        endforeach()
+    endif()
+endforeach()
+string(STRIP "${isolineThreadsLanesApart}" isolineThreadsLanesApart)
+add_test(NAME isoline_threads_lanes_test COMMAND isoline_threads_lanes_test "${isolineThreadsLanesApart}")
+set_tests_properties(isoline_threads_lanes_test PROPERTIES
+                     LABELS "unit;threading" TIMEOUT ${isolineFuzzTestTimeout}
+                     ENVIRONMENT "${isolineThreadsLanesEnvironment}")
+# Lane T2 against Wasmtime (Differential.threadsT2RaceFreeMatchesWasmtime), where the build has the runner
+# (cmake/IsolineWasmtimeThreadsRunner.cmake); the case skips, naming why, everywhere else.
+if(TARGET wasmtime-threads-runner)
+    add_dependencies(isoline_threads_lanes_test wasmtime-threads-runner)
+    set_property(TEST isoline_threads_lanes_test APPEND PROPERTY ENVIRONMENT
+                 "ISOLINE_WASMTIME_THREADS_RUNNER=$<TARGET_FILE:wasmtime-threads-runner>")
+endif()
+# A smoke run of each threads lane under libFuzzer, as CI's fuzz smoke job runs it: label fuzz-smoke, which
+# no test preset selects; `ctest --test-dir out/clang-fuzz-asan -L fuzz-smoke` runs them. ISOLINE_FUZZ_SMOKE_SECONDS
+# is each run's length.
+if(ISOLINE_FUZZING)
+    set(ISOLINE_FUZZ_SMOKE_SECONDS 60 CACHE STRING "How long each fuzz-smoke CTest fuzzes, in seconds")
+    math(EXPR isolineFuzzSmokeTimeout "${ISOLINE_FUZZ_SMOKE_SECONDS} + 300")
+    foreach(lane IN ITEMS t1 t2 t2s)
+        set(corpus "${CMAKE_CURRENT_BINARY_DIR}/smoke/threads-${lane}")
+        add_test(NAME isoline_threads_fuzzer.smoke.${lane}
+                 COMMAND "${CMAKE_COMMAND}" -E env ISOLINE_FUZZ_LANE=${lane}
+                         "$<TARGET_FILE:isoline_threads_fuzzer>" -max_total_time=${ISOLINE_FUZZ_SMOKE_SECONDS}
+                         -max_len=4096 -timeout=30 -rss_limit_mb=2048 -print_final_stats=1 "-artifact_prefix=${corpus}-"
+                         "${corpus}" "${CMAKE_CURRENT_SOURCE_DIR}/regressions/threads")
+        set_tests_properties(isoline_threads_fuzzer.smoke.${lane} PROPERTIES
+                             LABELS fuzz-smoke TIMEOUT ${isolineFuzzSmokeTimeout})
+        file(MAKE_DIRECTORY "${corpus}")
+    endforeach()
+endif()
+
+# The eight tools as a person runs them (FuzzToolProcess_test.cpp): -h, an unknown option, and SIGINT and SIGTERM,
 # which testing/StopProbe<platform>.cpp sends. One row per platform.
 if(WIN32)
     set(isolineStopProbeSource testing/StopProbeWindows.cpp)
@@ -107,7 +210,7 @@ else()
     set(isolineFuzzLibFuzzer 0)
 endif()
 add_executable(isoline_fuzz_tools_test FuzzToolProcess_test.cpp ${isolineStopProbeSource})
-target_link_libraries(isoline_fuzz_tools_test PRIVATE isoline_fuzz Catch2::Catch2WithMain)
+target_link_libraries(isoline_fuzz_tools_test PRIVATE isoline_fuzz core::platform Catch2::Catch2WithMain)
 target_compile_definitions(isoline_fuzz_tools_test PRIVATE
     ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
     ISOLINE_FUZZ_TOOL_DIRECTORY="$<TARGET_FILE_DIR:isoline-fuzz-seeds>"
@@ -123,3 +226,6 @@ set_tests_properties(isoline_fuzz_tools_test PROPERTIES
 
 # The component model's fuzz targets, with mains of their own (ComponentFuzzers.cmake).
 include(ComponentFuzzers.cmake)
+
+# The object loader's fuzz target, which shares the component targets' mains (ObjectFuzzers.cmake).
+include(ObjectFuzzers.cmake)

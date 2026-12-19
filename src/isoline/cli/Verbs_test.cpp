@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <core/Utils.hpp>
+#include <core/async/SyncRun.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstddef>
 #include <filesystem>
 #include <format>
+#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -16,8 +18,10 @@
 #include <isoline/binary/Decoder.hpp>
 #include <isoline/binary/Encoder.hpp>
 #include <isoline/binary/Module.hpp>
+#include <isoline/cli/VerbArguments.hpp>
 #include <isoline/cli/Verbs.hpp>
 #include <isoline/cli/testing/MemoryFiles.hpp>
+#include <isoline/cli/testing/ToolEnvironmentFixture.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
 
@@ -36,7 +40,9 @@ using isoline::cli::FeatureChoice;
 using isoline::cli::loadFailure;
 using isoline::cli::Refusal;
 using isoline::cli::Refusals;
+using isoline::cli::VerbArguments;
 using isoline::cli::VerbContext;
+using isoline::cli::VerbOption;
 using isoline::cli::testing::MemoryFiles;
 using isoline::text::compileText;
 using isoline::text::CoreForms;
@@ -57,26 +63,39 @@ constexpr auto ComponentPreamble = std::string_view { "\0asm\x0d\0\x01\0", 8 };
 struct Harness
 {
     MemoryFiles files;
+    std::ostringstream printed;
     std::ostringstream diagnostics;
+    isoline::cli::testing::ToolEnvironmentFixture tool {};
     FeatureChoice features = FeatureChoice::All;
     TextLimits limits {};
 
     /// The context the verbs run with.
     [[nodiscard]] VerbContext context()
     {
-        return VerbContext {
-            .files = files, .diagnostics = diagnostics, .features = features, .limits = limits
-        };
+        return VerbContext { .files = files,
+                             .output = printed,
+                             .diagnostics = diagnostics,
+                             .environment = tool.environment,
+                             .features = features,
+                             .limits = limits };
+    }
+
+    /// The arguments of a verb reading @p input and writing @p output.
+    [[nodiscard]] static VerbArguments arguments(std::string_view input, std::string_view output)
+    {
+        auto arguments = VerbArguments { .input = std::string { input }, .options = {}, .trailing = {} };
+        arguments.options[static_cast<std::size_t>(VerbOption::Output)] = std::string { output };
+        return arguments;
     }
 
     [[nodiscard]] ExitCode compile(std::string_view input = "a.wat", std::string_view output = "a.wasm")
     {
-        return compileVerb(context(), input, output);
+        return core::async::syncRun(compileVerb(context(), arguments(input, output)));
     }
 
     [[nodiscard]] ExitCode disassemble(std::string_view input = "a.wasm", std::string_view output = "a.wat")
     {
-        return disassembleVerb(context(), input, output);
+        return core::async::syncRun(disassembleVerb(context(), arguments(input, output)));
     }
 };
 
@@ -116,7 +135,7 @@ TEST_CASE("Verbs.compileReportsValidationError")
     SECTION("within a body")
     {
         harness.files.add("a.wat", "(module\n  (func (i32.add)))");
-        CHECK(harness.compile() == ExitCode::InputRejected);
+        CHECK(harness.compile() == ExitCode::InputRefused);
         auto const diagnostics = harness.diagnostics.str();
         INFO(diagnostics);
         CHECK(diagnostics.starts_with("a.wat: error: function 0, instruction 0: "));
@@ -125,7 +144,7 @@ TEST_CASE("Verbs.compileReportsValidationError")
     SECTION("at its function and instruction")
     {
         harness.files.add("a.wat", "(module (func) (func nop nop i32.add))");
-        CHECK(harness.compile() == ExitCode::InputRejected);
+        CHECK(harness.compile() == ExitCode::InputRefused);
         CHECK(
             harness.diagnostics.str().starts_with("a.wat: error: function 1, instruction 2: type mismatch"));
     }
@@ -133,13 +152,13 @@ TEST_CASE("Verbs.compileReportsValidationError")
     {
         // A local of a type the module does not have fails before the body's first instruction.
         harness.files.add("a.wat", "(module (func) (func (local (ref 5))))");
-        CHECK(harness.compile() == ExitCode::InputRejected);
+        CHECK(harness.compile() == ExitCode::InputRefused);
         CHECK(harness.diagnostics.str() == "a.wat: error: function 1: unknown type 5\n");
     }
     SECTION("outside every body")
     {
         harness.files.add("a.wat", "(module (export \"f\" (func 0)))");
-        CHECK(harness.compile() == ExitCode::InputRejected);
+        CHECK(harness.compile() == ExitCode::InputRefused);
         CHECK(harness.diagnostics.str() == "a.wat: error: unknown function 0\n");
     }
     CHECK_FALSE(harness.files.files.contains("a.wasm"));
@@ -149,7 +168,7 @@ TEST_CASE("Verbs.compileSyntaxError")
 {
     auto harness = Harness {};
     harness.files.add("a.wat", "(module (fnc))");
-    CHECK(harness.compile() == ExitCode::InputRejected);
+    CHECK(harness.compile() == ExitCode::InputRefused);
     CHECK(harness.diagnostics.str() == "a.wat:1:10: error: unknown operator fnc\n");
     CHECK_FALSE(harness.files.files.contains("a.wasm"));
 }
@@ -174,7 +193,7 @@ TEST_CASE("Verbs.disassembleMalformed")
     auto harness = Harness {};
     // A module whose type section claims a type it does not have.
     harness.files.add("a.wasm", std::string_view { "\0asm\x01\0\0\0\x01\x01\x01", 11 });
-    CHECK(harness.disassemble() == ExitCode::InputRejected);
+    CHECK(harness.disassemble() == ExitCode::InputRefused);
     auto const diagnostics = harness.diagnostics.str();
     INFO(diagnostics);
     CHECK(diagnostics.starts_with("a.wasm: error at offset 0x"));
@@ -182,7 +201,7 @@ TEST_CASE("Verbs.disassembleMalformed")
     // A binary shorter than any preamble is read as a core module, whose decoder says what is wrong.
     harness.diagnostics.str({});
     harness.files.add("b.wasm", std::string_view { "\0asm", 4 });
-    CHECK(harness.disassemble("b.wasm", "b.wat") == ExitCode::InputRejected);
+    CHECK(harness.disassemble("b.wasm", "b.wat") == ExitCode::InputRefused);
     CHECK(harness.diagnostics.str().starts_with("b.wasm: error at offset 0x"));
 }
 
@@ -220,21 +239,21 @@ TEST_CASE("Verbs.componentCompileAndDisassemble")
         harness.files.add("a.wat", std::format("(component (core {})", WideArithmetic.substr(1)));
         CHECK(harness.compile() == ExitCode::Success);
         harness.features = FeatureChoice::Wasm3;
-        CHECK(harness.disassemble("a.wasm", "b.wat") == ExitCode::InputRejected);
+        CHECK(harness.disassemble("a.wasm", "b.wat") == ExitCode::InputRefused);
         CHECK(harness.diagnostics.str().starts_with("a.wasm: error: core module 0 at offset 0x"));
         CHECK_FALSE(harness.files.files.contains("b.wat"));
     }
     SECTION("a component that does not validate")
     {
         harness.files.add("a.wat", "(component (export \"f\" (func 0)))");
-        CHECK(harness.compile() == ExitCode::InputRejected);
+        CHECK(harness.compile() == ExitCode::InputRefused);
         CHECK(harness.diagnostics.str().starts_with("a.wat: error: "));
         CHECK_FALSE(harness.files.files.contains("a.wasm"));
     }
     SECTION("a component whose core module does not validate")
     {
         harness.files.add("a.wat", "(component (core module (func (result i32))))");
-        CHECK(harness.compile() == ExitCode::InputRejected);
+        CHECK(harness.compile() == ExitCode::InputRefused);
         // The core validator's own message, as wasm-tools reports an embedded module's error.
         CHECK(harness.diagnostics.str().starts_with("a.wat: error: type mismatch"));
     }
@@ -242,7 +261,7 @@ TEST_CASE("Verbs.componentCompileAndDisassemble")
     {
         // A binary form is its bytes: a section of the unknown id 0x7f passes compileText, not the decoder.
         harness.files.add("a.wat", R"wat((component binary "\00asm\0d\00\01\00" "\7f\00"))wat");
-        CHECK(harness.compile() == ExitCode::InputRejected);
+        CHECK(harness.compile() == ExitCode::InputRefused);
         CHECK(harness.diagnostics.str().starts_with("a.wat: error: "));
         CHECK(harness.diagnostics.str() == "a.wat: error: malformed section id: 127\n");
         CHECK_FALSE(harness.files.files.contains("a.wasm"));
@@ -250,7 +269,7 @@ TEST_CASE("Verbs.componentCompileAndDisassemble")
     SECTION("component text that is malformed")
     {
         harness.files.add("a.wat", "(component (type (list)))");
-        CHECK(harness.compile() == ExitCode::InputRejected);
+        CHECK(harness.compile() == ExitCode::InputRefused);
         CHECK(harness.diagnostics.str() == "a.wat:1:23: error: unexpected token\n");
     }
     SECTION("a component binary that is malformed")
@@ -258,7 +277,7 @@ TEST_CASE("Verbs.componentCompileAndDisassemble")
         auto bytes = std::string { ComponentPreamble };
         bytes += std::string_view { "\x07\x05", 2 };
         harness.files.add("a.wasm", bytes);
-        CHECK(harness.disassemble() == ExitCode::InputRejected);
+        CHECK(harness.disassemble() == ExitCode::InputRefused);
         CHECK(harness.diagnostics.str().starts_with("a.wasm: error at offset 0x"));
         CHECK_FALSE(harness.files.files.contains("a.wat"));
     }
@@ -270,7 +289,7 @@ TEST_CASE("Verbs.componentCompileAndDisassemble")
                                     "asm\x01\x00\x00\x00\x7f\x00",
                                     12 };
         harness.files.add("a.wasm", bytes);
-        CHECK(harness.disassemble() == ExitCode::InputRejected);
+        CHECK(harness.disassemble() == ExitCode::InputRefused);
         CHECK(harness.diagnostics.str().starts_with("a.wasm: error: core module 0 at offset 0x8: "));
     }
     SECTION("a component whose text would be too large")
@@ -278,7 +297,7 @@ TEST_CASE("Verbs.componentCompileAndDisassemble")
         harness.files.add("a.wat", "(component (type u8))");
         CHECK(harness.compile() == ExitCode::Success);
         harness.limits.maxSourceBytes = 8;
-        CHECK(harness.disassemble("a.wasm", "b.wat") == ExitCode::InputRejected);
+        CHECK(harness.disassemble("a.wasm", "b.wat") == ExitCode::InputRefused);
         CHECK(harness.diagnostics.str()
               == "a.wasm: error: its text would be larger than the limit of 8 bytes\n");
     }
@@ -293,7 +312,7 @@ TEST_CASE("Verbs.featuresGate")
         CHECK(harness.compile() == ExitCode::Success);
         harness.files.files.erase("a.wasm");
         harness.features = FeatureChoice::Wasm3;
-        CHECK(harness.compile() == ExitCode::InputRejected);
+        CHECK(harness.compile() == ExitCode::InputRefused);
         auto const diagnostics = harness.diagnostics.str();
         INFO(diagnostics);
         CHECK(diagnostics.starts_with("a.wat: error: "));
@@ -306,7 +325,7 @@ TEST_CASE("Verbs.featuresGate")
         CHECK(harness.disassemble() == ExitCode::Success);
         harness.files.files.erase("a.wat");
         harness.features = FeatureChoice::Wasm3;
-        CHECK(harness.disassemble() == ExitCode::InputRejected);
+        CHECK(harness.disassemble() == ExitCode::InputRefused);
         CHECK(harness.diagnostics.str().starts_with("a.wasm: error at offset 0x"));
         CHECK_FALSE(harness.files.files.contains("a.wat"));
     }
@@ -315,28 +334,40 @@ TEST_CASE("Verbs.featuresGate")
 TEST_CASE("Verbs.ioFailure")
 {
     auto harness = Harness {};
-    SECTION("a missing input")
+    SECTION("an input that cannot be read")
     {
-        CHECK(harness.compile() == ExitCode::UsageOrIo);
-        CHECK(harness.diagnostics.str() == "a.wat: error: cannot read: No such file or directory\n");
-        CHECK(harness.disassemble() == ExitCode::UsageOrIo);
+        harness.files.add("a.wat", "(module)");
+        harness.files.unreadable.insert("a.wat");
+        CHECK(harness.compile() == ExitCode::ToolFailure);
+        CHECK(harness.diagnostics.str() == "a.wat: error: cannot read: Permission denied\n");
     }
     SECTION("an output that cannot be written")
     {
         harness.files.add("a.wat", "(module)");
         harness.files.unwritable.insert("a.wasm");
-        CHECK(harness.compile() == ExitCode::UsageOrIo);
+        CHECK(harness.compile() == ExitCode::ToolFailure);
         CHECK(harness.diagnostics.str() == "a.wasm: error: cannot write: Permission denied\n");
         harness.files.files["b.wasm"] = compiled("(module)");
         harness.files.unwritable.insert("a.wat");
-        CHECK(harness.disassemble("b.wasm", "a.wat") == ExitCode::UsageOrIo);
+        CHECK(harness.disassemble("b.wasm", "a.wat") == ExitCode::ToolFailure);
     }
     SECTION("the host out of memory")
     {
         harness.files.exhausting.insert("a.wat");
-        CHECK(harness.compile() == ExitCode::UsageOrIo);
+        CHECK(harness.compile() == ExitCode::ToolFailure);
         CHECK(harness.diagnostics.str() == "a.wat: error: out of memory\n");
     }
+}
+
+TEST_CASE("Verbs.missingInputIs127")
+{
+    auto harness = Harness {};
+    CHECK(harness.compile("no-such.wat") == ExitCode::InputNotFound);
+    CHECK(static_cast<int>(ExitCode::InputNotFound) == 127);
+    CHECK(harness.diagnostics.str() == "no-such.wat: error: cannot read: No such file or directory\n");
+    CHECK(harness.disassemble("no-such.wasm") == ExitCode::InputNotFound);
+    CHECK_FALSE(harness.files.files.contains("a.wasm"));
+    CHECK_FALSE(harness.files.files.contains("a.wat"));
 }
 
 TEST_CASE("Verbs.inputTooLarge")
@@ -348,7 +379,7 @@ TEST_CASE("Verbs.inputTooLarge")
         harness.files.add("a.wat", "(module)");
         CHECK(harness.compile() == ExitCode::Success);
         harness.files.add("a.wat", "(module) ");
-        CHECK(harness.compile("a.wat", "b.wasm") == ExitCode::InputRejected);
+        CHECK(harness.compile("a.wat", "b.wasm") == ExitCode::InputRefused);
         CHECK(harness.diagnostics.str() == "a.wat: error: larger than the limit of 8 bytes\n");
         CHECK_FALSE(harness.files.files.contains("b.wasm"));
     }
@@ -359,7 +390,7 @@ TEST_CASE("Verbs.inputTooLarge")
         harness.files.files["a.wasm"] = compiled("(module)");
         CHECK(harness.disassemble() == ExitCode::Success);
         harness.files.files["a.wasm"].push_back(std::byte { 0 });
-        CHECK(harness.disassemble("a.wasm", "b.wat") == ExitCode::InputRejected);
+        CHECK(harness.disassemble("a.wasm", "b.wat") == ExitCode::InputRefused);
         CHECK(harness.diagnostics.str() == "a.wasm: error: larger than the limit of 8 bytes\n");
         CHECK_FALSE(harness.files.files.contains("b.wat"));
     }
@@ -372,7 +403,7 @@ TEST_CASE("Verbs.writerRefusals")
     {
         harness.files.files["a.wasm"] = compiled("(module (func (export \"a long export name\")))");
         harness.limits.maxSourceBytes = 32;
-        CHECK(harness.disassemble() == ExitCode::InputRejected);
+        CHECK(harness.disassemble() == ExitCode::InputRefused);
         CHECK(harness.diagnostics.str()
               == "a.wasm: error: its text would be larger than the limit of 32 bytes\n");
         auto const refused =
@@ -385,7 +416,7 @@ TEST_CASE("Verbs.writerRefusals")
         auto module = Module {};
         module.memories.push_back(MemoryType { .limits = {}, .pageSizeLog2 = 32 });
         harness.files.files["a.wasm"] = encodeModule(module);
-        CHECK(harness.disassemble() == ExitCode::InputRejected);
+        CHECK(harness.disassemble() == ExitCode::InputRefused);
         CHECK(harness.diagnostics.str()
               == "a.wasm: error: memory page size 2^32 or more cannot be written as text\n");
         auto const refused =
@@ -398,16 +429,37 @@ TEST_CASE("Verbs.writerRefusals")
 
 TEST_CASE("Verbs.refusalExitCodes")
 {
-    CHECK(exitCodeOf(Refusal::CommandLine) == ExitCode::UsageOrIo);
-    CHECK(exitCodeOf(Refusal::Unreadable) == ExitCode::UsageOrIo);
-    CHECK(exitCodeOf(Refusal::TextMalformed) == ExitCode::InputRejected);
-    CHECK(exitCodeOf(Refusal::OutOfMemory) == ExitCode::UsageOrIo);
-    CHECK(exitCodeOf(Refusal::InternalError) == ExitCode::InternalError);
+    CHECK(exitCodeOf(Refusal::CommandLine) == ExitCode::ToolFailure);
+    CHECK(exitCodeOf(Refusal::Unreadable) == ExitCode::ToolFailure);
+    CHECK(exitCodeOf(Refusal::TextMalformed) == ExitCode::InputRefused);
+    CHECK(exitCodeOf(Refusal::OutOfMemory) == ExitCode::ToolFailure);
+    CHECK(exitCodeOf(Refusal::InternalError) == ExitCode::ToolFailure);
     for (auto const& row: Refusals)
     {
         CHECK(row.exitCode != ExitCode::Success);
         CHECK_FALSE(row.meaning.empty());
     }
+}
+
+TEST_CASE("Verbs.exitCodeRowsAreComplete")
+{
+    // D15: the tool's own failures in the band 125 to 127; below it Success, and Trapped until P14a maps
+    // traps to 134; nothing else, so 1 to 124 are the guest's from P14 on.
+    auto reached = std::set<int> { static_cast<int>(ExitCode::Success) };
+    for (auto const& row: Refusals)
+        reached.insert(static_cast<int>(row.exitCode));
+    CHECK(reached == std::set<int> { 0, 3, 125, 126, 127 });
+    for (auto const& row: Refusals)
+    {
+        auto const code = static_cast<int>(row.exitCode);
+        INFO(row.meaning);
+        CHECK((code >= 125 || row.refusal == Refusal::Trapped));
+    }
+    CHECK(static_cast<int>(ExitCode::Trapped) == 3);
+    CHECK(static_cast<int>(ExitCode::ToolFailure) == 125);
+    CHECK(static_cast<int>(ExitCode::InputRefused) == 126);
+    CHECK(exitCodeOf(Refusal::InputNotFound) == ExitCode::InputNotFound);
+    CHECK(exitCodeOf(Refusal::Trapped) == ExitCode::Trapped);
 }
 
 TEST_CASE("Verbs.outputChecks")
@@ -417,17 +469,17 @@ TEST_CASE("Verbs.outputChecks")
     SECTION("an output that names the input is refused before the input is read")
     {
         harness.files.exhausting.insert("a.wat");
-        CHECK(harness.compile("a.wat", "a.wat") == ExitCode::UsageOrIo);
+        CHECK(harness.compile("a.wat", "a.wat") == ExitCode::ToolFailure);
         CHECK(harness.diagnostics.str()
               == "a.wat: error: the output names the input, which it would overwrite\n");
         harness.files.files["a.wasm"] = compiled("(module)");
-        CHECK(harness.disassemble("a.wasm", "a.wasm") == ExitCode::UsageOrIo);
+        CHECK(harness.disassemble("a.wasm", "a.wasm") == ExitCode::ToolFailure);
         CHECK(harness.files.files.at("a.wasm") == compiled("(module)"));
     }
     SECTION("a binary is not written to a terminal; text is")
     {
         harness.files.terminals.insert("-");
-        CHECK(harness.compile("a.wat", "-") == ExitCode::UsageOrIo);
+        CHECK(harness.compile("a.wat", "-") == ExitCode::ToolFailure);
         CHECK(harness.diagnostics.str().starts_with("-: error: a binary is not written to a terminal"));
         CHECK_FALSE(harness.files.files.contains("-"));
         harness.files.files["a.wasm"] = compiled("(module)");
@@ -476,6 +528,13 @@ TEST_CASE("Verbs.loadFailure")
     CHECK(unavailable.refusal == Refusal::EngineRefused);
     CHECK(unavailable.message
           == "a.wat: error: the engine cannot run here: the CPU lacks a feature the engine was given");
+    auto const precompiled = loadFailure(
+        isoline::api::PrecompiledRefused { .reason = isoline::api::PrecompiledRefusal::WrongBuild }, "a.wat");
+    CHECK(precompiled.refusal == Refusal::EngineRefused);
+    CHECK(precompiled.message
+          == std::format("a.wat: error: {}",
+                         isoline::api::describe(isoline::api::LoadError { isoline::api::PrecompiledRefused {
+                             .reason = isoline::api::PrecompiledRefusal::WrongBuild } })));
 }
 
 TEST_CASE("Verbs.readmeListsEveryRefusal")
@@ -484,8 +543,61 @@ TEST_CASE("Verbs.readmeListsEveryRefusal")
     auto const text = core::readFileAsString(std::filesystem::path { ISOLINE_SOURCE_DIR } / "README.md");
     REQUIRE_FALSE(text.empty());
     auto table =
-        std::string { "| Status | Refusal |\n| --- | --- |\n| 0 | none: the output was written |\n" };
+        std::format("| Status | Refusal |\n| --- | --- |\n| 0 | {} |\n", isoline::cli::SuccessMeaning);
     for (auto const& row: Refusals)
         table += std::format("| {} | {} |\n", static_cast<int>(row.exitCode), row.meaning);
     CHECK(text.contains(table + "\n"));
+}
+
+TEST_CASE("Verbs.threadsInstructionsCompile")
+{
+    // The CLI's default feature set is all(), which decodes threads instructions, and the verbs load with the
+    // reference engine, which runs them: text that uses them compiles, and a binary that holds them is
+    // disassembled.
+    auto harness = Harness {};
+    harness.files.add("a.wat",
+                      "(module (memory 1)\n  (func atomic.fence)\n"
+                      "  (func (result i32) (i32.atomic.load (i32.const 0))))");
+    CHECK(harness.compile() == ExitCode::Success);
+    INFO(harness.diagnostics.str());
+    CHECK(harness.files.files.contains("a.wasm"));
+
+    harness.diagnostics.str({});
+    // (func atomic.fence) and (func (result i32) (i32.atomic.load (i32.const 0))), encoded by hand.
+    harness.files.add("b.wasm",
+                      std::string_view { "\0asm\x01\0\0\0"
+                                         "\x01\x08\x02\x60\0\0\x60\0\x01\x7F"
+                                         "\x03\x03\x02\0\x01"
+                                         "\x05\x03\x01\0\x01"
+                                         "\x0A\x10\x02\x05\0\xFE\x03\0\x0B\x08\0\x41\0\xFE\x10\x02\0\x0B",
+                                         46 });
+    CHECK(harness.disassemble("b.wasm", "b.wat") == ExitCode::Success);
+    INFO(harness.diagnostics.str());
+    auto const text = harness.files.text("b.wat");
+    INFO(text);
+    CHECK(text.contains("atomic.fence"));
+    CHECK(text.contains("i32.atomic.load"));
+    CHECK_FALSE(text.contains("align="));
+}
+
+TEST_CASE("Verbs.sharedMemoryCompiles")
+{
+    // A shared memory compiles, as the reference engine the verbs load with runs it, and a binary holding
+    // (memory 1 1 shared) is disassembled as one; one without a maximum is invalid.
+    auto harness = Harness {};
+    harness.files.add("a.wat", "(module (memory 1 1 shared))");
+    CHECK(harness.compile() == ExitCode::Success);
+    INFO(harness.diagnostics.str());
+    CHECK(harness.files.files.contains("a.wasm"));
+
+    harness.diagnostics.str({});
+    harness.files.add("c.wat", "(module (memory 1 shared))");
+    CHECK(harness.compile("c.wat", "c.wasm") == ExitCode::InputRefused);
+    CHECK(harness.diagnostics.str().contains("shared memory must have maximum"));
+
+    harness.diagnostics.str({});
+    harness.files.add("b.wasm", std::string_view { "\0asm\x01\0\0\0\x05\x04\x01\x03\x01\x01", 14 });
+    CHECK(harness.disassemble("b.wasm", "b.wat") == ExitCode::Success);
+    INFO(harness.diagnostics.str());
+    CHECK(harness.files.text("b.wat").contains("(memory 1 1 shared)"));
 }

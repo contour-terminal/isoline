@@ -1,20 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+// Standard-library only, and every Isoline header it reaches is isoline_identity's (P8 D1): an embedder that
+// never links the engine, Contour's main process or the cache, names the same identity the engine does. The
+// lint identity-headers-std-only (src/isoline/IdentityHeaders_test.cmake) holds it to that.
+
 #include <optional>
 
 #include <isoline/Features.hpp>
-#include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/ObserverPolls.hpp>
+#include <isoline/compiler/RowContextEntry.hpp>
+#include <isoline/compiler/SpectreGuard.hpp>
+#include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
-#include <isoline/interpreter/Dispatch.hpp>
+#include <isoline/interpreter/DispatchKind.hpp>
+#include <isoline/runtime/ExecutionEngine.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
-#include <isoline/runtime/ModuleCode.hpp>
+#include <isoline/runtime/MemoryLayoutTable.hpp>
 
 namespace isoline::api
 {
 
-/// Which engine runs a module's code: the runtime's own vocabulary (runtime/ModuleCode.hpp), which the
+/// Which engine runs a module's code: the runtime's own vocabulary (runtime/ExecutionEngine.hpp), which the
 /// executors and the instances share.
 using runtime::ExecutionEngine;
 
@@ -22,12 +30,16 @@ using runtime::ExecutionEngine;
 /// (runtime/ExecutionMode.hpp).
 using runtime::ExecutionMode;
 
-/// What a loaded module's code depends on: the engine that runs it, its mode, the features it was
-/// decoded and validated with, and what that engine's code is made for: for the interpreter the dispatch
-/// its code was lowered for, for the compiled engine the CPU features its code may use, the Spectre guard
-/// and the compile limits (P8 D1's dimensions; the target's architecture and ABI are this host's, and
-/// enter with P8). The limits of loading (LoadLimits, LoadLimits::maxCompileBytes among them) and of the
-/// stores (StoreLimits) never enter it: they decide whether a module loads, not what its code is.
+/// What a loaded module's code depends on, completely (spec §14 rule 4): the engine that runs it, its mode,
+/// the features it was decoded and validated with, and what that engine's code is made for: for the
+/// interpreter the dispatch its code was lowered for; for the compiled engine the target (architecture,
+/// operating-system ABI and the CPU features its code may use), the Spectre guard, the compile limits and how
+/// its code bounds-checks. The limits of loading (LoadLimits, LoadLimits::maxCompileBytes among them) and of
+/// the stores (StoreLimits) never enter it: they decide whether a module loads, not what its code is.
+///
+/// Built only by identityOf() (api/IdentityOf.hpp), which EngineConfig::identity() calls too, and which
+/// leaves every field an engine's code does not depend on at its default here, so that two engines differing
+/// only in such a field share their modules.
 ///
 /// An api::Module carries the identity of the engine that loaded it, and only a store of an engine
 /// of the same identity may instantiate it. The identity is compared by value: two engines that agree
@@ -36,21 +48,40 @@ struct EngineIdentity
 {
     ExecutionEngine engine = ExecutionEngine::Reference; ///< The engine that runs the code.
     ExecutionMode mode = ExecutionMode::Production;      ///< How it computes what the spec leaves open.
-    FeatureSet features; ///< The proposals the module was decoded and validated with.
+    FeatureSet features {}; ///< The proposals the module was decoded and validated with.
+    /// Whether the compiled engine's code clamps checked addresses (EngineConfig::spectre); Enabled for the
+    /// interpreters.
+    compiler::SpectreGuard spectre = compiler::SpectreGuard::Enabled;
+    /// The caps the compiled engine compiled the code within (EngineConfig::compile), which decide where
+    /// a function is refused; the defaults for the interpreters.
+    compiler::CompileLimits compileLimits {};
+    /// What the compiled engine's code is made for: the embedder's architecture and ABI, and of the CPU
+    /// features it named (EngineConfig::cpuFeatures) those a lowering reads (machine::readByLowering(): a
+    /// feature that changes no generated code, AVX-512 say, neither keys an artifact nor keeps it from a host
+    /// without it); InterpretedTarget for the interpreters. Naming no CPU features
+    /// (cpuFeatures unset) and naming the empty set (the baseline only) both give the empty set here, and
+    /// never collide: an engine that names none refuses every load before it compiles
+    /// (EngineUnavailable{CpuFeaturesNotGiven}), so no module ever carries its identity.
+    compiler::machine::TargetDescription target {};
+    /// How the compiled engine's code bounds-checks: the guard-page layout it relies on
+    /// (EngineConfig::guardPages), which every memory of a store instantiating it is laid out with; none for
+    /// explicit checks, and for the interpreters. One representation: no bounds mode beside it.
+    std::optional<runtime::MemoryLayout> guardLayout {};
     /// The dispatch the interpreter lowered the code for, whose header words depend on it; none for the
     /// other engines, so two reference engines differing in EngineConfig::dispatch share their modules.
-    std::optional<interpreter::Dispatch> dispatch;
-    /// The CPU features the compiled engine's code may use (EngineConfig::cpuFeatures); none for the
-    /// interpreters, and for a compiled engine given none.
-    std::optional<compiler::machine::CpuFeatures> cpuFeatures {};
-    /// Whether the compiled engine's code clamps checked addresses (EngineConfig::spectre); none for the
-    /// interpreters.
-    std::optional<compiler::SpectreGuard> spectre {};
-    /// The caps the compiled engine compiled the code within (EngineConfig::compile), which decide where
-    /// a function is refused; none for the interpreters.
-    std::optional<compiler::CompileLimits> compileLimits {};
+    std::optional<interpreter::Dispatch> dispatch {};
+    /// Whether the compiled engine's code has the observer-only poll sites (EngineConfig::observerPolls),
+    /// which a store with a poll observer needs (InstantiateError's ObserverPollsMissing); Omitted for the
+    /// interpreters, which lower both bodies whatever it says.
+    compiler::ObserverPolls observerPolls = compiler::ObserverPolls::Omitted;
+    /// Whether the compiled engine's Spectre clamps are followed by a speculation barrier
+    /// (EngineConfig::speculationBarrier), which changes the code; None for the interpreters.
+    compiler::SpeculationBarrier speculationBarrier = compiler::SpeculationBarrier::None;
+    /// How the compiled engine's calls through a dispatch row enter the row's context
+    /// (EngineConfig::rowContextEntry), which changes the code; SameInstanceKept for the interpreters.
+    compiler::RowContextEntry rowContextEntry = compiler::RowContextEntry::SameInstanceKept;
 
-    /// Two identities are equal when engine, mode, features, dispatch and the compile configuration are.
+    /// Two identities are equal when every field is.
     bool operator==(EngineIdentity const&) const = default;
 };
 

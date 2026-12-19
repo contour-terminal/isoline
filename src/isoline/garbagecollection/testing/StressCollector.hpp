@@ -31,8 +31,8 @@ class StressCollector final: public ICollector
 
     [[nodiscard]] bool isPaused() const noexcept override;
 
-    [[nodiscard]] std::expected<void, CollectionStop> resume(CollectionContext& context,
-                                                             PollMode mode) override;
+    [[nodiscard]] std::expected<void, CollectionStop> resumeCollection(CollectionContext& context,
+                                                                       PollMode mode) override;
 
   private:
     std::unique_ptr<ICollector> _inner;

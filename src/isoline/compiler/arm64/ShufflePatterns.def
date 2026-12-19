@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// arm64's i8x16.shuffle patterns (P5b Decision D12): one row per instruction a shuffle's sixteen lane indices
+// may select, each {shape, lane bytes, form, cost}. ShufflePatterns.hpp matches a shuffle's indices against
+// every row, over both operand orders and each row's parameter (a lane, an extract's byte offset); the cheapest
+// match wins, ties going to the earlier row. The last two rows match every shuffle: tbl of one register where
+// every index names one operand, of the fixed pair v30/v31 otherwise. No row inserts a doubleword: a zip, an
+// ext, a dup or a copy computes every shuffle of whole doublewords in one instruction.
+//
+//   ISOLINE_ARM64_SHUFFLE_PATTERN(Name, Shape, LaneBytes, Form, Cost)
+//
+// The file has no include guard; each includer defines ISOLINE_ARM64_SHUFFLE_PATTERN.
+//
+// clang-format off
+
+ISOLINE_ARM64_SHUFFLE_PATTERN(Copy,              Copy,     16, OrrSixteenBytes,          1)
+ISOLINE_ARM64_SHUFFLE_PATTERN(DupBytes,          Dup,      1,  DupElementSixteenBytes,   1)
+ISOLINE_ARM64_SHUFFLE_PATTERN(DupHalfwords,      Dup,      2,  DupElementEightHalfwords, 1)
+ISOLINE_ARM64_SHUFFLE_PATTERN(DupWords,          Dup,      4,  DupElementFourWords,      1)
+ISOLINE_ARM64_SHUFFLE_PATTERN(DupDoublewords,    Dup,      8,  DupElementTwoDoublewords, 1)
+ISOLINE_ARM64_SHUFFLE_PATTERN(Zip1Bytes,         Zip1,     1,  Zip1SixteenBytes,         1)
+ISOLINE_ARM64_SHUFFLE_PATTERN(Zip1Halfwords,     Zip1,     2,  Zip1EightHalfwords,       1)
+ISOLINE_ARM64_SHUFFLE_PATTERN(Zip1Words,         Zip1,     4,  Zip1FourWords,            1)
+ISOLINE_ARM64_SHUFFLE_PATTERN(Zip1Doublewords,   Zip1,     8,  Zip1TwoDoublewords,       1)
+ISOLINE_ARM64_SHUFFLE_PATTERN(Zip2Bytes,         Zip2,     1,  Zip2SixteenBytes,         1)
+ISOLINE_ARM64_SHUFFLE_PATTERN(Zip2Halfwords,     Zip2,     2,  Zip2EightHalfwords,       1)
+ISOLINE_ARM64_SHUFFLE_PATTERN(Zip2Words,         Zip2,     4,  Zip2FourWords,            1)
+ISOLINE_ARM64_SHUFFLE_PATTERN(Zip2Doublewords,   Zip2,     8,  Zip2TwoDoublewords,       1)
+ISOLINE_ARM64_SHUFFLE_PATTERN(Uzp1Bytes,         Uzp1,     1,  Uzp1SixteenBytes,         1)
+ISOLINE_ARM64_SHUFFLE_PATTERN(Uzp1Halfwords,     Uzp1,     2,  Uzp1EightHalfwords,       1)
+ISOLINE_ARM64_SHUFFLE_PATTERN(Uzp1Words,         Uzp1,     4,  Uzp1FourWords,            1)
+ISOLINE_ARM64_SHUFFLE_PATTERN(Uzp2Bytes,         Uzp2,     1,  Uzp2SixteenBytes,         1)
+ISOLINE_ARM64_SHUFFLE_PATTERN(Uzp2Halfwords,     Uzp2,     2,  Uzp2EightHalfwords,       1)
+ISOLINE_ARM64_SHUFFLE_PATTERN(Uzp2Words,         Uzp2,     4,  Uzp2FourWords,            1)
+ISOLINE_ARM64_SHUFFLE_PATTERN(Trn1Bytes,         Trn1,     1,  Trn1SixteenBytes,         1)
+ISOLINE_ARM64_SHUFFLE_PATTERN(Trn1Halfwords,     Trn1,     2,  Trn1EightHalfwords,       1)
+ISOLINE_ARM64_SHUFFLE_PATTERN(Trn1Words,         Trn1,     4,  Trn1FourWords,            1)
+ISOLINE_ARM64_SHUFFLE_PATTERN(Trn2Bytes,         Trn2,     1,  Trn2SixteenBytes,         1)
+ISOLINE_ARM64_SHUFFLE_PATTERN(Trn2Halfwords,     Trn2,     2,  Trn2EightHalfwords,       1)
+ISOLINE_ARM64_SHUFFLE_PATTERN(Trn2Words,         Trn2,     4,  Trn2FourWords,            1)
+ISOLINE_ARM64_SHUFFLE_PATTERN(Ext,               Ext,      1,  ExtSixteenBytes,          1)
+ISOLINE_ARM64_SHUFFLE_PATTERN(Rev16Bytes,        Rev16,    1,  Rev16SixteenBytes,        1)
+ISOLINE_ARM64_SHUFFLE_PATTERN(Rev32Bytes,        Rev32,    1,  Rev32SixteenBytes,        1)
+ISOLINE_ARM64_SHUFFLE_PATTERN(Rev32Halfwords,    Rev32,    2,  Rev32EightHalfwords,      1)
+ISOLINE_ARM64_SHUFFLE_PATTERN(Rev64Bytes,        Rev64,    1,  Rev64SixteenBytes,        1)
+ISOLINE_ARM64_SHUFFLE_PATTERN(Rev64Halfwords,    Rev64,    2,  Rev64EightHalfwords,      1)
+ISOLINE_ARM64_SHUFFLE_PATTERN(Rev64Words,        Rev64,    4,  Rev64FourWords,           1)
+ISOLINE_ARM64_SHUFFLE_PATTERN(InsertWord,        Insert,   4,  InsElementWord,           2)
+ISOLINE_ARM64_SHUFFLE_PATTERN(InsertHalfword,    Insert,   2,  InsElementHalfword,       2)
+ISOLINE_ARM64_SHUFFLE_PATTERN(InsertByte,        Insert,   1,  InsElementByte,           2)
+ISOLINE_ARM64_SHUFFLE_PATTERN(TableOne,          TableOne, 1,  TblOneRegister,           3)
+ISOLINE_ARM64_SHUFFLE_PATTERN(TableTwo,          TableTwo, 1,  TblTwoRegisters,          4)
+
+// clang-format on

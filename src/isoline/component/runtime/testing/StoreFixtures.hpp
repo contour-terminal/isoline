@@ -11,6 +11,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -29,15 +30,24 @@
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
+#include <isoline/component/Features.hpp>
 #include <isoline/component/Limits.hpp>
 #include <isoline/component/api/Component.hpp>
 #include <isoline/component/binary/Component.hpp>
 #include <isoline/component/binary/Decoder.hpp>
+#include <isoline/component/binary/Encoder.hpp>
 #include <isoline/component/binary/testing/Builder.hpp>
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/Calls.hpp>
 #include <isoline/component/runtime/ComponentStore.hpp>
+#include <isoline/component/runtime/testing/Concurrency.hpp>
+#include <isoline/component/text/ComponentReader.hpp>
 #include <isoline/component/validate/Validator.hpp>
+#include <isoline/execution/CompiledExecutor.hpp>
+#include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/text/SExpression.hpp>
+#include <isoline/text/TextError.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
 
@@ -49,6 +59,46 @@ inline constexpr auto Engines = std::to_array<isoline::api::ExecutionEngine>({
     isoline::api::ExecutionEngine::Reference,
     isoline::api::ExecutionEngine::Interpreter,
 });
+
+/// Engines, and the compiled engine where the host runs compiled code (execution::hostRunsCompiledCode()):
+/// what a component hop's stack cost is measured and pinned on, as the largest of every engine (P12 item 22).
+/// @return The engines, as GENERATE(from_range(…)) takes them.
+[[nodiscard]] inline std::span<isoline::api::ExecutionEngine const> enginesWithCompiled()
+{
+    static auto const engines = [] {
+        auto all = std::vector<isoline::api::ExecutionEngine>(Engines.begin(), Engines.end());
+        if (isoline::execution::hostRunsCompiledCode())
+            all.push_back(isoline::api::ExecutionEngine::Compiled);
+        return all;
+    }();
+    return engines;
+}
+
+/// The configuration an engine of a component test is constructed with: the compiled engine with the subset
+/// it compiles (compiler::compiledFeatures()) for the running CPU's features, every other with the defaults.
+/// @param engine The engine.
+/// @param limits Its store caps.
+/// @param mode Its execution mode.
+/// @return The configuration.
+[[nodiscard]] inline isoline::api::EngineConfig engineConfigOf(
+    isoline::api::ExecutionEngine engine,
+    isoline::api::StoreLimits const& limits = {},
+    isoline::api::ExecutionMode mode = isoline::api::ExecutionMode::Production)
+{
+    auto config = isoline::api::EngineConfig { .engine = engine, .mode = mode, .store = limits };
+    if (engine == isoline::api::ExecutionEngine::Compiled)
+    {
+        config.features = isoline::compiler::compiledFeatures();
+        config.cpuFeatures = isoline::execution::HostCpuFeatureProbe {}.features();
+        // A Deterministic compiled engine is admitted only with a grant that covers its own store limits.
+        if (auto const rule = isoline::api::hostFrameRule();
+            rule && mode == isoline::api::ExecutionMode::Deterministic)
+            config.nativeStackBytes = std::max(
+                config.nativeStackBytes,
+                isoline::api::requiredNativeStack(*rule, config.store, isoline::api::WideValues::No));
+    }
+    return config;
+}
 
 /// The binary of a core module written in the text format (REQUIREd to compile).
 /// @param source The module's text.
@@ -85,6 +135,9 @@ class HostFunction final: public IHostCallee
         return _body(store, args, results);
     }
 
+    /// Leaves the ends it was passed where they are, as the runtime alone does: the store ends them.
+    void argumentEndsSettled(ComponentStore&, std::span<canonical::EndValue const>) noexcept override {}
+
     uint32_t calls = 0; ///< How often it ran.
 
   private:
@@ -115,7 +168,11 @@ struct HarnessOptions
 {
     isoline::api::ExecutionEngine engine = isoline::api::ExecutionEngine::Reference; ///< The engine.
     isoline::api::StoreLimits storeLimits {};                                        ///< Its store caps.
-    ComponentLimits limits {}; ///< The store's caps; it loads under the defaults.
+    ComponentLimits limits {};        ///< The store's caps; it loads under the defaults.
+    ConcurrencyConfig concurrency {}; ///< When the store's calls run on a fiber, and its tick order.
+    ComponentFeatureSet features = ComponentFeatureSet::wasi03(); ///< The gated features it loads under.
+    isoline::api::IPollObserver* observer = nullptr;              ///< Sees the store's polls; none if null.
+    isoline::api::ExecutionMode mode = isoline::api::ExecutionMode::Production; ///< The engine's mode.
 };
 
 /// An engine, a component loaded on it, and a component store of that engine.
@@ -126,11 +183,16 @@ class Harness
     /// @param bytes The component.
     /// @param options The engine, its store caps and the component caps.
     explicit Harness(std::span<std::byte const> bytes, HarnessOptions const& options = {}):
-        engine { isoline::api::EngineConfig { .engine = options.engine, .store = options.storeLimits } },
+        engine { engineConfigOf(options.engine, options.storeLimits, options.mode) },
         loader { engine },
         validator { engine }
     {
-        auto loaded = api::Component::load(engine, bytes, api::ComponentConfig {}, loader, validator);
+        auto loaded =
+            api::Component::load(engine,
+                                 bytes,
+                                 api::ComponentConfig { .features = options.features, .limits = {} },
+                                 loader,
+                                 validator);
         if (!loaded)
         {
             if (auto const* invalid = std::get_if<validate::ValidationError>(&loaded.error()))
@@ -140,7 +202,11 @@ class Harness
             FAIL("refused at load");
         }
         component.emplace(std::move(*loaded));
-        store = std::make_unique<ComponentStore>(engine, allocator, options.limits);
+        store = std::make_unique<ComponentStore>(engine,
+                                                 allocator,
+                                                 ComponentStoreConfig { .limits = options.limits,
+                                                                        .observer = options.observer,
+                                                                        .concurrency = options.concurrency });
     }
 
     /// Instantiates the component with @p imports.
@@ -169,6 +235,37 @@ class Harness
     std::optional<api::Component> component {};
     std::unique_ptr<ComponentStore> store {};
 };
+
+/// The binary of the component @p text, REQUIREd to read.
+/// @param text A component in the text format.
+/// @return Its binary.
+[[nodiscard]] inline std::vector<std::byte> componentOfText(std::string_view text)
+{
+    auto const tree = isoline::text::parseSExpressions(text, {});
+    if (!tree)
+        FAIL("unreadable at " << tree.error().position.line << ":" << tree.error().position.column << ": "
+                              << isoline::text::specMessage(tree.error()));
+    auto const reader =
+        isoline::component::text::ComponentReader { {}, ComponentLimits {}, ComponentFeatureSet::defaults() };
+    auto const pool = reader.read(*tree, tree->firstTopLevel());
+    if (!pool)
+        FAIL("unreadable at " << pool.error().position.line << ":" << pool.error().position.column << ": "
+                              << isoline::text::specMessage(pool.error()));
+    return binary::encodeComponent(*pool);
+}
+
+/// The options of a harness of the component model's async half (WASI 0.3's features and the stackful form)
+/// on @p engine.
+/// @param engine The engine.
+/// @param fibers When its calls run on a fiber.
+/// @return The options.
+[[nodiscard]] inline HarnessOptions asyncOptions(isoline::api::ExecutionEngine engine,
+                                                 FiberPolicy fibers = FiberPolicy::Static)
+{
+    return HarnessOptions { .engine = engine,
+                            .concurrency = concurrencyOf(fibers),
+                            .features = ComponentFeatureSet::wasi03().with(ComponentFeature::StackfulAsync) };
+}
 
 /// The imports of a root plan that imports @p functions, in order.
 /// @param functions The host functions.
@@ -235,20 +332,20 @@ template <typename Build, typename Resolved>
         params.push_back(param.second);
     auto lent = std::optional<canonical::Values> {};
     auto outcome = CallOutcome { .result = {} };
-    auto start = [&]() -> std::expected<CallArguments, CallError> {
+    auto start = [&]() -> std::expected<PassedValues, CallError> {
         auto builder = canonical::ValueBuilder { arena, params, store.liveBytes() };
         build(builder);
         auto built = builder.finish();
         if (!built)
             return std::unexpected { CallError { embedderFailure(99) } };
         if (ownership == ArgumentOwnership::Owned)
-            return CallArguments { std::move(*built) };
+            return PassedValues { store, std::move(*built), type.handles, OwnHolder::Guest };
         lent.emplace(std::move(*built));
-        return CallArguments { std::cref(*lent) };
+        return PassedValues { store, std::cref(*lent), type.handles, OwnHolder::Host };
     };
-    auto resolve = [&](canonical::Values values) -> std::expected<void, CallError> {
-        onResolved(values);
-        outcome.values.emplace(std::move(values));
+    auto resolve = [&](PassedValues values) -> std::expected<void, CallError> {
+        onResolved(values.values());
+        outcome.values.emplace(values.take());
         return {};
     };
     outcome.result = canonLift(store, function, start, resolve);

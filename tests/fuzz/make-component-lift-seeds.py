@@ -4,7 +4,8 @@
 ComponentFuzzTargets.cpp's LiftTypes, in the layout runLift() reads, each lifting without a trap, and the
 string signature in every encoding.
 
-The layout: one byte naming the signature, one the string encoding (0 UTF-8, 1 UTF-16, 2 Latin-1+UTF-16),
+The layout: one byte naming the signature, one the string encoding (0 UTF-8, 1 UTF-16, 2 Latin-1+UTF-16)
+with bit 7 selecting a 64-bit memory (MEMORY64: every pointer and length an i64, eight bytes in memory),
 16 core values of eight little-endian bytes each, then the memory's bytes.
 
     python3 -I tests/fuzz/make-component-lift-seeds.py tests/fuzz/seeds/component_lift
@@ -15,6 +16,7 @@ import struct
 import sys
 
 FLAT = 16
+MEMORY64 = 0x80
 
 
 def seed(signature, encoding, flat, memory=b""):
@@ -47,6 +49,17 @@ def seeds():
     yield "flags-enum-nested", seed(5, 0, [0x1FF, 2, 0, 0])
     yield "map", seed(6, 0, [0, 0])
     yield "spilled", seed(7, 0, [16], memoryWith(256, []))
+    yield "fixed-list", seed(8, 0, [1, 0x1234, 0xFFFF])
+    yield "fixed-tuple", seed(9, 0, [16, 3, 7, 9], memoryWith(64, [(16, b"abc")]))
+
+    # A 64-bit memory: pointers and lengths are i64 flat and eight bytes each in memory.
+    for encoding, text in texts.items():
+        yield f"memory64-string-{encoding}", seed(1, MEMORY64 | encoding, [16, 5], memoryWith(64, [(16, text)]))
+    pairs64 = struct.pack("<QQQQ", 80, 3, 88, 2)
+    yield "memory64-lists", seed(2, MEMORY64, [16, 4, 48, 2],
+                                 memoryWith(96, [(16, b"\x01\x02\x03\x04"), (48, pairs64), (80, b"abc"), (88, b"de")]))
+    yield "memory64-fixed-tuple", seed(9, MEMORY64, [16, 3, 7, 9], memoryWith(64, [(16, b"abc")]))
+    yield "memory64-spilled", seed(7, MEMORY64, [16], memoryWith(256, []))
 
 
 def main():

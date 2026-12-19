@@ -4,6 +4,8 @@
 # path is implemented, so that a placeholder cannot return to it unnoticed.
 # Usage: cmake -DROOT=<directory> -P CheckNoTodo.cmake
 
+cmake_minimum_required(VERSION 3.25)
+
 if(NOT IS_DIRECTORY "${ROOT}")
     message(FATAL_ERROR "no directory to check: '${ROOT}'")
 endif()

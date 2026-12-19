@@ -15,6 +15,10 @@
 # Requires (a section id where bytes are left, a defvaltype byte typeEntry() peeked), the tails after exhaustive switches were folded
 # into their last case, and what P11's refused gates keep out (🔧, 🧵②, 🪙) is the three exclusions below.
 #
+# src/isoline/text/ModuleReader.cpp's branch entry was lowered from 99.04 to 99.03 when FieldReader::readMemory() took the
+# shared memory type reader (P21 Task 4, readMemoryType()): two covered branches left the file, and its five uncovered ones are now
+# a larger share of fewer (514 of 519). No branch lost its coverage.
+#
 # Lowered with P11 Task 23b (the typed layer's direct route), every uncovered line marked: runtime/Calls.cpp's lines
 # from 98.60 to 96.01 and branches from 91.19 to 88.15 (NoHandleOps, the handle operations a direct call never asks
 # for, and the failing sides of directCall()'s and directPlanOf()'s preconditions); canonical/Strings.cpp's lines from
@@ -76,6 +80,75 @@
 # src/isoline/compiler/machine/Liveness.cpp's branch entry was lowered from 96.90 to 96.34 when its use positions stopped being sorted
 # (P5 Task 18, fix round 3): the backward walk keeps them in the order it finds them, its precondition that they come in descending
 # order a Require, whose failing sides no valid function takes, as every Require's are. No branch lost its coverage.
+# src/isoline/compiler/arm64/ entered the baseline at P6 Task 6, the first full gate after its register file, immediates
+# and encoder landed under the light gate (Tasks 3 to 5). Their uncovered lines were covered then (the encoder's refusals of
+# operands of another kind, the tables' well-formedness checks on broken rows at run time, sxth/uxth among the samples), and
+# an unreachable 32-bit guard of the samples' movz alias rule was removed; the exclusions name the switches' fall-throughs
+# and two preconditions.
+#
+# src/isoline/compiler/arm64/Selector.cpp and Selector.hpp entered the baseline at P6 Task 8 with the selection table; their
+# exclusions name the switches' fall-throughs, the emitter groups' other kinds and rowFor()'s baseline precondition. The
+# execution/HardwareCapabilitiesNone.cpp and SysctlNone.cpp entries are Task 7's readers of hosts without the source, which its
+# coverage gate left out.
+#
+# src/isoline/compiler/arm64/Expansion.cpp's line entry was lowered from 99.12 to 99.11 by Task 6's review fixes: the al/nv
+# check moved into inverse() (Encoder.hpp), taking covered lines out of the file, so its only two uncovered lines, the
+# excluded pseudo-without-case and relaxable-without-label preconditions, weigh more. No line lost its coverage.
+#
+# P6 Task 9 lowered four entries, each by lines it marks rather than by lines a test could reach:
+#   arm64/Selector.cpp (98.93/91.54 → 96.47/85.26): the exhaustive emitFlags() switch lists every non-comparison
+#   kind as a marked range (flags-of-a-non-comparison), the call lowering gained two marked Requires, and its
+#   branches include sides only the pending operations take (Tasks 10 and 11 raise them);
+#   arm64/Registers.hpp (100/100 → 97.36/93.75): registerWithRole()'s fallback (role-without-row);
+#   arm64/Instructions.hpp (branches 100 → 92.85): callRows()'s argument loop never runs out of room for an
+#   integer argument, a branch side no layout reaches;
+#   machine/TargetTable.cpp (100/100 → 97.43/80.00 then): every Architecture had a row (every-architecture-has-a-row);
+#   the marker is gone since, and the entry is 100/93.33 as measured at P6's final fix wave.
+#   LoweringFrame.cpp's trap-if-producers-pending range goes with Task 11, which selects its producer (Task 10's
+#   division and truncation now reach TrapIf).
+# Its fix round lowered two more, again by no line or branch a test takes:
+#   arm64/LoweringFrame.cpp (lines 93.13 → 93.00): the odd save moved inside the save area, which took covered lines
+#   out of the file; its uncovered lines are the same marked ranges;
+#   arm64/Registers.hpp (branches 93.75 → 93.33): registerWithRole()'s marked fallback became a Require, whose failing
+#   side, like every Require's, ends the process; the static_assert on the pinned and scratch roles fails the build first.
+#   arm64/Hardening.cpp enters at 96.77/84.00: its untaken sides are the Require on a target's offset and the marked
+#   target-without-case.
+# Its fix round 2 lowered three more, by no line or branch a test takes:
+#   arm64/LoweringFrame.cpp (branches 77.10 → 76.68): transferSlot() moved here from Trampoline.cpp, its Require on
+#   the slot's offset adding two failing sides;
+#   arm64/Trampoline.cpp (branches 95.18 → 95.06): the covered branches transferSlot() took with it;
+#   arm64/Selector.cpp (lines 96.54 → 96.53): a call's clobbers became one ClobberOperand (P5 dc0e81c6), removing
+#   covered lines; its uncovered lines are the same marked ones.
+# P6 Task 10 lowered one, by no line or branch a test takes:
+#   arm64/Selector.cpp (96.53/85.83 → 96.07/85.34): its Writer and the float constant's lowering moved to
+#   Lowering.hpp/Lowering.cpp (covered lines and branches leaving), and emitFlags()'s marked non-comparison range
+#   lists the five new emitter kinds. Its uncovered lines are the marked ones. (The TruncateChecked row's bounds
+#   are a static_assert over SelectionTable since the fix round, so no Require's failing side is left.)
+# P6 Task 11 lowered two, by no line or branch a test takes:
+#   arm64/Selector.cpp (96.07/85.34 → 95.35/84.12): emitFlags()'s marked non-comparison range lists the twenty new
+#   emitter kinds, the pending refusal's covered lines are gone, and the new Requires (a pointer's guard, the access's
+#   folded check, call_indirect's checkDispatch) add failing sides only a broken IR takes. Its uncovered lines are
+#   the marked ones.
+#   arm64/Selector.hpp (branches 92.30 → 90.00): isSelectionTableComplete() lost its pending-table loop, whose
+#   covered branches went with it (Task 11 emptied the table, and every operation has rows); its untaken sides are
+#   the same early returns of a broken table, which Arm64Selector.tableIsComplete takes at run time only in part.
+# P6 Tasks 12 and 13 lowered three, by no line or branch a test takes (checked against the coverage run of
+# caa03a19, which set them, line by line and branch by branch):
+#   arm64/Selector.cpp (lines 95.35 → 95.34): call_indirect's function address moved to dispatchAddressOf()
+#   (Lowering.cpp), two covered lines leaving; its uncovered lines are the same marked ones.
+#   arm64/Target.cpp (branches 83.33 → 81.81): verifyFunctionPads()'s scan of every Switch moved to
+#   jumpTableTargetsOf() (Lowering.cpp), four covered branches leaving; its untaken sides are the same: the
+#   failing sides of its Requires, the marked layout refusal and an arm64 ABI without a host convention, which
+#   none is (every OperatingSystemAbi has the Aapcs64 row).
+#   arm64/Trampoline.cpp (branches 95.06 → 94.31): verifyFixedHardening()'s Require that the fixed code's
+#   hardening verifies (Task 12) adds a failing side no build takes, the backend's own bug; its other untaken
+#   sides are the same (the switch over TrampolineStep falling out, the result area's Require).
+# P6 Task 16 lowered one, by no line or branch a test takes:
+#   arm64/Encoder.cpp (branches 92.90 → 92.77): encode()'s fault-site loop (guard pages) Requires that an
+#   allocated function names no virtual countdown register; its failing side is the register allocator's own
+#   bug, which only Contract.Arm64Encoder.faultingAccessWithAVirtualCountdown takes, ending its process before
+#   it writes a profile. Both sides of the MayFault test and of the countdown's Physical/ExecutionState choice
+#   are covered (Arm64GuardMode).
 #
 # src/isoline/api/ExecutionEngines.cpp (lines 100.00 to 99.26, branches 100.00 to 90.00) and src/isoline/api/Store.cpp (branches
 # 97.56 to 97.20) were lowered when the compiled engine got its row (P5 Task 16). The new uncovered branches are the failing sides of preconditions, which end their contract case's process before it
@@ -243,9 +316,27 @@
 # 303 of 324 to 305 of 327, and the one more uncovered branch is that precondition failing, which the canary case
 # normalize-anchor-out-of-range takes in a process of its own. No branch lost its coverage.
 #
-# src/isoline/cli/FileAccess.cpp entered at 95.94 (71 of 74 branches): its 3 uncovered branches are those of the two lines the
-# non-utf8-path exclusion marks (:48, and both operands of :281), core::pathFromUtf8 refusing text that is not UTF-8, which only
-# Windows does; SystemFileAccess.files takes them under wine. An exclusion marks lines, not branches, so they are named here.
+# src/isoline/cli/main.cpp's row is 82.14 lines and 66.66 branches (it measures 83.05 / 66.66 since the world-construction guard came in): its uncovered lines are the
+# no-native-file-system exclusion's, working-directory-gone's and world-construction-throws', and its uncovered branches the ones into them (a Windows
+# process token that cannot be read; a working directory that was removed, tried by hand with `--help`, exit 0), which an
+# exclusion, marking lines, does not name.
+#
+# P8 integration round 2 (measured by `ctest --preset clang-coverage`, then the check): five rows were lowered, each by lines and
+# branches that exist now and that no test reaches. api/EngineChoice.cpp's branches went from 97.61 to 89.65 and cache/Envelope.cpp's
+# from 96.80 to 96.03 because their Require() guards (the identity must be a runnable row; the identity must be canonical)
+# add one uncovered branch each, the failing side, which is a programmer error that runs only in a process of its own
+# (`_Exit`); api/Engine.cpp's Require on the code-memory precondition did the same, and the file still measures above its row.
+# cli/RunVerb.cpp is at 97.90 / 97.00 (from 98.26 / 98.00) by the load-refused-after-compile exclusion below and its branch;
+# object/Sections.hpp's branches went from 90.00 to 88.88 (8 of 9) because readFields() became a recursion over and_then, one
+# branch fewer, so the one branch left uncovered (code-past-u32, below) weighs more. cli/ToolCache.cpp's key-separation branches are
+# covered (ToolCache.refusesACacheWhenTheKeyDirectoryCannotBeOpenedAgain, ...CannotKeepApartFromTheKey). compiler/FeatureSupport.hpp
+# left the report (its table moved to CompilerFeatureTable.hpp, which has its own row) and cache/detail/EnvelopeSeams.hpp entered.
+#
+# src/isoline/cli/FileAccess.cpp entered at 95.94 (71 of 74 branches) and is at 95.69 (89 of 93) since its inputs are read
+# through core::fs's openHostFile: its 4 uncovered branches are all core::pathFromUtf8 refusing text that is not UTF-8, which
+# only Windows does: the branches into the two lines the non-utf8-path exclusion marks (:76 into :77 in nameOf(), :272 into
+# :273 in read()), and both operands of isSameFile()'s `!firstName || !secondName` (:372). SystemFileAccess.files takes them
+# under wine. An exclusion marks lines, not branches, so they are named here.
 #
 # src/isoline/text/ModuleWriter.cpp's entries were lowered from 99.89 to 98.70 lines (913 of 925) and from 95.87 to 94.49 branches
 # (498 of 527) when innerLimitOf() named every NameKind instead of a default (P10 Task 18, fix round 1): the nine direct kinds'
@@ -260,6 +351,24 @@
 # branches no test takes are the ones that were before, Require failing sides and switches' no-case sides; no branch lost
 # its coverage.
 #
+# P7 Task 4 (frame descriptions, Windows x86-64 unwind tables, Control Flow Guard) lowered src/isoline/compiler/Compiler.cpp
+# (branches 88.67 to 87.69), compiler/machine/CodeBuffer.cpp (77.01 to 75.45), compiler/x86_64/Lowering.cpp (91.66 to 91.26)
+# and execution/CompiledModuleCode.cpp (73.07 to 71.66), and its compiler/WindowsUnwind.cpp entered at 76.47 in branches
+# (FrameDescription.hpp and WindowsUnwind.hpp at 100). Every untaken branch on a line Task 4 wrote is a Require's failing
+# side, which ends its contract case's process before it writes a profile: the frame and record bounds of CodeBuffer
+# (recordFrame/recordUnwind/closeFrame need an open frame, prologue offsets within a byte and the prologue, frame and offset
+# counts within 32 bits), the compiler's refusal of an Unsupported unwind table before codegen and the table's offset,
+# CompiledModuleCode's table within the code, and WindowsUnwind's encoding limits; besides them only WindowsUnwind's arm64
+# column (Windows arm64 is refused before codegen until P7 Task 5) and the no-case side of a switch over every
+# UnwindCodeInfo. Lowering.cpp has no untaken branch on a changed line: covered branches left it with the one frame
+# shape. No line lost its coverage.
+#
+# P7 Task 5 (Windows arm64 unwind tables) lowered src/isoline/compiler/CodeMap.cpp (branches 90.74 to 88.05): its three
+# new untaken branches are the failing sides of unwindTableStartOf()'s preconditions (one data range, ending the code,
+# holding the table), which end a contract case's process before it writes a profile. src/isoline/platform/Immortal.hpp
+# entered at 100 with no exclusion: its holders are function-local statics, whose destructors are registered at first use,
+# after the profile writer, so they run (and are counted) before it writes.
+#
 # src/isoline/binary/MemoryAccess.hpp's branch entry was lowered from 100.00 to 85.71 (6 of 7), and src/isoline/text/ModuleReader.cpp's
 # from 99.03 to 98.85 (517 of 523), when -Wnull-dereference became an error again (P4 Task 17): the look-ups of a table row that
 # callers dereferenced unchecked go through memoryAccessRowOf() and acceptedExternRowOf(), whose Require(row != nullptr) adds the
@@ -273,6 +382,13 @@
 # static_assert sits in a function the tests run, became two. Its two uncovered lines are the ones they were, the bad-alloc
 # exclusion's; no line lost its coverage.
 #
+# src/isoline/platform/ShadowStackStatusLinux.cpp entered with a branch floor of 60.00 below its local 72.13 (P7 Task 6, fix
+# round 1): it probes the machine (CPUID's CET_SS, the kernel's ARCH_SHSTK_STATUS and user_shstk, glibc's marking), and which
+# side of each probe a coverage run takes is its runner's, so the share differs between the box and CI. Every line is covered
+# on both, each probe being one line for both answers, and the four lines only a failing system reaches are excluded below.
+# Lowered with P7 Task 7 from 97.10 to 97.05 lines: the same four excluded lines over two fewer, once the library marking
+# read became libraryFeatures(), shared by the x86-64 and arm64 rows (the arm64 row is compiled on arm64 only).
+#
 # src/isoline/compiler/registerallocation/ParallelMoves.cpp's branch entry was lowered from 83.07 to 82.89 when a move
 # cycle came to be broken at a move between two registers (P5 Task 19): the walk round the cycle (moveToBreak()) always
 # returns or closes the cycle within its moves, so its loop's exhausted side is never taken, and the reader it follows
@@ -282,6 +398,18 @@
 # to 99.18 when BMI1's andn and the masked inline copy arrived (P5 Task 19): the one new uncovered line in the
 # disassembler is the vex-unnamed exclusion's, and the selector's uncovered lines are the exclusions' it had, a larger
 # share of fewer lines once copySpanOf() read an unknown minimum as 0. No line lost its coverage.
+# P8 Task 10 added src/isoline/api/CompileConfigOf.cpp and api/RunnableHere.cpp (both 100.00 / 100.00) and lowered
+# api/ExecutionEngines.cpp's branches from 95.31 to 94.29: the failing side of the compile path's Require (compileFor())
+# that Engine's constructor gave the engine a code memory, a programmer error that ends the process before it writes a
+# profile; a load of precompiled code holds the same as Engine::loadObject()'s precondition. compiler/Compiler.cpp's
+# branches went from 86.41 to 85.71 with checkArtifactCaps(), the per-function cap of a load of precompiled code, until
+# Compiler.checkArtifactCapsCountsEachFunctionsOwnFaultSites ran the side of its code-end choice that reads a Windows
+# target's unwind table offset on every host. No line lost its coverage.
+#
+#
+# Lowered with #371: compiler/arm64/Target.cpp's branches from 88.54 to 88.04. directTailBranchesOf() replaced a longer
+# loop whose branches were all taken, so the file's untaken ones, the failing sides of its Requires and one side of
+# create()'s check of its target, are a larger share of fewer (81 of 92). No branch lost its coverage.
 
 #
 # src/isoline/interpreter/Numerics.cpp's branch entry was lowered from 95.90 to 75.00 when the typed scalar kernels moved into
@@ -471,6 +599,62 @@
 # LiftLower,LiftSteps,Strings,Trap,Unicode}): every line covered but the marked ones, each listed below with its reason; the untaken
 # branches are Requires' failing sides and error returns of a guest memory that cannot fail where it was just checked.
 
+# Lowered by P5b Task 5 (tail-call terminators translated, refused by selection until Tasks 6 and 7 lower them):
+# - src/isoline/compiler/arm64/Selector.cpp, lines 94.84 to 94.64 and branches 84.31 to 84.02: the Unlowered emitter's
+#   case in emitRow() (unlowered-refused-before-emission: emit() refuses such a row UnsupportedFeature before
+#   emitRow(), which Compiler.selectionRefusesTailCallsOnEveryTarget drives on both targets) and in emitFlags()'s marked
+#   non-comparison range (flags-of-a-non-comparison), with their Requires' failing sides. Tasks 6 and 7 replace the rows.
+# - src/isoline/compiler/translation/Translator.cpp, branches 93.64 to 93.43: the failing side of endCall()'s Require
+#   that a tail call's countdown is stored before it releases the frame (every call path stores it before its checks),
+#   and callOf()'s switch over CalleeKind, whose every enumerator returns (no value outside them reaches it).
+# TailCalls.cpp, TailCalls.hpp and machine/ContextReload.hpp entered at their measured coverage, every line covered;
+# TailCalls.cpp's untaken branch is contextReloadOf()'s switch over ReloadCause, every enumerator a case.
+
+# Lowered by P5b Task 4 (wide arithmetic compiles, one IR operation of two results per instruction):
+# - src/isoline/compiler/arm64/Selector.cpp, lines 94.88 to 94.84 and branches 84.39 to 84.31: the CarryChain and
+#   WideProduct cases in emitFlags()'s marked non-comparison range (flags-of-a-non-comparison), which no folded
+#   comparison reaches; both emitters are selected by Arm64Selector.everyRowIsExercised and executed under qemu.
+# - src/isoline/compiler/intermediate/Function.cpp, branches 83.33 to 82.71: the failing sides of
+#   Builder::splitLastResult()'s two Requires (an instruction of the function, of more than one result), which only
+#   a pass's defect takes: constant folding splits only a wide fold, of two results.
+# - src/isoline/compiler/translation/Translator.cpp, branches 93.72 to 93.64: the failing side of wideNumeric()'s
+#   Require that each result its signature pushes is a number the compiler compiles, which every wide-arithmetic
+#   signature's i64 is.
+
+# Lowered by P5b Task 3 (typed function references compile, so only v128 and exception references stay refused):
+# - src/isoline/compiler/translation/Translator.cpp, lines 99.61 to 99.32 and branches 94.66 to 94.13: four refusals
+#   only a typed function reference used to reach are unreachable now, each marked (unrepresentable-value-unproduced,
+#   call-indirect-table-compiled) with its untaken branch: a value of a refused type never reaches the stack, and a
+#   call_indirect's table always holds function references. call_ref's refusals and its countdown store are tested.
+# - src/isoline/compiler/Compiler.cpp, branches 86.66 to 86.48 and lines raised 99.32 to 99.38: no branch of it
+#   changed here (Task 3 changes only a static_assert's feature set); Task 2's Require below is its untaken side.
+# - src/isoline/compiler/arm64/Selector.cpp, lines 94.91 to 94.88 and branches 84.43 to 84.39: CheckFunctionReference's
+#   case in emitFlags()'s marked non-comparison range (flags-of-a-non-comparison), which no folded comparison reaches.
+# - src/isoline/execution/CompiledExecutor.cpp stays at Task 2's 79.36 branches (master 80.00 since): the failing sides
+#   of admitModule()'s Requires below.
+# - src/isoline/compiler/machine/FrameRule.hpp, branches raised 97.22 to 97.36: the rebase took the lower side.
+# - src/isoline/compiler/intermediate/Function.cpp, branches 83.44 to 82.71: the failing side of reserveParameters()'
+#   Require that a run is sized once, taken only by Contract.Builder.reserveParametersOnce, which writes no profile.
+#   Fix round 3 raised it to 83.54 with a pool limit the Builder noted per append, both sides tested; fix round 4
+#   dropped the note with its two branches (pools only grow, so the translation checks the pools it built): 83.33.
+# - src/isoline/compiler/translation/Translator.cpp, lines 99.32 to 98.81 and branches 94.13 to 93.72 (fix round 3):
+#   checkPools()' refusal, the translation's backstop, and its returns in reserve() and run() are the
+#   pool-backstop-never-fires exclusion, with their untaken branches: every emitter reserves what it appends, which
+#   Translator.wideConstructsReserveBeforeTheyEmit requires of each refusal it sweeps. Lines raised to 99.11 by fix
+#   round 4 (measured): checkPools() compares the pools itself, its refusal one marked statement.
+
+# Lowered by P5b Task 2 (spill slots of two sizes, a module's wide values checked against its grant):
+# - src/isoline/compiler/registerallocation/SpillSlots.cpp, lines 100.00 to 98.32 and branches 100.00 to 98.61: the
+#   4 GiB offset check's refusal, its line the spill-offset-beyond-u32 exclusion and its branch the taken side: no
+#   test builds a function with over 2^28 values live at once.
+# - src/isoline/execution/CompiledExecutor.cpp, branches 79.61 to 79.36: the failing sides of admitModule()'s two
+#   Requires (the code is the compiled engine's; create() found the host's frame rule), which no caller can take.
+#   Every line of it is covered, the refusal of a wide module below the wide grant included.
+# - src/isoline/compiler/Compiler.cpp, lines 99.38 to 99.32 and branches 87.03 to 86.66: the failing side of the
+#   constructor's Require(compiledFeatures().includes(features)), which only Contract.Compiler.requiresCompiledFeatures
+#   takes, ending its process before the profile is written (P5b Task 5 narrowed it to plannedFeatures(), the
+#   contract case to Contract.Compiler.requiresPlannedFeatures, which went when P21b's compiled threads made
+#   plannedFeatures() every Feature: no feature is left for it to name).
 # Lowered by P5b Task 1 (every null stored as its hierarchy's bottom), with no line or branch that was covered left
 # uncovered:
 # - src/isoline/runtime/ConstantExpression.cpp, lines 94.93 to 94.73 (72 of 76): nullOf() no longer maps the immediate's
@@ -482,6 +666,25 @@
 # src/isoline/cli/Verbs.cpp's line entry was lowered to 96.91 by Task 18: componentLoadFailure()'s branches past
 # validation and decoding (a loader refusing what its engine validated, the host's memory, another engine's
 # modules) are marked (component-load-after-validation), and the marked lines count against the percentage.
+# It was lowered again, from 100.00 to 96.73, by `isoline run`: the verbs' shared helpers, every line covered,
+# moved to cli/VerbSupport.cpp (100.00), leaving the same marked lines among fewer.
+# Entered or lowered by hand with P8 Task 15, the first coverage gate since Task 13 (Tasks 13 and 14 ran under the light
+# gate): api/EngineChoice.cpp 100.00 / 97.61 (coverDeterministicStack()'s hostFrameRule() has no value only on a host
+# without a backend; the coverage run is x86-64's), api/FaultHandlers.hpp, api/HostLayoutRowDefault.cpp and cli/AotVerb.cpp
+# (fully covered) moved or came in with `isoline aot`, and cli/FaultHandlerProvider.hpp left the report as its code moved
+# to api/FaultHandlers.hpp. cli/EngineChoice.cpp is at 97.45 / 96.55 by its marked lines alone
+# (exhaustive-switch and unreachable: the fall-throughs after a switch whose every case returns; the no-host-target and identity-runnable-first cases are tests
+# now, driven by a refusing fault-handler provider and by identity sections); cli/RunVerb.cpp at 98.26 / 98.00
+# (oversize-object and store-create: the cases no test can reach, below; the prepare-thread refusal and the
+# object-load-after-verify refusal are tests now, through the alternate-stack fake and a sealed object of another build);
+# cli/Verbs.cpp's lines 96.73 to 96.61: `isoline aot` moved the verbs' shared helpers out
+# of it, leaving the same marked lines (component-load-after-validation) among fewer.
+
+# `isoline run`'s files entered below 100 by their marked lines alone: cli/RunVerb.cpp entered at 95.00 / 96.00
+# (store-create, then also prepare-thread, a test since fix round 1: the failing sides of fitting the loop's store;
+# the ratchet is the 98.26 / 98.00 of the rows below, which only oversize-object and store-create hold back),
+# cli/RunFailures.cpp at 98.91 / 87.50 and cli/ValueText.cpp at 97.54 / 92.50 (exhaustive-switch: the
+# fall-through after a switch whose every case returns, and the branch into it).
 
 # Rebased onto P11 (2026-12-01), the cross-module matcher learning declared subtypes; no line or branch a test took is
 # left untaken, and each lowering is named:
@@ -616,6 +819,30 @@
 # that never lands on a sampled combination twice, and a resolve() Require) among fewer branches. No branch lost its
 # coverage.
 #
+# src/isoline/compiler/x86_64/Registers.hpp's branch entry was lowered from 95.23 to 91.66 when conventionRow() began to
+# Require a convention of x86-64's (P6 Task 1), as Convention gained arm64's Aapcs64: its failing side ends the process,
+# which isoline_require_canary.convention-row-of-another-architecture runs in a subprocess, unrecorded. No line or branch a
+# test takes lost its coverage.
+#
+# src/isoline/compiler/arm64/BranchLayout.cpp's branch entry was lowered from 90.47 to 85.93 by P6 Task 15 (far branches
+# relaxed in the layout): the branches no run records are 9 of its 64, the failing sides of six Requires (lines 90 and
+# 183 are compound, two sides each): a label index past the bound labels or unbound, a relaxable row without a label
+# field (RelaxationTable's static_assert forbids it), a branch without its condition operand, far forms that disagree
+# with the observer's count, a body past 4 GiB (far beyond ITarget::codeLimit()) and a branch to a block left out of
+# the layout. Those that end the process do so in Contract.BranchLayout.conditionIsAnImmediate and
+# branchToABlockLeftOut, unrecorded. No line or branch a test takes lost its coverage.
+#
+# src/isoline/compiler/arm64/Selector.cpp's line entry was lowered from 95.32 to 94.91 by P6's final fix wave: its
+# earlier reason, the guard-page-address range, left with 683733fb7, and emitStackAddress() gained the outgoing area's
+# address past 16 MiB, the lines outgoing-past-16-mib marks (a call of some 2 Mi stack arguments, which no test
+# can afford to compile). Every other line is as covered as before; its branches rose to 84.43.
+#
+# P6's performance commits lowered two, by no line or branch a test takes:
+#   arm64/Expansion.cpp (lines 99.61 → 99.56): its uncovered lines are the same two marked ones
+#   (relaxable-without-label, self-copy-of-a-non-register), over fewer lines than the entry was set on;
+#   arm64/Lowering.cpp (branches 90.47 → 89.79): Writer::emitTrap()'s two Requires (a trap pseudo, room for the
+#   countdown operand), whose failing sides end the process, unrecorded; every other branch is taken.
+#
 # P5 Task 19's coverage repair lowered entries without a covered line or branch lost; each lowered line is a marked one
 # (an exclusion above), each lowered branch the untaken side of a check no compiled module fails:
 # - lines: Guards.hpp (clamp-reach-without-case), ConstantFolding.cpp, Lowering.cpp and Selector.cpp (the ISOLINE_INVARIANT
@@ -652,7 +879,235 @@
 # test can take is taken. bestExecutionEngine()'s interpreter fallback, unreachable on a host with a backend, is now the pure
 # engines::bestExecutionEngineFor(), tested of both hosts. Raised by the same run: api/ExecutionEngines.cpp branches 91.83 to
 # 94.11, api/Store.cpp lines 99.84 to 100.00.
+#
+# src/isoline/runtime/ReservedMemoryAllocator.cpp entered at 91.66 % of branches (22 of 24, P7 Task 9): its two uncovered branches
+# are the failing sides of its constructor's precondition and of commit()'s invariant (the canary's reserved-allocator-* and
+# reserved-memory-* cases take them, each in a process of its own); its uncovered lines are the bad-alloc exclusion.
+#
+# src/isoline/platform/FaultInterceptionPosix.cpp's branch entry was lowered from 82.60 to 81.25 by P7 Task 13's second fix
+# round: install() now adopts the disposition sigaction swapped out when it differs from the one read (concurrent-sigaction),
+# a branch only another thread's sigaction between the two calls takes. No line or branch a test takes lost its coverage.
+#
+# P7 Task 14's fix round lowered src/isoline/execution/FaultHandler.cpp (lines 100.00 to 91.07, branches 100.00 to 85.00)
+# without a covered line or branch lost: its fork-child reset, which runs only in a forked child that ends by _exit, the
+# refused pthread_atfork, and the no-host-target refusal an x86-64 run cannot take (each an exclusion below).
+#
+# P7 Task 15 lowered src/isoline/api/Engine.cpp (lines 100.00 to 98.14, branches 86.66 to 81.96) without a covered line or
+# branch lost: guard mode's construction Requires, whose failing sides end their contract case's process before it writes a
+# profile, and prepareThread()'s out-of-memory catch.
+#
+# P7 Task 15 fix round and Task 16 lowered src/isoline/execution/AlternateSignalStack.cpp (branches 86.20 to 80.95),
+# src/isoline/execution/CompiledExecutor.cpp (branches 80.64 to 79.61) and src/isoline/platform/AlternateStackPosix.cpp
+# (lines 100.00 to 95.65, branches 80.00 to 71.42). The new uncovered branches are the failing sides of preconditions
+# (create() requiring both seams and power-of-two pages, the executor requiring the store's layout and guard-page code
+# relying on it, and Compiler.cpp's (branches 90.00 to 88.67) trap exit bound by every target), each held by its contract
+# case or by every compile, whose failing side ends the process before it writes a profile; and the refusals of
+# sigaltstack that no thread outside its own signal handler can provoke (sigaltstack-query-refused,
+# sigaltstack-disable-refused). No line or branch lost its coverage.
+#
+# Rebased onto master d2108392 (P5's compiler): the merged tree is neither branch's, so every file both changed is set to
+# what the merged tree measures, not the higher of the two floors. At or above master's floor: api/ExecutionEngines.cpp
+# (branches 94.64, master 91.83), api/Store.cpp (95.33, master's), compiler/Compiler.cpp (99.30 / 86.41, master 99.13 /
+# 86.15; its uncovered lines are module-code-past-offsets, now checkModuleCap()'s alone), x86_64/Lowering.cpp (lines
+# 99.55), execution/CompiledModuleCode.cpp (67.94, master 60.00), runtime/Instantiate.cpp (92.15, master 91.94). Below
+# master's, each where P7 added what no profile can cover: x86_64/Lowering.cpp's branches (91.42, master 91.47) and
+# x86_64/Selector.cpp's (99.15 / 91.93, master 99.18 / 92.05), the guard-page paths' preconditions and Selector's
+# address-without-definition line; runtime/Store.cpp's branches (82.35, master 82.50), the failing sides of the guard-
+# page layout's two Requires (well-formed at construction, provided after every grow), which only a contract case
+# reaches, and it writes no profile. P7's own: execution/CodeRegistry.cpp (branches 86.66: the self-move guard and the
+# failing sides of its Requires; P7's 87.75 counted another branch set), platform/ShadowStackStatusLinux.cpp (lines
+# 97.10: its four marked lines, which the raw percentage counts as uncovered; branches 71.01).
+#
+# P7 Task 19 (2026-12-03) lowered src/isoline/compiler/x86_64/Lowering.cpp's branches from 91.42 to 90.90 and
+# src/isoline/compiler/x86_64/Selector.cpp's from 91.93 to 91.82. Every uncovered branch on a line Task 19 changed is
+# the failing side of a Require, which ends the process before it writes a profile: the index clamp's offset bound in
+# checkMemoryIndex32(), clampAddress32() and unguardedAddress32(), clampAddress32()'s dominating index and Selector's
+# dominating guard of a clampAddress (the verifier holds both: checkFaultingGuard()'s IndexSelect::Dominating check),
+# and the encoder's countdown register of a faulting access being physical (an allocated function names no virtual
+# register).
+#
+# P7 Task 3's fix round set src/isoline/execution/PlatformCodeMemory.cpp (a file of Task 3's) from 88.65 to 87.61 in
+# branches: the failing sides of the two Requires of the pages' owner (adopted once; asked for its pages only once
+# adopted), which only a malformed SealStepTable row could reach, and SealStepTable's static_assert (isWellFormed())
+# refuses every such row at compile time, so neither seal() nor a contract case can take them. No line or branch lost
+# its coverage.
+#
+# P7's final review (Task 20) measured the four entries the rebase onto master f55d3cea0 had resolved to the lower side
+# of each conflict rather than measured: src/isoline/api/Store.cpp back to 100.00 lines (branches 95.23, master's),
+# compiler/intermediate/Verifier.cpp to 99.76 / 96.28 (master 99.74 / 96.18) and compiler/machine/CodeBuffer.cpp to
+# 78.22 branches (master 77.90; the merged tree measures above Task 4's 75.45 above, which the conflict kept).
+# compiler/CompileConfig.hpp stays below master's 100.00 in branches, at 85.71 (6 of 7): P7 gave its
+# constructor a Require (a layout exactly in guard mode, well-formed there), whose failing side only
+# Contract.CompileConfig.explicitModeHasNoLayout takes, ending its process before it writes a profile.
+# The final review's Engine::Engine() check that a guard-mode handler reads the host target's registers lowered
+# src/isoline/api/Engine.cpp's branches from 85.33 to 82.75 (72 of 87): its failing side, which only
+# Contract.Engine.faultHandlerReadsTheHostTargetsRegisters takes, in a process that writes no profile, and the
+# no-backend side of its condition, which the x86-64 coverage host never takes. No line or branch lost its coverage.
+#
+# Lowered with P8 Task 1 (one complete, engine-free EngineIdentity), by branches that moved out, none that lost
+# its coverage: src/isoline/api/Engine.cpp's branches from 82.75 to 78.26 (54 of 69), since EngineConfig::identity()'s
+# fully covered row/lowered/compiled conditions moved to api/IdentityOf.cpp (100.00), leaving the same uncovered
+# failing sides of the Requires and invariants over fewer branches; src/isoline/runtime/MemoryLayout.cpp's from 70.83
+# to 70.27 (26 of 37), since layoutOf() moved to runtime/MemoryLayoutTable.cpp, its precondition failing sides with it.
+# Lowered with P8 Task 3 (the cache keys), by lines that moved out, none that lost its coverage:
+# src/isoline/api/Engine.cpp's lines from 98.74 to 98.70 (152 of 154): EngineConfig::identity() now hands its inputs to
+# identityOf(), so the same two excluded prepare-out-of-memory lines stand over five fewer executable lines.
+# Lowered with P21 Task 7 (shared linear memories), each by hand, no line or branch losing its coverage:
+# - src/isoline/runtime/Instantiate.cpp, lines 100.00 to 97.71 (427 of 437) and branches 91.94 to 91.39 (138 of 151): an
+#   active data segment into a shared memory, copyToShared() and its side of initializeMemories()'s choice (marker
+#   shared-data-segment): no module with a shared memory validates until P21 Task 9 lifts validate::UnrunnableProposals.
+# - src/isoline/api/Store.cpp, branches from master's 95.23 to 95.19 (218 of 229, measured with P21 Task 14): the failing
+#   side of defineMemory()'s new precondition (an unshared type, :539), which only Contract.Store.defineMemoryRefusesShared
+#   takes, ending its process before the profile is written. Every other untaken branch is one master's entry already
+#   accepts: the failing sides of the constructor's two Requires (:236, :239), of bindForwarder()'s (:1042), of two
+#   preconditions (:472, :804) and an invariant (:788), and the out-of-range sides of entityTypeOf()'s and its sibling's
+#   switches (:829, :847).
+# - src/isoline/runtime/Store.cpp, branches from master's 82.35 to 82.08 (252 of 307), measured on the rebased branch,
+#   and to 82.01 (269 of 328) as P21 Task 14 measured the integrated branch, line numbers as of that run:
+#   P21's lines add the failing sides of its new Requires and preconditions (the unshared MemoryInstance constructor's
+#   unshared type, :231; grow()'s storage not null, :236; the shared constructor's memory not null, :281; the store's
+#   rounding mode and shared allocator given, :299; importSharedMemory()'s memory not null, :512), which end the
+#   process, and the null side of the shared MemoryInstance constructor's ternary over its memory (:277), which only a
+#   null memory takes and which that constructor's Require then refuses. Every other untaken branch is on master's
+#   lines: the failing side of a Require, precondition or invariant, or one of three sides that are no contract check,
+#   the poll observer refusing mid-sweep (:619), a sweep meeting an unmarked slot already free (:722), and one of the two
+#   type checks a forwarder makes before it binds (:937). addSharedMemory()'s second clamp, which keeps the first
+#   clamp's note, is covered by Store.firstSharedMaximumClampIsKept.
+# runtime/SharedLinearMemory.cpp and SharedLinearMemory.hpp entered with Task 7 (their reservation files gave way to
+# ReservedSharedMemoryAllocator.cpp, over IVirtualMemory, in Task 18); their uncovered lines are the bad-alloc markers
+# below, their uncovered branches the failing sides of their preconditions and of host refusals.
+# Lowered with P21 Task 8 (waiters), by hand, no line or branch losing its coverage:
+# - src/isoline/runtime/Store.cpp, branches 82.08 to 82.05 (256 of 312): the store's wait environment adds the failing
+#   side of checkedWaitEnvironment()'s precondition (:209), which the member-initializer list runs before the
+#   Interrupter takes its wake, taken only by a null environment, which ends the process. Store::atomicWait()'s two
+#   policies are both taken (Wait.trapPolicyTraps and every other Wait case).
+# runtime/Waiting.cpp, Waiting.hpp, WaiterTable.cpp, WaiterTable.hpp, WaitingLinux.cpp, WaitingPosix.cpp and
+# api/InterruptWake.hpp entered with Task 8; their uncovered lines are the bad-alloc and host-refusal markers below, their
+# uncovered branches the failing sides of their preconditions, the host refusals, and the fcntl() calls' short circuits.
+# Raised with P21 Task 9 (the reference interpreter runs threads), now that a module with a shared memory validates:
+# runtime/Instantiate.cpp, lines 97.71 to 100.00 and branches 91.39 to 92.05, Task 7's shared-data-segment lines covered
+# by the threads spec suite; reference/ReferenceInterpreter.cpp, 98.64 to 98.89 and 94.18 to 94.61. reference/Atomics.cpp
+# and runtime/AtomicTrapOrder.hpp entered with Task 9. Atomics.cpp's uncovered line is the exhaustive-switch marker, and
+# its uncovered branch is that switch's no-case side (isoline_test alone and the merged report agree). Its branches were
+# raised from 95.45 to 97.72 with Task 9's fix round: ReferenceAtomics.addressPastTheEndTraps takes the bounds check's
+# effective-past-the-end side, which no test reached before; the overflow side was already taken, by
+# ReferenceAtomics.memory64EffectiveAddressWraps. runtime/Segment.hpp rose to 98.97 and 100.00 with
+# Segment.copySharedBytesOverlapping; cli/Verbs.cpp's lines rose to 97.30, as the fix round's run measured.
+# Lowered with P21 Task 10's fix round (shared memories between stores, the engine's wait slice), by hand, no branch
+# losing its coverage: src/isoline/api/Engine.cpp, branches 85.71 to 84.21 (32 of 38). The constructor's new precondition
+# that its wait slice is positive (:66) adds one uncovered branch, its failing side, which runs only in the [.contract]
+# death case Contract.Engine.waitInterruptSliceIsPositive, a subprocess the profile does not record. api/SharedMemory.cpp
+# and SharedMemory.hpp entered with Task 10; SharedMemory.cpp's one uncovered branch is the failing side of its
+# constructor's precondition (:88), taken only by a null memory, which ends the process; neither caller passes one.
+# src/isoline/reference/ReferenceInterpreter.cpp's line entry was lowered from 98.89 to 98.88 with P21 Task 12, when the
+# atomic checks and accesses moved from reference/Atomics.cpp into runtime/AtomicExecution.cpp for both engines and took
+# covered lines of the file with them (887 of 897 now): every line it leaves uncovered is one of its four exclude markers.
+# Lowered with P21's coverage fix round (the PR's coverage gate), by hand, every uncovered line marked and no branch losing
+# its coverage:
+# - src/isoline/runtime/AtomicExecution.cpp, branches 97.82 to 92.68 (38 of 41): the inline atomics (P21a) moved
+#   checkAtomicAddress()'s switch over every AtomicCheck, and its covered branches, into runtime/AtomicKernels.hpp
+#   (firstFailedAtomicCheck(), its exhaustive-switch exclusion with it). The three left uncovered are the failing
+#   sides of preconditions: the row is one of AtomicAccessTable's (:136), and a byte access of no scalar width is a
+#   v128's (:154, :169), which only Contract.AtomicExecution.accessOfATableRow, readSharedBytesOfAnAccessWidth and
+#   writeSharedBytesOfAnAccessWidth reach, death subprocesses the profile does not record.
+# - src/isoline/runtime/Waiting.cpp, branches 92.00 to 89.28 (25 of 28): ParkWakeWaiter::park()'s invariant that no
+#   other agent parks on the same waiter (A1-I1), its failing side taken only by Contract.Wait.oneParkerPerSeam, a
+#   death subprocess the profile does not record: one waiter belongs to one agent.
+# - src/isoline/runtime/WaiterTable.cpp, branches 91.89 to 90.00 (36 of 40): the waiter count admits by a compare-
+#   exchange (A1-M3), and its failing side, a retry after another agent moved the count between the load and the
+#   exchange, is a race no test can time; both sides of the limit test are taken (Wait.waiterLimit*).
+# - src/isoline/validate/Validator.cpp, branches 98.12 to 97.94 (525 of 536): validateModule()'s Require that its
+#   unrunnable set is within UnrunnableProposals (B-M6), whose failing side only Contract.Validator.
+#   unrunnableWithinTheDefault reaches, a death subprocess the profile does not record.
+# - src/isoline/component/binary/Encoder.cpp, branches 85.76 to 85.66 (233 of 272): ComponentEncoder::limits() takes
+#   its flag byte from the core module's LimitsFlagTable row (B-I2, binary/Encodings.hpp, which entered at 100.00),
+#   so two covered branches of its flag tests left the file (274 to 272); the 39 uncovered ones are the ones they were.
+# binary/Encodings.hpp, interpreter/InlineAtomics.def, reference/Atomics.cpp, runtime/AtomicKernels.hpp and
+# runtime/InterruptWake.hpp (moved from api/, A1-M5) entered with the same round. Atomics.cpp's and AtomicKernels.hpp's
+# uncovered line is each one's exhaustive-switch marker; their uncovered branches are those switches' no-case sides,
+# the failing sides of their preconditions, and reference/Atomics.cpp's compare-exchange retry (:93, `seen ==
+# observed` false: another agent wrote the cell between the read and the exchange), a race no test can time.
+#
+# P21 Task 17 (arm64 atomics) lowered three arm64 entries; no line or branch lost its coverage, the marked and
+# unreachable ones grew:
+# - src/isoline/compiler/arm64/LoweringFrame.cpp, lines 97.83 to 97.22, branches 83.85 to 82.71: poll()'s
+#   stored form (uncovered(stored-poll-only-at-entry)) gained its charge test, and expand()'s frame-free
+#   case list (uncovered(frame-free-pseudo)) the two LL/SC pseudo-instructions.
+# - src/isoline/compiler/arm64/Selector.cpp, lines 94.91 to 94.67, branches 84.43 to 84.13: emitFlags()'s
+#   marked non-comparison range lists the seven atomic EmitterKinds.
+# - src/isoline/compiler/arm64/EncodingSamples.cpp, branches 95.69 to 95.41: the sample generator's new
+#   fields (Status, Comparand, the base-only address form) take only the sides their rows ask for.
+#
+# P21 Task 18 (compiled threads) lowered src/isoline/interpreter/Operations.hpp's branch entry from 92.68 to 92.50 (74
+# of 80), by hand, no branch losing its coverage: llvm-cov counts a template by its best instantiation, and two covered
+# branches of one left the file with Tasks 15 and 16, while the same six stay uncovered. Each is the true side of a
+# condition in a constexpr initializer, which no instantiation evaluates at run time, so its true counter is never
+# incremented (the false side is the entry count): accessMemory()'s Addressing (:821) and Added (:825),
+# tableOperation()'s IndexOperand (:1195), fusedBranch()'s Loop (:1218), and specialOperation()'s GlobalGet64 (:1788)
+# and Select64 (:1834) widths. translation/Atomics.cpp and Atomics.hpp, x86_64/LoweringAtomics.cpp,
+# runtime/AtomicExecution.hpp and runtime/ReservedSharedMemoryAllocator.cpp entered with Task 18
+# (ReservedSharedMemoryAllocator.hpp holds no executable line); their uncovered lines are the
+# atomic-operation-without-case and bad-alloc markers, and their uncovered branches the failing sides of preconditions,
+# Requires and invariants. FeatureSupport.cpp's position-feature-compiled exclusion left with its marker: threads
+# compiled, checkPosition()'s success is taken.
+#
+# P21b Task 20 lowered src/isoline/api/Store.cpp's branch entry from 96.00 to 95.90 (234 of 244), by hand, no branch
+# losing its coverage: lacksObserverPolls() moved to api/ExecutionEngines.cpp (engines::lacksObserverPolls(), which the
+# spec runner refuses by too), taking six covered branches with it, while the same ten stay uncovered: the failing sides
+# of Requires, preconditions and an invariant, and two switches' tails. ExecutionEngines.cpp's branches rose with them,
+# 95.58 to 95.94. runtime/WaiterTable.cpp measured 92.50 in the same run and stays at 90.00: its branches follow which
+# side of a wait/notify race a thread lands on, so a higher floor would be a flaky one.
+#
+# P5b Task 10 (#82) hoisted the fast interpreter's unwind count into runtime::UnwindItems (runtime/Unwinding.cpp,
+# shared with the compiled unwinder), which entered at 100.00 100.00; runtime/Unwinding.hpp and compiler/StackMaps.hpp
+# (the compiled exception records) entered at 100.00 with no branches. src/isoline/interpreter/Interpreter.cpp's branch
+# entry was lowered from 92.22 to 92.11 (257 of 279): the four covered branches of its unwind loop (the poll loop and
+# its trap test) left the file with it (283 to 279), and its 22 uncovered ones are the ones they were.
+#
+# The coverage catch-up of 2026-12-11 (runs 48695411437 and 48711087266): #117, #119, #146, #156, #173 and #175 merged without the
+# ratchet. Their new files entered at what the run measures: execution/CompiledCodeIndex.cpp, CompiledCodeIndex.hpp,
+# CompiledRoots.cpp, FrameWalker.cpp, ReturnAddressPortable.cpp and Unwinder.cpp (#173, the compiled unwinder), whose
+# uncovered branches are their preconditions' and invariants' failing sides once CompiledCodeIndex.codePartOfEachLayout
+# took codePartOf()'s every layout (the pad, a Windows unwind table, a module without adapters);
+# numerics/RelaxedResults.cpp and RelaxedResults.hpp (#146). The uncovered lines they left were covered where a test could reach them (the tables'
+# compile-time checks, now run at run time; unwind()'s traps inside a try_table; a host's exception unwound through
+# compiled frames), the encoding samples' duplicated [base] block was dead and went, and the Resume after a catch in a
+# compiled frame is the exclusion resume-before-exception-handling. Lowered, no line or branch a test takes lost:
+# - compiler/Compiler.cpp, branches 86.36 to 85.84: its 10 uncovered are the failing sides of its Requires, refusalOf()
+#   of an arena that recorded no refusal, module-code-past-offsets' side, and the no-row side of the loop register
+#   budget's choice, which every host's target has a row for.
+# - compiler/CompilerFeatureTable.hpp, branches 100.00 to 97.05: lowersAsSupported()'s switch (#175) over every
+#   CompilerSupport, whose no-case side is never taken. plannedFeatures()' bound, which keeps out a row of a later plan
+#   not compiled yet (none in today's table), is plannedFeaturesOf() of it, which
+#   FeatureSupport.plannedFeaturesKeepOutALaterPlan drives on such rows.
+# - compiler/FrameDescription.hpp, branches 100.00 to 92.85: frameBodyBytes() (#173) switches over every StackEffect,
+#   and its no-case side is never taken.
+# - compiler/arm64/Encoder.hpp, branches 94.08 to 93.46: rowsAreWellFormed() and rowsDecodeUnambiguously() (#119), now
+#   run at run time, add the failing sides of a row at another index or ill-formed, which the static_asserts keep out of
+#   the table; the rest are the no-case sides of switches over every enumerator and operands no row combines.
+# - compiler/arm64/EncodingSamples.cpp, branches 95.41 to 94.92, and arm64/Immediates.cpp, branches 95.31 to 94.69:
+#   #119's NEON samples and vector modified immediates add Requires and switches over every enumerator, whose failing
+#   and no-case sides no valid table takes; and encodeVectorModifiedImmediate()'s end() test, which a table ending in
+#   all ones never meets.
+# - compiler/arm64/Selector.cpp, lines 94.64 to 94.42 and branches 84.02 to 83.81, compiler/x86_64/Disassembler.cpp,
+#   lines 99.14 to 98.92, and x86_64/Encoder.cpp, lines 99.38 to 99.14: every uncovered line of each is a listed
+#   exclusion's (#117 added is4-unnamed and field-without-case without lowering the entries).
+# - execution/RuntimeStubs.cpp, branches 92.30 to 90.21: unwound() (#173), its precondition that the record has a code
+#   index and its Resume side (resume-before-exception-handling); and the failing sides of the Throw and
+#   ThrowReference stubs' invariants, that the tag's params fit the scratch (:823) and that the exnref names a live
+#   exception (:854).
+#
+# P5b Tasks 11 and 12 (#196) added compiler/StackMaps.cpp, compiler/StackMapBuilder.hpp and
+# compiler/translation/ExceptionTranslation.cpp/.hpp. They entered at a provisional 95.00 lines and 85.00 branches,
+# set on macOS where no coverage run was made; the first Linux coverage run raises them to what it measures
+# (`coverage-check.py --update`).
+#
 
+# Merging origin/master into P20 (GC) took, for each file both sides changed, the lower of the two sides' line and
+# branch entries (40 files, among them api/Store.cpp, runtime/Store.cpp/.hpp, runtime/HostCall.cpp, execution/RuntimeStubs.cpp,
+# execution/CompiledExecutor.cpp, compiler/FeatureSupport.cpp, validate/Subtyping.hpp): a floor, not a measurement, until the
+# coverage lane's next run raises them with --update.
+#
 # Lowered by P20 Task 5 (GC validation and struct/array nulls), with no line or branch that was covered left uncovered;
 # each new untaken branch is named:
 # - src/isoline/binary/Module.hpp, branches 75.92 to 73.21 (41 of 56): funcType() Requires that its index names a type and
@@ -724,45 +1179,105 @@
 # invariant that a host accessor's unpolled completion of a paused collection succeeds; and
 # garbagecollection/NullCollector.cpp lines 100.00 to 96.29, by the null-collector-forward exclusion.
 
+exclude src/isoline/api/Engine.cpp prepare-out-of-memory std::bad_alloc while prepareThread() allocates the token or the registry's entry: no test makes the heap refuse those few bytes
 exclude src/isoline/c/Error.cpp immortal-error-lifetime the immortal error's holder: constinit, so its constructor runs at compile time, and its destructor, which destroys nothing, runs at exit after the profile is written
+exclude src/isoline/cli/EngineChoice.cpp exhaustive-switch describe()'s fall-through after a switch whose every case returns; -Wswitch makes a new FaultHandlerError without a case a build error
+exclude src/isoline/cli/EngineChoice.cpp unreachable the end of failureOf() after a switch whose every case returns; -Wswitch makes a new EngineChoiceError without a case a build error
 exclude src/isoline/cli/FileAccess.cpp non-utf8-path a path that core::pathFromUtf8 refuses: only Windows refuses one (text that is not UTF-8), and the coverage run is Linux's; SystemFileAccess.files covers it under wine
+exclude src/isoline/cli/RunFailures.cpp exhaustive-switch storeReason()'s fall-through after a switch whose every case returns; -Wswitch makes a new StoreError without a case a build error
+exclude src/isoline/cli/RunVerb.cpp load-refused-after-compile the engine refused the object it had just sealed from its own payload: the key binds build, identity and module, so only the environment can refuse it now (code memory that cannot be made at load, address space gone), and `run` builds the engine's configuration itself, with no code-memory seam a test could refuse through; the failure is returned as the module's own and nothing is stored (Run.aHitTheEngineRefusesIsReplaced covers the hit side, where the same refusal is a miss)
+exclude src/isoline/cli/RunVerb.cpp oversize-object a payload past every reader's limit (the default's 256 MiB, ObjectLimits::maxObjectBytes, which widestOf() keeps whatever a test configures) compiled again for this run alone: it needs a module whose object exceeds 256 MiB, which no test can build in reasonable time; the double compile is isoline#59; Cache.canSealWhatSomeReaderWouldAccept covers the decision itself
+exclude src/isoline/cli/RunVerb.cpp store-create Store::create() refused a store fitted to the loop thread: the loop thread's stack is the process's main or a default-sized one, which the tool's limits fit, and the engine was chosen for this host; RunFailures_test covers the wording of every StoreError
+exclude src/isoline/cli/ValueText.cpp exhaustive-switch the fall-through after a switch whose every case returns (literalRefusal()'s literal errors, referenceText()'s reference kinds, parseArgument()'s value kinds); -Wswitch makes a new enumerator without a case a build error
 exclude src/isoline/cli/Verbs.cpp component-load-after-validation componentLoadFailure()'s one branch for what is neither a validation nor a decode error: the component's core modules validated in the engine that loads them, so only the host's memory or another engine's modules, which the tool never makes, could refuse it
-exclude src/isoline/compiler/Compiler.cpp module-code-past-offsets checkCap() of a module whose code outgrew what CompiledCode's 32-bit offsets address: every function is capped at artifactBytesCeiling first, so a test would need 64 functions at the 64 MiB ceiling, 4 GiB of code
+exclude src/isoline/compiler/Compiler.cpp module-code-past-offsets checkModuleCap() of a module whose code outgrew what CompiledCode's 32-bit offsets address: every function is capped at artifactBytesCeiling first, so a test would need 64 functions at the 64 MiB ceiling, 4 GiB of code
+exclude src/isoline/cli/main.cpp no-native-file-system core::fs::makeNativeDescriptorFileSystem() refused: on Windows when the process token cannot be read (OpenProcessToken, GetTokenInformation), which no test can make the host refuse; elsewhere only options of a maxReadChunk of 0, which the defaults are not
+exclude src/isoline/cli/main.cpp working-directory-gone std::filesystem::current_path() refused: only a process whose working directory was removed, which the composition root cannot be driven through in-process; ToolCache.honoursCacheDirectory covers the none it yields, and the asan binary was run from a removed directory by hand
+exclude src/isoline/cli/main.cpp world-construction-throws the construction of the tool's world threw (the event loop's descriptors under a descriptor limit, the blocking executor's thread, an allocation): the composition root cannot be driven through in-process, and no test can make the host refuse; the guard maps it to the exit band's internal error, as IsolineApp::run does for an exception of its own (IsolineApp.exceptionsAreReported covers failureOfCurrentException's mapping); by hand, the asan binary under `ulimit -n 4` ended with the internal error and exit 125, no SIGABRT (`ulimit -n 3` does not start: the dynamic loader fails before main, exit 127)
+exclude src/isoline/compiler/Compiler.cpp stack-map-slots-refused-in-translation placeFunction()'s refusal of a function whose stack-map slots pass maxStackMapSlots: translation refused it first, as it listed the roots (withinStackMapSlotCap(), one slot per root of each safepoint), and neither the passes nor selection add a safepoint or a root; the check is a backstop against a defect there, as checkPools() is translation's
 exclude src/isoline/compiler/FeatureSupport.cpp extern-kind-without-case checkImport() of an ExternKind without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/compiler/FeatureSupport.cpp position-feature-compiled checkPosition() of a position whose feature is compiled: the only Position, a tag, needs exception handling, which is deferred to P5b, so every check refuses
+exclude src/isoline/compiler/arm64/Encoder.cpp role-without-case placeOperand() of an OperandRole without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/arm64/Encoder.hpp role-without-case fits() of an OperandRole without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/arm64/Encoder.hpp width-without-case operandWidthOf() of a RowWidth without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/arm64/EncodingSamples.cpp alias-without-case aliasText() of a PrintedAlias without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/arm64/EncodingSamples.cpp no-such-field immediateIn() of a field the row has no operand in (its Require): its callers ask of the fields their row's PrintedAlias column or tbz's view names, which every such row has
+exclude src/isoline/compiler/arm64/EncodingSamples.cpp role-without-case valuesOf() and operandText() of an OperandRole without a case: each switch names every enumerator, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/arm64/Expansion.cpp a-move-names-registers RegisterCopies::copyOf() of an orr with the zero register that names no general register: selection emits such a move only between virtual registers, each allocated one of x0 to x30, or from x27 or x28
+exclude src/isoline/compiler/arm64/Expansion.cpp no-write-back-in-a-body RegisterCopies::emitted() of an access that writes its base back: only the frame's and the trampolines' code holds one, emitted through the assembler, never a selected instruction; kept, for a selection row that named one would otherwise leave a stale equality behind
+exclude src/isoline/compiler/arm64/Expansion.cpp relaxable-without-label targetOf() of a relaxable branch without a LabelOperand (its Require): RelaxationTable's static_assert holds it to the rows of a label field, and the encoder refuses a non-label operand there
+exclude src/isoline/compiler/arm64/Expansion.cpp self-copy-of-a-non-register isSelfCopy() of an operand that is no register: it reads only fmov's and orr's register slots, every one of which a row's operand fills with a register
+exclude src/isoline/compiler/arm64/Hardening.cpp target-without-case branchOf() of an IndirectTarget without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/arm64/LoweringFrame.cpp entry-opens-every-function FunctionLowering's constructor of a machine function without blocks, or whose first instruction is no Pseudo::Entry (whose fourth operand gives the incoming stack bytes): the selector opens every function it selects with its Entry, block 0's first instruction
+exclude src/isoline/compiler/arm64/LoweringFrame.cpp enumeration-exhausted entersWithCode() of a BlockEntry without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/arm64/LoweringFrame.cpp frame-free-pseudo expand() of MoveConstant or AllocateStack (its Require): emitBody() expands the frame-free pseudo-instructions itself and hands the lowering only the others
+exclude src/isoline/compiler/arm64/LoweringFrame.cpp offset-of-no-bytes offsetRegister() of no bytes, a copy into another register: moveStackPointer() moves nothing for none, and every other caller passes a positive offset (a tail call's outgoing area, moved only where it has stack arguments; the frame's total, at least its 16-byte record; a tail call's result past a word's reach, or a V128's at a non-zero offset)
+exclude src/isoline/compiler/arm64/LoweringFrame.cpp stored-poll-only-at-entry poll() of a PollStored, which has no registers (pollSiteOperand()'s first case), away from the function's entry: the translator emits PollStored only as the FunctionEntry poll, which the prologue runs
+exclude src/isoline/compiler/arm64/LoweringFrame.cpp value-kind-without-case typeOf() of a ValueKind without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one a build error
+exclude src/isoline/compiler/arm64/Selector.cpp argument-register-of-another-row a call argument's location outside its convention row (its Require): the assignment is computed from that same row
+exclude src/isoline/compiler/arm64/Selector.cpp countdown-rule-without-case endsTrapCountdown() of a CountdownRule without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/arm64/Selector.cpp flags-of-a-non-comparison emitFlags() of a row that is no comparison (its Require): only a folded comparison reaches it, and every pattern that folds one takes it by its baseline row's comparison kind
+exclude src/isoline/compiler/arm64/Selector.cpp every-noted-limit-is-made boundLessMade() of a bound without the limit asked for: noteBoundSizes() notes the size of every index-clamped check before selection, and the bound's definition, which dominates the check, makes a limit per size noted
+exclude src/isoline/compiler/arm64/Selector.cpp leave-frame-ends-no-block directTailCallAfter() of a leaveFrame its block's last instruction: a block ends in its terminator, which a leaveFrame is not (the translation emits each right before its return or return_call)
+exclude src/isoline/compiler/arm64/Selector.cpp no-baseline-row rowFor() of an operation none of whose rows matches (its Require): isSelectionTableComplete() holds every operation with rows to a last baseline row, which needs no feature and matches Any
+exclude src/isoline/compiler/arm64/Selector.cpp no-unlowered-row-on-arm64 emit()'s refusal of an Unlowered row: arm64's SelectionTable has none since P5b Task 15 lowered exception handling's throw, throw_ref and caught_value (Task 7 lowered the tail-call terminators), and the kind stays for a feature a later task stages on x86-64 first
+exclude src/isoline/compiler/arm64/Selector.cpp outgoing-past-16-mib emitStackAddress() of an outgoing-area slot past 16 MiB: a call of some 2 Mi stack arguments or results, past raised DecodeLimits, which no test can afford to compile (the frame and slot paths past 16 MiB are tested: Arm64Frame.allocatesPastTwentyFourBits)
+exclude src/isoline/compiler/arm64/Selector.cpp pad-not-alone appendExceptionEdges()'s split of a landing pad that other edges enter: the IR verifier refuses an exception edge to a block of more than one predecessor (PadNotAlone), and ControlFlow's threading never redirects a safepoint's edges
+exclude src/isoline/compiler/arm64/Selector.cpp pattern-without-case matches() of a Pattern without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/arm64/Selector.cpp result-register-of-another-row a call result's location outside the internal row (its Require): the assignment is computed from that same row
+exclude src/isoline/compiler/arm64/Selector.cpp shifted-register-row-without-root matches() of a RhsShiftedRegister row whose root ShiftedRegisterRootTable lacks: a static_assert over SelectionTable holds every such row's root to one
+exclude src/isoline/compiler/arm64/Selector.cpp single-edge-cycle liveCountdownAt()'s and isKnownNonNull()'s walks once around a cycle of single-predecessor blocks: a path from the entry into a cycle enters it at a block of two predecessors, so no reachable block lies on such a cycle
+exclude src/isoline/compiler/arm64/Selector.cpp splat-operand-row-without-root splatOperandOf() of an operation SplatOperandTable lacks: a static_assert over SelectionTable holds every SplatOperand row's root to one
+exclude src/isoline/compiler/arm64/Selector.cpp store-of-another-context-value liveCountdownAt() past a storeContext of a context value other than the step countdown: none other is writable (the IR verifier's checkRow() refuses a store of a read-only one)
+exclude src/isoline/compiler/arm64/Selector.cpp stored-poll-only-at-entry liveCountdownAt() of a pollStored other than the entry block's first instruction: the translator emits PollStored only as the FunctionEntry poll, which opens the entry block
+exclude src/isoline/compiler/arm64/Selector.cpp tail-countdown-unstored liveCountdownAt() reaching a poll's countdown (CountdownRule::Changes) before a store, a reload or a call of it: it walks back from a return_call, at which the IR verifier holds the countdown stored (CountdownNotStored), and a poll leaves it unstored, so a store, a reload or a call lies between
+exclude src/isoline/compiler/arm64/Selector.cpp unguarded-pointer pointerBiasOf() of a pointer no guard defines (its Require): the IR verifier holds every load's and store's pointer to come from checkMemory or inBoundsAddress through guardAddress alone (GuardedUseTable)
+exclude src/isoline/compiler/arm64/Selector.cpp unlowered-refused-before-emission emitRow() of an Unlowered row (its Require): emit() refuses such a row UnsupportedFeature before emitRow(); arm64 has no such row since P5b Task 15
+exclude src/isoline/compiler/arm64/Selector.cpp view-load-ends-no-block viewLoadPairedWith() of a load its block's last instruction: a block ends in its terminator, which a loadContext is not
 exclude src/isoline/compiler/intermediate/Guards.hpp clamp-reach-without-case memoryClampOf()'s reach of a ClampReach without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
 exclude src/isoline/compiler/intermediate/Operation.hpp result-rule-without-case fixedTypeOf() of a ResultRule without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
 exclude src/isoline/compiler/intermediate/Verifier.cpp guard-scope-without-case scopeFieldOf() of a GuardScope without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
 exclude src/isoline/compiler/intermediate/Verifier.cpp immediate-values-without-case fits() of an ImmediateValues without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
 exclude src/isoline/compiler/machine/CallingConvention.cpp type-without-register-class registerClassOf() of an intermediate::Type without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
 exclude src/isoline/compiler/machine/ConstantDivision.hpp division-kind-without-case quotientOf() of an UnsignedDivisionKind without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/compiler/optimization/ConstantFolding.cpp constant-of-a-non-numeric-type constantOperationOf() of a Ref or Pointer result: isFoldable() admits numeric results only (its Require), so folding never asks for a constant of another type
+exclude src/isoline/compiler/machine/ShadowStackSamples.cpp shadow-stack-row-malformed a ShadowStackTable row whose encoding does not match its text: the row's static_asserts and ShadowStack.gcsRowMatchesTheOracle exclude it
+exclude src/isoline/compiler/optimization/ConstantFolding.cpp vector-fold-of-another-shape a vector fold of a SimdShape no generated row has (None, ExtractLane, ReplaceLane), or a kernel fold of a splat's: SimdOperations.def generates rows of instructions without an immediate only, whose shapes are the five kernels' and Splat, and vectorFoldOf() makes no fold of a splat
+exclude src/isoline/compiler/optimization/ConstantFolding.cpp vector-fold-without-case VectorFold::evaluate() of a VectorFoldKind without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one a build error
 exclude src/isoline/compiler/optimization/DeadCode.cpp value-neither-defined-nor-a-parameter needDefinitionOf() of a value no instruction defines and no block takes as a parameter: only an ill-formed function uses one (verify() refuses an undefined value), and dead-code elimination runs on verified functions
 exclude src/isoline/compiler/optimization/FoldingTable.hpp non-numeric-result-of-numeric-operands isFoldable() of an operation whose operands are all numeric but whose result is not: OperationTable has none (Optimization.foldingTableCoversEveryFoldableRow runs isFoldable() over every row at run time), and the cases keep the switch exhaustive
 exclude src/isoline/compiler/registerallocation/LinearScan.cpp abandonable-destroyed ~Abandonable() destroying its object: allocate() abandons each Abandonable on every way it returns (the intervals right after they are computed, the scan's holdings at its end), so the destructor destroys only when an exception unwinds past it, and the allocation throws none a test can raise (its arena's refusals are values)
 exclude src/isoline/compiler/registerallocation/LinearScan.cpp allocator-invariant a refusal of a broken invariant of the allocator or of the layout it builds on: a live value without a place, a scan past the child count bounded before it starts or moving backwards, a holder met twice or a window evicted. No function reaches one (LinearScan.randomFunctionsCheck's 400 generated functions included); each turns an allocator bug into InternalVerificationFailed rather than a miscompile
+exclude src/isoline/compiler/registerallocation/SpillSlots.cpp spill-offset-beyond-u32 a spill slot whose offset passes 4 GiB: it needs over 2^28 values live at once in one function, which no test can build, and a frame that large LinearScan's frame bound refuses anyway
+exclude src/isoline/compiler/translation/Atomics.hpp atomic-operation-without-case sharedOperationOf() of an AtomicOperation without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
 exclude src/isoline/compiler/translation/MemoryTranslation.hpp stub-indices-without-case indexCountOf() of a StubIndices without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
 exclude src/isoline/compiler/translation/Translator.cpp construct-kind-without-case open() and fillEdge() of a ConstructKind without a case: each switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/compiler/translation/Translator.cpp v128-refused-before irTypeOf() of a v128: checkValueType(), its first statement, refuses every v128, so the switch never reaches its V128 case
+exclude src/isoline/compiler/translation/Translator.cpp pool-backstop-never-fires checkPools()' refusal of a pool an append took past the cap, and its returns in reserve() and run(): every emitter reserves what it appends before it emits (FixedEmission covering each instruction's constant part), so the translation's backstop refuses only a translation defect; the sweeps require every pool refusal to be the reservation's
+exclude src/isoline/compiler/translation/Translator.cpp value-kind-without-case irTypeOf() of a ValueKind without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one a build error
+exclude src/isoline/compiler/translation/Translator.cpp vector-access-of-another-form vectorAccess() of a VectorForm that is no memory access: vectorInstruction() hands it the four access forms alone
 exclude src/isoline/compiler/x86_64/Disassembler.cpp failure-without-case describe() of a DecodeFailure without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
 exclude src/isoline/compiler/x86_64/Disassembler.cpp immediate-without-case immediateBytes() of an Immediate without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/compiler/x86_64/Disassembler.cpp vex-unnamed a VEX.vvvv register registerOf() cannot name: only an 8-bit register 4 to 7 without a REX is unnamed, and fits() admits 32- and 64-bit general registers alone in VEX.vvvv, so only a future row reaches it
+exclude src/isoline/compiler/x86_64/Disassembler.cpp vex-unnamed a VEX.vvvv register registerOf() cannot name: only an 8-bit register 4 to 7 without a REX is unnamed, and fits() admits 32- and 64-bit general registers and XMM registers alone in VEX.vvvv, so only a future row reaches it
+exclude src/isoline/compiler/x86_64/Disassembler.cpp is4-unnamed an /is4 register registerOf() cannot name: only an 8-bit register 4 to 7 without a REX is unnamed, and fits() admits XMM registers alone in the immediate's high nibble, so only a future row reaches it
 exclude src/isoline/compiler/x86_64/Encoder.cpp byte-opcode-register an opcode-register field (Intel's O and OI) of a byte register that needs a REX prefix: no encoding row puts a byte register in the opcode's low bits, which every isWellFormed() row allows, so only a future row reaches it
+exclude src/isoline/compiler/x86_64/Encoder.cpp field-without-case place() of a Field without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/x86_64/Encoder.cpp evex-is-chosen-above encode()'s prefix switch at an EVEX row: an EVEX row is encoded EVEX (its prefix row's kind chooses it above), so the switch that emits the other prefixes never sees one
 exclude src/isoline/compiler/x86_64/Encoder.cpp non-immediate-kind immediateOf() of a slot kind that is no immediate or condition: every row's immediate and condition slots are of those kinds, which isWellFormed() checks of each row in a static_assert
 exclude src/isoline/compiler/x86_64/Encoder.hpp field-without-case fits() of a Field without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/x86_64/InstructionText.cpp no-broadcast-is-never-spelled broadcastElementOf() of EvexBroadcast::None: operandText() spells a broadcast only of a memory operand that broadcasts an element, so it never asks of None
 exclude src/isoline/compiler/x86_64/Lowering.cpp argument-register-of-another-row argumentIndexOf() of a register its convention row does not pass an argument in: its callers ask only of a location assignCall() placed under that row (its Require)
-exclude src/isoline/compiler/x86_64/Lowering.cpp indexed-address-read-otherwise pointerOf() of an address with an index or a displacement: only defineAddress() asks for one, where a use of an index-clamped check reads it as more than an address (Selector.cpp); no translation or pass gives a guarded pointer a use but an access's or guardAddress's address operand (AddressOperandTable), and the verifier's GuardedUseTable admits no other
-exclude src/isoline/compiler/x86_64/Lowering.cpp simd-value-type typeOf() of a v128: checkModule() refuses every SIMD signature before a function is translated, so no selected signature or entry adapter's type holds one
+exclude src/isoline/compiler/x86_64/Lowering.cpp indexed-address-read-otherwise pointerOf() of an address with an index or a displacement: only defineAddress() asks for one, where a use of an index-clamped check reads it as more than an address (Selector.cpp); no translation or pass gives a guarded pointer a use but an access's, guardAddress's or clampAddress's address operand (AddressOperandTable), and the verifier admits no other (GuardedUseTable for an access's and guardAddress's, checkFaultingGuard()'s IndexSelect::Dominating check for clampAddress's)
+exclude src/isoline/compiler/x86_64/Lowering.cpp value-kind-without-case typeOf() of a ValueKind without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one a build error
 exclude src/isoline/compiler/x86_64/Lowering.cpp widened-copy-of-a-non-register virtualUseOf() of an operand that is no register: Writer::emit() asks only of a WideningCopies row's source, whose slot in Encodings.def is a register, and every emit of mov r32, r32 passes one
+exclude src/isoline/compiler/x86_64/Selector.cpp address-without-definition faultModeOfAddress() of an address no instruction defines: the verifier refuses a load or store whose address is a block parameter or any value no guard defined (UnguardedAddress), so selection never sees one
 exclude src/isoline/compiler/x86_64/Selector.cpp binary-operation-of-two-operands scaledIndexOf() and matches(StoredConst) of an add or a store without two operands: the selector takes verified functions only, and verify() refuses an instruction whose operands do not number its OperandSignature row's (an add's and a store's take two)
 exclude src/isoline/compiler/x86_64/Selector.cpp countdown-rule-without-case touchesCountdown() of a CountdownRule without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/compiler/x86_64/Selector.cpp indexed-address-read-otherwise defineAddress() of an index-clamped check a use reads as more than an address: no translation or pass gives a guarded pointer a use but an access's or guardAddress's address operand (AddressOperandTable), and the verifier's GuardedUseTable admits no other, so every use of one is an address use
+exclude src/isoline/compiler/x86_64/Selector.cpp indexed-address-read-otherwise defineAddress() of an index-clamped check a use reads as more than an address: no translation or pass gives a guarded pointer a use but an access's, guardAddress's or clampAddress's address operand (AddressOperandTable), and the verifier admits no other (GuardedUseTable for an access's and guardAddress's, checkFaultingGuard()'s IndexSelect::Dominating check for clampAddress's), so every use of one is an address use
+exclude src/isoline/compiler/x86_64/Selector.cpp fusion-of-another-pattern fusionOf() of a pattern no fusion's: its callers, matches() and emitRow(), ask only of the four fusion patterns (matches()'s cases, isFusionPattern())
 exclude src/isoline/compiler/x86_64/Selector.cpp kind-of-another-group an emitter group (emitArithmetic(), emitMemory(), emitState(), emitControl()) given a kind of another group: emitRow() dispatches each EmitterKind to the one group that has its case (their Require)
 exclude src/isoline/compiler/x86_64/Selector.cpp pattern-without-case matches() of a Pattern without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
 exclude src/isoline/compiler/x86_64/Selector.cpp result-register-of-another-row emitReturn()'s position of a result register the internal convention returns no result in: assignCall() places results only in that row's registers (its Require)
 exclude src/isoline/compiler/x86_64/Selector.cpp sequence-without-case emitSequence() of a Sequence without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
 exclude src/isoline/compiler/x86_64/Selector.cpp stored-immediate-without-case immediateValueOf() of a StoredImmediate without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/compiler/x86_64/Selector.cpp upper-bound-without-case upperBoundOf() of an UpperBound without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/x86_64/Selector.cpp stored-operation-without-form storedReadModifyWriteMatch() of an operation with no form in memory: StoredOperationTable names only add, sub, and, or and xor, whose plain and plainImmediate columns have a form at every width
 exclude src/isoline/component/api/ComponentStore.cpp exhaustive-switch hostFailureText()'s fall-through after a switch over every HostFailureKind
 exclude src/isoline/component/api/ComponentStore.cpp host-memory std::bad_alloc or std::length_error while resolving or instantiating: the host out of memory, which no test injects into the linker's or the store's containers
 exclude src/isoline/component/api/Linker.cpp handle-measure an own or borrow the arena refuses at its caps: a handle type holds no other type, so its depth and size are the least, within any cap
@@ -811,17 +1326,21 @@ exclude src/isoline/component/validate/Validator.cpp core-sort-item a sortidx, o
 exclude src/isoline/component/validate/Validator.cpp exhaustive-switch the fall-through after a switch whose every case returns (finish()'s scope kinds, specMessage()'s detail kinds); -Wswitch makes a new enumerator without a case a build error
 exclude src/isoline/component/validate/Validator.cpp export-index an embedded module exporting an index its kind's space does not hold: loadCoreModule() checks the bodies last, so a module reaching embeddedModuleType() passed the core validator's export checks; CoreTypes.moduleExportsOutsideTheirIndexSpace covers coreModuleTypeOf()'s refusal
 exclude src/isoline/component/validate/Validator.cpp fixed-length-lists the 🔧 (list t len) type's validation: P11 refuses 🔧 (DefinedTypeGates) before its length and element are checked
-exclude src/isoline/component/validate/Validator.cpp gated-builtin a canonical built-in other than lift, lower and resource.new, resource.drop and resource.rep: every other row of CanonBuiltinTable has a gate P11 does not implement, which canon() refuses (CanonRefusalTable) before its switch
 exclude src/isoline/component/validate/Validator.cpp outer-sort an outer alias of a sort other than core module, core type, type and component: the decoder reads an outer alias's sort from OuterAliasKinds, which holds those four alone
 exclude src/isoline/component/validate/Validator.cpp premeasured interning or adding a type the validator measured first: every caller combines the children's measures before it interns (record, variant, tuple, elements) or interns no children (enum, flags, handles), and functions are measured parameter by parameter, so the arena's own measure cannot refuse
 exclude src/isoline/component/validate/Validator.cpp value-entity the 🪙 value sort: P11 refuses 🪙 (GatedForm::Value) before a value import, export, alias or instantiation argument is made, so no value index space is reserved or sized, no value entity added or named, and no component or instance type holds a value extern
 exclude src/isoline/component/validate/Validator.cpp visibility-first LocalResourceNotExported in finishComponent(): the visibility rule refuses an export naming a local resource that is not exported before it, so explicit_resource_paths finds a path for every resource the exports use; wasm-tools keeps the check "out of an abundance of caution"
-exclude src/isoline/execution/CodeMemoryPosix.cpp address-space-refused seal() of code mmap refuses: only an exhausted address space or a mapping limit refuses anonymous read-write pages, which no test can bring about on a shared machine; CodeMemory.sealedCodeIsNotWritable covers the mapping
-exclude src/isoline/execution/CodeMemoryPosix.cpp execute-refused seal() of pages mprotect refuses to make read-execute: only a policy that forbids executable memory (SELinux execmem, a hardened runtime) refuses it, which the test process runs under none of; the pages are unmapped by their owner either way
 exclude src/isoline/execution/CompiledExecutor.cpp no-backend-on-this-host create() on a host without a compiled backend: the coverage run is x86-64's, whose backend exists; Contract.deterministicRefusesASmallGrant checks the refusal where it runs on another host (qemu arm64 until P6)
+exclude src/isoline/execution/CpuFeatureCapOrAbort.cpp unknown-cap-aborts an ISOLINE_CPU_FEATURE_CAP that names no cap ends the process with std::abort(), before it writes its profile; CpuFeatureCap.namedByTheEnvironment covers its message (cpuFeatureCapRefusal())
+exclude src/isoline/execution/FaultClassification.cpp location-without-case countdownAt() of a FaultSiteLocationKind without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/execution/FaultHandler.cpp atfork-refused pthread_atfork refusing (ENOMEM): no test can make the system run out of fork-handler slots
+exclude src/isoline/execution/FaultHandler.cpp fork-child the fork child's reset of the faults in flight: it runs only in a child of fork(), which FaultHandler.forkChildStartsWithNoFaultInFlight ends with _exit, writing no profile
+exclude src/isoline/execution/FaultHandler.cpp no-host-target a config without roles on a host no backend generates code for: the coverage run is x86-64's, which has a backend; FaultHandler.defaultRolesAreTheHostTargets takes this branch on arm64
+exclude src/isoline/execution/PlatformCodeMemory.cpp system-code-memory-unavailable makeSystemCodeMemory() on a platform that generates no code (CodeMemoryKind::Unavailable): the coverage host's row generates code; PlatformCodeMemory.unavailableKindRefuses checks the kind through PlatformCodeMemory::create()
+exclude src/isoline/execution/PlatformCodeMemory.cpp system-instruction-cache-refused the system's instruction cache refusing to build (membarrier SYNC_CORE registration refused): only Linux arm64 registers, never the x86-64 coverage host; InstructionCache's tests refuse the registration through the seam
 exclude src/isoline/execution/Profiler.cpp output-without-case recordCode() of a ProfilerOutput without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/execution/RuntimeStubs.cpp host-call-out-of-memory callHost() when the global heap refuses a wide call's values or a wider scratch: std::vector draws on the standard allocator, which no test can make fail without exhausting the host; the mapping is the stub's own pending(), which every refused poll of the stub covers
 exclude src/isoline/execution/StackBoundsKeyPosix.cpp stack-limit-refused answerKey() when getrlimit(RLIMIT_STACK) fails: it fails only for an invalid resource or a bad pointer (EINVAL, EFAULT), neither of which the call can pass; the answer without a key it gives then is a test double's default, which KnownStackBounds.answersWithoutAKeyAreNotKept covers
+exclude src/isoline/execution/StackBoundsKeyPosix.cpp thread-key-refused threadKey() when the process has no pthread key left (PTHREAD_KEYS_MAX) or no memory for the thread's value: the first thread that asks makes the one key for the process, so no test can take the others first; KnownStackBounds.answersWithoutAKeyAreNotKept covers what its caller does without a key
 exclude src/isoline/execution/StackBoundsPosix.cpp stack-query-refused lowestUsableAddress() of a thread whose stack glibc cannot report: only a sandbox without /proc (the main thread's query reads /proc/self/maps) refuses it, which the test process does not run in; StackBounds.unknownBoundsRefuseTheEntry covers what the caller does with Unavailable through an injected IStackBounds
 exclude src/isoline/garbagecollection/HeapMemory.cpp host-heap-null a null from HostHeapMemory's nothrow ::operator new: the host allocator fails only when the host is out of memory, which no test can bring about without exhausting it (a size past what a span addresses is refused before allocating, which HeapMemory.hostRefusesWhatItCannotAddress covers)
 exclude src/isoline/garbagecollection/NullCollector.cpp null-collector-forward the tracer's forward(): the null collector moves nothing, so traceCell() finds every object in the active half and forwards none; reaching it is an invariant violation
@@ -831,16 +1350,45 @@ exclude src/isoline/interpreter/Lowering.cpp code-words-past-32-bits the refusal
 exclude src/isoline/interpreter/Lowering.cpp materialize-in-slot materialize() of an entry in its slot already: its callers pass only forwarded locals and constants, the entries of the index list and the forwarding chains
 exclude src/isoline/interpreter/SwitchDispatchCold.cpp inline-operation the out-of-line switch's cases of the operations the loop runs inline: runSwitch() never calls runOutOfLine() for them, so their case line and body run in no build
 exclude src/isoline/meta/FixedText.hpp constant-evaluation-only the body of detail::fixedTextNeedsANulTerminatedLiteral(): FixedText calls it only in constant evaluation, to end one with its name (compile-fail-fixed-text-unterminated), so it never runs
+exclude src/isoline/object/Sections.hpp code-past-u32 the code section's size past 32 bits: the payload's bytes would have to exceed 4 GiB in memory, which no test can build without exhausting the host (the limit's own refusal, maxPayloadBytes, is covered)
+exclude src/isoline/object/Structure.cpp frame-bodies-checked-before checkSpillRanges()'s refusal of a frame whose body frameBodyOf() refuses: the frame-bodies rule runs before it over every frame with a spill range and refused each such frame already (StructureRules' order)
+exclude src/isoline/object/Structure.cpp frames-checked-before functionFrameHolding()'s refusal of a frame that starts before every function: the frames rule runs before every rule that asks it (StructureRules' order) and admits no frame but the trampoline's and the adapters', which it refused already, that is not a function's own or past one
+exclude src/isoline/object/Structure.cpp unwind-entry-field the unwind table's end-address word of an entry unreadable: an entry is a subspan of exactly layout.bytes and the field's offset is a constant of that layout, so the read cannot fall outside it; the refusal stands in for an assertion
+exclude src/isoline/platform/AlternateStackPosix.cpp sigaltstack-disable-refused disabling fails only with EPERM while the thread runs on that stack, inside a signal handler; a token is never released there
+exclude src/isoline/platform/AlternateStackPosix.cpp sigaltstack-query-refused sigaltstack(nullptr, &old) only reads the calling thread's own setting, which POSIX gives no error for (EFAULT needs a bad pointer, which it never passes)
+exclude src/isoline/platform/FaultInterceptionPosix.cpp chain-to-default chaining a fault to SIG_DFL, or a kernel fault to SIG_IGN: the process ends of the signal, so no in-process test returns from it; Task 14's subprocess probes (expect_fault.py) assert the termination
+exclude src/isoline/platform/FaultInterceptionPosix.cpp concurrent-sigaction another thread's sigaction between install's read of the previous disposition and its own: a race no test can time, so the swapped-out disposition is adopted where it differs
+exclude src/isoline/platform/FaultInterceptionPosix.cpp install-refused a sigaction that fails or does not take: only an invalid signal or action fails it, and the platform's rows name valid ones; a sanitizer keeping its own handler is the one real case, and the coverage run has none
+exclude src/isoline/platform/ForkHandlersPosix.cpp atfork-refused pthread_atfork refusing (ENOMEM): no test can make the system run out of fork-handler slots
+exclude src/isoline/platform/JitMemoryNone.cpp jit-memory-none-violated SystemJitMemory on a platform without MAP_JIT: every call fails its precondition, and the canary process that makes them (isoline_require_canary.jit-*) ends at the check, before it writes its profile
+exclude src/isoline/platform/MembarrierLinux.cpp membarrier-refused membarrier(2) refusing SYNC_CORE: the coverage run's kernel has it (Linux 4.16 and later on x86-64); how a refusal maps to InstructionCacheError is InstructionCache.membarrierRefusalIsAnError's, over a refusing IMembarrier
+exclude src/isoline/platform/ShadowStackStatusLinux.cpp cpuid-leaf-7-absent a processor whose CPUID has no leaf 7: every x86-64 runner that runs the coverage job has one
+exclude src/isoline/platform/ShadowStackStatusLinux.cpp proc-cpuinfo-read-interrupted a read(2) of /proc/cpuinfo interrupted by a signal before any byte: no test sends one into it
+exclude src/isoline/platform/ShadowStackStatusLinux.cpp proc-cpuinfo-unopened /proc/cpuinfo that cannot be opened (no /proc mounted): the coverage run has /proc
+exclude src/isoline/platform/ShadowStackStatusLinux.cpp shadow-stack-evidence-no-case the no-case side of a switch over every ShadowStackEvidence enumerator
+exclude src/isoline/platform/VirtualMemoryPosix.cpp posix-madvise-refused madvise(MADV_DONTNEED) refusing a range mprotect has just accepted: both take the same page-aligned range of one private anonymous mapping, and MADV_DONTNEED fails only for a range that is not mapped, locked or not aligned
+exclude src/isoline/reference/Atomics.cpp exhaustive-switch the fall-through after atomicNextValue()'s switch over every AtomicOperation, whose every case returns; -Wswitch makes a new operation without a case a build error
 exclude src/isoline/reference/ReferenceInterpreter.cpp execute-default an opcode without a case or table row: Opcode.everyRowDecodes runs a module of every row of the opcode table, so an instruction without one aborts that test
 exclude src/isoline/reference/ReferenceInterpreter.cpp number-of numberOf a vector or reference kind: scalar loads have number kinds, and vector loads take accessVector
 exclude src/isoline/reference/ReferenceInterpreter.cpp numeric-shape-none numeric() of a non-numeric opcode: execute() dispatches only table rows here
 exclude src/isoline/reference/ReferenceInterpreter.cpp raw-bits rawBits of a vector or reference: a validated body pops a number there
+exclude src/isoline/runtime/AtomicKernels.hpp exhaustive-switch the fall-through after firstFailedAtomicCheck()'s switch over every AtomicCheck, whose every case returns; -Wswitch makes a new check without a case a build error
 exclude src/isoline/runtime/ConstantExpression.cpp integer-width-exhausted core::unreachable after a switch over IntegerWidth that returns in every case: no width is left to reach it
 exclude src/isoline/runtime/HostCall.cpp host-return-unpaused callHostFunction()'s stop while completing a paused collection at the host's return: no collection runs under a host function until Task 13 roots its handles (Store::collect(), stressSafepoint() and reserveObject() all skip one while hostCalls() is non-zero), and every entry completes a paused one first, so none is paused when a host returns; Task 13's Store.hostReturnCompletesPausedCollection takes it
 exclude src/isoline/runtime/Interrupt.hpp exhaustive-switch the fall-through after stepsCharged()'s switch over StepCharge, whose every case returns; -Wswitch makes a new enumerator without a case a build error
 exclude src/isoline/runtime/LinearMemory.cpp bad-alloc std::bad_alloc from HeapMemoryAllocator's std::vector or its make_unique: the heap allocator uses the standard allocator, which no test can make fail without exhausting the host (a size past max_size is refused before allocating, which HeapMemoryAllocator.refusesWhatNoVectorHolds covers)
+exclude src/isoline/runtime/ReservedMemoryAllocator.cpp bad-alloc std::bad_alloc from the make_unique of a reserved memory's object: it uses the standard allocator, which no test can make fail without exhausting the host (a refused reservation and a refused commit are covered by ReservedMemory.refusalsAreHostMemory)
+exclude src/isoline/runtime/ReservedSharedMemoryAllocator.cpp bad-alloc a failed new (std::nothrow) of the reservation's few bytes: the standard allocator, which no test can make fail without exhausting the host (a refused reservation and a refused commit are covered by ReservedSharedMemory.refusalsAreHostMemory)
+exclude src/isoline/runtime/SharedLinearMemory.cpp bad-alloc std::bad_alloc from make_shared of the memory's control block: the standard allocator, which no test can make fail without exhausting the host
 exclude src/isoline/runtime/Store.cpp bad-alloc std::bad_alloc from a table's std::vector<Ref>: tables use the standard allocator, which no test can make fail without exhausting the host (a size past max_size is refused before allocating, which Instantiate.tableAllocationRefused covers)
 exclude src/isoline/runtime/ValueCheck.cpp exists-of-null exists() of a null's row: checkReference() settles a null before it asks (its precondition)
+exclude src/isoline/runtime/Store.cpp frame-refused refuseFrame(), which a frame reaches only charged or released against an observed store or an unsettled budget: a programmer error whose check ends the process before it writes its profile
+exclude src/isoline/runtime/Store.hpp frame-refused requireFrameAdmitted()'s call of refuseFrame() (Store.cpp's frame-refused): no legal frame makes it
+exclude src/isoline/runtime/Waiting.cpp bad-alloc a failed new (std::nothrow) of a SystemWaitEnvironment's few bytes: the standard allocator, which no test can make fail without exhausting the host
+exclude src/isoline/runtime/WaitingLinux.cpp bad-alloc std::bad_alloc from make_shared of a futex or eventfd waiter's few bytes: the standard allocator, which no test can make fail without exhausting the host
+exclude src/isoline/runtime/WaitingLinux.cpp host-refusal eventfd() refusing a descriptor: Linux refuses only when the process or the system is out of file descriptors (EMFILE, ENFILE) or the kernel out of memory, which no test makes it without exhausting them for the whole test process
+exclude src/isoline/runtime/WaitingPosix.cpp bad-alloc std::bad_alloc from make_shared of a pipe waiter's few bytes: the standard allocator, which no test can make fail without exhausting the host
+exclude src/isoline/runtime/WaitingPosix.cpp host-refusal pipe() refusing a pair of descriptors (out of descriptors, EMFILE or ENFILE, which no test makes the process without exhausting them for every other test), or fcntl() refusing F_GETFL, F_SETFL, F_GETFD or F_SETFD on a descriptor pipe() has just made, which it does only for a bad descriptor
 exclude src/isoline/text/ModuleWriter.cpp non-indirect-kind innerLimitOf() of a name kind whose NameSubsections row is not Indirect: every kind has a case and the direct ones end in core::unreachable(), as namesAreInRange() asks it of the Indirect rows only
 exclude src/isoline/validate/Validator.cpp special-default a Special opcode without a case: every one has a case or a MemoryAccessTable row
 
@@ -848,18 +1396,31 @@ src/isoline/Contracts.cpp                                 100.00 -
 src/isoline/Features.hpp                                  100.00 100.00
 src/isoline/Version.hpp                                   100.00 -
 src/isoline/api/CallError.hpp                             100.00 -
-src/isoline/api/Engine.cpp                                100.00 85.71
+src/isoline/api/CompileConfigOf.cpp                       100.00 100.00
+src/isoline/api/Engine.cpp                                99.45 84.16
 src/isoline/api/Engine.hpp                                100.00 -
+src/isoline/api/EngineChoice.cpp                          100.00 89.65
 src/isoline/api/EngineIdentity.hpp                        100.00 -
-src/isoline/api/ExecutionEngines.cpp                      100.00 94.11
+src/isoline/api/EngineUse.hpp                             100.00 100.00
+src/isoline/api/ExecutionEngines.cpp                      100.00 95.94
 src/isoline/api/Extern.cpp                                100.00 66.66
 src/isoline/api/Extern.hpp                                100.00 -
 src/isoline/api/Imports.cpp                               100.00 90.69
+src/isoline/api/FaultHandlers.hpp                         100.00 -
+src/isoline/api/HostLayoutRowDefault.cpp                  100.00 -
+src/isoline/api/IdentityOf.cpp                            100.00 100.00
 src/isoline/api/Imports.hpp                               100.00 -
-src/isoline/api/Module.cpp                                100.00 91.42
+src/isoline/api/Module.cpp                                100.00 94.11
 src/isoline/api/Module.hpp                                100.00 -
 src/isoline/api/Store.cpp                                 100.00 94.88
+src/isoline/api/RunnableHere.cpp                          100.00 100.00
+src/isoline/api/SharedMemory.cpp                          100.00 96.77
+src/isoline/api/SharedMemory.hpp                          100.00 -
+# api/Store.cpp's branches lowered from 95.90 (P5b-a flat dispatch): requiredDispatchRowsOf()'s invariant that the
+# reservation a constructor cannot refuse succeeded, whose failing side ends the process before its profile is written;
+# create()'s HostMemory refusal of the rows is covered (Store.createRefusesDispatchRowsItCannotReserve).
 src/isoline/api/Store.hpp                                 100.00 100.00
+src/isoline/binary/AtomicAccess.hpp                       100.00 100.00
 src/isoline/binary/BodyUnits.hpp                          100.00 -
 src/isoline/binary/BranchHints.cpp                        100.00 100.00
 src/isoline/binary/BranchHints.hpp                        100.00 -
@@ -867,8 +1428,9 @@ src/isoline/binary/ByteReader.cpp                         100.00 98.07
 src/isoline/binary/ByteWriter.hpp                         100.00 100.00
 src/isoline/binary/DecodeError.hpp                        100.00 91.66
 src/isoline/binary/DecodeLimits.hpp                       100.00 -
-src/isoline/binary/Decoder.cpp                            100.00 99.27
-src/isoline/binary/Encoder.cpp                            100.00 93.53
+src/isoline/binary/Decoder.cpp                            100.00 99.19
+src/isoline/binary/Encoder.cpp                            100.00 93.43
+src/isoline/binary/Encodings.hpp                          100.00 100.00
 src/isoline/binary/MemoryAccess.hpp                       100.00 85.71
 src/isoline/binary/Module.hpp                             100.00 73.21
 src/isoline/binary/NameSection.cpp                        100.00 90.32
@@ -894,106 +1456,247 @@ src/isoline/c/detail/Handles.hpp                          100.00 -
 src/isoline/c/detail/Object.hpp                           100.00 -
 src/isoline/c/detail/Vector.hpp                           100.00 98.27
 src/isoline/c/val.h                                       100.00 -
+src/isoline/cache/BuildIdentity.hpp                       100.00 -
+src/isoline/cache/Cache.cpp                               100.00 98.07
+src/isoline/cache/Cache.hpp                               100.00 -
+src/isoline/cache/CacheKey.cpp                            100.00 100.00
+src/isoline/cache/CacheKey.hpp                            100.00 -
+src/isoline/cache/CacheStorage.cpp                        100.00 91.66
+src/isoline/cache/CacheStorage.hpp                        100.00 -
+src/isoline/cache/DirectoryCacheStorage.cpp               100.00 95.83
+src/isoline/cache/Envelope.cpp                            100.00 96.03
+src/isoline/cache/Envelope.hpp                            100.00 50.00
+src/isoline/cache/IdentityEncoding.cpp                    100.00 100.00
+src/isoline/cache/InMemoryCacheStorage.cpp                100.00 100.00
+src/isoline/cache/KeyCustody.cpp                          100.00 92.13
+src/isoline/cache/KeyError.hpp                            100.00 -
+src/isoline/cache/MacKey.cpp                              100.00 75.00
+src/isoline/cache/detail/ContendedErrorsPosix.cpp         100.00 -
+src/isoline/cache/detail/EnvelopeSeams.hpp                100.00 -
+src/isoline/cache/detail/FileTime.hpp                     100.00 -
+src/isoline/cache/detail/Hex.hpp                          100.00 100.00
+src/isoline/cache/detail/OwnerOnlyDirectory.cpp           100.00 100.00
+src/isoline/cache/detail/OwnerOnlyDirectory.hpp           100.00 75.00
+src/isoline/cache/detail/PathNames.cpp                    100.00 100.00
+src/isoline/cache/detail/Secret.hpp                       100.00 50.00
+src/isoline/cache/detail/StaleTemporaries.cpp             100.00 91.30
+src/isoline/cli/AotVerb.cpp                               100.00 100.00
+src/isoline/cli/EngineChoice.cpp                          97.45 96.55
 src/isoline/cli/EntryPosix.cpp                            100.00 -
-src/isoline/cli/FileAccess.cpp                            98.85 95.94
+src/isoline/cli/FaultHandlerProvider.cpp                  100.00 100.00
+src/isoline/cli/FeatureChoices.hpp                        100.00 -
+src/isoline/cli/FileAccess.cpp                            99.00 95.69
 src/isoline/cli/FileAccess.hpp                            100.00 -
 src/isoline/cli/HostPosix.cpp                             100.00 -
 src/isoline/cli/IsolineApp.cpp                            100.00 100.00
+src/isoline/cli/RunFailures.cpp                           99.10 91.66
+src/isoline/cli/RunVerb.cpp                               97.91 97.00
+src/isoline/cli/ToolCache.cpp                             100.00 98.38
+src/isoline/cli/ToolCache.hpp                             100.00 100.00
+src/isoline/cli/ToolRuntime.cpp                           100.00 -
+src/isoline/cli/ToolRuntime.hpp                           100.00 -
+src/isoline/cli/UserDirectories.cpp                       100.00 92.85
+src/isoline/cli/UserDirectories.hpp                       100.00 92.10
+src/isoline/cli/UserDirectoryRowsPosix.cpp                100.00 -
+src/isoline/cli/ValueText.cpp                             97.54 92.50
 src/isoline/cli/VerbArguments.cpp                         100.00 100.00
-src/isoline/cli/VerbArguments.hpp                         100.00 -
-src/isoline/cli/Verbs.cpp                                 97.30 100.00
+src/isoline/cli/Verbs.cpp                                 96.61 100.00
+src/isoline/cli/VerbArguments.hpp                         100.00 100.00
+src/isoline/cli/VerbSupport.cpp                           100.00 100.00
 src/isoline/cli/Verbs.hpp                                 100.00 -
-src/isoline/cli/main.cpp                                  100.00 100.00
+src/isoline/cli/main.cpp                                  83.05 66.66
 src/isoline/compiler/CancellationPoll.hpp                 100.00 100.00
-src/isoline/compiler/CodeDump.cpp                         100.00 96.61
+src/isoline/compiler/CodeDump.cpp                         100.00 98.30
 src/isoline/compiler/CodeDump.hpp                         100.00 -
-src/isoline/compiler/CodeMap.cpp                          100.00 90.74
+src/isoline/compiler/CodeMap.cpp                          100.00 88.05
 src/isoline/compiler/CodeMap.hpp                          100.00 -
-src/isoline/compiler/CompileConfig.hpp                    100.00 100.00
-src/isoline/compiler/CompileError.cpp                     100.00 91.66
+src/isoline/compiler/CompileConfig.hpp                    100.00 85.71
+src/isoline/compiler/CompileError.cpp                     100.00 93.75
 src/isoline/compiler/CompileError.hpp                     100.00 -
 src/isoline/compiler/CompileLimits.hpp                    100.00 -
-src/isoline/compiler/CompiledCode.hpp                     100.00 -
-src/isoline/compiler/Compiler.cpp                         99.13 86.15
-src/isoline/compiler/Compiler.hpp                         100.00 -
+src/isoline/compiler/CompiledCode.hpp                     100.00 66.66
+# Compiler.cpp's branches lowered from 87.03 (P21b, hoisting within a register budget): the budget's side for a target without a TargetRow row, which no compiling target lacks.
+# Compiler.cpp's lines lowered from 99.32 (P5b): the stack-map-slots-refused-in-translation and module-code-past-offsets
+# exclusions, the only uncovered lines; translation refuses a function's roots past the cap first.
+src/isoline/compiler/Compiler.cpp                         99.14 87.05
+src/isoline/compiler/Compiler.hpp                         100.00 100.00
+src/isoline/compiler/CompilerFeatureTable.hpp             100.00 97.36
 src/isoline/compiler/ContextLayout.hpp                    100.00 91.66
 src/isoline/compiler/CountingSort.hpp                     100.00 90.90
 src/isoline/compiler/FeatureSupport.cpp                   98.44 91.52
-src/isoline/compiler/FeatureSupport.hpp                   100.00 100.00
+src/isoline/compiler/FaultSite.hpp                        100.00 -
+src/isoline/compiler/FrameDescription.hpp                 100.00 92.85
 src/isoline/compiler/FunctionArena.cpp                    100.00 80.48
 src/isoline/compiler/FunctionArena.hpp                    100.00 -
+src/isoline/compiler/HostScratch.hpp                      100.00 -
 src/isoline/compiler/LiveInCharge.hpp                     100.00 -
-src/isoline/compiler/intermediate/Dominators.cpp          100.00 89.82
+src/isoline/compiler/StackMapBuilder.hpp                  100.00 100.00
+# compiler/StackMaps.cpp's branches lowered from the provisional 85.00 set on macOS (P5b Tasks 11 and 12) to its first
+# Linux measurement: its untaken branches are the failing sides of Requires, the arm64 exception tables' (a handler link
+# within the function's handlers, one landing pad per clause) among them.
+src/isoline/compiler/StackMaps.cpp                        100.00 84.50
+src/isoline/compiler/StackMaps.hpp                        100.00 -
+src/isoline/compiler/WindowsUnwind.cpp                    100.00 81.56
+src/isoline/compiler/WindowsUnwind.hpp                    100.00 -
+src/isoline/compiler/arm64/BranchLayout.cpp               100.00 85.93
+src/isoline/compiler/arm64/Encoder.cpp                    99.62 93.47
+src/isoline/compiler/arm64/Encoder.hpp                    99.18 93.84
+src/isoline/compiler/arm64/EncodingFields.hpp             100.00 100.00
+src/isoline/compiler/arm64/EncodingSamples.cpp            99.38 95.02
+src/isoline/compiler/arm64/EncodingSamples.hpp            100.00 -
+# arm64/Expansion.cpp lowered from 99.65 and 83.00 (P5b-a, RegisterCopies): its new uncovered lines are the marked ones of no-write-back-in-a-body and a-move-names-registers, its new untaken branches the ways into them.
+src/isoline/compiler/arm64/Expansion.cpp                  98.87 82.61
+src/isoline/compiler/arm64/Expansion.hpp                  100.00 100.00
+src/isoline/compiler/arm64/Hardening.cpp                  99.64 96.00
+src/isoline/compiler/arm64/Hardening.hpp                  100.00 100.00
+src/isoline/compiler/arm64/Immediates.cpp                 100.00 94.69
+src/isoline/compiler/arm64/Immediates.hpp                 100.00 100.00
+src/isoline/compiler/arm64/Instructions.hpp               100.00 95.45
+src/isoline/compiler/arm64/Lowering.cpp                   100.00 89.79
+src/isoline/compiler/arm64/Lowering.hpp                   100.00 88.23
+src/isoline/compiler/arm64/LoweringAtomics.cpp            100.00 87.27
+# arm64/LoweringFrame.cpp lowered from 97.22/82.71 (P21b, a loop's poll reads the flag through a kept address): the stored poll's own flag load, marked stored-poll-only-at-entry, and its operand selections.
+src/isoline/compiler/arm64/LoweringFrame.cpp              97.89 85.27
+# arm64/LoweringMemory.cpp's branches lowered from 91.52 (P21b, the one-W-add end): an encoded span that is not as-is, and one past 2^32 - 1, which a check's offset and size never reach.
+# And from 91.66 (P5b-a): the failing side of loadTableRow()'s new Require, that its trap names a subject.
+src/isoline/compiler/arm64/LoweringMemory.cpp             100.00 91.08
+src/isoline/compiler/arm64/Registers.cpp                  100.00 66.66
+src/isoline/compiler/arm64/Registers.hpp                  100.00 93.33
+# arm64/Selector.cpp's lines lowered from 94.71 (P21b): emitFlags()'s marked non-comparison range gained SameRegister and InterruptFlagAddress.
+src/isoline/compiler/arm64/RelaxedChoices.hpp             100.00 100.00
+src/isoline/compiler/arm64/Selector.cpp                   95.30 86.00
+src/isoline/compiler/arm64/Selector.hpp                   100.00 90.00
+src/isoline/compiler/arm64/ShufflePatterns.hpp            100.00 98.07
+src/isoline/compiler/arm64/Target.cpp                     100.00 88.04
+src/isoline/compiler/arm64/Target.hpp                     100.00 -
+src/isoline/compiler/arm64/Trampoline.cpp                 100.00 96.11
+src/isoline/compiler/arm64/VectorSequences.hpp            100.00 94.44
+src/isoline/compiler/intermediate/Dominators.cpp          100.00 89.94
 src/isoline/compiler/intermediate/Dominators.hpp          100.00 -
 src/isoline/compiler/intermediate/Function.cpp            100.00 82.78
-src/isoline/compiler/intermediate/Function.hpp            100.00 85.71
-src/isoline/compiler/intermediate/Guards.hpp              98.94 98.14
+src/isoline/compiler/intermediate/FrameAccounting.hpp     100.00 94.11
+src/isoline/compiler/intermediate/Function.hpp            100.00 87.50
+src/isoline/compiler/intermediate/Guards.hpp              99.12 98.38
 src/isoline/compiler/intermediate/Interruption.hpp        100.00 100.00
+src/isoline/compiler/intermediate/KnownBits.cpp           100.00 93.75
 src/isoline/compiler/intermediate/MemoryStretches.cpp     100.00 100.00
 src/isoline/compiler/intermediate/MemoryStretches.hpp     100.00 -
-src/isoline/compiler/intermediate/Operation.hpp           97.26 93.75
+src/isoline/compiler/intermediate/Operation.hpp           98.27 94.82
 src/isoline/compiler/intermediate/PolledGrowth.hpp        100.00 100.00
-src/isoline/compiler/intermediate/Printer.cpp             100.00 95.23
 src/isoline/compiler/intermediate/Verifier.cpp            99.75 96.27
+src/isoline/compiler/intermediate/Printer.cpp             100.00 96.15
+src/isoline/compiler/intermediate/SimdOperations.hpp      100.00 100.00
+src/isoline/compiler/intermediate/TruncationBounds.hpp    100.00 100.00
 src/isoline/compiler/intermediate/Verifier.hpp            100.00 100.00
-src/isoline/compiler/machine/CallingConvention.cpp        99.23 89.47
+src/isoline/compiler/machine/CallingConvention.cpp        99.31 90.69
 src/isoline/compiler/machine/CallingConvention.hpp        100.00 -
 src/isoline/compiler/machine/CodeBuffer.cpp               100.00 79.34
 src/isoline/compiler/machine/CodeBuffer.hpp               100.00 80.95
 src/isoline/compiler/machine/ConstantDivision.hpp         97.56 90.00
-src/isoline/compiler/machine/FrameRule.hpp                100.00 97.05
+src/isoline/compiler/machine/ContextReload.hpp            100.00 100.00
+src/isoline/compiler/machine/FaultSiteLocation.hpp        100.00 100.00
+src/isoline/compiler/machine/FoldRules.hpp                100.00 100.00
+src/isoline/compiler/machine/FrameRule.hpp                100.00 97.36
 src/isoline/compiler/machine/HostBoundary.hpp             100.00 -
-src/isoline/compiler/machine/Linearize.cpp                100.00 94.02
+src/isoline/compiler/machine/Linearize.cpp                100.00 92.44
+# machine/Linearize.cpp's branches lowered from 94.02 (P21b, bottom-tested loops): the rotation's guards against layouts the translator does not produce (a header first or after its latch, a latch already rotated).
 src/isoline/compiler/machine/Linearize.hpp                100.00 -
 src/isoline/compiler/machine/Liveness.cpp                 100.00 96.42
 src/isoline/compiler/machine/Liveness.hpp                 100.00 -
 src/isoline/compiler/machine/MachineFunction.cpp          100.00 78.31
 src/isoline/compiler/machine/MachineFunction.hpp          100.00 100.00
-src/isoline/compiler/machine/MachineVerifier.cpp          100.00 95.95
+src/isoline/compiler/machine/MachineVerifier.cpp          100.00 98.50
+src/isoline/compiler/machine/RegisterRoles.hpp            100.00 -
 src/isoline/compiler/machine/Registers.hpp                100.00 75.00
+src/isoline/compiler/machine/ShadowStack.hpp              100.00 100.00
+src/isoline/compiler/machine/ShadowStackSamples.cpp       98.27 88.46
 src/isoline/compiler/machine/Target.hpp                   100.00 100.00
-src/isoline/compiler/machine/TargetDescription.hpp        100.00 -
-src/isoline/compiler/machine/TargetTable.cpp              100.00 100.00
+src/isoline/compiler/machine/TargetDescription.hpp        100.00 100.00
+# TargetTable.cpp's branches lowered from 93.33 (P21b): loopRegisterBudgetOf()'s side for a target with no more allocatable registers than its margin, which neither target has.
+src/isoline/compiler/machine/TargetTable.cpp              100.00 88.23
+src/isoline/compiler/machine/VectorConstantPool.hpp       100.00 100.00
 src/isoline/compiler/optimization/BoundsChecks.cpp        100.00 100.00
-src/isoline/compiler/optimization/ConstantFolding.cpp     97.16 91.30
 src/isoline/compiler/optimization/ControlFlow.cpp         100.00 91.81
+src/isoline/compiler/optimization/ConstantFolding.cpp     98.17 92.35
 src/isoline/compiler/optimization/DeadCode.cpp            99.11 98.07
-src/isoline/compiler/optimization/FoldingTable.hpp        91.66 87.93
+src/isoline/compiler/optimization/FoldingTable.hpp        94.94 90.54
+# optimization/LoopConstants.cpp's branches lowered from 97.43 (P21b, hoisted constants of one value share a register):
+# take()'s row test, which its caller's isConstant() (the same row lookup) answers first, and the shared payment's
+# Require(left != 0), which takesMore() and LoopConstantTable's static_assert keep from failing (it replaces the
+# refusal no test could reach).
+src/isoline/compiler/optimization/LoopConstants.cpp       100.00 96.57
 src/isoline/compiler/optimization/PassTable.cpp           100.00 100.00
 src/isoline/compiler/optimization/PassTable.hpp           100.00 -
-src/isoline/compiler/optimization/Rewrite.cpp             100.00 90.67
+src/isoline/compiler/optimization/Rewrite.cpp             100.00 90.69
 src/isoline/compiler/optimization/Rewrite.hpp             100.00 -
 src/isoline/compiler/optimization/StoreForwarding.cpp     100.00 97.61
 src/isoline/compiler/optimization/TrivialParameters.cpp   100.00 100.00
-src/isoline/compiler/registerallocation/LinearScan.cpp    99.54 93.12
+src/isoline/compiler/registerallocation/LinearScan.cpp    99.23 92.95
+# registerallocation/LinearScan.cpp lowered from 99.54/93.25 (P5b exception handling and stack maps): its uncovered
+# lines are the abandonable-destroyed and allocator-invariant exclusions, the latter marking the exception-edge,
+# parameter-block and root-store invariants that exception handling added; its untaken branches are those invariants'
+# conditions, and a loop depth of a value with no range.
 src/isoline/compiler/registerallocation/LinearScan.hpp    100.00 -
-src/isoline/compiler/registerallocation/ParallelMoves.cpp 100.00 82.89
-src/isoline/compiler/registerallocation/SpillSlots.cpp    100.00 100.00
-src/isoline/compiler/translation/LoopAssignments.cpp      100.00 88.05
+# registerallocation/ParallelMoves.cpp's branches lowered from 82.89 (P5 coverage, the cycle break's widest-of loop
+# deleted): its covered branches left with it, and the reader search that replaced it finds the saved place's pending
+# reader, which reads it, so source[candidate] == saved and the Require after never fail.
+src/isoline/compiler/registerallocation/ParallelMoves.cpp 100.00 81.92
+src/isoline/compiler/registerallocation/SpillSlots.cpp    98.32 98.61
+src/isoline/compiler/translation/Atomics.cpp              100.00 100.00
+src/isoline/compiler/translation/Atomics.hpp              97.22 96.87
+src/isoline/compiler/translation/BackEdgePolls.hpp        100.00 100.00
+src/isoline/compiler/translation/ExceptionTranslation.cpp 100.00 92.59
+src/isoline/compiler/translation/ExceptionTranslation.hpp 100.00 100.00
+src/isoline/compiler/translation/LoopAssignments.cpp      100.00 89.55
 src/isoline/compiler/translation/LoopAssignments.hpp      100.00 -
 src/isoline/compiler/translation/MemoryTranslation.cpp    100.00 100.00
 src/isoline/compiler/translation/MemoryTranslation.hpp    88.88 87.50
 src/isoline/compiler/translation/NumericRules.hpp         100.00 100.00
-src/isoline/compiler/translation/Translator.cpp           99.59 94.52
-src/isoline/compiler/translation/Translator.hpp           100.00 -
-src/isoline/compiler/x86_64/Disassembler.cpp              99.13 95.04
+src/isoline/compiler/x86_64/Disassembler.cpp              99.11 95.04
+src/isoline/compiler/translation/RelaxedTranslation.hpp   100.00 100.00
+src/isoline/compiler/translation/TailCalls.cpp            100.00 97.22
+src/isoline/compiler/translation/TailCalls.hpp            100.00 100.00
+src/isoline/compiler/translation/Translator.cpp           99.35 94.05
+src/isoline/compiler/translation/Translator.hpp           100.00 100.00
+src/isoline/compiler/translation/VectorTranslation.cpp    100.00 100.00
+src/isoline/compiler/translation/VectorTranslation.hpp    100.00 100.00
 src/isoline/compiler/x86_64/Disassembler.hpp              100.00 -
-src/isoline/compiler/x86_64/Encoder.cpp                   99.38 96.42
+src/isoline/compiler/x86_64/Encoder.cpp                   99.05 96.42
 src/isoline/compiler/x86_64/Encoder.hpp                   99.24 90.90
-src/isoline/compiler/x86_64/EncodingSamples.cpp           100.00 97.40
+# x86_64/Encoder.cpp's lines lowered from 99.14 (P5b-c, EVEX encodings): evex-is-chosen-above joined its
+# byte-opcode-register, field-without-case and non-immediate-kind exclusions, its only uncovered lines; its branches
+# rose.
+src/isoline/compiler/x86_64/EncodingSamples.cpp           100.00 98.22
 src/isoline/compiler/x86_64/EncodingSamples.hpp           100.00 -
-src/isoline/compiler/x86_64/InstructionText.cpp           100.00 96.82
-src/isoline/compiler/x86_64/Instructions.hpp              100.00 97.61
-src/isoline/compiler/x86_64/Lowering.cpp                  99.53 91.55
+src/isoline/compiler/x86_64/Lowering.cpp                  99.53 90.92
+# x86_64/InstructionText.cpp lowered from 100.00/96.82 (P5b-c, EVEX encodings): broadcastElementOf()'s None case and its
+# tail are the no-broadcast-is-never-spelled exclusion, its only uncovered lines, and the switch's no-case side; the
+# removed instructionText() overload took covered lines with it.
+src/isoline/compiler/x86_64/InstructionText.cpp           98.41 95.95
+src/isoline/compiler/x86_64/Instructions.hpp              100.00 98.48
+# x86_64/Lowering.cpp's branches lowered from 91.00 (P21b, the inline copy and fill): CopyMemoryTable fixes a copy's transfer per pseudo-instruction and the host's tier decides only the backward copy's kernel, FillMemoryTable's invariant, and a masked fill of a value that is not a constant.
 src/isoline/compiler/x86_64/Lowering.hpp                  100.00 100.00
-src/isoline/compiler/x86_64/Registers.hpp                 100.00 95.23
+src/isoline/compiler/x86_64/LoweringAtomics.cpp           100.00 80.85
+src/isoline/compiler/x86_64/LoweringVector.cpp            100.00 96.22
+src/isoline/compiler/x86_64/LoweringVector.hpp            100.00 90.00
+src/isoline/compiler/x86_64/Registers.hpp                 100.00 92.85
+src/isoline/compiler/x86_64/RelaxedChoices.hpp            100.00 100.00
 src/isoline/compiler/x86_64/Selection.def                 100.00 -
 src/isoline/compiler/x86_64/Selector.cpp                  99.18 92.10
-src/isoline/compiler/x86_64/Selector.hpp                  100.00 85.71
+src/isoline/compiler/x86_64/Selector.hpp                  100.00 90.38
+src/isoline/compiler/x86_64/ShufflePatterns.hpp           100.00 100.00
+src/isoline/compiler/x86_64/SimdTierTable.hpp             100.00 100.00
 src/isoline/compiler/x86_64/SlotCopies.hpp                100.00 93.05
-src/isoline/compiler/x86_64/Target.cpp                    100.00 91.78
+src/isoline/compiler/x86_64/Target.cpp                    100.00 90.97
+# x86_64/Target.cpp's branches lowered from 91.89 (P5b, SIMD, exception handling and vector constants): the failing
+# sides of Requires that a move keeps its width, that an exception edge's source and offset exist, and that a function's
+# labels carry the vector constant pool.
 src/isoline/compiler/x86_64/Target.hpp                    100.00 -
-src/isoline/compiler/x86_64/Trampoline.cpp                100.00 90.14
+src/isoline/compiler/x86_64/Trampoline.cpp                100.00 91.35
+src/isoline/compiler/x86_64/VectorChoices.hpp             100.00 97.27
+# x86_64/VectorSequences.hpp entered at 100.00/86.06 (P5b-c): its untaken branches are isWellFormed()'s refusals of rows
+# VectorSequenceTable's static_assert keeps out, and the no-case sides of switches over every enumerator.
+src/isoline/compiler/x86_64/VectorSequences.hpp           100.00 86.06
 src/isoline/component/Features.hpp                        100.00 100.00
 src/isoline/component/Limits.hpp                          100.00 -
 src/isoline/component/api/CallError.hpp                   100.00 -
@@ -1008,7 +1711,7 @@ src/isoline/component/api/TypedAbi.hpp                    98.47 80.73
 src/isoline/component/binary/Component.hpp                100.00 100.00
 src/isoline/component/binary/Decoder.cpp                  99.74 97.86
 src/isoline/component/binary/Decoder.hpp                  100.00 83.33
-src/isoline/component/binary/Encoder.cpp                  100.00 85.76
+src/isoline/component/binary/Encoder.cpp                  100.00 85.66
 src/isoline/component/binary/Encoder.hpp                  100.00 -
 src/isoline/component/canonical/GuestMemory.cpp           100.00 80.00
 src/isoline/component/canonical/GuestMemory.hpp           100.00 88.46
@@ -1039,7 +1742,7 @@ src/isoline/component/runtime/Resources.cpp               100.00 80.32
 src/isoline/component/runtime/Resources.hpp               100.00 100.00
 src/isoline/component/text/ComponentReader.cpp            99.76 98.19
 src/isoline/component/text/ComponentReader.hpp            100.00 -
-src/isoline/component/text/ComponentWriter.cpp            99.80 96.19
+src/isoline/component/text/ComponentWriter.cpp            99.80 96.23
 src/isoline/component/text/ComponentWriter.hpp            100.00 -
 src/isoline/component/text/Forms.cpp                      100.00 100.00
 src/isoline/component/text/Forms.hpp                      100.00 100.00
@@ -1051,27 +1754,64 @@ src/isoline/component/validate/Names.cpp                  100.00 96.62
 src/isoline/component/validate/Names.hpp                  100.00 -
 src/isoline/component/validate/Subtyping.cpp              99.54 95.51
 src/isoline/component/validate/Subtyping.hpp              100.00 100.00
-src/isoline/component/validate/Validator.cpp              98.23 91.31
+src/isoline/component/validate/Validator.cpp              98.23 90.94
 src/isoline/component/validate/Validator.hpp              100.00 -
-src/isoline/execution/CodeMemory.hpp                      100.00 100.00
-src/isoline/execution/CodeMemoryPosix.cpp                 90.47 66.66
-src/isoline/execution/CompiledExecutor.cpp                99.50 81.52
+src/isoline/execution/CompiledExecutor.cpp                99.50 78.43
+src/isoline/execution/AlternateSignalStack.cpp            100.00 81.69
+src/isoline/execution/AlternateSignalStack.hpp            100.00 -
+src/isoline/execution/CodeMemory.hpp                      100.00 -
+src/isoline/execution/CodeRegistry.cpp                    100.00 86.66
+src/isoline/execution/CodeRegistry.hpp                    100.00 61.11
+src/isoline/execution/CompiledCodeIndex.cpp               100.00 88.88
+src/isoline/execution/CompiledCodeIndex.hpp               100.00 -
+# execution/CompiledExecutor.cpp's branches lowered from 79.36 (P12 Task 4, compiled code on a fiber's stack): the
+# failing sides of the Requires and the invariant that a run's stack address lies within its range, the context is the
+# store's, the call depth balances, and the countdown stays within its limit, which end the process before its profile
+# is written.
+# execution/CompiledExecutor.cpp's branches lowered from 78.80 (P5b-a): a dispatch row's tailCode, taken where a module has tail entries, which only arm64's code does: an x86-64 host runs none.
 src/isoline/execution/CompiledExecutor.hpp                100.00 -
-src/isoline/execution/CompiledModuleCode.cpp              100.00 60.00
+# execution/CompiledModuleCode.cpp's branches lowered from 70.23 (P5b-c, guest constants kept out of the bytes before
+# the trampoline): the Require that the sealed code keeps its zero entry prefix, whose failing side ends the process.
+src/isoline/execution/CompiledModuleCode.cpp              100.00 69.23
 src/isoline/execution/CompiledModuleCode.hpp              100.00 -
-src/isoline/execution/CpuFeatureProbe.hpp                 100.00 100.00
+src/isoline/execution/CompiledRoots.cpp                   100.00 86.20
+# execution/CpuFeatureProbe.hpp's branches lowered from 100.00 (P21b, the AVX-512 probe): the host instantiation of cpuidVendorOf() never falls through its rows on a host whose vendor has one; the tests' stand-ins take that side.
+src/isoline/execution/CpuFeatureCap.hpp                   100.00 100.00
+# execution/CpuFeatureCapOrAbort.cpp entered at 71.42/50.00 (P5b-c, the CPU feature cap): its uncovered lines and branch
+# are the unknown-cap-aborts exclusion, the misconfigured runner's std::abort(), which ends the process before its
+# profile is written.
+src/isoline/execution/CpuFeatureCapOrAbort.cpp            71.42 50.00
+src/isoline/execution/CpuFeatureCapPosix.cpp              100.00 -
+src/isoline/execution/CpuFeatureProbe.hpp                 100.00 95.00
 src/isoline/execution/CpuFeatureProbeX86_64.cpp           100.00 -
 src/isoline/execution/CpuidGnu.cpp                        100.00 -
+src/isoline/execution/FaultClassification.cpp             98.83 96.15
+src/isoline/execution/FaultClassification.hpp             100.00 -
+src/isoline/execution/FaultHandler.cpp                    91.22 85.00
+src/isoline/execution/FaultHandler.hpp                    100.00 -
+src/isoline/execution/FrameWalker.cpp                     100.00 72.72
+src/isoline/execution/HardwareCapabilitiesNone.cpp        100.00 -
+src/isoline/execution/HostCpuFeatureProbe.cpp             100.00 -
+src/isoline/execution/HostPageSizeProbePosix.cpp          100.00 66.66
 src/isoline/execution/InlineCells.hpp                     100.00 100.00
 src/isoline/execution/Profiler.cpp                        99.20 93.93
+src/isoline/execution/PageSizeProbe.hpp                   100.00 -
+src/isoline/execution/PlatformCodeMemory.cpp              98.38 87.71
+src/isoline/execution/PlatformCodeMemory.hpp              100.00 91.66
+src/isoline/execution/ProcessorFeaturesNone.cpp           100.00 -
 src/isoline/execution/Profiler.hpp                        100.00 -
 src/isoline/execution/ProfilerFiles.cpp                   100.00 94.28
 src/isoline/execution/ProfilerFiles.hpp                   100.00 -
 src/isoline/execution/ProfilerSinkLinux.cpp               100.00 92.85
-src/isoline/execution/RuntimeStubs.cpp                    99.27 90.90
-src/isoline/execution/RuntimeStubs.hpp                    100.00 -
+src/isoline/execution/RuntimeStubs.cpp                    99.27 83.09
+src/isoline/execution/ReturnAddressPortable.cpp           100.00 -
+# execution/RuntimeStubs.cpp's branches lowered from 90.21 (P5b): each of its 24 untaken branches is the failing side of a
+# contract check (ISOLINE_PRECONDITION and ISOLINE_INVARIANT of the stub entries, the invocation record and the parked
+# exit frame, the Throw, ThrowReference, FloatRound and FusedMultiplyAdd stubs' table and scratch bounds), which ends
+# the process through _Exit before any profile is written, so no test can record it.
+src/isoline/execution/RuntimeStubs.hpp                    100.00 100.00
 src/isoline/execution/StackAddressGnu.cpp                 100.00 -
-src/isoline/execution/StackBounds.cpp                     100.00 95.45
+src/isoline/execution/StackBounds.cpp                     100.00 100.00
 src/isoline/execution/StackBounds.hpp                     100.00 100.00
 src/isoline/execution/StackBoundsKeyPosix.cpp             83.33 50.00
 src/isoline/execution/StackBoundsPosix.cpp                85.71 50.00
@@ -1090,26 +1830,30 @@ src/isoline/garbagecollection/ObjectLayout.hpp            100.00 100.00
 src/isoline/garbagecollection/Roots.cpp                   100.00 92.68
 src/isoline/garbagecollection/Roots.hpp                   100.00 100.00
 src/isoline/garbagecollection/StorageTypes.hpp            100.00 85.71
+src/isoline/execution/SysctlNone.cpp                      100.00 -
+src/isoline/execution/Unwinder.cpp                        100.00 79.22
 src/isoline/interpreter/Bounds.hpp                        100.00 100.00
-src/isoline/interpreter/Code.cpp                          100.00 73.80
+src/isoline/interpreter/Code.cpp                          100.00 74.68
 src/isoline/interpreter/Code.hpp                          100.00 -
 src/isoline/interpreter/Context.hpp                       100.00 100.00
 src/isoline/interpreter/Dispatch.cpp                      100.00 100.00
-src/isoline/interpreter/Interpreter.cpp                   99.87 92.50
+src/isoline/interpreter/Interpreter.cpp                   99.87 92.19
+src/isoline/interpreter/InlineAtomics.def                 100.00 -
 src/isoline/interpreter/Listing.cpp                       97.14 95.12
 src/isoline/interpreter/LittleEndian.hpp                  100.00 -
 src/isoline/interpreter/Lowering.cpp                      99.59 92.70
-src/isoline/interpreter/Lowering.hpp                      100.00 -
+src/isoline/interpreter/Lowering.hpp                      100.00 100.00
 src/isoline/interpreter/LoweringAllocator.hpp             100.00 -
 src/isoline/interpreter/LoweringTable.hpp                 100.00 100.00
 src/isoline/interpreter/Operations.def                    100.00 -
-src/isoline/interpreter/Operations.hpp                    100.00 89.28
+src/isoline/interpreter/Operations.hpp                    100.00 92.50
 src/isoline/interpreter/PlacedOperation.hpp               100.00 -
 src/isoline/interpreter/SlotCodec.cpp                     100.00 66.66
 src/isoline/interpreter/SlotCodec.hpp                     100.00 93.75
-src/isoline/interpreter/SwitchDispatch.cpp                100.00 99.90
+src/isoline/interpreter/SwitchDispatch.cpp                100.00 99.91
 src/isoline/interpreter/SwitchDispatchCold.cpp            100.00 -
 src/isoline/interpreter/TailCall.hpp                      96.29 75.00
+src/isoline/interpreter/TailCallAtomics.cpp               100.00 -
 src/isoline/interpreter/TailCallControl.cpp               100.00 83.33
 src/isoline/interpreter/TailCallExceptions.cpp            100.00 -
 src/isoline/interpreter/TailCallMemory.cpp                100.00 -
@@ -1121,53 +1865,140 @@ src/isoline/meta/FixedText.hpp                            66.66 -
 src/isoline/meta/fallback/contracts/Check.hpp             100.00 -
 src/isoline/numerics/Float.hpp                            100.00 97.82
 src/isoline/numerics/Integer.hpp                          100.00 100.00
+src/isoline/numerics/RelaxedResults.cpp                   98.27 86.79
+src/isoline/numerics/RelaxedResults.hpp                   100.00 89.65
 src/isoline/numerics/SimdKernels.cpp                      100.00 100.00
 src/isoline/numerics/SimdKernels.hpp                      100.00 -
-src/isoline/numerics/SimdLanes.hpp                        100.00 86.95
+src/isoline/numerics/SimdLanes.hpp                        100.00 88.00
+src/isoline/object/Payload.cpp                            100.00 97.14
+src/isoline/object/RegisterFiles.hpp                      100.00 -
+src/isoline/object/Sections.hpp                           98.96 88.88
+src/isoline/object/Structure.cpp                          99.58 96.48
+src/isoline/platform/AlternateStack.hpp                   100.00 -
+src/isoline/platform/AlternateStackPosix.cpp              95.74 71.42
+src/isoline/platform/AuxiliaryVector.hpp                  100.00 -
+src/isoline/platform/AuxiliaryVectorLinux.cpp             100.00 -
+src/isoline/platform/ChainAction.hpp                      100.00 -
+src/isoline/platform/ControlFlowGuard.hpp                 100.00 -
+src/isoline/platform/ControlFlowGuardNone.cpp             100.00 -
+src/isoline/platform/FaultCodes.hpp                       100.00 100.00
+src/isoline/platform/FaultContext.hpp                     100.00 -
+src/isoline/platform/FaultContextLinuxX86_64.cpp          100.00 -
+src/isoline/platform/FaultInterception.hpp                100.00 -
+src/isoline/platform/FaultInterceptionPosix.cpp           92.16 81.25
+src/isoline/platform/ForkHandlersPosix.cpp                80.00 50.00
+src/isoline/platform/HardwareCapabilities.cpp             100.00 100.00
+src/isoline/platform/HardwareCapabilities.hpp             100.00 -
+src/isoline/platform/HardwareCapabilitiesNone.cpp         100.00 -
+src/isoline/platform/Immortal.hpp                         100.00 -
+src/isoline/platform/InstructionCache.cpp                 100.00 92.30
+src/isoline/platform/InstructionCache.hpp                 100.00 80.00
+src/isoline/platform/InstructionCacheCoherent.cpp         100.00 -
+src/isoline/platform/JitMemory.cpp                        100.00 66.66
+src/isoline/platform/JitMemory.hpp                        100.00 83.33
+src/isoline/platform/JitMemoryNone.cpp                    26.66 -
+src/isoline/platform/Membarrier.hpp                       100.00 -
+src/isoline/platform/MembarrierLinux.cpp                  92.85 50.00
+src/isoline/platform/NativeFaultContext.hpp               100.00 50.00
+src/isoline/platform/PlatformTable.hpp                    100.00 66.66
+src/isoline/platform/ShadowStackStatus.cpp                100.00 87.77
+src/isoline/platform/ShadowStackStatus.hpp                100.00 100.00
+src/isoline/platform/ShadowStackStatusLinux.cpp           97.05 71.01
+src/isoline/platform/UnwindRegistration.hpp               100.00 93.75
+src/isoline/platform/UnwindRegistrationNone.cpp           100.00 -
+src/isoline/platform/VirtualMemory.cpp                    100.00 66.66
+src/isoline/platform/VirtualMemory.hpp                    100.00 90.47
+src/isoline/platform/VirtualMemoryPosix.cpp               99.12 78.57
+src/isoline/reference/Atomics.cpp                         98.76 94.02
 src/isoline/reference/Numerics.cpp                        100.00 75.00
 src/isoline/reference/ReferenceInterpreter.cpp            98.68 94.68
 src/isoline/reference/ReferenceInterpreter.hpp            100.00 -
 src/isoline/reference/Simd.cpp                            100.00 72.72
 src/isoline/runtime/Abrupt.hpp                            100.00 -
 src/isoline/runtime/ConstantExpression.cpp                97.43 78.65
+src/isoline/runtime/AtomicAccess.cpp                      100.00 -
+src/isoline/runtime/AtomicAccess.hpp                      100.00 100.00
+# runtime/AtomicExecution.cpp's branches lowered from 93.02 (P21b, a wait's and a notify's address checks folded at compile time): the covered checks left, the same three uncovered branches are a larger share.
+src/isoline/runtime/AtomicExecution.cpp                   100.00 91.42
+src/isoline/runtime/AtomicExecution.hpp                   100.00 100.00
+src/isoline/runtime/AtomicKernels.hpp                     97.77 90.00
+src/isoline/runtime/AtomicTrapOrder.hpp                   100.00 100.00
 src/isoline/runtime/CountingArena.cpp                     100.00 88.88
 src/isoline/runtime/CountingArena.hpp                     100.00 -
+src/isoline/runtime/DispatchRows.cpp                      100.00 92.00
+src/isoline/runtime/DispatchRows.hpp                      100.00 -
+# runtime/ExecutionContext.cpp entered at 100.00/63.63 (P12 Task 4): its untaken branches are the failing sides of its
+# one precondition, which ends the process.
+src/isoline/runtime/ExecutionContext.cpp                  100.00 63.63
+src/isoline/runtime/ExecutionContext.hpp                  100.00 87.50
 src/isoline/runtime/FloatControlX86_64.cpp                100.00 -
 src/isoline/runtime/FloatEnvironment.cpp                  100.00 100.00
-src/isoline/runtime/FloatEnvironment.hpp                  100.00 -
+src/isoline/runtime/FloatEnvironment.hpp                  100.00 75.00
 src/isoline/runtime/Forwarders.cpp                        100.00 84.84
 src/isoline/runtime/Forwarders.hpp                        100.00 -
 src/isoline/runtime/HostCall.cpp                          97.14 78.94
 src/isoline/runtime/HostFunction.cpp                      100.00 97.14
+# runtime/HostCall.cpp's branches lowered from 82.35 (P12 Task 4): the precondition that a host call returns on the
+# context it was called on, whose failing side ends the process.
 src/isoline/runtime/HostFunction.hpp                      100.00 -
 src/isoline/runtime/Instantiate.cpp                       100.00 91.32
 src/isoline/runtime/Instantiate.hpp                       100.00 -
 src/isoline/runtime/Interrupt.hpp                         94.44 91.66
-src/isoline/runtime/Limits.hpp                            100.00 -
+src/isoline/runtime/InterruptWake.hpp                     100.00 -
+src/isoline/runtime/Limits.hpp                            100.00 100.00
 src/isoline/runtime/LinearMemory.cpp                      91.66 100.00
 src/isoline/runtime/LinearMemory.hpp                      100.00 100.00
+src/isoline/runtime/MemoryLayout.cpp                      100.00 70.27
+src/isoline/runtime/MemoryLayout.hpp                      100.00 100.00
+src/isoline/runtime/MemoryLayoutTable.cpp                 100.00 72.72
+src/isoline/runtime/MemoryLayoutTable.hpp                 100.00 100.00
 src/isoline/runtime/ModuleCode.hpp                        100.00 -
 src/isoline/runtime/PollGate.cpp                          100.00 80.00
 src/isoline/runtime/PollGate.hpp                          100.00 82.75
 src/isoline/runtime/RawValue.hpp                          100.00 -
 src/isoline/runtime/Segment.hpp                           98.48 100.00
+src/isoline/runtime/RefSlot.hpp                           100.00 -
+src/isoline/runtime/ReservedMemoryAllocator.cpp           96.34 92.30
+src/isoline/runtime/ReservedSharedMemoryAllocator.cpp     92.85 88.46
+src/isoline/runtime/SharedBulk.cpp                        100.00 70.58
+src/isoline/runtime/SharedBulk.hpp                        100.00 100.00
+src/isoline/runtime/SharedCopyX86_64Tiers.cpp             100.00 -
+src/isoline/runtime/SharedLinearMemory.cpp                97.97 78.84
+src/isoline/runtime/SharedLinearMemory.hpp                100.00 100.00
 src/isoline/runtime/StableVector.hpp                      100.00 100.00
-src/isoline/runtime/Store.cpp                             99.80 83.59
-src/isoline/runtime/Store.hpp                             100.00 76.59
+src/isoline/runtime/Store.cpp                             99.25 81.13
+src/isoline/runtime/Store.hpp                             99.49 76.59
+# runtime/Store.cpp's branches lowered from 82.01 (P5b): its untaken branches are the failing sides of Require and contract
+# checks (ending the process before its profile is written), refuseFrame()'s precondition in a function no legal
+# frame reaches, and bindForwarder()'s table element of the call_indirect type but not the import's.
+# runtime/Store.cpp's lines lowered from 99.77 (P5 coverage): refuseFrame(), which requireFrameAdmitted() calls only on
+# a frame no legal state admits, is the frame-refused exclusion, beside bad-alloc.
+# runtime/Store.hpp's lines lowered from 100.00 (P5 coverage): requireFrameAdmitted()'s call of refuseFrame() is the
+# frame-refused exclusion.
+# runtime/Store.hpp's lines lowered from 99.50 (#383): TableInstance::elements(), covered, left the class, and the marked lines are a larger share of fewer.
 src/isoline/runtime/Trap.hpp                              100.00 75.00
-src/isoline/runtime/Value.hpp                             100.00 94.44
 src/isoline/runtime/ValueCheck.cpp                        98.96 96.15
 src/isoline/runtime/ValueWords.cpp                        100.00 92.30
+src/isoline/runtime/Unwinding.cpp                         100.00 100.00
+src/isoline/runtime/Unwinding.hpp                         100.00 -
+src/isoline/runtime/Value.hpp                             100.00 97.05
+src/isoline/runtime/ValueCheckTables.hpp                  100.00 100.00
 src/isoline/runtime/ValueWords.hpp                        100.00 100.00
+src/isoline/runtime/WaiterTable.cpp                       100.00 90.24
+src/isoline/runtime/WaiterTable.hpp                       100.00 -
+src/isoline/runtime/Waiting.cpp                           99.28 93.47
+src/isoline/runtime/Waiting.hpp                           100.00 100.00
+src/isoline/runtime/WaitingLinux.cpp                      89.83 83.33
+src/isoline/runtime/WaitingPosix.cpp                      85.71 68.18
 src/isoline/text/Annotations.cpp                          100.00 98.44
 src/isoline/text/Annotations.hpp                          100.00 -
 src/isoline/text/Digits.hpp                               100.00 100.00
-src/isoline/text/FieldReader.cpp                          100.00 98.09
+src/isoline/text/FieldReader.cpp                          100.00 97.91
 src/isoline/text/FieldReader.hpp                          100.00 100.00
 src/isoline/text/FloatLiteral.cpp                         100.00 98.48
 src/isoline/text/FunctionTypes.cpp                        100.00 100.00
 src/isoline/text/FunctionTypes.hpp                        100.00 -
-src/isoline/text/InstructionReader.cpp                    100.00 96.21
+src/isoline/text/InstructionReader.cpp                    100.00 96.19
 src/isoline/text/InstructionReader.hpp                    100.00 -
 src/isoline/text/Instructions.cpp                         100.00 100.00
 src/isoline/text/Instructions.hpp                         100.00 -
@@ -1176,9 +2007,9 @@ src/isoline/text/Keywords.cpp                             100.00 93.75
 src/isoline/text/Lexer.cpp                                100.00 97.02
 src/isoline/text/Lexer.hpp                                100.00 -
 src/isoline/text/LiteralError.hpp                         100.00 -
-src/isoline/text/ModuleReader.cpp                         100.00 99.14
+src/isoline/text/ModuleReader.cpp                         100.00 99.03
 src/isoline/text/ModuleReader.hpp                         100.00 -
-src/isoline/text/ModuleWriter.cpp                         98.83 94.88
+src/isoline/text/ModuleWriter.cpp                         98.71 94.55
 src/isoline/text/ModuleWriter.hpp                         100.00 -
 src/isoline/text/SExpression.cpp                          100.00 97.36
 src/isoline/text/SExpression.hpp                          100.00 100.00
@@ -1191,5 +2022,5 @@ src/isoline/validate/TypeMatching.hpp                     100.00 -
 src/isoline/validate/ValidatedModule.cpp                  100.00 85.71
 src/isoline/validate/ValidatedModule.hpp                  100.00 66.66
 src/isoline/validate/ValidationError.hpp                  100.00 94.59
-src/isoline/validate/Validator.cpp                        99.86 97.98
+src/isoline/validate/Validator.cpp                        99.82 97.94
 src/isoline/validate/Validator.hpp                        100.00 -

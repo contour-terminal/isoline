@@ -3,6 +3,7 @@
 
 #include <core/Assert.hpp>
 #include <core/Utils.hpp>
+#include <core/platform/NativeFileSystem.hpp>
 
 #include <algorithm>
 #include <array>
@@ -54,6 +55,8 @@ namespace
         runtime::TrapCode::ExceptionLimitExceeded,
         runtime::TrapCode::Interrupted,
         runtime::TrapCode::StackBoundsUnavailable,
+        runtime::TrapCode::WaiterLimitExceeded,
+        runtime::TrapCode::WaitNotAllowed,
         runtime::TrapCode::AllocationLimitExceeded,
     });
 
@@ -84,7 +87,7 @@ namespace
     [[nodiscard]] bool endsOnOwnLimit(CallOutcome const& outcome,
                                       runtime::GrowthRecord const& growth) noexcept
     {
-        if (growth.memory || growth.table)
+        if (growth.memory() || growth.table())
             return true;
         auto const* abrupt = std::get_if<runtime::Abrupt>(&outcome);
         if (abrupt == nullptr)
@@ -285,7 +288,7 @@ std::string_view describe(OracleVerdict verdict) noexcept
 
 std::expected<std::vector<std::byte>, std::string> readModule(std::filesystem::path const& path)
 {
-    auto const text = readWholeFile(path);
+    auto const text = core::platform::NativeFileSystem::instance().readFile(path);
     if (!text)
         return std::unexpected { text.error() };
     if (path.extension() == ".wat")
@@ -301,6 +304,13 @@ std::expected<std::vector<std::byte>, std::string> readModule(std::filesystem::p
     return bytes;
 }
 
+std::filesystem::path canonicalTwinPathOf(std::filesystem::path const& module)
+{
+    auto twin = module;
+    twin.replace_extension(".canonical.wasm");
+    return twin;
+}
+
 std::vector<CorpusModule> corpusModules(std::filesystem::path const& directory, ModuleNans nans)
 {
     auto modules = std::vector<CorpusModule> {};
@@ -312,8 +322,15 @@ std::vector<CorpusModule> corpusModules(std::filesystem::path const& directory, 
         auto const stem = entry.path().stem().string();
         auto seed = uint64_t {};
         auto const [end, parsed] = std::from_chars(stem.data(), stem.data() + stem.size(), seed);
-        if (parsed == std::errc {} && end == stem.data() + stem.size())
-            modules.push_back(CorpusModule { .path = entry.path(), .seed = seed, .nans = nans });
+        if (parsed != std::errc {} || end != stem.data() + stem.size())
+            continue;
+        auto twin = canonicalTwinPathOf(entry.path());
+        modules.push_back(CorpusModule { .path = entry.path(),
+                                         .seed = seed,
+                                         .nans = nans,
+                                         .canonicalTwin = std::filesystem::is_regular_file(twin, error)
+                                                              ? std::optional { std::move(twin) }
+                                                              : std::nullopt });
     }
     std::ranges::sort(modules, {}, &CorpusModule::seed);
     return modules;
@@ -359,20 +376,10 @@ std::vector<OracleComparison> compareWithOracle(WasmtimeOracle const& oracle,
         }
         comparison.verdict =
             agreesWithOracle(*answer, call.outcome) ? OracleVerdict::Agrees : OracleVerdict::Disagrees;
-        auto const oracleText = std::visit(
-            []<typename T>(T const& alternative) -> std::string {
-                if constexpr (std::is_same_v<T, std::vector<runtime::Value>>)
-                    return "results " + describe(std::span<runtime::Value const> { alternative });
-                else if constexpr (std::is_same_v<T, OracleTrap>)
-                    return std::format("trap '{}'", alternative.message);
-                else
-                    return std::string { "thrown exception" };
-            },
-            *answer);
         comparison.detail = std::format("arguments {}: Isoline {}, Wasmtime {}",
                                         describe(std::span<runtime::Value const> { call.args }),
                                         describe(call.outcome),
-                                        oracleText);
+                                        describe(*answer));
     }
     return comparisons;
 }
@@ -405,7 +412,7 @@ namespace
                           Lane lane,
                           Divergence const& divergence)
     {
-        auto const& [path, seed, nans] = module;
+        auto const& path = module.path;
         tally.divergences.push_back(std::format("{}: {} diverges in {}: expected {}, got {}\n  reproduce: "
                                                 "isoline-differential-replay {} {} --lane {} --nans {}",
                                                 path.string(),
@@ -414,9 +421,36 @@ namespace
                                                 divergence.expected,
                                                 divergence.actual,
                                                 path.string(),
-                                                seed,
+                                                module.seed,
                                                 nameOf(lane),
-                                                nameOf(nans)));
+                                                nameOf(module.nans)));
+    }
+
+    /// Replays the canonical twin of @p entry in lane 2 (@p second), exactly: ModuleNans::Canonical, the
+    /// twin's own reference observed, as the twin is another module than the one lane 1 observed. A twin that
+    /// cannot be read, or that Isoline does not compare although wasm-tools validated it, is recorded as a
+    /// divergence.
+    void replayCanonicalTwin(ReplayTally& tally, CorpusModule const& entry, DifferentialRunner const& second)
+    {
+        auto const twin =
+            CorpusModule { .path = *entry.canonicalTwin, .seed = entry.seed, .nans = ModuleNans::Canonical };
+        auto const module = readModule(twin.path);
+        if (!module)
+        {
+            tally.divergences.push_back(std::format("{}: {}", twin.path.string(), module.error()));
+            return;
+        }
+        auto const bytes = seedBytes(twin.seed);
+        auto const observations = second.observe(*module, bytes);
+        if (!observations)
+        {
+            tally.divergences.push_back(std::format("{}: the canonical twin is not compared: {}",
+                                                    twin.path.string(),
+                                                    describe(observations.error())));
+            return;
+        }
+        if (auto const outcome = second.compare(*module, bytes, *observations, twin.nans); !outcome)
+            recordDivergence(tally, twin, Lane::Production, outcome.error());
     }
 
     /// The first participant's observation in @p mode, which a successful observe() holds for each mode: one
@@ -440,7 +474,9 @@ ReplayTally replayCorpus(std::span<CorpusModule const> modules,
     auto const secondParticipants = participants(Lane::Production);
     for (auto const& entry: modules)
     {
-        auto const& [path, seed, nans] = entry;
+        auto const& path = entry.path;
+        auto const seed = entry.seed;
+        auto const nans = entry.nans;
         auto const module = readModule(path);
         if (!module)
         {
@@ -468,15 +504,24 @@ ReplayTally replayCorpus(std::span<CorpusModule const> modules,
             continue;
         ++tally.sampled;
 
-        // Lane 2 reuses the reference's observations: it runs the validated module itself, whatever the lane.
-        auto const reference =
-            std::vector<ParticipantObservation> { firstIn(*observations, ObservationMode::Unobserved),
-                                                  firstIn(*observations, ObservationMode::Observed) };
         auto const second = DifferentialRunner { secondParticipants, Lane::Production, FuzzLimits, plan };
-        if (auto const secondObservations = second.observe(*module, bytes, reference))
+        if (entry.canonicalTwin)
         {
-            if (auto const outcome = second.compare(*module, bytes, *secondObservations, nans); !outcome)
-                recordDivergence(tally, entry, Lane::Production, outcome.error());
+            ++tally.twins;
+            replayCanonicalTwin(tally, entry, second);
+        }
+        else
+        {
+            // Lane 2 reuses the reference's observations: it runs the validated module itself, whatever the
+            // lane.
+            auto const reference =
+                std::vector<ParticipantObservation> { firstIn(*observations, ObservationMode::Unobserved),
+                                                      firstIn(*observations, ObservationMode::Observed) };
+            if (auto const secondObservations = second.observe(*module, bytes, reference))
+            {
+                if (auto const outcome = second.compare(*module, bytes, *secondObservations, nans); !outcome)
+                    recordDivergence(tally, entry, Lane::Production, outcome.error());
+            }
         }
         if (oracle == nullptr)
             continue;
@@ -507,12 +552,14 @@ ReplayTally replayCorpus(std::span<CorpusModule const> modules,
 
 std::string describe(ReplayTally const& tally)
 {
-    auto text = std::format("modules: compared {}, invalid {}, unsupported import {}; calls {}; sampled {}\n",
+    auto text = std::format("modules: compared {}, invalid {}, unsupported import {}; calls {}; sampled {} "
+                            "(canonical twins {})\n",
                             tally.modules[std::to_underlying(Applicability::Compared)],
                             tally.modules[std::to_underlying(Applicability::Invalid)],
                             tally.modules[std::to_underlying(Applicability::UnsupportedImport)],
                             tally.calls,
-                            tally.sampled);
+                            tally.sampled,
+                            tally.twins);
     text += std::format("oracle: agrees {}, disagrees {}, not compared {}; no answer:",
                         tally.verdicts[std::to_underlying(OracleVerdict::Agrees)],
                         tally.verdicts[std::to_underlying(OracleVerdict::Disagrees)],

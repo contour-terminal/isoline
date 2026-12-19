@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <core/Assert.hpp>
+
 #include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <expected>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -15,10 +18,14 @@
 
 #include <isoline/api/Extern.hpp>
 #include <isoline/component/Limits.hpp>
+#include <isoline/component/binary/Component.hpp>
 #include <isoline/component/canonical/LiftLower.hpp>
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
+#include <isoline/component/runtime/ComponentPlan.hpp>
+#include <isoline/component/runtime/ElementTypes.hpp>
 #include <isoline/component/runtime/HandleTable.hpp>
+#include <isoline/component/runtime/Threads.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 
 namespace isoline::component::runtime
@@ -38,6 +45,16 @@ class IHostResourceDestructor
     virtual void destroy(uint32_t rep) noexcept = 0;
 };
 
+/// A host resource type's representation, as a handle holds it: one the host gave, a uint32_t (checked),
+/// while a guest's `(rep i64)` resource may have any 64-bit one.
+/// @param rep The representation a handle or a handle value holds.
+/// @return It, as the host's API passes it.
+[[nodiscard]] inline uint32_t hostRepresentation(uint64_t rep) noexcept
+{
+    Require(rep <= std::numeric_limits<uint32_t>::max());
+    return static_cast<uint32_t>(rep);
+}
+
 /// A host resource type's identity: one token shared by every copy of one api::HostResourceType, so
 /// two imports a host defines from one type are one resource type (how `resource1-again` aliases
 /// `resource1`). Compared by address, never by name. The api layer re-exports it.
@@ -52,6 +69,8 @@ struct GuestImplementor
     uint32_t componentInstance = 0; ///< The component instance that implements it.
     /// Its `dtor`, the core function that destroys one; none for a resource without a destructor.
     std::optional<isoline::api::Function> destructor {};
+    /// Its `(rep …)`: i32, or i64 (🐘), which `resource.new`, `resource.rep` and the destructor pass.
+    binary::CoreValueKind rep = binary::CoreValueKind::I32;
 };
 
 /// A resource type a host defines.
@@ -64,6 +83,16 @@ struct HostImplementor
 /// Who implements a resource type: a component instance or the host (definitions.py's ResourceType's
 /// `impl` and `dtor`).
 using ResourceImplementor = std::variant<GuestImplementor, HostImplementor>;
+
+/// The core type a resource type's representation is passed as: a guest's `(rep …)`; a host's is i32.
+/// @param implementor The resource type's implementor.
+/// @return I32 or I64.
+[[nodiscard]] inline binary::CoreValueKind representationOf(ResourceImplementor const& implementor) noexcept
+{
+    if (auto const* const guest = std::get_if<GuestImplementor>(&implementor))
+        return guest->rep;
+    return binary::CoreValueKind::I32;
+}
 
 /// The runtime resource types of one ComponentStore (D5): one per execution of a resource definition,
 /// so two instances of one component have two, never equal however alike; and one per host resource
@@ -111,16 +140,49 @@ enum class MayLeave : uint8_t
     Yes, ///< It may.
 };
 
+/// The cap of an instance's backpressure counter (the spec's 2^16): `backpressure.inc` traps rather than
+/// count to it, as Wasmtime 51's u16 counter overflows (BackpressureOverflow); it holds MaxBackpressure - 1
+/// at most. Task 5 checks it in `backpressure.inc`, the one place the counter grows.
+inline constexpr auto MaxBackpressure = uint32_t { 1 } << 16U;
+
 /// What the canonical ABI keeps per component instance. Task 15 adds what its calls keep.
 struct ComponentInstanceState
 {
     /// A fresh instance: an empty table, free to leave.
+    /// @param number Its instance number in its store.
     /// @param budget The store's handle budget.
     /// @param maxIndex The greatest handle index its table hands out.
-    ComponentInstanceState(HandleBudget& budget, uint32_t maxIndex) noexcept: handles { budget, maxIndex } {}
+    /// @param maxThreads The most threads its thread table holds.
+    /// @param canBlock Whether it may block.
+    /// @param threadUse Whether its code reads its thread.
+    ComponentInstanceState(uint32_t number,
+                           HandleBudget& budget,
+                           uint32_t maxIndex,
+                           uint32_t maxThreads,
+                           CanBlock canBlock,
+                           ThreadUse threadUse) noexcept:
+        number { number },
+        handles { budget, maxIndex },
+        canBlock { canBlock },
+        threadUse { threadUse },
+        threads { maxThreads }
+    {
+    }
 
+    uint32_t number;                   ///< Its instance number in its store: what its tasks name.
     HandleTable handles;               ///< Its handle table.
     MayLeave mayLeave = MayLeave::Yes; ///< Whether it may leave.
+    /// Whether it may block (its plan's canBlockOf(), or Yes when the store forces fibers): where its calls
+    /// run, fixed when its plan runs.
+    CanBlock canBlock = CanBlock::No;
+    /// Whether its code reads its thread (its plan's threadUseOf()): a direct route's call, which keeps no
+    /// thread record, may not run it.
+    ThreadUse threadUse = ThreadUse::None;
+    uint32_t backpressure =
+        0; ///< Its backpressure counter (`backpressure.inc`/`.dec`), below MaxBackpressure.
+    uint32_t waitingToEnter = 0;       ///< The tasks waiting for its backpressure to clear.
+    Thread* exclusiveThread = nullptr; ///< The thread that holds its exclusive lock; null when free.
+    ThreadIndexTable threads;          ///< Its threads, by index.
 };
 
 /// Every component instance of a store, by instance number, each with its handle table. Instances are
@@ -131,15 +193,26 @@ class InstanceTables
     /// No instance.
     /// @param budget The store's handle budget, which every table charges; it outlives this.
     /// @param maxIndex The greatest handle index a table hands out (HandleTable).
-    explicit InstanceTables(HandleBudget& budget, uint32_t maxIndex = HandleTableMaxLength) noexcept:
-        _budget { &budget }, _maxIndex { maxIndex }
+    /// @param maxThreads The most threads each instance's thread table holds.
+    explicit InstanceTables(HandleBudget& budget,
+                            uint32_t maxThreads,
+                            uint32_t maxIndex = HandleTableMaxLength) noexcept:
+        _budget { &budget }, _maxIndex { maxIndex }, _maxThreads { maxThreads }
     {
     }
 
-    /// Adds an instance with an empty table. The caller counts instances (maxComponentInstances).
+    /// Adds an instance with an empty table, which cannot block. The caller counts instances
+    /// (maxComponentInstances).
     /// @return Its number.
     /// @throws std::bad_alloc When it cannot be stored.
     [[nodiscard]] uint32_t add();
+
+    /// Adds an instance with an empty table.
+    /// @param canBlock Whether it may block (P12 D2).
+    /// @param threadUse Whether its code reads its thread.
+    /// @return Its number.
+    /// @throws std::bad_alloc When it cannot be stored.
+    [[nodiscard]] uint32_t add(CanBlock canBlock, ThreadUse threadUse);
 
     /// The instance @p instance.
     /// @param instance A number add() returned (checked).
@@ -157,101 +230,13 @@ class InstanceTables
   private:
     HandleBudget* _budget;
     uint32_t _maxIndex;
+    uint32_t _maxThreads;
     std::deque<ComponentInstanceState> _instances {};
 };
 
-/// A component call in progress, as it lends borrows (definitions.py's Task, synchronous part): a
-/// borrow handle lowered into the callee counts here until the callee drops it.
-struct Task
-{
-    /// Where the call is.
-    enum class State : uint8_t
-    {
-        Initial,  ///< Started, not returned.
-        Resolved, ///< Returned.
-    };
-
-    State state = State::Initial; ///< Where the call is.
-    uint32_t borrowCount = 0;     ///< The borrow handles lent to it that the callee holds (num_borrows).
-};
-
-/// The tasks in progress of one store, innermost last: synchronous calls nest. A TaskId stays unique for
-/// the store's life, so a borrow handle naming a task that ended finds none.
-class TaskStack
-{
-  public:
-    /// Starts a task: a component call entering its callee.
-    /// @return Its id.
-    /// @throws std::bad_alloc When it cannot be stored.
-    [[nodiscard]] TaskId begin();
-
-    /// The task @p id names, if in progress.
-    /// @param id Any id.
-    /// @return It; null when it ended or never was.
-    [[nodiscard]] Task* find(TaskId id) noexcept;
-
-    /// definitions.py's Task.return_: the callee returned.
-    /// @param id The innermost task, not yet resolved (checked).
-    /// @return Nothing; or BorrowOutstanding while a borrow lent to it is held, the task unchanged.
-    /// @throws std::bad_alloc When the trap's message cannot be stored.
-    [[nodiscard]] std::expected<void, Trap> resolve(TaskId id);
-
-    /// Ends the innermost task, returned or trapped: a borrow handle that still names it is a borrow
-    /// that outlived its call.
-    /// @param id The innermost task (checked).
-    void end(TaskId id) noexcept;
-
-    /// The tasks in progress.
-    /// @return Their count.
-    [[nodiscard]] std::size_t size() const noexcept { return _tasks.size(); }
-
-  private:
-    std::vector<std::pair<TaskId, Task>> _tasks {}; ///< Innermost last, so ordered by id.
-    uint64_t _next = 1;
-};
-
-/// A handle lent to a call in progress, by where it is: its instance and index. A lent handle cannot be
-/// removed (LendOutstanding), so the pair names it until the call returns, however its table grows.
-struct Lender
-{
-    uint32_t componentInstance = 0; ///< The instance whose table holds it.
-    uint32_t handleIndex = 0;       ///< Its index there.
-
-    /// Two lenders are equal when their members are.
-    bool operator==(Lender const&) const = default;
-};
-
-/// A call a component instance makes out of itself (definitions.py's Subtask, synchronous part): the
-/// borrows it lifts lend the caller's handles until the callee returns.
-struct Subtask
-{
-    /// Where the call is.
-    enum class State : uint8_t
-    {
-        Starting, ///< Lifting its arguments.
-        Started,  ///< In the callee.
-        Returned, ///< Returned; its lends are over.
-    };
-
-    State state = State::Starting;  ///< Where the call is.
-    std::vector<Lender> lenders {}; ///< The handles it borrows.
-
-    /// definitions.py's add_lender: lends the handle at @p lender to the call, charging the store's
-    /// handle budget (one lend each, so no handle's lendCount overflows).
-    /// @param instances The store's instances.
-    /// @param lender A resource handle's place (checked: it holds one).
-    /// @return Nothing; or Handles when the budget is at its limit, nothing lent.
-    /// @throws std::bad_alloc When the lender cannot be stored; nothing lent.
-    [[nodiscard]] std::expected<void, Trap> addLender(InstanceTables& instances, Lender lender);
-
-    /// definitions.py's deliver_resolve: the callee returned; every lend ends, each handle re-found by its
-    /// place, and the budget released.
-    /// @param instances The store's instances.
-    void deliverResolve(InstanceTables& instances) noexcept;
-};
-
-/// Which runtime resource type each resource of a side's arena stands for, in one component instance:
-/// a resource its definitions created, or the one an import supplied.
+/// What the types of a side's arena stand for in one component instance: the runtime resource type of each
+/// resource, one its definitions created or the one an import supplied; and the identity of each type a
+/// stream or a future of one of its functions passes (ElementTypeTable).
 class ResourceBindings
 {
   public:
@@ -269,8 +254,28 @@ class ResourceBindings
     /// @return Its runtime type.
     [[nodiscard]] ResourceTypeIndex operator[](types::ResourceTypeId resource) const noexcept;
 
+    /// Binds the value type @p type to its identity in the store.
+    /// @param type A value type of the side's arena, not bound yet (checked).
+    /// @param id Its identity.
+    /// @throws std::bad_alloc When it cannot be stored.
+    void bindElementType(types::TypeId type, ElementTypeId id);
+
+    /// @param type A value type of the side's arena.
+    /// @return Whether bindElementType() gave it an identity.
+    [[nodiscard]] bool isElementTypeBound(types::TypeId type) const noexcept
+    {
+        return _elementTypes.contains(type);
+    }
+
+    /// The identity of @p type in the store.
+    /// @param type A bound value type (checked: instantiation identifies every type an end of a function
+    ///        passes, before the function can be called).
+    /// @return Its identity.
+    [[nodiscard]] ElementTypeId elementTypeOf(types::TypeId type) const noexcept;
+
   private:
     std::map<types::ResourceTypeId, ResourceTypeIndex> _types {};
+    std::map<types::TypeId, ElementTypeId> _elementTypes {};
 };
 
 /// The resource state of one store: the handle budget, every instance's table, the runtime resource
@@ -283,7 +288,9 @@ class ResourceStore
     /// @param limits Its caps: maxHandles and maxResourceTypes.
     /// @param maxIndex The greatest handle index a table hands out (HandleTable).
     explicit ResourceStore(ComponentLimits const& limits, uint32_t maxIndex = HandleTableMaxLength) noexcept:
-        _budget { limits.maxHandles }, _instances { _budget, maxIndex }, _types { limits.maxResourceTypes }
+        _budget { limits.maxHandles },
+        _instances { _budget, limits.maxThreads, maxIndex },
+        _types { limits.maxResourceTypes }
     {
     }
 
@@ -300,6 +307,11 @@ class ResourceStore
     /// (checked): no task is in progress, so no call is running in the store.
     void destroyHostResources() noexcept;
 
+    /// Ends every lend, destroys every host resource as destroyHostResources() does, then empties every
+    /// handle table, releasing its slots: a locked-down store's records once its threads unwound (D13).
+    /// Precondition (checked): no task is in progress.
+    void releaseHandles() noexcept;
+
     /// @return The handle budget.
     [[nodiscard]] HandleBudget& budget() noexcept { return _budget; }
     /// @return The instances.
@@ -309,11 +321,16 @@ class ResourceStore
     /// @return The runtime resource types.
     [[nodiscard]] ResourceTypeTable const& types() const noexcept { return _types; }
     /// @return The tasks in progress.
-    [[nodiscard]] TaskStack& tasks() noexcept { return _tasks; }
+    [[nodiscard]] TaskTable& tasks() noexcept { return _tasks; }
 
-    /// Keeps owns no table holds any more for the store's end, which destroys each host resource among
-    /// them once, as it destroys the ones a table still holds: what a failed lowering leaves of owns
-    /// whose guest holder locked the store down (ComponentStore::undeliver()).
+    /// Keeps owns no table holds any more for the store's end or lockdown, which destroys each host resource
+    /// among them once, as it destroys the ones a table still holds: what a failed lowering leaves of owns
+    /// whose guest holder locked the store down (ComponentStore::undeliver()). Uncapped, as it needs no cap:
+    /// every path here fails in a way that locks the store down (a trap, or a host call's HostOwns or
+    /// ResourceExhausted), after which no guest runs, so the list grows by one failure's owns at most. An
+    /// async call lifts its arguments when its callee starts (on_start), so a subtask cancelled before that
+    /// orphans nothing: its owns stay in the caller's table
+    /// (Unwind.cancelBeforeStartLeavesTheOwnsWithTheCaller).
     /// @param owns The owns.
     /// @throws std::bad_alloc When they cannot be stored.
     void adoptOrphans(std::span<ResourceValue const> owns);
@@ -322,8 +339,8 @@ class ResourceStore
     HandleBudget _budget;
     InstanceTables _instances;
     ResourceTypeTable _types;
-    TaskStack _tasks {};
-    std::vector<ResourceValue> _orphans {}; ///< adoptOrphans(): destroyed at the store's end.
+    TaskTable _tasks {};
+    std::vector<ResourceValue> _orphans {}; ///< adoptOrphans(): destroyed at the store's end or lockdown.
 };
 
 /// The trap of the handle at @p index being of @p found where @p expected is wanted, worded as the
@@ -351,28 +368,73 @@ class ResourceStore
 [[nodiscard]] std::expected<std::reference_wrapper<ResourceHandle>, Trap> resourceHandleAt(
     ResourceStore& resources, uint32_t instance, ResourceTypeIndex type, uint32_t index);
 
+/// The waitable at @p index of @p instance's table, if it is one of @p kind: what the waitable
+/// built-ins check first.
+/// @param instances The store's instance tables.
+/// @param instance The instance whose table it is (checked).
+/// @param index The guest's handle index.
+/// @param kind The kind expected.
+/// @return The waitable; or UnknownHandle, or WrongHandleType for any other entry.
+/// @throws std::bad_alloc When a trap's message cannot be stored.
+[[nodiscard]] std::expected<Waitable*, Trap> waitableAt(InstanceTables& instances,
+                                                        uint32_t instance,
+                                                        uint32_t index,
+                                                        WaitableKind kind);
+
+/// The waitable set at @p index of @p instance's table: what the waitable-set built-ins check first.
+/// @param instances The store's instance tables.
+/// @param instance The instance whose table it is (checked).
+/// @param index The guest's handle index.
+/// @return The set; or UnknownHandle, or WrongHandleType for any other entry.
+/// @throws std::bad_alloc When a trap's message cannot be stored.
+[[nodiscard]] std::expected<WaitableSet*, Trap> waitableSetAt(InstanceTables& instances,
+                                                              uint32_t instance,
+                                                              uint32_t index);
+
+class End;
+class EndTable;
+
+/// The stream or future end at @p index of @p instance's table, if it is one of @p kind carrying @p elements:
+/// what a lift and the stream and future built-ins check first (definitions.py's isinstance, then
+/// `end.t != t`).
+/// @param instances The store's instance tables.
+/// @param instance The instance whose table it is (checked).
+/// @param index The guest's handle index.
+/// @param kind The end kind expected.
+/// @param elements What its elements must be.
+/// @return The end; or UnknownHandle, or WrongHandleType for any other entry or an end of other elements.
+/// @throws std::bad_alloc When a trap's message cannot be stored.
+[[nodiscard]] std::expected<End*, Trap> endAt(
+    InstanceTables& instances, uint32_t instance, uint32_t index, WaitableKind kind, ElementTypeId elements);
+
 /// The scope a side's borrows belong to (definitions.py's LiftLowerContext.borrow_scope): the Task of
 /// the call a callee is entered by, where borrows are lowered; the Subtask of the call a caller makes,
 /// where borrows are lifted; none where no borrow may pass (a `realloc`, a result).
 using BorrowScope = std::variant<std::monostate, TaskId, Subtask*>;
 
 /// The handle operations of one side of a canonical call, on its instance's table (definitions.py's
-/// lift_own, lift_borrow, lower_own and lower_borrow). Every check precedes every change: a trap leaves
-/// the table as it was (definitions.py removes before it checks, which nothing can observe once the
-/// trap locked the store down, but which would free a lent handle's slot).
+/// lift_own, lift_borrow, lower_own, lower_borrow, lift_async_value and lower_async_value). Every check
+/// precedes every change: a trap leaves the table as it was (definitions.py removes before it checks, which
+/// nothing can observe once the trap locked the store down, but which would free a lent handle's slot).
 class ResourceOperations final: public canonical::HandleOps
 {
   public:
     /// The operations of @p instance's side.
     /// @param resources The store's resource state.
+    /// @param ends The store's stream and future ends.
     /// @param instance The side's component instance.
     /// @param bindings The runtime type each resource of the side's arena stands for in it.
     /// @param scope Where the side's borrows belong.
     ResourceOperations(ResourceStore& resources,
+                       EndTable& ends,
                        uint32_t instance,
                        ResourceBindings const& bindings,
                        BorrowScope scope) noexcept:
-        _resources { &resources }, _instance { instance }, _bindings { &bindings }, _scope { scope }
+        _resources { &resources },
+        _ends { &ends },
+        _instance { instance },
+        _bindings { &bindings },
+        _scope { scope }
     {
     }
 
@@ -390,8 +452,16 @@ class ResourceOperations final: public canonical::HandleOps
     [[nodiscard]] std::expected<uint32_t, Trap> lowerBorrow(types::ResourceTypeId type,
                                                             ResourceValue value) override;
 
-    /// Undoes a lowering that failed: removes every own handle lowerOwn() added to the side's table, so
-    /// the owns stay with whoever passed them (nothing is destroyed). Only for a lowering no guest code
+    [[nodiscard]] std::expected<canonical::EndValue, Trap> liftEnd(types::TypeArena const& arena,
+                                                                   types::TypeId type,
+                                                                   uint32_t index) override;
+    [[nodiscard]] std::expected<uint32_t, Trap> lowerEnd(types::TypeArena const& arena,
+                                                         types::TypeId type,
+                                                         canonical::EndValue value) override;
+
+    /// Undoes a lowering that failed: removes every own handle lowerOwn() and every end's handle
+    /// lowerEnd() added to the side's table, so the owns and the ends, which no instance holds again, stay
+    /// with whoever passed them (nothing is destroyed). Only for a lowering no guest code
     /// has seen the result of: a `realloc` during it may not leave, so it changed no handle.
     void rollBackLoweredOwns() noexcept;
 
@@ -405,6 +475,13 @@ class ResourceOperations final: public canonical::HandleOps
     }
 
   private:
+    /// An end lowerEnd() gave the side's instance.
+    struct LoweredEnd
+    {
+        uint32_t index;    ///< Its handle index there.
+        runtime::End* end; ///< It; the store's table owns it.
+    };
+
     /// The handle table of the side's instance.
     [[nodiscard]] HandleTable& table() noexcept;
 
@@ -413,10 +490,12 @@ class ResourceOperations final: public canonical::HandleOps
                                                                       ResourceValue value) const;
 
     ResourceStore* _resources;
+    EndTable* _ends;
     uint32_t _instance;
     ResourceBindings const* _bindings;
     BorrowScope _scope;
     std::vector<uint32_t> _loweredOwns {};     ///< The own handles lowerOwn() added, by index.
+    std::vector<LoweredEnd> _loweredEnds {};   ///< The ends lowerEnd() added.
     std::vector<ResourceValue> _liftedOwns {}; ///< The owns liftOwn() took out of the table.
 };
 

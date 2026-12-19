@@ -49,7 +49,8 @@ enum isoline_error_code_enum
     ISOLINE_ERROR_MODULE_TOO_LARGE = 6,
     /** A module that is malformed; detail: the number docs/c-api.md (Errors) gives the decode error. */
     ISOLINE_ERROR_DECODE = 7,
-    /** A module that is invalid; detail: the number docs/c-api.md (Errors) gives the validation error. */
+    /** A module that is invalid, or valid but of a proposal not run yet (UnsupportedProposal); detail:
+     * the number docs/c-api.md (Errors) gives the validation error. */
     ISOLINE_ERROR_VALIDATION = 8,
     /** A module past what the engine compiles. */
     ISOLINE_ERROR_COMPILE_LIMIT_EXCEEDED = 9,
@@ -97,8 +98,14 @@ enum isoline_error_code_enum
     ISOLINE_ERROR_REENTRANT_CALL = 30,
     /** A module the compiled engine's compiler refused: a feature it defers, or past one of its caps. */
     ISOLINE_ERROR_COMPILE_REFUSED = 31,
+    /** A module whose code lacks the observer-only poll sites it has, instantiated in a store with a poll
+        observer. */
+    ISOLINE_ERROR_OBSERVER_POLLS_MISSING = 32,
+    /** A Deterministic engine's native stack grant below what a module's code needs: a module that involves
+     * a v128 takes the wide frame rate. Nothing was added to the store. */
+    ISOLINE_ERROR_NATIVE_GRANT_BELOW_REQUIRED = 33,
     /** The highest code. */
-    ISOLINE_ERROR_LAST = ISOLINE_ERROR_COMPILE_REFUSED
+    ISOLINE_ERROR_LAST = ISOLINE_ERROR_NATIVE_GRANT_BELOW_REQUIRED
 };
 
 /**
@@ -115,8 +122,10 @@ enum isoline_invalid_type_detail_enum
     ISOLINE_INVALID_TYPE_BOTTOM_HEAP = 3,
     /** A table's element type is not a reference type. */
     ISOLINE_INVALID_TYPE_NON_REFERENCE_ELEMENT = 4,
+    /** A memory is shared, which a store defines none of: a shared memory is made on its own. */
+    ISOLINE_INVALID_TYPE_SHARED = 5,
     /** The type names a heap of GC's any hierarchy, whose values no store holds yet. */
-    ISOLINE_INVALID_TYPE_GARBAGE_COLLECTION_HEAP = 5,
+    ISOLINE_INVALID_TYPE_GARBAGE_COLLECTION_HEAP = 6,
 };
 
 #if defined(__cplusplus)

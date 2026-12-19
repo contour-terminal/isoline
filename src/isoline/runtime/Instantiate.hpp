@@ -20,6 +20,11 @@
 #include <isoline/runtime/Value.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
+namespace isoline::execution
+{
+struct TypedTarget;
+}
+
 namespace isoline::runtime
 {
 
@@ -29,8 +34,10 @@ namespace isoline::runtime
 /// enumerator here and a row there.
 enum class LinkErrorCode : uint8_t
 {
-    UnknownImport,          ///< No external value was supplied for it.
-    IncompatibleImportType, ///< The value supplied is of another kind, or its type does not match.
+    UnknownImport, ///< No external value was supplied for it.
+    /// The value supplied is of another kind, or its type does not match; or it is a memory without the
+    /// guard and reach guard-page code relies on under the store's layout (Store::providesGuardPageLayout()).
+    IncompatibleImportType,
 };
 
 /// The last LinkErrorCode enumerator; it must name whichever enumerator is listed last above.
@@ -86,11 +93,26 @@ struct LinkError
     bool operator==(LinkError const&) const = default;
 };
 
+/// A module whose code needs more native stack than its executor grants an invocation, in Deterministic mode,
+/// where the store's static limits must fire before the native one (P5b Decision D5): code that involves a
+/// v128 takes the wide rate (execution::requiredNativeStack() with WideValues::Yes), and a grant that covers
+/// only the narrow one runs scalar modules alone. Refused before anything is allocated
+/// (ICodeExecutor::admitModule()).
+struct NativeGrantBelowRequired
+{
+    uint64_t required = 0; ///< The grant the module's code needs.
+    uint64_t granted = 0;  ///< The grant an invocation has.
+
+    /// Equal when both name the same figures.
+    bool operator==(NativeGrantBelowRequired const&) const = default;
+};
+
 /// Why instantiation failed: an import did not bind, the instance would exceed one of the store's
-/// limits, the store could not allocate a memory or table, initialization trapped, the start
+/// limits, the store could not allocate a memory or table, the executor's native grant does not cover the
+/// module's code, initialization trapped, the start
 /// function threw an exception it did not catch, or a host function it called failed.
-using InstantiationError =
-    std::variant<LinkError, LimitExceeded, AllocationFailure, Trap, Thrown, HostFailure>;
+using InstantiationError = std::
+    variant<LinkError, LimitExceeded, AllocationFailure, NativeGrantBelowRequired, Trap, Thrown, HostFailure>;
 
 /// Executes code: the start function for instantiation, and every function an invocation reaches.
 ///
@@ -132,6 +154,16 @@ class ICodeExecutor
                                                              std::span<Value const> const& args,
                                                              std::span<Value> const& results) = 0;
 
+    /// How a typed call (api::TypedCall) reaches @p function without invoke(): what only an engine of
+    /// generated code has. Kept by the executor, so that it stands as long as the store.
+    /// @param store The store holding it.
+    /// @param function Its address.
+    /// @return The target; null, the default, where every call of it goes through invoke().
+    [[nodiscard]] virtual execution::TypedTarget* typedTarget(Store& /*store*/, FuncAddr /*function*/)
+    {
+        return nullptr;
+    }
+
     /// Prepares a new instance of code of its engine for running: what an executor that runs code
     /// through the store's dispatch rows does to bind its instance's functions (Store::bindDispatch()).
     /// runtime::instantiate() calls it once per instance, once the instance is in the store with its
@@ -145,6 +177,20 @@ class ICodeExecutor
     /// @param store The store holding the instance.
     /// @param moduleInstance The instance's address.
     virtual void prepareInstance(Store& /*store*/, uint32_t /*moduleInstance*/) noexcept {}
+
+    /// Whether it runs a new instance of @p code in @p store: what an executor whose bound depends on the
+    /// code refuses (the compiled executor refuses a module that involves a v128 when its Deterministic grant
+    /// covers only the narrow rate: NativeGrantBelowRequired). runtime::instantiate() asks it before anything
+    /// is allocated, beside the store's demand check, so a refusal leaves nothing behind. The default admits
+    /// every module.
+    /// @param store The store the instance would be in.
+    /// @param code The module's code, of its engine; null for the reference engine.
+    /// @return Nothing; or why the module is refused.
+    [[nodiscard]] virtual std::expected<void, InstantiationError> admitModule(
+        Store const& /*store*/, ModuleCode const* /*code*/) const
+    {
+        return {};
+    }
 };
 
 /// Instantiates a module, as the WebAssembly 3.0 spec's instantiate does (Execution, Modules).
@@ -160,12 +206,13 @@ class ICodeExecutor
 /// tables, by count and by their minimum bytes and elements; the types the store does not hold yet;
 /// its tags) are checked against what is left of the store's limits (Store::checkInstanceDemand), so
 /// a limit refusal (LimitExceeded) leaves no instance, memory, table, type or tag behind; imported
-/// entities claim nothing. Tables and memories are allocated before the instance is added to the
-/// store, so an AllocationFailure leaves no instance behind, and the tables and memories allocated
-/// before the failing one are released (Store::releaseTrailing), their bytes and elements returned to
-/// the store's budgets, so a retry gets its quota back. A trap from an element segment (an interrupt
-/// while its items are evaluated, or one out of bounds), or later, leaves the instance in the store, as
-/// the spec's partial instantiation does; constant expressions themselves never trap.
+/// entities claim nothing. Just before, @p executor admits the code (ICodeExecutor::admitModule()), whose
+/// refusal (NativeGrantBelowRequired) leaves nothing behind either. Tables and memories are allocated before
+/// the instance is added to the store, so an AllocationFailure leaves no instance behind, and the tables and
+/// memories allocated before the failing one are released (Store::releaseTrailing), their bytes and elements
+/// returned to the store's budgets, so a retry gets its quota back. A trap from an element segment (an
+/// interrupt while its items are evaluated, or one out of bounds), or later, leaves the instance in the
+/// store, as the spec's partial instantiation does; constant expressions themselves never trap.
 ///
 /// Instantiation is one invocation (InvocationScope) with a RefusalScope of its own. Its polls charge the
 /// outermost invocation's step budget: a fresh one when instantiation is the outermost outside any

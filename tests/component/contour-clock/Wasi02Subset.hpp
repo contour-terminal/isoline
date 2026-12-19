@@ -191,6 +191,7 @@ struct Wasi02Capture
     std::vector<uint8_t> standardOutput {}; ///< Everything written to stdout's streams.
     std::vector<uint8_t> standardError {};  ///< Everything written to stderr's streams.
     uint32_t environmentReads = 0;          ///< The calls of get-environment.
+    uint32_t streamsOpened = 0;             ///< The streams handed out, destroyed since or not.
     std::vector<ExitStatus> exits {};       ///< The calls of exit, in order.
 };
 

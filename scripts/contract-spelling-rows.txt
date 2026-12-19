@@ -8,13 +8,16 @@
 # noexcept, a lambda or a virtual override among them, though what it calls may not throw). A check in a
 # lambda is its enclosing function's. The rows were made by spelling every check as a contract and
 # building the native lane: its static_assert named each function below.
+api/Engine.cpp | Engine::loadObject | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+api/Engine.cpp | ValidationProof::ValidationProof | 1 | a throwing interface
+api/EngineChoice.cpp | chooseEngine | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+api/ExecutionEngines.cpp | compileFor | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 api/Imports.cpp | Imports::define | 4 | allocates (std::bad_alloc reaches the P17 boundary)
 api/Module.cpp | Module::describe | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 api/Store.cpp | Store::bindForwarder | 1 | calls a function that may throw
 api/Store.cpp | Store::Store | 2 | calls a function that may throw
 binary/Encoder.cpp | writeHeapType | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 binary/Encoder.cpp | writeValueType | 2 | allocates (std::bad_alloc reaches the P17 boundary)
-binary/Encoder.cpp | writeLimits | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 binary/Encoder.cpp | ModuleEncoder::typeSection | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 binary/Encoder.cpp | ModuleEncoder::encodeCode | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 binary/Encoder.cpp | ModuleEncoder::writeFunction | 1 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -28,6 +31,10 @@ binary/NameSection.cpp | writeValidName | 1 | allocates (std::bad_alloc reaches 
 binary/NameSection.cpp | encodeNameSection | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 binary/TypeCanon.cpp | resolveGroupForm | 1 | a throwing interface
 binary/TypeCanon.cpp | jointCanonicalTypeIds | 2 | a throwing interface
+cache/DirectoryCacheStorage.cpp | DirectoryCacheStorage::open | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+cache/Envelope.cpp | sealObject | 3 | allocates (std::bad_alloc reaches the P17 boundary)
+cache/KeyCustody.cpp | openUserDirectory | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+cache/KeyCustody.cpp | loadOrCreateKey | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/api/Component.cpp | loadCoreModules | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/api/ComponentStore.cpp | exportedFunctionType | 2 | a throwing interface
 component/api/ComponentStore.cpp | callError | 1 | a throwing interface
@@ -66,6 +73,7 @@ component/canonical/LiftLower.cpp | childOf | 1 | a throwing interface
 component/canonical/LiftLower.cpp | liftedScalar | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/canonical/LiftLower.cpp | Lifter::onSource | 1 | a throwing interface
 component/canonical/LiftLower.cpp | Lifter::enter | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+component/canonical/LiftLower.cpp | Lifter::enterList | 1 | a throwing interface
 component/canonical/LiftLower.cpp | Lowerer::lower | 1 | a throwing interface
 component/canonical/LiftLower.cpp | Lowerer::onSink | 1 | a throwing interface
 component/canonical/LiftLower.cpp | Lowerer::enter | 10 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -77,6 +85,8 @@ component/canonical/LiftLower.cpp | listTrap | 1 | allocates (std::bad_alloc rea
 component/canonical/LiftLower.cpp | BlockWriter::put | 1 | a throwing interface
 component/canonical/LiftLower.cpp | liftFlat | 3 | a throwing interface
 component/canonical/LiftLower.cpp | load | 1 | a throwing interface
+component/canonical/LiftLower.cpp | loadElements | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+component/canonical/LiftLower.cpp | storeElements | 1 | calls a function that may throw
 component/canonical/LiftLower.cpp | lowerFlat | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 component/canonical/LiftLower.cpp | store | 1 | a throwing interface
 component/canonical/Strings.cpp | StringStore::run | 1 | a throwing interface
@@ -96,33 +106,93 @@ component/canonical/Values.cpp | ValueView::caseIndex | 1 | a throwing interface
 component/canonical/Values.cpp | ValueView::payload | 1 | a throwing interface
 component/canonical/Values.cpp | ValueView::flagBits | 1 | a throwing interface
 component/canonical/Values.cpp | ValueView::resource | 1 | a throwing interface
+component/canonical/Values.cpp | ValueView::endValue | 1 | a throwing interface
 component/canonical/Values.cpp | ValueBuilder::ValueBuilder | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/canonical/Values.cpp | ValueBuilder::step | 1 | a throwing interface
 component/canonical/Values.cpp | ValueBuilder::finish | 1 | a throwing interface
 component/canonical/Values.cpp | ValueBuilder::slotFor | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/canonical/Values.cpp | toText | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/AsyncBuiltins.cpp | unpackEvent | 1 | calls a function that may throw
+component/runtime/AsyncBuiltins.cpp | deliverTaskReturn | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/AsyncBuiltins.cpp | ThreadRegistration::enter | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/AsyncBuiltins.cpp | backpressureInc | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/AsyncBuiltins.cpp | subtaskCancel | 4 | a throwing interface
+component/runtime/AsyncBuiltins.cpp | threadIndex | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/AsyncBuiltins.cpp | threadNewIndirect | 3 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/AsyncBuiltins.cpp | threadSwitch | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/AsyncBuiltins.cpp | makeThreadNewIndirect | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/Builtins.cpp | resourceDrop | 2 | a throwing interface
-component/runtime/Calls.cpp | liftedCall | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/Calls.cpp | enterAndLower | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/Calls.cpp | lowerArguments | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/Calls.cpp | directPlanOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/Calls.cpp | GuestMemory::reallocate | 1 | a throwing interface
 component/runtime/Calls.cpp | GuestMemory::sizeAccess | 1 | a throwing interface
-component/runtime/Calls.cpp | LoweredFunction::run | 1 | a throwing interface
+component/runtime/Calls.cpp | LoweredFunction::runValues | 1 | a throwing interface
+component/runtime/Calls.cpp | LoweredFunction::runConcurrentSync | 1 | a throwing interface
+component/runtime/Calls.cpp | LoweredFunction::runConcurrentAsync | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/Calls.cpp | StackCaller::resolve | 1 | a throwing interface
+component/runtime/Calls.cpp | AsyncLowerSubtask::resolve | 1 | a throwing interface
 component/runtime/Calls.cpp | fromCallError | 1 | a throwing interface
+component/runtime/Completions.cpp | CompletionQueue::open | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/ComponentPlan.cpp | PlanBuilder::plan | 5 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/ComponentPlan.cpp | buildPlans | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/ComponentPlan.cpp | PlanBuilder::optionsOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/ComponentPlan.cpp | PlanBuilder::startTypeOf | 2 | a throwing interface
+component/runtime/ComponentPlan.cpp | PlanBuilder::valueTypeOf | 4 | a throwing interface
 component/runtime/ComponentStore.cpp | ComponentStore::bind | 2 | allocates (std::bad_alloc reaches the P17 boundary)
-component/runtime/ComponentStore.cpp | ComponentStore::resolve | 1 | a throwing interface
-component/runtime/ComponentStore.cpp | ComponentStore::run | 9 | a throwing interface
-component/runtime/ComponentStore.cpp | ComponentStore::callGuestDestructor | 1 | a throwing interface
+component/runtime/ComponentStore.cpp | ComponentStore::resolve | 2 | a throwing interface
+component/runtime/ComponentStore.cpp | ComponentStore::run | 12 | a throwing interface
+component/runtime/ComponentStore.cpp | ComponentStore::callGuestDestructor | 2 | a throwing interface
+component/runtime/ComponentStore.cpp | checkedLimits | 1 | calls a function that may throw
 component/runtime/HandleTable.cpp | HandleTable::add | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-component/runtime/Resources.cpp | TaskStack::resolve | 2 | a throwing interface
-component/runtime/Resources.cpp | Subtask::addLender | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/Resources.cpp | ResourceBindings::bindElementType | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/Resources.cpp | ResourceOperations::liftOwn | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/Resources.cpp | ResourceOperations::liftBorrow | 1 | a throwing interface
 component/runtime/Resources.cpp | ResourceOperations::lowerBorrow | 2 | a throwing interface
+component/runtime/Resources.cpp | ResourceOperations::liftEnd | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/Scheduler.cpp | Scheduler::resumeWith | 1 | a throwing interface
+component/runtime/Scheduler.cpp | Scheduler::tick | 1 | a throwing interface
+component/runtime/Scheduler.cpp | Scheduler::seat | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/StreamBuiltins.cpp | deliverEvent | 1 | calls a function that may throw
+component/runtime/StreamBuiltins.cpp | streamNew | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/StreamBuiltins.cpp | dropEnd | 1 | calls a function that may throw
+component/runtime/StreamBuiltins.cpp | forwardEnds | 1 | calls a function that may throw
+component/runtime/StreamBuiltins.cpp | makeEndBuiltin | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/Streams.cpp | noValues | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/Streams.cpp | ReadableGuestBuffer::lift | 1 | calls a function that may throw
+component/runtime/Streams.cpp | WritableGuestBuffer::lower | 2 | calls a function that may throw
+component/runtime/Streams.cpp | copyBytes | 1 | calls a function that may throw
+component/runtime/Streams.cpp | makeGuestBuffer | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/Streams.cpp | copyElements | 1 | calls a function that may throw
+component/runtime/Streams.cpp | End::admitCopy | 1 | calls a function that may throw
+component/runtime/Streams.cpp | End::admitLift | 1 | calls a function that may throw
+component/runtime/Streams.cpp | End::copyAdmitted | 1 | calls a function that may throw
+component/runtime/Streams.cpp | End::copyLinked | 3 | calls a function that may throw
+component/runtime/Streams.cpp | End::forward | 2 | calls a function that may throw
+component/runtime/Streams.cpp | End::serveHost | 2 | calls a function that may throw
+component/runtime/Streams.cpp | StreamEnd::notify | 3 | a throwing interface
+component/runtime/Streams.cpp | FutureEnd::notify | 4 | a throwing interface
+component/runtime/Streams.cpp | makeEnd | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/Streams.cpp | EndTable::newPair | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/Streams.cpp | EndTable::attachHost | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/Scheduler.cpp | TaskInProgress::TaskInProgress | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/Threads.cpp | Task::start | 1 | calls a function that may throw
+component/runtime/Threads.cpp | detachedTrap | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/Threads.cpp | TaskTable::resolve | 1 | a throwing interface
+component/runtime/Threads.cpp | Thread::run | 1 | calls a function that may throw
+component/runtime/Threads.cpp | Thread::block | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/Threads.cpp | Thread::suspendThenResume | 1 | calls a function that may throw
+component/runtime/Threads.cpp | Thread::yieldThenResume | 1 | calls a function that may throw
+component/runtime/Threads.cpp | ThreadIndexTable::add | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/Waitables.cpp | Subtask::addLender | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/Waitables.cpp | Subtask::resolve | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/Waitables.cpp | Waitable::takePendingEvent | 1 | a throwing interface
+component/runtime/Waitables.cpp | Waitable::join | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/Waitables.cpp | Waitable::beginSyncWait | 1 | a throwing interface
+component/runtime/Waitables.cpp | WaitableSet::takePendingEvent | 1 | a throwing interface
 component/text/ComponentReader.cpp | Reading::resolve | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 component/text/ComponentReader.cpp | Reading::emit | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-component/types/TypeArena.cpp | TypeArena::intern | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+component/types/TypeArena.cpp | TypeArena::intern | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 component/types/TypeArena.cpp | TypeArena::internGroup | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 component/types/TypeArena.cpp | TypeArena::add | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/types/TypeArena.cpp | TypeArena::substituteNamed | 1 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -148,30 +218,160 @@ component/validate/Validator.cpp | ComponentValidator::itemEntity | 2 | a throwi
 component/validate/Validator.cpp | ComponentValidator::implements | 1 | a throwing interface
 component/validate/Validator.cpp | ComponentValidator::alias | 1 | a throwing interface
 component/validate/Validator.cpp | ComponentValidator::outerAlias | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-component/validate/Validator.cpp | ComponentValidator::canon | 4 | allocates (std::bad_alloc reaches the P17 boundary)
+component/validate/Validator.cpp | ComponentValidator::canon | 3 | allocates (std::bad_alloc reaches the P17 boundary)
+component/validate/Validator.cpp | ComponentValidator::context | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/validate/Validator.cpp | ComponentValidator::streamBuiltin | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/validate/Validator.cpp | ComponentValidator::eventBuiltin | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/validate/Validator.cpp | ComponentValidator::threadNewIndirect | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/validate/Validator.cpp | loadCoreModule | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/validate/Validator.cpp | specMessage | 4 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/CodeDump.cpp | bytesOf | 1 | a throwing interface
 compiler/CodeMap.cpp | regionOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/CodeMap.cpp | codeMapOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/CodeMap.cpp | codeMapOf | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/Compiler.cpp | narrowed | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/Compiler.cpp | Compiler::Compiler | 1 | a throwing interface
+compiler/Compiler.cpp | ModuleCompile::unwindTableOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/Compiler.cpp | ModuleCompile::codeOf | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/Compiler.cpp | ModuleCompile::placeSafepoints | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/Compiler.cpp | Compiler::Compiler | 2 | a throwing interface
+compiler/Compiler.cpp | ModuleCompile::compileModule | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/FunctionArena.cpp | FunctionArena::do_deallocate | 1 | a throwing interface
 compiler/FunctionArena.cpp | FunctionArena::bump | 1 | a throwing interface
+compiler/StackMaps.cpp | buildExceptionTables | 5 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/StackMaps.cpp | appendRootSlots | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/WindowsUnwind.cpp | appendCode | 4 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/WindowsUnwind.cpp | x64UnwindInfoOf | 7 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/WindowsUnwind.cpp | appendArm64Code | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/WindowsUnwind.cpp | arm64UnwindInfoOf | 6 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/WindowsUnwind.cpp | encodeWindowsUnwindInfo | 6 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/BranchLayout.cpp | PassObserver::offsetOf | 1 | a throwing interface
+compiler/arm64/BranchLayout.cpp | hasUnconditionalBCond | 1 | a throwing interface
+compiler/arm64/BranchLayout.cpp | layoutBranches | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/BranchLayout.cpp | layoutOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/BranchLayout.cpp | reaches | 1 | a throwing interface
+compiler/arm64/BranchLayout.cpp | sizeFunction | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Encoder.cpp | labelFixup | 1 | a throwing interface
+compiler/arm64/Encoder.cpp | encode | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Encoder.cpp | offsetField | 1 | a throwing interface
+compiler/arm64/EncodingSamples.cpp | vectorImmediateValues | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/EncodingSamples.cpp | immediateValues | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/EncodingSamples.cpp | immediateIn | 1 | a throwing interface
+compiler/arm64/EncodingSamples.cpp | pinnedPicks | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/EncodingSamples.cpp | encodeSample | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/EncodingSamples.cpp | vectorImmediateText | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Expansion.cpp | BufferAssembler::bindBlock | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Expansion.cpp | BufferAssembler::branchTo | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Expansion.cpp | BufferAssembler::emit | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Expansion.cpp | BufferAssembler::emitCode | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Expansion.cpp | BufferAssembler::tableEntryTo | 3 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Expansion.cpp | FarBranchAssembler::farBranchTo | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Expansion.cpp | allocateStack | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Expansion.cpp | SizingAssembler::emitCode | 1 | a throwing interface
+compiler/arm64/Expansion.cpp | alwaysBranches | 1 | a throwing interface
+compiler/arm64/Expansion.cpp | emitBody | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Expansion.cpp | emitFunctionWith | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Expansion.cpp | expandAllocateStack | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Expansion.cpp | subtractFromStackPointer | 1 | calls a function that may throw
+compiler/arm64/Expansion.cpp | expandBranch | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Expansion.cpp | expandMove | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Expansion.cpp | expandVectorMove | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Expansion.cpp | expandMoveConstant | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Expansion.cpp | expandPseudo | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Expansion.cpp | generalOf | 1 | a throwing interface
+compiler/arm64/Expansion.cpp | immediateOf | 1 | a throwing interface
+compiler/arm64/Expansion.cpp | inverseOf | 3 | a throwing interface
+compiler/arm64/Expansion.cpp | registerOf | 1 | a throwing interface
+compiler/arm64/Expansion.cpp | slotAccessOf | 1 | a throwing interface
+compiler/arm64/Expansion.cpp | slotAddress | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Expansion.cpp | subtractFromStackPointer | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Expansion.cpp | targetOf | 1 | a throwing interface
+compiler/arm64/Hardening.cpp | verifyEmittedHardening | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Hardening.cpp | verifyTailBranches | 1 | a throwing interface
+compiler/arm64/Immediates.cpp | synthesizeConstant | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Lowering.cpp | Writer::emitTrap | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/LoweringAtomics.cpp | expandReadModifyWrite | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/LoweringAtomics.cpp | expandCompareExchange | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/LoweringAtomics.cpp | checkAlignment | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/LoweringAtomics.cpp | expandExclusiveLoop | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/LoweringFrame.cpp | CellCursor::displacementOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/LoweringFrame.cpp | FunctionLowering::callUnwindingStub | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/LoweringFrame.cpp | FunctionLowering::enterBlock | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/LoweringFrame.cpp | FunctionLowering::expand | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/LoweringFrame.cpp | moveThunkArguments | 3 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/LoweringFrame.cpp | addressAt | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/LoweringFrame.cpp | FunctionLowering::moveTailArguments | 1 | calls a function that may throw
+compiler/arm64/LoweringFrame.cpp | FunctionLowering::loadIncoming | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/LoweringFrame.cpp | FunctionLowering::tailCall | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/LoweringFrame.cpp | callStubWith | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/LoweringFrame.cpp | frameShapeOf | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/LoweringFrame.cpp | generalOf | 1 | a throwing interface
+compiler/arm64/LoweringFrame.cpp | immediateOf | 1 | a throwing interface
+compiler/arm64/LoweringFrame.cpp | offsetRegister | 1 | calls a function that may throw
+compiler/arm64/LoweringFrame.cpp | physicalOf | 1 | a throwing interface
+compiler/arm64/LoweringFrame.cpp | pushFrameRecord | 1 | calls a function that may throw
+compiler/arm64/LoweringFrame.cpp | saveFormsOf | 1 | a throwing interface
+compiler/arm64/LoweringFrame.cpp | transferSlot | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/LoweringFrame.cpp | transferKept | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/LoweringFrame.cpp | FunctionLowering::loadVectorConstant | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/LoweringFrame.cpp | trailingSignatureOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/LoweringFrame.cpp | transferSaves | 1 | calls a function that may throw
+compiler/arm64/LoweringMemory.cpp | loadField | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/LoweringMemory.cpp | indexClampedPointer | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/LoweringMemory.cpp | loadTableRow | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Selector.cpp | FunctionSelection::accessAddressOf | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Selector.cpp | FunctionSelection::bind | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Selector.cpp | FunctionSelection::emitAccess | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Selector.cpp | argumentIndexOf | 1 | a throwing interface
+compiler/arm64/Selector.cpp | FunctionSelection::emitArithmeticImmediate | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Selector.cpp | FunctionSelection::emitCall | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Selector.cpp | FunctionSelection::emitEntry | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Selector.cpp | FunctionSelection::emitFlags | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Selector.cpp | FunctionSelection::emitGuardPageAddress | 3 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Selector.cpp | FunctionSelection::emitTailCall | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Selector.cpp | FunctionSelection::emitReturn | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Selector.cpp | FunctionSelection::emitSelect | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Selector.cpp | FunctionSelection::emitLaneAccess | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Selector.cpp | FunctionSelection::emitReplaceLane | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Selector.cpp | FunctionSelection::emitRow | 13 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Selector.cpp | FunctionSelection::matches | 2 | calls a function that may throw
+compiler/arm64/Selector.cpp | FunctionSelection::pointerBiasOf | 2 | a throwing interface
+compiler/arm64/Selector.cpp | FunctionSelection::readSignature | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Selector.cpp | FunctionSelection::rowFor | 1 | a throwing interface
+compiler/arm64/Selector.cpp | FunctionSelection::stackAt | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Selector.cpp | FunctionSelection::startOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Selector.cpp | FunctionSelection::recordSafepoint | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Selector.cpp | FunctionSelection::run | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Selector.cpp | FunctionSelection::clampedFor | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Selector.cpp | FunctionSelection::tailCountdown | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Target.cpp | Arm64Target::constraints | 1 | a throwing interface
+compiler/arm64/Target.cpp | Arm64Target::encode | 4 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Target.cpp | Arm64Target::select | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Target.cpp | verifyFunctionHardening | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Trampoline.cpp | Arm64Target::emitEntryAdapter | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Trampoline.cpp | Arm64Target::emitTypedEntry | 3 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Trampoline.cpp | moveArgumentsInRegisters | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Trampoline.cpp | passArgumentsThroughArea | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Trampoline.cpp | verifyFixedHardening | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/intermediate/Dominators.cpp | ControlFlowGraph::ControlFlowGraph | 4 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/intermediate/Function.cpp | Function::removeBlocks | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/intermediate/Function.cpp | Function::compact | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/intermediate/Function.cpp | Builder::replaceOperands | 1 | a throwing interface
 compiler/intermediate/Function.cpp | Builder::replaceImmediates | 1 | a throwing interface
+compiler/intermediate/Function.cpp | Builder::splitLastResult | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/intermediate/Function.cpp | Builder::append | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/intermediate/Verifier.cpp | Verification::singleResultType | 1 | a throwing interface
 compiler/intermediate/Verifier.cpp | Verification::checkCountdown | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/intermediate/Verifier.cpp | Verification::baseMemoriesOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/machine/CallingConvention.cpp | assignResults | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/machine/CodeBuffer.cpp | CodeBuffer::recordFrame | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/machine/CodeBuffer.cpp | CodeBuffer::recordUnwind | 3 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/machine/CodeBuffer.cpp | CodeBuffer::closeFrame | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/machine/CodeBuffer.cpp | CodeBuffer::recordFaultSite | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/machine/CodeBuffer.cpp | CodeBuffer::createLabel | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/machine/CodeBuffer.cpp | CodeBuffer::bind | 1 | a throwing interface
 compiler/machine/CodeBuffer.cpp | CodeBuffer::emitLittleEndian | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/machine/CodeBuffer.cpp | CodeBuffer::emitFixup | 3 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/machine/CodeBuffer.cpp | CodeBuffer::resolve | 4 | a throwing interface
+compiler/machine/CodeBuffer.cpp | CodeBuffer::resolve | 5 | a throwing interface
+compiler/machine/CodeBuffer.cpp | CodeBuffer::setSpillRange | 1 | a throwing interface
 compiler/machine/Linearize.cpp | BlockOrder::BlockOrder | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/machine/Linearize.cpp | laidOut | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/machine/Liveness.cpp | IntervalBuilder::addUse | 1 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -179,73 +379,128 @@ compiler/machine/Liveness.cpp | numbered | 1 | allocates (std::bad_alloc reaches
 compiler/machine/MachineFunction.cpp | MachineFunction::appendRegisters | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/machine/MachineFunction.cpp | MachineFunction::setParameters | 1 | calls a function that may throw
 compiler/machine/MachineFunction.cpp | MachineFunction::append | 3 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/machine/MachineFunction.cpp | MachineFunction::createVirtualRegister | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/machine/MachineFunction.cpp | MachineFunction::setEdges | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/machine/MachineFunction.cpp | MachineFunction::addCallSite | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/machine/MachineFunction.cpp | MachineFunction::setMovesBefore | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/machine/MachineFunction.cpp | MachineFunction::addSafepoint | 3 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/machine/MachineFunction.cpp | MachineFunction::setRootCell | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/machine/MachineVerifier.cpp | operandsKeepTheirRows | 1 | a throwing interface
+compiler/machine/TargetTable.cpp | createTarget | 1 | calls a function that may throw
 compiler/optimization/ConstantFolding.cpp | Folding::foldBranch | 1 | a throwing interface
-compiler/optimization/ControlFlow.cpp | Threading::redirect | 1 | a throwing interface
+compiler/optimization/ConstantFolding.cpp | Folding::foldCheckAlignment | 1 | calls a function that may throw
+compiler/optimization/ConstantFolding.cpp | Folding::foldWide | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/optimization/ControlFlow.cpp | Threading::redirect | 2 | a throwing interface
+compiler/optimization/LoopConstants.cpp | Taking::take | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/optimization/Rewrite.cpp | Substitution::replace | 2 | a throwing interface
-compiler/optimization/Rewrite.cpp | dropParameters | 3 | a throwing interface
+compiler/optimization/Rewrite.cpp | dropParameters | 4 | a throwing interface
 compiler/registerallocation/LinearScan.cpp | rowOf | 1 | a throwing interface
 compiler/registerallocation/LinearScan.cpp | FactsReader::finishUses | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/registerallocation/LinearScan.cpp | Scan::enqueue | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/registerallocation/LinearScan.cpp | Scan::evictionCut | 1 | a throwing interface
 compiler/registerallocation/LinearScan.cpp | Scan::spillWithWindows | 1 | calls a function that may throw
 compiler/registerallocation/LinearScan.cpp | sequentialize | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/registerallocation/ParallelMoves.cpp | sequentializeParallelMoves | 6 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/registerallocation/ParallelMoves.cpp | sequentializeParallelMoves | 7 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/translation/LoopAssignments.cpp | Assignment::close | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/translation/Translator.cpp | Translation::run | 1 | a throwing interface
 compiler/translation/Translator.cpp | Translation::numeric | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/translation/Translator.cpp | Translation::vectorInstruction | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/translation/Translator.cpp | Translation::wideNumeric | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/translation/Translator.cpp | Translation::checkTruncation | 1 | a throwing interface
+compiler/translation/Translator.cpp | Translation::endCall | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/translation/Translator.cpp | Translation::safepointCall | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/translation/Translator.cpp | Translation::collectRoots | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/translation/Translator.cpp | Translation::prepareLandings | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/translation/Translator.cpp | Translation::fillLanding | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/translation/Translator.cpp | Translation::memoryInstruction | 1 | a throwing interface
 compiler/translation/Translator.cpp | Translation::beginElse | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/translation/Translator.cpp | Translation::plainAtomicAccess | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/translation/Translator.cpp | translate | 1 | calls a function that may throw
 compiler/x86_64/Disassembler.cpp | rmSlotOf | 1 | a throwing interface
 compiler/x86_64/Disassembler.cpp | decodeInstruction | 1 | a throwing interface
 compiler/x86_64/Disassembler.cpp | disassembleAt | 1 | a throwing interface
 compiler/x86_64/EncodingSamples.cpp | encodeSample | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/InstructionText.cpp | instructionText | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/x86_64/Lowering.cpp | Writer::emit | 1 | calls a function that may throw
+compiler/x86_64/Lowering.cpp | Writer::emit | 2 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | Writer::emitTrap | 2 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | Writer::boundLess | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | floatSign | 1 | a throwing interface
 compiler/x86_64/Lowering.cpp | truncateChecked | 1 | a throwing interface
 compiler/x86_64/Lowering.cpp | truncateSaturating | 1 | a throwing interface
 compiler/x86_64/Lowering.cpp | truncSatF64ToU64 | 1 | a throwing interface
+compiler/x86_64/Lowering.cpp | checkMemoryIndex32 | 1 | calls a function that may throw
+compiler/x86_64/Lowering.cpp | clampAddress32 | 2 | a throwing interface
+compiler/x86_64/Lowering.cpp | unguardedAddress32 | 1 | calls a function that may throw
+compiler/x86_64/Lowering.cpp | emitTailCall | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/Lowering.cpp | tailOperandsOf | 2 | a throwing interface
+compiler/x86_64/Lowering.cpp | tailShufflePath | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | emitCall | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/x86_64/Lowering.cpp | forEachSavedRegister | 1 | a throwing interface
-compiler/x86_64/Lowering.cpp | callStubNow | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/Lowering.cpp | savedRegistersOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/Lowering.cpp | callStubNow | 3 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/Lowering.cpp | throwStub | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/Lowering.cpp | Assembler::emit | 1 | calls a function that may throw
+compiler/x86_64/Lowering.cpp | allocateStack | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | signatureOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/x86_64/Lowering.cpp | FunctionEmitter::expand | 2 | a throwing interface
+compiler/x86_64/Lowering.cpp | repMovsb | 1 | calls a function that may throw
+compiler/x86_64/Lowering.cpp | FunctionEmitter::expand | 3 | a throwing interface
+compiler/x86_64/Lowering.cpp | FunctionEmitter::enterBlock | 1 | calls a function that may throw
+compiler/x86_64/Lowering.cpp | moveThunkArguments | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/LoweringVector.cpp | shuffleWords | 1 | calls a function that may throw
+compiler/x86_64/LoweringAtomics.cpp | checkAlignment | 1 | calls a function that may throw
+compiler/x86_64/LoweringAtomics.cpp | readModifyWriteInMemory | 1 | calls a function that may throw
+compiler/x86_64/LoweringAtomics.cpp | readModifyWriteInMemoryImmediate | 1 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::readSignature | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::decide | 1 | a throwing interface
 compiler/x86_64/Selector.cpp | FunctionSelection::bind | 1 | a throwing interface
+compiler/x86_64/Selector.cpp | FunctionSelection::appendExceptionEdges | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::emitEntry | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::foldedLoadAt | 1 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::compareFolded | 2 | a throwing interface
-compiler/x86_64/Selector.cpp | FunctionSelection::emitArithmetic | 3 | calls a function that may throw
-compiler/x86_64/Selector.cpp | FunctionSelection::emitMemory | 4 | calls a function that may throw
+compiler/x86_64/Selector.cpp | FunctionSelection::vectorSelect | 2 | calls a function that may throw
+compiler/x86_64/Selector.cpp | FunctionSelection::floatArithmetic | 1 | calls a function that may throw
+compiler/x86_64/Selector.cpp | FunctionSelection::emitArithmetic | 6 | calls a function that may throw
+compiler/x86_64/Selector.cpp | FunctionSelection::emitMemory | 9 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitState | 2 | calls a function that may throw
-compiler/x86_64/Selector.cpp | FunctionSelection::emitControl | 4 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/Selector.cpp | FunctionSelection::emitControl | 6 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::emitSequence | 4 | calls a function that may throw
+compiler/x86_64/Selector.cpp | FunctionSelection::emitVectorSequence | 5 | calls a function that may throw
+compiler/x86_64/Selector.cpp | FunctionSelection::emitConstantStep | 1 | calls a function that may throw
+compiler/x86_64/Selector.cpp | FunctionSelection::emitVectorChoice | 1 | calls a function that may throw
+compiler/x86_64/Selector.cpp | FunctionSelection::emitShuffle | 2 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitReturn | 3 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/Selector.cpp | FunctionSelection::recordSafepoint | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/Selector.cpp | FunctionSelection::recordDiscardedSite | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Target.cpp | X64Target::conventionRow | 1 | a throwing interface
 compiler/x86_64/Target.cpp | X64Target::constraints | 1 | a throwing interface
 compiler/x86_64/Target.cpp | X64Target::select | 1 | a throwing interface
-compiler/x86_64/Target.cpp | emitMove | 1 | a throwing interface
-compiler/x86_64/Trampoline.cpp | X64Target::emitEntryTrampoline | 3 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/Target.cpp | emitMove | 2 | a throwing interface
+compiler/x86_64/Target.cpp | encodeFunction | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/Target.cpp | recordLandingPads | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/Trampoline.cpp | X64Target::emitEntryTrampoline | 4 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Trampoline.cpp | X64Target::emitEntryAdapter | 2 | calls a function that may throw
+compiler/x86_64/Trampoline.cpp | X64Target::emitTypedEntry | 4 | calls a function that may throw
+compiler/x86_64/Trampoline.cpp | passArgumentsThroughArea | 1 | calls a function that may throw
+execution/AlternateSignalStack.cpp | AlternateSignalStack::create | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+execution/CodeRegistry.cpp | CodeRegistry::CodeRegistry | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+execution/CodeRegistry.cpp | CodeRegistry::add | 1 | a throwing interface
+execution/CompiledCodeIndex.cpp | CompiledCodeIndex::add | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 execution/CompiledExecutor.cpp | abruptOf | 1 | a throwing interface
-execution/CompiledExecutor.cpp | CompiledExecutor::bindingOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-execution/CompiledExecutor.cpp | CompiledExecutor::enter | 6 | calls a function that may throw
-execution/CompiledModuleCode.cpp | CompiledModuleCode::create | 3 | allocates (std::bad_alloc reaches the P17 boundary)
-execution/CompiledModuleCode.cpp | CompiledModuleCode::CompiledModuleCode | 1 | a throwing interface
+execution/CompiledExecutor.cpp | CompiledExecutor::admitModule | 2 | a throwing interface
+execution/CompiledExecutor.cpp | CompiledExecutor::bindingOf | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+execution/CompiledExecutor.cpp | CompiledExecutor::enter | 8 | calls a function that may throw
+execution/CompiledRoots.cpp | CompiledRoots::visitRoots | 1 | a throwing interface
+execution/CompiledModuleCode.cpp | CompiledModuleCode::create | 5 | allocates (std::bad_alloc reaches the P17 boundary)
+execution/CompiledModuleCode.cpp | CompiledModuleCode::CompiledModuleCode | 2 | a throwing interface
 execution/CompiledModuleCode.cpp | CompiledModuleCode::function | 1 | a throwing interface
 execution/CompiledModuleCode.cpp | CompiledModuleCode::adapter | 1 | a throwing interface
 execution/CompiledModuleCode.cpp | CompiledModuleCode::at | 1 | a throwing interface
+execution/CompiledModuleCode.cpp | sealRequestOf | 3 | a throwing interface
+execution/PlatformCodeMemory.cpp | SystemCodeMemory::SystemCodeMemory | 1 | a throwing interface
+execution/PlatformCodeMemory.cpp | makeSystemCodeMemoryOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+execution/PlatformCodeMemory.cpp | PlatformCodeMemory::seal | 3 | a throwing interface
+fiber/FiberStackAllocator.cpp | SystemFiberStackAllocator::allocate | 1 | a throwing interface
 garbagecollection/CopyingCollector.cpp | CopyingCollector::collect | 1 | calls a function that may throw
-garbagecollection/CopyingCollector.cpp | CopyingCollector::resume | 1 | calls a function that may throw
+garbagecollection/CopyingCollector.cpp | CopyingCollector::resumeCollection | 1 | calls a function that may throw
 garbagecollection/Heap.cpp | Heap::reserveHalf | 2 | calls a function that may throw
 garbagecollection/Heap.cpp | Heap::grow | 1 | calls a function that may throw
 garbagecollection/Heap.cpp | Heap::beginCollection | 1 | calls a function that may throw
@@ -255,11 +510,12 @@ interpreter/Code.cpp | publishedHeaderOperations | 1 | a throwing interface
 interpreter/Code.cpp | publishedHeaderWord | 1 | a throwing interface
 interpreter/Code.cpp | operationOfHeader | 1 | a throwing interface
 interpreter/Code.cpp | operationExtent | 2 | a throwing interface
-interpreter/Code.cpp | LoweredModule::LoweredModule | 1 | a throwing interface
+interpreter/Code.cpp | indexBodies | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+interpreter/Code.cpp | LoweredModule::LoweredModule | 2 | a throwing interface
 interpreter/Interpreter.cpp | loweredModuleOf | 2 | a throwing interface
 interpreter/Interpreter.cpp | siteAt | 1 | a throwing interface
 interpreter/Interpreter.cpp | siteBefore | 1 | a throwing interface
-interpreter/Interpreter.cpp | Invocation::visitRoots | 2 | a throwing interface
+interpreter/Interpreter.cpp | Invocation::visitRoots | 1 | a throwing interface
 interpreter/Interpreter.cpp | Interpreter::Interpreter | 1 | a throwing interface
 interpreter/Interpreter.cpp | Interpreter::invoke | 3 | a throwing interface
 interpreter/Listing.cpp | describeEntries | 1 | a throwing interface
@@ -270,12 +526,14 @@ interpreter/Lowering.cpp | FunctionLowering::runOf | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerSpecial | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerLaneOperation | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerSimdKernel | 1 | a throwing interface
+interpreter/Lowering.cpp | FunctionLowering::lowerAtomic | 1 | a throwing interface
+interpreter/Lowering.cpp | FunctionLowering::lowerAtomicSynchronization | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerLoad | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerMemoryBulk | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerCall | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerTryTable | 2 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::addSite | 1 | a throwing interface
-interpreter/Lowering.cpp | FunctionLowering::makeNode | 2 | a throwing interface
+interpreter/Lowering.cpp | FunctionLowering::makeNode | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::enterControl | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::controlAt | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerElse | 1 | a throwing interface
@@ -291,6 +549,7 @@ interpreter/Lowering.cpp | loweringReservation | 1 | a throwing interface
 interpreter/Lowering.cpp | lower | 3 | a throwing interface
 interpreter/TailCallControl.cpp | tailCallHeaderWords | 2 | a throwing interface
 interpreter/ThreadedDispatch.cpp | publication | 3 | a throwing interface
+object/Payload.cpp | encodePayload | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 reference/Numerics.cpp | operand | 1 | a throwing interface
 reference/Numerics.cpp | rowOf | 1 | a throwing interface
 reference/ReferenceInterpreter.cpp | Machine::run | 3 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -318,7 +577,9 @@ runtime/Instantiate.cpp | Instantiation::evaluateOffset | 1 | calls a function t
 runtime/Instantiate.cpp | instantiateReporting | 2 | a throwing interface
 runtime/Store.cpp | at | 1 | a throwing interface
 runtime/Store.cpp | append | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-runtime/Store.cpp | Store::Store | 3 | allocates (std::bad_alloc reaches the P17 boundary)
+runtime/Store.cpp | MemoryInstance::MemoryInstance | 2 | a throwing interface
+runtime/Store.cpp | Store::addFunction | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+runtime/Store.cpp | Store::Store | 4 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::internRecursionGroup | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::displayOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::subtypeDepths | 2 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -326,6 +587,8 @@ runtime/Store.cpp | Store::internType | 1 | allocates (std::bad_alloc reaches th
 runtime/Store.cpp | Store::addHostFunction | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::addModuleFunction | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::addMemory | 3 | allocates (std::bad_alloc reaches the P17 boundary)
+runtime/Store.cpp | Store::growMemory | 1 | a throwing interface
+runtime/Store.cpp | Store::importSharedMemory | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::addTag | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::addException | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::collectWith | 1 | calls a function that may throw
@@ -359,4 +622,5 @@ validate/ValidatedModule.cpp | ValidatedModule::frameShape | 1 | a throwing inte
 validate/ValidatedModule.cpp | ValidatedModule::moduleOf | 1 | a throwing interface
 validate/Validator.cpp | BodyValidator::validate | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 validate/Validator.cpp | validateWatched | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+validate/Validator.cpp | validateModule | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 validate/Validator.cpp | ModuleValidator::checkTypeSection | 1 | allocates (std::bad_alloc reaches the P17 boundary)

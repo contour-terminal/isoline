@@ -40,7 +40,8 @@ TEST_CASE("CompileError.tableIsComplete")
         CompileErrorCode::TooManyBlockParameters, CompileErrorCode::FrameTooLarge,
         CompileErrorCode::ArtifactTooLarge,       CompileErrorCode::BranchOutOfRange,
         CompileErrorCode::PoolTooLarge,           CompileErrorCode::TooManyBranchArguments,
-        CompileErrorCode::LiveSetTooLarge,
+        CompileErrorCode::LiveSetTooLarge,        CompileErrorCode::TooManyExceptionEdges,
+        CompileErrorCode::TooManyRootCells,       CompileErrorCode::TooManyStackMapSlots,
     };
     for (auto const& row: CompileErrorTable)
     {
@@ -70,6 +71,27 @@ TEST_CASE("CompileError.describe")
           == "internal compiler error: ill-formed intermediate code in function 2 after pass fold-constants: "
              "block "
              "does not end with a terminator");
+    CHECK(describe(CompileError { .code = CompileErrorCode::InternalVerificationFailed,
+                                  .function = 1,
+                                  .pass = "landing-pads",
+                                  .codeOffset = 12 })
+          == "internal compiler error: ill-formed intermediate code in function 1 after pass landing-pads at "
+             "code offset 12");
+    // A pool refused by the translation's reservation reads as any cap; one refused by its backstop
+    // says so, being a translation defect.
+    CHECK(describe(CompileError { .code = CompileErrorCode::PoolTooLarge,
+                                  .function = 4,
+                                  .requested = 9,
+                                  .limit = 8,
+                                  .poolCheck = isoline::compiler::PoolCheck::Reservation })
+          == "operand pool too large in function 4 (9 requested, limit 8)");
+    CHECK(
+        describe(CompileError { .code = CompileErrorCode::PoolTooLarge,
+                                .function = 4,
+                                .requested = 9,
+                                .limit = 8,
+                                .poolCheck = isoline::compiler::PoolCheck::Backstop })
+        == "operand pool too large in function 4 (9 requested, limit 8) past the translation's reservation");
 }
 
 TEST_CASE("CompileError.everyCodeHasItsExactText")
@@ -98,6 +120,10 @@ TEST_CASE("CompileError.everyCodeHasItsExactText")
         { .code = CompileErrorCode::UnsupportedTarget, .text = "target not supported by this backend" },
         { .code = CompileErrorCode::InternalVerificationFailed,
           .text = "internal compiler error: ill-formed intermediate code" },
+        { .code = CompileErrorCode::TooManyExceptionEdges, .text = "too many exception edges" },
+        { .code = CompileErrorCode::TooManyRootCells, .text = "too many exception root cells" },
+        { .code = CompileErrorCode::TooManyStackMapSlots, .text = "too many stack map slots" },
+        { .code = CompileErrorCode::InconsistentCpuFeatures, .text = "inconsistent CPU features" },
     });
     REQUIRE(expected.size() == CompileErrorCodeCount);
     for (auto const index: std::views::iota(std::size_t { 0 }, CompileErrorCodeCount))

@@ -17,15 +17,19 @@
 namespace isoline::compiler::x86_64
 {
 
-/// The text of an instruction of form @p mnemonic: its row's Intel template with @p operands, spelled as
-/// llvm-mc prints them (registers by their width, `qword ptr [r12 + 8*rax - 128]`, `[rip + 8]`, decimal
-/// immediates, a 32-bit operation's immediate unsigned, a branch's displacement from the instruction's end).
+/// The text of an instance of form @p mnemonic: its row's Intel template with @p operands, spelled as llvm-mc
+/// prints them (registers by their width, `qword ptr [r12 + 8*rax - 128]`, `[rip + 8]`, decimal immediates, a
+/// 32-bit operation's immediate unsigned, a branch's displacement from the instruction's end); an EVEX one's
+/// (P5b D24) with @p options' write mask and {z} after the destination (`xmm16 {k1} {z}`) and a broadcast
+/// memory operand spelled as its element and lanes (`dword ptr [rax]{1to4}`).
 /// @param mnemonic The form.
 /// @param operands Its explicit operands, in its form's order (Require: as many as the form has).
 /// @param relative A label operand's, or a rip-relative operand's, displacement from the instruction's end.
+/// @param options What the instance asks of EVEX.
 /// @return The text.
 [[nodiscard]] std::string instructionText(Mnemonic mnemonic,
                                           std::span<machine::MachineOperand const> operands,
-                                          int64_t relative);
+                                          int64_t relative,
+                                          EvexOptions const& options);
 
 } // namespace isoline::compiler::x86_64

@@ -5,9 +5,11 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <expected>
 #include <future>
 #include <memory>
@@ -26,9 +28,14 @@
 #include <isoline/component/binary/testing/Builder.hpp>
 #include <isoline/component/binary/testing/ComponentFixtures.hpp>
 #include <isoline/component/canonical/Values.hpp>
+#include <isoline/component/runtime/Builtins.hpp>
 #include <isoline/component/runtime/ComponentStore.hpp>
+#include <isoline/component/runtime/Scheduler.hpp>
+#include <isoline/component/runtime/testing/Concurrency.hpp>
 #include <isoline/component/runtime/testing/ResourceDoubles.hpp>
 #include <isoline/component/runtime/testing/StoreFixtures.hpp>
+#include <isoline/fiber/testing/SystemFiberStacks.hpp>
+#include <isoline/runtime/testing/ReportedContractChecks.hpp>
 
 using isoline::component::ComponentLimit;
 using isoline::component::ComponentLimits;
@@ -53,14 +60,23 @@ using isoline::component::canonical::ResourceValue;
 using isoline::component::canonical::TrapCode;
 using isoline::component::canonical::ValueBuilder;
 using isoline::component::canonical::Values;
+using isoline::component::runtime::Cancellable;
 using isoline::component::runtime::ComponentStore;
+using isoline::component::runtime::ComponentStoreConfig;
+using isoline::component::runtime::FiberPolicy;
 using isoline::component::runtime::HostResourceIdentity;
 using isoline::component::runtime::HostResourceImport;
+using isoline::component::runtime::IBuiltinHost;
 using isoline::component::runtime::InstantiationFailure;
 using isoline::component::runtime::InstantiationFailureKind;
 using isoline::component::runtime::ResolvedImports;
 using isoline::component::runtime::StoreState;
+using isoline::component::runtime::systemFiberStacks;
+using isoline::component::runtime::TaskExclusivity;
+using isoline::component::runtime::Thread;
+using isoline::component::runtime::TickOutcome;
 using isoline::component::runtime::testing::call;
+using isoline::component::runtime::testing::concurrencyOf;
 using isoline::component::runtime::testing::coreModule;
 using isoline::component::runtime::testing::Engines;
 using isoline::component::runtime::testing::functionType;
@@ -68,8 +84,10 @@ using isoline::component::runtime::testing::Harness;
 using isoline::component::runtime::testing::HarnessOptions;
 using isoline::component::runtime::testing::hostFunction;
 using isoline::component::runtime::testing::importsOf;
+using isoline::component::runtime::testing::liftedExport;
 using isoline::component::runtime::testing::RecordingDestructor;
 using isoline::component::runtime::testing::u32Result;
+using isoline::runtime::testing::ReportedContractChecks;
 
 namespace
 {
@@ -258,7 +276,7 @@ TEST_CASE("ComponentStore.refusalsBeforeTheFirstStepDoNotLockDown")
             .engine = engine, .mode = isoline::api::ExecutionMode::Deterministic } };
         REQUIRE(other.config().identity() != harness.engine.config().identity());
         auto allocator = isoline::api::HeapMemoryAllocator {};
-        auto store = ComponentStore { other, allocator, ComponentLimits {} };
+        auto store = ComponentStore { other, allocator, ComponentStoreConfig {} };
         auto const failure = failureOf(store.instantiate(harness.component->code(), {}));
         CHECK(failure.kind == InstantiationFailureKind::EngineMismatch);
         CHECK(store.state() == StoreState::Live);
@@ -337,6 +355,176 @@ TEST_CASE("ComponentStore.reentrantInstantiateIsRefused")
         CHECK(harness.store->state() == StoreState::Live);
     }
     CHECK(failures == std::vector { InstantiationFailureKind::Reentrant });
+}
+
+TEST_CASE("ComponentStore.instantiateOnAFiberIsReentrant")
+{
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto harness = Harness { liftedIdentity().build(), HarnessOptions { .engine = engine } };
+    auto& store = *harness.store;
+    auto& task = store.resources().tasks().begin(0, TaskExclusivity::Exclusive);
+    auto failures = std::vector<InstantiationFailureKind> {};
+    auto thread = store.scheduler().createThread(
+        task, [&](Thread&) -> std::expected<void, isoline::component::runtime::CallError> {
+            // A thread runs on a fiber: no host call is counted, yet the store is entered.
+            CHECK(store.activeCalls() == 0);
+            auto const nested = store.instantiate(harness.component->code(), {});
+            failures.push_back(nested ? InstantiationFailureKind::HostMemoryExhausted : nested.error().kind);
+            return {};
+        });
+    REQUIRE(thread.has_value());
+    REQUIRE(store.scheduler().resume(thread->get()));
+    store.resources().tasks().end(task.id());
+    CHECK(failures == std::vector { InstantiationFailureKind::Reentrant });
+    CHECK(store.state() == StoreState::Live);
+}
+
+TEST_CASE("ComponentStore.teardownUnwindsItsThreads")
+{
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto harness = Harness { liftedIdentity().build(), HarnessOptions { .engine = engine } };
+    auto& store = *harness.store;
+    auto& task = store.resources().tasks().begin(0, TaskExclusivity::Exclusive);
+    auto unwound = std::vector<std::pair<TrapCode, StoreState>> {};
+    auto thread = store.scheduler().createThread(
+        task, [&](Thread& self) -> std::expected<void, isoline::component::runtime::CallError> {
+            auto suspended = self.suspend(Cancellable::No);
+            if (!suspended)
+                unwound.emplace_back(suspended.error().code, store.state());
+            return {};
+        });
+    REQUIRE(thread.has_value());
+    REQUIRE(store.scheduler().resume(thread->get()));
+    CHECK(store.scheduler().liveThreads() == 1);
+    // The task outlives its thread: the store's teardown unwinds the thread before it lets go of the task.
+    harness.store.reset();
+    // Locked down first, then unwound: the thread saw the store unable to run guest code again.
+    CHECK(unwound == std::vector { std::pair { TrapCode::Unwound, StoreState::LockedDown } });
+}
+
+TEST_CASE("ComponentStore.currentThreadIsTheRunningThread")
+{
+    isoline::fiber::testing::requireFiberBackends();
+    auto harness = Harness { liftedIdentity().build() };
+    auto& store = *harness.store;
+    auto const& host = static_cast<IBuiltinHost const&>(store);
+    CHECK(host.currentThread() == nullptr);
+    auto& task = store.resources().tasks().begin(0, TaskExclusivity::Exclusive);
+    Thread* running = nullptr;
+    Thread* seen = nullptr;
+    auto thread = store.scheduler().createThread(
+        task, [&](Thread& self) -> std::expected<void, isoline::component::runtime::CallError> {
+            running = &self;
+            seen = host.currentThread();
+            return {};
+        });
+    REQUIRE(thread.has_value());
+    REQUIRE(store.scheduler().resume(thread->get()));
+    store.resources().tasks().end(task.id());
+    CHECK(running != nullptr);
+    CHECK(seen == running);
+    CHECK(host.currentThread() == nullptr);
+}
+
+TEST_CASE("ComponentStore.systemFiberStacksAreMadeOncePerProcess")
+{
+    auto& first = systemFiberStacks();
+    CHECK(&systemFiberStacks() == &first);
+}
+
+TEST_CASE("Contract.ComponentStore.unsatisfiableLimits", "[.contract]")
+{
+    // A host reserve past the fiber stack budget would refuse every thread the store made: the store is
+    // refused at construction instead (checkStoreLimits()). Hidden: CTest runs it alone and expects the
+    // report (isoline_component_contract_store_limits_unsatisfiable).
+    ReportedContractChecks const checks;
+    auto limits = ComponentLimits {};
+    limits.maxFiberStackBytes = limits.fiberHostReserveBytes - 1;
+    auto const harness = Harness { liftedIdentity().build(), HarnessOptions { .limits = limits } };
+    CHECK(harness.store == nullptr);
+    std::puts("contract-test: the check let the call through");
+    FAIL("a store whose limits refuse every thread was made");
+}
+
+TEST_CASE("ComponentStore.fiberPolicyIsFixedAtConstruction")
+{
+    auto const policy = GENERATE(FiberPolicy::Static, FiberPolicy::Always);
+    auto harness =
+        Harness { liftedIdentity().build(), HarnessOptions { .concurrency = concurrencyOf(policy) } };
+    CHECK(harness.store->fiberPolicy() == policy);
+}
+
+TEST_CASE("Scheduler.stepsChargeTheResumingEntry")
+{
+    // Review Focus 2 (D6): guest code a thread runs on its fiber charges the step budget of the host entry
+    // that resumed it, not that of the entry it suspended under.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto const bytes = liftedIdentity().build();
+    auto const fibersOn = concurrencyOf(FiberPolicy::Always);
+    auto const args = std::array { isoline::api::Value { isoline::api::I32 { 7 } } };
+    auto out = std::array<isoline::api::Value, 1> {};
+
+    // The steps of one core call of `id`.
+    auto measured = Harness { bytes, HarnessOptions { .engine = engine, .concurrency = fibersOn } };
+    auto const& measuredId = liftedExport(*measured.store, measured.instance(), "id").core;
+    REQUIRE(measured.store->coreStore().call(measuredId, args, out));
+    auto const steps = measured.store->coreStore().used(isoline::api::Limit::Steps);
+    REQUIRE(steps > 0);
+
+    /// Which entry resumes the thread.
+    enum class Resumer : uint8_t
+    {
+        SameEntry,  ///< The one it suspended under, two calls of its budget spent.
+        FreshEntry, ///< A later one, with a budget of its own.
+    };
+    // Three calls' budget less one step: the entry the thread suspends under spends two calls of it.
+    auto limits = isoline::api::StoreLimits {};
+    limits.maxSteps = (3 * steps) - 1;
+    auto const resumedBy = [&](Resumer resumer) -> std::expected<void, isoline::api::CallError> {
+        auto harness =
+            Harness { bytes,
+                      HarnessOptions { .engine = engine, .storeLimits = limits, .concurrency = fibersOn } };
+        auto& store = *harness.store;
+        auto const& id = liftedExport(store, harness.instance(), "id").core;
+        auto& task = store.resources().tasks().begin(0, TaskExclusivity::Exclusive);
+        auto result = std::optional<std::expected<void, isoline::api::CallError>> {};
+        auto thread = store.scheduler().createThread(
+            task, [&](Thread& self) -> std::expected<void, isoline::component::runtime::CallError> {
+                if (auto yielded = self.yield(Cancellable::No); !yielded)
+                    return std::unexpected { isoline::component::runtime::CallError {
+                        std::move(yielded.error()) } };
+                auto results = std::array<isoline::api::Value, 1> {};
+                result.emplace(store.coreStore().call(id, args, results));
+                return {};
+            });
+        REQUIRE(thread.has_value());
+        {
+            auto const first = store.coreStore().openInvocation();
+            REQUIRE(store.scheduler().resume(thread->get()));
+            for ([[maybe_unused]] auto const spent: { 0, 1 })
+                REQUIRE(store.coreStore().call(id, args, out));
+            if (resumer == Resumer::SameEntry)
+                REQUIRE(store.scheduler().tick() == TickOutcome::Ran);
+        }
+        if (resumer == Resumer::FreshEntry)
+        {
+            auto const second = store.coreStore().openInvocation();
+            REQUIRE(store.scheduler().tick() == TickOutcome::Ran);
+        }
+        store.resources().tasks().end(task.id());
+        REQUIRE(result.has_value());
+        return *result;
+    };
+
+    CHECK(resumedBy(Resumer::FreshEntry).has_value());
+    auto const leftover = resumedBy(Resumer::SameEntry);
+    REQUIRE_FALSE(leftover.has_value());
+    CHECK(leftover.error().detail
+          == isoline::api::CallError::Detail {
+              isoline::api::Trap { isoline::api::TrapCode::StepLimitExceeded } });
 }
 
 TEST_CASE("ComponentStore.outerAliasFollowsTheLexicalChain")
@@ -483,7 +671,7 @@ TEST_CASE("ComponentStore.sharedComponentAcrossThreads", "[threading]")
     auto const code = harness.component->code();
     auto const run = [&](uint32_t seed) {
         auto allocator = isoline::api::HeapMemoryAllocator {};
-        auto store = ComponentStore { harness.engine, allocator, ComponentLimits {} };
+        auto store = ComponentStore { harness.engine, allocator, ComponentStoreConfig {} };
         auto sum = uint64_t { 0 };
         for (auto const round: std::views::iota(uint32_t { 0 }, uint32_t { 50 }))
         {

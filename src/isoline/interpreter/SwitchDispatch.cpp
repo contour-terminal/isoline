@@ -7,7 +7,9 @@ namespace isoline::interpreter
 
 // The case of every row of Operations.def, defined outside the loop so that only the rows are inside it.
 #define ISOLINE_INTERPRETER_OPERATION(Name, Text, Form, Slots, Immediates, Family, Result) \
-    case OperationId::Name: flow = placedOperation<OperationId::Name>(state); break;
+    case OperationId::Name:                                                                \
+        flow = placedOperation<OperationId::Name, &OperationFamilyRow::inSwitch>(state);   \
+        break;
 
 Exit runSwitch(State const& entry) noexcept
 {

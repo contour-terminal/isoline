@@ -70,7 +70,10 @@ decide where it is compiled. `bestDispatch()` is the last compiled of the three,
 **One source of bodies.** Every dispatch runs the bodies `operation<Id>()` of `Operations.hpp`, one per row of
 `Operations.def`. The switch and threaded dispatches, which run every operation in one function, share each
 operation's step (`placedOperation()`): its body inline, or, for a family `OperationFamilyTable` places out of
-line, a call into `SwitchDispatchCold.cpp`, so that the cold families add nothing to the loops' frames.
+line, a call into `SwitchDispatchCold.cpp`, so that the cold families add nothing to the loops' frames. Each of
+the two has its own column there: the inline atomics stay in the threaded dispatch's function and leave the switch
+loop, where their cases cost every guest without one; so do the memory64 accesses (`OperationFamily::Memory64`),
+which MSVC, the compiler of the builds that ship the switch loop, otherwise pays for on every guest.
 
 **The threaded dispatch is position-independent.** Its header words hold offsets, never addresses, so lowered
 code is alike in every process. They come from the dispatch function itself: a one-time call publishes every
@@ -387,8 +390,10 @@ sign alone: its effective offsets stay below 2^33, so the others are never set, 
 spread replace the three (`maskedOffset()`, `Memory.i32AccessMaskIsTheGeneralOnes`). Where the compiler has
 an optimization barrier (GCC and Clang), that subtraction is the check too: the access traps where the bytes left
 are negative, and the mask spreads their sign after an empty assembly statement has taken them in a register
-(`bytesLeftAfter()`, `maskOfBytesLeft()`, `barrierValue()`), so the compiler cannot fold it into the branch it
-follows; `scripts/check-spectre-select.py` checks that it survives and feeds the access, in every dispatch (what it
+(`bytesLeftAfter()`, `maskOfSign()`, `barrierValue()`), so the compiler cannot fold it into the branch it
+follows. `runtime::maskOfSign()` spreads every mask of this section, and passes the finished mask through the
+barrier as well: a mask the compiler knows to be 0 or all ones it may turn into a select on the sign, and that into
+a branch, as Clang 20 did in the threaded dispatch (#388); `scripts/check-spectre-select.py` checks that it survives and feeds the access, in every dispatch (what it
 proves, and where, is under *The check proves the mask feeds the access*). What remains is the
 masked access itself, which reads the access's width of bytes at the memory's base: for a memory smaller than
 the access, code ahead of the check reads past its end: `runtime::MaxAccessWidth` bytes past a memory of none,
@@ -458,13 +463,18 @@ reference interpreter and P5's compiled stubs run too, so the mask protects ever
 
 **The check proves the mask feeds the access.** The script does not stop at finding a select: from each row's
 code, along every path to the next dispatch, it follows the registers a sign select writes (x86-64's `cmovs`,
-`cmovns` and their signed kin, AArch64's `csel` on `lt`, `ge`, `mi` or `pl`, or the sign spread itself, `sar $0x3f`
-or `asr #63`, folded into a `bic` as Clang does on AArch64) through the arithmetic, the 32-bit moves and the stack
+`cmovns` and their signed kin, AArch64's `csel` on `lt`, `ge`, `mi` or `pl`, or the sign spread itself, `sar $0x3f`,
+the accumulator's `cqo`/`cdq` into the d register as GCC 16's tail-call dispatch spreads it (a one-operand
+`div`, `idiv`, `mul` or `imul` after it overwrites that register), or `asr #63`,
+folded into a `bic` as Clang does on AArch64) through the arithmetic, the 32-bit moves and the stack
 spills that compute from them. A select on the trap's path, one on equality or a carry (the choice between two
 memories, `std::min()`), or one whose value no access reads proves nothing. A callee proves it from the arguments
 the caller tainted: GCC 14 calls `storeLittleEndian()` out of line with the masked address, and GCC's switch hands
 `runOutOfLine<Id>()` to the `runStep()` it jumps to; a callee outside a section of its own (an ordinary function,
-`storeReference()`) is read by its symbol, in its section's whole disassembly. How a path goes on, in an object
+`storeReference()`) is read by its symbol, in its section's whole disassembly. A bulk call is the access itself,
+proven only where every address it is handed and its count are masked: `memset`, `memmove` and `memcpy`, and the
+runtime's entries to its bulk kernels, `unsharedFill()`, `sharedFill()` and `sharedCopy()`, which reach the host
+tier's assembly kernel through a table of function pointers no trace follows. How a path goes on, in an object
 whose branches await their relocations:
 
 - **A branch by relocation against a function symbol is a tail call**, conditional or not (`jmp callThrough`,
@@ -502,7 +512,8 @@ the three dispatches (every i32 access and both twins); the twins' mask dropped 
 which a check of the select's presence passed, by the `std::min()` select of the granule size; the bulk counts'
 masks and the element mask dropped leave 78 findings on 33 rows (every bulk row but `table.fill`, `table.get`,
 `table.set` and both indirect calls, under all three); and one more load through the base, unmasked, in `accessMemory()` leaves
-208: its 104 instantiations and the 104 memory rows of the tail-call handlers, the loops none.
+208: its 104 instantiations and the 104 memory rows of the tail-call handlers, the loops none. Against Clang 20.1.8's
+release build, the finished mask left out of the barrier leaves 53 findings, all in the threaded dispatch.
 
 **Table indices are masked like addresses.** `table.get`, `table.set` and `call_indirect` read their element at
 the index `elementChecked()` returns: where the compiler has an optimization barrier, the elements left after the
@@ -533,6 +544,68 @@ source and path). `ref.func` reads the instance's function address. `ref.is_null
 reference's tag word. `data.drop` and `elem.drop` change the instance, which only the store hands out
 mutable (`dropDataSegment()`, `dropElementSegment()`, out of line).
 
+## Shared memories and atomics
+
+**Chosen per memory, at lowering.** A memory that is not shared keeps every row above: its accesses lower to
+their own operations, an `i32.add` before a load fuses, and memory 0 lives in the registers. A shared memory's
+plain accesses, scalar and vector, lower to `load.shared` and `store.shared` instead (D5), which name the memory
+and the memory 0 operation whose access they run, through the relaxed primitives of `runtime/AtomicAccess.hpp`,
+never through a span; nothing fuses with them, and the bulk operations take their generic rows, which reach the
+shared copy and fill kernels (`InterpreterThreads.unsharedKeepsPlainAccess`). An unshared module therefore pays
+nothing for the proposal.
+
+**A shared memory's length is read at every access** (D4): its base never moves, and its length is a relaxed load
+of `SharedLinearMemory::length()` at each access (`bytesNowOf()`), so that a grow by another agent, published by
+an atomic, is seen by the next access of the same invocation, as no cache in the registers would let it be
+(`InterpreterThreads.boundFreshAfterAtomic`, which fails when the bound is kept per invocation). `memory.size` of
+a shared memory is a sequentially consistent load, as the reference's.
+
+**The common atomic accesses run inline,** a family of their own (`InlineAtomics`): one operation per
+`binary::AtomicOperation`, width and sharing, 72 in all, generated with `InlineAtomicTable` from the nine rows of
+`InlineAtomics.def`. Lowering picks one for every access of i32 addresses to an unshared memory 0, whose bytes the
+registers hold (`atomic.load8` … `atomic.rmw64.cmpxchg`, a plain read and write, as no other agent reaches them),
+and to a shared memory, whichever its index (`shared.load8` … `shared.rmw64.cmpxchg`, which name the memory and
+run one sequentially consistent primitive). Each runs under the switch and threaded dispatches inline, and in
+`TailCallAtomics.cpp` under the tail-call one, with its checks and its Spectre mask, and with no call: its
+access is the very kernel the out-of-line path runs (`runtime/AtomicKernels.hpp`), instantiated for its own
+operation and width. `InterpreterThreads.inlineAtomicLowering` checks which accesses lower to which, and
+`InterpreterThreads.inlineAtomicOnSharedMemoryOne` that a shared memory other than memory 0 is the one reached.
+
+**Only memory64 and unshared memories other than memory 0 run `atomic.access` out of line,** in the switch
+dispatch and in `TailCallAtomics.cpp` for the tail-call one: it runs a row of `binary::AtomicAccessTable` (loads,
+stores, read-modify-writes and compare-exchanges, the row an immediate), and `memory.atomic.wait`,
+`memory.atomic.notify` and `atomic.fence` the rest of the threads instructions, each by the very `runtime`
+functions the reference calls (`runtime/AtomicExecution.hpp`). Inline or not, each checks its address in
+`runtime::AtomicTrapOrderTable`'s order, alignment first, so an access both unaligned and out of bounds traps
+alike on every engine (`AtomicTrapOrder.unalignedAndOutOfBounds` runs on the reference and on each dispatch).
+`InterpreterThreads.everyRowMatchesReference` runs every one of these rows, and every plain access of a shared
+memory, over memories of either address type, shared and not, in bounds, unaligned and past the end, observed
+and not: the same results, traps, steps, bytes and polls as the reference, under every dispatch.
+`InterpreterThreads.rmwOnBigEndian` checks the read-modify-writes against the kernels rather than another engine,
+their bytes read back as little-endian one at a time, which is what the s390x lane is for.
+
+**Observed bodies (D10).** Every threads instruction but a wait polls `PollSite::Atomic`, and only where the
+store has a poll observer (`PollEmission::ObserverOnly`). Rather than test for an observer at every such
+instruction, lowering gives each function with one a second body, `LoweredFunction::observedBody`, with an
+`atomic.poll` before each of them; a function without one has its own body alone. `LoweredModule` holds two
+tables of bodies, `bodies(BodySet::Production)` and `bodies(BodySet::Observed)`, which share every function that
+has no observed body (`InterpreterThreads.observedBodyOnlyForAtomicFunctions`). A frame carries the table its
+store's observer picked, fixed when the store was constructed, so an internal call is one load from it,
+`frame.bodies[index]` (two instructions on x86-64, where the index arithmetic into the module's functions took
+three), read where the call enters the callee's frame, after the `FunctionEntry` poll, so that no field of the
+record is live, nor spilled, across the call's other steps. An invocation selects the set once, at its entry,
+and a resolved callee (the entry, an import, `call_indirect`, a reference) is one scaled load into the module's
+table of the set's first bodies. The entry, `call_indirect` and a call from an observed body all reach the body of
+the same set (`InterpreterThreads.observerPicksObservedBody`). Observed, the interpreter polls where the reference
+does, in the same order, and an interrupt at any `Atomic` poll stops both at the same instruction
+(`InterpreterThreads.atomicPollParity`). The observed bodies count towards the code bounds
+(`codeBoundWords()`), and lowering reserves them with the module's own.
+
+**Waiting is the runtime's, not the interpreter's.** `memory.atomic.wait` takes its `AtomicWait` poll and hands
+the rest to `runtime/AtomicExecution.hpp`, as the reference does: the store's wait policy, its waiter table, its
+wait environment and the interrupt. [threads.md](threads.md) has the memory model, the waits and the lanes that
+compare the interpreter with the reference.
+
 ## Vector instructions, relaxed SIMD and wide arithmetic
 
 **One kernel per instruction, resolved once.** A v128 takes two slots, lane 0's bits first. Every vector operator
@@ -551,9 +624,9 @@ each has a dedicated operation over the lanes its row of `SimdLaneTable` names; 
 `TailCallSimd.cpp`.
 
 **Deterministic in both modes.** The kernels are numerics', so NaN canonicalization and every lane-wise float
-rule are the reference's by construction, and relaxed SIMD follows the Wasmtime-deterministic profile that
-`numerics/SimdKernels.hpp` documents, in `Production` as in `Deterministic` (Decision C2): no result depends on
-the host. `Simd.everySimdOpcodeAgreesWithReference` runs every SIMD row of the opcode table, relaxed SIMD's
+rule are the reference's by construction, and relaxed SIMD follows the wg-3.0 text's deterministic profile that
+`numerics/SimdKernels.hpp` documents (unfused `madd`, saturating dot products), in `Production` as in
+`Deterministic` (Decision C2): no result depends on the host. `Simd.everySimdOpcodeAgreesWithReference` runs every SIMD row of the opcode table, relaxed SIMD's
 included, and every vector access over 64 fixed-seed vectors (NaNs with payloads and either sign, infinities,
 zeros, denormals, integer and saturation edges) with its operands forwarded and in their home slots, under every
 dispatch and in both modes, and compares results bit for bit, traps, steps and memory with the reference's;
@@ -591,7 +664,9 @@ its depth and stack charge given back, and its caller's labels from its call's s
 and every frame left is an item, counted from zero at each `throw`, each `throw_ref` and each exception a host
 function returns, with a poll at `PollSite::Unwind` at every `UnwindPollItems` of them, in order, as the reference
 interpreter polls: `Exceptions.unwindPollsMatchReference` throws past three frames of 2'000 labels each, and a
-host's exception past 4'095, 4'096 and 4'097 items. A catch writes the payload and the exnref its kind hands into
+host's exception past 4'095, 4'096 and 4'097 items. The count is `runtime::UnwindItems` (`runtime/Unwinding.hpp`),
+one per unwinding, which the compiled unwinder shares so that the two engines cannot poll apart
+(`Interpreter.unwindUnchangedByTheHoist`). A catch writes the payload and the exnref its kind hands into
 the label's slots, makes the registers the catching frame's (its instance's memory 0 included, as a return does:
 `Exceptions.catchInAnotherInstanceRestoresMemory0`), polls `LoopBackEdge` for a loop's label, and goes on there or
 returns. An exception a host function returns goes on in its caller from the call's site; after a tail call to the
@@ -639,6 +714,8 @@ row, each of the 19 shootout guests on its own and the host-to-guest round trip,
 spread together. The shipped rows are the dispatch each compiler gets by default: `tailcall` under Clang and under
 GCC 15 and later, `threaded` under GCC 14, and `switch` under MSVC, against WAMR built by the same MSVC (timed
 under Wine). How it is measured, and why each guest costs what it does, is [performance.md](performance.md).
+The threads rows (shared memories, atomics, waits) have a bar of their own against WAMR, in
+[performance.md, Threads](performance.md#threads).
 
 <!-- interpreter-performance:begin -->
 **Wall time: the bar is met in all 80 cells** (ratio over wamr-contour, the MSVC row over wamr-contour-msvc, ±

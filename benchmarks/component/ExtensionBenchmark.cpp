@@ -26,6 +26,7 @@
 #include <variant>
 #include <vector>
 
+#include "GuestRun.hpp"
 #include "HandWrittenCodec.hpp"
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/Imports.hpp>
@@ -38,12 +39,20 @@
 #include <isoline/component/api/Typed.hpp>
 #include <isoline/component/api/testing/ExtensionWorld.hpp>
 #include <isoline/component/api/testing/StatuslineWorld.hpp>
+#include <isoline/execution/CpuFeatureProbe.hpp>
 
 namespace isoline::benchmarks::component
 {
 
 namespace
 {
+    /// What @p engine is built with: for the compiled engine, this host's CPU features and the proposals its
+    /// compiler compiles (configuredForEngine()); the interpreters' defaults otherwise.
+    [[nodiscard]] isoline::api::EngineConfig engineConfigOf(isoline::api::ExecutionEngine engine)
+    {
+        return isoline::benchmarks::configuredForEngine(isoline::api::EngineConfig { .engine = engine },
+                                                        isoline::api::HostCpuFeatureProbe {}.features());
+    }
 
     namespace componentApi = ::isoline::component::api;
     namespace world = ::isoline::component::api::testing;
@@ -303,7 +312,7 @@ namespace
     {
       public:
         ComponentRun(ExtensionRunRequest const& request, ExtensionRunResult& seen):
-            engine { isoline::api::EngineConfig { .engine = request.engine } },
+            engine { engineConfigOf(request.engine) },
             linker { componentApi::ComponentConfig {} },
             services { seen },
             resources { componentApi::HostResourceType { "surface", nullptr } },
@@ -1164,7 +1173,7 @@ namespace
     {
         auto result = ExtensionRunResult {};
         auto services = HostServices { result };
-        auto const engine = isoline::api::Engine { isoline::api::EngineConfig { .engine = request.engine } };
+        auto const engine = isoline::api::Engine { engineConfigOf(request.engine) };
         auto loader = componentApi::EngineCoreModuleLoader { engine };
         auto validator = componentApi::EngineCoreModuleValidator { engine };
         auto component = componentApi::Component::load(

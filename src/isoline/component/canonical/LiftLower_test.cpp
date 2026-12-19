@@ -37,19 +37,23 @@ using isoline::api::F64;
 using isoline::api::I32;
 using isoline::api::I64;
 using isoline::api::Value;
+using isoline::component::canonical::EndValue;
 using isoline::component::canonical::equal;
 using isoline::component::canonical::LiftContext;
 using isoline::component::canonical::liftFlat;
 using isoline::component::canonical::load;
+using isoline::component::canonical::loadElements;
 using isoline::component::canonical::lowerFlat;
 using isoline::component::canonical::MaxFlatParams;
 using isoline::component::canonical::MaxFlatResults;
 using isoline::component::canonical::outOfBounds;
 using isoline::component::canonical::Ownership;
+using isoline::component::canonical::PointerType;
 using isoline::component::canonical::ResourceTypeIndex;
 using isoline::component::canonical::ResourceValue;
 using isoline::component::canonical::ScratchPool;
 using isoline::component::canonical::store;
+using isoline::component::canonical::storeElements;
 using isoline::component::canonical::StringEncoding;
 using isoline::component::canonical::Trap;
 using isoline::component::canonical::TrapCode;
@@ -64,6 +68,7 @@ using isoline::component::canonical::testing::lifted;
 using isoline::component::canonical::testing::littleEndian;
 using isoline::component::canonical::testing::lowered;
 using isoline::component::canonical::testing::MemoryAccess;
+using isoline::component::canonical::testing::Reallocation;
 using isoline::component::canonical::testing::rootsOf;
 using isoline::component::canonical::testing::Side;
 using isoline::component::canonical::testing::trapIn;
@@ -324,6 +329,30 @@ TEST_CASE("LiftLower.recordRoundTripMemory")
     CHECK(side.memory().writes().size() == 4);
 }
 
+TEST_CASE("LiftLower.elementsOfAPaddedRecord")
+{
+    // load_list_from_valid_range and store_list_into_valid_range over records of a u8 and a u32: 8 bytes an
+    // element, the u32 at 4 past three bytes of padding, which neither reads nor writes.
+    auto side = Side {};
+    auto const record =
+        side.record({ "a", "b" }, { side.primitive(ValueKind::U8), side.primitive(ValueKind::U32) });
+    auto context = side.context();
+    side.memory().put(16, littleEndian(0x0102'0304'eeee'ee07, 8));
+    side.memory().put(24, littleEndian(0x0506'0708'dddd'dd09, 8));
+    auto const loaded = loadElements(context, record, 16, 2);
+    REQUIRE(loaded.has_value());
+    REQUIRE(loaded->rootCount() == 2);
+    CHECK(loaded->root(0).child(0).scalar<uint8_t>() == 7);
+    CHECK(loaded->root(0).child(1).scalar<uint32_t>() == 0x0102'0304);
+    CHECK(loaded->root(1).child(0).scalar<uint8_t>() == 9);
+    CHECK(loaded->root(1).child(1).scalar<uint32_t>() == 0x0506'0708);
+
+    REQUIRE(storeElements(context, record, *loaded, 64).has_value());
+    auto const bytes = side.memory().bytes();
+    CHECK(std::ranges::equal(bytes.subspan(64, 16),
+                             bytesOf({ 7, 0, 0, 0, 4, 3, 2, 1, 9, 0, 0, 0, 8, 7, 6, 5 })));
+}
+
 TEST_CASE("LiftLower.lowerAcrossArenas")
 {
     // Values built in arena A, lowered against arena B's equal type: the same core values and bytes as
@@ -412,7 +441,7 @@ TEST_CASE("LiftLower.manyResultsUseReturnPointer")
     auto const& reallocation = side.memory().reallocations().front();
     CHECK((reallocation.old == 0 && reallocation.oldSize == 0));
     CHECK((reallocation.alignment == 4 && reallocation.newSize == 8));
-    CHECK(allocated == std::vector<Value> { I32 { reallocation.result } });
+    CHECK(allocated == std::vector<Value> { I32 { static_cast<uint32_t>(reallocation.result) } });
     CHECK(std::ranges::equal(side.memory().bytes().subspan(reallocation.result, 8),
                              littleEndian(0x0000'0002'0000'0001, 8)));
     // A tuple no 32-bit memory holds traps before realloc runs, and before any value is read: 8193 copies
@@ -468,11 +497,11 @@ TEST_CASE("LiftLower.reachesMemoryOnlyByCopies")
     auto const flat = lowerFlat(context, types, roots, MaxFlatParams, std::nullopt);
     REQUIRE(flat.has_value());
     REQUIRE(side.memory().reallocations().size() == 1);
-    CHECK(side.memory().reallocations().front().newSize == 17 * 24);
+    CHECK(side.memory().reallocations().front().newSize == uint64_t { 17 } * 24);
     CHECK(side.memory().size() >= 64 + (17 * 24));
     REQUIRE(flat->size() == 1);
     auto const address = side.memory().reallocations().front().result;
-    CHECK(*flat == std::vector<Value> { I32 { address } });
+    CHECK(*flat == std::vector<Value> { I32 { static_cast<uint32_t>(address) } });
     CHECK(side.memory().reads().size() == 4);
     auto const reloaded = load(context, types, address);
     REQUIRE(reloaded.has_value());
@@ -595,7 +624,7 @@ TEST_CASE("Lists.roundTrip")
     CHECK(reallocations[0].alignment == 4);
     CHECK(reallocations[1].newSize == 2);
     CHECK(reallocations[2].newSize == 0);
-    CHECK(flat == std::vector<Value> { I32 { reallocations[0].result }, I32 { 2 } });
+    CHECK(flat == std::vector<Value> { I32 { static_cast<uint32_t>(reallocations[0].result) }, I32 { 2 } });
     CHECK(equalValues(lifted(context, { list }, flat), values));
 
     // In memory: the pointer pair at its address, the elements in the block.
@@ -905,7 +934,7 @@ TEST_CASE("Lists.nestedAmplificationIsCharged")
     auto const outer = side.compound(ValueKind::List, { inner });
     for (auto const index: std::views::iota(uint32_t { 0 }, Count))
     {
-        memory.put(8 * index, littleEndian(uint64_t { 8 } * Count, 4));
+        memory.put(uint64_t { 8 } * index, littleEndian(uint64_t { 8 } * Count, 4));
         memory.put((8 * index) + 4, littleEndian(scale.inner, 4));
     }
     auto context = side.contextOver(memory);
@@ -970,8 +999,8 @@ TEST_CASE("LiftLower.pollsAcrossCalls")
 TEST_CASE("LiftLower.neverAborts")
 {
     // Whatever core values a guest passes, a lift of a string, list, map, stream, future or error
-    // context returns values or a trap: no input reaches an abort. Streams, futures and error contexts
-    // have no handle before P12 (validation refuses their types), so any index is unknown.
+    // context returns values or a trap: no input reaches an abort. This side holds no stream's and no
+    // future's end, and error contexts have no handle yet, so any index of one is unknown.
     auto side = Side { FakeGuestMemoryOptions { .size = 4096 } };
     auto const string = side.primitive(ValueKind::String);
     auto const u8 = side.primitive(ValueKind::U8);
@@ -990,7 +1019,7 @@ TEST_CASE("LiftLower.neverAborts")
                                 4097, 0x7fff'ffff, 0x8000'0000, 0x8000'0001, 0xffff'fff0, 0xffff'ffff };
     // Memory that reads as pointer pairs into itself, at every offset.
     for (auto const index: std::views::iota(uint32_t { 0 }, uint32_t { 1024 }))
-        side.memory().put(4 * index, littleEndian(words[index % words.size()], 4));
+        side.memory().put(uint64_t { 4 } * index, littleEndian(words[index % words.size()], 4));
     auto const encoding = GENERATE(StringEncoding::Utf8, StringEncoding::Utf16, StringEncoding::Latin1Utf16);
     auto context = side.context(encoding);
     auto outcomes = std::size_t { 0 };
@@ -1176,4 +1205,228 @@ TEST_CASE("LiftLower.budgetRefusesTheRoots")
     auto context = side.context();
     CHECK(trapIn(liftFlat(context, std::vector { u8 }, std::vector<Value> { I32 { 1 } }, 16))
           == trapOf(TrapCode::LiveValueBytes, 0));
+}
+
+TEST_CASE("LiftLower.memory64StringRoundTrip")
+{
+    // definitions.py with an i64 memory: a string's pointer and length are i64 core values, and its
+    // realloc is called with i64 arguments.
+    auto side = Side {};
+    auto const string = side.primitive(ValueKind::String);
+    auto context = side.context();
+    context.pointer = PointerType::I64;
+    auto const values = side.build({ string }, [](ValueBuilder& builder) { builder.string("héllo"); });
+    auto const flat = lowered(context, { string }, values);
+    CHECK(flat == std::vector<Value> { I64 { 1024 }, I64 { 6 } });
+    CHECK(side.memory().reallocations().front()
+          == Reallocation { .old = 0, .oldSize = 0, .alignment = 1, .newSize = 6, .result = 1024 });
+    CHECK(equalValues(lifted(context, { string }, flat), values));
+
+    // In memory, each half takes eight bytes: the pair at 16 is 16 bytes, aligned to 8.
+    REQUIRE(store(context, string, values.root(0), 16).has_value());
+    CHECK(std::ranges::equal(side.memory().bytes().subspan(24, 8), littleEndian(6, 8)));
+    auto const loaded = load(context, std::vector { string }, 16);
+    REQUIRE(loaded.has_value());
+    CHECK(equalValues(*loaded, values));
+    CHECK(trapIn(load(context, std::vector { string }, 12)) == trapOf(TrapCode::UnalignedPointer, 12, 8));
+}
+
+TEST_CASE("LiftLower.memory64AddressAbove4GiB")
+{
+    // Every address and every bound in 64 bits: a list past 4 GiB lifts, and one past the end traps with
+    // its 64-bit address.
+    auto side = Side {};
+    auto const bytes = side.compound(ValueKind::List, { side.primitive(ValueKind::U8) });
+    auto memory = ZeroGuestMemory { (uint64_t { 1 } << 32U) + 4096, 0 };
+    auto context = side.contextOver(memory);
+    context.pointer = PointerType::I64;
+    auto const values = lifted(context, { bytes }, { I64 { (uint64_t { 1 } << 32U) + 8 }, I64 { 4 } });
+    REQUIRE(values.root(0).childCount() == 4);
+    CHECK(values.root(0).child(3).scalar<uint8_t>() == 0);
+    auto const trap =
+        trapIn(liftFlat(context,
+                        std::vector { bytes },
+                        std::vector<Value> { I64 { (uint64_t { 1 } << 32U) + 4094 }, I64 { 4 } },
+                        16));
+    CHECK(trap.code == TrapCode::OutOfBounds);
+    CHECK(trap.message().contains("4294971390"));
+    // A length past what any list spans is refused before it is multiplied: no product wraps.
+    CHECK(trapIn(liftFlat(context,
+                          std::vector { bytes },
+                          std::vector<Value> { I64 { 0 }, I64 { ~uint64_t { 0 } } },
+                          16))
+              .code
+          == TrapCode::OutOfBounds);
+}
+
+TEST_CASE("LiftLower.memory64Utf16TagIsBit63")
+{
+    // definitions.py's utf16_tag(ptr_type): bit 63 of an i64 length, bit 31 of an i32 one.
+    auto side = Side {};
+    auto const string = side.primitive(ValueKind::String);
+    auto const values = side.build({ string }, [](ValueBuilder& builder) { builder.string("Ā"); });
+    auto wide = side.context(StringEncoding::Latin1Utf16);
+    wide.pointer = PointerType::I64;
+    auto const flat64 = lowered(wide, { string }, values);
+    REQUIRE(flat64.size() == 2);
+    CHECK((std::get<I64>(flat64[1]).bits & (uint64_t { 1 } << 63U)) != 0);
+    CHECK((std::get<I64>(flat64[1]).bits & ~(uint64_t { 1 } << 63U)) == 1);
+    CHECK(equalValues(lifted(wide, { string }, flat64), values));
+    auto narrow = side.context(StringEncoding::Latin1Utf16);
+    auto const flat32 = lowered(narrow, { string }, values);
+    REQUIRE(flat32.size() == 2);
+    CHECK(std::get<I32>(flat32[1]).bits == (1U | (uint32_t { 1 } << 31U)));
+    // Bit 31 of an i64 length is a count, not the tag: 2^31 Latin-1 bytes, past what a string holds.
+    CHECK(trapIn(liftFlat(wide,
+                          std::vector { string },
+                          std::vector<Value> { I64 { 0 }, I64 { uint64_t { 1 } << 31U } },
+                          16))
+              .code
+          == TrapCode::OutOfBounds);
+}
+
+TEST_CASE("LiftLower.fixedListRoundTrip")
+{
+    auto side = Side {};
+    auto const u32 = side.primitive(ValueKind::U32);
+    auto const list =
+        side.intern(DefinedType { .kind = ValueKind::FixedList, .children = { u32 }, .length = 3 });
+    auto context = side.context();
+    auto const values = lifted(context, { list }, { I32 { 7 }, I32 { 8 }, I32 { 9 } });
+    CHECK(lowered(context, { list }, values) == std::vector<Value> { I32 { 7 }, I32 { 8 }, I32 { 9 } });
+    // Stored, 12 bytes at an alignment of 4: a misaligned address traps.
+    REQUIRE(store(context, list, values.root(0), 4).has_value());
+    CHECK(std::ranges::equal(side.memory().bytes().subspan(4, 12),
+                             bytesOf({ 7, 0, 0, 0, 8, 0, 0, 0, 9, 0, 0, 0 })));
+    CHECK(trapIn(store(context, list, values.root(0), 2)) == trapOf(TrapCode::UnalignedPointer, 2, 4));
+    auto const loaded = load(context, std::vector { list }, 4);
+    REQUIRE(loaded.has_value());
+    CHECK(equalValues(*loaded, values));
+}
+
+TEST_CASE("LiftLower.memory64StringAbove4GiB")
+{
+    // A transcoding store into a block a realloc returns past 4 GiB writes there, through 64 bits.
+    auto side = Side {};
+    auto const string = side.primitive(ValueKind::String);
+    auto memory = ZeroGuestMemory { (uint64_t { 1 } << 32U) + 4096, 0, (uint64_t { 1 } << 32U) + 16 };
+    auto context = side.contextOver(memory, StringEncoding::Utf16);
+    context.pointer = PointerType::I64;
+    auto const values = side.build({ string }, [](ValueBuilder& builder) { builder.string("abc"); });
+    auto const flat = lowered(context, { string }, values);
+    CHECK(flat == std::vector<Value> { I64 { (uint64_t { 1 } << 32U) + 16 }, I64 { 3 } });
+    REQUIRE_FALSE(memory.writes().empty());
+    CHECK(memory.writes().back().address == (uint64_t { 1 } << 32U) + 16);
+}
+
+TEST_CASE("LiftLower.streamEndCrossesThroughHandleOps")
+{
+    // lift_stream and lower_stream: a stream's value is a handle index on the guest's side and its end's
+    // place in the store's table between the sides, here as a flat root and a record's flat fields.
+    auto side = Side {};
+    auto const u8 = side.primitive(ValueKind::U8);
+    auto const stream = side.compound(ValueKind::Stream, { u8 });
+    auto const future = side.compound(ValueKind::Future, {});
+    auto const first = EndValue { .slot = 7, .generation = 1 };
+    auto const second = EndValue { .slot = 8, .generation = 5 };
+    std::ignore = side.handles().putEnd({ .slot = 1, .generation = 1 });
+    std::ignore = side.handles().putEnd({ .slot = 2, .generation = 1 });
+    REQUIRE(side.handles().putEnd(first) == 3);
+    REQUIRE(side.handles().putEnd(second) == 4);
+
+    auto const pair = side.record({ "s", "f" }, { stream, future });
+    auto context = side.context();
+    auto const values = lifted(context, { stream, pair }, { I32 { 3 }, I32 { 4 }, I32 { 1 } });
+    CHECK(values.root(0).endValue() == first);
+    CHECK((*values.root(1).children().begin()).endValue() == second);
+    using EndOperation = isoline::component::canonical::testing::FakeHandleOps::EndOperation;
+    CHECK(side.handles().endLifts()
+          == std::vector { EndOperation { .type = stream, .index = 3 },
+                           EndOperation { .type = stream, .index = 4 },
+                           EndOperation { .type = future, .index = 1 } });
+    CHECK_FALSE(side.handles().endAt(3).has_value());
+
+    // Lowering hands each end to the table and passes the index it got.
+    CHECK(lowered(context, { stream, pair }, values)
+          == std::vector<Value> { I32 { 5 }, I32 { 6 }, I32 { 7 } });
+    CHECK(side.handles().endAt(5) == first);
+    CHECK(side.handles().endLowers().back() == EndOperation { .type = future, .index = 7 });
+
+    // A trap of either operation ends the lift or the lowering.
+    auto const gone = isoline::component::canonical::liftFlat(
+        context, std::vector { stream }, std::vector<Value> { I32 { 3 } }, 16);
+    CHECK(trapIn(gone) == trapOf(TrapCode::UnknownHandle, 3));
+    side.handles().refuseLowering(trapOf(TrapCode::Handles, 9));
+    auto const roots = rootsOf(values);
+    CHECK(trapIn(isoline::component::canonical::lowerFlat(
+              context, std::vector { stream, pair }, roots, 16, std::nullopt))
+          == trapOf(TrapCode::Handles, 9));
+}
+
+TEST_CASE("LiftLower.streamEndsCrossThroughMemory")
+{
+    // The same ends as four bytes of memory each: a list's elements, fields at their offsets, and parameters
+    // past the flat sixteen, spilled.
+    using EndOperation = isoline::component::canonical::testing::FakeHandleOps::EndOperation;
+    constexpr auto Spilled = uint32_t { 17 };
+    auto side = Side {};
+    auto const stream = side.compound(ValueKind::Stream, { side.primitive(ValueKind::U8) });
+    auto const endNumber = [](uint32_t index) {
+        return EndValue { .slot = 100 + index, .generation = 3 };
+    };
+    auto const first = side.handles().putEnd(endNumber(0));
+    for (auto const index: std::views::iota(1U, Spilled))
+        std::ignore = side.handles().putEnd(endNumber(index));
+    // @p count handle indices from @p index on, as memory holds them.
+    auto const handles = [](uint32_t index, uint32_t count) {
+        auto bytes = std::vector<std::byte>(std::size_t { 4 } * count);
+        for (auto const at: std::views::iota(0U, count))
+            bytes[std::size_t { 4 } * at] = static_cast<std::byte>(index + at);
+        return bytes;
+    };
+    auto const memoryAt = [&](uint64_t address, std::size_t size) {
+        auto const bytes = side.memory().bytes().subspan(static_cast<std::size_t>(address), size);
+        return std::vector<std::byte>(bytes.begin(), bytes.end());
+    };
+    SECTION("a list's elements")
+    {
+        auto const list = side.compound(ValueKind::List, { stream });
+        auto context = side.context();
+        side.memory().put(64, handles(first, 3));
+        auto const values = lifted(context, { list }, { I32 { 64 }, I32 { 3 } });
+        REQUIRE(values.root(0).childCount() == 3);
+        CHECK((*values.root(0).children().begin()).endValue() == endNumber(0));
+        CHECK(values.root(0).child(2).endValue() == endNumber(2));
+        CHECK(side.handles().endLifts().back() == EndOperation { .type = stream, .index = first + 2 });
+        CHECK_FALSE(side.handles().endAt(first + 2).has_value());
+
+        auto const flat = lowered(context, { list }, values);
+        REQUIRE(flat.size() == 2);
+        CHECK(memoryAt(std::get<I32>(flat[0]).bits, 12) == handles(first + Spilled, 3));
+        CHECK(side.handles().endAt(first + Spilled + 2) == endNumber(2));
+    }
+    SECTION("a record's field behind another")
+    {
+        auto const record = side.record({ "n", "s" }, { side.primitive(ValueKind::U8), stream });
+        auto context = side.context();
+        side.memory().put(64, handles(first, 2));
+        auto const values = load(context, std::vector { record }, 64);
+        REQUIRE(values.has_value());
+        CHECK(values->root(0).child(1).endValue() == endNumber(1));
+        REQUIRE(store(context, record, values->root(0), 96).has_value());
+        CHECK(memoryAt(100, 4) == handles(first + Spilled, 1));
+    }
+    SECTION("spilled parameters")
+    {
+        auto const types = std::vector<TypeId>(Spilled, stream);
+        auto context = side.context();
+        side.memory().put(64, handles(first, Spilled));
+        auto const values = lifted(context, types, { I32 { 64 } });
+        CHECK(values.root(0).endValue() == endNumber(0));
+        CHECK(values.root(Spilled - 1).endValue() == endNumber(Spilled - 1));
+        auto const flat = lowered(context, types, values);
+        REQUIRE(flat.size() == 1);
+        CHECK(memoryAt(std::get<I32>(flat[0]).bits, std::size_t { 4 } * Spilled)
+              == handles(first + Spilled, Spilled));
+    }
 }

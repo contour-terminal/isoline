@@ -1,0 +1,93 @@
+name: Build tree
+description: >
+  Carries a build tree from the job that compiled it to the jobs that test it (docs/ci.md, "Build once, test in
+  shards"). `save` packs the tree whole into one tar, zstd-compressed, and uploads it as an artifact of the run;
+  `restore` downloads it into the same path and unpacks it there. The tree is whole because the tests use more of
+  it than their executables: some build targets through it (`cmake --build --target`: the C headers' and the
+  compile-fail checks), install from it (the install and consumer tests), or read its objects
+  (interpreter-spectre-select), its compile_commands.json or its generated files. A tar keeps the executable bits
+  and the modification times a zip would lose: with them, and the checkout's files dated before the tree's, a test
+  that builds a target builds that target alone, as it does in a job that compiled the tree. Every path a test names
+  is absolute, and a runner image's workspace is the same in every job (`save` records it, `restore` checks it).
+inputs:
+  step:
+    description: "save: pack and upload the tree; restore: download and unpack it."
+    required: true
+  name:
+    description: The artifact's name, one per build of the run (build-tree-<the matrix row's build>).
+    required: true
+  path:
+    description: The build tree, relative to the workspace (out/<preset>).
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Pack the build tree
+      if: inputs.step == 'save'
+      shell: bash
+      env:
+        TREE: ${{ inputs.path }}
+        NAME: ${{ inputs.name }}
+        # zstd's level 1 on every core: within about 15 % of level 3's size (an ASan tree of 13 GB packs to 2.7 GB
+        # against 2.3), in about half its time, which the build job's critical path pays.
+        ZSTD_LEVEL: "1"
+      run: |
+        cd "$GITHUB_WORKSPACE"
+        printf '%s\n' "$GITHUB_WORKSPACE" > "$TREE/.build-tree-workspace"
+        # GNU tar's (Linux, Git Bash on Windows) pax format keeps the times to the nanosecond; macOS' bsdtar writes
+        # pax by default.
+        format=""
+        if tar --version 2>/dev/null | grep -q 'GNU tar'; then format="--format=posix"; fi
+        start=$SECONDS
+        tar $format -cf - "$TREE" | zstd -T0 "-$ZSTD_LEVEL" -q -o "$RUNNER_TEMP/build-tree.tar.zst"
+        seconds=$((SECONDS - start))
+        tree=$(du -sk "$TREE" | cut -f1)
+        packed=$(wc -c < "$RUNNER_TEMP/build-tree.tar.zst")
+        line=$(awk -v name="$NAME" -v tree="$tree" -v packed="$packed" -v seconds="$seconds" 'BEGIN {
+          printf "%s: %.2f GB of tree packed to %.2f GB in %d s", name, tree / 1048576, packed / 1073741824, seconds }')
+        echo "::notice title=Build tree::$line"
+        echo "$line" >> "$GITHUB_STEP_SUMMARY"
+    - name: Upload the build tree
+      if: inputs.step == 'save'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ runner.temp }}/build-tree.tar.zst
+        # zstd compressed it: a zip of it would spend time saving nothing.
+        compression-level: 0
+        # The shards of this run read it within hours; a re-run of a failed shard within the day still finds it.
+        retention-days: 1
+        if-no-files-found: error
+        # A re-run of the build job replaces its tree.
+        overwrite: true
+    - name: Download the build tree
+      if: inputs.step == 'restore'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ runner.temp }}/build-tree
+    - name: Unpack the build tree
+      if: inputs.step == 'restore'
+      shell: bash
+      env:
+        TREE: ${{ inputs.path }}
+        NAME: ${{ inputs.name }}
+      run: |
+        cd "$GITHUB_WORKSPACE"
+        start=$SECONDS
+        archive="$RUNNER_TEMP/build-tree/build-tree.tar.zst"
+        packed=$(wc -c < "$archive")
+        # The checkout's files, dated before the tree's outputs: freshly checked out they are newer, and Ninja would
+        # rebuild every output of a target a test builds, and rerun the configure, from sources it already compiled.
+        git ls-files -z | xargs -0 touch -c -m -t 200001010000
+        zstd -d -q -c "$archive" | tar -xf -
+        rm -f "$archive"
+        recorded=$(cat "$TREE/.build-tree-workspace")
+        if [ "$recorded" != "$GITHUB_WORKSPACE" ]; then
+          echo "::error::$NAME was built in $recorded, this job's workspace is $GITHUB_WORKSPACE: its tests' absolute paths name the build job's"
+          exit 1
+        fi
+        line=$(awk -v name="$NAME" -v packed="$packed" -v seconds="$((SECONDS - start))" 'BEGIN {
+          printf "%s: %.2f GB unpacked in %d s", name, packed / 1073741824, seconds }')
+        echo "$line"
+        echo "$line" >> "$GITHUB_STEP_SUMMARY"

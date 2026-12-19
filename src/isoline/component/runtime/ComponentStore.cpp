@@ -22,9 +22,20 @@
 #include <vector>
 
 #include <isoline/api/Engine.hpp>
+#include <isoline/binary/Module.hpp>
 #include <isoline/component/canonical/Trap.hpp>
+#include <isoline/component/runtime/AsyncBuiltins.hpp>
 #include <isoline/component/runtime/Calls.hpp>
+#include <isoline/fiber/FiberBackend.hpp>
+#include <isoline/fiber/FiberBackendChoice.hpp>
+#include <isoline/fiber/FiberStackAllocator.hpp>
+#include <isoline/fiber/ShadowStackAllocator.hpp>
 #include <isoline/meta/Check.hpp>
+#include <isoline/platform/ShadowStackStatus.hpp>
+#include <isoline/platform/VirtualMemory.hpp>
+#include <isoline/runtime/ExecutionContext.hpp>
+#include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/Waiting.hpp>
 
 namespace isoline::component::runtime
 {
@@ -84,7 +95,78 @@ namespace
         store.maxNestedInvocations = std::min(store.maxNestedInvocations, limits.maxNestedCalls);
         return isoline::api::StoreOptions { .limits = store, .observer = observer };
     }
+
+    /// How a store of @p engine sizes and caps its threads (D4): each fiber holds the engine's guest part
+    /// (compiled code's native stack; the interpreters keep guest frames on the heap) and the host part its
+    /// nesting is fitted to, or raised to hold it in Deterministic mode.
+    [[nodiscard]] SchedulerConfig schedulerConfigOf(isoline::api::Engine const& engine,
+                                                    ComponentLimits const& limits,
+                                                    ConcurrencyConfig const& concurrency) noexcept
+    {
+        auto const& config = engine.config();
+        auto const fitted = isoline::runtime::fittedNesting(config.mode,
+                                                            limits.fiberHostReserveBytes,
+                                                            limits.maxNestedCalls,
+                                                            config.store.maxNestedInvocations,
+                                                            isoline::runtime::buildHopCost());
+        auto const guestBytes = config.engine == isoline::api::ExecutionEngine::Compiled
+                                    ? config.nativeStackBytes
+                                    : uint64_t { 0 };
+        return SchedulerConfig { .maxThreads = limits.maxThreads,
+                                 .stackBytes = guestBytes + fitted.hostBytes,
+                                 .stackBudgetBytes = limits.maxFiberStackBytes,
+                                 .nestingCap = fitted.nesting,
+                                 .concurrency = concurrency };
+    }
+
+    /// @p limits, which checkStoreLimits() must accept (checked): limits that refuse every thread refuse the
+    /// store instead, before anything of it is made.
+    /// @param limits The store's caps.
+    /// @return A copy of them.
+    [[nodiscard]] ComponentLimits checkedLimits(ComponentLimits const& limits)
+    {
+        Require(checkStoreLimits(limits).has_value());
+        return limits;
+    }
+
+    /// The failure of an instantiation whose guest code, or whose poll, ended as @p error: a trap, or the
+    /// host's failure.
+    [[nodiscard]] std::unexpected<InstantiationFailure> failedAs(CallError error)
+    {
+        return std::visit(
+            core::Overloaded {
+                [](Trap& trap) { return fail(InstantiationFailureKind::Trap, std::move(trap)); },
+                [](isoline::api::HostFailure failure) {
+                    return fail(InstantiationFailureKind::HostFailure, failure);
+                },
+            },
+            error);
+    }
+
+    /// The steps of identifying element types between two polls: a BulkPollBytes of their labels.
+    constexpr auto IdentificationStepsPerPoll = uint64_t { isoline::api::BulkPollBytes / LabelBytesPerStep };
+
+    /// The system's fiber stacks and what they are made of: systemFiberStacks()'s one instance.
+    struct SystemFiberStackSource
+    {
+        isoline::platform::SystemVirtualMemory memory {}; ///< The address space the stacks are reserved in.
+        /// The shadow stacks, where the process runs on one.
+        fiber::SystemShadowStackAllocator shadowStacks {
+            isoline::platform::makeSystemShadowStackStatus()->enforcement()
+        };
+        /// The stacks, placed as the host's fiber backend places them.
+        fiber::SystemFiberStackAllocator stacks {
+            memory, shadowStacks, fiber::fiberBackendRow(fiber::hostFiberBackend()).stackPlacement
+        };
+    };
 } // namespace
+
+fiber::IFiberStackAllocator& systemFiberStacks()
+{
+    // Made on first use, thread-safely: one shadow-stack probe per process, not one per store.
+    static auto source = SystemFiberStackSource {};
+    return source.stacks;
+}
 
 /// One instantiate() in progress: the explicit stack of frames (D1), the steps counted, and the root
 /// imports converted to slot values.
@@ -102,7 +184,8 @@ struct ComponentStore::Instantiation
     ComponentStore& store;
     std::vector<SlotValue> imports {}; ///< ResolvedImports::values, converted.
     std::vector<Pending> stack {};
-    uint64_t steps = 0; ///< Steps and slots charged against maxInstantiationSteps.
+    uint64_t steps = 0;               ///< Steps and slots charged against maxInstantiationSteps.
+    uint64_t identificationSteps = 0; ///< Those of identifyEnds() since its last poll.
 
     /// Charges @p count steps, before what they count is done.
     [[nodiscard]] std::expected<void, InstantiationFailure> charge(uint64_t count)
@@ -112,6 +195,119 @@ struct ComponentStore::Instantiation
             return fail(InstantiationFailureKind::LimitExceeded, ComponentLimit::InstantiationSteps);
         steps += count;
         return {};
+    }
+
+    /// Charges the identification of element types as steps, and polls the store as it goes.
+    class IdentificationMeter final: public IIdentificationMeter
+    {
+      public:
+        /// @param instantiation The instantiation it charges; outlives it.
+        explicit IdentificationMeter(Instantiation& instantiation) noexcept: _in { &instantiation } {}
+
+        [[nodiscard]] std::expected<void, InstantiationFailure> charge(uint64_t count) override
+        {
+            if (auto charged = _in->charge(count); !charged)
+                return charged;
+            _in->identificationSteps += count;
+            while (_in->identificationSteps >= IdentificationStepsPerPoll)
+            {
+                _in->identificationSteps -= IdentificationStepsPerPoll;
+                auto const polled = _in->store._store->poll(
+                    isoline::api::BulkGranule { .bytes = isoline::api::BulkPollBytes });
+                if (!polled)
+                    return failedAs(fromCallError(polled.error(), _in->store._pendingTrap));
+            }
+            return {};
+        }
+
+      private:
+        Instantiation* _in;
+    };
+
+    /// Identifies what the ends inside @p type carry, so that a call only compares identities.
+    [[nodiscard]] std::expected<void, InstantiationFailure> identifyEnds(Frame& frame, types::TypeId type)
+    {
+        auto const& arena = frame.component.code->validated->types;
+        if (!types::holds(arena[type].handles, types::HandleContent::End))
+            return {};
+        auto meter = IdentificationMeter { *this };
+        return store._elementTypes.identify(arena, type, store._bindings[frame.instance], meter);
+    }
+
+    /// identifyEnds() of each parameter of @p type and its result; one test for a type that holds no end.
+    [[nodiscard]] std::expected<void, InstantiationFailure> identifyEnds(Frame& frame,
+                                                                         types::FunctionTypeId type)
+    {
+        auto const& function = frame.component.code->validated->types[type];
+        if (!types::holds(function.handles, types::HandleContent::End))
+            return {};
+        // The walk over the parameters is a step each, one more for the result, before it begins: a function
+        // type may have many parameters, and a component may lift it as often as it likes.
+        auto meter = IdentificationMeter { *this };
+        if (auto charged = meter.charge(function.params.size() + 1); !charged)
+            return std::unexpected { std::move(charged.error()) };
+        for (auto const& param: function.params)
+            if (auto identified = identifyEnds(frame, param.second); !identified)
+                return identified;
+        return function.result ? identifyEnds(frame, *function.result)
+                               : std::expected<void, InstantiationFailure> {};
+    }
+
+    /// identifyEnds() of every host function the root component exports, nested instances' included: one it
+    /// re-exports is called in the types it exports it with, which no lift or lower identified (P12 Task 7b,
+    /// carry 3). A lifted function's ends were identified by its lift, which charged their walk.
+    /// @param frame The root's frame.
+    /// @param instance Its instance value.
+    [[nodiscard]] std::expected<void, InstantiationFailure> identifyExportedEnds(Frame& frame,
+                                                                                 InstanceRef instance)
+    {
+        auto const& validated = *frame.component.code->validated;
+        if (!validated.typeId)
+            return {};
+        auto const& arena = validated.types;
+        auto pending = std::vector<std::pair<std::span<types::NamedExtern const>, InstanceRef>> {
+            { arena[*validated.typeId].exports, instance }
+        };
+        while (!pending.empty())
+        {
+            auto const [exports, values] = pending.back();
+            pending.pop_back();
+            auto const named = store.exportsOf(values);
+            for (auto const [position, entry]: core::views::enumerate(exports))
+            {
+                auto const* const value =
+                    valueNamed(named, static_cast<std::size_t>(position), entry.name.str());
+                if (value == nullptr)
+                    continue;
+                if (auto const* function = std::get_if<types::FunctionTypeId>(&entry.type))
+                {
+                    auto const* const callee = std::get_if<ComponentFunction>(value);
+                    if (callee == nullptr || std::holds_alternative<LiftedRef>(*callee))
+                        continue;
+                    if (auto identified = identifyEnds(frame, *function); !identified)
+                        return identified;
+                }
+                else if (auto const* nested = std::get_if<types::InstanceTypeId>(&entry.type))
+                {
+                    if (auto const* const ref = std::get_if<InstanceRef>(value))
+                        pending.emplace_back(arena[*nested].exports, *ref);
+                }
+            }
+        }
+        return {};
+    }
+
+    /// The value @p named holds by @p name, looked for at @p position first: the plan exports in the order of
+    /// the component's type, so the search is the exception.
+    /// @return It; or null when none is named so.
+    [[nodiscard]] static SlotValue const* valueNamed(std::span<NamedValue const> named,
+                                                     std::size_t position,
+                                                     std::string_view name) noexcept
+    {
+        if (position < named.size() && named[position].name == name)
+            return &named[position].value;
+        auto const found = std::ranges::find(named, name, &NamedValue::name);
+        return found == named.end() ? nullptr : &found->value;
     }
 
     /// The plan @p frame runs.
@@ -149,7 +345,10 @@ struct ComponentStore::Instantiation
         frame.component = component;
         for (auto const [index, count]: core::views::enumerate(plan.slots.bySort))
             frame.slots[index].resize(count);
-        frame.instance = store._resources.instances().add();
+        // D2: an instance runs its calls on fibers only where its plan may block, or where the store forces
+        // it.
+        frame.instance = store._resources.instances().add(
+            store._fiberPolicy == FiberPolicy::Always ? CanBlock::Yes : plan.canBlock, plan.threadUse);
         store._bindings.emplace_back();
         store._roots.push_back(UnfinishedInstance);
         return &frame;
@@ -238,8 +437,8 @@ struct ComponentStore::Instantiation
         return bind(frame, sort, index);
     }
 
-    /// The canonical options @p options name in @p frame.
-    [[nodiscard]] static ResolvedOptions resolve(Frame& frame, std::span<binary::CanonOption const> options)
+    /// The canonical options @p options name in @p frame; the memory's pointer type its address type.
+    [[nodiscard]] ResolvedOptions resolve(Frame& frame, std::span<binary::CanonOption const> options)
     {
         auto resolved = ResolvedOptions {};
         for (auto const& option: options)
@@ -255,10 +454,16 @@ struct ComponentStore::Instantiation
                 case binary::CanonOptionKind::Latin1Utf16:
                     resolved.encoding = canonical::StringEncoding::Latin1Utf16;
                     break;
-                case binary::CanonOptionKind::Memory:
+                case binary::CanonOptionKind::Memory: {
                     resolved.memory =
                         std::get<isoline::api::Memory>(slot(frame, binary::Sort::CoreMemory, option.index));
+                    auto const type = store._store->memoryType(*resolved.memory);
+                    Require(type.has_value()); // the slot's memory is the store's
+                    resolved.pointer = type->limits.addressType == isoline::binary::AddressType::I64
+                                           ? canonical::PointerType::I64
+                                           : canonical::PointerType::I32;
                     break;
+                }
                 case binary::CanonOptionKind::Realloc:
                     resolved.realloc =
                         std::get<isoline::api::Function>(slot(frame, binary::Sort::CoreFunc, option.index));
@@ -267,8 +472,11 @@ struct ComponentStore::Instantiation
                     resolved.postReturn =
                         std::get<isoline::api::Function>(slot(frame, binary::Sort::CoreFunc, option.index));
                     break;
-                case binary::CanonOptionKind::Async:                           // uncovered(async-option)
-                case binary::CanonOptionKind::Callback: Require(false); break; // uncovered(async-option)
+                case binary::CanonOptionKind::Async: resolved.abi = canonical::AsyncOption::Async; break;
+                case binary::CanonOptionKind::Callback:
+                    resolved.callback =
+                        std::get<isoline::api::Function>(slot(frame, binary::Sort::CoreFunc, option.index));
+                    break;
             }
         }
         return resolved;
@@ -356,19 +564,32 @@ struct ComponentStore::Instantiation
             externs.push_back(found->second);
         }
         ++store._coreInstances;
+        // A start function is an implicitly sync call into its component instance (dont-block-start.wast;
+        // Wasmtime 51's start_raw enters it as a sync-lifted call, with a GuestThread of its own, when the
+        // module needs_startup): it runs under a task and seatless thread of its own, as
+        // callGuestDestructor()'s call does, so its thread-reading built-ins read that thread, and its
+        // blocking ones trap BlockSync. Its task, lent no borrow, resolves once it returned. A module without
+        // one runs no code, and needs no room in the instance's thread table, which the threads of earlier
+        // calls (a callback export a nested instance's start function called) may have filled.
+        auto task = std::optional<TaskInProgress> {};
+        if (isoline::api::ComponentRuntimeAccess::binaryOf(module).start)
+        {
+            auto begun = TaskInProgress::beginIn(
+                task, store._resources.tasks(), store._scheduler, store.instanceState(frame.instance));
+            if (!begun)
+                return fail(InstantiationFailureKind::Trap, std::move(begun.error()));
+        }
         auto instance = store._store->instantiateByPosition(module, externs);
+        if (instance && task)
+        {
+            auto resolved = store._resources.tasks().resolve(task->id());
+            Require(resolved.has_value());
+        }
         if (!instance)
         {
             // A start function's failure is a component trap (or the host's failure), as a call's is.
             if (auto const* call = std::get_if<isoline::api::CallError>(&instance.error()))
-                return std::visit(
-                    core::Overloaded {
-                        [](Trap trap) { return fail(InstantiationFailureKind::Trap, std::move(trap)); },
-                        [](isoline::api::HostFailure failure) {
-                            return fail(InstantiationFailureKind::HostFailure, failure);
-                        },
-                    },
-                    fromCallError(*call, store._pendingTrap));
+                return failedAs(fromCallError(*call, store._pendingTrap));
             return fail(InstantiationFailureKind::CoreInstantiation, std::move(instance.error()));
         }
         // Defence in depth, as after a call's callee (Calls.cpp): a start function that succeeded left
@@ -428,10 +649,14 @@ struct ComponentStore::Instantiation
         auto const* callee = std::get_if<ComponentFunction>(&slot(frame, binary::Sort::Func, step.function));
         if (callee == nullptr)
             return fail(InstantiationFailureKind::ImportMismatch); // uncovered(validated-slot)
+        if (auto identified = identifyEnds(frame, step.type); !identified)
+            return identified;
         auto const side = sideOf(frame);
+        auto options = resolve(frame, step.options);
+        auto const abi = options.abiOptions();
         auto function =
-            std::make_shared<LoweredFunction>(store, side, step.type, resolve(frame, step.options), *callee);
-        auto defined = define(loweredCoreType(side, step.type), function);
+            std::make_shared<LoweredFunction>(store, side, step.type, std::move(options), *callee);
+        auto defined = define(loweredCoreType(side, step.type, abi), function);
         if (!defined)
             return std::unexpected { std::move(defined.error()) };
         return fill(frame, binary::Sort::CoreFunc, step.slot, std::move(*defined));
@@ -439,6 +664,8 @@ struct ComponentStore::Instantiation
 
     [[nodiscard]] std::expected<void, InstantiationFailure> run(Frame& frame, LiftFunction const& step)
     {
+        if (auto identified = identifyEnds(frame, step.type); !identified)
+            return identified;
         auto core = std::get<isoline::api::Function>(slot(frame, binary::Sort::CoreFunc, step.coreFunction));
         store._lifted.push_back(LiftedFunction { .side = sideOf(frame),
                                                  .core = std::move(core),
@@ -453,13 +680,46 @@ struct ComponentStore::Instantiation
     [[nodiscard]] std::expected<void, InstantiationFailure> run(Frame& frame, DefineBuiltin const& step)
     {
         auto const& row = builtinHandlerRow(step.builtin);
-        Require(row.support == BuiltinSupport::Implemented && !step.immediates.empty());
-        auto const* type =
-            std::get_if<ResourceTypeIndex>(&slot(frame, binary::Sort::Type, step.immediates.front()));
-        if (type == nullptr)
-            return fail(InstantiationFailureKind::ImportMismatch); // uncovered(validated-slot)
-        auto const builtin =
-            row.factory(BuiltinBinding { .host = store, .instance = frame.instance, .type = *type });
+        Require(row.support == BuiltinSupport::Implemented);
+        auto type = ResourceTypeIndex {};
+        if (row.operand == BuiltinOperand::ResourceType)
+        {
+            Require(!step.immediates.empty());
+            auto const* resource =
+                std::get_if<ResourceTypeIndex>(&slot(frame, binary::Sort::Type, step.immediates.front()));
+            if (resource == nullptr)
+                return fail(InstantiationFailureKind::ImportMismatch); // uncovered(validated-slot)
+            type = *resource;
+        }
+        auto table = std::optional<isoline::api::Table> {};
+        if (row.operand == BuiltinOperand::StartTable)
+        {
+            Require(step.immediates.size() == 2 && step.startType.has_value());
+            auto const* found =
+                std::get_if<isoline::api::Table>(&slot(frame, binary::Sort::CoreTable, step.immediates[1]));
+            if (found == nullptr)
+                return fail(InstantiationFailureKind::ImportMismatch); // uncovered(validated-slot)
+            table = *found;
+        }
+        // An end's element type is identified once per store; a built-in's type no function passes is
+        // identified here, before its factory asks for it (elementsOf()).
+        if (row.operand == BuiltinOperand::EndType)
+        {
+            Require(step.valueType.has_value());
+            if (auto identified = identifyEnds(frame, *step.valueType); !identified)
+                return identified;
+        }
+        auto const builtin = row.factory(BuiltinBinding { .host = store,
+                                                          .builtin = step.builtin,
+                                                          .instance = frame.instance,
+                                                          .type = type,
+                                                          .side = sideOf(frame),
+                                                          .options = resolve(frame, step.options),
+                                                          .valueType = step.valueType,
+                                                          .table = std::move(table),
+                                                          .immediates = step.immediates,
+                                                          .startType = step.startType,
+                                                          .store = &store });
         auto defined = define(builtin.type, builtin.function);
         if (!defined)
             return std::unexpected { std::move(defined.error()) };
@@ -473,7 +733,9 @@ struct ComponentStore::Instantiation
             destructor =
                 std::get<isoline::api::Function>(slot(frame, binary::Sort::CoreFunc, *step.destructor));
         auto type = store._resources.types().create(
-            GuestImplementor { .componentInstance = frame.instance, .destructor = std::move(destructor) });
+            GuestImplementor { .componentInstance = frame.instance,
+                               .destructor = std::move(destructor),
+                               .rep = (*sideOf(frame).arena)[step.resource].rep });
         if (!type)
             return fail(InstantiationFailureKind::Trap, std::move(type.error()));
         return fill(frame, binary::Sort::Type, step.slot, *type);
@@ -590,10 +852,54 @@ struct ComponentStore::Instantiation
         auto const instance = store.addInstance(std::move(exports));
         store._roots[frame.instance] = instance;
         if (pending.parent == nullptr)
-            return {};
+            return identifyExportedEnds(frame, instance);
         return fill(*pending.parent, binary::Sort::Instance, pending.instantiation->slot, instance);
     }
 };
+
+std::expected<void, CallError> StoreCompletions::drain()
+{
+    if (!_store->completions().hasPosted())
+        return recheckStore(*_store);
+    // A work may call an export whose loop drains, and so on, with no guest frame between two drains: only
+    // this counts them.
+    auto const entered = _store->coreStore().enterHostWork(_key);
+    if (!entered)
+        return std::unexpected { CallError { canonical::fromCore(entered.error()) } };
+    if (auto drained = _store->completions().drain(*_store); !drained)
+        return std::unexpected { std::move(drained.error()) };
+    // A work may have called a guest that trapped, and dropped the error: no thread may run after that.
+    return recheckStore(*_store);
+}
+
+uint32_t StoreCompletions::outstanding() const noexcept
+{
+    // A host peer's record stays open for the end's life; only one that answered Pending awaits a wake (D11).
+    // A closed queue counts none (its records released) while the ends may still be there.
+    auto const open = _store->completions().outstanding();
+    auto const idle = _store->ends().idleHostPeers();
+    return open > idle ? open - idle : 0;
+}
+
+uint32_t StoreCompletions::outstandingOf(uint32_t instance) const noexcept
+{
+    return _store->hostCalls().outstandingOf(instance) + _store->ends().awaitedHostPeersOf(instance);
+}
+
+std::expected<void, CallError> StoreCompletions::wait()
+{
+    auto& core = _store->coreStore();
+    auto& environment = core.waitEnvironment(_key);
+    auto const& interrupter = *core.interrupter();
+    auto record = isoline::runtime::WaitRecord { .waiter = &environment.waiter() };
+    {
+        auto const attached = _store->completions().attach(record);
+        environment.waiter().park(record, isoline::runtime::ParkDeadline {}, interrupter);
+    }
+    if (interrupter.state() == isoline::runtime::InterruptState::Interrupted)
+        return std::unexpected { CallError { trapOf(TrapCode::Interrupted) } };
+    return {};
+}
 
 void ComponentStore::undeliver(std::span<canonical::ResourceValue const> owns, OwnHolder holder) noexcept
 {
@@ -607,29 +913,82 @@ void ComponentStore::undeliver(std::span<canonical::ResourceValue const> owns, O
 
 ComponentStore::ComponentStore(isoline::api::Engine const& engine,
                                isoline::api::IMemoryAllocator& allocator,
-                               ComponentLimits const& limits,
-                               isoline::api::IPollObserver* observer,
-                               IHostOwnSink* hostOwns):
-    _limits { limits },
-    _hostOwns { hostOwns },
-    _identity { engine.config().identity() },
+                               ComponentStoreConfig const& config):
+    _limits { checkedLimits(config.limits) },
+    _hostOwns { config.hostOwns },
+    _identity { engine.identity() },
     _store { std::make_unique<isoline::api::Store>(
-        engine, allocator, storeOptions(engine, limits, observer)) },
-    _resources { limits },
-    _liveBytes { std::make_shared<canonical::LiveBytesBudget>(limits.maxLiveValueBytes) }
+        engine, allocator, storeOptions(engine, _limits, config.observer)) },
+    _resources { _limits },
+    _liveBytes { std::make_shared<canonical::LiveBytesBudget>(_limits.maxLiveValueBytes) },
+    _waitables { *_liveBytes },
+    _elementTypes { *_liveBytes },
+    _ends { *_liveBytes },
+    _fiberBudget { config.fiberStacks != nullptr ? *config.fiberStacks : systemFiberStacks(),
+                   _limits.maxFiberStackBytes,
+                   _limits.fiberHostReserveBytes },
+    _fiberPool { _fiberBudget, fiber::FiberPoolConfig {} },
+    _switcher { *_store, isoline::api::ComponentRuntimeAccess::executionContextKey(), _pendingTrap },
+    _completions { CompletionQueue::create(_liveBytes) },
+    _hostCalls { *_completions },
+    _hostCompletions { *this, isoline::api::ComponentRuntimeAccess::executionContextKey() },
+    _scheduler { schedulerConfigOf(engine, _limits, config.concurrency),
+                 _switcher,
+                 fiber::backendOf(fiber::hostFiberBackend()),
+                 _fiberPool,
+                 _hostCompletions },
+    _fiberPolicy { config.concurrency.fibers() }
 {
 }
 
 ComponentStore::~ComponentStore()
 {
+    // D13 and reconciliation item 9: no guest code runs again, every suspended thread's frames end, and only
+    // then go the records they may still name.
+    lockDown();
+    releaseRecords();
+    // The host calls' records go with the tasks; a completion posting after this does nothing.
+    _hostCalls.endAll();
+    _completions->close();
     _liveBytes->release(_hostNameBytes);
+}
+
+void ComponentStore::unwindIfLockedDown() noexcept
+{
+    if (_state != StoreState::LockedDown || _hostActiveCalls != 0 || _scheduler.currentThread() != nullptr)
+        return;
+    // The entry that saw the trap took it: the unwind runs no guest code, so nothing may raise another.
+    ISOLINE_PRECONDITION(!_pendingTrap.isPending());
+    // The store's end then finds nothing more to release.
+    releaseRecords();
+    ISOLINE_INVARIANT(!_pendingTrap.isPending());
+}
+
+void ComponentStore::releaseRecords() noexcept
+{
+    ISOLINE_PRECONDITION(_state == StoreState::LockedDown);
+    // An entry of its own until everything is released: a host destructor it runs finds the store busy.
+    auto const active = ActiveCall { *this };
+    {
+        // A thread blocked inside a guest call resumes on its fiber's context with invocations in progress,
+        // which charge a running step budget (P12 D6): the unwind holds one, as a host entry would.
+        auto const scope = _store->openInvocation();
+        _scheduler.unwindAll();
+    }
+    // The calls of the unwound threads end with them, unresolved; then go the records they named.
+    _resources.tasks().endAll();
+    _hostCalls.endAll();
+    _ends.endCopies();
+    _resources.releaseHandles();
+    _ends.destroyAll();
+    _waitables.destroyAll();
 }
 
 std::expected<uint32_t, InstantiationFailure> ComponentStore::instantiate(
     ComponentCode const& code, ResolvedImports const& imports) noexcept
 {
     // Every refusal before the first step changes nothing, so none locks down.
-    if (_state == StoreState::Instantiating || _activeCalls > 0)
+    if (_scheduler.currentThread() != nullptr || _hostActiveCalls > 0)
         return fail(InstantiationFailureKind::Reentrant);
     if (_state == StoreState::LockedDown)
         return fail(InstantiationFailureKind::LockedDown);
@@ -653,6 +1012,8 @@ std::expected<uint32_t, InstantiationFailure> ComponentStore::instantiate(
     auto result = std::expected<uint32_t, InstantiationFailure> {};
     try
     {
+        // Its start functions' frames, and those of every call under them, are live on the host's stack.
+        auto const active = ActiveCall { *this };
         result = run(code, imports);
     }
     catch (std::bad_alloc const&)
@@ -671,7 +1032,10 @@ std::expected<uint32_t, InstantiationFailure> ComponentStore::instantiate(
     if (_state == StoreState::Instantiating)
         _state = StoreState::Live;
     if (!result)
+    {
         lockDown();
+        unwindIfLockedDown();
+    }
     return result;
 }
 
@@ -729,7 +1093,13 @@ std::expected<void, InstantiationFailure> ComponentStore::checkImports(Component
         switch (requirement.sort)
         {
             case binary::Sort::Func:
-                fits = std::holds_alternative<std::shared_ptr<IHostCallee>>(value);
+                fits = std::visit(
+                    core::Overloaded {
+                        [](std::shared_ptr<IHostCallee> const& callee) { return callee != nullptr; },
+                        [](std::shared_ptr<IAsyncHostCallee> const& callee) { return callee != nullptr; },
+                        [](auto const&) { return false; },
+                    },
+                    value);
                 break;
             case binary::Sort::CoreModule: fits = std::holds_alternative<isoline::api::Module>(value); break;
             case binary::Sort::Component: fits = std::holds_alternative<ComponentImport>(value); break;
@@ -745,9 +1115,6 @@ std::expected<void, InstantiationFailure> ComponentStore::checkImports(Component
                 break;
             default: fits = false; break; // uncovered(validated-slot)
         }
-        if (auto const* function = std::get_if<std::shared_ptr<IHostCallee>>(&value);
-            fits && function != nullptr)
-            fits = *function != nullptr;
         if (!fits)
             return mismatch(import);
     }
@@ -761,6 +1128,10 @@ std::expected<SlotValue, InstantiationFailure> ComponentStore::importValue(
         core::Overloaded {
             [](std::monostate) -> std::expected<SlotValue, InstantiationFailure> { return SlotValue {}; },
             [](std::shared_ptr<IHostCallee> const& callee) -> std::expected<SlotValue, InstantiationFailure> {
+                return SlotValue { ComponentFunction { callee } };
+            },
+            [](std::shared_ptr<IAsyncHostCallee> const& callee)
+                -> std::expected<SlotValue, InstantiationFailure> {
                 return SlotValue { ComponentFunction { callee } };
             },
             [this](HostResourceImport const& resource) -> std::expected<SlotValue, InstantiationFailure> {
@@ -927,24 +1298,50 @@ LiftedFunction const& ComponentStore::lifted(LiftedRef function) const noexcept
     return _lifted[function.index];
 }
 
+std::expected<void, CallError> ComponentStore::returnFromTask(Task& task,
+                                                              BuiltinBinding const& binding,
+                                                              std::span<isoline::api::Value const> flatArgs)
+{
+    return deliverTaskReturn(*this, task, binding, flatArgs);
+}
+
 std::expected<void, Trap> ComponentStore::callGuestDestructor(GuestImplementor const& implementor,
                                                               uint32_t callerInstance,
-                                                              uint32_t rep)
+                                                              uint64_t rep)
 {
     // definitions.py lifts the destructor into its instance and lowers it into the caller: a
-    // component call of (u32) -> (), which needs no memory, so it is the core call itself, guarded as
-    // canonLift() guards one.
+    // component call of (rep) -> (), which needs no memory, so it is the core call itself, guarded as
+    // canonLift() guards one. Its core parameter is the resource's `(rep …)`: an i32, or an i64.
     // The built-in calls only a destructor there is (Builtins.cpp).
     std::ignore = callerInstance;
     Require(implementor.destructor.has_value());
     if (_state == StoreState::LockedDown)
         return std::unexpected { trapOf(TrapCode::CannotEnter) }; // uncovered(defence)
-    auto const args = std::array<isoline::api::Value, 1> { isoline::api::I32 { rep } };
-    enterCall();
-    auto called = _store->call(*implementor.destructor, args, {});
-    leaveCall();
+    auto const args = std::array<isoline::api::Value, 1> {
+        implementor.rep == binary::CoreValueKind::I64
+            ? isoline::api::Value { isoline::api::I64 { rep } }
+            : isoline::api::Value { isoline::api::I32 { static_cast<uint32_t>(rep) } }
+    };
+    // A synchronous call's task and thread of its own, innermost while it runs: a `task.return` in it traps
+    // rather than resolve the task whose code dropped the own, and its context built-ins read its own slots
+    // (Wasmtime 51 enters a sync call around it too, with a GuestThread of its own). Its task resolves once
+    // it returned, as canon_lift's would, so that a thread it made may end it.
+    auto const called = [&]() -> std::expected<void, Trap> {
+        auto const active = ActiveCall { *this };
+        auto const task = TaskInProgress::begin(
+            _resources.tasks(), _scheduler, instanceState(implementor.componentInstance));
+        if (!task)
+            return std::unexpected { task.error() };
+        auto result = _store->call(*implementor.destructor, args, {});
+        if (!result)
+            return std::unexpected { asTrap(fromCallError(result.error(), _pendingTrap)) };
+        // A destructor's task is lent no borrow: it resolves.
+        auto resolved = _resources.tasks().resolve(task->id());
+        Require(resolved.has_value());
+        return {};
+    }();
     if (!called)
-        return std::unexpected { asTrap(fromCallError(called.error(), _pendingTrap)) };
+        return called;
     if (auto pending = _pendingTrap.take())
         return std::unexpected { std::move(*pending) }; // uncovered(defence)
     if (_state == StoreState::LockedDown)

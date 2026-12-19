@@ -27,6 +27,8 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/numerics/RelaxedResults.hpp>
+#include <isoline/numerics/testing/RelaxedWitnesses.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
@@ -39,6 +41,7 @@
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/testing/FloatEnvironment.hpp>
 #include <isoline/runtime/testing/PollCounter.hpp>
+#include <isoline/runtime/testing/TableElements.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 #include <isoline/validate/Validator.hpp>
 
@@ -777,6 +780,44 @@ TEST_CASE("ReferenceInterpreter.tellsAnObserverOfEveryMemoryWrite")
     CHECK(entries[3].source->memory == memory);
     CHECK(entries[3].source->offset == 0);
     CHECK(isWrite(entries[4], 36, 8, MemoryWriteKind::Float));
+}
+
+TEST_CASE("ReferenceInterpreter.tellsAnObserverOnlyOfAtomicWrites")
+{
+    // An atomic access tells of a write only where it wrote (B-M1): a compare-exchange that does not match
+    // and an atomic load tell nothing, as an untold write would clear what the observer knows of the bytes; a
+    // compare-exchange that matches and a read-modify-write tell, the latter even where it leaves the value.
+    auto builder = ModuleBuilder {};
+    builder.type(signature({}, {}))
+        .memory(atLeast(1))
+        .function(
+            0, {}, code({ i32Const(0), i32Const(1), i32Const(2), { 0xFE, 0x48, 0x02, 0x00 }, { 0x1A } }))
+        .function(
+            0, {}, code({ i32Const(0), i32Const(0), i32Const(2), { 0xFE, 0x48, 0x02, 0x00 }, { 0x1A } }))
+        .function(0, {}, code({ i32Const(0), { 0xFE, 0x10, 0x02, 0x00 }, { 0x1A } }))
+        .function(0, {}, code({ i32Const(8), i32Const(0), { 0xFE, 0x1E, 0x02, 0x00 }, { 0x1A } }));
+    auto log = WriteLog {};
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, isoline::runtime::StoreServices { .allocator = allocator } };
+    auto interpreter = ReferenceInterpreter { log };
+    auto validated = isoline::validate::ValidatedModule::load(builder.build(),
+                                                              FeatureSet::all(),
+                                                              isoline::binary::DecodeLimits {},
+                                                              isoline::validate::BodyOrder::InSectionOrder,
+                                                              FeatureSet::none());
+    REQUIRE(validated.has_value());
+    auto const instance = isoline::runtime::instantiate(store, interpreter, std::move(*validated), {});
+    REQUIRE(instance.has_value());
+    auto const& module = store.moduleInstance(*instance);
+    auto results = std::vector<Value> {};
+    for (auto const function: module.functions)
+        REQUIRE(isoline::runtime::invokeChecked(store, interpreter, function, {}, results).outcome);
+    auto const entries = log.entries();
+    REQUIRE(entries.size() == 2);
+    CHECK(entries[0].destination.offset == 0);
+    CHECK(entries[0].destination.bytes == 4);
+    CHECK(entries[1].destination.offset == 8);
+    CHECK(entries[1].destination.bytes == 4);
 }
 
 TEST_CASE("ReferenceInterpreter.byteGranularMemory")
@@ -2093,9 +2134,10 @@ TEST_CASE("ReferenceInterpreter.exceptionCapTraps")
     CHECK(harness.trap(0, { i32(16) }) == TrapCode::ExceptionLimitExceeded);
     // The slots hold the 16 exceptions, all distinct.
     auto const& table = harness.store().table(harness.store().moduleInstance(harness.address()).tables.at(0));
-    CHECK(table.elements()[0].kind == isoline::runtime::RefKind::Exn);
-    CHECK(table.elements()[0].address != table.elements()[15].address);
-    CHECK(table.elements()[16].kind == isoline::runtime::RefKind::Null);
+    CHECK(isoline::runtime::testing::elementsOf(table)[0].kind == isoline::runtime::RefKind::Exn);
+    CHECK(isoline::runtime::testing::elementsOf(table)[0].address
+          != isoline::runtime::testing::elementsOf(table)[15].address);
+    CHECK(isoline::runtime::testing::elementsOf(table)[16].kind == isoline::runtime::RefKind::Null);
 }
 
 TEST_CASE("ReferenceInterpreter.exceptionCrossesHost")
@@ -2791,11 +2833,11 @@ TEST_CASE("ReferenceInterpreter.tableOperationsPollPerElementGranule")
             code({ i32Const(Granule), { 0xD0, 0x70 }, i32Const((2 * Granule) + 1), { 0xFC, 0x11, 0x00 } }));
     auto counter = PollCounter {};
     auto harness = Harness { builder, {}, StoreLimits {}, &counter };
-    auto const& elements =
-        harness.store().table(harness.store().moduleInstance(harness.address()).tables.at(0)).elements();
+    auto const& elements = isoline::runtime::testing::elementsOf(
+        harness.store().table(harness.store().moduleInstance(harness.address()).tables.at(0)));
     auto const isFunction = [&](int32_t index) {
         REQUIRE(static_cast<std::size_t>(index) < elements.size());
-        return elements[static_cast<std::size_t>(index)].kind == isoline::runtime::RefKind::Func;
+        return elements[index].kind == isoline::runtime::RefKind::Func;
     };
 
     auto const beforeCopy = counter.count(PollSite::BulkGranule);
@@ -2828,8 +2870,8 @@ TEST_CASE("ReferenceInterpreter.tableCopyOntoItself")
     auto const before = counter.count(PollSite::BulkGranule);
     REQUIRE(harness.outcome(0).has_value());
     CHECK(counter.count(PollSite::BulkGranule) - before == 1);
-    auto const& elements =
-        harness.store().table(harness.store().moduleInstance(harness.address()).tables.at(0)).elements();
+    auto const& elements = isoline::runtime::testing::elementsOf(
+        harness.store().table(harness.store().moduleInstance(harness.address()).tables.at(0)));
     CHECK(elements[1].kind == isoline::runtime::RefKind::Func);
     CHECK(elements[2].kind == isoline::runtime::RefKind::Null);
 }
@@ -3640,4 +3682,66 @@ TEST_CASE("ReferenceInterpreter.uninitializedTypedLocalIsTheBottom")
     CHECK(std::get<Ref>(local).heap.kind == isoline::binary::AbstractHeapType::NoFunc);
     CHECK(std::get<Ref>(local).heap.typeIndex == 0);
     CHECK(local == harness.result(1));
+}
+
+TEST_CASE("Reference.relaxedFollowsTheInjectedChoice")
+{
+    // A reference interpreter given a RelaxedChoicePolicy computes, for each relaxed operator, the choice the
+    // policy names (numerics/RelaxedResults.hpp), and the text's deterministic profile without one: lane 2
+    // runs the reference so, at the choice of the production lowering it compares. Each operator runs on its
+    // witness, where every two choices differ, so a policy the interpreter ignored would show.
+    using isoline::numerics::evaluateRelaxed;
+    using isoline::numerics::RelaxedChoicePolicy;
+    using isoline::numerics::testing::RelaxedWitnesses;
+    using isoline::runtime::V128;
+    auto builder = ModuleBuilder {};
+    // Function i, of type i, applies witness i's operator to its parameters.
+    for (auto const index: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(RelaxedWitnesses.size())))
+    {
+        auto const& row = isoline::binary::opcodeInfo(RelaxedWitnesses.at(index).opcode);
+        auto const arity = isoline::binary::signatureInfo(row.signature).paramCount;
+        auto const type = index;
+        builder.type(
+            signature(std::vector<ValueType>(arity, isoline::binary::V128), { isoline::binary::V128 }));
+        auto body = Bytes {};
+        for (auto const parameter: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(arity)))
+            body = code({ body, localGet(parameter) });
+        builder.function(type, {}, code({ body, { row.prefix }, encodeU32(row.code) }));
+    }
+    auto harness = Harness { builder };
+    auto const run =
+        [&](ReferenceInterpreter& interpreter, uint32_t function, std::span<V128 const> operands) {
+            auto args = std::vector<Value> {};
+            for (auto const& operand: operands)
+                args.emplace_back(operand);
+            auto results = std::vector<Value>(1);
+            auto const invoked = isoline::runtime::invokeChecked(
+                harness.store(), interpreter, harness.function(function), args, results);
+            REQUIRE(invoked.outcome.has_value());
+            return std::get<V128>(results.front());
+        };
+    for (auto const index: std::views::iota(std::size_t { 0 }, RelaxedWitnesses.size()))
+    {
+        auto const& witness = RelaxedWitnesses.at(index);
+        INFO(isoline::binary::opcodeInfo(witness.opcode).text);
+        auto const arity =
+            isoline::binary::signatureInfo(isoline::binary::opcodeInfo(witness.opcode).signature).paramCount;
+        auto const operands = std::span<V128 const> { witness.operands }.first(arity);
+        auto const function = static_cast<uint32_t>(index);
+        auto deterministic = ReferenceInterpreter {};
+        auto const profile = run(deterministic, function, operands);
+        auto const profileChoice = RelaxedChoicePolicy::deterministic().choiceOf(witness.opcode);
+        CHECK(profile == evaluateRelaxed(witness.opcode, profileChoice, operands));
+        auto const count = isoline::numerics::relaxedChoiceCount(witness.opcode);
+        CHECK(count >= 2);
+        for (auto const choice: std::views::iota(uint8_t { 0 }, count))
+        {
+            INFO("choice " << int { choice });
+            auto interpreter = ReferenceInterpreter { RelaxedChoicePolicy::wasmtimeDeterministic().with(
+                witness.opcode, choice) };
+            auto const result = run(interpreter, function, operands);
+            CHECK(result == evaluateRelaxed(witness.opcode, choice, operands));
+            CHECK((result == profile) == (choice == profileChoice));
+        }
+    }
 }

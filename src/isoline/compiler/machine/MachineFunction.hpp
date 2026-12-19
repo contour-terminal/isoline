@@ -10,18 +10,26 @@
 // no value defined in one block is redefined in another. The selector (Task 13) splits critical edges while
 // it builds the function, so no block is added after selection (R6).
 
+#include <array>
 #include <cstdint>
+#include <limits>
 #include <memory_resource>
 #include <span>
 #include <utility>
 #include <variant>
 #include <vector>
 
+#include <isoline/compiler/BoundsMode.hpp>
+#include <isoline/compiler/RowContextEntry.hpp>
+#include <isoline/compiler/SpeculationBarrier.hpp>
+#include <isoline/compiler/StackMaps.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Interruption.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
+#include <isoline/compiler/machine/ContextReload.hpp>
 #include <isoline/compiler/machine/Registers.hpp>
+#include <isoline/compiler/machine/WideValues.hpp>
 
 namespace isoline::compiler::machine
 {
@@ -116,13 +124,28 @@ enum class IndexExtension : uint8_t
 /// instruction.
 struct MemoryOperand
 {
-    RegisterName base {};  ///< The base register; kind None for none.
-    RegisterName index {}; ///< The index register; kind None for none.
-    uint8_t scale = 1;     ///< The index's scale: 1, 2, 4 or 8.
+    RegisterName base {};                            ///< The base register; kind None for none.
+    RegisterName index {};                           ///< The index register; kind None for none.
+    uint8_t scale = 1;                               ///< The index's scale: 1, 2, 4 or 8.
+    IndexExtension extension = IndexExtension::None; ///< How the index is widened.
+    /// Whether an access through it may fault in a guard page (an access the guard pages bound, P7): the
+    /// encoder records a FaultSite at its instruction. CannotFault for every other memory operand.
+    FaultMode faultMode = FaultMode::CannotFault;
+    uint32_t memory = 0; ///< MayFault: the linear memory it accesses.
+    /// MayFault: the register holding the live step countdown at the access, where the fault handler reads
+    /// it (FaultSiteLocationKind::Register); kind None where the execution state holds it. A use of the
+    /// instruction like the base and the index: liveness carries the countdown to the access, the allocator
+    /// gives it a register there, and the encoder records that register in the access's fault site.
+    RegisterName countdown {};
     /// The displacement. Wide enough for any frame offset; a target refuses one its encoding cannot hold
     /// (x86-64: beyond a signed 32 bits), and the selector adds a larger offset by an instruction of its own.
     int64_t displacement = 0;
-    IndexExtension extension = IndexExtension::None; ///< How the index is widened.
+
+    /// The registers it reads: the base, the index and the countdown, each of kind None where absent.
+    [[nodiscard]] constexpr std::array<RegisterName, 3> registers() const noexcept
+    {
+        return { base, index, countdown };
+    }
 
     /// Whether both are the same operand.
     [[nodiscard]] constexpr bool operator==(MemoryOperand const&) const noexcept = default;
@@ -146,22 +169,67 @@ struct StubOperand
     [[nodiscard]] constexpr bool operator==(StubOperand const&) const noexcept = default;
 };
 
-/// A slot of the function's constant pool (MachineFunction::addConstant()).
+/// The bytes of one slot of a function's constant pool, and the alignment each slot is proven to have: the
+/// target lays the pool out at a multiple of it (x86-64's emitConstants()). It holds scalars only: a V128
+/// constant is the module's VectorConstantPool's (P5b D11), 16-byte aligned, so no slot of this pool stands
+/// where a 16-byte-aligned operand must (AllowsMemory).
+inline constexpr auto ConstantSlotBytes = uint32_t { 8 };
+
+/// The bytes and the alignment of a V128 constant of the module's VectorConstantPool (P5b D11): what a
+/// ConstantOperand of ConstantPool::Module is proven to have, so that it may stand where a 16-byte-aligned
+/// operand must (a legacy SSE form's memory operand).
+inline constexpr auto VectorConstantBytes = uint32_t { 16 };
+
+/// Which pool a ConstantOperand's slot is one of.
+enum class ConstantPool : uint8_t
+{
+    Function, ///< The function's scalars (MachineFunction::addConstant()), ConstantSlotBytes each.
+    /// The function's V128 constants (MachineFunction::addVectorConstant()), each an entry of the module's
+    /// VectorConstantPool, VectorConstantBytes aligned: a vector instruction's memory operand.
+    Module,
+};
+
+/// A V128 constant, by its halves.
+struct VectorConstant
+{
+    uint64_t low = 0;  ///< Its low 64 bits.
+    uint64_t high = 0; ///< Its high 64 bits.
+
+    /// Whether both are the same constant.
+    [[nodiscard]] constexpr bool operator==(VectorConstant const&) const noexcept = default;
+};
+
+/// A slot of one of the function's constant pools (MachineFunction::addConstant(), addVectorConstant()).
 struct ConstantOperand
 {
-    uint32_t slot = 0; ///< The slot's index.
+    uint32_t slot = 0;                          ///< The slot's index in its pool.
+    ConstantPool pool = ConstantPool::Function; ///< Its pool.
 
     /// Whether both are the same operand.
     [[nodiscard]] constexpr bool operator==(ConstantOperand const&) const noexcept = default;
 };
 
+/// Which registers a ClobberOperand names.
+enum class ClobberScope : uint8_t
+{
+    /// Every allocatable register its convention's row does not preserve: an ordinary call's.
+    Unpreserved,
+    /// Every allocatable register, preserved or not (P5b Decision D15): a call or throw with exception edges,
+    /// which may resume at a landing pad of its own frame after frames that never restored what they saved.
+    /// Cranelift's try_call model; its function's prologue then saves every callee-saved register, which it
+    /// writes (the allocator's written set), so the catching frame's callers get theirs back.
+    Everything,
+};
+
 /// Every register a call under a convention clobbers: what the convention's row does not preserve, among the
-/// registers the target allocates (forEachClobbered()), all written by the instruction. One operand names the
-/// whole set, so that a call costs one operand for its clobbers, not one per register (P5 Task 18). A
-/// definition of the same instruction fixed to one of them (a result) writes it after the clobber.
+/// registers the target allocates (forEachClobbered()), all written by the instruction; or, for a call with
+/// exception edges, every allocatable register (ClobberScope::Everything). One operand names the whole set,
+/// so that a call costs one operand for its clobbers, not one per register (P5 Task 18). A definition of the
+/// same instruction fixed to one of them (a result) writes it after the clobber.
 struct ClobberOperand
 {
     Convention convention = Convention::WasmInternal; ///< The convention whose row names the set.
+    ClobberScope scope = ClobberScope::Unpreserved;   ///< Whether it names the preserved registers too.
 
     /// Whether both name the same set.
     [[nodiscard]] constexpr bool operator==(ClobberOperand const&) const noexcept = default;
@@ -193,8 +261,23 @@ struct PoolRange
 /// One machine instruction: an opcode of the target's selection table, and its operands in the pool.
 struct MachineInstruction
 {
-    uint16_t opcode = 0;   ///< The target's opcode; ITarget::constraints() describes its operands.
+    uint16_t opcode = 0; ///< The target's opcode; ITarget::constraints() describes its operands.
+    /// What this instance asks of its encoding beyond its operands, in the target's spelling: 0 for nothing
+    /// (x86-64: an EVEX write mask, {z} and a broadcast, P5b D24's per-instance options).
+    uint8_t options = 0;
     PoolRange operands {}; ///< Its operands, in the operand pool.
+};
+
+/// How control takes an edge (P5b Decision D15).
+enum class EdgeKind : uint8_t
+{
+    /// Through its block's terminator: the edge's moves run at the block's end or the target's entry.
+    Normal,
+    /// An exception edge: from the call or throw right before its block's terminator, whose ClobberScope is
+    /// Everything, to a landing pad, the edge's only predecessor, which the unwinder resumes at once the call
+    /// returned elsewhere. Its moves read each value where it was when that call was made, never where the
+    /// moves between the call and the terminator left it, and run at the pad's entry.
+    Exceptional,
 };
 
 /// An edge out of a block: its target, and the arguments it passes to the target's parameters.
@@ -202,6 +285,7 @@ struct MachineEdge
 {
     BlockId target {};      ///< The block it enters.
     PoolRange arguments {}; ///< Its arguments, in the register pool; one per parameter of the target.
+    EdgeKind kind = EdgeKind::Normal; ///< How control takes it.
 };
 
 /// What MachineFunction::setEdges() takes for an edge: the target and the values it passes.
@@ -209,6 +293,7 @@ struct EdgeTo
 {
     BlockId target {};                             ///< The block it enters.
     std::span<VirtualRegister const> arguments {}; ///< Its arguments.
+    EdgeKind kind = EdgeKind::Normal;              ///< How control takes it.
 };
 
 /// One block: its parameters, its instructions in order (the last its terminator), and its edges out.
@@ -225,30 +310,38 @@ enum class LocationKind : uint8_t
 {
     None,     ///< No place: a value the register allocator has not placed.
     Register, ///< A physical register.
-    Slot,     ///< An 8-byte stack slot of the frame.
+    Slot,     ///< A stack slot of the frame: 8 bytes, or a vector's 16 (Location::width).
 };
 
 /// Where a value lives at a point of an allocated function: a physical register, or a stack slot named by its
 /// byte offset from the frame's bottom (the stack pointer every call leaves from, FrameLayout). A slot holds
-/// one 64-bit word whatever the class: an integer, a pointer, a Ref or a float's bits.
+/// one 64-bit word whatever the class (an integer, a pointer, a Ref or a float's bits), or a V128's 16 bytes:
+/// its width says which, and what a move of the value moves.
 struct Location
 {
     LocationKind kind = LocationKind::None;               ///< Which kind of place.
     RegisterClass registerClass = RegisterClass::General; ///< The class of the value it holds.
-    uint32_t index = 0; ///< The register's number in its class, or the slot's byte offset.
+    uint32_t index = 0;                  ///< The register's number in its class, or the slot's byte offset.
+    ValueWidth width = ValueWidth::Word; ///< How wide the value it holds is.
 
-    /// The location of @p reg.
-    [[nodiscard]] static constexpr Location of(PhysicalRegister reg) noexcept
+    /// The location of @p reg, holding a value of @p width.
+    [[nodiscard]] static constexpr Location of(PhysicalRegister reg,
+                                               ValueWidth width = ValueWidth::Word) noexcept
     {
         return Location { .kind = LocationKind::Register,
                           .registerClass = reg.registerClass,
-                          .index = reg.number };
+                          .index = reg.number,
+                          .width = width };
     }
 
-    /// The slot at @p offset bytes from the frame's bottom, holding a value of @p registerClass.
-    [[nodiscard]] static constexpr Location slot(RegisterClass registerClass, uint32_t offset) noexcept
+    /// The slot at @p offset bytes from the frame's bottom, holding a value of @p registerClass and @p width.
+    [[nodiscard]] static constexpr Location slot(RegisterClass registerClass,
+                                                 uint32_t offset,
+                                                 ValueWidth width = ValueWidth::Word) noexcept
     {
-        return Location { .kind = LocationKind::Slot, .registerClass = registerClass, .index = offset };
+        return Location {
+            .kind = LocationKind::Slot, .registerClass = registerClass, .index = offset, .width = width
+        };
     }
 
     /// The physical register it names (kind Register).
@@ -295,6 +388,34 @@ struct CallSite
     [[nodiscard]] constexpr bool operator==(CallSite const&) const noexcept = default;
 };
 
+/// Whether a module's code records an exception site at every call (P5b Decision D16): its translation's
+/// decision (translation::ExceptionSites), which its targets lower by (exit frames, unwinding stub calls,
+/// host tail calls' Discarded sites).
+enum class SiteTables : uint8_t
+{
+    None,    ///< None: P5's code.
+    Present, ///< Every call and throw is a site.
+};
+
+/// One safepoint of a machine function (P5b Decision D16): a call or a throw whose return address the stack
+/// maps key, and what the unwinder learns there. Its roots are virtual registers whose values the allocator
+/// keeps, from their definitions on, in root cells of their own (MachineFunction::rootCell()).
+struct MachineSafepoint
+{
+    uint32_t instruction = 0;       ///< The call or the throw's stub call, by index.
+    SiteKind kind = SiteKind::Call; ///< What its frame is to the unwinder.
+    PoolRange roots {};             ///< Its exception roots, in the register pool.
+    uint32_t opaqueCount = 0;       ///< The items of its root set that hold no exnref.
+    uint32_t labelDepth = 0;        ///< The labels open at it.
+    uint32_t handler = NoHandler;   ///< Its innermost handler among its function's; NoHandler for none.
+
+    /// Whether both are the same safepoint.
+    [[nodiscard]] constexpr bool operator==(MachineSafepoint const&) const noexcept = default;
+};
+
+/// No root cell: a virtual register that is no safepoint's root, or one not allocated yet.
+inline constexpr auto NoRootCell = std::numeric_limits<uint32_t>::max();
+
 /// What a function's frame came to, as the register allocator decides it and the encoder lays it out. From
 /// the bottom (the stack pointer every call leaves from) up: the outgoing area (every call's stack arguments,
 /// and the host convention's shadow space, which a callee may write), the spill slots, the callee-saved
@@ -315,6 +436,12 @@ struct FrameLayout
     uint64_t outgoingBytes = 0; ///< The outgoing area at the frame's bottom, shadow space included.
     uint64_t spillOffset = 0;   ///< Where the spill slots begin, from the frame's bottom.
     uint64_t spillBytes = 0;    ///< How many bytes the spill slots take.
+    /// The bytes of the InstanceContext slot, which the target lays out at its fixed frame-pointer-relative
+    /// offset (contextSlot(), ContextLayout.hpp) beside the saved registers (P5b Decision D7):
+    /// ContextSlotBytes in a function that keeps the slot (ContextSlot::Kept: one of a
+    /// ContextReload::AfterEveryCall module, or one with exception handlers, whose landing pads reload it,
+    /// P5b Decision D15), 0 in every other, whose frame is P5's (MachineFunction::contextSlotBytes()).
+    uint64_t contextSlotBytes = 0;
 
     /// Whether both lay a frame out alike.
     [[nodiscard]] bool operator==(FrameLayout const&) const noexcept = default;
@@ -326,7 +453,34 @@ class MachineFunction
 {
   public:
     /// An empty function, every container of which allocates from @p memory.
-    explicit MachineFunction(std::pmr::memory_resource& memory);
+    /// @param memory What its containers allocate from.
+    /// @param contextReload Whether its module's functions keep their InstanceContext in the frame's context
+    ///                      slot and reload it after every call (P5b Decision D7): its frame then has the
+    ///                      slot (FrameLayout::contextSlotBytes). None, P5's frame, unless the module says
+    ///                      so.
+    /// @param speculationBarrier The compile's speculation policy, as its clamps take it (None under
+    ///                           SpectreGuard::Disabled): what the target's lowering reads beyond the
+    ///                           selected instructions (the entry into a dispatch row's context).
+    explicit MachineFunction(std::pmr::memory_resource& memory,
+                             ContextReload contextReload = ContextReload::None,
+                             SpeculationBarrier speculationBarrier = SpeculationBarrier::None);
+
+    /// An empty function whose frame keeps the context slot as @p contextSlot says, whether or not it reloads
+    /// the context after every call: what a function that keeps the slot without the context-reload row is
+    /// made with (P5b-b's try_table functions: their landing pads reload the context from the slot, and the
+    /// unwinder matches the frame's clauses against its instance through it, P5b Decision D15).
+    /// @param memory What its containers allocate from.
+    /// @param contextReload Whether it reloads its InstanceContext after every call.
+    /// @param contextSlot Whether its frame keeps the context slot.
+    /// @param speculationBarrier The compile's speculation policy (as the constructor above takes it).
+    /// @param rowContextEntry How the compile asks a call through a dispatch row to enter the row's context
+    ///                        (CompileConfig::rowContextEntry), which the lowering resolves with the
+    ///                        speculation policy.
+    MachineFunction(std::pmr::memory_resource& memory,
+                    ContextReload contextReload,
+                    ContextSlot contextSlot,
+                    SpeculationBarrier speculationBarrier = SpeculationBarrier::None,
+                    RowContextEntry rowContextEntry = RowContextEntry::SameInstanceKept);
 
     MachineFunction(MachineFunction&&) noexcept = default;
     MachineFunction(MachineFunction const&) = delete;
@@ -334,8 +488,11 @@ class MachineFunction
     MachineFunction& operator=(MachineFunction const&) = delete;
     ~MachineFunction() = default;
 
-    /// A new virtual register of @p registerClass.
+    /// A new virtual register of @p registerClass, a word wide.
     [[nodiscard]] VirtualRegister createVirtualRegister(RegisterClass registerClass);
+
+    /// A new virtual register of @p registerClass, of values @p width wide: a V128's is Float and Vector.
+    [[nodiscard]] VirtualRegister createVirtualRegister(RegisterClass registerClass, ValueWidth width);
 
     /// How many virtual registers there are.
     [[nodiscard]] uint32_t virtualRegisterCount() const noexcept
@@ -345,6 +502,13 @@ class MachineFunction
 
     /// The class of @p reg (Require: one of the function's).
     [[nodiscard]] RegisterClass registerClass(VirtualRegister reg) const noexcept;
+
+    /// The width of @p reg's values (Require: one of the function's).
+    [[nodiscard]] ValueWidth width(VirtualRegister reg) const noexcept;
+
+    /// Whether any of its virtual registers holds a vector: whether its frame takes the wide rate (P5b
+    /// Decision D5).
+    [[nodiscard]] WideValues wideValues() const noexcept;
 
     /// The name of @p reg, with its class.
     [[nodiscard]] RegisterName name(VirtualRegister reg) const noexcept
@@ -374,6 +538,17 @@ class MachineFunction
     /// @param operands Its operands; each register one of the function's, of its class (Require).
     /// @return Its index.
     uint32_t append(BlockId block, uint16_t opcode, std::span<MachineOperand const> operands);
+
+    /// Appends an instruction to @p block that asks @p options of its encoding (MachineInstruction::options).
+    /// @param block The block.
+    /// @param opcode The target's opcode.
+    /// @param operands Its operands; each register one of the function's, of its class (Require).
+    /// @param options The target's encoding options of the instance; 0 for none.
+    /// @return Its index.
+    uint32_t append(BlockId block,
+                    uint16_t opcode,
+                    std::span<MachineOperand const> operands,
+                    uint8_t options);
 
     /// Grows the pools append() fills, and @p block's instruction list, ahead of their appends, polled
     /// (intermediate::growAhead()): so that a selection of millions of instructions never copies them, or
@@ -417,6 +592,17 @@ class MachineFunction
     /// The constant pool, by slot.
     [[nodiscard]] std::span<uint64_t const> constants() const noexcept { return _constants; }
 
+    /// Adds @p constant to the function's V128 constants, once: a constant added before keeps its slot.
+    /// @return The operand that names its slot, of ConstantPool::Module: a rip-relative memory operand of the
+    ///         constant's entry in the module's VectorConstantPool.
+    [[nodiscard]] ConstantOperand addVectorConstant(VectorConstant constant);
+
+    /// The V128 constants, by slot (ConstantPool::Module).
+    [[nodiscard]] std::span<VectorConstant const> vectorConstants() const noexcept
+    {
+        return _vectorConstants;
+    }
+
     /// Records that the instruction at @p instruction is a call needing @p outgoingBytes of outgoing area
     /// (Require: one of the function's instructions).
     void addCallSite(uint32_t instruction, uint32_t outgoingBytes);
@@ -438,22 +624,71 @@ class MachineFunction
     /// What the function allocates from.
     [[nodiscard]] std::pmr::memory_resource& memory() const noexcept { return *_memory; }
 
+    /// Whether the function reloads its InstanceContext from its frame's context slot after every call (its
+    /// module's ContextReload, fixed at construction).
+    [[nodiscard]] ContextReload contextReload() const noexcept { return _contextReload; }
+
+    /// The compile's speculation policy, None under SpectreGuard::Disabled (fixed at construction).
+    [[nodiscard]] SpeculationBarrier speculationBarrier() const noexcept { return _speculationBarrier; }
+
+    /// How the compile asks a call through a dispatch row to enter the row's context (fixed at construction).
+    [[nodiscard]] RowContextEntry rowContextEntry() const noexcept { return _rowContextEntry; }
+
+    /// The bytes of the function's frame's context slot (FrameLayout::contextSlotBytes): ContextSlotBytes
+    /// where it keeps the slot, whether or not it reloads the context (fixed at construction).
+    [[nodiscard]] uint64_t contextSlotBytes() const noexcept { return contextSlotBytesOf(_contextSlot); }
+
+    /// Records that the instruction @p safepoint names is a safepoint with @p roots (Require: one of the
+    /// function's instructions, a safepoint at most once; each root one of its virtual registers).
+    /// @param safepoint Its fields; its roots range is ignored.
+    /// @param roots Its exception roots.
+    void addSafepoint(MachineSafepoint safepoint, std::span<VirtualRegister const> roots);
+
+    /// The safepoints, in the order they were recorded.
+    [[nodiscard]] std::span<MachineSafepoint const> safepoints() const noexcept { return _safepoints; }
+
+    /// The exception roots of @p safepoint.
+    [[nodiscard]] std::span<VirtualRegister const> roots(MachineSafepoint const& safepoint) const noexcept;
+
+    /// Gives @p reg, a safepoint's root, its root cell: the byte offset of its dedicated slot from the
+    /// frame's bottom (the register allocator's).
+    void setRootCell(VirtualRegister reg, uint32_t offset);
+
+    /// The root cell of @p reg: NoRootCell before allocation, or for a register that is no root.
+    [[nodiscard]] uint32_t rootCell(VirtualRegister reg) const noexcept;
+
   private:
     [[nodiscard]] PoolRange appendRegisters(std::span<VirtualRegister const> registers);
     void requireRegister(RegisterName const& name) const noexcept;
 
     std::pmr::memory_resource* _memory;
+    ContextReload _contextReload;
+    ContextSlot _contextSlot;
+    SpeculationBarrier _speculationBarrier;
+    RowContextEntry _rowContextEntry; ///< rowContextEntry().
+    std::pmr::vector<MachineSafepoint> _safepoints;
+    std::pmr::vector<uint32_t> _rootCells; ///< Per virtual register, its root cell; empty before allocation.
     std::pmr::vector<RegisterClass> _registerClasses;
+    std::pmr::vector<ValueWidth> _registerWidths; ///< Per virtual register, its values' width.
+    uint32_t _vectorRegisters = 0;                ///< How many of them are Vector wide.
     std::pmr::vector<MachineBlock> _blocks;
     std::pmr::vector<MachineInstruction> _instructions;
     std::pmr::vector<MachineOperand> _operands;
     std::pmr::vector<VirtualRegister> _registers; ///< Block parameters and edge arguments.
     std::pmr::vector<MachineEdge> _edges;
     std::pmr::vector<uint64_t> _constants;
+    std::pmr::vector<VectorConstant> _vectorConstants;
     std::pmr::vector<CallSite> _callSites;
     std::pmr::vector<PoolRange> _movesBefore; ///< Per instruction, its moves; empty until the allocator ran.
     std::pmr::vector<Move> _moves;
 };
+
+/// Where @p block's exception edges leave from (EdgeKind::Exceptional, P5b Decision D15): the position among
+/// its instructions of its call or throw's stub call, the one whose ClobberScope is Everything.
+/// @param function The function.
+/// @param block One of its blocks.
+/// @return The position; none for a block without exception edges.
+[[nodiscard]] std::optional<std::size_t> exceptionSourceOf(MachineFunction const& function, BlockId block);
 
 /// The control-flow graph of @p function: each block's successors are its edges' targets, in order.
 /// @param function The function.

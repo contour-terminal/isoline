@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -25,8 +26,12 @@
 #include <isoline/api/Types.hpp>
 #include <isoline/component/Limits.hpp>
 #include <isoline/component/canonical/Trap.hpp>
+#include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/Builtins.hpp>
+#include <isoline/component/runtime/ComponentStore.hpp>
+#include <isoline/component/runtime/ElementTypes.hpp>
 #include <isoline/component/runtime/Resources.hpp>
+#include <isoline/component/runtime/Streams.hpp>
 
 namespace isoline::component::runtime::testing
 {
@@ -48,17 +53,16 @@ template <typename T>
     return *result;
 }
 
-/// A task of a store's TaskStack, held for a test's scope: begun when constructed, ended when the scope
-/// exits, the unwinding of a failed REQUIRE included. A failed assertion mid-call then reports instead of
-/// aborting the binary through ~ResourceStore's "no task in progress" check, which stays checked. Scopes
-/// nest as calls do: C++ destroys them innermost-first, the order TaskStack::end() requires.
+/// A synchronous task of a store's TaskTable, held for a test's scope: begun when constructed, ended when the
+/// scope exits, the unwinding of a failed REQUIRE included. A failed assertion mid-call then reports instead
+/// of aborting the binary through ~ResourceStore's "no task in progress" check, which stays checked.
 class TaskScope
 {
   public:
     /// Begins a task of @p tasks.
     /// @param tasks The store's tasks; outlives the scope.
     /// @throws std::bad_alloc When the task cannot be stored.
-    explicit TaskScope(TaskStack& tasks): _tasks { &tasks }, _id { tasks.begin() } {}
+    explicit TaskScope(TaskTable& tasks): _tasks { &tasks }, _id { begin(tasks) } {}
 
     TaskScope(TaskScope const&) = delete;
     TaskScope& operator=(TaskScope const&) = delete;
@@ -74,7 +78,6 @@ class TaskScope
     }
 
     /// Ends the task now, as a call returning or trapping does; the scope's exit then ends nothing.
-    /// Precondition (checked by TaskStack::end()): it is the innermost task.
     void end() noexcept
     {
         if (_id)
@@ -87,13 +90,44 @@ class TaskScope
     TaskId renew()
     {
         end();
-        _id = _tasks->begin();
+        _id = begin(*_tasks);
         return *_id;
     }
 
   private:
-    TaskStack* _tasks;
+    /// Begins a synchronous task of instance 0 in @p tasks.
+    [[nodiscard]] static TaskId begin(TaskTable& tasks)
+    {
+        return tasks.begin(0, TaskExclusivity::Exclusive).id();
+    }
+
+    TaskTable* _tasks;
     std::optional<TaskId> _id; ///< The task in progress; empty once ended.
+};
+
+/// A meter that counts the steps, and refuses them past a limit.
+class CountingMeter final: public IIdentificationMeter
+{
+  public:
+    explicit CountingMeter(uint64_t limit = std::numeric_limits<uint64_t>::max()) noexcept: _limit { limit }
+    {
+    }
+
+    [[nodiscard]] std::expected<void, InstantiationFailure> charge(uint64_t steps) override
+    {
+        if (steps > _limit - _steps)
+            return std::unexpected { InstantiationFailure { .kind = InstantiationFailureKind::LimitExceeded,
+                                                            .detail = ComponentLimit::InstantiationSteps } };
+        _steps += steps;
+        return {};
+    }
+
+    /// The steps charged so far.
+    [[nodiscard]] uint64_t steps() const noexcept { return _steps; }
+
+  private:
+    uint64_t _limit;
+    uint64_t _steps = 0;
 };
 
 /// A host destructor that records every representation it destroys.
@@ -110,7 +144,7 @@ struct DestructorCall
 {
     uint32_t implementor = 0; ///< The implementing instance.
     uint32_t caller = 0;      ///< The instance that dropped the handle.
-    uint32_t rep = 0;         ///< The representation.
+    uint64_t rep = 0;         ///< The representation.
 
     bool operator==(DestructorCall const&) const = default;
 };
@@ -126,11 +160,24 @@ class FakeBuiltinHost final: public IBuiltinHost
     }
 
     [[nodiscard]] ResourceStore& resources() noexcept override { return _resources; }
+    /// Its stream and future ends, as a store's: what handle operations take.
+    [[nodiscard]] EndTable& ends() noexcept override { return _ends; }
     [[nodiscard]] canonical::PendingTrap& pendingTrap() noexcept override { return _pending; }
+    [[nodiscard]] Thread* currentThread() const noexcept override { return thread; }
+    [[nodiscard]] Task* currentTask() const noexcept override { return task; }
+
+    [[nodiscard]] std::expected<void, CallError> returnFromTask(
+        Task& returning,
+        BuiltinBinding const& /*binding*/,
+        std::span<isoline::api::Value const> /*flatArgs*/) override
+    {
+        returned.push_back(returning.id());
+        return {};
+    }
 
     [[nodiscard]] std::expected<void, Trap> callGuestDestructor(GuestImplementor const& implementor,
                                                                 uint32_t callerInstance,
-                                                                uint32_t rep) override
+                                                                uint64_t rep) override
     {
         destructorCalls.push_back(DestructorCall {
             .implementor = implementor.componentInstance, .caller = callerInstance, .rep = rep });
@@ -140,11 +187,16 @@ class FakeBuiltinHost final: public IBuiltinHost
     }
 
     /// What a guest destructor does after it is recorded; nothing when empty.
-    std::function<std::expected<void, Trap>(uint32_t rep)> onDestructor {};
+    std::function<std::expected<void, Trap>(uint64_t rep)> onDestructor {};
     std::vector<DestructorCall> destructorCalls {}; ///< Every guest destructor call, in order.
+    Thread* thread = nullptr;                       ///< What currentThread() answers.
+    Task* task = nullptr;                           ///< What currentTask() answers.
+    std::vector<TaskId> returned {};                ///< The task of every returnFromTask(), in order.
 
   private:
     ResourceStore _resources;
+    canonical::LiveBytesBudget _liveBytes { ComponentLimits {}.maxLiveValueBytes };
+    EndTable _ends { _liveBytes };
     canonical::PendingTrap _pending {};
 };
 

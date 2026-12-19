@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <functional>
 #include <memory>
 #include <memory_resource>
@@ -21,15 +22,20 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/Features.hpp>
 #include <isoline/binary/Module.hpp>
 #include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
+#include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
+#include <isoline/compiler/FrameDescription.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/MachineVerifier.hpp>
 #include <isoline/compiler/machine/Target.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/machine/VectorConstantPool.hpp>
 #include <isoline/compiler/optimization/PassTable.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/testing/AllocationArena.hpp>
@@ -80,16 +86,29 @@ enum class MemoryMinimums : uint8_t
 /// How a test selects.
 struct SelectionOptions
 {
-    Removal removal = Removal::None;                    ///< Whether unused instructions are removed first.
-    Optimization optimization = Optimization::None;     ///< Whether the passes run first.
-    machine::CpuFeatures features {};                   ///< The target's features.
-    SpectreGuard spectre = SpectreGuard::Enabled;       ///< The guard.
+    Removal removal = Removal::None;                ///< Whether unused instructions are removed first.
+    Optimization optimization = Optimization::None; ///< Whether the passes run first.
+    machine::CpuFeatures features {};               ///< The target's features.
+    std::span<SelectionRow const> table =
+        SelectionTable;                           ///< The rows selected by: SelectionTable, or a test's.
+    SpectreGuard spectre = SpectreGuard::Enabled; ///< The guard.
     MemoryMinimums minimums = MemoryMinimums::Declared; ///< Whether selection is told the minimums.
     machine::OperatingSystemAbi abi = machine::OperatingSystemAbi::SystemV; ///< The host ABI.
     translation::testing::Options translation {};                           ///< How the function translates.
     /// Applied to the translated function before selection: what builds IR no translation emits.
     std::function<void(intermediate::Function&)> rewrite {};
+    /// The features selection lowers (machine::SelectionContext::lowered); none for x86-64's own,
+    /// moduleFeatures() of it. A SIMD test names simdLowered() (SimdLowering.hpp's simdSelection()).
+    std::optional<FeatureSet> lowered {};
 };
+
+/// The features whose opcode samples (translation::testing::everyCompiledOpcode()) every x86-64 test selects:
+/// moduleFeatures() of x86-64, SIMD and relaxed SIMD included since x86-64 lowers every operation of theirs
+/// (P5b Task 23).
+[[nodiscard]] constexpr FeatureSet sampledFeatures() noexcept
+{
+    return moduleFeatures(machine::Architecture::X64);
+}
 
 /// The x86-64 description of @p options.
 [[nodiscard]] inline machine::TargetDescription descriptionOf(SelectionOptions const& options) noexcept
@@ -116,18 +135,25 @@ struct Selected
     uint32_t codeIndex = 0;                                       ///< The function's code index.
 };
 
-/// Selects function @p options.translation.codeIndex of @p builder's module for @p options; the function
-/// must translate, select and pass the machine verifier.
-inline std::unique_ptr<Selected> selectOf(translation::testing::ModuleBuilder const& builder,
-                                          SelectionOptions const& options = {})
+/// Selects function @p options.translation.codeIndex of the module @p bytes encode for @p options; the
+/// function must translate, and what selection makes of it pass the machine verifier.
+/// @return The selected function; or the error selection refused it with.
+inline std::expected<std::unique_ptr<Selected>, CompileError> trySelectOf(
+    std::vector<std::byte> const& bytes, SelectionOptions const& options = {})
 {
     auto selected = std::make_unique<Selected>();
-    selected->translated = translation::testing::translateOf(builder, options.translation);
+    selected->translated = translation::testing::translateOf(bytes, options.translation);
     REQUIRE(selected->translated->function.has_value());
     auto target = X64Target::create(descriptionOf(options));
     REQUIRE(target.has_value());
     selected->target.emplace(std::move(*target));
-    auto const config = CompileConfig { descriptionOf(options), options.translation.mode, options.spectre };
+    auto const config =
+        CompileConfig { descriptionOf(options),
+                        options.translation.mode,
+                        options.spectre,
+                        {},
+                        options.translation.guardLayout ? BoundsMode::GuardPages : BoundsMode::Explicit,
+                        options.translation.guardLayout.value_or(runtime::MemoryLayout {}) };
     auto const cancellation = CompileCancellation {};
     auto const interruption = CancellationInterruption { cancellation };
     auto const& module = *selected->translated->module;
@@ -141,9 +167,11 @@ inline std::unique_ptr<Selected> selectOf(translation::testing::ModuleBuilder co
                                     .memory = selected->translated->memory,
                                     .memoryMinimumBytes = options.minimums == MemoryMinimums::Declared
                                                               ? std::span<uint64_t const> { minimums }
-                                                              : std::span<uint64_t const> {} };
+                                                              : std::span<uint64_t const> {},
+                                    .lowered = options.lowered };
     if (options.optimization == Optimization::Passes)
     {
+        auto const pageSizes = optimization::memoryPageSizeLog2sOf(module, selected->translated->memory);
         auto passContext =
             optimization::PassContext { .module = module,
                                         .config = config,
@@ -151,7 +179,8 @@ inline std::unique_ptr<Selected> selectOf(translation::testing::ModuleBuilder co
                                         .memory = selected->translated->memory,
                                         .verification = optimization::Verification::AfterEachPass,
                                         .codeIndex = options.translation.codeIndex,
-                                        .memoryMinimumBytes = minimums };
+                                        .memoryMinimumBytes = minimums,
+                                        .memoryPageSizeLog2s = pageSizes };
         auto const optimized =
             optimization::runPasses(*selected->translated->function, passContext, optimization::PassTable);
         REQUIRE(optimized.has_value());
@@ -176,9 +205,10 @@ inline std::unique_ptr<Selected> selectOf(translation::testing::ModuleBuilder co
                 function.remove(index);
         }
     }
-    auto selector = Selector { options.features, selected->target->conventions(), SelectionTable };
+    auto selector = Selector { options.features, selected->target->conventions(), options.table };
     auto function = selector.select(*selected->translated->function, context);
-    REQUIRE(function.has_value());
+    if (!function)
+        return std::unexpected { function.error() };
     auto const verified = machine::verifyMachineFunction(*function, *selected->target);
     INFO(selected->translated->text());
     REQUIRE(verified.has_value());
@@ -188,9 +218,44 @@ inline std::unique_ptr<Selected> selectOf(translation::testing::ModuleBuilder co
     return selected;
 }
 
-/// @p selected's function allocated, encoded and resolved, two functions and the trap exit bound as labels.
-/// @return The rows it encoded to, in order.
-[[nodiscard]] inline std::pmr::vector<TraceEntry> encodedOf(Selected& selected)
+/// Selects function @p options.translation.codeIndex of the module @p bytes encode for @p options; the
+/// function must translate, select and pass the machine verifier.
+inline std::unique_ptr<Selected> selectOf(std::vector<std::byte> const& bytes,
+                                          SelectionOptions const& options = {})
+{
+    auto selected = trySelectOf(bytes, options);
+    if (!selected)
+        UNSCOPED_INFO("refused: " << describe(selected.error()));
+    REQUIRE(selected.has_value());
+    return std::move(*selected);
+}
+
+/// Selects function @p options.translation.codeIndex of @p builder's module for @p options, as selectOf() of
+/// its bytes.
+inline std::unique_ptr<Selected> selectOf(translation::testing::ModuleBuilder const& builder,
+                                          SelectionOptions const& options = {})
+{
+    return selectOf(builder.build(), options);
+}
+
+/// What encodingOf() encoded: the rows in order, each with its offset, the fault sites recorded, the bytes,
+/// the frame descriptions with their records (the last range still open: its functionBytes 0), and the
+/// frame the allocator laid out, which they describe.
+struct Encoding
+{
+    std::pmr::vector<TraceEntry> trace;
+    std::vector<FaultSite> faultSites;
+    std::vector<uint8_t> bytes;
+    std::vector<FrameDescription> frames;
+    std::vector<UnwindRecord> unwindRecords;
+    machine::FrameLayout frame;
+    std::vector<machine::ReturnAddress> returnAddresses; ///< The safepoints' calls' (P5b Decision D16).
+};
+
+/// @p selected's function allocated, encoded and resolved, two functions and the trap exit bound as labels,
+/// its vector constants' pool after it.
+/// @return The rows it encoded to, in order, and its fault sites.
+[[nodiscard]] inline Encoding encodingOf(Selected& selected)
 {
     auto& memory = selected.translated->memory;
     auto& function = *selected.function;
@@ -204,16 +269,44 @@ inline std::unique_ptr<Selected> selectOf(translation::testing::ModuleBuilder co
     REQUIRE(frame.has_value());
     auto buffer = machine::CodeBuffer { memory };
     auto const functions = std::vector<machine::CodeLabel> { buffer.createLabel(), buffer.createLabel() };
-    auto const labels = machine::ModuleLabels { .functions = functions, .trapExit = buffer.createLabel() };
+    // The module's vector constants (P5b Decision D11), emitted after the function as the Compiler does.
+    auto constants = machine::VectorConstantPool { buffer, memory };
+    auto const labels = machine::ModuleLabels { .functions = functions,
+                                                .trapExit = buffer.createLabel(),
+                                                .vectorConstants = &constants };
     auto trace = std::pmr::vector<TraceEntry> { &memory };
-    auto const encoded = encodeFunction(
-        function, *frame, selected.target->conventions(), labels, buffer, neverInterrupted, &trace, memory);
+    auto const encoded = encodeFunction(function,
+                                        *frame,
+                                        selected.target->conventions(),
+                                        vectorEncodingFor(selected.target->description().features),
+                                        labels,
+                                        buffer,
+                                        neverInterrupted,
+                                        &trace,
+                                        memory);
     REQUIRE(encoded.has_value());
+    constants.emit();
     for (auto const label: functions)
         buffer.bind(label);
     buffer.bind(labels.trapExit);
     REQUIRE(buffer.resolve().has_value());
-    return trace;
+    return Encoding { .trace = std::move(trace),
+                      .faultSites =
+                          std::vector<FaultSite>(buffer.faultSites().begin(), buffer.faultSites().end()),
+                      .bytes = std::vector<uint8_t>(buffer.bytes().begin(), buffer.bytes().end()),
+                      .frames = std::vector<FrameDescription>(buffer.frames().begin(), buffer.frames().end()),
+                      .unwindRecords = std::vector<UnwindRecord>(buffer.unwindRecords().begin(),
+                                                                 buffer.unwindRecords().end()),
+                      .frame = *frame,
+                      .returnAddresses = std::vector<machine::ReturnAddress>(
+                          buffer.returnAddresses().begin(), buffer.returnAddresses().end()) };
+}
+
+/// @p selected's function allocated, encoded and resolved (encodingOf()).
+/// @return The rows it encoded to, in order.
+[[nodiscard]] inline std::pmr::vector<TraceEntry> encodedOf(Selected& selected)
+{
+    return encodingOf(selected).trace;
 }
 
 /// The name of machine opcode @p opcode: its encoding row's, or its pseudo-instruction's.

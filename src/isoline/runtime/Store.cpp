@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <expected>
 #include <limits>
@@ -35,10 +36,16 @@
 #include <isoline/runtime/Forwarders.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
+#include <isoline/runtime/SharedLinearMemory.hpp>
 #include <isoline/runtime/Trap.hpp>
+#include <isoline/runtime/TypedHostFunction.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/ValueCheck.hpp>
+#include <isoline/runtime/ValueCheckTables.hpp>
 #include <isoline/runtime/ValueWords.hpp>
+#include <isoline/runtime/WaiterTable.hpp>
+#include <isoline/runtime/Waiting.hpp>
 #include <isoline/validate/Subtyping.hpp>
 
 namespace isoline::runtime
@@ -67,6 +74,33 @@ namespace
     [[nodiscard]] constexpr uint64_t pageLimit(binary::MemoryType const& type) noexcept
     {
         return unitLimit(type.limits, binary::maxPages(type), binary::pageSize(type));
+    }
+
+    /// Whether @p memory provides what its code relies on: at least @p requirements' guard, and a reach
+    /// (its bytes plus its guard) of at least theirs. The reach is compared without the sum, so that an
+    /// allocator declaring a guard near 2^64 cannot wrap it below the requirement.
+    /// @param memory The memory, as its allocator handed it out.
+    /// @param requirements What its type requires under the store's layout.
+    /// @return Whether it does.
+    [[nodiscard]] bool provides(ILinearMemory const& memory, MemoryRequirements const& requirements) noexcept
+    {
+        auto const size = static_cast<uint64_t>(memory.bytes().size());
+        auto const guard = memory.guardBytes();
+        return guard >= requirements.guardBytes
+               && guard >= requirements.reachBytes - std::min(size, requirements.reachBytes);
+    }
+
+    /// Whether the shared memory @p memory reserves what a store relying on @p requirements would have
+    /// reserved for it (reservationBytes()): code that elides its index check needs the whole reservation.
+    /// @param memory The shared memory.
+    /// @param requirements What its type requires under the store's layout.
+    /// @return Whether it does.
+    [[nodiscard]] bool provides(SharedLinearMemory const& memory,
+                                MemoryRequirements const& requirements) noexcept
+    {
+        return memory.reservedBytes()
+               >= reservationBytes(sharedBoundsStrategyFor(requirements),
+                                   memory.effectiveMaximumPages() * binary::pageSize(memory.type()));
     }
 
     /// The most slots a table may reach.
@@ -102,12 +136,12 @@ namespace
         return added;
     }
 
-    /// Grows @p elements by @p delta slots holding @p fill (a null as its hierarchy's bottom), and charges
-    /// them to @p budget; leaves both unchanged on a refusal.
+    /// Grows @p elements by @p delta slots holding @p fill (Store::slotOf()), and charges them to @p budget;
+    /// leaves both unchanged on a refusal.
     /// @return Nothing, or why it was refused: TypeMaximum past @p limit, Limit past the budget,
     ///         HostMemory when allocation fails.
     [[nodiscard]] std::expected<void, Refusal> growElements(
-        std::vector<Ref>& elements, uint64_t delta, uint64_t limit, Ref fill, Budget budget)
+        std::vector<RefSlot>& elements, uint64_t delta, uint64_t limit, RefSlot fill, Budget budget)
     {
         return charge(elements.size(), delta, limit, budget)
             .and_then([&](uint64_t added) -> std::expected<void, Refusal> {
@@ -149,13 +183,6 @@ namespace
         return std::ranges::find(documented, refusal) != documented.end() ? refusal : Refusal::Embedder;
     }
 
-    /// Records @p refusal in @p slot unless the scope recorded one of its kind already.
-    void recordFirst(std::optional<Refusal>& slot, Refusal refusal) noexcept
-    {
-        if (!slot)
-            slot = refusal;
-    }
-
     /// The refusal to add a memory or a table of @p kind: a store limit as LimitExceeded of
     /// @p limit, every other refusal as an AllocationFailure.
     [[nodiscard]] AllocationError allocationError(Refusal refusal, ExternKind kind, Limit limit) noexcept
@@ -183,6 +210,14 @@ namespace
         return static_cast<uint32_t>(instances.size() - 1);
     }
 
+    /// @p environment, which a store parks through and takes its interrupter's wake from.
+    /// Precondition (checked): it is not null.
+    [[nodiscard]] IWaitEnvironment* checkedWaitEnvironment(IWaitEnvironment* environment) noexcept
+    {
+        ISOLINE_PRECONDITION(environment != nullptr);
+        return environment;
+    }
+
     /// @p memory's bytes as generated code reads them. Precondition (checked): @p memory is not null.
     [[nodiscard]] MemoryView viewOf(ILinearMemory* memory) noexcept
     {
@@ -192,9 +227,24 @@ namespace
     }
 
     /// @p elements as generated code reads them.
-    [[nodiscard]] TableView viewOf(std::vector<Ref>& elements) noexcept
+    [[nodiscard]] TableView viewOf(std::vector<RefSlot>& slots) noexcept
     {
-        return TableView { .data = elements.data(), .size = elements.size() };
+        return TableView { .data = slots.data(), .size = slots.size() };
+    }
+
+    /// The most invocations that may nest on @p context while it is current in a store limited by @p limits
+    /// (ExecutionContext::admitsInvocation()): the store's limit, and the stack's own cap where it has one.
+    [[nodiscard]] uint32_t nestingLimitOf(StoreLimits const& limits, ExecutionContext const& context) noexcept
+    {
+        return std::min(limits.maxNestedInvocations,
+                        context.nestingCap().value_or(limits.maxNestedInvocations));
+    }
+
+    /// @p memory, which must be one (Require): a shared memory instance's, read before it is moved in.
+    [[nodiscard]] SharedLinearMemory const& requireShared(std::shared_ptr<SharedLinearMemory> const& memory)
+    {
+        Require(memory != nullptr);
+        return *memory;
     }
 
     /// @p memory, which StoreServices::heapMemory must name: a store has a heap whatever its collector.
@@ -220,10 +270,12 @@ namespace
 MemoryInstance::MemoryInstance(binary::MemoryType type, std::unique_ptr<ILinearMemory> memory):
     type { type }, _memory { std::move(memory) }, _view { viewOf(_memory.get()) }
 {
+    Require(type.sharing == binary::Sharing::Unshared);
 }
 
 std::expected<void, Refusal> MemoryInstance::grow(uint64_t newBytes) noexcept
 {
+    ISOLINE_PRECONDITION(_memory != nullptr);
     auto const before = _view;
     auto grown = _memory->grow(GrowRequest { .newBytes = newBytes });
     _view = viewOf(_memory.get());
@@ -238,13 +290,13 @@ std::expected<void, Refusal> MemoryInstance::grow(uint64_t newBytes) noexcept
     return grown;
 }
 
-TableInstance::TableInstance(binary::TableType type, std::vector<Ref> elements) noexcept:
-    type { type }, _elements { std::move(elements) }, _view { viewOf(_elements) }
+TableInstance::TableInstance(binary::TableType type, std::vector<RefSlot> slots) noexcept:
+    type { type }, _slots { std::move(slots) }, _view { viewOf(_slots) }
 {
 }
 
 TableInstance::TableInstance(TableInstance&& other) noexcept:
-    type { other.type }, _elements { std::move(other._elements) }, _view { viewOf(_elements) }
+    type { other.type }, _slots { std::move(other._slots) }, _view { viewOf(_slots) }
 {
     other.refreshView();
 }
@@ -252,34 +304,69 @@ TableInstance::TableInstance(TableInstance&& other) noexcept:
 TableInstance& TableInstance::operator=(TableInstance&& other) noexcept
 {
     type = other.type;
-    _elements = std::move(other._elements);
+    _slots = std::move(other._slots);
     refreshView();
     other.refreshView();
     return *this;
 }
 
+Ref TableInstance::element(std::size_t index) const noexcept
+{
+    ISOLINE_PRECONDITION(index < _slots.size());
+    return _slots[index].ref();
+}
+
 void TableInstance::refreshView() noexcept
 {
-    _view = viewOf(_elements);
+    _view = viewOf(_slots);
+}
+
+MemoryInstance::MemoryInstance(std::shared_ptr<SharedLinearMemory> memory, uint64_t chargedBytes):
+    type { requireShared(memory).type() }, _shared { std::move(memory) }, _sharedCharge { chargedBytes }
+{
 }
 
 Store::Store(StoreLimits limits, StoreServices services):
     _allocator { &services.allocator },
-    _requiredGuardBytes { services.requiredGuardBytes },
+    _guardPageLayout { services.guardPageLayout },
+    _sharedAllocator { services.sharedAllocator },
+    _sharedMemoryOptions { services.sharedMemoryOptions },
     _pollObserver { services.pollObserver },
     _roundingMode { services.roundingMode },
-    _interrupter { std::make_shared<Interrupter>() },
+    _waitEnvironment { checkedWaitEnvironment(services.waitEnvironment) },
+    _waitPolicy { services.waitPolicy },
+    _interrupter { std::make_shared<Interrupter>(_waitEnvironment->interruptWake()) },
     _interrupt { _interrupter.get() },
     _limits { limits },
     _heap { requireHeapMemory(services.heapMemory), checkedGcHeapBytes() },
     _collector { requireCollectorFactory(services.collector)() },
-    _growthRecord {},
-    _dispatchRows { services.dispatchRows }
+    _dispatchRows { std::move(services.dispatchRows) },
+    _threadContext { *this },
+    _context { &_threadContext }
 {
-    Require(_roundingMode != nullptr);
+    Require(_roundingMode != nullptr && _sharedAllocator != nullptr);
     Require(_collector != nullptr);
     // A host root's slot index has 20 bits (D9).
     Require(_limits.maxHostRoots <= MaxHostRoots);
+    Require(!services.guardPageLayout.has_value() || isWellFormed(*services.guardPageLayout));
+    _threadContext._use = ExecutionContext::Use::Current;
+    _threadContext._nestingLimit = nestingLimitOf(_limits, _threadContext);
+}
+
+std::expected<WaitOutcome, Trap> Store::atomicWait(SharedLinearMemory const& memory,
+                                                   uint64_t address,
+                                                   ExpectedValue expected,
+                                                   int64_t timeoutNanoseconds) const noexcept
+{
+    if (_waitPolicy == WaitPolicy::Trap)
+        return trap(TrapCode::WaitNotAllowed);
+    return memory.waiters().wait(address,
+                                 expected,
+                                 timeoutNanoseconds,
+                                 WaitContext { .waiter = _waitEnvironment->waiter(),
+                                               .clock = _waitEnvironment->clock(),
+                                               .interrupter = *_interrupt,
+                                               .maxWaiters = memory.options().maxWaiters });
 }
 
 uint64_t Store::checkedGcHeapBytes() const noexcept
@@ -481,11 +568,13 @@ TypeId Store::typeCount() const noexcept
     return static_cast<TypeId>(_types.size());
 }
 
-std::expected<FuncAddr, LimitExceeded> Store::addHostFunction(binary::FuncType type,
-                                                              std::shared_ptr<IHostFunction> function)
+std::expected<FuncAddr, AllocationError> Store::addHostFunction(binary::FuncType type,
+                                                                std::shared_ptr<IHostFunction> function)
 {
     requireUnobserved();
     Require(function != nullptr);
+    if (auto room = reserveFunctions(1); !room)
+        return std::unexpected { room.error() };
     auto const ofItsOwn = binary::SubType { .composite = std::move(type) };
     auto const typeId = internRecursionGroup(std::span(&ofItsOwn, 1));
     if (!typeId)
@@ -501,42 +590,59 @@ FuncAddr Store::addModuleFunction(TypeId typeId, uint32_t moduleInstance, uint32
         .typeId = typeId, .moduleInstance = moduleInstance, .codeIndex = codeIndex, .host = {} });
 }
 
+std::expected<void, AllocationError> Store::reserveFunctions(uint64_t count) noexcept
+{
+    requireUnobserved();
+    // The store holds maxFunctionInstances at most, so the difference does not wrap.
+    if (count > _limits.maxFunctionInstances - used(Limit::Functions))
+        return std::unexpected { LimitExceeded { .limit = Limit::Functions } };
+    if (!_dispatchRows)
+        return {};
+    // Within maxFunctionInstances, a uint32_t.
+    return _dispatchRows->commit(static_cast<uint32_t>(used(Limit::Functions) + count))
+        .transform_error([](Refusal reason) {
+            return AllocationError { AllocationFailure { .kind = binary::ExternKind::Func,
+                                                         .reason = reason } };
+        });
+}
+
 FuncAddr Store::addFunction(FunctionInstance function)
 {
     requireUnobserved();
-    if (_dispatchRows == DispatchRows::Omitted)
+    Require(_functions.size() < _limits.maxFunctionInstances);
+    ++_callableGeneration;
+    if (!_dispatchRows)
         return append(_functions, std::move(function));
-    // The chunk comes first, so that running out of memory for it adds no function without a row.
-    auto const rows = _dispatchView.rows;
-    if (rows / DispatchChunkRows == _dispatchChunks.size())
-    {
-        _dispatchChunkRows.reserve(_dispatchChunks.size() + 1);
-        _dispatchChunks.push_back(std::make_unique<std::array<FunctionDispatch, DispatchChunkRows>>());
-        _dispatchChunkRows.push_back(_dispatchChunks.back()->data());
-        _dispatchView.chunks = _dispatchChunkRows.data();
-    }
+    Require(_functions.size() < _dispatchRows->committed());
     auto const typeId = function.typeId;
+    // A typed leaf host function's row holds its record, whose thunk compiled code calls natively
+    // (docs/design/typed-host-functions.md); every other host function's, and a module function's, holds
+    // none.
+    // A context callable's record is tagged in its low bit (TypedHostContextTag), which the adapter tests.
+    auto const* const typed = function.host ? function.host->typedRecord(type(typeId)) : nullptr;
+    auto const tag = typed != nullptr && typed->kind == TypedHostKind::Context ? TypedHostContextTag : 0;
+    void const* const context = reinterpret_cast<void const*>(reinterpret_cast<std::uintptr_t>(typed) | tag);
     auto const address = append(_functions, std::move(function));
-    _dispatchChunkRows[address / DispatchChunkRows][address % DispatchChunkRows] =
-        FunctionDispatch { .code = nullptr, .context = nullptr, .typeId = typeId };
-    _dispatchView.rows = address + 1;
+    // The row's page is committed and zeroed, its object begun here.
+    std::construct_at(
+        _dispatchRows->rows() + address,
+        FunctionDispatch {
+            .code = nullptr, .context = context, .typeId = typeId, .address = address, .tailCode = nullptr });
     return address;
 }
 
-void Store::bindDispatch(FuncAddr address,
-                         uint32_t moduleInstance,
-                         void const* code,
-                         void const* context) noexcept
+void Store::bindDispatch(FuncAddr address, uint32_t moduleInstance, DispatchTargets const& targets) noexcept
 {
     requireUnobserved();
-    ISOLINE_PRECONDITION(_dispatchRows == DispatchRows::Kept);
-    ISOLINE_PRECONDITION(address < _dispatchView.rows);
+    ISOLINE_PRECONDITION(_dispatchRows.has_value());
+    ISOLINE_PRECONDITION(address < _functions.size());
     auto const& functions = _functions;
     ISOLINE_PRECONDITION(!functions[address].isHost());
     ISOLINE_PRECONDITION(functions[address].moduleInstance == moduleInstance);
-    auto& row = _dispatchChunkRows[address / DispatchChunkRows][address % DispatchChunkRows];
-    row.code = code;
-    row.context = context;
+    auto& row = _dispatchRows->rows()[address];
+    row.code = targets.code;
+    row.tailCode = targets.tailCode;
+    row.context = targets.context;
 }
 
 std::expected<TableAddr, AllocationError> Store::addTable(binary::TableType type, Ref init)
@@ -544,7 +650,7 @@ std::expected<TableAddr, AllocationError> Store::addTable(binary::TableType type
     requireUnobserved();
     if (_tables.size() >= _limits.maxTables)
         return std::unexpected { LimitExceeded { .limit = Limit::Tables } };
-    auto elements = std::vector<Ref> {};
+    auto elements = std::vector<RefSlot> {};
     // Charged to a copy of the total, committed once the table is recorded, so that an append that
     // throws leaves no charge behind.
     auto total = _tableElements;
@@ -552,7 +658,7 @@ std::expected<TableAddr, AllocationError> Store::addTable(binary::TableType type
     return growElements(elements,
                         type.limits.min,
                         slotLimit(type),
-                        normalizedNull(init, StoreKinds { this }),
+                        slotOf(init),
                         Budget { .total = total, .limit = _limits.maxTableElements, .unitCost = 1 })
         .transform_error(
             [](Refusal refusal) { return allocationError(refusal, ExternKind::Table, Limit::TableElements); })
@@ -563,12 +669,23 @@ std::expected<TableAddr, AllocationError> Store::addTable(binary::TableType type
         });
 }
 
-std::expected<MemAddr, AllocationError> Store::addMemory(binary::MemoryType type)
+RefSlot Store::slotOf(Ref const& reference) const noexcept
+{
+    auto const stored = storedFormOf(reference, StoreKinds { this });
+    if (stored.kind != RefKind::Func || !_dispatchRows)
+        return RefSlot { wordOf(stored), nullptr };
+    ISOLINE_PRECONDITION(stored.address < _functions.size());
+    return RefSlot { wordOf(stored), _dispatchRows->rows() + stored.address };
+}
+
+std::expected<MemAddr, AllocationError> Store::addMemory(binary::MemoryType type, uint64_t reservedBytes)
 {
     requireUnobserved();
     Require(type.pageSizeLog2 < binary::PageSizeLog2Limit);
     if (_memories.size() >= _limits.maxMemories)
         return std::unexpected { LimitExceeded { .limit = Limit::Memories } };
+    if (type.sharing == binary::Sharing::Shared)
+        return addSharedMemory(type, reservedBytes);
     auto const pageBytes = binary::pageSize(type);
     auto const pages = pageLimit(type);
     auto const initialBytes =
@@ -580,12 +697,14 @@ std::expected<MemAddr, AllocationError> Store::addMemory(binary::MemoryType type
         return std::unexpected { allocationError(
             initialBytes.error(), ExternKind::Memory, Limit::MemoryBytes) };
     // pages * pageBytes fits a u64 (pageLimit), and the store's limit caps every memory together.
+    auto const requirements = memoryRequirementsFor(_guardPageLayout, type);
     auto const request = MemoryRequest {
         .type = type,
         .initialBytes = *initialBytes,
         .maximumBytes = std::min(pages, _limits.maxMemoryBytes / pageBytes) * pageBytes,
-        .requiredGuardBytes = _requiredGuardBytes,
+        .requiredGuardBytes = requirements.guardBytes,
         .requiredTailBytes = requiredTailBytesOf(*initialBytes),
+        .requiredReachBytes = requirements.reachBytes,
     };
     return _allocator->allocate(request)
         .transform_error([](Refusal refusal) { return embedderRefusal(refusal, AllocationRefusals); })
@@ -594,7 +713,7 @@ std::expected<MemAddr, AllocationError> Store::addMemory(binary::MemoryType type
             // The allocator's contract, not the guest's: a memory, of the size asked for.
             Require(memory != nullptr);
             Require(std::as_const(*memory).bytes().size() == request.initialBytes);
-            if (memory->guardBytes() < request.requiredGuardBytes)
+            if (!provides(*memory, requirements))
                 return std::unexpected { Refusal::Guard };
             // The tail, readable or guarded, that a speculative access past a small memory's end reads.
             if (!keepsItsTail(*memory))
@@ -609,6 +728,43 @@ std::expected<MemAddr, AllocationError> Store::addMemory(binary::MemoryType type
             _memoryBytes += request.initialBytes;
             return address;
         });
+}
+
+std::expected<MemAddr, AllocationError> Store::addSharedMemory(binary::MemoryType const& type,
+                                                               uint64_t reservedBytes)
+{
+    // What is left of the budget, less what the caller's later memories need, which the clamp leaves them.
+    auto const left = _limits.maxMemoryBytes - _memoryBytes;
+    return SharedLinearMemory::create(type,
+                                      left - std::min(left, reservedBytes),
+                                      sharedBoundsStrategyFor(memoryRequirementsFor(_guardPageLayout, type)),
+                                      _sharedMemoryOptions,
+                                      *_sharedAllocator)
+        .transform_error(
+            [](Refusal refusal) { return allocationError(refusal, ExternKind::Memory, Limit::MemoryBytes); })
+        .transform([&](std::shared_ptr<SharedLinearMemory> memory) {
+            // Charged once, at its effective maximum (D4): its grows, from any store, charge nothing.
+            auto const charged = memory->effectiveMaximumPages() * binary::pageSize(type);
+            auto const clamp = memory->maximumClamp();
+            // Recorded first and charged after, so that an append that throws leaves no charge behind.
+            auto const address = append(_memories, MemoryInstance { std::move(memory), charged });
+            _memoryBytes += charged;
+            _context->_growthRecord.recordSharedMaximum(clamp);
+            return address;
+        });
+}
+
+std::expected<MemAddr, AllocationError> Store::importSharedMemory(std::shared_ptr<SharedLinearMemory> memory)
+{
+    requireUnobserved();
+    Require(memory != nullptr);
+    if (_memories.size() >= _limits.maxMemories)
+        return std::unexpected { LimitExceeded { .limit = Limit::Memories } };
+    // This store's executors keep to their own strategy, so the memory's reservation must cover what that
+    // strategy would have reserved: a guard-page store cannot elide its index check on a shorter reservation.
+    if (!provides(*memory, memoryRequirementsFor(_guardPageLayout, memory->type())))
+        return std::unexpected { AllocationFailure { .kind = ExternKind::Memory, .reason = Refusal::Guard } };
+    return append(_memories, MemoryInstance { std::move(memory), 0 });
 }
 
 GlobalAddr Store::addGlobal(binary::GlobalType type, Value value)
@@ -627,6 +783,7 @@ std::expected<TagAddr, LimitExceeded> Store::addTag(TypeId typeId)
     Require(typeId < _types.size());
     if (_tags.size() >= _limits.maxTags)
         return std::unexpected { LimitExceeded { .limit = Limit::Tags } };
+    ++_callableGeneration;
     return append(_tags, TagInstance { .typeId = typeId });
 }
 
@@ -646,7 +803,9 @@ std::expected<ExnAddr, Trap> Store::addException(TagAddr tag, std::vector<Value>
         return std::unexpected { stressed.error() };
     if (!exceptionFits(payload.size()))
     {
-        // A host function's locals are no roots: under one, the caps hold as they are.
+        // A host function's locals are no roots: under one, the caps hold as they are. Compiled frames are
+        // walked on every stack, from each waiting invocation's parked exit frame (execution::CompiledRoots;
+        // P12 D6, #238).
         if (_hostCalls == 0)
         {
             if (auto const collected =
@@ -839,7 +998,7 @@ class Store::Collection
             for (auto& table: store._tables)
             {
                 if (validate::topOf(table.type.element.heap, context) != binary::AbstractHeapType::Func
-                    && visitor.visitCells(RootEncoding::RefCell, table.elements()) == RootWalk::Stop)
+                    && visitor.visitCells(RootEncoding::TableSlot, table.slots()) == RootWalk::Stop)
                     return RootWalk::Stop;
             }
             // A dropped segment is nullopt; the kept ones are as long as their module's bytes, whatever their
@@ -881,7 +1040,7 @@ class Store::Collection
 
         [[nodiscard]] std::expected<void, garbagecollection::CollectionStop> poll() override
         {
-            if (_store->_invocationDepth == 0 && !_store->isInvocationHeld())
+            if (_store->invocationDepth() == 0 && !_store->isInvocationHeld())
                 return {};
             auto polled = _store->poll(PollSite::Collection);
             if (polled)
@@ -937,7 +1096,7 @@ std::expected<void, Trap> Store::completePausedCollection(garbagecollection::Pol
         return {};
     requireUnobserved();
     auto collection = Collection { *this, {}, 0 };
-    auto const resumed = _collector->resume(collection.context(), mode);
+    auto const resumed = _collector->resumeCollection(collection.context(), mode);
     if (resumed)
         recordCompletedCollection(_pausedCause);
     return collection.outcome(resumed);
@@ -997,7 +1156,7 @@ std::expected<garbagecollection::HeapOffset, Trap> Store::reserveObject(uint64_t
     requireUnobserved();
     Require(!isCollectionPaused());
     // Outside an invocation (a host's allocation) there is no budget to poll against, as at a collection.
-    if (_invocationDepth != 0 || isInvocationHeld())
+    if (invocationDepth() != 0 || isInvocationHeld())
     {
         if (auto const polled = poll(PollSite::Allocation, bytes); !polled)
             return std::unexpected { polled.error() };
@@ -1143,6 +1302,7 @@ std::expected<void, LimitExceeded> Store::checkInstanceDemand(InstanceDemand con
         { .limit = Limit::Instances, .demand = 1 },
         { .limit = Limit::Types, .demand = demand.typeUnits },
         { .limit = Limit::Tags, .demand = demand.tags },
+        { .limit = Limit::Functions, .demand = demand.functions },
     });
     for (auto const& claim: claims)
     {
@@ -1151,6 +1311,15 @@ std::expected<void, LimitExceeded> Store::checkInstanceDemand(InstanceDemand con
             return std::unexpected { LimitExceeded { .limit = claim.limit } };
     }
     return {};
+}
+
+bool Store::providesGuardPageLayout(MemAddr address, binary::MemoryType const& type) const noexcept
+{
+    auto const& instance = memory(address);
+    auto const requirements = memoryRequirementsFor(_guardPageLayout, type);
+    if (auto const& shared = instance.shared(); shared != nullptr)
+        return provides(*shared, requirements);
+    return provides(instance.storage(), requirements);
 }
 
 uint64_t Store::used(Limit limit) const noexcept
@@ -1167,7 +1336,7 @@ uint64_t Store::used(Limit limit) const noexcept
         { .limit = Limit::StackValues,
           .held = [](Store const& store) noexcept -> uint64_t { return store._chargedStackValues; } },
         { .limit = Limit::NestedInvocations,
-          .held = [](Store const& store) noexcept -> uint64_t { return store._invocationDepth; } },
+          .held = [](Store const& store) noexcept -> uint64_t { return store._context->_invocationDepth; } },
         { .limit = Limit::MemoryBytes,
           .held = [](Store const& store) noexcept -> uint64_t { return store._memoryBytes; } },
         { .limit = Limit::TableElements,
@@ -1188,6 +1357,8 @@ uint64_t Store::used(Limit limit) const noexcept
           .held = [](Store const& store) noexcept -> uint64_t { return store._tags.size(); } },
         { .limit = Limit::Steps,
           .held = [](Store const& store) noexcept -> uint64_t { return store._steps; } },
+        { .limit = Limit::Functions,
+          .held = [](Store const& store) noexcept -> uint64_t { return store._functions.size(); } },
         // The GC heap is charged by its own reservations (garbagecollection::Heap), never by a claim.
         { .limit = Limit::GcHeapBytes, .held = [](Store const&) noexcept -> uint64_t { return 0; } },
         // The host's roots are counted by the root table (D9), never by a claim.
@@ -1200,28 +1371,57 @@ uint64_t Store::used(Limit limit) const noexcept
 
 Store::~Store()
 {
+    // A store is destroyed on the thread's own stack, never on a fiber's (P12 D6), and with no invocation
+    // suspended on one: a fiber's context the store does not run on still counts.
+    ISOLINE_PRECONDITION(_context == &_threadContext);
+    ISOLINE_PRECONDITION(_contextsAway == 0);
     ISOLINE_PRECONDITION(!isInvocationHeld());
+    _threadContext._use = ExecutionContext::Use::Idle;
 }
 
 void Store::abandonHeldInvocations() noexcept
 {
     // A store destroyed while a call runs is a programmer error, never a silent abandon.
-    ISOLINE_PRECONDITION(_invocationDepth == 0);
-    _heldDepth.reset();
+    ISOLINE_PRECONDITION(_context == &_threadContext);
+    ISOLINE_PRECONDITION(_threadContext._invocationDepth == 0);
+    _threadContext._heldDepth.reset();
     _stepsHeld = StepsHeld::No;
+}
+
+ExecutionContext& Store::switchExecutionContext(ExecutionContext& next) noexcept
+{
+    requireUnobserved();
+    // A fiber switches only in a host call, which settled the budget (P12 D6): an unsettled one would leave
+    // the lent counts of one stack's generated code to another's.
+    ISOLINE_PRECONDITION(_frameAdmission.budget == BudgetState::Settled);
+    ISOLINE_PRECONDITION(next._store == this);
+    ISOLINE_PRECONDITION(next._use == ExecutionContext::Use::Idle);
+    // A fiber resumed inside a guest call charges the running host entry's budget, as each of its new
+    // invocations does (InvocationScope::enter()): never a finished entry's, nor none.
+    ISOLINE_PRECONDITION(&next == &_threadContext || next._invocationDepth == 0 || isStepBudgetRunning());
+    auto& previous = *_context;
+    if (previous.hasInvocations())
+        ++_contextsAway;
+    if (next.hasInvocations())
+        --_contextsAway;
+    previous._use = ExecutionContext::Use::Idle;
+    next._use = ExecutionContext::Use::Current;
+    next._nestingLimit = nestingLimitOf(_limits, next);
+    _context = &next;
+    return previous;
 }
 
 std::expected<void, Trap> Store::poll(PollSite site, uint64_t bytes) noexcept
 {
     requireUnobserved();
-    ISOLINE_PRECONDITION(_invocationDepth > 0 || isInvocationHeld());
-    ISOLINE_PRECONDITION(_budgetState == BudgetState::Settled);
+    ISOLINE_PRECONDITION(_context->_invocationDepth > 0 || isInvocationHeld());
+    ISOLINE_PRECONDITION(_frameAdmission.budget == BudgetState::Settled);
     if (_pollObserver != nullptr)
     {
         // The observer must not change the store (IPollObserver), as at poll().
-        _pollObservation = PollObservation::Observing;
+        _frameAdmission.observation = PollObservation::Observing;
         _pollObserver->onPoll(site);
-        _pollObservation = PollObservation::Idle;
+        _frameAdmission.observation = PollObservation::Idle;
     }
     if (_interrupt->state() == InterruptState::Interrupted)
         return trap(TrapCode::Interrupted);
@@ -1235,6 +1435,11 @@ std::expected<void, Trap> Store::poll(PollSite site, uint64_t bytes) noexcept
 uint32_t Store::hostCallsInProgress() const noexcept
 {
     return _hostCalls;
+}
+
+std::size_t Store::exceptionRootHolders() const noexcept
+{
+    return _rootSources.size();
 }
 
 std::size_t Store::moduleInstanceCount() const noexcept
@@ -1257,26 +1462,16 @@ std::size_t Store::tableCount() const noexcept
     return _tables.size();
 }
 
-std::size_t Store::tagCount() const noexcept
-{
-    return _tags.size();
-}
-
 void Store::releaseTrailing(TableAddr firstTable, MemAddr firstMemory) noexcept
 {
     requireUnobserved();
     ISOLINE_PRECONDITION(firstTable <= _tables.size() && firstMemory <= _memories.size());
     for (auto const address: std::views::iota(firstTable, static_cast<TableAddr>(_tables.size())))
-        _tableElements -= _tables[address].elements().size();
+        _tableElements -= _tables[address].size();
     _tables.truncate(firstTable);
     for (auto const address: std::views::iota(firstMemory, static_cast<MemAddr>(_memories.size())))
-        _memoryBytes -= _memories[address].bytes().size();
+        _memoryBytes -= _memories[address].chargedBytes();
     _memories.truncate(firstMemory);
-}
-
-GrowthRecord const& Store::growthRecord() const noexcept
-{
-    return _growthRecord;
 }
 
 TableInstance const& Store::table(TableAddr address) const
@@ -1312,11 +1507,11 @@ ForwarderBinding Store::bindForwarder(uint32_t instance, uint32_t function)
     auto const forwarder = forwarderOf(*owner.module, bound.codeIndex);
     if (!forwarder)
         return ForwarderBinding::NotForwarder;
-    auto const& elements = table(owner.tables[forwarder->table]).elements();
-    if (forwarder->element >= elements.size() || elements[forwarder->element].kind == RefKind::Null)
+    auto const& forwarded = table(owner.tables[forwarder->table]);
+    if (forwarder->element >= forwarded.size() || forwarded.element(forwarder->element).kind == RefKind::Null)
         return ForwarderBinding::Unfilled;
     // The check call_indirect makes, and the import's own: the function stays of the type it was bound at.
-    auto const target = elements[forwarder->element].address;
+    auto const target = forwarded.element(forwarder->element).address;
     auto const typeId = this->function(target).typeId;
     if (typeId != owner.types[forwarder->typeIndex] || typeId != bound.typeId)
         return ForwarderBinding::TypeMismatch;
@@ -1328,6 +1523,13 @@ std::expected<uint64_t, Refusal> Store::growMemory(MemAddr address, uint64_t del
 {
     requireUnobserved();
     auto& instance = memory(address);
+    if (auto const& shared = instance.shared(); shared != nullptr)
+    {
+        auto const grown = shared->grow(deltaPages);
+        if (!grown)
+            _context->_growthRecord.recordMemory(grown.error());
+        return grown;
+    }
     auto const pageBytes = binary::pageSize(instance.type);
     auto const oldPages = uint64_t { instance.bytes().size() / pageBytes };
     // Growing by nothing always succeeds and changes nothing, so neither the storage nor the embedder
@@ -1349,7 +1551,11 @@ std::expected<uint64_t, Refusal> Store::growMemory(MemAddr address, uint64_t del
                     });
             });
     if (!grown)
-        recordFirst(_growthRecord.memory, grown.error());
+        _context->_growthRecord.recordMemory(grown.error());
+    else
+        // The memory's contract, not the guest's (ILinearMemory::guardBytes()): what the code relies on
+        // must hold after every grow. Checked after the fact, since a grown memory cannot shrink back.
+        Require(provides(*instance._memory, memoryRequirementsFor(_guardPageLayout, instance.type)));
     return grown;
 }
 
@@ -1362,37 +1568,60 @@ std::expected<uint64_t, Refusal> Store::growTable(TableAddr address, uint64_t de
 {
     requireUnobserved();
     auto& instance = table(address);
-    auto const oldSize = uint64_t { instance.elements().size() };
+    auto const oldSize = uint64_t { instance.size() };
     auto const grown =
-        growElements(instance._elements,
+        growElements(instance._slots,
                      delta,
                      slotLimit(instance.type),
-                     normalizedNull(init, StoreKinds { this }),
+                     slotOf(init),
                      Budget { .total = _tableElements, .limit = _limits.maxTableElements, .unitCost = 1 })
             .transform([oldSize] { return oldSize; });
     // A refused grow leaves the slots as they were; the view is refreshed whatever the outcome, from
     // where they are.
     instance.refreshView();
     if (!grown)
-        recordFirst(_growthRecord.table, grown.error());
+        _context->_growthRecord.recordTable(grown.error());
     return grown;
 }
 
-InvocationScope::InvocationScope(Store& store) noexcept:
-    _store { &store }, _floatEnvironment { *store._roundingMode }
+// uncovered-begin(frame-refused)
+void Store::refuseFrame() const noexcept
 {
+    requireUnobserved();
+    ISOLINE_PRECONDITION(_frameAdmission.budget == BudgetState::Settled);
+    // Not reached: FrameAdmission's word is zero exactly when both states are.
+    std::abort();
+}
+// uncovered-end(frame-refused)
+
+// The current context is loaded once. The floating-point scope pins on every context: on a fiber's, the host
+// code running there may have changed the environment since the switch onto it pinned it. The pin comes last,
+// so that nothing is left to do after its call.
+InvocationScope::InvocationScope(Store& store) noexcept:
+    _store { &store }, _context { &enter() }, _floatEnvironment { *store._roundingMode }
+{
+}
+
+inline ExecutionContext& InvocationScope::enter() noexcept
+{
+    auto& context = *_store->_context;
     // Invoking re-enters the guest, which may grow a memory: never from a poll observer.
     _store->requireUnobserved();
-    ISOLINE_PRECONDITION(_store->checkInvocationNesting().has_value());
-    // The outermost invocation's budget is fresh, unless a held one (SharedInvocationScope) began it;
-    // nested ones share it.
-    if (_store->_invocationDepth == 0 && !_store->isStepBudgetHeld())
+    ISOLINE_PRECONDITION(context.admitsInvocation());
+    // The outermost invocation on the thread's own stack starts a fresh budget, unless a held one
+    // (SharedInvocationScope) began it; nested ones share it. A fiber's invocations charge the budget of the
+    // host entry that resumed the fiber, which must be running (P12 D6).
+    if (&context != &_store->_threadContext)
+        ISOLINE_PRECONDITION(_store->isStepBudgetRunning());
+    else if (context._invocationDepth == 0 && !_store->isStepBudgetHeld())
         _store->_steps = 0;
-    ++_store->_invocationDepth;
+    ++context._invocationDepth;
+    return context;
 }
 
 SharedInvocationScope::SharedInvocationScope(SharedInvocationScope&& other) noexcept:
     _store { other._store },
+    _context { other._context },
     _role { std::exchange(other._role, Role::Joins) },
     _depth { other._depth },
     _outerDepth { other._outerDepth },
@@ -1407,17 +1636,19 @@ void SharedInvocationScope::abandon() noexcept
 
 GrowthRecord const& SharedInvocationScope::refusedGrowth() const noexcept
 {
-    return _store->_growthRecord;
+    return _context->_growthRecord;
 }
 
-HostCallScope::HostCallScope(Store& store) noexcept: _store { &store }
+HostCallScope::HostCallScope(Store& store, HostOrigin origin) noexcept: _store { &store }, _origin { origin }
 {
-    ++_store->_hostCalls;
+    if (_origin == HostOrigin::Embedder)
+        ++_store->_hostCalls;
 }
 
 HostCallScope::~HostCallScope()
 {
-    --_store->_hostCalls;
+    if (_origin == HostOrigin::Embedder)
+        --_store->_hostCalls;
     establishFloatDefaults(*_store->_roundingMode);
 }
 

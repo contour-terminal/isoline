@@ -87,7 +87,7 @@ dispatchBase:
     operation##Name:                                                                       \
         ISOLINE_INTERPRETER_THREADED_MARK(                                                 \
             static_cast<std::underlying_type_t<OperationId>>(OperationId::Name));          \
-    flow = placedOperation<OperationId::Name>(state);                                      \
+    flow = placedOperation<OperationId::Name, &OperationFamilyRow::inThreaded>(state);     \
     ISOLINE_INTERPRETER_THREADED_NEXT;
 #include <isoline/interpreter/Operations.def>
 #undef ISOLINE_INTERPRETER_OPERATION

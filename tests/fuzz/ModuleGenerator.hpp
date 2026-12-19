@@ -34,7 +34,72 @@ enum class NanPolicy : uint8_t
 /// compares exactly.
 inline constexpr auto NanCanonicalizationInstructions = uint32_t { 7 };
 
-/// The caps on what generateModule() builds, and what its bodies do with NaNs.
+/// How often a generated memory access lies at an edge: of its memory, of the 32-bit address space, or of the
+/// guard pages after a memory (spec §7).
+enum class AccessEdges : uint8_t
+{
+    /// Mostly within memory's first page, now and then at its end, so that most calls do not trap at once:
+    /// what every committed input generates with.
+    Rare,
+    /// Half of the addresses an edge seed: the last in-bounds index (bytes − size), one straddling the end,
+    /// the end (bytes), the top of the address space (2^32 − 1, or 2^64 − 1), and an i32 wrapped from an
+    /// i64 whose upper word is not zero; and a quarter of the static offsets the guard's: guard − size and
+    /// guard, for each published layout's guard (runtime::MemoryLayoutTable). What guard-page code is fuzzed
+    /// with.
+    Biased,
+};
+
+/// What operands a generated module gives a relaxed SIMD operator (P5b Decision D14).
+enum class RelaxedOperands : uint8_t
+{
+    /// Any: what each choice computes may differ (numerics/RelaxedResults.hpp). Lane 2 compares them exactly,
+    /// the reference following the choice of the lowering compared (RelaxedChoicePolicy).
+    Any,
+    /// Only operands on which every choice computes the same (RelaxedConditioning): for a participant whose
+    /// choices are not Isoline's, the Wasmtime oracle's.
+    Unambiguous,
+};
+
+/// The features every generated module validates under: WebAssembly 3.0 without GC, whose modules the
+/// generator writes from P20 Task 14 on, and the proposals Isoline runs beyond it whose instructions or
+/// types a module states: wide arithmetic and custom page sizes.
+inline constexpr auto GeneratorFeatures = FeatureSet::wasm3()
+                                              .without(Feature::GarbageCollection)
+                                              .with(Feature::WideArithmetic)
+                                              .with(Feature::CustomPageSizes);
+
+/// GeneratorFeatures but every feature @p table does not yet compile (Deferred, Intermediate or Staged): what
+/// GeneratorMode::Compiled draws from under a compiler feature table.
+/// @param table The compiler's feature table, one row per Feature.
+/// @return The features.
+[[nodiscard]] constexpr FeatureSet compiledGeneratorFeaturesOf(
+    std::span<compiler::CompilerFeatureRow const> table) noexcept
+{
+    auto features = GeneratorFeatures;
+    for (auto const& row: table)
+        if (row.support != compiler::CompilerSupport::Compiled)
+            features = features.without(row.feature);
+    return features;
+}
+
+/// The features the live fuzzer's GeneratorMode::Compiled modules use: GeneratorFeatures but every feature
+/// the compiler does not yet offer (compiler::CompilerFeatureTable), so that the compiled engine compiles
+/// what it is given. It follows the table, so a row's flip changes what an entropy generates: an input the
+/// repository pins names its own set instead (GeneratorLimits::compiledFeatures, docs/fuzzing.md).
+inline constexpr auto CompiledGeneratorFeatures = compiledGeneratorFeaturesOf(compiler::CompilerFeatureTable);
+
+/// The features GeneratorMode::Compiled drew from before P5b flipped its first row: P5's compiled features,
+/// WebAssembly 3.0 and custom page sizes but vectors, tail calls, typed function references, exceptions and
+/// wide arithmetic. Every input the repository pinned before that flip names it.
+inline constexpr auto P5CompiledGeneratorFeatures = GeneratorFeatures.without(Feature::Simd)
+                                                        .without(Feature::RelaxedSimd)
+                                                        .without(Feature::TailCall)
+                                                        .without(Feature::TypedFunctionReferences)
+                                                        .without(Feature::ExceptionHandling)
+                                                        .without(Feature::WideArithmetic);
+
+/// The caps on what generateModule() builds, what its bodies do with NaNs, how often its accesses lie at an
+/// edge, and the features its GeneratorMode::Compiled modules draw from.
 struct GeneratorLimits
 {
     uint32_t maxFunctions = 8;          ///< The most functions the module defines; its imports aside.
@@ -46,26 +111,15 @@ struct GeneratorLimits
     /// The most empty functions it defines now and then past its own: in the store, as many function
     /// instances.
     uint32_t maxExtraFunctions = 8'192;
-    NanPolicy nans = NanPolicy::Raw; ///< What the bodies do with the NaNs they make.
+    NanPolicy nans = NanPolicy::Raw;                        ///< What the bodies do with the NaNs they make.
+    AccessEdges accessEdges = AccessEdges::Rare;            ///< How often an access lies at an edge.
+    RelaxedOperands relaxedOperands = RelaxedOperands::Any; ///< What operands a relaxed SIMD operator takes.
+    /// The features a GeneratorMode::Compiled module draws from, within GeneratorFeatures: the live fuzzer's
+    /// CompiledGeneratorFeatures, which follows the compiler's feature table, or the set a pinned input names
+    /// (a digest test's constant, a committed input's record), which no row's flip changes. The other modes
+    /// draw from GeneratorFeatures, which follows no table.
+    FeatureSet compiledFeatures = CompiledGeneratorFeatures;
 };
-
-/// The features every generated module validates under: WebAssembly 3.0 without GC, whose modules the
-/// generator writes from P20 Task 14 on, and the proposals Isoline runs beyond it whose instructions or
-/// types a module states: wide arithmetic and custom page sizes.
-inline constexpr auto GeneratorFeatures = FeatureSet::wasm3()
-                                              .without(Feature::GarbageCollection)
-                                              .with(Feature::WideArithmetic)
-                                              .with(Feature::CustomPageSizes);
-
-/// The features a module of GeneratorMode::Compiled uses: GeneratorFeatures but every feature the compiler
-/// defers (compiler::CompilerFeatureTable), so that the compiled engine compiles what it is given.
-inline constexpr auto CompiledGeneratorFeatures = [] {
-    auto features = GeneratorFeatures;
-    for (auto const& row: compiler::CompilerFeatureTable)
-        if (row.support == compiler::CompilerSupport::Deferred)
-            features = features.without(row.feature);
-    return features;
-}();
 
 /// Whom a generated module is for.
 enum class GeneratorMode : uint8_t
@@ -77,8 +131,9 @@ enum class GeneratorMode : uint8_t
     /// vectors, which Wasmtime's command line passes (WasmtimeOracle.hpp's eligibility). Reference and
     /// interpreter share their numeric kernels, so only the oracle checks those.
     Oracle,
-    /// The differential harness with the compiled engine: as Harness, within CompiledGeneratorFeatures, so
-    /// no vector, tag, exception, tail call, typed reference or wide arithmetic.
+    /// The differential harness with the compiled engine: as Harness, within
+    /// GeneratorLimits::compiledFeatures (by default CompiledGeneratorFeatures, the features the compiled
+    /// engine offers).
     Compiled,
 };
 

@@ -50,7 +50,8 @@ namespace
 
     [[nodiscard]] bool isProfiled(compiler::CodeRegion const& region) noexcept
     {
-        return region.kind != compiler::CodeRegionKind::Pad && region.size > 0;
+        return compiler::contentOf(region.kind) == compiler::CodeRegionContent::Instructions
+               && region.size > 0;
     }
 } // namespace
 

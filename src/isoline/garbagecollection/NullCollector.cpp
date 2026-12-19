@@ -57,8 +57,8 @@ namespace
 
         [[nodiscard]] bool isPaused() const noexcept override { return false; }
 
-        [[nodiscard]] std::expected<void, CollectionStop> resume(CollectionContext& /*context*/,
-                                                                 PollMode /*mode*/) override
+        [[nodiscard]] std::expected<void, CollectionStop> resumeCollection(CollectionContext& /*context*/,
+                                                                           PollMode /*mode*/) override
         {
             return {};
         }

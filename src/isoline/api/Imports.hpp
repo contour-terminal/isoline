@@ -14,6 +14,7 @@
 #include <vector>
 
 #include <isoline/api/Extern.hpp>
+#include <isoline/api/SharedMemory.hpp>
 #include <isoline/api/Types.hpp>
 
 namespace isoline::api
@@ -88,6 +89,18 @@ class Imports
     /// @return This definition set. A later definition of the same names replaces an earlier one.
     Imports& define(std::string module, std::string name, Extern const& value);
 
+    /// Defines a shared memory under @p module and @p name: one the host made (SharedMemory::create()), or
+    /// one an instance exports (Instance::sharedMemory()).
+    ///
+    /// Unlike a store's entity, it belongs to no store, so any store may link it, on any thread: each that
+    /// does imports the memory itself, not a copy, once however many of its instances bind it. The
+    /// definition keeps the memory alive.
+    /// @param module The import module name.
+    /// @param name The import field name.
+    /// @param memory The memory.
+    /// @return This definition set. A later definition of the same names replaces an earlier one.
+    Imports& define(std::string module, std::string name, SharedMemory memory);
+
     /// Whether each of @p module's imports has a fitting definition: of its name and kind, and, where it
     /// can be told without a store, of its type.
     ///
@@ -123,8 +136,14 @@ class Imports
         EntityType type;                      ///< Its type, in its store's form.
     };
 
+    /// A shared memory, which belongs to no store.
+    struct SharedDefinition
+    {
+        SharedMemory memory; ///< The memory.
+    };
+
     /// What an import may be bound to.
-    using Definition = std::variant<HostDefinition, StoreDefinition>;
+    using Definition = std::variant<HostDefinition, StoreDefinition, SharedDefinition>;
 
     /// An import's names, (module, field), as a definition is stored under.
     struct ImportName

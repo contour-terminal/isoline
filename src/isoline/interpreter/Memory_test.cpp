@@ -34,6 +34,7 @@
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
+#include <isoline/runtime/Segment.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
@@ -998,11 +999,11 @@ TEST_CASE("Memory.i32AccessMaskIsTheGeneralOnes")
     check.template operator()<16>();
 }
 
-TEST_CASE("Memory.maskOfBytesLeftIsTheAccessMask")
+TEST_CASE("Memory.maskOfTheBytesLeftIsTheAccessMask")
 {
     // The one subtraction an i32 access's check and mask share (bytesLeftAfter()): negative exactly where the
-    // access does not fit, and the mask spread from it (maskOfBytesLeft()) is accessMask(), all ones or none,
-    // at every width and edge of offsets below 2^33.
+    // access does not fit, and the mask spread from it (runtime::maskOfSign()) is accessMask(), all ones or
+    // none, at every width and edge of offsets below 2^33.
     constexpr auto Four = uint64_t { 1 } << 32U;
     constexpr auto Eight = uint64_t { 1 } << 33U;
     auto const check = [&]<uint32_t Width>() {
@@ -1023,7 +1024,7 @@ TEST_CASE("Memory.maskOfBytesLeftIsTheAccessMask")
                 auto const left = isoline::interpreter::bytesLeftAfter<Width>(effective, size);
                 auto const fits = effective + Width <= size;
                 CHECK((left < 0) == !fits);
-                auto const mask = isoline::interpreter::maskOfBytesLeft(left);
+                auto const mask = isoline::runtime::maskOfSign(left);
                 CHECK(mask == (fits ? ~uint64_t { 0 } : uint64_t { 0 }));
                 CHECK(mask == isoline::interpreter::accessMask(effective, size, Width));
             }

@@ -64,7 +64,7 @@ namespace
 }
 
 /// The one-word form of @p reference, spelled out here rather than through the codec under test.
-[[nodiscard]] uint64_t wordOf(Ref const& reference) noexcept
+[[nodiscard]] uint64_t refWordOf(Ref const& reference) noexcept
 {
     return uint64_t { std::to_underlying(reference.kind) }
            | (uint64_t { std::to_underlying(reference.heap.kind) } << 8U)
@@ -75,6 +75,10 @@ namespace
 /// that read it would forward it.
 constexpr auto CodeWord = uint64_t { 0x0000'0010'0000'0004 };
 
+/// A table slot's dispatch row word, shaped like a from-space struct's Ref word too: a visitor that read it
+/// as a reference would forward it.
+constexpr auto RowWord = uint64_t { 0x0000'0020'0000'0004 };
+
 /// A cell of every shape, each holding the reference it was made with.
 struct Cells
 {
@@ -84,15 +88,17 @@ struct Cells
     uint64_t word;
     std::array<uint64_t, 2> twoWords;
     Ref ref;
+    std::array<uint64_t, 2> tableSlot; ///< A table slot: the reference's word, then a dispatch row's.
 
     /// Cells holding @p reference.
     explicit Cells(Ref const& reference):
         value { reference },
         raw { isoline::runtime::encodeValue(reference) },
         slots { raw.words },
-        word { wordOf(reference) },
-        twoWords { wordOf(reference), CodeWord },
-        ref { reference }
+        word { refWordOf(reference) },
+        twoWords { refWordOf(reference), CodeWord },
+        ref { reference },
+        tableSlot { refWordOf(reference), RowWord }
     {
     }
 
@@ -107,6 +113,7 @@ struct Cells
             case RootEncoding::ReferenceWord: return &word;
             case RootEncoding::TwoWordReference: return twoWords.data();
             case RootEncoding::RefCell: return &ref;
+            case RootEncoding::TableSlot: return tableSlot.data();
         }
         return nullptr;
     }
@@ -123,6 +130,7 @@ struct Cells
             case RootEncoding::ReferenceWord: return word == expected.word;
             case RootEncoding::TwoWordReference: return twoWords == expected.twoWords;
             case RootEncoding::RefCell: return ref == expected.ref;
+            case RootEncoding::TableSlot: return tableSlot == expected.tableSlot;
         }
         return false;
     }
@@ -262,12 +270,13 @@ TEST_CASE("Roots.twoWordReferenceForwardsOnlyTheHeapWord")
     // In the externalized view, which the forwarding keeps: only the address changes.
     auto const from =
         Ref { .kind = RefKind::Struct, .heap = { .kind = AbstractHeapType::Extern }, .address = 0 };
-    auto spill = std::array<uint64_t, 2> { wordOf(Ref { from.kind, from.heap, collecting.from }), CodeWord };
+    auto spill =
+        std::array<uint64_t, 2> { refWordOf(Ref { from.kind, from.heap, collecting.from }), CodeWord };
 
     CHECK(visitor.visit(RootEncoding::TwoWordReference, spill.data()) == RootWalk::Continue);
 
     CHECK(tracer.forwarded == std::vector<HeapOffset> { collecting.from });
-    CHECK(spill[0] == wordOf(Ref { from.kind, from.heap, collecting.to }));
+    CHECK(spill[0] == refWordOf(Ref { from.kind, from.heap, collecting.to }));
     CHECK(spill[1] == CodeWord);
     CHECK(visitor.logicalRoots() == 1);
 }
@@ -293,7 +302,7 @@ TEST_CASE("Roots.visitCountsEveryLogicalRoot")
     auto null =
         isoline::runtime::encodeValue(isoline::runtime::nullReference({ .kind = AbstractHeapType::Any }));
     auto function =
-        wordOf(Ref { .kind = RefKind::Func, .heap = { .kind = AbstractHeapType::Func }, .address = 8 });
+        refWordOf(Ref { .kind = RefKind::Func, .heap = { .kind = AbstractHeapType::Func }, .address = 8 });
     auto small =
         Value { Ref { .kind = RefKind::I31, .heap = { .kind = AbstractHeapType::Any }, .address = 8 } };
     auto exception = std::array<uint64_t, 2> {

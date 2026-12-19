@@ -1,9 +1,9 @@
 # The component model
 
-Isoline runs WebAssembly components synchronously: it decodes, validates, loads, instantiates and calls
-them, lifts and lowers values through the canonical ABI, and keeps handle tables and resource types as
-the component model's `definitions.py` does. This note records how the layer is built and why: the
-decisions made, how a component becomes plans, and the seams the asynchronous half (P12) builds on. How
+Isoline runs WebAssembly components: it decodes, validates, loads, instantiates and calls them, lifts and
+lowers values through the canonical ABI, and keeps handle tables, resource types, tasks, streams and futures
+as the component model's `definitions.py` does. This note records how the layer is built and why: the
+decisions made, how a component becomes plans, and how the asynchronous half (P12) sits on it. How
 an embedder uses it is in [`docs/embedding.md`](../embedding.md); what the conformance suites run is in
 [`docs/conformance.md`](../conformance.md).
 
@@ -82,12 +82,15 @@ while building it are folded in.
   compiles; only a component that validated reaches `ICoreModuleLoader::load(CoreModuleKey, bytes)`, so a
   cache (P8) serves compiled modules by the component's SHA-256 and the module's ordinal, and by the
   engine's identity, which load checks.
-- **D11, async decoded, refused, its seams reserved** (below).
+- **D11, async decoded, refused, its seams reserved.** Superseded by P12: the asynchronous half is built on
+  those seams and turned on (below).
 - **D12, conformance.** The component model's, wasm-tools' and a curated list of Wasmtime's suites run
   natively; every file runs, and every skip is per command, for a named reason.
 - **D13, the text format.** `text::compileText` takes the table of top-level forms, so the core text
   library stays free of components.
-- **D14, 32-bit addresses only.** 64-bit memories for components are off.
+- **D14, the memory's pointer type** (P12's D16, [p12-component-model-async.md](p12-component-model-async.md)).
+  The canonical ABI's layouts, flattenings and bound checks are parameterized on the memory's pointer type,
+  and `cm64` is implemented.
 
 Rulings made while building, each binding for what follows:
 
@@ -298,7 +301,7 @@ call hid the steady-state gap that the shim's forwarders made, which binding the
 
 ## Fuzzing
 
-Three libFuzzer targets hold the component layers to oracles rather than to expected outputs, each a function
+Four libFuzzer targets hold the component layers to oracles rather than to expected outputs, each a function
 of its input alone (`tests/fuzz/ComponentFuzzTargets.hpp`), so one source serves a campaign and the unit run:
 
 - **component_decode**: bytes, decoded under the WASI 0.3 features. Encoding a decoded component must give
@@ -310,6 +313,11 @@ of its input alone (`tests/fuzz/ComponentFuzzTargets.hpp`), so one source serves
   lift/lower pair checked against each other on inputs no suite holds.
 - **component_text**: text compiled with the component forms; a component it reads must decode under every
   feature and encode back to the same bytes. Binary forms are exempt, as compileComponent passes them through.
+- **component_async**: one of six scenarios (a stream ping-pong, a future relay, a cancel race, a forward
+  chain, a cooperative-thread yield, a host stream with a deferred producer) with fuzzed parameters, in a store
+  whose ticks a seed orders (`SchedulingOrder::SeededRandom`, D9 of P12), on every engine the build has. The
+  engines must agree on the values or the trap message, and each store must give back every live byte it
+  charged when it is dropped (`tests/fuzz/ComponentAsyncTargets.cpp`).
 
 Every target sets its own caps and allocates nothing past them, so a run that crosses libFuzzer's
 `-rss_limit_mb` or `-timeout` has found a bound broken, as a crash or a sanitizer report is a finding. Only
@@ -319,22 +327,41 @@ clang-tidy checks the targets and each replays its seeds and committed findings
 the suites' component forms extracted one per file at build time for text, and generated inputs for lift;
 the campaign and its results are in docs/conformance.md (Hostile components).
 
-## Seams for P12
+## The asynchronous half
 
-The asynchronous half of the component model is decoded and refused at validation until P12 turns on
-`ComponentFeature::Async`. What it builds on:
+P12 ([p12-component-model-async.md](p12-component-model-async.md)) turned on `ComponentFeature::Async` with
+`StackfulAsync`, `Threading`, `MoreAsyncBuiltins` and `Forward`: every gate is `Implemented`, and the
+`Staged` state that admitted them to tests only is gone. `wasi03()` admits `Async`, as Wasmtime 51 enables
+`cm-async` by default; the other four stay opt-in. What the synchronous layer left as seams is now built:
 
-- The handle entry is a `std::variant` of a free slot and a resource handle; P12 appends its kinds
-  (streams, futures, subtasks, waitables). `resourceHandleAt` takes the resource alternative today, and must
-  trap `WrongHandleType` once there are more.
-- Tasks and subtasks have `State` enums, and `canon_lift` takes its task, start and resolve callbacks.
-  `TaskStack::resolve` refuses a second resolve, and only the innermost task may end, as checks that hold
-  for synchronous calls only: `task.return`, `task.cancel` and async tasks make both guest-reachable, so
-  P12 turns them into traps (`definitions.py`'s `trap_if(state == RESOLVED)`).
-- The canonical built-ins table has `Unimplemented` rows for every async built-in.
-- `flattenFunction` must key its synchronous or asynchronous branch on the canonical option, not on the
-  function type.
-- Lift and lower keep about 10 KiB of host stack scratch at peak: a fiber with a small stack budgets for it,
-  or the buffers move to the heap, charged.
-- There is room for an `IAsyncHostComponentFunction` beside the synchronous host function. No fibers and
-  no `core::async` enter the synchronous layer.
+- **Concurrency as data** (D8). `definitions.py`'s model is transcribed: `Thread`, `Task` with its five
+  states, `Subtask`, `WaitableSet`, stream and future ends, the `waiting` list and `tick`. The handle entry is
+  a `std::variant` of a free slot, a resource handle, a waitable and a waitable set, so `resourceHandleAt`
+  traps `WrongHandleType` on the others. The task stack became a task table: async tasks end in any order,
+  and a second resolve traps as `trap_if(state == RESOLVED)` does.
+- **Fibers** (D1–D7). `isoline::fiber` gives a stackful thread, and one core call of a callback-lifted task,
+  a stack of its own (own assembly on POSIX, Windows Fibers on Windows), with guard pages, shadow stacks and
+  a fiber budget. A component that cannot block never gets one (D2), so a synchronous call costs what it did.
+  A core store's per-stack state is a `runtime::ExecutionContext` saved and loaded at every switch.
+- **Built-ins.** The canonical built-ins table implements every async, stream, future, waitable, context,
+  backpressure, thread and forward row; only `error-context` (📝) and the shared-everything threads
+  (`thread.spawn*`, 🧵②) stay `Unimplemented`, refused at validation.
+- **Flattening on the options** (D14). `flattenFunction` keys the synchronous or asynchronous ABI shape on the
+  canonical options, not on the function type.
+- **Scheduling** (D9, D10). Scheduling is deterministic, seeded by the store's `SchedulingOrder`; the top-level
+  loop and the sync-callee loop are `definitions.py`'s, and blocking where no loop may run traps `cannot block
+  a synchronous task before returning`.
+- **The host's side** (D11, D12). Async host functions are a completion interface (`IAsyncHostCallee`);
+  `HostStream<T>` and host futures, with `IStreamProducer<T>` and a `Waker`, are the full streaming API. The
+  embedder drives the loop with `callAsync`, `tick` and `runUntil`, and `call` is `callAsync` plus a loop.
+- **Cancellation and lockdown** (D13). Cancellation follows the reference.
+  `runtime::ComponentStore::unwindIfLockedDown()` is the one place a lockdown unwinds blocked threads: each
+  entry calls it once it took its trap and is no longer counted, and it does nothing but in the outermost.
+  The scheduler resumes each live thread with `ResumeSignal::Unwind`, its blocking built-in returns
+  `Unwound`, and every C++ frame is left by return; then the tasks end, the handle tables are released and the
+  waitables destroyed. `api::StoreState`'s destructor takes the same path before any of its own records goes,
+  as Wasmtime 51 disposes of a store's fibers while the store is whole
+  (`ConcurrentState::take_fibers_and_futures`).
+
+The suites' async files run whole on every engine (docs/conformance.md); the `component_async` fuzz target
+holds the engines to one another on seeded schedules (Fuzzing, above).

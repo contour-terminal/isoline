@@ -17,10 +17,12 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/binary/Types.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/Verifier.hpp>
 #include <isoline/compiler/intermediate/testing/FixedInterruption.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 
 using isoline::compiler::intermediate::BlockId;
 using isoline::compiler::intermediate::BranchTo;
@@ -32,6 +34,7 @@ using isoline::compiler::intermediate::Function;
 using isoline::compiler::intermediate::Hotness;
 using isoline::compiler::intermediate::Operation;
 using isoline::compiler::intermediate::OperationCount;
+using isoline::compiler::intermediate::SafepointSite;
 using isoline::compiler::intermediate::Type;
 using isoline::compiler::intermediate::ValueId;
 using isoline::compiler::intermediate::VerifierError;
@@ -76,12 +79,14 @@ struct Fixture
     [[nodiscard]] uint32_t last() const { return function.instructionCount() - 1; }
 };
 
-/// poll(@p countdown) at a loop's back edge, in the current block.
+/// poll(@p countdown, flag) at a loop's back edge, in the current block, after the flag's address.
 ValueId poll(Fixture& fixture, ValueId countdown)
 {
+    auto const flag =
+        fixture.builder.emit(Operation::InterruptFlagAddress, std::array { Type::Pointer }, {})[0];
     return fixture.builder.emit(Operation::Poll,
                                 std::array { Type::I64 },
-                                std::array { countdown },
+                                std::array { countdown, flag },
                                 std::array { uint64_t { std::to_underlying(PollSite::LoopBackEdge) } })[0];
 }
 
@@ -286,7 +291,9 @@ TEST_CASE("Verifier.rejectsEachErrorCode")
         { .code = VerifierErrorCode::UnknownType,
           .build =
               [](Fixture& fixture) {
-                  std::ignore = fixture.builder.addParameter(fixture.entry, static_cast<Type>(6));
+                  std::ignore = fixture.builder.addParameter(
+                      fixture.entry,
+                      static_cast<Type>(std::to_underlying(isoline::compiler::intermediate::LastType) + 1));
                   fixture.builder.ret({});
               } },
         { .code = VerifierErrorCode::RangeOutOfBounds,
@@ -482,6 +489,82 @@ TEST_CASE("Verifier.rejectsEachErrorCode")
                                                      loadOf(8, Extension::Zero, Type::I64));
                   fixture.builder.ret({});
               } },
+        { .code = VerifierErrorCode::FrameNotReleased,
+          .build =
+              [](Fixture& fixture) {
+                  // A tail call whose frame is still charged: no leaveFrame right before it.
+                  std::ignore =
+                      fixture.builder.emit(Operation::ReturnCall, {}, {}, std::array { uint64_t { 0 } });
+              } },
+        { .code = VerifierErrorCode::EdgesNotBeforeJump,
+          .build =
+              [](Fixture& fixture) {
+                  // A call with an exception edge that a return follows, not its block's jump.
+                  auto const pad = fixture.builder.createBlock();
+                  fixture.builder.switchTo(pad);
+                  fixture.builder.ret({});
+                  fixture.builder.switchTo(fixture.entry);
+                  auto const edges = std::array { BranchTo { .block = pad } };
+                  std::ignore = fixture.builder.emitSafepoint(
+                      Operation::Call, {}, {}, std::array { uint64_t { 0 } }, SafepointSite {}, {}, edges);
+                  fixture.builder.ret({});
+              } },
+        { .code = VerifierErrorCode::HandlerOutOfOrder,
+          .build =
+              [](Fixture& fixture) {
+                  // A handler its own parent.
+                  std::ignore = fixture.function.addHandler(
+                      isoline::compiler::HandlerRecord { .labelDepth = 1, .parent = 0 });
+                  fixture.builder.ret({});
+              } },
+        { .code = VerifierErrorCode::EdgeCountMismatch,
+          .build =
+              [](Fixture& fixture) {
+                  // An exception edge around which no handler lies.
+                  auto const pad = fixture.builder.createBlock();
+                  auto const after = fixture.builder.createBlock();
+                  fixture.builder.switchTo(pad);
+                  fixture.builder.ret({});
+                  fixture.builder.switchTo(after);
+                  fixture.builder.ret({});
+                  fixture.builder.switchTo(fixture.entry);
+                  auto const edges = std::array { BranchTo { .block = pad } };
+                  std::ignore = fixture.builder.emitSafepoint(
+                      Operation::Call, {}, {}, std::array { uint64_t { 0 } }, SafepointSite {}, {}, edges);
+                  fixture.builder.jump(after, {});
+              } },
+        { .code = VerifierErrorCode::CaughtValueOutsidePad,
+          .build =
+              [](Fixture& fixture) {
+                  // A caught value in the entry, which no exception edge enters.
+                  std::ignore = fixture.builder.emit(
+                      Operation::CaughtValue,
+                      I32Result,
+                      {},
+                      std::array { uint64_t { 0 }, uint64_t { std::to_underlying(Type::I32) } });
+                  fixture.builder.ret({});
+              } },
+        { .code = VerifierErrorCode::PadNotAlone,
+          .build =
+              [](Fixture& fixture) {
+                  // A landing pad the call's own jump enters too.
+                  std::ignore = fixture.function.addHandler(isoline::compiler::HandlerRecord {
+                      .labelDepth = 1, .clausesBegin = 0, .clausesCount = 1 });
+                  fixture.function.addCatch(
+                      isoline::compiler::CatchRecord { .kind = isoline::binary::CatchKind::CatchAll });
+                  auto const pad = fixture.builder.createBlock();
+                  auto const edges = std::array { BranchTo { .block = pad } };
+                  std::ignore = fixture.builder.emitSafepoint(Operation::Call,
+                                                              {},
+                                                              {},
+                                                              std::array { uint64_t { 0 } },
+                                                              SafepointSite { .labelDepth = 1, .handler = 0 },
+                                                              {},
+                                                              edges);
+                  fixture.builder.jump(pad, {});
+                  fixture.builder.switchTo(pad);
+                  fixture.builder.ret({});
+              } },
     };
     REQUIRE(rows.size() == VerifierErrorCodeCount);
     auto covered = std::set<VerifierErrorCode> {};
@@ -639,6 +722,16 @@ TEST_CASE("Verifier.everyCodeHasItsExactText")
         { .code = VerifierErrorCode::CountdownNotStored, .text = "trap site with the countdown not stored" },
         { .code = VerifierErrorCode::AddressAcrossMemoryMotion,
           .text = "guarded address used across memory motion" },
+        { .code = VerifierErrorCode::FrameNotReleased, .text = "tail call not right after leave_frame" },
+        { .code = VerifierErrorCode::EdgesNotBeforeJump,
+          .text = "call with exception edges not followed only by its block's jump" },
+        { .code = VerifierErrorCode::HandlerOutOfOrder,
+          .text = "handler record out of order or out of bounds" },
+        { .code = VerifierErrorCode::EdgeCountMismatch,
+          .text = "exception edges do not match the clauses around the safepoint" },
+        { .code = VerifierErrorCode::CaughtValueOutsidePad,
+          .text = "caught value outside the start of a landing pad" },
+        { .code = VerifierErrorCode::PadNotAlone, .text = "landing pad entered by another edge" },
     });
     REQUIRE(expected.size() == VerifierErrorCodeCount);
     for (auto const index: std::views::iota(std::size_t { 0 }, VerifierErrorCodeCount))
@@ -905,7 +998,7 @@ TEST_CASE("Verifier.refusesTheRemainingShapes")
             std::ignore = fixture.builder.emit(Operation::LoadTableElement,
                                                std::array { Type::Ref },
                                                std::array { element },
-                                               std::array<uint64_t, 5> { 0, 0, 1, 4, 8 });
+                                               std::array<uint64_t, 3> { 0, 0, 8 });
             fixture.builder.ret({});
         };
         auto same = Fixture {};
@@ -920,8 +1013,8 @@ TEST_CASE("Verifier.refusesTheRemainingShapes")
     }
     SECTION("a dispatch row's type read through a table element")
     {
-        // loadDispatchType takes a checkDispatch's row: a checkTable's element, the same shape of pointer, is
-        // refused.
+        // loadDispatchType takes a dispatch row (checkFunctionReference's, or the one loadTableRow reads): a
+        // checkTable's element, the same shape of pointer, is refused.
         auto fixture = Fixture {};
         auto const index = fixture.builder.addParameter(fixture.entry, Type::I32);
         auto const element = fixture.builder.emit(Operation::CheckTable,
@@ -995,6 +1088,14 @@ TEST_CASE("Verifier.refusesTheRemainingShapes")
             fixture.builder.ret({});
         }
         CHECK(refusal(fixture.function).code == VerifierErrorCode::ArgumentCount);
+    }
+    SECTION("a handler whose clauses run past the catches")
+    {
+        auto fixture = Fixture {};
+        std::ignore = fixture.function.addHandler(
+            isoline::compiler::HandlerRecord { .labelDepth = 1, .clausesBegin = 0, .clausesCount = 1 });
+        fixture.builder.ret({});
+        CHECK(refusal(fixture.function).code == VerifierErrorCode::HandlerOutOfOrder);
     }
 }
 
@@ -1097,6 +1198,31 @@ TEST_CASE("Verifier.countdownIsStoredAtEveryTrapSite")
         storeCountdown(fixture, reloadCountdown(fixture));
         fixture.builder.trap(TrapCode::Unreachable);
         CHECK(verify(fixture.function).has_value());
+    }
+    SECTION("countdownPastEntry after a call is the live countdown, stored; after a poll it is refused")
+    {
+        // #42: it names the countdown a call of a callee that charges only its entry left in the state.
+        for (auto const afterCall: { true, false })
+        {
+            INFO("after a call " << afterCall);
+            auto fixture = Fixture {};
+            auto const countdown = fixture.builder.addParameter(fixture.entry, Type::I64);
+            auto const polled = poll(fixture, countdown);
+            if (afterCall)
+            {
+                storeCountdown(fixture, polled);
+                std::ignore = fixture.builder.emit(Operation::Call, {}, {}, std::array { uint64_t { 0 } });
+            }
+            auto const past = fixture.builder.emit(
+                Operation::CountdownPastEntry, std::array { Type::I64 }, std::array { polled });
+            // Stored as it is, and a trap site after it, which needs no store.
+            storeCountdown(fixture, past[0]);
+            trapIf(fixture);
+            if (afterCall)
+                CHECK(verify(fixture.function).has_value());
+            else
+                CHECK(refusal(fixture.function).code == VerifierErrorCode::CountdownNotStored);
+        }
     }
     SECTION(
         "a loop whose back edge polls: its header's trap sites need a store; a merge needs every edge stored")
@@ -1534,15 +1660,27 @@ TEST_CASE("Verifier.memoryGuardsTakeTheirMemorysBase")
 
 TEST_CASE("Verifier.everyMemoryMotionRowIsPinned")
 {
-    // MemoryMotionTable as it must read, hard-coded: every call (direct, indirect, import, stub) and every
-    // poll may run code that grows or moves a memory; nothing else does, storeContext, trapCountdown and the
-    // frame's charge and release included (they run no code). A wrong row in the shared table fails here,
-    // where the pass and the verifier, which both read it, would agree with it.
+    // MemoryMotionTable as it must read, hard-coded: every call (direct, indirect, by reference, import,
+    // stub) and every poll may run code that grows or moves a memory; nothing else does, storeContext,
+    // trapCountdown and the frame's charge and release included (they run no code). A wrong row in the shared
+    // table fails here, where the pass and the verifier, which both read it, would agree with it.
     using isoline::compiler::intermediate::MemoryMotion;
     using isoline::compiler::intermediate::memoryMotionOf;
-    auto const moves =
-        std::set<Operation> { Operation::Call,     Operation::CallIndirect, Operation::CallImport,
-                              Operation::CallStub, Operation::Poll,         Operation::PollStored };
+    // A call, a poll, and every Atomic instruction: another agent's grow becomes visible at it (D4).
+    auto const moves = std::set<Operation> { Operation::Call,
+                                             Operation::CallIndirect,
+                                             Operation::CallReference,
+                                             Operation::CallImport,
+                                             Operation::CallStub,
+                                             Operation::Poll,
+                                             Operation::PollCountdown,
+                                             Operation::PollStored,
+                                             Operation::AtomicLoad,
+                                             Operation::AtomicStore,
+                                             Operation::AtomicReadModifyWrite,
+                                             Operation::AtomicCompareExchange,
+                                             Operation::Fence,
+                                             Operation::SharedMemorySize };
     for (auto const& row: isoline::compiler::intermediate::OperationTable)
     {
         INFO(isoline::compiler::intermediate::nameOf(row.operation));
@@ -1653,6 +1791,22 @@ TEST_CASE("Verifier.remainingRowAndCountdownBranches")
             CHECK(refusal(fixture.function).code == VerifierErrorCode::RangeOutOfBounds);
         }
     }
+    SECTION("a safepoint naming a handler the function does not have")
+    {
+        // Its innermost try_table is one of the function's handler records, or none: a call naming handler 0
+        // of a function with no handler record is refused.
+        auto fixture = Fixture {};
+        std::ignore = fixture.builder.emitSafepoint(Operation::Call,
+                                                    {},
+                                                    {},
+                                                    std::array { uint64_t { 0 } },
+                                                    SafepointSite { .labelDepth = 0, .handler = 0 },
+                                                    {},
+                                                    {});
+        fixture.builder.ret({});
+        REQUIRE(fixture.function.handlers().empty());
+        CHECK(refusal(fixture.function).code == VerifierErrorCode::ImmediateValue);
+    }
     SECTION("an access size that is a power of two past its field's maximum")
     {
         auto fixture = Fixture {};
@@ -1692,5 +1846,524 @@ TEST_CASE("Verifier.remainingRowAndCountdownBranches")
         storeCountdown(fixture, carried);
         builder.ret({});
         CHECK(verify(fixture.function).has_value());
+    }
+}
+
+TEST_CASE("Verifier.guardPageGuardsServeAccessesOnly")
+{
+    // A guard-page guard (checkMemoryIndex, clampAddress, unguardedAddress) guards a 32-bit memory of 64 KiB
+    // pages by its I32 index, with an offset + size within the largest guard; a load or store takes its
+    // pointer, guardAddress never: its 0 + offset would be a guest-chosen address. Each refusal below is
+    // checked with memory 0's page size given, so that it is refused for its own reason.
+    auto const refusedWith = [](Function const& function, uint8_t pageSizeLog2) {
+        auto const pageSizes = std::array { pageSizeLog2 };
+        auto const verified = verify(function, {}, pageSizes);
+        return verified ? std::optional<VerifierErrorCode> {} : std::optional { verified.error().code };
+    };
+    auto const unguarded = std::optional { VerifierErrorCode::UnguardedAddress };
+    auto const guardOf = [](Fixture& fixture, Operation operation, Type indexType, uint64_t offset) {
+        auto const index = fixture.builder.addParameter(fixture.entry, indexType);
+        auto const base = baseOf(fixture, 0);
+        auto const bound = fixture.builder.addParameter(fixture.entry, Type::I64);
+        auto operands = operation == Operation::UnguardedAddress ? std::vector { index, base }
+                                                                 : std::vector { index, base, bound };
+        // clampAddress takes the selected index of a dominating checkMemoryIndex of its memory and index.
+        if (operation == Operation::ClampAddress)
+            operands[2] = fixture.builder.emit(Operation::CheckMemoryIndex,
+                                               std::array { Type::Pointer },
+                                               std::array { index, base, bound },
+                                               std::array<uint64_t, 3> { 0, 0, 4 })[0];
+        return fixture.builder.emit(
+            operation, std::array { Type::Pointer }, operands, std::array<uint64_t, 3> { 0, offset, 4 })[0];
+    };
+    auto const largest = isoline::runtime::MaximumGuardBytes - 4;
+    for (auto const operation:
+         { Operation::CheckMemoryIndex, Operation::ClampAddress, Operation::UnguardedAddress })
+    {
+        INFO(isoline::compiler::intermediate::nameOf(operation));
+        SECTION("loaded and stored through: accepted")
+        {
+            auto fixture = Fixture {};
+            auto const address = guardOf(fixture, operation, Type::I32, largest);
+            auto const value = fixture.builder.emit(Operation::Load,
+                                                    std::array { Type::I32 },
+                                                    std::array { address },
+                                                    loadOf(4, Extension::Zero, Type::I32))[0];
+            std::ignore = fixture.builder.emit(
+                Operation::Store, {}, std::array { address, value }, std::array<uint64_t, 2> { 0, 4 });
+            fixture.builder.ret({});
+            CHECK_FALSE(refusedWith(fixture.function, isoline::binary::DefaultPageSizeLog2).has_value());
+            // A memory of 1-byte pages is checked explicitly (spec §7), and a verifier that was given no page
+            // size admits no guard-page guard at all.
+            CHECK(refusedWith(fixture.function, 0) == unguarded);
+            CHECK(refusal(fixture.function).code == VerifierErrorCode::UnguardedAddress);
+        }
+        SECTION("moved by guardAddress: refused")
+        {
+            auto fixture = Fixture {};
+            auto const address = guardOf(fixture, operation, Type::I32, 0);
+            auto const moved = fixture.builder.emit(Operation::GuardAddress,
+                                                    std::array { Type::Pointer },
+                                                    std::array { address },
+                                                    std::array<uint64_t, 1> { 0 })[0];
+            std::ignore = fixture.builder.emit(Operation::Load,
+                                               std::array { Type::I32 },
+                                               std::array { moved },
+                                               loadOf(4, Extension::Zero, Type::I32));
+            fixture.builder.ret({});
+            CHECK(refusedWith(fixture.function, isoline::binary::DefaultPageSizeLog2) == unguarded);
+        }
+        SECTION("an offset past the largest guard, or a 64-bit index: refused")
+        {
+            auto past = Fixture {};
+            std::ignore = guardOf(past, operation, Type::I32, largest + 1);
+            past.builder.ret({});
+            CHECK(refusedWith(past.function, isoline::binary::DefaultPageSizeLog2) == unguarded);
+            auto wide = Fixture {};
+            std::ignore = guardOf(wide, operation, Type::I64, 0);
+            wide.builder.ret({});
+            CHECK(refusedWith(wide.function, isoline::binary::DefaultPageSizeLog2) == unguarded);
+        }
+    }
+}
+
+TEST_CASE("Verifier.aContainedCheckReliesOnTheLayoutAsGuardPageGuardsDo")
+{
+    // checkMemoryContained selects nothing, relying on the layout's reservation and guard to contain every
+    // address it can form: the verifier holds it to what a layout can contain, as it holds a guard-page guard
+    // (a 32-bit memory of 64 KiB pages, by its I32 index, offset + size within the largest guard). It never
+    // faults, so guardAddress may move its pointer, as it moves checkMemory's.
+    auto const refusedWith = [](Function const& function, uint8_t pageSizeLog2) {
+        auto const pageSizes = std::array { pageSizeLog2 };
+        auto const verified = verify(function, {}, pageSizes);
+        return verified ? std::optional<VerifierErrorCode> {} : std::optional { verified.error().code };
+    };
+    auto const unguarded = std::optional { VerifierErrorCode::UnguardedAddress };
+    auto const containedOf = [](Fixture& fixture, Type indexType, uint64_t offset) {
+        auto const index = fixture.builder.addParameter(fixture.entry, indexType);
+        auto const base = baseOf(fixture, 0);
+        auto const bound = fixture.builder.addParameter(fixture.entry, Type::I64);
+        return fixture.builder.emit(Operation::CheckMemoryContained,
+                                    std::array { Type::Pointer },
+                                    std::array { index, base, bound },
+                                    std::array<uint64_t, 3> { 0, offset, 8 })[0];
+    };
+    auto const largest = isoline::runtime::MaximumGuardBytes - 8;
+    {
+        auto fixture = Fixture {};
+        auto const address = containedOf(fixture, Type::I32, largest);
+        auto const value = fixture.builder.emit(Operation::Load,
+                                                std::array { Type::I32 },
+                                                std::array { address },
+                                                loadOf(4, Extension::Zero, Type::I32))[0];
+        auto const moved = fixture.builder.emit(Operation::GuardAddress,
+                                                std::array { Type::Pointer },
+                                                std::array { address },
+                                                std::array<uint64_t, 1> { 4 })[0];
+        std::ignore = fixture.builder.emit(
+            Operation::Store, {}, std::array { moved, value }, std::array<uint64_t, 2> { 0, 4 });
+        fixture.builder.ret({});
+        CHECK_FALSE(refusedWith(fixture.function, isoline::binary::DefaultPageSizeLog2).has_value());
+        CHECK(refusedWith(fixture.function, 0) == unguarded);
+        CHECK(refusal(fixture.function).code == VerifierErrorCode::UnguardedAddress);
+    }
+    auto past = Fixture {};
+    std::ignore = containedOf(past, Type::I32, largest + 1);
+    past.builder.ret({});
+    CHECK(refusedWith(past.function, isoline::binary::DefaultPageSizeLog2) == unguarded);
+    auto wide = Fixture {};
+    std::ignore = containedOf(wide, Type::I64, 0);
+    wide.builder.ret({});
+    CHECK(refusedWith(wide.function, isoline::binary::DefaultPageSizeLog2) == unguarded);
+}
+
+TEST_CASE("Verifier.clampAddressTakesTheIndexOfASelectingGuard")
+{
+    // clampAddress has no compare and no select of its own: its index is the one a dominating guard of the
+    // same memory and index selected. A guard that selects nothing (unguardedAddress), another index's,
+    // another memory's or something that is no guard is refused.
+    auto const pageSizes =
+        std::array { isoline::binary::DefaultPageSizeLog2, isoline::binary::DefaultPageSizeLog2 };
+    auto const verdictOf = [&](Function const& function) {
+        auto const verified = verify(function, {}, pageSizes);
+        return verified ? std::optional<VerifierErrorCode> {} : std::optional { verified.error().code };
+    };
+    enum class Dominating : uint8_t
+    {
+        CheckMemoryIndex,
+        ClampAddress,
+        UnguardedAddress,
+        OtherIndex,
+        OtherMemory,
+        Parameter,
+    };
+    for (auto const dominating: { Dominating::CheckMemoryIndex,
+                                  Dominating::ClampAddress,
+                                  Dominating::UnguardedAddress,
+                                  Dominating::OtherIndex,
+                                  Dominating::OtherMemory,
+                                  Dominating::Parameter })
+    {
+        INFO("dominating " << static_cast<int>(dominating));
+        auto fixture = Fixture {};
+        auto const index = fixture.builder.addParameter(fixture.entry, Type::I32);
+        auto const other = fixture.builder.addParameter(fixture.entry, Type::I32);
+        auto const pointer = fixture.builder.addParameter(fixture.entry, Type::Pointer);
+        auto const base = baseOf(fixture, 0);
+        auto const bound = fixture.builder.addParameter(fixture.entry, Type::I64);
+        auto const otherBase = baseOf(fixture, 1);
+        auto const guard =
+            [&](Operation operation, ValueId guarded, std::span<ValueId const> rest, uint64_t memory = 0) {
+                auto operands = std::vector { guarded, memory == 0 ? base : otherBase };
+                operands.insert(operands.end(), rest.begin(), rest.end());
+                return fixture.builder.emit(operation,
+                                            std::array { Type::Pointer },
+                                            operands,
+                                            std::array<uint64_t, 3> { memory, 0, 4 })[0];
+            };
+        auto const checked = guard(Operation::CheckMemoryIndex,
+                                   dominating == Dominating::OtherIndex ? other : index,
+                                   std::array { bound },
+                                   dominating == Dominating::OtherMemory ? 1 : 0);
+        auto const taken = [&] {
+            switch (dominating)
+            {
+                case Dominating::ClampAddress:
+                    return guard(Operation::ClampAddress, index, std::array { checked });
+                case Dominating::UnguardedAddress:
+                    return guard(Operation::UnguardedAddress, index, std::span<ValueId const> {});
+                case Dominating::Parameter: return pointer;
+                case Dominating::CheckMemoryIndex:
+                case Dominating::OtherIndex:
+                case Dominating::OtherMemory: break;
+            }
+            return checked;
+        }();
+        auto const clamped = guard(Operation::ClampAddress, index, std::array { taken });
+        std::ignore = fixture.builder.emit(Operation::Load,
+                                           std::array { Type::I32 },
+                                           std::array { clamped },
+                                           loadOf(4, Extension::Zero, Type::I32));
+        fixture.builder.ret({});
+        auto const accepted =
+            dominating == Dominating::CheckMemoryIndex || dominating == Dominating::ClampAddress;
+        CHECK(verdictOf(fixture.function)
+              == (accepted ? std::optional<VerifierErrorCode> {}
+                           : std::optional { VerifierErrorCode::UnguardedAddress }));
+    }
+}
+
+TEST_CASE("Verifier.clampAddressRefusesADominatingGuardWithoutItsOperands")
+{
+    // Operands are checked in block order, so a dominating guard in a later block is read before its own
+    // operand count was: one with none names no index to compare, and is refused rather than read past.
+    auto const pageSizes = std::array { isoline::binary::DefaultPageSizeLog2 };
+    auto fixture = Fixture {};
+    auto const index = fixture.builder.addParameter(fixture.entry, Type::I32);
+    auto const base = baseOf(fixture, 0);
+    auto const early = fixture.builder.createBlock();
+    auto const late = fixture.builder.createBlock();
+    fixture.builder.jump(late, {});
+    fixture.builder.switchTo(late);
+    auto const checked = fixture.builder.emit(Operation::CheckMemoryIndex,
+                                              std::array { Type::Pointer },
+                                              std::span<ValueId const> {},
+                                              std::array<uint64_t, 3> { 0, 0, 4 })[0];
+    fixture.builder.jump(early, {});
+    fixture.builder.switchTo(early);
+    auto const clamped = fixture.builder.emit(Operation::ClampAddress,
+                                              std::array { Type::Pointer },
+                                              std::array { index, base, checked },
+                                              std::array<uint64_t, 3> { 0, 0, 4 })[0];
+    std::ignore = fixture.builder.emit(Operation::Load,
+                                       std::array { Type::I32 },
+                                       std::array { clamped },
+                                       loadOf(4, Extension::Zero, Type::I32));
+    fixture.builder.ret({});
+    auto const verified = verify(fixture.function, {}, pageSizes);
+    REQUIRE_FALSE(verified.has_value());
+    CHECK(verified.error().code == VerifierErrorCode::UnguardedAddress);
+    CHECK(verified.error().block == early);
+}
+
+TEST_CASE("Verifier.aTailCallComesRightAfterLeaveFrame")
+{
+    // P5b Decision D7: every tail-call terminator comes right after leaveFrame, a removed instruction between
+    // them aside; anything else between is refused at the terminator.
+    auto const leaveFrame = [](Fixture& fixture) {
+        std::ignore = fixture.builder.emit(Operation::LeaveFrame, {}, {}, std::array { uint64_t { 1 } });
+    };
+    {
+        auto fixture = Fixture {};
+        leaveFrame(fixture);
+        auto const removed = fixture.function.instructionCount();
+        leaveFrame(fixture);
+        fixture.function.remove(removed);
+        std::ignore = fixture.builder.emit(Operation::ReturnCall, {}, {}, std::array { uint64_t { 0 } });
+        auto const verified = verify(fixture.function);
+        INFO((verified ? std::string {} : describe(verified.error())));
+        CHECK(verified.has_value());
+    }
+    for (auto const operation: isoline::compiler::intermediate::FrameReleasingTerminators)
+    {
+        INFO(isoline::compiler::intermediate::nameOf(operation));
+        auto fixture = Fixture {};
+        auto operands = std::vector<ValueId> {};
+        if (operation != Operation::ReturnCall)
+            operands.push_back(fixture.builder.addParameter(fixture.entry, Type::Pointer));
+        auto const immediates = operation == Operation::ReturnCallIndirect ? std::vector<uint64_t> { 0, 0 }
+                                                                           : std::vector<uint64_t> { 0 };
+        leaveFrame(fixture);
+        std::ignore = fixture.i32(1);
+        std::ignore = fixture.builder.emit(operation, {}, operands, immediates);
+        CHECK(refusal(fixture.function).code == VerifierErrorCode::FrameNotReleased);
+    }
+}
+
+TEST_CASE("Verifier.holdsVectorImmediatesToTheirLanes")
+{
+    // P5b Task 18's immediates: a lane lies within the vector by its width, a lane's width is a word at the
+    // most, a vector load reads its form's bytes, and canonicalizeNanVector names a float lane type.
+    struct Case
+    {
+        std::string_view name;
+        Operation operation;
+        std::array<Type, 1> result;
+        std::vector<uint64_t> immediates;
+        bool valid;
+    };
+    using isoline::compiler::intermediate::VectorLoad;
+    auto const lanes = [](Type type) {
+        return uint64_t { std::to_underlying(type) };
+    };
+    auto const load = [](VectorLoad form) {
+        return uint64_t { std::to_underlying(form) };
+    };
+    auto const cases = std::to_array<Case>({
+        { "i8 lane 15", Operation::ExtractLane, { Type::I32 }, { 15, 1, 1, lanes(Type::I32) }, true },
+        { "i16 lane 8", Operation::ExtractLane, { Type::I32 }, { 8, 2, 0, lanes(Type::I32) }, false },
+        { "f64 lane 1", Operation::ExtractLane, { Type::F64 }, { 1, 8, 0, lanes(Type::F64) }, true },
+        { "f64 lane 2", Operation::ExtractLane, { Type::F64 }, { 2, 8, 0, lanes(Type::F64) }, false },
+        { "a lane wider than a word",
+          Operation::ExtractLane,
+          { Type::I32 },
+          { 0, 16, 0, lanes(Type::I32) },
+          false },
+        { "plain load of 16",
+          Operation::LoadVector,
+          { Type::V128 },
+          { 0, 16, load(VectorLoad::Plain) },
+          true },
+        { "plain load of 8",
+          Operation::LoadVector,
+          { Type::V128 },
+          { 0, 8, load(VectorLoad::Plain) },
+          false },
+        { "zero32 load of 4",
+          Operation::LoadVector,
+          { Type::V128 },
+          { 0, 4, load(VectorLoad::Zero32) },
+          true },
+        { "f32 lanes", Operation::CanonicalizeNanVector, { Type::V128 }, { lanes(Type::F32) }, true },
+        { "i32 lanes", Operation::CanonicalizeNanVector, { Type::V128 }, { lanes(Type::I32) }, false },
+    });
+    for (auto const& entry: cases)
+    {
+        INFO(entry.name);
+        auto fixture = Fixture {};
+        auto const vector = fixture.builder.addParameter(fixture.entry, Type::V128);
+        auto operand = vector;
+        if (entry.operation == Operation::LoadVector)
+        {
+            auto const index = fixture.builder.addParameter(fixture.entry, Type::I32);
+            auto const base = baseOf(fixture, 0);
+            auto const bound = fixture.builder.addParameter(fixture.entry, Type::I64);
+            operand = fixture.builder.emit(Operation::CheckMemory,
+                                           std::array { Type::Pointer },
+                                           std::array { index, base, bound },
+                                           std::array<uint64_t, 3> { 0, 0, 16 })[0];
+        }
+        std::ignore =
+            fixture.builder.emit(entry.operation, entry.result, std::array { operand }, entry.immediates);
+        fixture.builder.ret({});
+        auto const verified = verify(fixture.function);
+        CHECK(verified.has_value() == entry.valid);
+        if (!entry.valid && !verified)
+            CHECK(verified.error().code == VerifierErrorCode::ImmediateValue);
+    }
+}
+
+TEST_CASE("Verifier.exceptionEdgeArgumentsMatch")
+{
+    // A call's exception edges pass their landing pads' parameters as a branch passes its target's: as many
+    // arguments as parameters, each of its parameter's type; its roots are references; and its own operands,
+    // roots and edges' arguments are told apart by the counts its immediates hold.
+    enum class Passed : uint8_t
+    {
+        Matching, ///< An I32 for the pad's I32.
+        Fewer,    ///< None.
+        Mistyped, ///< An I64.
+    };
+    auto const verified = [](Passed passed) {
+        auto fixture = Fixture {};
+        auto& builder = fixture.builder;
+        std::ignore = fixture.function.addHandler(
+            isoline::compiler::HandlerRecord { .labelDepth = 1, .clausesBegin = 0, .clausesCount = 1 });
+        fixture.function.addCatch(
+            isoline::compiler::CatchRecord { .kind = isoline::binary::CatchKind::CatchAll });
+        auto const pad = builder.createBlock();
+        auto const after = builder.createBlock();
+        auto const parameter = builder.addParameter(pad, Type::I32);
+        builder.switchTo(pad);
+        builder.ret({});
+        builder.switchTo(after);
+        builder.ret({});
+        builder.switchTo(fixture.entry);
+        auto const argument = fixture.i32(5);
+        auto const wide = builder.emit(Operation::I64Const, std::array { Type::I64 }, {}, constant(9))[0];
+        auto const reference = builder.emit(Operation::RefNull, std::array { Type::Ref }, {}, constant(0))[0];
+        auto const one = std::array { argument };
+        auto const mistyped = std::array { wide };
+        auto arguments = std::span<ValueId const> {};
+        switch (passed)
+        {
+            case Passed::Matching: arguments = one; break;
+            case Passed::Mistyped: arguments = mistyped; break;
+            case Passed::Fewer: break;
+        }
+        auto const edges = std::array { BranchTo { .block = pad, .arguments = arguments } };
+        auto const roots = std::array { reference };
+        std::ignore = builder.emitSafepoint(Operation::Call,
+                                            {},
+                                            std::array { argument },
+                                            std::array { uint64_t { 0 } },
+                                            SafepointSite { .opaqueCount = 1, .labelDepth = 1, .handler = 0 },
+                                            roots,
+                                            edges);
+        builder.jump(after, {});
+        std::ignore = parameter;
+        return verify(fixture.function);
+    };
+    CHECK(verified(Passed::Matching).has_value());
+    auto const fewer = verified(Passed::Fewer);
+    REQUIRE_FALSE(fewer.has_value());
+    CHECK(fewer.error().code == VerifierErrorCode::ArgumentCount);
+    auto const mistyped = verified(Passed::Mistyped);
+    REQUIRE_FALSE(mistyped.has_value());
+    CHECK(mistyped.error().code == VerifierErrorCode::ArgumentType);
+
+    // A root that is no reference is refused as an operand of the wrong type.
+    auto fixture = Fixture {};
+    auto const number = fixture.i32(1);
+    std::ignore = fixture.builder.emitSafepoint(
+        Operation::Call, {}, {}, std::array { uint64_t { 0 } }, SafepointSite {}, std::array { number }, {});
+    fixture.builder.ret({});
+    auto const refused = verify(fixture.function);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code == VerifierErrorCode::OperandType);
+}
+
+TEST_CASE("Verifier.landingPadSeesNoCallResult")
+{
+    // A call with exception edges defines its results on its normal path only: its landing pad, though the
+    // call's block dominates it, may not use them, as the exception path never wrote them (P5b Decision D15).
+    // The pad may use what dominates the call; the normal path the results.
+    enum class PadReturns : uint8_t
+    {
+        Before, ///< A value defined before the call.
+        Result, ///< The call's result.
+    };
+    auto const verified = [](PadReturns returned) {
+        auto fixture = Fixture {};
+        auto& builder = fixture.builder;
+        std::ignore = fixture.function.addHandler(
+            isoline::compiler::HandlerRecord { .labelDepth = 1, .clausesBegin = 0, .clausesCount = 1 });
+        fixture.function.addCatch(
+            isoline::compiler::CatchRecord { .kind = isoline::binary::CatchKind::CatchAll });
+        auto const pad = builder.createBlock();
+        auto const after = builder.createBlock();
+        auto const before = fixture.i32(3);
+        auto const edges = std::array { BranchTo { .block = pad } };
+        auto const result = builder.emitSafepoint(Operation::Call,
+                                                  I32Result,
+                                                  {},
+                                                  std::array { uint64_t { 0 } },
+                                                  SafepointSite { .labelDepth = 1, .handler = 0 },
+                                                  {},
+                                                  edges)[0];
+        builder.jump(after, {});
+        builder.switchTo(after);
+        builder.ret(std::array { result });
+        builder.switchTo(pad);
+        builder.ret(std::array { returned == PadReturns::Result ? result : before });
+        return verify(fixture.function);
+    };
+    CHECK(verified(PadReturns::Before).has_value());
+    auto const refused = verified(PadReturns::Result);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code == VerifierErrorCode::UseNotDominated);
+}
+
+TEST_CASE("Verifier.edgeCallResultNotWhereThePadReaches")
+{
+    // A call's result is defined on its normal path only: a block its jump enters but its landing pad reaches
+    // too (here the jump's own target, which the pad also jumps to) may not use it, though the call's block
+    // and the jump's target both dominate it. And an exception edge's target is a pad of its own, one
+    // predecessor.
+    enum class Shape : uint8_t
+    {
+        PadJoinsTheNormalPath, ///< pad -> after, call -> after; after uses the result.
+        PadSharedByAJump,      ///< the edge's target is the jump's too.
+    };
+    auto const verified = [](Shape shape) {
+        auto fixture = Fixture {};
+        auto& builder = fixture.builder;
+        std::ignore = fixture.function.addHandler(
+            isoline::compiler::HandlerRecord { .labelDepth = 1, .clausesBegin = 0, .clausesCount = 1 });
+        fixture.function.addCatch(
+            isoline::compiler::CatchRecord { .kind = isoline::binary::CatchKind::CatchAll });
+        auto const pad = builder.createBlock();
+        auto const after = builder.createBlock();
+        auto const result = builder.addParameter(after, Type::I32);
+        auto const edges = std::array { BranchTo { .block = pad } };
+        auto const value = builder.emitSafepoint(Operation::Call,
+                                                 I32Result,
+                                                 {},
+                                                 std::array { uint64_t { 0 } },
+                                                 SafepointSite { .labelDepth = 1, .handler = 0 },
+                                                 {},
+                                                 edges)[0];
+        if (shape == Shape::PadSharedByAJump)
+        {
+            builder.jump(pad, {});
+            builder.switchTo(pad);
+            builder.ret({});
+            builder.switchTo(after);
+            builder.ret({});
+            std::ignore = result;
+            std::ignore = value;
+            return verify(fixture.function);
+        }
+        auto const passed = std::array { value };
+        auto const joining = builder.createBlock();
+        builder.jump(joining, {});
+        builder.switchTo(joining);
+        builder.jump(after, passed);
+        builder.switchTo(pad);
+        auto const zero = fixture.i32(0);
+        builder.jump(joining, {});
+        std::ignore = zero;
+        builder.switchTo(after);
+        builder.ret({});
+        // joining uses the result in its jump, and the pad reaches joining.
+        return verify(fixture.function);
+    };
+    for (auto const shape: { Shape::PadJoinsTheNormalPath, Shape::PadSharedByAJump })
+    {
+        INFO(static_cast<int>(shape));
+        auto const refused = verified(shape);
+        REQUIRE_FALSE(refused.has_value());
+        CHECK((refused.error().code == VerifierErrorCode::UseNotDominated
+               || refused.error().code == VerifierErrorCode::PadNotAlone));
     }
 }

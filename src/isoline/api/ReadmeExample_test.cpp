@@ -2,8 +2,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
-#include <array>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <fstream>
 #include <iterator>
@@ -18,16 +18,14 @@
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 
 // readme-includes:begin
+#include <print>
+
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/Store.hpp>
-// readme-includes:end
+#include <isoline/api/TypedCall.hpp>
 
-using isoline::api::FuncType;
-using isoline::api::HeapMemoryAllocator;
-using isoline::api::IHostFunction;
-using isoline::api::IMemoryAllocator;
-using isoline::api::InstantiateError;
-using isoline::api::LoadError;
+using namespace isoline::api;
+// readme-includes:end
 
 namespace
 {
@@ -44,38 +42,46 @@ int report(InstantiateError const& /*error*/)
     return 2;
 }
 
+/// What the README's example returns when the guest has no such function.
+int report(TypedCallError const& /*error*/)
+{
+    return 3;
+}
+
 /// The README's example, as it compiles and runs: everything between the readme-body markers is the
 /// README's code block after its includes, indented one level here.
-/// @return 0 when "add" returned, else what failed: 1 load, 2 instantiation, 3 the call.
-int readmeExample(std::span<std::byte const> wasmBytes,
-                  IMemoryAllocator& memoryAllocator,
-                  FuncType const& logType,
-                  std::shared_ptr<IHostFunction> const& logFunction,
-                  isoline::api::Value& sum)
+/// @return 0 when "add" returned, else what failed: 1 load, 2 instantiation, 3 the lookup, 4 the call.
+int readmeExample(std::span<std::byte const> wasmBytes, IMemoryAllocator& memoryAllocator, int32_t& result)
 {
     // readme-body:begin
-    auto const engine =
-        isoline::api::Engine { isoline::api::EngineConfig { /* features, engine, limits */ } };
-
-    auto const module = engine.load(wasmBytes); // std::expected<Module, LoadError>
+    auto const engine = Engine { EngineConfig { /* features, engine, limits */ } };
+    auto const module = engine.load(wasmBytes);
     if (!module)
-        return report(module.error()); // invalid module, or over a configured limit
+        return report(module.error()); // an invalid module, or one over a limit
 
-    auto store = isoline::api::Store { engine, memoryAllocator };
-    auto imports = isoline::api::Imports {};
-    imports.define("env", "log", logType, logFunction); // a host function: its type and implementation
+    // A host function the guest may call, as a C++ function: compiled code calls it natively, its argument in
+    // a register.
+    auto imports = Imports {};
+    imports.define(
+        "env",
+        "log",
+        FuncType { .params = { ValueType { .kind = ValueKind::I32 } }, .results = {} },
+        makeTypedHostFunction<void(int32_t)>([](int32_t value) noexcept { std::println("{}", value); }));
 
-    auto const instance = store.instantiate(*module, imports); // std::expected<Instance, InstantiateError>
+    auto store = Store { engine, memoryAllocator };
+    auto const instance = store.instantiate(*module, imports);
     if (!instance)
         return report(instance.error());
 
-    auto const args = std::array<isoline::api::Value, 2> { isoline::api::I32 { 2 }, isoline::api::I32 { 3 } };
-    auto results = std::array<isoline::api::Value, 1> {};
-    auto const called =
-        instance->call(*instance->function("add"), args, results); // traps come back as values
+    // A guest function, called as a C++ function: its signature is checked here, once.
+    auto const add = instance->typed<int32_t(int32_t, int32_t)>("add");
+    if (!add)
+        return report(add.error());
+
+    auto const sum = add->call(store, 2, 3); // std::expected: 5, or the trap
     // readme-body:end
-    sum = results[0];
-    return called ? 0 : 3;
+    result = sum.value_or(0);
+    return sum ? 0 : 4;
 }
 
 /// The lines of the file @p path.
@@ -124,15 +130,9 @@ TEST_CASE("Readme.exampleRuns")
         .exportFunction("add", 1);
     auto const bytes = builder.build();
     auto allocator = HeapMemoryAllocator {};
-    auto const log = isoline::api::makeHostFunction(
-        [](isoline::api::HostContext&,
-           std::span<isoline::api::Value const>,
-           std::span<isoline::api::Value>) noexcept -> std::expected<void, isoline::api::Abrupt> {
-            return {};
-        });
-    auto sum = isoline::api::Value {};
-    CHECK(readmeExample(bytes, allocator, FuncType { .params = { i32 }, .results = {} }, log, sum) == 0);
-    CHECK(sum == isoline::api::Value { isoline::api::I32 { 5 } });
+    auto sum = int32_t { 0 };
+    CHECK(readmeExample(bytes, allocator, sum) == 0);
+    CHECK(sum == 5);
 }
 
 TEST_CASE("Readme.exampleIsTheReadmesCode")

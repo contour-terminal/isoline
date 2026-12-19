@@ -46,6 +46,7 @@ namespace
         { Effect::WritesMemory, KnownBytes::Forgotten },
         { Effect::ReadsContext, KnownBytes::Kept },
         { Effect::Call, KnownBytes::Forgotten },
+        { Effect::Atomic, KnownBytes::Forgotten },
         { Effect::Poll, KnownBytes::Forgotten },
         { Effect::Control, KnownBytes::Forgotten },
     });

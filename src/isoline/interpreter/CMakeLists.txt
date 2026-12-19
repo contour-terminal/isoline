@@ -10,7 +10,8 @@ set(isolineInterpreterAvailabilityHeader "${PROJECT_BINARY_DIR}/include/isoline/
 # names the same): compiled only where a probe row passes. TailCallControl.cpp is the file the probe
 # compiles. Where none passes, TailCallUnavailable.cpp stands in for their entry points.
 set(isolineTailCallFamilyFiles
-    TailCallControl.cpp TailCallNumeric.cpp TailCallMemory.cpp TailCallSimd.cpp TailCallExceptions.cpp)
+    TailCallControl.cpp TailCallNumeric.cpp TailCallMemory.cpp TailCallSimd.cpp TailCallExceptions.cpp
+    TailCallAtomics.cpp)
 set(isolineTailCallUnavailableFiles TailCallUnavailable.cpp)
 
 # The threaded dispatch's file, compiled only where the threaded probe passes (ThreadedProbe.cpp is the file it
@@ -241,7 +242,8 @@ endfunction()
 
 if(ISOLINE_INTERPRETER_DISPATCH_THREADED STREQUAL "AUTO")
     # An edit of the file the probe compiles, or of the spelling it includes, probes again.
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ThreadedProbe.cpp Threaded.hpp Dispatch.hpp)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ThreadedProbe.cpp Threaded.hpp Dispatch.hpp
+        DispatchKind.hpp)
     isoline_probe_threaded(isolineThreadedPassed)
 elseif(ISOLINE_INTERPRETER_DISPATCH_THREADED STREQUAL "OFF")
     set(isolineThreadedPassed OFF)
@@ -354,6 +356,7 @@ target_sources(isoline_core
             Code.hpp
             Context.hpp
             Dispatch.hpp
+            InlineAtomics.def
             Interpreter.hpp
             LittleEndian.hpp
             Listing.hpp
@@ -368,3 +371,12 @@ target_sources(isoline_core
             Threaded.hpp
             "${isolineInterpreterAvailabilityHeader}")
 
+
+# The dispatch files this build does not select are the engine's where another compiler's probes pass, and
+# hashed into the build identity there (cmake/IsolineBuildIdentity.cmake).
+set(isolineUnselectedDispatchSources
+    ${isolineThreadedFiles} ${isolineThreadedUnavailableFiles}
+    ${isolineTailCallFamilyFiles} ${isolineTailCallUnavailableFiles})
+list(REMOVE_ITEM isolineUnselectedDispatchSources ${isolineDispatchSources})
+list(TRANSFORM isolineUnselectedDispatchSources PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
+isoline_build_identity_alternatives(TARGET isoline_core FILES ${isolineUnselectedDispatchSources})

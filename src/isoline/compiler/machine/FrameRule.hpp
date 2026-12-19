@@ -4,9 +4,10 @@
 // The published bound on a native frame: one row per target (ITarget::frameRule()). A function's frame is
 // at most bytesPerStackValue bytes per Wasm stack value it charges (its frame cost) plus a fixed overhead,
 // so that the native stack a store needs follows from its limits alone (P5 Decision "Native frames are
-// bounded by a published per-target rule"). x86-64's row is {32, 256}: per stack value at most 8 B of
-// spill, 8 B of outgoing argument, 8 B of result area and 8 B of slack; the overhead covers the saved
-// registers, alignment, the return address, the frame pointer and the three context values.
+// bounded by a published per-target rule"). x86-64's row is {32, 64, 256}: per stack value at most 8 B of
+// spill, 8 B of outgoing argument, 8 B of result area and 8 B of slack, twice that for a function that
+// involves a v128 (P5b Decision D5: 16 B of each); the overhead covers the saved registers, alignment, the
+// return address, the frame pointer and the three context values.
 
 #include <algorithm>
 #include <array>
@@ -20,16 +21,29 @@
 #include <isoline/compiler/machine/CallingConvention.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/machine/WideValues.hpp>
 
 namespace isoline::compiler::machine
 {
 
 /// The stack every prologue keeps free below its frame for what may run there before the callee's own frame
 /// exists or outside any frame: a callee's entry (its return address, the saved frame pointer, the entry
-/// poll's slow path) and the deepest runtime stub that is not a host call. What `rsp − (frameBytes +
-/// StubReserveBytes) < nativeStackLimit` checks before a frame is allocated (P5 Decision "Native stack limit
-/// from the real stack"). Published for every target: the stubs are the same C++ on each.
+/// poll's slow path) and the deepest runtime stub that is not a host call. What `rsp − frameBytes <
+/// nativeStackFloor` checks before a frame is allocated, the floor being the native stack limit plus this
+/// reserve (P5 Decision "Native stack limit from the real stack"). Published for every target: the stubs are
+/// the same C++ on each.
 inline constexpr auto StubReserveBytes = uint64_t { 16 } * 1024;
+
+/// The largest frame a function whose frame is only checked (intermediate::FrameAccounting::CheckedOnly: no
+/// call, stub or poll but its entry's runs while the frame lives) builds without a native stack check of its
+/// own. Every way into it ran one that kept StubReserveBytes free below: its caller's prologue, a tail
+/// caller's (whose frame the tail call released), or the host entry's room for the entry. Its entry poll's
+/// slow path runs before the frame, within that reserve as every callee's does, and nothing runs on the frame
+/// but the function itself, so a frame this small fits beside it with the reserve's margin to spare. Wasmtime
+/// checks no leaf's stack either.
+inline constexpr auto UncheckedLeafFrameBytes = uint64_t { 1024 };
+static_assert(UncheckedLeafFrameBytes * 8 <= StubReserveBytes,
+              "a leaf's unchecked frame takes a small part of the reserve");
 
 /// The stack a runtime stub other than a host call may take below its caller, at the most, on one
 /// architecture: what StackBounds.stubReserveCoversEveryStub measures every stub against by stack painting,
@@ -56,7 +70,7 @@ static_assert(
         for (auto const& row: StubStackBudgetTable)
             if (static_cast<std::size_t>(row.architecture) != index++ || row.bytes >= StubReserveBytes)
                 return false;
-        return index == static_cast<std::size_t>(Architecture::Arm64) + 1;
+        return index == ArchitectureCount;
     }(),
     "StubStackBudgetTable must hold one row per Architecture, at the index of its enumerator, each within "
     "StubReserveBytes");
@@ -75,49 +89,95 @@ inline constexpr auto LargestStubStackBudgetBytes =
 struct FrameRule
 {
     uint32_t bytesPerStackValue = 0; ///< The most frame bytes per Wasm stack value a function charges.
-    uint32_t frameOverhead = 0;      ///< The frame bytes every function may take beyond those.
+    /// The most frame bytes per Wasm stack value of a function that involves a v128 (WideValues::Yes).
+    uint32_t bytesPerWideStackValue = 0;
+    uint32_t frameOverhead = 0; ///< The frame bytes every function may take beyond those.
+    /// The most bytes any frame may take, whatever its stack values: what the target's code and unwind
+    /// records can describe (arm64: Windows' alloc_l, 2^24 − 1 units of 16 bytes); unbounded by default.
+    uint64_t largestFrameBytes = std::numeric_limits<uint64_t>::max();
+
+    /// The most frame bytes per stack value of code that involves @p values.
+    /// @param values Whether it involves a v128.
+    /// @return bytesPerWideStackValue for wide code; bytesPerStackValue otherwise.
+    [[nodiscard]] constexpr uint32_t bytesPerValue(WideValues values) const noexcept
+    {
+        return values == WideValues::Yes ? bytesPerWideStackValue : bytesPerStackValue;
+    }
 
     /// Whether both rules bound frames alike.
     [[nodiscard]] constexpr bool operator==(FrameRule const&) const noexcept = default;
 };
 
 /// The most bytes a frame of @p frameCost stack values may take under @p rule:
-/// bytesPerStackValue × frameCost + frameOverhead, saturated at the largest uint64_t.
+/// bytesPerValue(@p values) × frameCost + frameOverhead, saturated at the largest uint64_t, and at most
+/// largestFrameBytes.
 /// @param rule The target's rule.
 /// @param frameCost The Wasm stack values the function charges.
+/// @param values Whether the function involves a v128, which takes the wide rate.
 /// @return The bound.
-[[nodiscard]] constexpr uint64_t maximumFrameBytes(FrameRule rule, uint64_t frameCost) noexcept
+[[nodiscard]] constexpr uint64_t maximumFrameBytes(FrameRule rule,
+                                                   uint64_t frameCost,
+                                                   WideValues values) noexcept
 {
     constexpr auto Largest = std::numeric_limits<uint64_t>::max();
-    if (rule.bytesPerStackValue != 0 && frameCost > (Largest - rule.frameOverhead) / rule.bytesPerStackValue)
-        return Largest;
-    return (rule.bytesPerStackValue * frameCost) + rule.frameOverhead;
+    auto const perValue = uint64_t { rule.bytesPerValue(values) };
+    if (perValue != 0 && frameCost > (Largest - rule.frameOverhead) / perValue)
+        return rule.largestFrameBytes;
+    return std::min((perValue * frameCost) + rule.frameOverhead, rule.largestFrameBytes);
 }
+
+/// Where a target's prologue leaves the frame pointer relative to its save area (P5b Decision D16: what a
+/// stack map's frame-pointer-relative slots are measured from).
+enum class FramePointerPlacement : uint8_t
+{
+    /// Above the saves, at the caller's saved frame pointer below the return address: x86-64's push rbp,
+    /// then its pushes of the callee-saved registers below it.
+    AboveTheSaves,
+    /// At the save area's bottom: arm64's frame record, which its prologue's first stp pushes with the
+    /// whole area, the context slot and the callee-saved registers above it.
+    BelowTheSaves,
+};
 
 /// A target's stack rule: the stack pointer's alignment every call leaves with, and what a call pushes.
 struct StackRule
 {
-    uint32_t alignment;          ///< The stack pointer's alignment at every call (x86-64 and arm64: 16).
-    uint32_t returnAddressBytes; ///< What a call pushes on the stack (x86-64: 8; arm64, with its link
-                                 ///< register: 0).
+    uint32_t alignment = 0;          ///< The stack pointer's alignment at every call (x86-64 and arm64: 16).
+    uint32_t returnAddressBytes = 0; ///< What a call pushes on the stack (x86-64: 8; arm64, with its link
+                                     ///< register: 0).
     /// The bytes a prologue's save of one callee-saved register takes, per RegisterClass: a set names
     /// registers, not widths (ConventionRow::calleeSaved). x86-64: 8 and 16 (Microsoft x64 preserves xmm6–15
     /// whole); arm64: 8 and 8 (AAPCS64 preserves the low 64 bits of v8–v15).
-    std::array<uint32_t, RegisterClassCount> savedRegisterBytes;
+    std::array<uint32_t, RegisterClassCount> savedRegisterBytes {};
     /// What the prologue saves of the caller's frame pointer, below the return address (x86-64: 8, its
     /// `push rbp`; arm64: 16, the frame record x29/x30 its first `stp` stores, outside the saved registers:
     /// AAPCS64 preserves x29, and the link register x30 is the return address a `bl` does not push). Counted
     /// before the frame is aligned, so every call still leaves aligned.
-    uint32_t framePointerBytes;
+    uint32_t framePointerBytes = 0;
+    /// What the save area rounds up to (x86-64: 1, its pushes; arm64: 16, as the prologue pushes the record
+    /// and the saves with one stp pre-index, which keeps sp 16-aligned: an odd register's word is padded).
+    uint32_t saveAreaAlignment = 0;
+    /// Where the frame pointer stands against the save area.
+    FramePointerPlacement framePointerPlacement = FramePointerPlacement::AboveTheSaves;
 
-    /// The bytes a prologue saves for @p saved: each register at its class's width.
+    /// The bytes a prologue saves for @p saved: each register at its class's width, rounded up to the save
+    /// area's alignment.
     [[nodiscard]] constexpr uint64_t savedBytes(RegisterSet const& saved) const noexcept
     {
-        auto bytes = uint64_t { 0 };
+        return saveAreaBytes(saved, 0);
+    }
+
+    /// The bytes of a save area that holds @p saved and a context slot of @p contextSlotBytes beside them
+    /// (P5b Decision D7): one area, rounded up to its alignment as a whole, as arm64's prologue lays the slot
+    /// out among the saves.
+    [[nodiscard]] constexpr uint64_t saveAreaBytes(RegisterSet const& saved,
+                                                   uint64_t contextSlotBytes) const noexcept
+    {
+        auto bytes = contextSlotBytes;
         for (auto const registerClass: { RegisterClass::General, RegisterClass::Float })
             bytes += uint64_t { saved.countIn(registerClass) }
                      * savedRegisterBytes[static_cast<std::size_t>(registerClass)];
-        return bytes;
+        auto const unit = uint64_t { std::max(saveAreaAlignment, uint32_t { 1 }) };
+        return ((bytes + unit - 1) / unit) * unit;
     }
 
     /// Whether both rules are alike.
@@ -127,17 +187,35 @@ struct StackRule
 /// Whether a frame of @p totalBytes keeps @p rule's size bound for a function of @p frameCost stack values.
 /// @param rule The target's rule.
 /// @param frameCost The Wasm stack values the function charges.
+/// @param values Whether the function involves a v128.
 /// @param totalBytes The frame's size.
 /// @return Nothing; or FrameTooLarge, with what the frame needs and what the rule allows, a refusal of
 ///         the function (an implementation limit, never a Require: guest input reaches it).
 [[nodiscard]] constexpr std::expected<void, CompileError> checkFrameSize(FrameRule rule,
                                                                          uint64_t frameCost,
+                                                                         WideValues values,
                                                                          uint64_t totalBytes) noexcept
 {
-    auto const limit = maximumFrameBytes(rule, frameCost);
+    auto const limit = maximumFrameBytes(rule, frameCost, values);
     if (totalBytes > limit)
         return std::unexpected { CompileError {
             .code = CompileErrorCode::FrameTooLarge, .requested = totalBytes, .limit = limit } };
+    return {};
+}
+
+/// Whether a frame of @p totalBytes keeps @p rule's largest frame: the bound of a frame the rule's charge per
+/// stack value does not describe, an entry adapter's, whose size follows its signature.
+/// @param rule The target's rule.
+/// @param totalBytes The frame's size.
+/// @return Nothing; or FrameTooLarge, with what the frame needs and largestFrameBytes (an implementation
+///         limit: guest input reaches it).
+[[nodiscard]] constexpr std::expected<void, CompileError> checkLargestFrame(FrameRule rule,
+                                                                            uint64_t totalBytes) noexcept
+{
+    if (totalBytes > rule.largestFrameBytes)
+        return std::unexpected { CompileError { .code = CompileErrorCode::FrameTooLarge,
+                                                .requested = totalBytes,
+                                                .limit = rule.largestFrameBytes } };
     return {};
 }
 
@@ -152,6 +230,7 @@ struct StackRule
 /// @param stack The target's stack rule.
 /// @param host The host convention's row (the stubs').
 /// @param frameCost The Wasm stack values the function charges.
+/// @param values Whether the function involves a v128.
 /// @param frame The frame.
 /// @return Nothing; FrameTooLarge for a frame past the size bound (guest input reaches it); or
 ///         InternalVerificationFailed (pass "frame") for one that misaligns a call, lacks the shadow space or
@@ -160,14 +239,16 @@ struct StackRule
                                                                      StackRule stack,
                                                                      ConventionRow const& host,
                                                                      uint64_t frameCost,
+                                                                     WideValues values,
                                                                      FrameLayout const& frame) noexcept
 {
-    if (auto const sized = checkFrameSize(rule, frameCost, frame.totalBytes); !sized)
+    if (auto const sized = checkFrameSize(rule, frameCost, values, frame.totalBytes); !sized)
         return sized;
     auto const alignment = std::max(stack.alignment, host.stackAlignment);
-    // Above the spills: the saved registers, the caller's frame pointer and the return address.
-    auto const reserved =
-        stack.returnAddressBytes + stack.framePointerBytes + stack.savedBytes(frame.calleeSaved);
+    // Above the spills: the saved registers and the context slot of a module that reloads its context (one
+    // save area, P5b Decision D7), the caller's frame pointer and the return address.
+    auto const reserved = stack.returnAddressBytes + stack.framePointerBytes
+                          + stack.saveAreaBytes(frame.calleeSaved, frame.contextSlotBytes);
     auto const top = frame.totalBytes >= reserved ? frame.totalBytes - reserved : 0;
     auto const aligned = alignment != 0 && frame.totalBytes % alignment == 0;
     auto const shadowed = frame.outgoingBytes >= host.shadowSpaceBytes;

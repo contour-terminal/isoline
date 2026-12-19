@@ -98,7 +98,7 @@ TEST_CASE("NullCollector.neverReclaimsAnObject")
         CHECK_FALSE(collector->isPaused());
     }
     for (auto const mode: { PollMode::None, PollMode::Polls })
-        CHECK(collector->resume(context, mode).has_value());
+        CHECK(collector->resumeCollection(context, mode).has_value());
 
     CHECK(world.heap.phase() == HeapPhase::Allocating);
     CHECK(world.heap.usedBytes() == used);

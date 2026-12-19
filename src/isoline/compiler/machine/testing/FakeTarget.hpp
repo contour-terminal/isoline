@@ -21,6 +21,8 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/Features.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
@@ -51,10 +53,13 @@ enum class FakeOpcode : uint8_t
     PassArguments,        ///< Reads two Uses fixed to g0 and g1: a call's argument registers.
     PassArgumentsSwapped, ///< PassArguments with its operands the other way round: g1, then g0.
     ConstantFloat,        ///< Def (Float) ← immediate.
+    /// Reads a Use (Float) in the first sixteen registers (RegisterSubset::Low16): x86-64's vptest, whose
+    /// encoding names no register past xmm15 (P5b D26).
+    TestFloat,
 };
 
 /// The last FakeOpcode enumerator.
-inline constexpr auto LastFakeOpcode = FakeOpcode::ConstantFloat;
+inline constexpr auto LastFakeOpcode = FakeOpcode::TestFloat;
 
 /// FakeTarget's General registers.
 inline constexpr auto FakeGeneralRegisters = std::to_array<PhysicalRegister>({
@@ -77,9 +82,11 @@ inline constexpr auto FakeConvention = ConventionRow {
     .integerResults = std::span { FakeGeneralRegisters }.first(1),
     .floatResults = std::span { FakeFloatRegisters }.first(1),
     .calleeSaved = RegisterSet {},
+    .preservedWidth = PreservedWidth::None,
     .slots = ArgumentSlots::Independent,
     .shadowSpaceBytes = 0,
     .stackSlotBytes = 8,
+    .stackArgumentCleanup = StackArgumentCleanup::Callee,
     .stackAlignment = 16,
     .aggregateResults = AggregateResults::SplitAcrossRegisters,
     .aggregateRegisterBytes = 0,
@@ -95,9 +102,11 @@ inline constexpr auto FakeSavingConvention = ConventionRow {
     .integerResults = std::span { FakeGeneralRegisters }.first(1),
     .floatResults = std::span { FakeFloatRegisters }.first(1),
     .calleeSaved = RegisterSet::of({ FakeGeneralRegisters[1] }),
+    .preservedWidth = PreservedWidth::None,
     .slots = ArgumentSlots::Independent,
     .shadowSpaceBytes = 0,
     .stackSlotBytes = 8,
+    .stackArgumentCleanup = StackArgumentCleanup::Callee,
     .stackAlignment = 16,
     .aggregateResults = AggregateResults::SplitAcrossRegisters,
     .aggregateRegisterBytes = 0,
@@ -121,9 +130,11 @@ inline constexpr auto FakeHostConvention = ConventionRow {
     .integerResults = FakeGeneralRegisters,
     .floatResults = FakeFloatRegisters,
     .calleeSaved = RegisterSet::of({ FakeGeneralRegisters[1] }),
+    .preservedWidth = PreservedWidth::None,
     .slots = ArgumentSlots::Independent,
     .shadowSpaceBytes = 0,
     .stackSlotBytes = 8,
+    .stackArgumentCleanup = StackArgumentCleanup::Caller,
     .stackAlignment = 16,
     .aggregateResults = AggregateResults::HiddenPointerBeyond,
     .aggregateRegisterBytes = 16,
@@ -133,11 +144,16 @@ inline constexpr auto FakeHostConvention = ConventionRow {
 
 /// FakeTarget's stack rule: x86-64's.
 inline constexpr auto FakeStackRule = StackRule {
-    .alignment = 16, .returnAddressBytes = 8, .savedRegisterBytes = { 8, 16 }, .framePointerBytes = 8
+    .alignment = 16,
+    .returnAddressBytes = 8,
+    .savedRegisterBytes = { 8, 16 },
+    .framePointerBytes = 8,
+    .saveAreaAlignment = 1,
 };
 
 /// FakeTarget's frame rule unless a test asks for another: x86-64's numbers.
-inline constexpr auto FakeFrameRule = FrameRule { .bytesPerStackValue = 32, .frameOverhead = 256 };
+inline constexpr auto FakeFrameRule =
+    FrameRule { .bytesPerStackValue = 32, .bytesPerWideStackValue = 64, .frameOverhead = 256 };
 
 /// A register file the fake opcodes run on: the registers the allocator assigns, per class, the internal
 /// conventions a FakeSaves picks from, the host convention and the stack rule. Its General registers 0 and 1
@@ -151,6 +167,8 @@ struct FakeRegisterFile
     ConventionRow const* host;                 ///< The host convention (a poll's slow path).
     StackRule stack;                           ///< The stack rule.
     OperatingSystemAbi abi; ///< The ABI description() names, whose host convention is host's.
+    /// The architecture whose host convention table row for abi is host's.
+    Architecture architecture = Architecture::X64;
 };
 
 /// FakeTarget's register file: two registers per class and the Fake conventions.
@@ -244,6 +262,8 @@ namespace fake
         OperandConstraint { .role = OperandRole::Def, .registerClass = RegisterClass::Float },
         general(OperandRole::Use),
     });
+    inline constexpr auto TestFloat = std::to_array({ OperandConstraint {
+        .role = OperandRole::Use, .registerClass = RegisterClass::Float, .subset = RegisterSubset::Low16 } });
 } // namespace fake
 
 /// One FakeOpcode's constraints.
@@ -279,6 +299,7 @@ struct FakeConstraints
         { .opcode = FakeOpcode::PassArguments, .operands = fake::PassArguments },
         { .opcode = FakeOpcode::PassArgumentsSwapped, .operands = fake::PassArgumentsSwapped },
         { .opcode = FakeOpcode::ConstantFloat, .operands = fake::ConstantFloat },
+        { .opcode = FakeOpcode::TestFloat, .operands = fake::TestFloat },
     });
 
     /// Whether Table holds one row per FakeOpcode, at its enumerator's index, over a file whose General
@@ -300,7 +321,7 @@ struct FakeConstraints
         };
         auto hostAgrees = false;
         for (auto const& row: HostConventionTable)
-            if (row.architecture == Architecture::X64 && row.abi == File.abi)
+            if (row.architecture == File.architecture && row.abi == File.abi)
                 hostAgrees = row.convention == File.host->convention;
         return index == static_cast<std::size_t>(LastFakeOpcode) + 1 && allocatable(0) && allocatable(1)
                && hostAgrees;
@@ -413,6 +434,24 @@ class BasicFakeTarget final: public ITarget
 
     [[nodiscard]] StackRule stackRule() const noexcept override { return File.stack; }
 
+    /// The fake encodes nothing, so it bounds a module's code as x86-64 does: rel32's reach.
+    [[nodiscard]] uint64_t codeLimit() const noexcept override
+    {
+        return static_cast<uint64_t>(maximumDisplacement(fixupKindRow(FixupKind::Rel32)));
+    }
+
+    /// The fake places no landing pads.
+    [[nodiscard]] BranchTargetEnforcement branchTargets() const noexcept override
+    {
+        return BranchTargetEnforcement::None;
+    }
+
+    /// The fake compiles what its description's backend does.
+    [[nodiscard]] FeatureSet loweredFeatures() const noexcept override
+    {
+        return moduleFeatures(description().architecture);
+    }
+
     [[nodiscard]] ConventionRow const& conventionRow(Convention convention) const override
     {
         Require(convention == Convention::WasmInternal || convention == File.host->convention);
@@ -421,11 +460,23 @@ class BasicFakeTarget final: public ITarget
         return _saves == FakeSaves::Nothing ? *File.internal : *File.savingInternal;
     }
 
+    /// The fake has one internal row, which pins no context register: every module's.
+    [[nodiscard]] ConventionRow const& internalConventionRow(ContextReload /*reload*/) const noexcept override
+    {
+        return _saves == FakeSaves::Nothing ? *File.internal : *File.savingInternal;
+    }
+
     [[nodiscard]] std::span<PhysicalRegister const> allocatable(
         RegisterClass registerClass) const noexcept override
     {
         return registerClass == RegisterClass::General ? File.general : File.floats;
     }
+
+    /// The fake's instructions write every register they name.
+    [[nodiscard]] RegisterSet discardedRegisters() const noexcept override { return {}; }
+
+    /// The fake's calls write only the allocatable registers their convention does not preserve.
+    [[nodiscard]] RegisterSet unallocatedClobbers() const noexcept override { return {}; }
 
     [[nodiscard]] std::span<OperandConstraint const> constraints(uint16_t machineOpcode) const override
     {
@@ -444,7 +495,7 @@ class BasicFakeTarget final: public ITarget
     [[nodiscard]] std::expected<MachineFunction, CompileError> select(
         intermediate::Function const& /*function*/, SelectionContext const& context) const override
     {
-        return MachineFunction { context.memory };
+        return MachineFunction { context.memory, context.contextReload };
     }
 
     /// Encodes nothing.
@@ -459,7 +510,11 @@ class BasicFakeTarget final: public ITarget
     }
 
     /// Emits nothing.
-    void emitEntryAdapter(binary::FuncType const& /*type*/, CodeBuffer& /*buffer*/) const override {}
+    [[nodiscard]] std::expected<void, CompileError> emitEntryAdapter(binary::FuncType const& /*type*/,
+                                                                     CodeBuffer& /*buffer*/) const override
+    {
+        return {};
+    }
 
     /// No adapter, no area.
     [[nodiscard]] uint64_t entryAdapterAreaBytes(binary::FuncType const& /*type*/) const override
@@ -469,6 +524,25 @@ class BasicFakeTarget final: public ITarget
 
     /// Binds @p trapExit and emits nothing else.
     void emitEntryTrampoline(CodeBuffer& buffer, CodeLabel trapExit) const override { buffer.bind(trapExit); }
+
+    void emitTypedEntry(binary::FuncType const& /*type*/,
+                        CodeBuffer& /*buffer*/,
+                        CodeLabel /*trapExit*/) const override
+    {
+    }
+
+    /// It has none: it generates for no machine a host could call it on.
+    [[nodiscard]] bool hasTypedEntry(binary::FuncType const& /*type*/) const override { return false; }
+
+    /// Binds @p label and emits nothing else: its lowering reaches no adapter.
+    void emitHostAdapter(std::span<intermediate::Type const> /*parameters*/,
+                         std::span<intermediate::Type const> /*results*/,
+                         CodeBuffer& buffer,
+                         CodeLabel label) const override
+    {
+        buffer.recordFrame(ReturnAddressSigning::None);
+        buffer.bind(label);
+    }
 
   private:
     /// A placeholder (x86-64, the file's ABI): the fake target generates for no machine.

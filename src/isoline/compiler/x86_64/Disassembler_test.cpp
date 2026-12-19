@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -75,6 +76,34 @@ namespace
     return code;
 }
 
+/// @p text with each address of two registers added, scale 1 and no displacement (`[rbp + rax]`), spelled in
+/// sorted order: one address in either order, which the encoder writes with an rbp or r13 base as the index
+/// instead (#42), and scripts/check-encodings.py's commutedAddress row compares alike.
+[[nodiscard]] std::string commuted(std::string text)
+{
+    auto const isName = [](std::string_view name) {
+        return !name.empty() && std::isalpha(static_cast<unsigned char>(name.front())) != 0
+               && std::ranges::all_of(
+                   name, [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0; });
+    };
+    for (auto open = text.find('['); open != std::string::npos; open = text.find('[', open + 1))
+    {
+        auto const close = text.find(']', open);
+        if (close == std::string::npos)
+            break;
+        auto const inside = std::string_view { text }.substr(open + 1, close - open - 1);
+        auto const plus = inside.find(" + ");
+        if (plus == std::string_view::npos)
+            continue;
+        auto const first = inside.substr(0, plus);
+        auto const second = inside.substr(plus + 3);
+        if (!isName(first) || !isName(second) || second < first)
+            continue;
+        text.replace(open + 1, inside.size(), std::string { second } + " + " + std::string { first });
+    }
+    return text;
+}
+
 } // namespace
 
 TEST_CASE("Disassembler.roundTripsEveryGoldenSample")
@@ -95,12 +124,13 @@ TEST_CASE("Disassembler.roundTripsEveryGoldenSample")
             INFO(expected);
             REQUIRE(instruction.has_value());
             auto const text = textOf(*instruction);
-            auto const fields = std::string { isoline::compiler::x86_64::hexOf(*bytes) } + '\t' + text + '\t'
+            auto const fields = std::string { isoline::compiler::x86_64::hexOf(*bytes) } + '\t'
+                                + commuted(text) + '\t'
                                 + std::string { encodingRow(instruction->mnemonic).name };
-            if (fields != expected || instruction->length != bytes->size())
+            if (fields != commuted(expected) || instruction->length != bytes->size())
             {
                 CHECK(instruction->length == bytes->size());
-                REQUIRE(fields == expected);
+                REQUIRE(fields == commuted(expected));
             }
             rows.insert(encodingRow(instruction->mnemonic).name);
         }
@@ -162,8 +192,33 @@ TEST_CASE("Disassembler.refusesWhatTheTableDoesNotHold")
     CHECK(decoded("c4 e3 fb f0 c0 00") == "rorx rax, rax, 0");
     CHECK(decoded("c4 e3 f3 f0 c0 00") == std::unexpected { DecodeFailure::NoRow }); // rorx reads no vvvv
     CHECK(decoded("c4 e2 fb f0 c0 00") == std::unexpected { DecodeFailure::NoRow }); // VEX map 0F 38: no row
+    // VEX's two-byte form, and its three-byte one of the same instruction; L = 1 (256 bits) is no row's.
+    CHECK(decoded("c5 68 58 cb") == "vaddps xmm9, xmm2, xmm3");
+    CHECK(decoded("c4 c1 68 58 cb") == "vaddps xmm1, xmm2, xmm11");
+    CHECK(decoded("c5") == std::unexpected { DecodeFailure::Truncated });
+    CHECK(decoded("c5 ec 58 cb") == std::unexpected { DecodeFailure::NoRow });
+    // A predicate past cmpps's eight, and a blend's register nibble with its low bits set: no encoder's.
+    CHECK(decoded("0f c2 c1 07") == "cmpordps xmm0, xmm1");
+    CHECK(decoded("0f c2 c1 08") == std::unexpected { DecodeFailure::UnencodableOperand });
+    CHECK(decoded("c4 e3 69 4c cb c0") == "vpblendvb xmm1, xmm2, xmm3, xmm12");
+    CHECK(decoded("c4 e3 69 4c cb c1") == std::unexpected { DecodeFailure::UnencodableOperand });
     CHECK(decoded("48 8b 04 25 00 00 00 00")
           == std::unexpected { DecodeFailure::UnencodableOperand }); // absolute
+    // kmovb k0, eax; its k8 (VEX.R set) names no opmask register.
+    CHECK(decoded("c5 f9 92 c0") == "kmovb k0, eax");
+    CHECK(decoded("c5 79 92 c0") == std::unexpected { DecodeFailure::UnencodableOperand });
+    // EVEX: vcvttss2si eax, xmm16, whose eax has no fifth bit (R'), and which takes no write mask; vmovd
+    // xmm0, eax, whose eax in ModRM.rm has none either (X); a map no EVEX prefix row has (map 0).
+    CHECK(decoded("62 b1 7e 08 2c c0") == "vcvttss2si eax, xmm16");
+    CHECK(decoded("62 a1 7e 08 2c c0") == std::unexpected { DecodeFailure::UnencodableOperand });
+    CHECK(decoded("62 b1 7e 09 2c c0") == std::unexpected { DecodeFailure::UnencodableOperand });
+    CHECK(decoded("62 f1 7d 08 6e c0") == "vmovd xmm0, eax");
+    CHECK(decoded("62 b1 7d 08 6e c0") == std::unexpected { DecodeFailure::UnencodableOperand });
+    CHECK(decoded("62 e1 74 08 58 40 7f") == "vaddps xmm16, xmm1, xmmword ptr [rax + 2032]");
+    CHECK(decoded("62 e0 74 08 58 40 7f") == std::unexpected { DecodeFailure::NoRow });
+    // An index without a base (SIB base 101 under mod 00): a lea's product, its disp32 0 unwritten.
+    CHECK(decoded("48 8d 04 8d 00 00 00 00") == "lea rax, [4*rcx]");
+    CHECK(decoded("48 8d 04 8d 00 00") == std::unexpected { DecodeFailure::Truncated }); // its disp32 short
 }
 
 TEST_CASE("Disassembler.namesItsFailures")
@@ -204,8 +259,9 @@ TEST_CASE("Disassembler.namesBranchTargets")
 
 TEST_CASE("CodeDump.assemblyDecodesEveryInstruction")
 {
-    // A module over most of what the compiler emits: every byte of its code but the pad and the jump tables
-    // is an instruction the disassembler reads, so the dump holds no .byte past the pad.
+    // A module over most of what the compiler emits: every byte of its code but the pads and the jump tables
+    // is an instruction the disassembler reads, so the dump holds no .byte between the leading pad and the
+    // trampoline's (the trampoline is a call target, aligned), and none past that.
     auto const module = isoline::execution::testing::moduleOf(R"((module
       (import "host" "f" (func $host (param i32) (result i32)))
       (memory 1) (table 2 funcref) (global $g (mut i64) (i64.const 7))
@@ -225,8 +281,8 @@ TEST_CASE("CodeDump.assemblyDecodesEveryInstruction")
         (block $c (block $b (block $a (br_table $a $b $c (local.get 0)))
           (return (i32.const 10))) (return (i32.const 20))) (i32.const 30)))
     )");
-    auto const config =
-        isoline::execution::testing::hostConfig(isoline::runtime::ExecutionMode::Production, {});
+    auto const config = isoline::execution::testing::configFor(
+        isoline::compiler::machine::Architecture::X64, isoline::runtime::ExecutionMode::Production, {});
     auto const target = isoline::compiler::x86_64::X64Target::create(config.target);
     REQUIRE(target.has_value());
     auto arena = isoline::runtime::CountingArena { uint64_t { 1 } << 32, *std::pmr::new_delete_resource() };
@@ -242,8 +298,48 @@ TEST_CASE("CodeDump.assemblyDecodesEveryInstruction")
     auto const afterPad = text->find("square (function");
     REQUIRE(afterPad != std::string::npos);
     INFO(text->substr(afterPad));
+    auto const trampoline = text->find("trampoline (trampoline");
+    REQUIRE(trampoline != std::string::npos);
     CHECK(text->substr(0, afterPad).contains(".byte 0x00"));
-    CHECK(text->find(".byte", afterPad) == std::string::npos);
+    // The lines before the trampoline: the functions', then its pad, at most 15 zero bytes.
+    auto lines = std::vector<std::string_view> {};
+    for (auto const line:
+         std::views::split(std::string_view { *text }.substr(afterPad, trampoline - afterPad), '\n'))
+        if (!line.empty())
+            lines.emplace_back(line.begin(), line.end());
+    auto padBytes = std::size_t { 0 };
+    while (!lines.empty() && lines.back().ends_with(".byte 0x00"))
+    {
+        lines.pop_back();
+        ++padBytes;
+    }
+    CHECK(padBytes < 16);
+    CHECK(std::ranges::none_of(lines, [](std::string_view line) { return line.contains(".byte"); }));
+    // Past the trampoline every byte is an instruction up to the unwind table (Windows), which is data, but
+    // for the pads of zeros before the typed entries, each a region of its own.
+    auto const unwindTable = text->find("unwind table (unwind table");
+    CHECK((unwindTable == std::string::npos) == (code->unwindTableBytes == 0));
+    auto region = std::string_view {};
+    auto pads = std::size_t { 0 };
+    for (auto const part:
+         std::views::split(std::string_view { *text }.substr(trampoline, unwindTable - trampoline), '\n'))
+    {
+        auto const line = std::string_view { part.begin(), part.end() };
+        if (!line.empty() && !line.starts_with(' '))
+        {
+            region = line;
+            pads += line.starts_with("pad (pad") ? 1 : 0;
+            continue;
+        }
+        INFO(region << ": " << line);
+        if (region.starts_with("pad (pad"))
+            CHECK((line.empty() || line.ends_with(".byte 0x00") || line.contains("add byte ptr [rax], al")));
+        else
+            CHECK_FALSE(line.contains(".byte"));
+    }
+    auto entries = std::set<uint32_t>(code->typedEntryOffsets.begin(), code->typedEntryOffsets.end());
+    entries.erase(0);
+    CHECK(pads == entries.size());
     // The jump table, as data; a call, with the function it reaches; a branch within its function.
     CHECK(text->contains(".long "));
     CHECK(text->contains("call "));
@@ -256,18 +352,29 @@ TEST_CASE("CodeDump.aTargetPastTheCodeHasNoRegion")
     // A function of one jmp whose target lies past the code: its offset is named, no region.
     using isoline::compiler::CodeRegion;
     using isoline::compiler::CodeRegionKind;
-    auto const code = isoline::compiler::CompiledCode { .config = isoline::execution::testing::hostConfig(
-                                                            isoline::runtime::ExecutionMode::Production, {}),
-                                                        .code = codeOf("e9 00 01 00 00"),
-                                                        .codeBytes = 5,
-                                                        .functionOffsets = { 0 },
-                                                        .adapterOffsets = { 5 },
-                                                        .trampolineOffset = 5,
-                                                        .trapExitOffset = 5,
-                                                        .frameCosts = {},
-                                                        .hostScratchValues = {},
-                                                        .adapterAreaBytes = {},
-                                                        .dataRanges = {} };
+    auto const code = isoline::compiler::CompiledCode {
+        .config = isoline::execution::testing::configFor(
+            isoline::compiler::machine::Architecture::X64, isoline::runtime::ExecutionMode::Production, {}),
+        .code = codeOf("e9 00 01 00 00"),
+        .codeBytes = 5,
+        .functionOffsets = { 0 },
+        .adapterOffsets = { 5 },
+        .trampolineOffset = 5,
+        .trapExitOffset = 5,
+        .frameCosts = {},
+        .tailCodeOffsets = {},
+        .typedEntryOffsets = {},
+        .hostAdapterOffsets = {},
+        .hostScratchValues = {},
+        .adapterAreaBytes = {},
+        .dataRanges = {},
+        .faultSites = {},
+        .frames = {},
+        .unwindRecords = {},
+        .callTargets = {},
+        .unwindTableOffset = 0,
+        .unwindTableBytes = 0
+    };
     auto const map = std::vector { CodeRegion {
         .kind = CodeRegionKind::Function, .functionIndex = 0, .name = "f", .offset = 0, .size = 5 } };
     auto const text = isoline::compiler::dumpText(
@@ -299,9 +406,18 @@ TEST_CASE("CodeDump.noDisassemblerForAnArchitectureWithoutARow")
         .trampolineOffset = 0,
         .trapExitOffset = 0,
         .frameCosts = {},
+        .tailCodeOffsets = {},
+        .typedEntryOffsets = {},
+        .hostAdapterOffsets = {},
         .hostScratchValues = {},
         .adapterAreaBytes = {},
-        .dataRanges = {}
+        .dataRanges = {},
+        .faultSites = {},
+        .frames = {},
+        .unwindRecords = {},
+        .callTargets = {},
+        .unwindTableOffset = 0,
+        .unwindTableBytes = 0
     };
     CHECK(
         isoline::compiler::dumpText(isoline::compiler::DumpFormat::Assembly,
@@ -327,8 +443,10 @@ constexpr auto DataRunsPerFunction = uint32_t { 8 };
 {
     constexpr auto FunctionBytes = 5 + (4 * DataRunsPerFunction); // call rel32, then the .longs
     auto result = ManyFunctions {
-        .code = isoline::compiler::CompiledCode { .config = isoline::execution::testing::hostConfig(
-                                                      isoline::runtime::ExecutionMode::Production, {}),
+        .code = isoline::compiler::CompiledCode { .config = isoline::execution::testing::configFor(
+                                                      isoline::compiler::machine::Architecture::X64,
+                                                      isoline::runtime::ExecutionMode::Production,
+                                                      {}),
                                                   .code = {},
                                                   .codeBytes = 0,
                                                   .functionOffsets = {},
@@ -336,9 +454,18 @@ constexpr auto DataRunsPerFunction = uint32_t { 8 };
                                                   .trampolineOffset = 0,
                                                   .trapExitOffset = 0,
                                                   .frameCosts = {},
+                                                  .tailCodeOffsets = {},
+                                                  .typedEntryOffsets = {},
+                                                  .hostAdapterOffsets = {},
                                                   .hostScratchValues = {},
                                                   .adapterAreaBytes = {},
-                                                  .dataRanges = {} },
+                                                  .dataRanges = {},
+                                                  .faultSites = {},
+                                                  .frames = {},
+                                                  .unwindRecords = {},
+                                                  .callTargets = {},
+                                                  .unwindTableOffset = 0,
+                                                  .unwindTableBytes = 0 },
         .map = {}
     };
     for (auto const index: std::views::iota(std::size_t { 0 }, functions))

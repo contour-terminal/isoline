@@ -8,17 +8,21 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
 
+#include <isoline/numerics/RelaxedResults.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Value.hpp>
@@ -75,11 +79,37 @@ struct Participant
     /// The code its executor runs @p module with, lowered for the mode.
     std::function<LoweredCode(std::shared_ptr<validate::ValidatedModule const>, runtime::ExecutionMode)>
         lowerModule;
+    /// How the harness calls an export of its instances: the checked entry, or another way that must agree
+    /// with it (invokeTyped()).
+    std::function<runtime::InvocationResult(runtime::Store&,
+                                            runtime::ICodeExecutor&,
+                                            runtime::FuncAddr,
+                                            std::span<runtime::Value const>,
+                                            std::span<runtime::Value>)>
+        invoke = &runtime::invokeChecked;
     /// Whether its stores keep dispatch rows: Kept for an executor whose code calls through them.
     runtime::DispatchRows dispatchRows = runtime::DispatchRows::Omitted;
     /// The stack of the thread its every run takes place on (runtime::testing::runOnSmallStack()), so that
     /// its native stack limit lies where its executor needs it; none for the calling thread.
     std::optional<std::size_t> threadStackBytes {};
+    /// The layout its code relies on for guard pages (spec §7): its stores reserve their memories with it
+    /// (runtime::ReservedMemoryAllocator, StoreServices::guardPageLayout); none for a participant that checks
+    /// every access explicitly, whose memories are on the heap.
+    std::optional<runtime::MemoryLayout> guardPageLayout {};
+    /// The participant it is also compared with exactly (NanRule::Exact) in every lane, which every runner it
+    /// takes part in must hold too (checked): one running the same code generator on the same CPU, whose NaNs
+    /// are its own bit for bit (the compiled engine checking explicitly, for one on guard pages); none
+    /// otherwise.
+    std::optional<std::string_view> exactPeer {};
+    /// The choice each relaxed SIMD operator computes in the code it runs (numerics/RelaxedResults.hpp, P5b
+    /// Decision D14): the text's deterministic profile for the interpreters and Deterministic code, its
+    /// target's production choices for compiled Production code (compiledRelaxedPolicyOf()), and the one it
+    /// is given for the reference. A runner compares it with a first participant at the same choices.
+    numerics::RelaxedChoicePolicy relaxed = numerics::RelaxedChoicePolicy::deterministic();
+    /// The same engine computing the choices it is given: what a runner whose first participant this is
+    /// compares a participant of other choices with (DifferentialRunner); none for an engine that computes
+    /// only its own.
+    Participant (*atRelaxedChoices)(numerics::RelaxedChoicePolicy const& relaxed) = nullptr;
 };
 
 /// The limits every participant's store gets, pinned so that a run is the same on every host and every
@@ -99,6 +129,9 @@ inline constexpr auto FuzzLimits = runtime::StoreLimits {
     .maxTypes = 100'000,
     .maxTags = 1'000,
     .maxSteps = 100'000,
+    // A run's modules define a few hundred functions at most: 1.5 MiB of dispatch rows reserved per compiled
+    // store rather than the default's 96 MiB, which a fuzzer's many stores would take from its address space.
+    .maxFunctionInstances = 65'536,
 };
 
 /// What comparing the participants' observations of a module concluded, the least severe first: a run's
@@ -180,6 +213,10 @@ struct Observation
     SegmentStates segments;
     /// The stack values still charged after the call: zero, unless a frame leaked its charge.
     uint64_t chargedStackValues = 0;
+    /// How many slots of the store's tables, every table's, hold a row other than their word's
+    /// (runtime::Store::slotOf()): zero, unless a writer left a slot whose row a call would jump through
+    /// stale.
+    uint64_t staleSlots = 0;
     /// The calls of the recording host's functions during the call, in order (RecordingHost).
     std::vector<std::string> hostTrace;
     /// The exception the call threw, when it threw one.
@@ -221,5 +258,18 @@ struct InterruptionPlan
     /// order.
     uint64_t exportPick = 0;
 };
+
+/// What a participant's runner does about how a run ended before it reports it: Wasmtime's errors
+/// (OracleErrorRows, ThreadsRunnerErrorRows) and an engine's threads run (RunFailureRows) alike.
+enum class OracleRecovery : uint8_t
+{
+    Report, ///< Nothing: the ending is the run's answer.
+    Rerun,  ///< Runs it once more, with OracleRerunDeadlineScale times its limit, and answers with what that
+            ///< run makes of it: for an ending that may be the machine's rather than the participant's.
+};
+
+/// How many times the first run's limit (Wasmtime's deadline and grace, an engine's CPU-time budget) a rerun
+/// is given.
+inline constexpr auto OracleRerunDeadlineScale = 4;
 
 } // namespace isoline::differential

@@ -7,10 +7,16 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
+#include <iostream>
+#include <optional>
+#include <ranges>
 #include <set>
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -19,16 +25,23 @@
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/machine/HostBoundary.hpp>
+#include <isoline/compiler/translation/Atomics.hpp>
 #include <isoline/compiler/translation/MemoryTranslation.hpp>
+#include <isoline/execution/CompiledCodeIndex.hpp>
 #include <isoline/execution/RuntimeStubs.hpp>
+#include <isoline/execution/StackBounds.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/execution/testing/SyntheticFrames.hpp>
 #include <isoline/numerics/Float.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/SharedLinearMemory.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/WaiterTable.hpp>
 #include <isoline/runtime/testing/PollCounter.hpp>
+#include <isoline/runtime/testing/TableElements.hpp>
 
 using isoline::compiler::ExecutionState;
 using isoline::compiler::FloatRoundOperation;
@@ -44,6 +57,7 @@ using isoline::execution::StubEntry;
 using isoline::execution::StubStatus;
 using isoline::execution::testing::callStub;
 using isoline::execution::testing::CompiledInstance;
+using isoline::execution::testing::HarnessLimits;
 using isoline::execution::testing::hostConfig;
 using isoline::execution::testing::hostRunsCompiledCode;
 using isoline::execution::testing::InstanceOptions;
@@ -120,13 +134,35 @@ std::optional<TrapCode> pendingTrapOf(CompiledInstance& instance)
     return trap != nullptr ? std::optional { trap->code } : std::nullopt;
 }
 
+/// A stub translation calls outside MemoryTranslation's StubCallTable, and the operand words it passes.
+struct OwnOperands
+{
+    RuntimeStub stub;     ///< The stub.
+    std::size_t operands; ///< Its operand words.
+};
+
+/// Every stub outside StubCallTable: PollSlow takes its site, CallHost the function, FloatRound the operation
+/// and the bits, Throw the tag's index, ThrowReference the exnref's word, VectorFusedMultiplyAdd the
+/// operation and a half of each of its three vectors, VectorSwizzle the vector's halves and a half of the
+/// indices, and TypedHostFailed none (the thunk's Abrupt waits in the state's TypedHostFrame).
+constexpr auto OwnOperandCounts = std::to_array<OwnOperands>({
+    { .stub = RuntimeStub::PollSlow, .operands = 1 },
+    { .stub = RuntimeStub::CallHost, .operands = 1 },
+    { .stub = RuntimeStub::FloatRound, .operands = 2 },
+    { .stub = RuntimeStub::Throw, .operands = 1 },
+    { .stub = RuntimeStub::ThrowReference, .operands = 1 },
+    { .stub = RuntimeStub::VectorFusedMultiplyAdd, .operands = 4 },
+    { .stub = RuntimeStub::VectorSwizzle, .operands = 3 },
+    { .stub = RuntimeStub::TypedHostFailed, .operands = 0 },
+});
+
 } // namespace
 
 TEST_CASE("RuntimeStubs.tableIsComplete")
 {
     // One row per RuntimeStub, each taking the operands translation passes it (MemoryTranslation's
-    // StubCallTable: its indices, then its WebAssembly operands; PollSlow its site, CallHost the function,
-    // FloatRound the operation and the bits).
+    // StubCallTable: its indices, then its WebAssembly operands, a shared stub as its row; an atomic stub as
+    // AtomicStubTable says; the rest as OwnOperandCounts lists them).
     auto names = std::set<std::string_view> {};
     auto entries = std::set<void const*> {};
     for (auto const& row: RuntimeStubTable)
@@ -144,12 +180,22 @@ TEST_CASE("RuntimeStubs.tableIsComplete")
         auto expected = std::size_t { 0 };
         if (call != isoline::compiler::translation::StubCallTable.end())
             expected = isoline::compiler::translation::indexCountOf(call->indices) + call->operands;
-        else if (row.stub == RuntimeStub::FloatRound)
-            expected = 2;
+        else if (auto const shared =
+                     std::ranges::find(isoline::compiler::translation::StubCallTable,
+                                       row.stub,
+                                       &isoline::compiler::translation::StubCallRow::sharedStub);
+                 shared != isoline::compiler::translation::StubCallTable.end())
+            expected = isoline::compiler::translation::indexCountOf(shared->indices) + shared->operands;
+        else if (auto const atomic = std::ranges::find(isoline::compiler::translation::AtomicStubTable,
+                                                       row.stub,
+                                                       &isoline::compiler::translation::AtomicStubRow::stub);
+                 atomic != isoline::compiler::translation::AtomicStubTable.end())
+            expected = atomic->operands + isoline::compiler::translation::AtomicStubImmediates;
         else
         {
-            CHECK((row.stub == RuntimeStub::PollSlow || row.stub == RuntimeStub::CallHost));
-            expected = 1;
+            auto const own = std::ranges::find(OwnOperandCounts, row.stub, &OwnOperands::stub);
+            REQUIRE(own != OwnOperandCounts.end());
+            expected = own->operands;
         }
         CHECK(operandCountOf(row.entry) == expected);
     }
@@ -165,9 +211,16 @@ TEST_CASE("RuntimeStubs.tableIsComplete")
                             RuntimeStub::TableFill,
                             RuntimeStub::TableCopy,
                             RuntimeStub::TableInit,
-                            RuntimeStub::CallHost })
+                            RuntimeStub::CallHost,
+                            RuntimeStub::Throw,
+                            RuntimeStub::ThrowReference })
         CHECK(rowOf(stub).settles == Settles::Yes);
     CHECK(rowOf(RuntimeStub::FloatRound).settles == Settles::No);
+    CHECK(rowOf(RuntimeStub::VectorFusedMultiplyAdd).settles == Settles::No);
+    CHECK(rowOf(RuntimeStub::VectorSwizzle).settles == Settles::No);
+    // What only polls settles only where its poll goes through the store.
+    for (auto const stub: { RuntimeStub::AtomicWait32, RuntimeStub::AtomicWait64 })
+        CHECK(rowOf(stub).settles == Settles::WhenObserved);
 }
 
 TEST_CASE("RuntimeStubs.boundaryTypesAreWordSized")
@@ -223,7 +276,7 @@ TEST_CASE("RuntimeStubs.trappingStubsReturn")
     SECTION("compiled code: a failing host and an out-of-bounds fill end the call, nothing left charged")
     {
         if (!hostRunsCompiledCode())
-            SKIP("the code is x86-64's");
+            SKIP("the compiled engine runs no code on this host");
         constexpr auto Failing = std::string_view { R"((module
   (import "host" "fail" (func $fail (param i32) (result i32)))
   (memory 1)
@@ -258,6 +311,228 @@ TEST_CASE("RuntimeStubs.trappingStubsReturn")
         REQUIRE_FALSE(fill.has_value());
         CHECK(fill.error() == Abrupt { Trap { TrapCode::OutOfBoundsMemoryAccess } });
         CHECK(instance->store().chargedStackValues() == 0);
+    }
+}
+
+TEST_CASE("RuntimeStubs.throwStubsLeaveTheExceptionPending")
+{
+    // Throw allocates an exception of the tag the calling instance names at its index
+    // (InstanceContext::tags), its payload read from the host-call scratch by the tag's params, and
+    // ThrowReference takes the exception its exnref names, a null trapping with NullExceptionReference. Until
+    // the unwinder catches in compiled frames (P5b Task 13), both leave the exception pending as uncaught,
+    // the budget lent again.
+    using isoline::runtime::Ref;
+    using isoline::runtime::RefKind;
+    using isoline::runtime::Thrown;
+    auto tags = std::array<isoline::runtime::TagAddr, 2> {};
+    auto options = InstanceOptions {};
+    options.imports = [&tags](isoline::runtime::Store& store) {
+        auto const empty = store.internType(isoline::binary::FuncType {});
+        auto const pair = store.internType(isoline::binary::FuncType {
+            .params = { isoline::binary::I32, isoline::binary::I64 }, .results = {} });
+        tags = { store.addTag(empty).value(), store.addTag(pair).value() };
+        return std::vector<isoline::runtime::ExternValue> {};
+    };
+    auto instance = instanceOf(StubModule, std::move(options));
+    auto& store = instance->store();
+    // The tag of index i is tags[i], as the instance's tag index space would hold them.
+    auto const call = [&](RuntimeStub stub, uint64_t word, auto const& prepare) {
+        auto result = isoline::compiler::StubResult {};
+        auto budget = BudgetState::Settled;
+        instance->lent([&](ExecutionState& state, InstanceContext const& context) {
+            auto withTags = context;
+            withTags.tags = tags.data();
+            prepare(state);
+            result = callStub(rowOf(stub).entry, state, withTags, std::array { word });
+            budget = store.budgetState();
+        });
+        CHECK(budget == BudgetState::Lent);
+        return result;
+    };
+    auto const nothing = [](ExecutionState& /*state*/) {
+    };
+    auto const thrownOf = [&]() -> std::optional<Thrown> {
+        auto const& abrupt = instance->record().abrupt;
+        if (!abrupt || !std::holds_alternative<Thrown>(*abrupt))
+            return std::nullopt;
+        return std::get<Thrown>(*abrupt);
+    };
+
+    SECTION("Throw: the payload from the scratch, the exception pending")
+    {
+        REQUIRE(instance->state().hostScratchCapacity >= 2);
+        auto const thrown = call(RuntimeStub::Throw, 1, [](ExecutionState& state) {
+            state.hostScratch[0] = isoline::runtime::encodeValue(isoline::runtime::I32 { .bits = 7 });
+            state.hostScratch[1] = isoline::runtime::encodeValue(isoline::runtime::I64 { .bits = 9 });
+        });
+        CHECK(thrown.status == Pending);
+        CHECK(instance->state().pending.kind == PendingKind::StubAbrupt);
+        auto const exception = thrownOf();
+        REQUIRE(exception.has_value());
+        auto const& allocated = store.exception(exception->exception);
+        CHECK(allocated.tag == tags[1]);
+        CHECK(allocated.payload
+              == std::vector<Value> { isoline::runtime::I32 { .bits = 7 },
+                                      isoline::runtime::I64 { .bits = 9 } });
+        CHECK(store.liveExceptions() == 1);
+        CHECK(store.budgetState() == BudgetState::Settled);
+    }
+    SECTION("Throw: an arena too full traps ExceptionLimitExceeded")
+    {
+        auto limited = InstanceOptions {};
+        limited.limits = harnessLimitsWith([](StoreLimits& limits) { limits.maxExceptions = 0; });
+        limited.imports = [&tags](isoline::runtime::Store& store) {
+            tags[0] = store.addTag(store.internType(isoline::binary::FuncType {})).value();
+            return std::vector<isoline::runtime::ExternValue> {};
+        };
+        auto full = instanceOf(StubModule, std::move(limited));
+        auto result = isoline::compiler::StubResult {};
+        full->lent([&](ExecutionState& state, InstanceContext const& context) {
+            auto withTags = context;
+            withTags.tags = tags.data();
+            result =
+                callStub(rowOf(RuntimeStub::Throw).entry, state, withTags, std::array { uint64_t { 0 } });
+        });
+        CHECK(result.status == Pending);
+        CHECK(pendingTrapOf(*full) == TrapCode::ExceptionLimitExceeded);
+    }
+    SECTION("ThrowReference: the exception its exnref names, or a trap on a null")
+    {
+        auto const thrown = call(RuntimeStub::Throw, 0, nothing);
+        REQUIRE(thrown.status == Pending);
+        auto const exception = thrownOf();
+        REQUIRE(exception.has_value());
+        auto const word =
+            uint64_t { std::to_underlying(RefKind::Exn) }
+            | (uint64_t { std::to_underlying(isoline::binary::AbstractHeapType::Exn) }
+               << isoline::compiler::intermediate::RefWordHeapKindShift)
+            | (uint64_t { exception->exception } << isoline::compiler::intermediate::RefWordAddressShift);
+        instance->record().abrupt.reset();
+        CHECK(call(RuntimeStub::ThrowReference, word, nothing).status == Pending);
+        CHECK(thrownOf() == exception);
+        auto const null = uint64_t { std::to_underlying(isoline::binary::AbstractHeapType::NoExn) }
+                          << isoline::compiler::intermediate::RefWordHeapKindShift;
+        CHECK(call(RuntimeStub::ThrowReference, null, nothing).status == Pending);
+        CHECK(pendingTrapOf(*instance) == TrapCode::NullExceptionReference);
+        CHECK(store.liveExceptions() == 1);
+    }
+}
+
+TEST_CASE("RuntimeStubs.resumeDeliversTheCaughtValues")
+{
+    // Throw, ThrowReference and a CallHost whose host threw each unwind from the exit frame generated code
+    // recorded (P5b D15): a frame that catches with a catch_ref resumes there (Resume), and before it does
+    // the scratch holds what its landing pad reads, the payload one value per cell, then the exnref. One
+    // synthetic frame, stopped at its site inside a try_table of that clause, the code indexed in place of
+    // the executor's own for the stub's call.
+    using isoline::binary::CatchKind;
+    using isoline::compiler::SiteKind;
+    using isoline::execution::testing::FrameChain;
+    using isoline::execution::testing::SyntheticClause;
+    using isoline::execution::testing::SyntheticFrame;
+    using isoline::execution::testing::syntheticPadOffset;
+    using isoline::execution::testing::syntheticSiteOffset;
+    using isoline::runtime::Ref;
+    using isoline::runtime::RefKind;
+    constexpr auto Base = std::uintptr_t { 0x1000'0000 };
+    auto const payload =
+        std::vector<Value> { isoline::runtime::I32 { .bits = 7 }, isoline::runtime::I64 { .bits = 9 } };
+    auto tags = std::array<isoline::runtime::TagAddr, 1> {};
+    auto hostThrows = std::optional<isoline::runtime::ExnAddr> {};
+    auto options = InstanceOptions {};
+    options.imports = [&](isoline::runtime::Store& store) {
+        tags[0] = store
+                      .addTag(store.internType(isoline::binary::FuncType {
+                          .params = { isoline::binary::I32, isoline::binary::I64 }, .results = {} }))
+                      .value();
+        auto const address = store.addHostFunction(
+            isoline::binary::FuncType {},
+            isoline::runtime::makeHostFunction([&](isoline::runtime::HostContext& /*context*/,
+                                                   std::span<Value const> /*arguments*/,
+                                                   std::span<Value> /*results*/) noexcept
+                                                   -> std::expected<void, Abrupt> {
+                return std::unexpected { Abrupt { isoline::runtime::Thrown { .exception = *hostThrows } } };
+            }));
+        REQUIRE(address.has_value());
+        return std::vector { isoline::runtime::ExternValue { .kind = isoline::binary::ExternKind::Func,
+                                                             .address = *address } };
+    };
+    auto instance = instanceOf(R"((module (import "host" "throws" (func))))", std::move(options));
+    auto& store = instance->store();
+    auto const host = store.moduleInstance(instance->context().moduleInstance).functions[0];
+    // The tag of index 0 is tags[0], as the instance's tag index space would hold it.
+    auto const frameContext = InstanceContext { .tags = tags.data() };
+    auto const frames = std::vector<SyntheticFrame> {
+        { .kind = SiteKind::Throw,
+          .labelDepth = 1,
+          .tries = { { .labelDepth = 1,
+                       .clauses = { SyntheticClause { .kind = CatchKind::CatchRef, .tag = 0 } } } } },
+    };
+    auto const code =
+        isoline::execution::testing::syntheticCode(isoline::compiler::machine::Architecture::X64, frames);
+    auto chain = FrameChain { isoline::compiler::machine::Architecture::X64, 1 };
+    chain.link(0, 0x10, Base + isoline::execution::testing::syntheticAdapterReturnOffset(code));
+    chain.setContext(0, &frameContext);
+    auto index = isoline::execution::CompiledCodeIndex {};
+    index.add(code, Base);
+    // Runs @p stub with @p word from the synthetic frame, @p prepare having written the scratch.
+    auto const resumed = [&](RuntimeStub stub, uint64_t word, auto const& prepare) {
+        REQUIRE(instance->state().hostScratchCapacity >= payload.size() + 1);
+        auto result = isoline::compiler::StubResult {};
+        auto* const executorIndex = instance->record().codeIndex;
+        instance->record().codeIndex = &index;
+        instance->lent([&](ExecutionState& state, InstanceContext const& context) {
+            auto withTags = context;
+            withTags.tags = tags.data();
+            for (auto& cell: std::span { state.hostScratch, state.hostScratchCapacity })
+                cell = isoline::runtime::RawValue {};
+            prepare(state);
+            state.exitFramePointer = chain.framePointer(0);
+            state.exitReturnAddress = Base + syntheticSiteOffset(0);
+            result = callStub(rowOf(stub).entry, state, withTags, std::array { word });
+            state.exitFramePointer = 0;
+            state.exitReturnAddress = 0;
+        });
+        instance->record().codeIndex = executorIndex;
+        CHECK(result.status == std::to_underlying(StubStatus::Resume));
+        CHECK(instance->state().resume.landingPad == Base + syntheticPadOffset(0, 0));
+        CHECK(instance->state().resume.framePointer == chain.framePointer(0));
+        // The landing pad's caught values: the payload's cells, then the exnref's.
+        auto const scratch = std::span { instance->state().hostScratch, payload.size() + 1 };
+        auto caught = std::vector<Value> {};
+        caught.push_back(isoline::runtime::decodeValue(scratch[0], isoline::binary::I32));
+        caught.push_back(isoline::runtime::decodeValue(scratch[1], isoline::binary::I64));
+        CHECK(caught == payload);
+        auto const exnref = isoline::runtime::decodeValue(scratch[2], isoline::binary::ExnRef);
+        REQUIRE(std::holds_alternative<Ref>(exnref));
+        auto const reference = std::get<Ref>(exnref);
+        CHECK(reference.kind == RefKind::Exn);
+        CHECK(store.exception(reference.address).tag == tags[0]);
+        CHECK(store.exception(reference.address).payload == payload);
+        return reference.address;
+    };
+    auto const nothing = [](ExecutionState& /*state*/) {
+    };
+    SECTION("Throw: its own payload back, and the exnref of the exception it made")
+    {
+        std::ignore = resumed(RuntimeStub::Throw, 0, [&](ExecutionState& state) {
+            state.hostScratch[0] = isoline::runtime::encodeValue(payload[0]);
+            state.hostScratch[1] = isoline::runtime::encodeValue(payload[1]);
+        });
+    }
+    SECTION("ThrowReference: the payload and the exnref of the exception it names")
+    {
+        auto const exception = store.addException(tags[0], payload).value();
+        auto const word = isoline::execution::encodeReferenceWord(
+            Ref { .kind = RefKind::Exn,
+                  .heap = { .kind = isoline::binary::AbstractHeapType::Exn },
+                  .address = exception });
+        CHECK(resumed(RuntimeStub::ThrowReference, word, nothing) == exception);
+    }
+    SECTION("CallHost: the payload and the exnref of the exception the host threw")
+    {
+        hostThrows = store.addException(tags[0], payload).value();
+        CHECK(resumed(RuntimeStub::CallHost, host, nothing) == *hostThrows);
     }
 }
 
@@ -347,7 +622,7 @@ TEST_CASE("RuntimeStubs.bulkFillPollsPerGranule")
     SECTION("compiled code: the same polls and steps as the reference")
     {
         if (!hostRunsCompiledCode())
-            SKIP("the code is x86-64's");
+            SKIP("the compiled engine runs no code on this host");
         auto polls = PollCounter {};
         auto instance = instanceOf(Fill, InstanceOptions { .observer = &polls });
         REQUIRE(instance->call(0, {}).has_value());
@@ -473,7 +748,7 @@ TEST_CASE("RuntimeStubs.doTheirWork")
         CHECK(runStub(*instance, RuntimeStub::MemoryGrow, { 0, 1 }).value == ~uint64_t { 0 });
         CHECK(store.memory(memory).bytes().size() == std::size_t { 2 } * 65'536);
         CHECK(runStub(*instance, RuntimeStub::TableGrow, { 0, 0, 2 }).value == 4);
-        CHECK(store.table(table).elements().size() == 6);
+        CHECK(isoline::runtime::testing::elementsOf(store.table(table)).size() == 6);
         CHECK(runStub(*instance, RuntimeStub::TableGrow, { 0, 0, uint64_t { 1 } << 40U }).value
               == ~uint64_t { 0 });
     }
@@ -575,7 +850,7 @@ TEST_CASE("RuntimeStubs.callHostPollsAsTheReference")
     // A host call from compiled code: the callee's FunctionEntry poll, then the host frame and its HostReturn
     // poll, its arguments and results through the scratch, the steps the reference takes.
     if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+        SKIP("the compiled engine runs no code on this host");
     constexpr auto Calling = std::string_view { R"((module
   (import "host" "twice" (func $twice (param i64 f32) (result f32 i64)))
   (func (param i64) (result i64)
@@ -656,6 +931,52 @@ TEST_CASE("RuntimeStubs.callHostPollsAsTheReference")
         CHECK(instance->store().used(isoline::runtime::Limit::Steps) == unobserved.steps);
         CHECK(instance->store().chargedStackValues() == 0);
     }
+}
+
+TEST_CASE("RuntimeStubs.callHostUnwindsTheHostsException")
+{
+    // A host function that throws, called from compiled code two frames deep: callHost() hands the host's
+    // exception to unwound() (P5b D15), whose uncaught side leaves it pending, so the invocation ends Thrown
+    // with that exception, as the reference's does, in the reference's steps. Nothing writes the exit frame
+    // pointer yet (ContextLayout.hpp, P5b Task 14), so today the walk starts at no frame; once Task 14 writes
+    // it, this case walks the two compiled frames.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    constexpr auto Throwing = std::string_view { R"((module
+  (import "host" "throw" (func $throw))
+  (func $inner (call $throw))
+  (func (call $inner)))
+)" };
+    auto thrown = std::vector<isoline::runtime::ExnAddr> {};
+    auto const importsOf = [&thrown](isoline::runtime::Store& store) {
+        auto const tag = store.addTag(store.internType(isoline::binary::FuncType {}));
+        REQUIRE(tag.has_value());
+        auto const throwing =
+            [&thrown, tag = *tag](isoline::runtime::HostContext& context,
+                                  std::span<Value const> /*arguments*/,
+                                  std::span<Value> /*results*/) noexcept -> std::expected<void, Abrupt> {
+            auto const exception = context.addException(tag, {});
+            if (!exception)
+                return std::unexpected { exception.error() };
+            thrown.push_back(*exception);
+            return std::unexpected { Abrupt { isoline::runtime::Thrown { .exception = *exception } } };
+        };
+        auto const address =
+            store.addHostFunction(isoline::binary::FuncType {}, isoline::runtime::makeHostFunction(throwing));
+        REQUIRE(address.has_value());
+        return std::vector { isoline::runtime::ExternValue { .kind = isoline::binary::ExternKind::Func,
+                                                             .address = *address } };
+    };
+    auto const reference = runReference(moduleOf(Throwing), 1, {}, InstanceOptions { .imports = importsOf });
+    REQUIRE(thrown.size() == 1);
+    REQUIRE_FALSE(reference.outcome.has_value());
+    CHECK(reference.outcome.error() == Abrupt { isoline::runtime::Thrown { .exception = thrown[0] } });
+    auto instance = instanceOf(Throwing, InstanceOptions { .imports = importsOf });
+    auto const called = instance->call(1, {});
+    REQUIRE(thrown.size() == 2);
+    REQUIRE_FALSE(called.has_value());
+    CHECK(called.error() == Abrupt { isoline::runtime::Thrown { .exception = thrown[1] } });
+    CHECK(instance->store().used(isoline::runtime::Limit::Steps) == reference.steps);
 }
 
 TEST_CASE("RuntimeStubs.compiledCopyTakesTheStubsChecks")
@@ -831,5 +1152,263 @@ TEST_CASE("RuntimeStubs.compiledCopyTakesTheStubsChecks")
         CHECK(observedInstance->call(0, {}) == observedReference.outcome);
         for (auto const site: { PollSite::FunctionEntry, PollSite::LoopBackEdge, PollSite::BulkGranule })
             CHECK(polls.count(site) == referencePolls.count(site));
+    }
+}
+
+TEST_CASE("RuntimeStubs.nestedInvocationFitsItsBytes")
+{
+    // A host function that invokes the guest again takes the host stack of one nested invocation below its
+    // caller's frames: the host call's stub, the host function, the entry, the trampoline and the adapter,
+    // and the callee's own frame. Each level's step, measured where every host call starts, stays within the
+    // published NestedInvocationBytes, the bound requiredNativeStack() counts per nesting, on every target
+    // and in both modes.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    constexpr auto Nesting = std::string_view { R"((module
+  (import "host" "nest" (func $nest (param i32) (result i32)))
+  (func (param i32) (result i32) (call $nest (local.get 0))))
+)" };
+    constexpr auto Levels = HarnessLimits.maxNestedInvocations - 1;
+    auto addresses = std::vector<std::uintptr_t> {};
+    auto const importsOf = [&addresses](isoline::runtime::Store& store) {
+        auto const address = store.addHostFunction(
+            isoline::binary::FuncType { .params = { isoline::binary::I32 },
+                                        .results = { isoline::binary::I32 } },
+            isoline::runtime::makeHostFunction(
+                [&addresses](isoline::runtime::HostContext& context,
+                             std::span<Value const> arguments,
+                             std::span<Value> results) noexcept -> std::expected<void, Abrupt> {
+                    addresses.push_back(isoline::execution::currentStackAddress());
+                    auto const remaining = std::get<isoline::runtime::I32>(arguments[0]).bits;
+                    results[0] = isoline::runtime::I32 { .bits = remaining };
+                    if (remaining == 0)
+                        return {};
+                    auto const& caller = context.store().moduleInstance(*context.callerInstance());
+                    auto const deeper =
+                        std::array<Value, 1> { isoline::runtime::I32 { .bits = remaining - 1 } };
+                    return context.invoke(caller.functions[1], deeper, results);
+                }));
+        REQUIRE(address.has_value());
+        return std::vector { isoline::runtime::ExternValue { .kind = isoline::binary::ExternKind::Func,
+                                                             .address = *address } };
+    };
+    for (auto const mode:
+         { isoline::runtime::ExecutionMode::Production, isoline::runtime::ExecutionMode::Deterministic })
+    {
+        CAPTURE(mode);
+        addresses.clear();
+        auto created = CompiledInstance::create(
+            moduleOf(Nesting), hostConfig(mode, {}), InstanceOptions { .imports = importsOf });
+        REQUIRE(created.has_value());
+        auto const arguments = std::array<Value, 1> { isoline::runtime::I32 { .bits = Levels } };
+        auto const called = (*created)->call(0, arguments);
+        REQUIRE(called.has_value());
+        REQUIRE(addresses.size() == std::size_t { Levels } + 1);
+        auto deepest = std::uintptr_t { 0 };
+        for (auto const level: std::views::iota(std::size_t { 1 }, addresses.size()))
+        {
+            REQUIRE(addresses[level] < addresses[level - 1]);
+            deepest = std::max(deepest, addresses[level - 1] - addresses[level]);
+        }
+        INFO("one nested invocation took " << deepest << " bytes of host stack");
+        // The measurement, against the bound, for the reports (F7).
+        std::cout << std::format("nested invocation ({}): {} bytes, against NestedInvocationBytes {}\n",
+                                 mode == isoline::runtime::ExecutionMode::Production ? "production"
+                                                                                     : "deterministic",
+                                 deepest,
+                                 isoline::execution::NestedInvocationBytes);
+        CHECK(deepest <= isoline::execution::NestedInvocationBytes);
+    }
+}
+
+TEST_CASE("RuntimeStubs.atomicStubsCheckInTrapOrder")
+{
+    // wait32, wait64 and notify make their checks in runtime::AtomicTrapOrderTable's order, before any poll:
+    // a wait's alignment, sharing, then bounds; notify's alignment, then bounds. On StubModule's unshared
+    // memory every wait traps, and an in-bounds notify wakes no one. (A shared memory's waits and wakes are
+    // compiled once a compile admits one: P21b's backend tasks.)
+    struct Row
+    {
+        std::string_view name;
+        RuntimeStub stub;
+        std::vector<uint64_t> words;  ///< (memory, address, offset, operands...).
+        std::optional<TrapCode> trap; ///< None: it succeeds, with value 0.
+    };
+    constexpr auto Past = uint64_t { 65'536 }; // the first offset past the memory's one page
+    constexpr auto Forever = static_cast<uint64_t>(-1);
+    auto const rows = std::to_array<Row>({
+        { "wait32, aligned, in bounds: sharing",
+          RuntimeStub::AtomicWait32,
+          { 0, 0, 0, 0, Forever },
+          TrapCode::ExpectedSharedMemory },
+        { "wait32, unaligned: alignment before sharing",
+          RuntimeStub::AtomicWait32,
+          { 0, 2, 0, 0, Forever },
+          TrapCode::UnalignedAtomic },
+        { "wait32, unaligned by its offset",
+          RuntimeStub::AtomicWait32,
+          { 0, 0, 1, 0, Forever },
+          TrapCode::UnalignedAtomic },
+        { "wait32, unaligned and out of bounds: alignment first",
+          RuntimeStub::AtomicWait32,
+          { 0, Past + 1, 0, 0, Forever },
+          TrapCode::UnalignedAtomic },
+        { "wait32, aligned, out of bounds: sharing before bounds",
+          RuntimeStub::AtomicWait32,
+          { 0, Past, 0, 0, Forever },
+          TrapCode::ExpectedSharedMemory },
+        { "wait64, aligned to 4 only",
+          RuntimeStub::AtomicWait64,
+          { 0, 4, 0, 0, Forever },
+          TrapCode::UnalignedAtomic },
+        { "wait64, aligned, in bounds: sharing",
+          RuntimeStub::AtomicWait64,
+          { 0, 8, 0, 0, Forever },
+          TrapCode::ExpectedSharedMemory },
+        { "notify, in bounds: no waiters on an unshared memory",
+          RuntimeStub::AtomicNotify,
+          { 0, 4, 0, 1 },
+          std::nullopt },
+        { "notify, unaligned", RuntimeStub::AtomicNotify, { 0, 2, 0, 1 }, TrapCode::UnalignedAtomic },
+        { "notify, unaligned and out of bounds: alignment first",
+          RuntimeStub::AtomicNotify,
+          { 0, Past + 2, 0, 1 },
+          TrapCode::UnalignedAtomic },
+        { "notify, aligned, out of bounds",
+          RuntimeStub::AtomicNotify,
+          { 0, Past, 0, 1 },
+          TrapCode::OutOfBoundsMemoryAccess },
+        { "notify, its last word in bounds", RuntimeStub::AtomicNotify, { 0, Past - 4, 0, 1 }, std::nullopt },
+    });
+    for (auto const& row: rows)
+    {
+        INFO(row.name);
+        for (auto const interrupted: { false, true })
+        {
+            // An interrupt pending changes nothing: the checks come before a wait's AtomicWait poll, and
+            // notify does not poll.
+            INFO("interrupted " << interrupted);
+            auto instance = instanceOf(StubModule);
+            if (interrupted)
+                instance->store().interrupter()->interrupt();
+            auto const result = runStub(*instance, row.stub, row.words);
+            if (row.trap)
+            {
+                CHECK(result.status == Pending);
+                CHECK(pendingTrapOf(*instance) == row.trap);
+                continue;
+            }
+            CHECK(result.status == isoline::compiler::StubSucceeded);
+            CHECK(result.value == 0);
+        }
+    }
+}
+
+TEST_CASE("RuntimeStubs.sharedStubsRun", "[threading]")
+{
+    // On a shared memory: memory.init and memory.fill write in relaxed steps (D5) and trap past its length,
+    // and a wait polls before it parks, so that an interrupt pending fails its poll, and one made while it
+    // is parked wakes it with the trap.
+    constexpr auto SharedModule = std::string_view { R"((module
+  (memory 1 1 shared)
+  (data "abcdefgh"))
+)" };
+    constexpr auto Past = uint64_t { 65'536 };
+    constexpr auto Forever = static_cast<uint64_t>(-1);
+    auto instance = instanceOf(SharedModule);
+    auto& store = instance->store();
+    auto const& shared = store.memory(store.moduleInstance(0).memories[0]).shared();
+    REQUIRE(shared != nullptr);
+    SECTION("init and fill write, and trap past the length")
+    {
+        CHECK(runStub(*instance, RuntimeStub::SharedMemoryInit, { 0, 0, 10, 2, 4 }).status == StubSucceeded);
+        CHECK(runStub(*instance, RuntimeStub::SharedMemoryFill, { 0, 30, 0x41, 2 }).status == StubSucceeded);
+        auto const text = [&](std::size_t offset, std::size_t size) {
+            return std::string { reinterpret_cast<char const*>(shared->base() + offset), size };
+        };
+        CHECK(text(10, 4) == "cdef");
+        CHECK(text(30, 2) == "AA");
+        CHECK(runStub(*instance, RuntimeStub::SharedMemoryInit, { 0, 0, Past - 1, 0, 2 }).status == Pending);
+        CHECK(pendingTrapOf(*instance) == TrapCode::OutOfBoundsMemoryAccess);
+        CHECK(runStub(*instance, RuntimeStub::SharedMemoryFill, { 0, Past - 1, 0x41, 2 }).status == Pending);
+        CHECK(pendingTrapOf(*instance) == TrapCode::OutOfBoundsMemoryAccess);
+    }
+    SECTION("a wait whose values differ, or whose timeout is none, does not park")
+    {
+        CHECK(runStub(*instance, RuntimeStub::AtomicWait32, { 0, 0, 0, 1, Forever }).value == 1);
+        CHECK(runStub(*instance, RuntimeStub::AtomicWait32, { 0, 0, 0, 0, 0 }).value == 2);
+    }
+    SECTION("an interrupt pending fails the wait's poll")
+    {
+        store.interrupter()->interrupt();
+        CHECK(runStub(*instance, RuntimeStub::AtomicWait32, { 0, 0, 0, 0, Forever }).status == Pending);
+        CHECK(pendingTrapOf(*instance) == TrapCode::Interrupted);
+    }
+    SECTION("an interrupt made while the wait is parked wakes it with the trap")
+    {
+        auto interrupter = std::thread { [&] {
+            while (shared->waiters().waiters() == 0)
+                std::this_thread::yield();
+            store.interrupter()->interrupt();
+        } };
+        auto const result = runStub(*instance, RuntimeStub::AtomicWait32, { 0, 0, 0, 0, Forever });
+        interrupter.join();
+        CHECK(result.status == Pending);
+        CHECK(pendingTrapOf(*instance) == TrapCode::Interrupted);
+    }
+}
+
+TEST_CASE("RuntimeStubs.waitPollsTheLeaseUnlessObserved", "[threading]")
+{
+    // A wait's AtomicWait poll (D7 step 2) settles the lease only on an observed store, whose polls go
+    // through Store::poll(); on any other it counts down the lent countdown, as generated code's own polls
+    // do, and the store's budget stays lent: its steps taken are not written back until generated code
+    // settles. The wait compares unequal, so it never parks.
+    constexpr auto SharedModule = std::string_view { "(module (memory 1 1 shared))" };
+    constexpr auto Forever = static_cast<uint64_t>(-1);
+    auto const unequal = std::vector<uint64_t> { 0, 0, 0, 1, Forever };
+    struct Row
+    {
+        std::string_view name;
+        bool isObserved;     ///< Whether the store has a poll observer.
+        uint64_t stepsLent;  ///< The countdown generated code holds at the call (unobserved only).
+        uint64_t status;     ///< What the stub returns.
+        uint64_t stepsLeft;  ///< The countdown after it.
+        uint64_t stepsTaken; ///< The store's steps taken after it.
+    };
+    auto const rows = std::to_array<Row>({
+        { "unobserved: the lent countdown, nothing settled", false, 6, StubSucceeded, 5, 0 },
+        { "unobserved, no step left: the step limit", false, 0, Pending, 0, 0 },
+        { "observed: through the store, a step charged", true, 0, StubSucceeded, 0, 1 },
+    });
+    for (auto const& row: rows)
+    {
+        DYNAMIC_SECTION(row.name)
+        {
+            auto polls = PollCounter {};
+            auto instance = instanceOf(SharedModule,
+                                       InstanceOptions { .limits = harnessLimitsWith([](StoreLimits& limits) {
+                                                             limits.maxSteps = 10;
+                                                         }),
+                                                         .observer = row.isObserved ? &polls : nullptr });
+            auto result = isoline::compiler::StubResult {};
+            auto stepsLeft = uint64_t { 0 };
+            auto stepsTaken = uint64_t { 0 };
+            instance->lent([&](ExecutionState& state, InstanceContext const& context) {
+                if (!row.isObserved)
+                    state.stepsLeft = row.stepsLent;
+                result = callStub(rowOf(RuntimeStub::AtomicWait32).entry, state, context, unequal);
+                stepsLeft = state.stepsLeft;
+                stepsTaken = instance->store().used(isoline::runtime::Limit::Steps);
+            });
+            CHECK(result.status == row.status);
+            CHECK(stepsLeft == row.stepsLeft);
+            CHECK(stepsTaken == row.stepsTaken);
+            if (row.status == StubSucceeded)
+                CHECK(result.value == 1);
+            else
+                CHECK(pendingTrapOf(*instance) == TrapCode::StepLimitExceeded);
+            CHECK(polls.count(PollSite::AtomicWait) == (row.isObserved ? 1U : 0U));
+        }
     }
 }

@@ -60,6 +60,7 @@ enum class Alternative : std::uint8_t
     CompileLimitExceeded,
     CompileRefused,
     EngineUnavailable,
+    PrecompiledRefused,
     HostMemoryExhausted,
     DecodeError,
     ValidationError,
@@ -77,6 +78,8 @@ enum class Alternative : std::uint8_t
     InvalidType,
     ForeignHandle,
     StoreDeleted,
+    ObserverPollsMissing,
+    NativeGrantBelowRequired,
 };
 
 /// A visitor of every alternative of the API's error variants, each spelled by its name.
@@ -89,6 +92,10 @@ struct AlternativeOf
     }
     Alternative operator()(CompileRefused const&) const noexcept { return Alternative::CompileRefused; }
     Alternative operator()(EngineUnavailable const&) const noexcept { return Alternative::EngineUnavailable; }
+    Alternative operator()(PrecompiledRefused const&) const noexcept
+    {
+        return Alternative::PrecompiledRefused;
+    }
     Alternative operator()(HostMemoryExhausted const&) const noexcept
     {
         return Alternative::HostMemoryExhausted;
@@ -112,6 +119,14 @@ struct AlternativeOf
     Alternative operator()(InvalidType const&) const noexcept { return Alternative::InvalidType; }
     Alternative operator()(ForeignHandle const&) const noexcept { return Alternative::ForeignHandle; }
     Alternative operator()(StoreDeleted const&) const noexcept { return Alternative::StoreDeleted; }
+    Alternative operator()(ObserverPollsMissing const&) const noexcept
+    {
+        return Alternative::ObserverPollsMissing;
+    }
+    Alternative operator()(NativeGrantBelowRequired const&) const noexcept
+    {
+        return Alternative::NativeGrantBelowRequired;
+    }
 };
 
 } // namespace
@@ -214,6 +229,8 @@ TEST_CASE("Modules.errorsAreNameable")
 
     auto const instantiateError = InstantiateError { EngineMismatch {} };
     CHECK(std::visit(AlternativeOf {}, instantiateError) == Alternative::EngineMismatch);
+    auto const grantError = InstantiateError { NativeGrantBelowRequired { .required = 2, .granted = 1 } };
+    CHECK(std::visit(AlternativeOf {}, grantError) == Alternative::NativeGrantBelowRequired);
     auto const defineError = DefineError { HostMemoryExhausted {} };
     CHECK(std::visit(AlternativeOf {}, defineError) == Alternative::HostMemoryExhausted);
     auto const callError =
@@ -253,4 +270,68 @@ TEST_CASE("Modules.defaultedEqualityThroughImport")
 
     CHECK(MemorySize { .pages = 1, .bytes = 65'536 } == MemorySize { .pages = 1, .bytes = 65'536 });
     CHECK_FALSE(MemorySize { .pages = 1, .bytes = 65'536 } == MemorySize { .pages = 2, .bytes = 131'072 });
+}
+
+TEST_CASE("Modules.guardPagesThroughImport", "[guardpages]")
+{
+    // Guard mode, spelled only by the names the import provides: the process's handler, a published layout
+    // of the system's pages, and a guest's out-of-bounds load that faults in the guard and comes back as the
+    // trap an explicit check would raise.
+    //
+    //     (module
+    //       (memory 1)
+    //       (func (export "load") (param i32) (result i32)
+    //         local.get 0
+    //         i32.load))
+    static constexpr auto LoadModule = isoline::consumer::detail::bytesOf(std::to_array<unsigned char>({
+        0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,       // the magic number and version 1
+        0x01, 0x06, 0x01, 0x60, 0x01, 0x7F, 0x01, 0x7F,       // type: (func (param i32) (result i32))
+        0x03, 0x02, 0x01, 0x00,                               // function 0, of type 0
+        0x05, 0x03, 0x01, 0x00, 0x01,                         // memory: one, of at least 1 page
+        0x07, 0x08, 0x01, 0x04, 0x6C, 0x6F, 0x61, 0x64, 0x00, // export "load"
+        0x00,                                                 //   of function 0
+        0x0A, 0x09, 0x01, 0x07, 0x00,                         // code: one body of 7 bytes, no locals
+        0x20, 0x00, 0x28, 0x02, 0x00, 0x0B,                   // local.get 0; i32.load; end
+    }));
+
+    auto handler = FaultHandler::install(FaultHandlerConfig {}, systemFaultInterception());
+    if (!handler && handler.error() == FaultHandlerError::NoHostTarget)
+        SKIP("no backend generates code for this host");
+    REQUIRE(handler.has_value());
+
+    auto config = EngineConfig {};
+    config.features = compiledFeatures();
+    config.engine = ExecutionEngine::Compiled;
+    config.cpuFeatures = HostCpuFeatureProbe {}.features();
+    config.guardPages = GuardPageMode { .layout = layoutOf(LayoutRow::WasmtimeParity,
+                                                           config.store.maxMemoryBytes,
+                                                           SystemVirtualMemory {}.pageSize()),
+                                        .faultHandler = *handler };
+    auto const engine = Engine { config };
+    auto memoryType = MemoryType {};
+    memoryType.limits.min = 1;
+    MemoryRequirements const requirements = engine.memoryRequirements(memoryType);
+    CHECK(requirements.guardBytes == config.guardPages->layout.guardBytes);
+
+    auto const token = engine.prepareThread();
+    REQUIRE(token.has_value());
+    auto const module = engine.load(LoadModule);
+    REQUIRE(module.has_value());
+    auto const allocator = engine.defaultMemoryAllocator();
+    auto store = Store { engine, *allocator };
+    auto const instance = store.instantiate(*module, Imports {});
+    REQUIRE(instance.has_value());
+    auto const load = instance->function("load");
+    REQUIRE(load.has_value());
+
+    auto results = std::array<Value, 1> {};
+    auto const inBounds = std::array<Value, 1> { I32 { 0 } };
+    REQUIRE(instance->call(*load, inBounds, results).has_value());
+    CHECK(results[0] == Value { I32 { 0 } });
+    auto const pastTheEnd = std::array<Value, 1> { I32 { 65'536 } };
+    auto const trapped = instance->call(*load, pastTheEnd, results);
+    REQUIRE_FALSE(trapped.has_value());
+    auto const* const trap = std::get_if<Trap>(&trapped.error().detail);
+    REQUIRE(trap != nullptr);
+    CHECK(trap->code == TrapCode::OutOfBoundsMemoryAccess);
 }

@@ -30,11 +30,23 @@
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/Builtins.hpp>
+#include <isoline/component/runtime/CallSides.hpp>
+#include <isoline/component/runtime/Completions.hpp>
 #include <isoline/component/runtime/ComponentPlan.hpp>
+#include <isoline/component/runtime/ElementTypes.hpp>
 #include <isoline/component/runtime/Forwarding.hpp>
+#include <isoline/component/runtime/HostCalls.hpp>
+#include <isoline/component/runtime/PassedValues.hpp>
 #include <isoline/component/runtime/Resources.hpp>
+#include <isoline/component/runtime/Scheduler.hpp>
+#include <isoline/component/runtime/Streams.hpp>
+#include <isoline/component/runtime/Waitables.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 #include <isoline/component/validate/ValidatedComponent.hpp>
+#include <isoline/fiber/Fiber.hpp>
+#include <isoline/fiber/FiberStack.hpp>
+#include <isoline/fiber/FiberStackAllocator.hpp>
+#include <isoline/runtime/ExecutionContext.hpp>
 
 namespace isoline::component::runtime
 {
@@ -49,18 +61,6 @@ enum class CallerCode : uint8_t
     Outside, ///< No caller is lowering or lifting: the store may be entered.
     Running, ///< A caller is lowering or lifting: entering the store is a contract violation.
 };
-
-/// Whether a ComponentStore may still run guest code (D6, Component Invariant #1).
-enum class StoreState : uint8_t
-{
-    Live,          ///< It may.
-    Instantiating, ///< It may, and an instantiate() runs: a nested one is refused (Reentrant).
-    LockedDown,    ///< A trap ended a call or an instantiation: no guest code of it runs again.
-};
-
-/// How a component call failed: a trap of the canonical ABI or of a core call, or a host function's
-/// failure (R13), which the api layer reports as such rather than as a trap. Either locks the store down.
-using CallError = std::variant<canonical::Trap, isoline::api::HostFailure>;
 
 /// What a host callee's direct route works with (D7's typed route): the caller's side and core values, which
 /// it lifts its arguments from and lowers its results into itself, with no canonical::Values between.
@@ -97,25 +97,15 @@ class IDirectHostCallee
     IDirectHostCallee& operator=(IDirectHostCallee&&) = default;
 };
 
-/// A component function the host implements, as a ComponentStore calls it: the runtime half of the api
-/// layer's host functions (R4), which its Linker adapts onto this.
-class IHostCallee
+/// What a ComponentStore asks of a component function the host implements, synchronous or asynchronous,
+/// besides running it: the runtime half of the api layer's host functions (R4), which its Linker adapts onto
+/// IHostCallee and IAsyncHostCallee.
+class IHostFunctionPolicy
 {
   public:
-    virtual ~IHostCallee() = default;
+    virtual ~IHostFunctionPolicy() = default;
 
-    /// Runs the function. @p args are lifted from the caller in the types of the caller's `canon lower`,
-    /// and @p results takes values of that function's result types; ValueBuilder::finish() checks them
-    /// (a mismatch is HostFailure{ResultMismatch}). The host may call back into the store (canonLift()):
-    /// synchronous re-entrance is allowed.
-    /// @param store The store the call runs in.
-    /// @param args The arguments, one root per parameter.
-    /// @param results Receives the results, one root per result.
-    /// @return Nothing, or the host's failure, which ends the call and locks the store down.
-    [[nodiscard]] virtual std::expected<void, isoline::api::HostFailure> call(
-        ComponentStore& store, canonical::Values const& args, canonical::ValueBuilder& results) noexcept = 0;
-
-    /// Checks the results call() built, once ValueBuilder::finish() found them of their types and before
+    /// Checks the results the host built, once ValueBuilder::finish() found them of their types and before
     /// they are lowered into the caller: the api layer takes the owns among them from those the host
     /// holds here. Nothing by default.
     /// @param store The store the call runs in.
@@ -128,6 +118,46 @@ class IHostCallee
         std::ignore = results;
         return {};
     }
+
+    /// The most host bytes the arguments a guest passes to one call may take once lifted, counted against
+    /// the store's live-bytes budget as well; one more traps HostCallBytes before the callee runs. None by
+    /// default: only the store's cap.
+    /// @return The cap, or none.
+    [[nodiscard]] virtual std::optional<uint64_t> maxArgumentBytes() const noexcept { return std::nullopt; }
+
+    /// One call settled (returned, resolved, failed, cancelled or abandoned, or never started): the ends that
+    /// were lifted into its arguments and that the results delivered to its caller do not return are the
+    /// callee's to settle, once, on the store's thread; never asked for none. Each call's are its own,
+    /// however calls nest. One the host neither adopted nor returns is dropped, its peer told (P12 Task 7b
+    /// carry 2).
+    /// @param store The store.
+    /// @param unreturned Those ends.
+    virtual void argumentEndsSettled(ComponentStore& store,
+                                     std::span<canonical::EndValue const> unreturned) noexcept = 0;
+
+  protected:
+    IHostFunctionPolicy() = default;
+    IHostFunctionPolicy(IHostFunctionPolicy const&) = default;
+    IHostFunctionPolicy& operator=(IHostFunctionPolicy const&) = default;
+    IHostFunctionPolicy(IHostFunctionPolicy&&) = default;
+    IHostFunctionPolicy& operator=(IHostFunctionPolicy&&) = default;
+};
+
+/// A component function the host implements that returns its results before its call ends.
+class IHostCallee: public IHostFunctionPolicy
+{
+  public:
+    /// Runs the function. @p args are lifted from the caller in the types of the caller's `canon lower`,
+    /// and @p results takes values of that function's result types; ValueBuilder::finish() checks them
+    /// (a mismatch is HostFailure{ResultMismatch}). The host may call back into the store (canonLift()):
+    /// synchronous re-entrance is allowed.
+    /// @param store The store the call runs in.
+    /// @param args The arguments, one root per parameter. The owns among them are the callee's, however the
+    ///        call ends.
+    /// @param results Receives the results, one root per result.
+    /// @return Nothing, or the host's failure, which ends the call and locks the store down.
+    [[nodiscard]] virtual std::expected<void, isoline::api::HostFailure> call(
+        ComponentStore& store, canonical::Values const& args, canonical::ValueBuilder& results) noexcept = 0;
 
     /// The direct route a caller of @p type in @p arena takes (D7's typed route): a callee that lifts its
     /// arguments and lowers its results itself, decided once, when the caller's `canon lower` is made.
@@ -142,31 +172,33 @@ class IHostCallee
         std::ignore = type;
         return nullptr;
     }
-
-    /// The most host bytes the arguments a guest passes to one call may take once lifted, counted against
-    /// the store's live-bytes budget as well; one more traps HostCallBytes before the callee runs. None by
-    /// default: only the store's cap.
-    /// @return The cap, or none.
-    [[nodiscard]] virtual std::optional<uint64_t> maxArgumentBytes() const noexcept { return std::nullopt; }
-
-  protected:
-    IHostCallee() = default;
-    IHostCallee(IHostCallee const&) = default;
-    IHostCallee& operator=(IHostCallee const&) = default;
-    IHostCallee(IHostCallee&&) = default;
-    IHostCallee& operator=(IHostCallee&&) = default;
 };
 
-/// Who passed the owns a lowering failed to deliver: the host (the embedder's arguments, a host function's
-/// results), or a guest whose table they were lifted from.
-enum class OwnHolder : uint8_t
+/// A component function the host implements that may complete later, from any thread (P12 D11): a callee of
+/// an async type. Its caller waits or not as its `canon lower` says; the host sees no difference.
+class IAsyncHostCallee: public IHostFunctionPolicy
 {
-    Host,  ///< The embedder or a host function.
-    Guest, ///< A guest's table.
+  public:
+    /// Starts the function: definitions.py's host function, whose on_start ran (@p args) and whose on_resolve
+    /// is @p completion. The host settles the completion during the call or later, from any thread; results
+    /// settled by the time it returns are delivered at once. It may call back into the store, as a
+    /// synchronous host function may.
+    /// @param store The store the call runs in. Not for another thread, nor for after the return.
+    /// @param args The arguments, one root per parameter, the callee's to keep; it may end them on any
+    /// thread.
+    ///        The owns among them are its own, however the call ends.
+    /// @param completion The host's end of the call; never null.
+    /// @return Nothing once it started; or the host's failure, which ends the call, whatever becomes of
+    ///         @p completion, and locks the store down.
+    [[nodiscard]] virtual std::expected<void, isoline::api::HostFailure> start(
+        ComponentStore& store,
+        canonical::Values args,
+        std::shared_ptr<HostCompletion> completion) noexcept = 0;
 };
 
-/// Where the owns a lowering failed to deliver to a guest go back when the host passed them: the api
-/// layer's table of the owns the host holds.
+/// Where the owns the host passed go back when nobody took them (PassedValues), because their lowering
+/// failed, their callee never started or their caller was gone: the api layer's table of the owns the host
+/// holds.
 class IHostOwnSink
 {
   public:
@@ -182,26 +214,6 @@ class IHostOwnSink
     IHostOwnSink& operator=(IHostOwnSink const&) = default;
     IHostOwnSink(IHostOwnSink&&) = default;
     IHostOwnSink& operator=(IHostOwnSink&&) = default;
-};
-
-/// The canonical options of one `canon lift` or `canon lower`, resolved to the core entities of the
-/// instance that defines it.
-struct ResolvedOptions
-{
-    std::optional<isoline::api::Memory> memory {};                        ///< `memory`, if given.
-    std::optional<isoline::api::Function> realloc {};                     ///< `realloc`, if given.
-    std::optional<isoline::api::Function> postReturn {};                  ///< `post-return`, if given.
-    canonical::StringEncoding encoding = canonical::StringEncoding::Utf8; ///< `string-encoding`.
-};
-
-/// What one side of a canonical call is typed in and bound by: the component's arena and layouts, and
-/// the instance whose resources its types name.
-struct InstanceSide
-{
-    uint32_t instance = 0;                           ///< The component instance.
-    types::TypeArena const* arena = nullptr;         ///< Its component's types; never null.
-    canonical::LayoutTable const* layouts = nullptr; ///< Their layouts; never null.
-    ResourceBindings const* bindings = nullptr;      ///< Its resource bindings; never null.
 };
 
 /// A component function made by `canon lift`: a core function of an instance, called through the
@@ -221,7 +233,8 @@ struct LiftedRef
 };
 
 /// A component function: one an instance lifts, or one the host implements.
-using ComponentFunction = std::variant<LiftedRef, std::shared_ptr<IHostCallee>>;
+using ComponentFunction =
+    std::variant<LiftedRef, std::shared_ptr<IHostCallee>, std::shared_ptr<IAsyncHostCallee>>;
 
 /// A core instance of a store, by its number there: an instantiated module's, or one of inline
 /// exports.
@@ -323,6 +336,7 @@ struct ComponentImport
 /// instance of this store.
 using ResolvedValue = std::variant<std::monostate,
                                    std::shared_ptr<IHostCallee>,
+                                   std::shared_ptr<IAsyncHostCallee>,
                                    HostResourceImport,
                                    isoline::api::Module,
                                    ComponentImport,
@@ -371,6 +385,98 @@ struct InstantiationFailure
         detail {};
 };
 
+/// Runs a component thread's fiber on its own execution context in a store's core store
+/// (api::Store::resumeFiber()): the scheduler's switcher outside tests.
+class StoreStackSwitcher final: public IStackSwitcher
+{
+  public:
+    /// @param store The core store; outlives the switcher.
+    /// @param key The component runtime's key to the switch.
+    /// @param pendingTrap The store's carrier of a trap crossing core frames; outlives the switcher.
+    StoreStackSwitcher(isoline::api::Store& store,
+                       isoline::api::ExecutionContextKey key,
+                       canonical::PendingTrap const& pendingTrap) noexcept:
+        _store { &store }, _key { key }, _pendingTrap { &pendingTrap }
+    {
+    }
+
+    [[nodiscard]] isoline::runtime::ExecutionContext fiberContext(
+        fiber::FiberStack const& stack, std::optional<uint32_t> nestingCap) const override
+    {
+        return _store->fiberContext(_key, stack, nestingCap);
+    }
+
+    [[nodiscard]] fiber::FiberState resume(isoline::runtime::ExecutionContext& context,
+                                           fiber::Fiber& fiber,
+                                           fiber::ResumeSignal signal) override
+    {
+        auto const state = _store->resumeFiber(_key, context, fiber, signal);
+        // D13: an unwound thread's entry takes the Unwound trap its frames carried, so the carrier stays
+        // free for the trap that locked the store down, which its entry already took.
+        if (signal == fiber::ResumeSignal::Unwind)
+            Require(!_pendingTrap->isPending());
+        return state;
+    }
+
+  private:
+    isoline::api::Store* _store;
+    isoline::api::ExecutionContextKey _key;
+    canonical::PendingTrap const* _pendingTrap; ///< The store's carrier, free after each unwound thread.
+};
+
+/// A store's completion queue as its scheduler's loops see it, and the wait for it through the waiter of the
+/// store's wait environment (reconciliation item 16), which its interrupter ends.
+class StoreCompletions final: public IHostCompletions
+{
+  public:
+    /// @param store The store whose queue it is; outlives this.
+    /// @param key The component runtime's key to the store's wait environment.
+    StoreCompletions(ComponentStore& store, isoline::api::ExecutionContextKey key) noexcept:
+        _store { &store }, _key { key }
+    {
+    }
+
+    /// Runs what was posted, as one more invocation on the current stack (api::Store::enterHostWork()).
+    /// @copydoc IHostCompletions::drain
+    [[nodiscard]] std::expected<void, CallError> drain() override;
+    /// @copydoc IHostCompletions::outstanding
+    [[nodiscard]] uint32_t outstanding() const noexcept override;
+    /// @copydoc IHostCompletions::outstandingOf
+    [[nodiscard]] uint32_t outstandingOf(uint32_t instance) const noexcept override;
+    /// @copydoc IHostCompletions::wait
+    [[nodiscard]] std::expected<void, CallError> wait() override;
+
+  private:
+    ComponentStore* _store;
+    isoline::api::ExecutionContextKey _key;
+};
+
+/// The system's fiber stacks, with a shadow stack wherever the process runs on one: where a store's fiber
+/// stacks come from when the embedder injects none. Made once per process, on first use, with its one
+/// shadow-stack probe, and shared by every store from then on; safe from any thread, as it keeps no state
+/// once made.
+/// @return It, for the rest of the process.
+/// @throws std::bad_alloc When the host has no memory for the probe, on first use.
+[[nodiscard]] fiber::IFiberStackAllocator& systemFiberStacks();
+
+/// What a ComponentStore is made with besides its engine and its allocator: all of it fixed at construction.
+struct ComponentStoreConfig
+{
+    /// The component caps it enforces; checkStoreLimits() must accept them (checked).
+    ComponentLimits limits {};
+    /// Observes every poll; none when null; outlives the store.
+    isoline::api::IPollObserver* observer = nullptr;
+    /// Takes back the owns the host passed that a lowering failed to deliver; when null, they are kept for
+    /// the store's end or lockdown as a guest's are (undeliver()); outlives the store.
+    IHostOwnSink* hostOwns = nullptr;
+    /// Where its threads' fiber stacks come from, behind its budget (maxFiberStackBytes) and its pool;
+    /// systemFiberStacks() when null; outlives the store.
+    fiber::IFiberStackAllocator* fiberStacks = nullptr;
+    /// When its calls run on a fiber, and the order its ticks pick ready threads in: the embedder's default,
+    /// or a test's (ConcurrencyTestingKey).
+    ConcurrencyConfig concurrency {};
+};
+
 /// A component store (D2): one api::Store holding every core instance of every component instance,
 /// the canonical ABI's per-instance state, the resource types and tasks, the store-wide budgets, and
 /// whether it is locked down (D6).
@@ -385,21 +491,19 @@ class ComponentStore final: public IBuiltinHost
     ///               store keeps to its store limits but nests at most limits.maxNestedCalls invocations
     ///               (the lower of that and the engine's maxNestedInvocations).
     /// @param allocator Allocates every linear memory; outlives the store.
-    /// @param limits The component caps it enforces.
-    /// @param observer Observes every poll; none when null; outlives the store.
-    /// @param hostOwns Takes back the owns the host passed that a lowering failed to deliver; when null,
-    ///                 they are kept for the store's end as a guest's are (undeliver()); outlives the store.
+    /// @param config Its caps, observer, host-own sink, fiber stacks and concurrency. Precondition
+    ///               (checked): checkStoreLimits() accepts its limits, so that the store could make a thread.
     /// @throws std::bad_alloc When the host has no memory for the empty store.
     ComponentStore(isoline::api::Engine const& engine,
                    isoline::api::IMemoryAllocator& allocator,
-                   ComponentLimits const& limits,
-                   isoline::api::IPollObserver* observer = nullptr,
-                   IHostOwnSink* hostOwns = nullptr);
+                   ComponentStoreConfig const& config);
 
     ComponentStore(ComponentStore const&) = delete;
     ComponentStore& operator=(ComponentStore const&) = delete;
     ComponentStore(ComponentStore&&) = delete;
     ComponentStore& operator=(ComponentStore&&) = delete;
+    /// Locks the store down, unwinds every thread it holds and releases the records they leave, as a
+    /// lockdown does (releaseRecords()), then lets go of the rest (D13).
     ~ComponentStore() override;
 
     /// The core store every core instance lives in.
@@ -413,8 +517,33 @@ class ComponentStore final: public IBuiltinHost
     /// as every other member: another thread stops a running call with coreStore().interrupter().
     void lockDown() noexcept { _state = StoreState::LockedDown; }
 
+    /// D13: once the store is locked down and the outermost host entry returns, unwinds every thread it holds
+    /// (Scheduler::unwindAll()), then releases the records they leave as its end would: the tasks
+    /// end, then the buffers of the copies pending through stream and future ends, every host resource a
+    /// handle table holds (or an orphan) is destroyed once, every handle table is emptied, and every end and
+    /// every waitable destroyed. The asynchronous host calls end after the tasks, as their callers are
+    /// waitables: whatever the host settles them with from then on is dropped. Budgets, stacks and host
+    /// resources come back at the trap, not at the store's end; no guest code runs on the way. The
+    /// completion queue and the API layer's records stay until the end. The one rule of when: no entry is in
+    /// progress, neither counted on the host's stack (ActiveCall) nor on a fiber. Every entry is counted for
+    /// as long as a frame of it may name the store's records, then calls this, which does nothing but in the
+    /// outermost: a call, a drop's guest destructor and instantiate() here; Task 7's tick(), runUntil() and
+    /// callAsync() as they land. Precondition (checked): the trap that locked the store down was taken
+    /// (pendingTrap() is free), before and after.
+    void unwindIfLockedDown() noexcept;
+
     /// The carrier of a trap crossing core frames (canonical::PendingTrap).
     [[nodiscard]] canonical::PendingTrap& pendingTrap() noexcept override { return _pendingTrap; }
+
+    /// @copydoc IBuiltinHost::currentThread
+    [[nodiscard]] Thread* currentThread() const noexcept override { return _scheduler.innermostThread(); }
+
+    /// @copydoc IBuiltinHost::currentTask
+    [[nodiscard]] Task* currentTask() const noexcept override { return _scheduler.currentTask(); }
+
+    /// @copydoc IBuiltinHost::returnFromTask
+    [[nodiscard]] std::expected<void, CallError> returnFromTask(
+        Task& task, BuiltinBinding const& binding, std::span<isoline::api::Value const> flatArgs) override;
 
     /// The store-wide budget of live lifted values (maxLiveValueBytes).
     [[nodiscard]] std::shared_ptr<canonical::LiveBytesBudget> const& liveBytes() const noexcept
@@ -427,6 +556,27 @@ class ComponentStore final: public IBuiltinHost
 
     /// The resource state: handle tables, resource types, tasks.
     [[nodiscard]] ResourceStore& resources() noexcept override { return _resources; }
+
+    /// The scheduler of its component threads.
+    [[nodiscard]] Scheduler& scheduler() noexcept { return _scheduler; }
+
+    /// The completions of its host calls: what a host completion posts from any thread, and its loops drain.
+    [[nodiscard]] CompletionQueue& completions() noexcept { return *_completions; }
+
+    /// Its asynchronous host calls in progress.
+    [[nodiscard]] HostCallTable& hostCalls() noexcept { return _hostCalls; }
+
+    /// When its calls run on a fiber (P12 D3), as it was made with: what the calls read once they run on
+    /// fibers (Task 5).
+    /// @return The policy.
+    [[nodiscard]] FiberPolicy fiberPolicy() const noexcept { return _fiberPolicy; }
+
+    /// Its waitables and waitable sets.
+    [[nodiscard]] WaitableStore& waitables() noexcept { return _waitables; }
+
+    /// Its stream and future ends, charged to liveBytes(): those a handle table names, and those passing
+    /// between two instances, which no table does.
+    [[nodiscard]] EndTable& ends() noexcept override { return _ends; }
 
     /// Instantiates @p code's root plan with @p imports, executing its plans on an explicit stack of
     /// frames (D1). Before any step: refuses a call re-entering the store (Reentrant), a locked-down store,
@@ -487,24 +637,30 @@ class ComponentStore final: public IBuiltinHost
         return _resources.instances()[instance];
     }
 
-    /// The one undo of every lowering that failed (canon lift's arguments, canon lower's results): the
-    /// owns among the values it could not deliver were lifted out of their holder's table, and the failed
-    /// lowering added none to the receiver's (ResourceOperations::rollBackLoweredOwns()). They go back to
-    /// their holder: the host's to the sink, if any; a guest's, whose trap locks the store down, to the
-    /// store's end, which destroys each host resource among them once.
+    /// Where the owns of values that were never delivered go (PassedValues gives them back): they left their
+    /// holder's table, and no receiver has them (a failed lowering takes back those it added,
+    /// ResourceOperations::rollBackLoweredOwns()). The host's go to the sink, if any; a guest's, whose trap
+    /// locks the store down, to the store's end or lockdown, which destroys each host resource among them
+    /// once. The ends a failed call lifted need no undo: no instance holds them, the store's table still
+    /// does, and every failure past a lift locks the store down, which destroys them with the others
+    /// (releaseRecords()).
     /// @param owns The owns.
     /// @param holder Who passed them.
     void undeliver(std::span<canonical::ResourceValue const> owns, OwnHolder holder) noexcept;
 
-    /// The calls of the store in progress, nested ones included: what refuses a re-entrant instantiate().
-    [[nodiscard]] uint32_t activeCalls() const noexcept { return _activeCalls; }
+    /// The entries of the store in progress on the host's stack, nested ones included: calls, an
+    /// instantiation and a lockdown's unwind and release (unwindIfLockedDown()). With a call on a fiber
+    /// (scheduler().currentThread()), what makes the store busy: it refuses a re-entrant instantiate().
+    [[nodiscard]] uint32_t activeCalls() const noexcept { return _hostActiveCalls; }
 
-    /// Counts a call in progress (Calls.cpp), so instantiate() refuses to run inside it. Precondition
-    /// (checked): no direct call's caller is lowering or lifting (CallerCode::Running).
+    /// Counts an entry in progress (ActiveCall, DirectCall): on the host's stack, in activeCalls(); on a
+    /// fiber, the fiber running is what tells it. Precondition (checked): no direct
+    /// call's caller is lowering or lifting (CallerCode::Running).
     void enterCall() noexcept
     {
         requireOutsideCallerCode();
-        ++_activeCalls;
+        if (_scheduler.currentThread() == nullptr)
+            ++_hostActiveCalls;
     }
 
     /// Precondition (checked) of every way into the store's handles and calls: no direct call's caller is
@@ -515,11 +671,18 @@ class ComponentStore final: public IBuiltinHost
     /// (DirectCall::runCallerCode()).
     void setCallerCode(CallerCode code) noexcept { _callerCode = code; }
 
-    /// Ends what enterCall() counted.
-    void leaveCall() noexcept { --_activeCalls; }
+    /// @return Whether code that may not enter the store runs (setCallerCode()).
+    [[nodiscard]] CallerCode callerCode() const noexcept { return _callerCode; }
+
+    /// Ends what enterCall() counted, on the stack it counted on.
+    void leaveCall() noexcept
+    {
+        if (_scheduler.currentThread() == nullptr)
+            --_hostActiveCalls;
+    }
 
     [[nodiscard]] std::expected<void, canonical::Trap> callGuestDestructor(
-        GuestImplementor const& implementor, uint32_t callerInstance, uint32_t rep) override;
+        GuestImplementor const& implementor, uint32_t callerInstance, uint64_t rep) override;
 
   private:
     struct Instantiation;
@@ -543,6 +706,13 @@ class ComponentStore final: public IBuiltinHost
     [[nodiscard]] ComponentCode const& keep(ComponentCode const& code);
     [[nodiscard]] InstanceRef addInstance(std::vector<NamedValue> exports);
 
+    /// Unwinds every thread, then releases the records they leave, each kind before what it points into
+    /// (reconciliation item 9): the tasks; the pending copies' buffers, which name an instance and its
+    /// memory; the lends, the host resources and the handle tables, whose entries name ends and waitables;
+    /// the ends, then the waitables and the sets either may be in. The store is busy meanwhile, so a host
+    /// destructor it runs enters nothing. Precondition (checked): no thread runs; the store is locked down.
+    void releaseRecords() noexcept;
+
     friend struct Instantiation;
 
     ComponentLimits _limits;
@@ -551,10 +721,21 @@ class ComponentStore final: public IBuiltinHost
     std::unique_ptr<isoline::api::Store> _store;
     ResourceStore _resources;
     std::shared_ptr<canonical::LiveBytesBudget> _liveBytes;
+    WaitableStore _waitables;       ///< Its waitables, charged to _liveBytes.
+    ElementTypeTable _elementTypes; ///< What its ends carry, charged to _liveBytes.
+    EndTable _ends; ///< Its stream and future ends, charged to _liveBytes; they leave _waitables' sets.
+    fiber::BudgetedFiberStackAllocator _fiberBudget; ///< maxFiberStackBytes, before the system.
+    fiber::PooledFiberStackAllocator _fiberPool;     ///< Reuses stacks, still charged, before the budget.
+    StoreStackSwitcher _switcher;                    ///< Runs a thread's fiber on its context.
+    std::shared_ptr<CompletionQueue> _completions;   ///< Host calls' completions; closed at its end.
+    HostCallTable _hostCalls;                        ///< Its asynchronous host calls in progress.
+    StoreCompletions _hostCompletions;               ///< What the scheduler drains and waits for.
+    Scheduler _scheduler;                            ///< Its threads; unwound first at its end.
+    FiberPolicy _fiberPolicy;                        ///< When its calls run on a fiber.
     canonical::ScratchPool _scratch {}; ///< The buffers lifts and lowers lease, reused across calls.
     canonical::PendingTrap _pendingTrap {};
     StoreState _state = StoreState::Live;
-    uint32_t _activeCalls = 0;
+    uint32_t _hostActiveCalls = 0;                ///< The entries in progress on the host's stack.
     CallerCode _callerCode = CallerCode::Outside; ///< Whether a direct call's caller lowers or lifts.
     uint32_t _coreInstances = 0;                  ///< Core instances created, against maxCoreInstances.
     std::deque<ComponentCode> _codes {};          ///< Every code instantiated, kept for the store's life.
@@ -571,6 +752,47 @@ class ComponentStore final: public IBuiltinHost
     std::deque<std::string> _hostNames {}; ///< The host's export names, copied.
     std::map<HostResourceIdentity const*, ResourceTypeIndex> _hostResources {};  ///< By identity.
     std::vector<std::shared_ptr<HostResourceIdentity const>> _hostIdentities {}; ///< Keeps them alive.
+};
+
+/// Counts an entry of a store in progress while it lives (ComponentStore::enterCall()): the store is busy, so
+/// it refuses instantiate(), may not be moved or destroyed, and its lockdown unwinds and releases nothing.
+/// Held for as long as a frame of the entry may name the store's records.
+class ActiveCall
+{
+  public:
+    /// @param store The store entered; outlives the entry.
+    explicit ActiveCall(ComponentStore& store) noexcept: _store { &store } { store.enterCall(); }
+    ActiveCall(ActiveCall const&) = delete;
+    ActiveCall& operator=(ActiveCall const&) = delete;
+    ActiveCall(ActiveCall&&) = delete;
+    ActiveCall& operator=(ActiveCall&&) = delete;
+    ~ActiveCall() { _store->leaveCall(); }
+
+  private:
+    ComponentStore* _store;
+};
+
+/// Marks the store as running code that may not enter it (CallerCode::Running) while it lives, as a direct
+/// call's lowering and lifting are: a host's in-place access to a guest's bytes
+/// (api::Destination::writeDirect()), which guest code could grow and move. What was marked before comes back
+/// as it ends.
+class NoStoreEntry
+{
+  public:
+    /// @param store The store; outlives the scope.
+    explicit NoStoreEntry(ComponentStore& store) noexcept: _store { &store }, _previous { store.callerCode() }
+    {
+        store.setCallerCode(CallerCode::Running);
+    }
+    NoStoreEntry(NoStoreEntry const&) = delete;
+    NoStoreEntry& operator=(NoStoreEntry const&) = delete;
+    NoStoreEntry(NoStoreEntry&&) = delete;
+    NoStoreEntry& operator=(NoStoreEntry&&) = delete;
+    ~NoStoreEntry() { _store->setCallerCode(_previous); }
+
+  private:
+    ComponentStore* _store;
+    CallerCode _previous;
 };
 
 } // namespace isoline::component::runtime

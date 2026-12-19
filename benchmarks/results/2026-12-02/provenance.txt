@@ -1,0 +1,5 @@
+head 4d00882cb (P7) + 5222a8bc4 (the harness); calls-master-f55d3cea.json from master f55d3cea0, the same flag table
+guard.json: start 2026-12-02T12:14 core 6 (sibling 22 idle, harness on cores 0-3) target 1.0 runs 12, then calls rounds 15 invocations 10^6 and faults rounds 30
+guard.json: end 2026-12-02T13:16 load average 45-58 (other work on the machine, a guard fuzz campaign on cores 23-26 until 12:54): run exit 3 (A/A 7.8-12.2 %), calls exit 0, faults exit 0
+interpreter-tailcall-cet-unmarked.json: 13:17-13:31, out/benchmark-clang-nocf: the flag table with -fcf-protection=none and ISOLINE_CET_MARKING=OFF, isoline-benchmark only (WAMR from the marked tree): run exit 3 (A/A 9.7-10.6 %)
+p99 (Latency.interruptToReturnP99, clang-release, taskset -c 6, 13:31): compiled-guard p50 4.1 us, p99 12.8 us, max 15.4 us; every row's p99 at most 14.4 us; passed

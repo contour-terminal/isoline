@@ -35,7 +35,7 @@ namespace
 }
 
 /// The representation of the handle at @p index.
-[[nodiscard]] uint32_t repAt(HandleTable& table, uint32_t index)
+[[nodiscard]] uint64_t repAt(HandleTable& table, uint32_t index)
 {
     auto const entry = table.get(index);
     REQUIRE(entry.has_value());

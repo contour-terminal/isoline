@@ -7,6 +7,19 @@
 namespace isoline::compiler
 {
 
+/// The bytes one guard-page fault site's record takes (FaultSite, which checks it): what
+/// CompileLimits::artifactBytesPerMemoryAccess allows each access by default. A constant here, so that the
+/// limits stay data an engine-free embedder includes without the compiler's records.
+inline constexpr uint32_t FaultSiteBytes = 20;
+
+/// The bytes one stack-map entry's record takes (StackMapEntry, which checks it): what the artifact cap grows
+/// by per safepoint (P5b Decision D22).
+inline constexpr uint32_t StackMapEntryBytes = 16;
+
+/// The bytes one stack-map slot takes (CompiledCode::stackMapSlots' int32_t): what the artifact cap grows by
+/// per root a safepoint lists (P5b Decision D22).
+inline constexpr uint32_t StackMapSlotBytes = 4;
+
 /// The compiler's caps on one module's input: what a hostile module cannot push it past, each refused
 /// with a named CompileError rather than paid for in memory or time. Per function unless stated; fixed
 /// at construction (CompileConfig), and part of an artifact's key (P8). Memory is not capped here: the
@@ -37,8 +50,10 @@ struct CompileLimits
     /// instruction, so maxFunctionInstructions bounds them.
     uint64_t maxBranchArguments = 16'000'000;
     /// The most entries a function's IR operand pool, or its immediate pool, may hold (a call's
-    /// arguments, a branch's, a br_table's targets), refused PoolTooLarge. The default is what a 32-bit
-    /// pool index addresses (intermediate::MaxPoolEntries), and nothing larger is honoured.
+    /// arguments, a branch's, a br_table's targets), refused PoolTooLarge. Translation honours at most half
+    /// of what a 32-bit pool index addresses (translation::translationPoolCap(): intermediate::MaxPoolEntries
+    /// / 2), the default included: the other half is headroom, so that its backstop, one instruction past
+    /// the cap, refuses guest input long before the pool index's own limit would end the process.
     uint64_t maxPoolEntries = std::numeric_limits<uint32_t>::max();
 
     /// The most live-in entries register allocation's liveness may find for a function, refused
@@ -60,6 +75,29 @@ struct CompileLimits
     /// The hard ceiling on a function's code cap, whatever its shape derives: a quarter of
     /// api::LoadLimits::maxCompileBytes' default.
     uint64_t artifactBytesCeiling = uint64_t { 64 } << 20U;
+
+    /// The artifact's allowance per guest memory access, counted at translation
+    /// (translation::memoryAccessesOf()) and added to its function's cap past the floor and the ceiling: the
+    /// fault site an access may record in guard-page mode, a FaultSite each (20 bytes). It is the same in
+    /// either bounds mode, so a function dense in accesses that compiles with explicit checks is not refused
+    /// under guard pages for its sites. An access takes at least three bytes of its module (its opcode and
+    /// memarg), so the cap stays linear in its size.
+    uint32_t artifactBytesPerMemoryAccess = FaultSiteBytes;
+
+    /// The most exception edges a function's safepoints may carry over all of them, refused
+    /// TooManyExceptionEdges (P5b Decision D22): one per catch clause a call or a throw inside a try_table
+    /// may unwind to in its own function, so a deep nest of try_tables around many calls is the product of
+    /// the two. Each edge also passes the locals, which CompileLimits::maxBranchArguments counts.
+    uint64_t maxExceptionEdges = 4'000'000;
+
+    /// The most root cells a function may take, refused TooManyRootCells (P5b Decision D22): one dedicated
+    /// one-word spill slot per value that is an exception root at any of its safepoints, kept for the whole
+    /// function (machine::MachineFunction::rootCell()).
+    uint32_t maxRootCells = 100'000;
+
+    /// The most stack-map slots a function's safepoints may list over all of them, refused
+    /// TooManyStackMapSlots (P5b Decision D22): each safepoint's roots, one slot each.
+    uint64_t maxStackMapSlots = 16'000'000;
 
     /// Whether both hold the same caps.
     [[nodiscard]] bool operator==(CompileLimits const&) const = default;

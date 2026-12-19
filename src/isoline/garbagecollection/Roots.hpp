@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <core/Assert.hpp>
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -28,11 +30,14 @@ enum class RootEncoding : uint8_t
     SlotPair,         ///< Two interpreter slots, as a RawValue's words: the tag word, then the address.
     ReferenceWord,    ///< One 64-bit word, P5's Ref word (runtime::referenceWord()).
     TwoWordReference, ///< P5b's two-word spill form: the Ref word, then a code word that is never read.
-    RefCell,          ///< A runtime::Ref: a table's slot, an element segment's item.
+    RefCell,          ///< A runtime::Ref: an element segment's item.
+    /// A table's slot (runtime::RefSlot): the reference's one word first, then its function's dispatch row,
+    /// which only a function's reference has and which a collection, moving no function, never writes.
+    TableSlot,
 };
 
 /// The last RootEncoding enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastRootEncoding = RootEncoding::RefCell;
+inline constexpr auto LastRootEncoding = RootEncoding::TableSlot;
 
 /// One row of RootEncodingTable: a cell shape and how a reference is read from it and written into it.
 struct RootEncodingRow
@@ -58,8 +63,8 @@ namespace detail
 } // namespace detail
 
 /// Every cell shape, one row each, in RootEncoding order. A RawValue and a slot pair hold the same two words,
-/// and a two-word spill begins with the one Ref word, so they share their codecs; each is a row of its own,
-/// since a root source names the shape it has, not the codec.
+/// and a two-word spill and a table slot begin with the one Ref word, so they share their codecs; each is a
+/// row of its own, since a root source names the shape it has, not the codec.
 inline constexpr auto RootEncodingTable = std::to_array<RootEncodingRow>({
     { .encoding = RootEncoding::ValueCell, .read = detail::readValueCell, .write = detail::writeValueCell },
     { .encoding = RootEncoding::RawValueCell, .read = detail::readWordPair, .write = detail::writeWordPair },
@@ -71,6 +76,9 @@ inline constexpr auto RootEncodingTable = std::to_array<RootEncodingRow>({
       .read = detail::readReferenceWord,
       .write = detail::writeReferenceWord },
     { .encoding = RootEncoding::RefCell, .read = detail::readRefCell, .write = detail::writeRefCell },
+    { .encoding = RootEncoding::TableSlot,
+      .read = detail::readReferenceWord,
+      .write = detail::writeReferenceWord },
 });
 
 static_assert(meta::firstMisplacedRow<LastRootEncoding>(RootEncodingTable, &RootEncodingRow::encoding)
@@ -316,6 +324,42 @@ class RootSourceList final: public IRootSource
     /// Visits every registered source, the earliest registered first, up to one that answers Stop.
     [[nodiscard]] RootWalk visitRoots(RootVisitor& visitor) override;
 
+    /// Whether no source is registered.
+    [[nodiscard]] bool empty() const noexcept { return _first == nullptr; }
+
+    /// How many sources are registered.
+    /// @return Their count.
+    [[nodiscard]] std::size_t size() const noexcept;
+
+    /// Links @p registration, made detached, as the list's only one: the typed lane's fast path, which
+    /// registers its one invocation's roots with two stores rather than a call. Precondition (checked):
+    /// the list is empty.
+    /// @param registration A detached registration with this list.
+    void linkAlone(RootSourceRegistration& registration) noexcept
+    {
+        Require(_first == nullptr);
+        _first = &registration;
+        _last = &registration;
+    }
+
+    /// Unlinks @p registration, which linkAlone() linked, leaving the list empty. Precondition (checked): it
+    /// is the list's only one.
+    /// @param registration The registration.
+    void unlinkAlone(RootSourceRegistration const& registration) noexcept
+    {
+        Require(_first == &registration && _last == &registration);
+        _first = nullptr;
+        _last = nullptr;
+    }
+
+    /// Whether @p registration is the list's only one.
+    /// @param registration A registration with this list.
+    /// @return Whether it is.
+    [[nodiscard]] bool holdsAlone(RootSourceRegistration const& registration) const noexcept
+    {
+        return _first == &registration && _last == &registration;
+    }
+
   private:
     friend class RootSourceRegistration;
 
@@ -332,6 +376,20 @@ class RootSourceRegistration
     /// @param list The list; it outlives the registration.
     /// @param source The source; it outlives the registration.
     RootSourceRegistration(RootSourceList& list, IRootSource& source) noexcept;
+
+    /// Tags the constructor that registers nothing yet (RootSourceList::linkAlone()).
+    struct Detached
+    {
+    };
+
+    /// A registration of @p source with @p list that is not linked: RootSourceList::linkAlone() links it
+    /// and unlinkAlone() unlinks it, as often as the holder runs, and it must be unlinked when it ends.
+    /// @param list The list; it outlives the registration.
+    /// @param source The source; it outlives the registration.
+    RootSourceRegistration(RootSourceList& list, IRootSource& source, Detached) noexcept:
+        _list { &list }, _source { &source }, _previous { nullptr }
+    {
+    }
 
     /// Unregisters it.
     ~RootSourceRegistration();

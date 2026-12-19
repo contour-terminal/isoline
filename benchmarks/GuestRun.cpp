@@ -7,9 +7,11 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <format>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -32,8 +34,26 @@ namespace
 
     /// The name of each step a run can fail at, in GuestRunError's order.
     constexpr auto GuestRunErrorNames =
-        std::to_array<std::string_view>({ "load", "instantiate", "export", "call" });
-    static_assert(GuestRunErrorNames.size() == static_cast<std::size_t>(GuestRunError::CallFailed) + 1);
+        std::to_array<std::string_view>({ "load", "instantiate", "export", "call", "prepare" });
+    static_assert(GuestRunErrorNames.size() == static_cast<std::size_t>(GuestRunError::PrepareFailed) + 1);
+
+    /// outOfBoundsModule()'s bytes: (memory 1) (func (export "run") (param i32) (result i64)
+    /// (i64.load offset=65536 (local.get 0))).
+    constexpr auto OutOfBoundsModuleBytes = std::to_array<uint8_t>({
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,       // magic, version
+        0x01, 0x06, 0x01, 0x60, 0x01, 0x7f, 0x01, 0x7e,       // type: (i32) -> i64
+        0x03, 0x02, 0x01, 0x00,                               // function 0 of type 0
+        0x05, 0x03, 0x01, 0x00, 0x01,                         // memory: 1 page
+        0x07, 0x07, 0x01, 0x03, 0x72, 0x75, 0x6e, 0x00, 0x00, // export "run" = function 0
+        0x0a, 0x0b, 0x01, 0x09, 0x00, 0x20, 0x00, 0x29, 0x03, 0x80, 0x80, 0x04, 0x0b, // code
+    });
+
+    /// Whether @p error is the trap of an out-of-bounds memory access.
+    bool isOutOfBounds(api::CallError const& error)
+    {
+        auto const* const trapped = std::get_if<runtime::Trap>(&error.detail);
+        return trapped != nullptr && trapped->code == runtime::TrapCode::OutOfBoundsMemoryAccess;
+    }
 
     /// What each kind of load error is, in api::LoadError's order.
     constexpr auto LoadErrorNames = std::to_array<std::string_view>({ "the module is too large",
@@ -42,7 +62,8 @@ namespace
                                                                       "the module is invalid",
                                                                       "lowering it is past a compile limit",
                                                                       "the compiler refused it",
-                                                                      "the engine cannot run on this host" });
+                                                                      "the engine cannot run on this host",
+                                                                      "the precompiled code was refused" });
     static_assert(LoadErrorNames.size() == std::variant_size_v<api::LoadError>);
 
     /// What each way a call can fail is, in api::CallFailure's order.
@@ -68,6 +89,33 @@ namespace
         if (auto const* const trapped = std::get_if<runtime::Trap>(&error.detail))
             description += std::format(": {}", runtime::specMessage(*trapped));
         return description;
+    }
+
+    /// Calls @p run @p invocations times on @p store, each call to end as @p Outcome says. The outcome is a
+    /// template argument so that the loop tests it once, not at every call: the host→guest call row counts
+    /// this loop's body, and a test the engine does not make is no part of the engine's call.
+    /// @return Nothing, or the first call that ended otherwise (CallFailed).
+    template <RunOutcome Outcome>
+    std::expected<void, GuestRunFailure> callEach(api::Store& store,
+                                                  api::Function const& run,
+                                                  std::span<api::Value const> args,
+                                                  std::span<api::Value> results,
+                                                  uint32_t invocations)
+    {
+        for ([[maybe_unused]] auto const invocation: std::views::iota(uint32_t { 0 }, invocations))
+        {
+            auto const called = store.call(run, args, results);
+            if constexpr (Outcome == RunOutcome::TrapsOutOfBounds)
+            {
+                if (called)
+                    return failure(GuestRunError::CallFailed, "run() returned where it should have trapped");
+                if (!isOutOfBounds(called.error()))
+                    return failure(GuestRunError::CallFailed, describe(called.error()));
+            }
+            else if (!called)
+                return failure(GuestRunError::CallFailed, describe(called.error()));
+        }
+        return {};
     }
 
     /// Splits @p text into its lines, without their line ends.
@@ -102,8 +150,28 @@ namespace
                });
     }
 
-    /// The suffix that makes a guest's hash row its features row.
-    constexpr auto FeaturesSuffix = std::string_view { ".features" };
+    /// What the value of a guest's attribute row is.
+    enum class AttributeValue : uint8_t
+    {
+        Text,   ///< Any text.
+        Sha256, ///< A SHA-256 in lowercase hex.
+    };
+
+    /// A row of a guest's entry beyond its hash row: the suffix that makes its key, the GuestRow field it
+    /// sets, and what its value is.
+    struct GuestAttribute
+    {
+        std::string_view suffix;
+        std::string GuestRow::* field;
+        AttributeValue value;
+    };
+
+    /// Every attribute row a guest of the lock can have. Adding one is adding a row and its GuestRow field.
+    constexpr auto GuestAttributes = std::to_array<GuestAttribute>({
+        { .suffix = ".features", .field = &GuestRow::features, .value = AttributeValue::Text },
+        { .suffix = ".source", .field = &GuestRow::source, .value = AttributeValue::Text },
+        { .suffix = ".source-sha256", .field = &GuestRow::sourceSha256, .value = AttributeValue::Sha256 },
+    });
 
 } // namespace
 
@@ -115,7 +183,8 @@ std::string_view nameOf(GuestRunError error) noexcept
 api::EngineConfig configuredForEngine(api::EngineConfig config, compiler::machine::CpuFeatures cpu)
 {
     auto const* const row = api::engines::rowOf(config.engine);
-    if (row != nullptr && row->compile == api::engines::CompileUse::Compiled)
+    if (row != nullptr
+        && api::engines::engineUseOf(row->engine).compile == api::engines::CompileUse::Compiled)
     {
         config.features = api::compiledFeatures();
         config.cpuFeatures = cpu;
@@ -123,18 +192,47 @@ api::EngineConfig configuredForEngine(api::EngineConfig config, compiler::machin
     return config;
 }
 
+BoundsRow const* boundsNamed(std::string_view name) noexcept
+{
+    auto const row = std::ranges::find(BoundsTable, name, &BoundsRow::name);
+    return row == BoundsTable.end() ? nullptr : std::to_address(row);
+}
+
+api::EngineConfig withBounds(api::EngineConfig config,
+                             BoundsRow const& row,
+                             std::shared_ptr<execution::FaultHandler> faultHandler,
+                             uint64_t pageSize)
+{
+    config.store.maxMemoryBytes = row.memoryCapBytes;
+    if (row.checks == BoundsChecks::GuardPages)
+        config.guardPages =
+            api::GuardPageMode { .layout = runtime::layoutOf(row.layout, row.memoryCapBytes, pageSize),
+                                 .faultHandler = std::move(faultHandler) };
+    return config;
+}
+
+std::span<std::byte const> outOfBoundsModule() noexcept
+{
+    return std::as_bytes(std::span { OutOfBoundsModuleBytes });
+}
+
 std::expected<GuestRunResult, GuestRunFailure> runGuest(api::EngineConfig const& config,
                                                         GuestRunRequest const& request,
                                                         core::IClock const& clock)
 {
     auto const engine = api::Engine { config };
-    auto allocator = api::HeapMemoryAllocator {};
+    auto const preparation = engine.prepareThread();
+    if (!preparation)
+        return failure(GuestRunError::PrepareFailed,
+                       std::format("the thread could not be prepared (error {})",
+                                   std::to_underlying(preparation.error())));
+    auto const allocator = engine.defaultMemoryAllocator();
 
     auto const loadStart = clock.now();
     auto const module = engine.load(request.module);
     if (!module)
         return failure(GuestRunError::LoadFailed, std::string { LoadErrorNames[module.error().index()] });
-    auto store = api::Store { engine, allocator };
+    auto store = api::Store { engine, *allocator };
     auto const instance = store.instantiate(*module, api::Imports {});
     if (!instance)
         return failure(GuestRunError::InstantiateFailed,
@@ -148,13 +246,15 @@ std::expected<GuestRunResult, GuestRunFailure> runGuest(api::EngineConfig const&
     auto const args = std::array { api::Value { api::I32 { request.iterations } } };
     auto results = std::array { api::Value { api::I64 {} } };
     auto const invokeStart = clock.now();
-    for ([[maybe_unused]] auto const invocation: std::views::iota(uint32_t { 0 }, request.invocations))
-    {
-        auto const called = store.call(*run, args, results);
-        if (!called)
-            return failure(GuestRunError::CallFailed, describe(called.error()));
-    }
+    auto const called =
+        request.outcome == RunOutcome::TrapsOutOfBounds
+            ? callEach<RunOutcome::TrapsOutOfBounds>(store, *run, args, results, request.invocations)
+            : callEach<RunOutcome::Returns>(store, *run, args, results, request.invocations);
+    if (!called)
+        return std::unexpected { called.error() };
     auto const invoke = clock.now() - invokeStart;
+    if (request.outcome == RunOutcome::TrapsOutOfBounds)
+        return GuestRunResult { .checksum = 0, .load = load, .invoke = invoke };
 
     auto const* const checksum = std::get_if<api::I64>(results.data());
     if (checksum == nullptr)
@@ -164,9 +264,17 @@ std::expected<GuestRunResult, GuestRunFailure> runGuest(api::EngineConfig const&
 
 std::expected<std::vector<GuestRow>, GuestLockError> parseGuestLock(std::string_view text)
 {
-    // Each guest with the line of its hash row, which a missing features row is reported at.
+    // Each guest with the line of its hash row, which a missing attribute row is reported at, and each
+    // attribute row with the guest it names, its row of GuestAttributes and its line.
+    struct AttributeEntry
+    {
+        std::string file;
+        std::size_t attribute = 0;
+        std::string value;
+        std::size_t line = 0;
+    };
     auto hashRows = std::vector<std::pair<GuestRow, std::size_t>> {};
-    auto features = std::vector<std::pair<std::string, std::string>> {};
+    auto attributes = std::vector<AttributeEntry> {};
     auto lineNumber = std::size_t { 0 };
     for (auto const line: linesOf(text))
     {
@@ -180,10 +288,18 @@ std::expected<std::vector<GuestRow>, GuestLockError> parseGuestLock(std::string_
                                                       .reason = "not a `key = value` row" } };
         auto const key = trimmed(content.substr(0, equals));
         auto const value = trimmed(content.substr(equals + 1));
-        if (key.ends_with(FeaturesSuffix))
+        auto const attribute = std::ranges::find_if(
+            GuestAttributes, [key](auto const& row) { return key.ends_with(row.suffix); });
+        if (attribute != GuestAttributes.end())
         {
-            features.emplace_back(std::string { key.substr(0, key.size() - FeaturesSuffix.size()) },
-                                  std::string { value });
+            if (attribute->value == AttributeValue::Sha256 && !isSha256(value))
+                return std::unexpected { GuestLockError {
+                    .line = lineNumber, .reason = "the value is not a SHA-256 in lowercase hex" } };
+            attributes.push_back(
+                AttributeEntry { .file = std::string { key.substr(0, key.size() - attribute->suffix.size()) },
+                                 .attribute = static_cast<std::size_t>(attribute - GuestAttributes.begin()),
+                                 .value = std::string { value },
+                                 .line = lineNumber });
             continue;
         }
         if (!key.ends_with(".wasm"))
@@ -192,31 +308,50 @@ std::expected<std::vector<GuestRow>, GuestLockError> parseGuestLock(std::string_
         if (!isSha256(value))
             return std::unexpected { GuestLockError {
                 .line = lineNumber, .reason = "the value is not a SHA-256 in lowercase hex" } };
-        hashRows.emplace_back(
-            GuestRow { .file = std::string { key }, .sha256 = std::string { value }, .features = {} },
-            lineNumber);
+        hashRows.emplace_back(GuestRow { .file = std::string { key }, .sha256 = std::string { value } },
+                              lineNumber);
+    }
+    for (auto const& entry: attributes)
+    {
+        if (std::ranges::none_of(hashRows, [&](auto const& row) { return row.first.file == entry.file; }))
+            return std::unexpected { GuestLockError {
+                .line = entry.line, .reason = std::format("{} has no hash row", entry.file) } };
     }
     auto rows = std::vector<GuestRow> {};
     for (auto& [row, rowLine]: hashRows)
     {
-        auto const found = std::ranges::find(features, row.file, &std::pair<std::string, std::string>::first);
-        if (found == features.end())
+        for (auto const& entry: attributes)
+        {
+            if (entry.file == row.file)
+                row.*GuestAttributes[entry.attribute].field = entry.value;
+        }
+        if (row.features.empty())
             return std::unexpected { GuestLockError {
                 .line = rowLine, .reason = std::format("{} has no features row", row.file) } };
-        row.features = found->second;
+        if (row.source.empty() != row.sourceSha256.empty())
+            return std::unexpected { GuestLockError {
+                .line = rowLine, .reason = std::format("{} has a source or its SHA-256 alone", row.file) } };
         rows.push_back(std::move(row));
     }
     return rows;
 }
 
-bool usesSimd(GuestRow const& row) noexcept
+std::expected<FeatureSet, std::string> featuresOf(GuestRow const& row)
 {
-    for (auto const name: std::string_view { row.features } | std::views::split(','))
+    auto features = FeatureSet::none();
+    for (auto const part: std::string_view { row.features } | std::views::split(','))
     {
-        if (trimmed(std::string_view { name.begin(), name.end() }) == "simd")
-            return true;
+        auto const name = trimmed(std::string_view { part.begin(), part.end() });
+        auto const known = std::ranges::find(WasmToolsFeatureTable, name, &WasmToolsFeatureRow::name);
+        if (known == WasmToolsFeatureTable.end())
+            return std::unexpected { std::format("{} names the feature '{}', which no row of "
+                                                 "WasmToolsFeatureTable has",
+                                                 row.file,
+                                                 name) };
+        if (known->feature)
+            features = features.with(*known->feature);
     }
-    return false;
+    return features;
 }
 
 } // namespace isoline::benchmarks

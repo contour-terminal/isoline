@@ -26,6 +26,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -38,14 +39,17 @@
 #include <isoline/Inline.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/component/Limits.hpp>
+#include <isoline/component/api/AsyncHost.hpp>
 #include <isoline/component/api/CallError.hpp>
 #include <isoline/component/api/ComponentStore.hpp>
 #include <isoline/component/api/Linker.hpp>
 #include <isoline/component/api/TypedAbi.hpp>
+#include <isoline/component/binary/Component.hpp>
 #include <isoline/component/canonical/Layout.hpp>
 #include <isoline/component/canonical/LiftLower.hpp>
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
+#include <isoline/component/runtime/Resources.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 
 namespace isoline::component::api::typed
@@ -183,11 +187,20 @@ class Own
 
     ~Own() = default;
 
-    /// The resource's representation (checked: not empty).
-    [[nodiscard]] uint32_t rep() const noexcept
+    /// The resource's representation (checked: not empty): all 64 bits, as a guest's `(rep i64)`
+    /// resource may use them. A value the guest chose is data, never narrowed here.
+    [[nodiscard]] uint64_t rep() const noexcept
     {
         Require(_value.has_value());
         return _value->rep;
+    }
+
+    /// The representation of a host resource type's resource: the uint32_t the host gave it (checked:
+    /// not empty, and a host type's, whose representation fits).
+    [[nodiscard]] uint32_t hostRep() const noexcept
+    {
+        Require(_value.has_value());
+        return runtime::hostRepresentation(_value->rep);
     }
 
     /// Whether it names no resource: moved from, consumed, or default-constructed.
@@ -209,8 +222,13 @@ template <typename R>
 class Borrow
 {
   public:
-    /// The resource's representation.
-    [[nodiscard]] uint32_t rep() const noexcept { return _value.rep; }
+    /// The resource's representation: all 64 bits, as a guest's `(rep i64)` resource may use them. A
+    /// value the guest chose is data, never narrowed here.
+    [[nodiscard]] uint64_t rep() const noexcept { return _value.rep; }
+
+    /// The representation of a host resource type's resource: the uint32_t the host gave it (checked: a
+    /// host type's, whose representation fits).
+    [[nodiscard]] uint32_t hostRep() const noexcept { return runtime::hostRepresentation(_value.rep); }
 
     /// The handle value.
     [[nodiscard]] canonical::ResourceValue const& value() const noexcept { return _value; }
@@ -1754,6 +1772,155 @@ struct TypeOf<std::tuple<Ts...>>
     }
 };
 
+/// `list<T, N>`, a fixed-length list (🔧): its N elements laid out and flattened side by side, as N
+/// fields of T are (definitions.py's elem_size, alignment and flatten_type of a fixed-length list).
+template <typename T, std::size_t N>
+struct TypeOf<std::array<T, N>>
+{
+    static_assert(N > 0, "a fixed-length list has at least one element");
+    static_assert(N <= std::numeric_limits<uint32_t>::max(), "a fixed-length list's length is a u32");
+
+    static constexpr bool HoldsOwn = TypeOf<T>::HoldsOwn;
+
+    template <typename Held, typename F>
+    static void visitOwns(Held& value, F& visit)
+    {
+        for (auto& element: value)
+            detail::forEachOwn<T>(element, visit);
+    }
+
+    template <typename Context>
+    [[nodiscard]] static std::expected<types::TypeId, LinkerError> type(Context& context)
+    {
+        return detail::childTypes<T>(context).and_then(
+            [&](std::vector<std::optional<types::TypeId>> children) {
+                return context.intern(types::DefinedType { .kind = types::ValueKind::FixedList,
+                                                           .children = std::move(children),
+                                                           .length = static_cast<uint32_t>(N) });
+            });
+    }
+
+    [[nodiscard]] static consteval detail::Shape shape() noexcept
+        requires(detail::IsDirectRow<T>
+                 && uint64_t { N } * TypeOf<T>::shape().size <= std::numeric_limits<uint32_t>::max())
+    {
+        constexpr auto Element = TypeOf<T>::shape();
+        return detail::Shape { .size = static_cast<uint32_t>(N) * Element.size,
+                               .alignment = Element.alignment };
+    }
+
+    [[nodiscard]] static consteval auto flattening() noexcept
+    {
+        return detail::repeated<N>(TypeOf<T>::flattening());
+    }
+
+    [[nodiscard]] static consteval std::size_t scratchDepth() noexcept { return TypeOf<T>::scratchDepth(); }
+
+    /// Its node and its elements'.
+    [[nodiscard]] static consteval uint64_t valueBytes() noexcept
+    {
+        return detail::NodeBytes + (uint64_t { N } * TypeOf<T>::valueBytes());
+    }
+
+    [[nodiscard]] static bool isValid(std::array<T, N> const& value) noexcept
+    {
+        return std::ranges::all_of(value, [](T const& element) { return TypeOf<T>::isValid(element); });
+    }
+
+    [[nodiscard]] static std::expected<void, detail::Trap> lower(detail::Lowering& lowering,
+                                                                 std::array<T, N> const& value,
+                                                                 detail::FlatWriter& out)
+    {
+        for (auto const& element: value)
+            if (auto lowered = TypeOf<T>::lower(lowering, element, out); !lowered)
+                return lowered;
+        return {};
+    }
+
+    [[nodiscard]] static std::expected<void, detail::Trap> store(detail::Lowering& lowering,
+                                                                 std::array<T, N> const& value,
+                                                                 std::span<std::byte> at)
+    {
+        constexpr auto Element = TypeOf<T>::shape();
+        for (auto const index: std::views::iota(std::size_t { 0 }, N))
+            if (auto stored =
+                    TypeOf<T>::store(lowering, value[index], at.subspan(index * Element.size, Element.size));
+                !stored)
+                return stored;
+        return {};
+    }
+
+    [[nodiscard]] static std::expected<std::array<T, N>, detail::Trap> lift(detail::Lifting& lifting,
+                                                                            detail::FlatReader& in)
+    {
+        return liftElements([&](std::size_t) { return TypeOf<T>::lift(lifting, in); });
+    }
+
+    [[nodiscard]] static std::expected<std::array<T, N>, detail::Trap> load(detail::Lifting& lifting,
+                                                                            std::span<std::byte const> at)
+    {
+        constexpr auto Element = TypeOf<T>::shape();
+        return liftElements([&](std::size_t index) {
+            return TypeOf<T>::load(lifting, at.subspan(index * Element.size, Element.size));
+        });
+    }
+
+    static void write(canonical::ValueBuilder& builder, std::array<T, N> const& value)
+    {
+        builder.begin(static_cast<uint32_t>(N));
+        for (auto const& element: value)
+            TypeOf<T>::write(builder, element);
+        builder.end();
+    }
+
+    [[nodiscard]] static std::optional<std::array<T, N>> read(canonical::ValueView view)
+    {
+        if (view.kind() != types::ValueKind::FixedList || view.childCount() != N)
+            return std::nullopt;
+        auto elements = std::array<std::optional<T>, N> {};
+        auto at = elements.begin();
+        for (auto const element: view.children())
+        {
+            *at = TypeOf<T>::read(element);
+            if (!*at)
+                return std::nullopt;
+            ++at;
+        }
+        return unwrapped(elements);
+    }
+
+    template <typename Match>
+    [[nodiscard]] static bool matches(Match const& arena, types::TypeId type)
+    {
+        return detail::compoundMatches<T>(arena, type, types::ValueKind::FixedList)
+               && arena[type].length == N;
+    }
+
+  private:
+    /// The elements @p liftOne lifts, by index in order; stops at the first trap.
+    template <typename LiftOne>
+    [[nodiscard]] static std::expected<std::array<T, N>, detail::Trap> liftElements(LiftOne const& liftOne)
+    {
+        auto elements = std::array<std::optional<T>, N> {};
+        for (auto const index: std::views::iota(std::size_t { 0 }, N))
+        {
+            auto element = liftOne(index);
+            if (!element)
+                return std::unexpected { std::move(element.error()) };
+            elements[index].emplace(std::move(*element));
+        }
+        return unwrapped(elements);
+    }
+
+    /// @p elements, every one of them held, moved out of their optionals.
+    [[nodiscard]] static std::array<T, N> unwrapped(std::array<std::optional<T>, N>& elements)
+    {
+        return [&]<std::size_t... Index>(std::index_sequence<Index...>) {
+            return std::array<T, N> { std::move(*elements[Index])... };
+        }(std::make_index_sequence<N> {});
+    }
+};
+
 /// `result<T, E>`; Unit for a case without payload.
 template <typename T, typename E>
 struct TypeOf<std::expected<T, E>>
@@ -2617,6 +2784,9 @@ struct TypeOf<std::variant<Cases...>>
 template <typename T>
 concept IsValueType = !std::is_same_v<T, Unit> && requires { TypeOf<T>::HoldsOwn; };
 
+template <typename R>
+class TypedCompletion;
+
 namespace detail
 {
     /// Whether a call operator's type is declared noexcept.
@@ -2765,6 +2935,24 @@ namespace detail
         template <typename F>
         static constexpr bool IsBody =
             returnsResult<F, HostComponentContext&, Params...>() || returnsResult<F, Params...>();
+
+        /// Whether @p F, invocable with @p Args and then the call's TypedCompletion, is noexcept and returns
+        /// what an asynchronous host body does: nothing, or a HostFailure.
+        template <typename F, typename... Args>
+        [[nodiscard]] static consteval bool startsCall() noexcept
+        {
+            if constexpr (std::is_invocable_v<F&, Args..., TypedCompletion<Result>>)
+                return isNoexceptCall<F, Args..., TypedCompletion<Result>>()
+                       && std::is_same_v<std::invoke_result_t<F&, Args..., TypedCompletion<Result>>,
+                                         std::expected<void, isoline::api::HostFailure>>;
+            else
+                return false;
+        }
+
+        /// Whether @p F is an asynchronous host body: called with the context first, or without it.
+        template <typename F>
+        static constexpr bool IsAsyncBody =
+            startsCall<F, HostComponentContext&, Params...>() || startsCall<F, Params...>();
 
         /// Whether a function type of another arena is this one's, labels aside.
         template <typename Match>
@@ -3102,6 +3290,179 @@ template <typename Signature, typename... Resources>
     return detail::SignatureTraits<Signature>::spec(linker, resources, names);
 }
 
+/// The host's end of one call of a typed asynchronous host function (makeTypedAsyncHostFunction()): an
+/// IHostCompletion that takes the result as @p R. Its copies share the one call, and any thread may settle
+/// it; exactly one of resolve(), fail() and cancelled() does, once (checked, as IHostCompletion's). Its
+/// last copy ended unsettled abandons the call.
+/// @tparam R The function's result type; void or Unit for none.
+template <typename R>
+class TypedCompletion
+{
+  public:
+    /// Whether the function has a result.
+    static constexpr bool HasResult = !std::is_void_v<R> && !std::is_same_v<R, Unit>;
+
+    /// What resolve() takes: the result, or nothing (Unit) for none.
+    using Result = std::conditional_t<HasResult, R, Unit>;
+
+    /// The typed end of @p completion.
+    /// @param completion The call's end; not null (checked).
+    explicit TypedCompletion(std::shared_ptr<IHostCompletion> completion):
+        _completion { std::move(completion) }
+    {
+        Require(_completion != nullptr);
+    }
+
+    /// The call returned @p value, which is written into its results on the store's thread, once the
+    /// call still runs: one holding an empty own, or no value of its type (a surrogate char, text that is
+    /// not UTF-8), fails the call HostFailure{ResultMismatch}, as a synchronous typed host function's.
+    /// The owns it holds pass to the guest.
+    /// @param value The result.
+    /// @throws std::bad_alloc When it cannot be kept until then.
+    void resolve(Result value) const
+        requires HasResult
+    {
+        if constexpr (std::is_copy_constructible_v<Result>)
+            _completion->resolve([value = std::move(value)](canonical::ValueBuilder& results) {
+                return write(results, value);
+            });
+        else
+            _completion->resolve([held = std::make_shared<Result const>(std::move(value))](
+                                     canonical::ValueBuilder& results) { return write(results, *held); });
+    }
+
+    /// The call returned, with no result.
+    void resolve() const
+        requires(!HasResult)
+    {
+        _completion->resolve(
+            [](canonical::ValueBuilder&) noexcept -> std::expected<void, isoline::api::HostFailure> {
+                return {};
+            });
+    }
+
+    /// The call failed: IHostCompletion::fail().
+    /// @param failure Why.
+    void fail(isoline::api::HostFailure failure) const noexcept { _completion->fail(failure); }
+
+    /// The call was cancelled, as its caller asked: IHostCompletion::cancelled().
+    void cancelled() const noexcept { _completion->cancelled(); }
+
+    /// Has @p callback run when the caller asks for the call's cancellation: IHostCompletion::onCancel().
+    /// @param callback What to run, on the store's thread.
+    void onCancel(std::function<void()> callback) const noexcept
+    {
+        _completion->onCancel(std::move(callback));
+    }
+
+  private:
+    /// Writes @p value as the call's result; one holding an empty own is no value of its type.
+    [[nodiscard]] static std::expected<void, isoline::api::HostFailure> write(
+        canonical::ValueBuilder& results, Result const& value)
+    {
+        if (detail::holdsEmptyOwn<Result>(value))
+            return std::unexpected { isoline::api::HostFailure {
+                .kind = isoline::api::HostFailureKind::ResultMismatch,
+                .code = 0,
+                .mismatch = std::nullopt } };
+        TypeOf<Result>::write(results, value);
+        return {};
+    }
+
+    std::shared_ptr<IHostCompletion> _completion; ///< The call's end; never null.
+};
+
+namespace detail
+{
+    /// An asynchronous host function of @p Signature running @p F.
+    template <typename Signature, typename F>
+    class TypedAsyncHostFunction;
+
+    template <typename Result, typename... Params, typename F>
+    class TypedAsyncHostFunction<Result(Params...), F> final: public IAsyncHostComponentFunction
+    {
+      public:
+        using Traits = SignatureTraits<Result(Params...)>;
+
+        explicit TypedAsyncHostFunction(F body): _body { std::move(body) } {}
+
+        /// Reads the arguments as Params (HostFailure{ArgumentMismatch} when one is not of its type) and
+        /// starts the body with them and the call's typed end.
+        [[nodiscard]] std::expected<void, isoline::api::HostFailure> start(
+            HostComponentContext& context,
+            canonical::Values args,
+            std::shared_ptr<IHostCompletion> completion) noexcept override
+        {
+            if (args.rootCount() != sizeof...(Params))
+                return std::unexpected { argumentMismatch() };
+            auto values = readSequence<Params...>(RootRange { args });
+            if (!values)
+                return std::unexpected { argumentMismatch() };
+            auto typed = TypedCompletion<Result> { std::move(completion) };
+            return std::apply(
+                [&](auto&... value) {
+                    if constexpr (Traits::template startsCall<F, HostComponentContext&, Params...>())
+                        return std::invoke(_body, context, std::move(value)..., std::move(typed));
+                    else
+                        return std::invoke(_body, std::move(value)..., std::move(typed));
+                },
+                *values);
+        }
+
+      private:
+        [[nodiscard]] static isoline::api::HostFailure argumentMismatch() noexcept
+        {
+            return isoline::api::HostFailure { .kind = isoline::api::HostFailureKind::ArgumentMismatch,
+                                               .code = 0,
+                                               .mismatch = std::nullopt };
+        }
+
+        F _body;
+    };
+} // namespace detail
+
+/// Whether makeTypedAsyncHostFunction<Signature>() takes @p F: a callable declared noexcept, called with the
+/// parameters (by value, as rvalues), optionally preceded by the HostComponentContext&, and then the call's
+/// TypedCompletion<Result>, and returning nothing or a HostFailure (std::expected<void,
+/// isoline::api::HostFailure>).
+template <typename Signature, typename F>
+concept canMakeTypedAsyncHostFunction = detail::SignatureTraits<Signature>::template IsAsyncBody<F>;
+
+/// An asynchronous host function of @p Signature, `Result(Params...)`, for Linker::defineAsyncFunction()
+/// with asyncFunctionType<Signature>() (P12 D11). Each call reads the arguments as Params (a
+/// HostFailure{ArgumentMismatch} when one is not of its type) and starts @p function with them and the
+/// call's TypedCompletion, which it settles then or later, from any thread; a failure it returns ends the
+/// call and locks the store down. The owns among the arguments are the host's; the owns it resolves with
+/// pass to the guest. As Wasmtime 51's func_wrap_concurrent.
+/// @param function The body (canMakeTypedAsyncHostFunction).
+/// @return The host function.
+/// @throws std::bad_alloc When it cannot be stored.
+template <typename Signature, typename F>
+    requires canMakeTypedAsyncHostFunction<Signature, F>
+[[nodiscard]] std::shared_ptr<IAsyncHostComponentFunction> makeTypedAsyncHostFunction(F function)
+{
+    return std::make_shared<detail::TypedAsyncHostFunction<Signature, F>>(std::move(function));
+}
+
+/// The async function type of @p Signature in @p linker's arena, for Linker::defineAsyncFunction():
+/// functionType<Signature>(), async (FunctionTypeSpec::asyncness).
+/// @param linker The linker.
+/// @param resources The host resource types its Own and Borrow parameters name.
+/// @param names The parameters' labels, as functionType()'s.
+/// @return The type; or TypeLimit when the arena refuses one of its types.
+/// @throws std::bad_alloc When the types cannot be stored.
+template <typename Signature, typename... Resources>
+[[nodiscard]] std::expected<FunctionTypeSpec, LinkerError> asyncFunctionType(
+    Linker& linker,
+    ResourceTypes<Resources...> const& resources = {},
+    std::span<std::string_view const> names = {})
+{
+    return functionType<Signature>(linker, resources, names).transform([](FunctionTypeSpec spec) {
+        spec.asyncness = binary::Asyncness::Async;
+        return spec;
+    });
+}
+
 /// An own of a host resource, which the host then holds: ComponentStore::hostResource().
 /// @param store The store.
 /// @param resources The resource types, @p R's among them.
@@ -3275,7 +3636,7 @@ class TypedFunction<Result(Params...)>
         // What the host holds of each own's resource before the call: after it, as many of the owns passed as
         // the store took (before - after) are consumed, as typed::drop() does, so passing one of two owns of
         // one resource consumes that one and leaves the other.
-        [[maybe_unused]] auto taken = std::map<std::pair<uint32_t, uint32_t>, uint32_t> {};
+        [[maybe_unused]] auto taken = std::map<std::pair<uint32_t, uint64_t>, uint32_t> {};
         [&]<std::size_t... Index>(std::index_sequence<Index...>) {
             [[maybe_unused]] auto const countBefore = [&](auto const& own) {
                 auto const& value = detail::HandleAccess::value(own);

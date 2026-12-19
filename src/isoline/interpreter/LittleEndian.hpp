@@ -5,6 +5,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstring>
+#include <span>
 #include <type_traits>
 
 namespace isoline::interpreter
@@ -40,6 +41,19 @@ template <MemoryInteger T, std::endian HostOrder = std::endian::native>
     return value;
 }
 
+/// The integer whose little-endian bytes are @p bytes: loadLittleEndian() over a span whose extent is the
+/// integer's width, so the access's bounds are part of its type rather than of a pointer offset.
+/// @tparam T The integer to read.
+/// @tparam HostOrder The host's byte order; native unless a test simulates the other.
+/// @param bytes Exactly the integer's bytes; any alignment.
+/// @return The integer.
+template <MemoryInteger T, std::endian HostOrder = std::endian::native>
+    requires HostByteOrder<HostOrder>
+[[nodiscard]] T loadLittleEndian(std::span<std::byte const, sizeof(T)> bytes) noexcept
+{
+    return loadLittleEndian<T, HostOrder>(bytes.data());
+}
+
 /// Writes @p value as little-endian bytes starting at @p address: how the interpreter writes
 /// linear memory.
 ///
@@ -57,6 +71,19 @@ void storeLittleEndian(std::byte* address, std::type_identity_t<T> value) noexce
     if constexpr (HostOrder == std::endian::big)
         value = std::byteswap(value);
     std::memcpy(address, &value, sizeof(T));
+}
+
+/// Writes @p value as little-endian bytes to @p bytes: storeLittleEndian() over a span whose extent is the
+/// integer's width, so the access's bounds are part of its type rather than of a pointer offset.
+/// @tparam T The integer to write.
+/// @tparam HostOrder The host's byte order; native unless a test simulates the other.
+/// @param bytes Exactly the integer's bytes; any alignment.
+/// @param value The integer.
+template <MemoryInteger T, std::endian HostOrder = std::endian::native>
+    requires HostByteOrder<HostOrder>
+void storeLittleEndian(std::span<std::byte, sizeof(T)> bytes, std::type_identity_t<T> value) noexcept
+{
+    storeLittleEndian<T, HostOrder>(bytes.data(), value);
 }
 
 } // namespace isoline::interpreter

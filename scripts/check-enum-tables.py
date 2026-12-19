@@ -50,6 +50,12 @@ is cached (--cache), keyed by its compile command and the content of the file, o
 src/isoline/ and the generated headers, of the Clang binary that dumps it (as invoked, a wrapper
 included), and of this script: a time stamp alone invalidates nothing.
 
+The dumps can be split across processes: --part I --parts N dumps only part I's translation units, the
+heaviest first (by source size) each given to the lightest part, so the N parts partition them, and
+reports their findings that need no other unit's: the text pass and the contract rules. Whether each
+enum-indexed table has its row needs every unit's uses (a header's table is indexed in whichever unit),
+so a run without --part, sharing the parts' --cache, does that, and the rest, from their results.
+
 The same dump serves one more rule, which needs the AST for the same reason: the contracts seam's macros,
 ISOLINE_PRECONDITION and ISOLINE_INVARIANT, are refused inside a try block or a function-try-block (a
 constructor's included), and inside a handler of a try that is itself inside one. A violation handler an
@@ -76,7 +82,8 @@ expansion (GCC 16.2.1 compiles the same in a contract_assert, measured).
 Exit status: 0 clean, 1 findings, 2 a tool error (Clang failed).
 
 Usage: python3 -I scripts/check-enum-tables.py --compile-commands <compile_commands.json>
-           [--clang <clang++>] [--root <repository>] [--cache <directory>] [--jobs <n>] [--update]
+           [--clang <clang++>] [--root <repository>] [--cache <directory>] [--jobs <n>]
+           [--update | --part <i> --parts <n>]
 """
 
 import argparse
@@ -131,30 +138,63 @@ def calleeDecl(node):
     return None
 
 
+def bracketDepths(text):
+    """Each character of @p text, by index, with the number of brackets enclosing it: parentheses and square
+    brackets always, angle brackets only where nothing or another angle bracket encloses them, so that a
+    comparison in parentheses (`std::enable_if_t<(N > 0), bool>`, `decltype(a < b)`) opens nothing. A bracket
+    itself is counted at the depth it opens or closes from."""
+    stack = []
+    for index, character in enumerate(text):
+        if stack and ((character in ")]" and stack[-1] in "([") or (character == ">" and stack[-1] == "<")):
+            stack.pop()
+        yield index, character, len(stack)
+        if character in "([" or (character == "<" and (not stack or stack[-1] == "<")):
+            stack.append(character)
+
+
+def parameterListOf(functionType):
+    """The indices of the parentheses around the parameter list of @p functionType, spelled as Clang spells a
+    function: `R (P1, P2) qualifiers`, the list's parenthesis at the top level after no identifier character (a
+    space, or the `*` and `&` of `int *(int &)`), so that a return type's own (`decltype(a < b) (A &&)`,
+    `_Atomic(int) (int)`) is passed over; None for a type that is no function's."""
+    opening = None
+    for index, character, depth in bracketDepths(functionType):
+        if depth != 0:
+            continue
+        if opening is None:
+            if character == "(" and (index == 0 or not (functionType[index - 1].isalnum()
+                                                        or functionType[index - 1] == "_")):
+                opening = index
+        elif character == ")":
+            return opening, index
+    return None
+
+
 def parametersOf(functionType):
     """The parameter types of @p functionType, spelled as Clang spells a function: `R (P1, P2) qualifiers`."""
-    depth = 0
-    parameters = None
-    current = ""
-    for character in functionType:
-        if parameters is None:
-            depth += character in "<[" or -(character in ">]")
-            if character == "(" and depth == 0:
-                parameters = []
-            continue
-        if character in "<[(":
-            depth += 1
-        elif character in ">])":
-            if character == ")" and depth == 0:
-                parameters.append(current)
-                break
-            depth -= 1
-        elif character == "," and depth == 0:
-            parameters.append(current)
-            current = ""
-            continue
-        current += character
-    return [parameter.strip() for parameter in parameters or [] if parameter.strip() not in ("", "void", "...")]
+    bounds = parameterListOf(functionType)
+    if bounds is None:
+        return []
+    text = functionType[bounds[0] + 1:bounds[1]]
+    parameters = []
+    start = 0
+    for index, character, depth in bracketDepths(text):
+        if character == "," and depth == 0:
+            parameters.append(text[start:index])
+            start = index + 1
+    parameters.append(text[start:])
+    return [parameter.strip() for parameter in parameters if parameter.strip() not in ("", "void", "...")]
+
+
+def qualifiersOf(functionType):
+    """The cv- and ref-qualifiers of @p functionType, spelled as Clang spells a function: the words between
+    its parameter list's closing parenthesis and its exception specification or trailing return type, both of
+    which may hold parentheses of their own (libc++'s std::less<void>::operator() ends in
+    `const noexcept(noexcept(...)) -> decltype(...)`)."""
+    bounds = parameterListOf(functionType)
+    if bounds is None:
+        return ""
+    return re.split(r"\bnoexcept\b|->|\bthrow\b", functionType[bounds[1] + 1:])[0]
 
 
 def writesThrough(parameter):
@@ -195,8 +235,8 @@ def writeOf(node):
         # A non-static member is called as a CXXMemberCallExpr, or here as an operator; a static one
         # through a plain call reads its parameters as a free function does.
         if kind == "CXXOperatorCallExpr" and declaration.get("kind") == "CXXMethodDecl":
-            qualifiers = functionType[functionType.rfind(")") + 1:]
-            return None if re.search(r"\bconst\b", qualifiers) else f"calls the non-const member {name}()"
+            return None if re.search(r"\bconst\b", qualifiersOf(functionType)) \
+                else f"calls the non-const member {name}()"
         for parameter in parametersOf(functionType):
             if writesThrough(parameter):
                 return f"calls {name}(), which takes {parameter}"
@@ -914,6 +954,21 @@ def unitsOf(compileCommands, sources):
     return units
 
 
+def partOf(units, sources, part, parts):
+    """The rows of @p units that part @p part of @p parts checks: the units go, heaviest first (by the size
+    of the source file, then by path), each to the part lightest so far (the lowest-numbered of equals). The
+    assignment depends on the sources alone, so every part computes the same one, and the parts partition
+    the units."""
+    loads = [0] * parts
+    owned = {}
+    for relative in sorted(units, key=lambda relative: (-(sources / relative).stat().st_size, relative)):
+        lightest = min(range(parts), key=lambda index: (loads[index], index))
+        loads[lightest] += (sources / relative).stat().st_size
+        if lightest == part:
+            owned[relative] = units[relative]
+    return owned
+
+
 def treeStamp(root, compileCommands):
     """What every cached result depends on besides its own file: the content of every header under
     src/isoline/ and under the build tree's generated include directory, and of this script."""
@@ -936,13 +991,16 @@ def compilerIdentity(compiler, identities):
     return identities[compiler]
 
 
-def scan(root, compileCommands, clang, cache, jobs):
-    """Over every translation unit: every std::array variable the lint covers, {(file, name): enum-first},
-    and every contract macro inside a try block, a sorted list of (file, line, macro)."""
+def scan(root, compileCommands, clang, cache, jobs, part=None):
+    """Over every translation unit, or over those of @p part, a (part, parts) pair: every std::array
+    variable the lint covers, {(file, name): enum-first}, every contract macro inside a try block, a
+    sorted list of (file, line, macro), and every write in a contract's condition."""
     sources = (root / SOURCES).resolve()
     units = unitsOf(compileCommands, sources)
     if not units:
         raise ToolError(f"{compileCommands} holds no source file under {sources}")
+    if part is not None:
+        units = partOf(units, sources, *part)
     stamp = treeStamp(root, compileCommands)
     identities = {}
     results = {}
@@ -995,12 +1053,15 @@ def contractsInTryProblems(inTry):
             f"keep Require" for file, line, macro in inTry]
 
 
-def escapedArrays(root, compileCommands):
+def escapedArrays(root, compileCommands, part=None):
     """The findings of the text pass: every std::array spelt outside namespace isoline in a source file
-    the lint covers, one message each."""
+    the lint covers (of @p part's, when given), one message each."""
     sources = (root / SOURCES).resolve()
+    units = unitsOf(compileCommands, sources)
+    if part is not None:
+        units = partOf(units, sources, *part)
     problems = []
-    for relative in sorted(unitsOf(compileCommands, sources)):
+    for relative in sorted(units):
         for line, spelling in arraysOutsideIsoline((sources / relative).read_text(encoding="utf-8")):
             problems.append(f"src/isoline/{relative}:{line}: {spelling} outside namespace isoline, where the "
                             f"AST lint does not look: move it into namespace isoline")
@@ -1065,20 +1126,35 @@ def main():
     parser.add_argument("--cache", type=pathlib.Path, help="where to keep each translation unit's result")
     parser.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 1))
     parser.add_argument("--update", action="store_true", help="rewrite the document's block")
+    parser.add_argument("--part", type=int, help="check only this part's translation units (with --parts)")
+    parser.add_argument("--parts", type=int, help="how many parts the translation units are split into")
     arguments = parser.parse_args()
+    part = None
+    if arguments.part is not None or arguments.parts is not None:
+        if arguments.part is None or arguments.parts is None or arguments.update \
+                or not 0 <= arguments.part < arguments.parts:
+            parser.error("--part I needs --parts N, 0 <= I < N, and no --update")
+        part = (arguments.part, arguments.parts)
     try:
         tables, inTry, writes = scan(arguments.root.resolve(), arguments.compile_commands.resolve(), arguments.clang,
-                             arguments.cache, arguments.jobs)
+                                     arguments.cache, arguments.jobs, part)
     except ToolError as error:
         print(f"check-enum-tables: {error}", file=sys.stderr)
         return 2
-    problems = escapedArrays(arguments.root.resolve(), arguments.compile_commands.resolve()) \
-        + check(arguments.root, tables, arguments.update) + contractsInTryProblems(inTry) \
-        + contractWritesProblems(writes)
+    # A part reports the findings of its own translation units; whether every enum-indexed table has its
+    # row, and every row its table, needs every unit's uses, so that is left to the whole run (which reads
+    # the parts' results from a shared --cache).
+    problems = escapedArrays(arguments.root.resolve(), arguments.compile_commands.resolve(), part) \
+        + (check(arguments.root, tables, arguments.update) if part is None else []) \
+        + contractsInTryProblems(inTry) + contractWritesProblems(writes)
     for problem in problems:
         print(problem, file=sys.stderr)
     if problems:
         return 1
+    if part is not None:
+        print(f"part {part[0]} of {part[1]}: {len(tables)} std::array variables; no std::array outside namespace "
+              f"isoline, no contract macro inside a try block, nor one whose condition writes")
+        return 0
     count = sum(1 for isIndexed in tables.values() if isIndexed)
     print(f"source-local enum tables: {count} found, each registered; {DOCUMENT} lists them; "
           f"no contract macro inside a try block, nor one whose condition writes")

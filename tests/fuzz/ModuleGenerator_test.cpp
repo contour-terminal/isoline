@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <core/Utils.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
+#include <format>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <memory_resource>
@@ -19,6 +25,8 @@
 #include <variant>
 #include <vector>
 
+#include "FuzzRowOptions.hpp"
+#include "FuzzTargets.hpp"
 #include "ModuleGenerator.hpp"
 #include <Comparison.hpp>
 #include <Corpus.hpp>
@@ -36,18 +44,25 @@
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/Compiler.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/x86_64/Selector.hpp>
 #include <isoline/compiler/x86_64/testing/TableTarget.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/execution/testing/EnvironmentNumber.hpp>
+#include <isoline/execution/testing/RequireGuardPages.hpp>
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/interpreter/Lowering.hpp>
 #include <isoline/numerics/CanonicalNan.hpp>
 #include <isoline/numerics/Float.hpp>
+#include <isoline/numerics/RelaxedResults.hpp>
+#include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
+#include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 #include <isoline/validate/ValidationError.hpp>
@@ -216,7 +231,7 @@ class SplitMix
     return sites;
 }
 
-/// Every PollSite a module's code can poll at: every enumerator but the embedder's own.
+/// Every PollSite a module's code can poll at: every enumerator but the embedder's own, and the atomic ones.
 [[nodiscard]] std::set<runtime::PollSite> everyPollSite()
 {
     auto sites = std::set<runtime::PollSite> {};
@@ -225,6 +240,10 @@ class SplitMix
         sites.insert(static_cast<runtime::PollSite>(site));
     // The embedder's own poll (Store::poll()), which no module's code reaches.
     sites.erase(runtime::PollSite::HostBulk);
+    // The atomic sites: the generator makes no threads instruction until its threads lanes (P21 Task 13), and
+    // no engine runs one before them.
+    sites.erase(runtime::PollSite::Atomic);
+    sites.erase(runtime::PollSite::AtomicWait);
     // A GC object's allocation, which the generator reaches once it generates GC modules (P20 Task 14).
     sites.erase(runtime::PollSite::Allocation);
     return sites;
@@ -326,6 +345,32 @@ TEST_CASE("ModuleGenerator.alwaysValidates")
     {
         auto const module = generateModule(entropyOf(index), GeneratorLimits {});
         [[maybe_unused]] auto const validated = loaded(module, index);
+    }
+}
+
+TEST_CASE("ModuleGenerator.mContourDrawsOnlyCompiledFeatures")
+{
+    // A fuzz-table row of feature set m-contour (FuzzRowOptions.hpp) generates within the compiled engine's
+    // features alone, which every engine runs: so its runs are never Inconclusive, and Contour's features
+    // (P9's static_assert) are among them. In both lanes, both engine sets, and whichever generator mode the
+    // seed's high half would have picked.
+    auto const options =
+        fuzz::parseFuzzRowOptions(std::to_array<std::string_view>({ "-isoline_features=m-contour" }));
+    REQUIRE(options);
+    for (auto const index: std::views::iota(uint32_t { 0 }, SeedCount))
+    {
+        auto const entropy = entropyOf(index);
+        auto const engines = index % 4 < 2 ? fuzz::EngineSet::Explicit : fuzz::EngineSet::WithGuardPages;
+        auto const& lane = fuzz::DifferentialLanes[index % fuzz::DifferentialLanes.size()];
+        auto const selection = fuzz::selectionFor(*options, engines);
+        auto const input =
+            fuzz::DifferentialInput { .seed = (uint64_t { index } << 32U) | index, .moduleEntropy = entropy };
+        auto const module = fuzz::differentialModule(input, lane, engines, selection.modes);
+        auto const validated =
+            validate::ValidatedModule::load(module, compiler::compiledFeatures(), binary::DecodeLimits {});
+        if (!validated)
+            UNSCOPED_INFO("entropy " << index << ": " << describe(validated.error()));
+        REQUIRE(validated.has_value());
     }
 }
 
@@ -573,13 +618,12 @@ namespace
     return false;
 }
 
-/// The x86-64 target of this build's host ABI with every CPU feature, selecting by SelectionTable and
+/// The x86-64 target of this build's host ABI with every x86-64 CPU feature, selecting by SelectionTable and
 /// counting the rows: compile-only, so it runs on every host.
 [[nodiscard]] std::unique_ptr<compiler::x86_64::testing::TableTarget> countingTarget()
 {
-    auto features = compiler::machine::CpuFeatures {};
-    for (auto const feature: std::views::iota(std::size_t { 0 }, compiler::machine::CpuFeatureCount))
-        features = features.with(static_cast<compiler::machine::CpuFeature>(feature));
+    // Every feature of x86-64: another architecture's the x86-64 target refuses.
+    auto const features = compiler::machine::featuresOf(compiler::machine::Architecture::X64);
     auto target = compiler::x86_64::testing::TableTarget::create(
         compiler::machine::TargetDescription { .architecture = compiler::machine::Architecture::X64,
                                                .abi = HostOperatingSystemAbi,
@@ -602,6 +646,23 @@ namespace
                                               limits,
                                               {},
                                               differential::ObserverPlan { .observedOneIn = 0 } };
+}
+
+/// The seeds of [0, @p seeds) this ctest entry runs: every parts-th from the part-th, where CMake splits a
+/// case into entries (isolineFuzzTestApartCases' part counts) and sets ISOLINE_FUZZ_SEED_PART of
+/// ISOLINE_FUZZ_SEED_PARTS; every seed when they are unset. The entries of a case take each seed once.
+/// @param seeds How many seeds the whole case runs.
+/// @return The entry's seeds, in their order.
+[[nodiscard]] std::vector<uint32_t> seedsOfThisEntry(uint32_t seeds)
+{
+    auto const parts = execution::testing::numberFromEnvironment("ISOLINE_FUZZ_SEED_PARTS", 1);
+    auto const part = execution::testing::numberFromEnvironment("ISOLINE_FUZZ_SEED_PART", 0);
+    REQUIRE(part < parts);
+    auto taken = std::vector<uint32_t> {};
+    for (auto const index: std::views::iota(uint32_t { 0 }, seeds))
+        if (index % parts == part)
+            taken.push_back(index);
+    return taken;
 }
 
 } // namespace
@@ -656,17 +717,19 @@ TEST_CASE("ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2")
     // Where the host runs compiled code, the compiled engine's Production code, which leaves an operation's
     // NaN as the CPU made it, agrees exactly with the reference on every observable (results, globals,
     // memory, the host's arguments) of the modules canonicalizeLeavesNoNaNPayloads observes: lane 2's exact
-    // comparison, within the same work budget. A case of its own, as it compiles every module.
+    // comparison, within the same work budget. A case of its own, as it compiles every module, and split into
+    // ctest entries by seed (seedsOfThisEntry()), which together compare every one. The reference computes
+    // each relaxed SIMD operator's choice of that code (P5b Decision D14), as lane 2 compares it.
     if (!differential::hasCompiledEngine())
         return;
     auto const limits = GeneratorLimits { .nans = fuzz::NanPolicy::Canonicalize };
     constexpr auto CompiledSeeds = uint32_t { 1'000 };
     auto const participants = std::vector<differential::Participant> {
-        differential::referenceParticipant(),
+        differential::referenceParticipant(differential::compiledRelaxedPolicy()),
         differential::compiledParticipant(runtime::ExecutionMode::Production,
                                           execution::HostCpuFeatureProbe {}.features())
     };
-    for (auto const index: std::views::iota(uint32_t { 0 }, CompiledSeeds))
+    for (auto const index: seedsOfThisEntry(CompiledSeeds))
     {
         auto const module = generateModule(entropyOf(index), limits, GeneratorMode::Compiled);
         auto const loaded = differential::loadForComparison(module);
@@ -760,7 +823,8 @@ TEST_CASE("ModuleGenerator.canonicalizesBeforeEverySink")
     // Under NanPolicy::Canonicalize no NaN-producing operation's result goes straight into an instruction
     // that observes it (a store, a variable's set, a call, a return, a reinterpretation, copysign's sign) or
     // out of the function at its end; while an operation feeds another operation, and a load an operation,
-    // unwrapped.
+    // unwrapped. CMake splits the seeds over ctest entries (seedsOfThisEntry()); each entry still checks
+    // that its share is not vacuous.
     // The default caps, and short bodies, which close on their results far more often.
     auto const limitRows = std::to_array<GeneratorLimits>({
         GeneratorLimits { .nans = fuzz::NanPolicy::Canonicalize },
@@ -772,7 +836,7 @@ TEST_CASE("ModuleGenerator.canonicalizesBeforeEverySink")
     auto operationIntoOperation = uint64_t { 0 };
     auto canonicalizedSinks = uint64_t { 0 };
     for (auto const& limits: limitRows)
-        for (auto const index: std::views::iota(uint32_t { 0 }, SeedCount))
+        for (auto const index: seedsOfThisEntry(SeedCount))
         {
             auto const module = generateModule(entropyOf(index), limits, GeneratorMode::Compiled);
             auto const validated = loaded(module, index);
@@ -823,7 +887,9 @@ TEST_CASE("ModuleGenerator.canonicalizesBeforeEverySink")
 TEST_CASE("ModuleGenerator.canonicalizedModulesKeepTheMemoryOperandRows")
 {
     // Canonicalizing at the sinks alone leaves a load feeding a float operation: lane 2's modules select
-    // x86-64's memory-operand float rows, which canonicalizing every float made would never reach.
+    // x86-64's memory-operand float rows, which canonicalizing every float made would never reach. Compiling
+    // is the cost, so the case stops at the first seed by which every row was selected (the first few dozen
+    // reach them all); Seeds bounds the search, so a generator that stops reaching a row still fails.
     using compiler::x86_64::SelectionRowId;
     constexpr auto Rows = std::to_array<SelectionRowId>({
         SelectionRowId::F32AddMemory,
@@ -838,8 +904,14 @@ TEST_CASE("ModuleGenerator.canonicalizedModulesKeepTheMemoryOperandRows")
     constexpr auto Seeds = uint32_t { 2'000 };
     auto const target = countingTarget();
     auto const limits = GeneratorLimits { .nans = fuzz::NanPolicy::Canonicalize };
+    auto const everyRowSelected = [&] {
+        return std::ranges::all_of(Rows,
+                                   [&](SelectionRowId row) { return target->statistics().hitsOf(row) > 0; });
+    };
     for (auto const index: std::views::iota(uint32_t { 0 }, Seeds))
     {
+        if (everyRowSelected())
+            break;
         auto const module = generateModule(entropyOf(index), limits, GeneratorMode::Compiled);
         auto const validated = loaded(module, index);
         auto arena = runtime::CountingArena { uint64_t { 256 } << 20, *std::pmr::new_delete_resource() };
@@ -874,10 +946,15 @@ TEST_CASE("ModuleGenerator.compiledModeCompiles")
     {
         auto const module = generateModule(entropyOf(index), GeneratorLimits {}, GeneratorMode::Compiled);
         auto const validated = loaded(module, index);
-        auto const checked = compiler::checkModule(*validated);
-        if (!checked)
-            UNSCOPED_INFO("entropy " << index << ": " << compiler::describe(checked.error()));
-        REQUIRE(checked.has_value());
+        // On every target: since #175 each architecture stages its features of its own (moduleFeatures()).
+        for (auto const target:
+             { compiler::machine::Architecture::X64, compiler::machine::Architecture::Arm64 })
+        {
+            auto const checked = compiler::checkModule(*validated, target);
+            if (!checked)
+                UNSCOPED_INFO("entropy " << index << ": " << compiler::describe(checked.error()));
+            REQUIRE(checked.has_value());
+        }
         for (auto const& function: validated->module().code)
             for (auto const& instruction: function.body)
                 missingRows.erase(instruction.opcode);
@@ -890,4 +967,600 @@ TEST_CASE("ModuleGenerator.compiledModeCompiles")
         if (fuzz::GeneratorFeatures.has(row.feature))
             CHECK(fuzz::CompiledGeneratorFeatures.has(row.feature)
                   == (row.support == compiler::CompilerSupport::Compiled));
+}
+
+namespace
+{
+
+/// What an AccessEdges::Biased module's accesses reach, counted over its bodies' instructions.
+struct EdgeTally
+{
+    uint64_t guardOffsets = 0; ///< Accesses at offset guard − size or guard, of a published layout's guard.
+    uint64_t wrappedWords = 0; ///< i32.wrap_i64 of an i64.or with an i64.const whose upper word is not zero.
+    uint64_t lastAccesses =
+        0; ///< Loads whose address plus offset is the memory's end, at run time, less size.
+    uint64_t straddlings =
+        0;             ///< Loads of more than a byte whose address plus offset is the end less size − 1.
+    uint64_t ends = 0; ///< Loads whose address plus offset is the memory's end.
+    uint64_t addressTops = 0; ///< memory.size | −1: all ones, opaque.
+    /// End-relative loads whose subtrahend exceeds the memory's initial bytes: an address that wraps below 0
+    /// (a guard-sized offset subtracted), no edge at all.
+    uint64_t wrapping = 0;
+};
+
+/// The digest ModuleGenerator.rareEdgesGenerateAsBefore pins: of the generator's modules before the edge
+/// seeds were added (AccessEdges), its GeneratorMode::Compiled modules within RareEdgesFeatures.
+constexpr auto RareEdgesDigest = uint64_t { 0x0FF8'9BE6'F4B3'937C };
+
+/// The features RareEdgesDigest's GeneratorMode::Compiled modules draw from
+/// (GeneratorLimits::compiledFeatures): the set it was pinned under, spelled out, and not the live
+/// CompiledGeneratorFeatures, which follows the compiler's feature table, so that no row's flip changes the
+/// digest (P5CompiledGeneratorFeatures).
+constexpr auto RareEdgesFeatures = FeatureSet::none()
+                                       .with(Feature::SignExtension)
+                                       .with(Feature::NonTrappingFloatToInt)
+                                       .with(Feature::MultiValue)
+                                       .with(Feature::ReferenceTypes)
+                                       .with(Feature::BulkMemory)
+                                       .with(Feature::ExtendedConst)
+                                       .with(Feature::MultiMemory)
+                                       .with(Feature::Memory64)
+                                       .with(Feature::BranchHinting)
+                                       .with(Feature::Annotations)
+                                       .with(Feature::CustomPageSizes);
+static_assert(RareEdgesFeatures == fuzz::P5CompiledGeneratorFeatures);
+
+/// The seeds RareEdgesDigest is of.
+constexpr auto RareEdgesSeeds = uint32_t { 300 };
+
+/// The digests of @p mode's modules of the first RareEdgesSeeds entropies under @p limits, little-endian.
+[[nodiscard]] std::vector<std::byte> modeDigests(GeneratorMode mode, GeneratorLimits const& limits)
+{
+    auto digests = std::vector<std::byte> {};
+    for (auto const index: std::views::iota(uint32_t { 0 }, RareEdgesSeeds))
+    {
+        auto const digest = differential::memoryDigest(generateModule(entropyOf(index), limits, mode));
+        for (auto const shift: std::views::iota(0U, 8U))
+            digests.push_back(static_cast<std::byte>((digest >> (8U * shift)) & 0xFFU));
+    }
+    return digests;
+}
+
+/// What RareEdgesDigest is of: the modules of the first RareEdgesSeeds entropies in every mode, the compiled
+/// mode's within @p compiledFeatures (RareEdgesFeatures, for the pinned digest). The other modes' digests,
+/// which follow no feature set a test names, are made once.
+[[nodiscard]] uint64_t rareEdgesDigestOf(FeatureSet compiledFeatures)
+{
+    static auto const fixedModes = [] {
+        auto digests = modeDigests(GeneratorMode::Harness, GeneratorLimits {});
+        std::ranges::copy(modeDigests(GeneratorMode::Oracle, GeneratorLimits {}),
+                          std::back_inserter(digests));
+        return digests;
+    }();
+    auto digests = fixedModes;
+    std::ranges::copy(
+        modeDigests(GeneratorMode::Compiled, GeneratorLimits { .compiledFeatures = compiledFeatures }),
+        std::back_inserter(digests));
+    return differential::memoryDigest(digests);
+}
+
+/// One flip of P5b's gate tasks: the rows it turns Compiled (Tasks 9, 17 and 28).
+struct TableFlip
+{
+    std::string_view name;
+    std::vector<Feature> features;
+};
+
+/// The flips P5b's gate tasks make, each its own: those that turn GeneratorMode::Compiled's candidates over.
+[[nodiscard]] std::vector<TableFlip> gateFlips()
+{
+    return {
+        { .name = "tail calls", .features = { Feature::TailCall } },
+        { .name = "typed function references", .features = { Feature::TypedFunctionReferences } },
+        { .name = "wide arithmetic", .features = { Feature::WideArithmetic } },
+        { .name = "exception handling", .features = { Feature::ExceptionHandling } },
+        { .name = "vectors", .features = { Feature::Simd, Feature::RelaxedSimd } },
+    };
+}
+
+/// A test-local copy of the compiler's feature table with @p flip's rows Compiled, on every target.
+[[nodiscard]] std::array<compiler::CompilerFeatureRow, FeatureCount> flippedTable(TableFlip const& flip)
+{
+    auto table = compiler::CompilerFeatureTable;
+    for (auto const feature: flip.features)
+    {
+        auto& row = table[static_cast<std::size_t>(feature)];
+        row.support = compiler::CompilerSupport::Compiled;
+        row.lowered = compiler::EveryTarget;
+    }
+    return table;
+}
+
+/// Whether @p call trapped out of bounds of a memory.
+[[nodiscard]] bool isOutOfBounds(differential::Observation const& call)
+{
+    auto const* abrupt = std::get_if<runtime::Abrupt>(&call.outcome);
+    if (abrupt == nullptr)
+        return false;
+    auto const* trap = std::get_if<runtime::Trap>(abrupt);
+    return trap != nullptr && trap->code == runtime::TrapCode::OutOfBoundsMemoryAccess;
+}
+
+/// The edges @p module's bodies reach.
+void tallyEdges(validate::ValidatedModule const& module, EdgeTally& tally)
+{
+    using enum binary::Opcode;
+    auto const isConstant = [](binary::Instruction const& instruction) {
+        return instruction.opcode == I32Const || instruction.opcode == I64Const;
+    };
+    for (auto const& function: module.module().code)
+    {
+        auto const body = std::span { function.body };
+        auto const opcodeAt = [&](std::size_t index, std::size_t back) {
+            return index >= back ? std::optional { body[index - back].opcode } : std::nullopt;
+        };
+        for (auto const [index, instruction]: core::views::enumerate(body))
+        {
+            auto const at = static_cast<std::size_t>(index);
+            if (auto const* access = binary::memoryAccessOf(instruction.opcode))
+            {
+                for (auto const& layout: runtime::MemoryLayoutTable)
+                    if (instruction.c == layout.guardBytes
+                        || instruction.c == layout.guardBytes - access->width)
+                    {
+                        ++tally.guardOffsets;
+                        break;
+                    }
+                // A load right after its address: memory.size, its page size's log2, a shift, the bytes
+                // below the end, and a subtraction.
+                auto const isEndRelative = opcodeAt(at, 1) == I32Sub && at >= 5 && isConstant(body[at - 2])
+                                           && opcodeAt(at, 3) == I32Shl && opcodeAt(at, 5) == MemorySize;
+                if (access->access == binary::MemoryAccessKind::Load && isEndRelative)
+                {
+                    auto const below = static_cast<uint32_t>(body[at - 2].c);
+                    auto const offset = instruction.c;
+                    auto const& memory = module.module().memories[instruction.b];
+                    if (below > (memory.limits.min << memory.pageSizeLog2))
+                        ++tally.wrapping;
+                    if (below == offset + access->width)
+                        ++tally.lastAccesses;
+                    else if (access->width > 1 && below == offset + access->width - 1)
+                        ++tally.straddlings;
+                    else if (below == offset)
+                        ++tally.ends;
+                }
+            }
+            if (instruction.opcode == I32WrapI64 && opcodeAt(at, 1) == I64Or && at >= 2
+                && body[at - 2].opcode == I64Const && (body[at - 2].c >> 32U) != 0)
+                ++tally.wrappedWords;
+            if (instruction.opcode == I32Or && at >= 2 && opcodeAt(at, 2) == MemorySize
+                && body[at - 1].opcode == I32Const && static_cast<uint32_t>(body[at - 1].c) == 0xFFFF'FFFFU)
+                ++tally.addressTops;
+        }
+    }
+}
+
+} // namespace
+
+TEST_CASE("ModuleGenerator.rareEdgesGenerateAsBefore")
+{
+    // AccessEdges::Rare draws exactly what the generator drew before the edge seeds: every committed input
+    // (tests/fuzz/regressions/differential) still generates the module it was found with. The digest is of
+    // the modules of the first seeds in every mode, from before the edge seeds were added, the compiled
+    // mode's within the set it was pinned under: no row's flip in the compiler's feature table changes it.
+    CHECK(rareEdgesDigestOf(RareEdgesFeatures) == RareEdgesDigest);
+}
+
+TEST_CASE("ModuleGenerator.pinnedFeaturesIgnoreTableFlips")
+{
+    // Each of P5b's gate flips, made in a test-local copy of the compiler's feature table, changes the live
+    // set GeneratorMode::Compiled would draw from, and with it the pinned digest: the digest test fails the
+    // moment it reads the live table again (its mutation). Generated within the set it names, the digest is
+    // what it was, whatever the table says.
+    for (auto const& flip: gateFlips())
+    {
+        INFO(flip.name);
+        auto const table = flippedTable(flip);
+        auto const flipped = fuzz::compiledGeneratorFeaturesOf(table);
+        CHECK(flipped != RareEdgesFeatures);
+        CHECK(rareEdgesDigestOf(flipped) != RareEdgesDigest);
+    }
+    // The live table is one more: today's flips leave the pinned set as it is.
+    CHECK(fuzz::compiledGeneratorFeaturesOf(compiler::CompilerFeatureTable)
+          == fuzz::CompiledGeneratorFeatures);
+    CHECK(rareEdgesDigestOf(RareEdgesFeatures) == RareEdgesDigest);
+}
+
+TEST_CASE("ModuleGenerator.compiledFeaturesNameTheCompiledModesSet")
+{
+    // GeneratorLimits::compiledFeatures is what GeneratorMode::Compiled draws from, and the other modes
+    // ignore it: their GeneratorFeatures follow no table. A set without wide arithmetic never writes its
+    // instructions.
+    auto const narrow = GeneratorLimits { .compiledFeatures = RareEdgesFeatures };
+    auto const wide = GeneratorLimits { .compiledFeatures = RareEdgesFeatures.with(Feature::WideArithmetic) };
+    constexpr auto Seeds = uint32_t { 100 };
+    auto differs = false;
+    auto wideInstructions = 0;
+    for (auto const index: std::views::iota(uint32_t { 0 }, Seeds))
+    {
+        for (auto const mode: { GeneratorMode::Harness, GeneratorMode::Oracle })
+            CHECK(generateModule(entropyOf(index), narrow, mode)
+                  == generateModule(entropyOf(index), wide, mode));
+        auto const module = generateModule(entropyOf(index), narrow, GeneratorMode::Compiled);
+        differs = differs || module != generateModule(entropyOf(index), wide, GeneratorMode::Compiled);
+        auto const validated = loaded(module, index);
+        for (auto const& function: validated->module().code)
+            for (auto const& instruction: function.body)
+                if (binary::opcodeInfo(instruction.opcode).required.has(Feature::WideArithmetic))
+                    ++wideInstructions;
+    }
+    CHECK(differs);
+    CHECK(wideInstructions == 0);
+}
+
+TEST_CASE("ModuleGenerator.biasedAccessesReachEveryEdge")
+{
+    // AccessEdges::Biased modules validate, and their accesses reach every edge seed, each computed from
+    // memory.size at run time (the address plus the access's offset the edge exactly), far more often than
+    // the default's.
+    constexpr auto Seeds = uint32_t { 500 };
+    auto biased = EdgeTally {};
+    auto rare = EdgeTally {};
+    auto const biasedLimits = GeneratorLimits { .accessEdges = fuzz::AccessEdges::Biased };
+    for (auto const index: std::views::iota(uint32_t { 0 }, Seeds))
+    {
+        for (auto const mode: { GeneratorMode::Harness, GeneratorMode::Compiled })
+        {
+            tallyEdges(*loaded(generateModule(entropyOf(index), biasedLimits, mode), index), biased);
+            tallyEdges(*loaded(generateModule(entropyOf(index), GeneratorLimits {}, mode), index), rare);
+        }
+    }
+    UNSCOPED_INFO("biased: " << biased.guardOffsets << " guard offsets, " << biased.wrappedWords
+                             << " wrapped words, " << biased.lastAccesses << " last accesses, "
+                             << biased.straddlings << " straddlings, " << biased.ends << " ends, "
+                             << biased.addressTops << " address tops; rare: " << rare.wrappedWords
+                             << " wrapped words, " << rare.ends << " ends, " << rare.addressTops
+                             << " address tops");
+    // The guard's offsets only there; each edge, computed at run time, far more often (the default makes a
+    // pattern now and then of any values).
+    CHECK(biased.guardOffsets > 0);
+    CHECK(rare.guardOffsets == 0);
+    // No end-relative address wraps: a guard-sized offset is not subtracted from the end.
+    CHECK(biased.wrapping == 0);
+    auto const farMoreOften = [](uint64_t biasedCount, uint64_t rareCount) {
+        return biasedCount > 4 * std::max(rareCount, uint64_t { 1 });
+    };
+    CHECK(farMoreOften(biased.wrappedWords, rare.wrappedWords));
+    CHECK(farMoreOften(biased.lastAccesses, rare.lastAccesses));
+    CHECK(farMoreOften(biased.straddlings, rare.straddlings));
+    CHECK(farMoreOften(biased.ends, rare.ends));
+    CHECK(farMoreOften(biased.addressTops, rare.addressTops));
+}
+
+TEST_CASE("Differential.guardOutOfBoundsAgrees", "[guardpages]")
+{
+    // 1'000 compiled-mode modules of AccessEdges::Biased, in both lanes, on the reference, the compiled
+    // engine checking explicitly, and on guard pages on each published layout (spec §7): every out-of-bounds
+    // access traps alike, with the same steps and the same memory, whether its fault or its explicit check
+    // catches it. A guard-page access whose fault the handler does not know chains, and the test dies of
+    // SIGSEGV; and each layout's code faults in each lane (FaultHandlerAccess::convertedFaults()), so that
+    // its traps are known to come from its faults, not from explicit checks.
+    if (!differential::hasCompiledEngine())
+        SKIP("this host runs no compiled code");
+    execution::testing::requireGuardPageCode();
+    constexpr auto Seeds = uint32_t { 1'000 };
+    auto const shards = execution::testing::numberFromEnvironment("ISOLINE_GUARD_SEED_SHARDS", 1);
+    auto const shard = execution::testing::numberFromEnvironment("ISOLINE_GUARD_SEED_SHARD", 0);
+    REQUIRE(shard < shards);
+    auto const isInShard = [&](uint32_t index) {
+        return index % shards == shard;
+    };
+    auto const shardSeeds =
+        static_cast<uint64_t>(std::ranges::count_if(std::views::iota(uint32_t { 0 }, Seeds), isInShard));
+    auto const features = execution::HostCpuFeatureProbe {}.features();
+    auto trapped = std::array<uint64_t, 2> {};
+    auto ran = std::array<uint64_t, 2> {};
+    for (auto const& row: fuzz::DifferentialLanes)
+    {
+        auto const mode = differential::modeOf(row.lane);
+        // Lane 2's reference computes the relaxed choices of the compiled engine's Production code (P5b
+        // Decision D14); lane 1's the deterministic profile, as Deterministic code does.
+        auto const relaxed = row.lane == differential::Lane::Production
+                                 ? differential::compiledRelaxedPolicy()
+                                 : numerics::RelaxedChoicePolicy::deterministic();
+        auto participants = std::vector { differential::referenceParticipant(relaxed),
+                                          differential::compiledParticipant(mode, features) };
+        auto faults = std::vector<std::shared_ptr<std::atomic<uint64_t>>> {};
+        for (auto const& layout: runtime::MemoryLayoutTable)
+        {
+            faults.push_back(std::make_shared<std::atomic<uint64_t>>(0));
+            participants.push_back(differential::countingConvertedFaults(
+                differential::compiledGuardParticipant(mode, features, layout.row), faults.back()));
+        }
+        // Without the tail of thousands of empty functions (as WriteSeeds.cpp's seeds): it holds no access,
+        // so no fault site, and compiled once per participant it made a few seeds most of the test's time.
+        auto const limits = GeneratorLimits { .maxExtraFunctions = 0,
+                                              .nans = row.nans,
+                                              .accessEdges = fuzz::AccessEdges::Biased };
+        auto const nans = row.nans == fuzz::NanPolicy::Canonicalize ? differential::ModuleNans::Canonical
+                                                                    : differential::ModuleNans::Arbitrary;
+        for (auto const index: std::views::iota(uint32_t { 0 }, Seeds) | std::views::filter(isInShard))
+        {
+            auto const module = generateModule(entropyOf(index), limits, GeneratorMode::Compiled);
+            auto const seed = differential::seedBytes(index);
+            auto const runner = differential::DifferentialRunner { participants,
+                                                                   row.lane,
+                                                                   differential::fuzzLimitsFor(module),
+                                                                   differential::interruptionFor(seed) };
+            auto const observations = runner.observe(module, seed);
+            REQUIRE(observations.has_value());
+            auto const verdict = runner.compare(module, seed, *observations, nans);
+            if (!verdict)
+                FAIL(std::format("entropy {} in {}: {} diverges in {}: expected {}, got {}",
+                                 index,
+                                 differential::nameOf(row.lane),
+                                 verdict.error().participant,
+                                 verdict.error().field,
+                                 verdict.error().expected,
+                                 verdict.error().actual));
+            if (*verdict == differential::Verdict::Inconclusive)
+                continue;
+            ++ran[std::to_underlying(row.lane)];
+            auto const& reference = observations->front().observation;
+            REQUIRE(reference.has_value());
+            if (std::ranges::any_of(reference->calls, isOutOfBounds))
+                ++trapped[std::to_underlying(row.lane)];
+        }
+        for (auto const [index, layout]: core::views::enumerate(runtime::MemoryLayoutTable))
+        {
+            INFO(differential::nameOf(row.lane)
+                 << " on " << layout.name << ": " << faults[index]->load() << " faults converted");
+            CHECK(faults[index]->load() > 0);
+        }
+    }
+    UNSCOPED_INFO("lane 1: " << ran[0] << " ran, " << trapped[0] << " trapped out of bounds; lane 2: "
+                             << ran[1] << " ran, " << trapped[1] << " trapped out of bounds");
+    // Every module is within the compiled features, and the edges make a good share of them trap.
+    for (auto const lane: differential::EveryLane)
+    {
+        CHECK(ran[std::to_underlying(lane)] == shardSeeds);
+        CHECK(trapped[std::to_underlying(lane)] * 4 > shardSeeds);
+    }
+}
+
+namespace
+{
+
+/// The relaxed SIMD operators @p module's code holds, each by how many times.
+[[nodiscard]] std::map<binary::Opcode, uint64_t> relaxedOperatorsOf(binary::Module const& module)
+{
+    auto operators = std::map<binary::Opcode, uint64_t> {};
+    for (auto const& function: module.code)
+        for (auto const& instruction: function.body)
+            if (numerics::isRelaxed(instruction.opcode))
+                ++operators[instruction.opcode];
+    return operators;
+}
+
+/// Seed @p seed's policy: each relaxed operator at a choice that turns with the seed and the operator, so
+/// that the seeds together give every operator each of its choices.
+[[nodiscard]] numerics::RelaxedChoicePolicy rotatedPolicy(uint32_t seed)
+{
+    auto policy = numerics::RelaxedChoicePolicy::wasmtimeDeterministic();
+    for (auto const index: std::views::iota(std::size_t { 0 }, numerics::RelaxedOpcodeCount))
+    {
+        auto const opcode =
+            static_cast<binary::Opcode>(static_cast<std::size_t>(numerics::FirstRelaxedOpcode) + index);
+        auto const count = numerics::relaxedChoiceCount(opcode);
+        if (count > 1)
+            policy = policy.with(opcode, static_cast<uint8_t>(1 + ((seed + index) % (count - 1))));
+    }
+    return policy;
+}
+
+/// What relaxedRun() found of one seed's module.
+struct RelaxedRun
+{
+    std::map<binary::Opcode, uint64_t> operators; ///< Its relaxed operators, each by how many times.
+    /// How the two references compare on it; none when it holds no relaxed operator.
+    std::optional<std::expected<differential::Verdict, differential::Divergence>> verdict;
+};
+
+/// How seed @p index's module, generated under @p limits, compares between the reference at choice 0
+/// (RelaxedChoicePolicy::wasmtimeDeterministic()) and at rotatedPolicy()'s choices, exactly.
+[[nodiscard]] RelaxedRun relaxedRun(uint32_t index, GeneratorLimits const& limits)
+{
+    auto const module = generateModule(entropyOf(index), limits, GeneratorMode::Harness);
+    auto const loaded = differential::loadForComparison(module);
+    REQUIRE(loaded.has_value());
+    auto run = RelaxedRun { .operators = relaxedOperatorsOf((*loaded)->module()), .verdict = std::nullopt };
+    if (run.operators.empty())
+        return run;
+    // The rotated reference is compared with the first at the first's choices (Participant::relaxed): whether
+    // they agree is the question, not a difference the runner expects.
+    auto rotated = differential::referenceParticipant(rotatedPolicy(index));
+    rotated.name = "reference.rotated";
+    rotated.relaxed = numerics::RelaxedChoicePolicy::wasmtimeDeterministic();
+    auto participants = std::vector<differential::Participant> {
+        differential::referenceParticipant(numerics::RelaxedChoicePolicy::wasmtimeDeterministic()),
+        std::move(rotated),
+    };
+    auto const budget =
+        differential::laneLimitsFor(**loaded, participants.size(), differential::thisBuild().slowdown);
+    auto const runner =
+        differential::DifferentialRunner { std::move(participants),
+                                           differential::Lane::Deterministic,
+                                           budget,
+                                           {},
+                                           differential::ObserverPlan { .observedOneIn = 0 } };
+    auto const seed = differential::seedBytes(index);
+    run.verdict =
+        runner.compare(module, seed, runner.observe(*loaded, seed), differential::ModuleNans::Arbitrary);
+    return run;
+}
+
+} // namespace
+
+TEST_CASE("ModuleGenerator.unambiguousRelaxedOperandsHaveOneResult")
+{
+    // Under RelaxedOperands::Unambiguous a relaxed operator's operands are ones its choices agree on, so a
+    // module observes the same whichever choice each operator computes: what a participant whose choices are
+    // not Isoline's is compared on. Each seed runs the reference at choice 0 and in a policy of other
+    // choices (rotatedPolicy()), and they agree exactly. Not vacuous: every relaxed operator, each with its
+    // own conditioning, is reached in this entry's share of the seeds, and the same share under
+    // RelaxedOperands::Any observes otherwise in some module, so the policies are reached. CMake splits the
+    // seeds over ctest entries (seedsOfThisEntry()).
+    auto const unambiguous = GeneratorLimits { .relaxedOperands = fuzz::RelaxedOperands::Unambiguous };
+    auto conditioned = std::map<binary::Opcode, uint64_t> {};
+    for (auto const index: seedsOfThisEntry(SeedCount))
+    {
+        auto const run = relaxedRun(index, unambiguous);
+        if (!run.verdict)
+            continue;
+        for (auto const& [opcode, count]: run.operators)
+            conditioned[opcode] += count;
+        auto const& verdict = *run.verdict;
+        if (!verdict.has_value())
+            UNSCOPED_INFO("entropy " << index << ": " << verdict.error().field << "\n  expected "
+                                     << verdict.error().expected << "\n  actual   "
+                                     << verdict.error().actual);
+        REQUIRE(verdict.has_value());
+        CHECK(*verdict == differential::Verdict::Agree);
+    }
+    for (auto const index: std::views::iota(std::size_t { 0 }, numerics::RelaxedOpcodeCount))
+    {
+        auto const opcode =
+            static_cast<binary::Opcode>(static_cast<std::size_t>(numerics::FirstRelaxedOpcode) + index);
+        INFO(binary::opcodeInfo(opcode).text);
+        CHECK(conditioned[opcode] > 0);
+    }
+    // The first seed whose Any module observes otherwise is enough; the bound keeps a generator that never
+    // reaches one failing. Each entry takes its share of the bound's seeds, as of the case's. About one Any
+    // module in 500 observes otherwise (8 of the first 4'000 seeds, 2026-12-09, the last entry's first at
+    // 2'539), so the bound gives each of the four entries one.
+    constexpr auto AnySeeds = uint32_t { 4'000 };
+    auto const any = GeneratorLimits { .relaxedOperands = fuzz::RelaxedOperands::Any };
+    auto const differs = std::ranges::any_of(seedsOfThisEntry(AnySeeds), [&](uint32_t index) {
+        auto const run = relaxedRun(index, any);
+        return run.verdict && !run.verdict->has_value();
+    });
+    CHECK(differs);
+}
+
+namespace
+{
+
+/// The float lanes a vector operation that may make a NaN of an engine's bits makes them in: the test's own
+/// list (D13's canonicalizeNanVector set), which the generator's table is checked against.
+struct VectorNanRow
+{
+    binary::Opcode opcode;
+    binary::Opcode equal; ///< The view's eq, which the canonicalization tests a lane by.
+    uint64_t canonical;   ///< The view's canonical NaN, in every lane of a 64-bit half.
+};
+
+constexpr auto VectorNanProducing = [] {
+    using enum binary::Opcode;
+    constexpr auto F32 = uint64_t { 0x7FC0'0000'7FC0'0000 };
+    constexpr auto F64 = numerics::CanonicalNanF64;
+    return std::to_array<VectorNanRow>({
+        { F32x4Ceil, F32x4Eq, F32 },        { F32x4Floor, F32x4Eq, F32 },
+        { F32x4Trunc, F32x4Eq, F32 },       { F32x4Nearest, F32x4Eq, F32 },
+        { F32x4Sqrt, F32x4Eq, F32 },        { F32x4Add, F32x4Eq, F32 },
+        { F32x4Sub, F32x4Eq, F32 },         { F32x4Mul, F32x4Eq, F32 },
+        { F32x4Div, F32x4Eq, F32 },         { F32x4Min, F32x4Eq, F32 },
+        { F32x4Max, F32x4Eq, F32 },         { F32x4DemoteF64x2Zero, F32x4Eq, F32 },
+        { F32x4RelaxedMadd, F32x4Eq, F32 }, { F32x4RelaxedNmadd, F32x4Eq, F32 },
+        { F32x4RelaxedMin, F32x4Eq, F32 },  { F32x4RelaxedMax, F32x4Eq, F32 },
+        { F64x2Ceil, F64x2Eq, F64 },        { F64x2Floor, F64x2Eq, F64 },
+        { F64x2Trunc, F64x2Eq, F64 },       { F64x2Nearest, F64x2Eq, F64 },
+        { F64x2Sqrt, F64x2Eq, F64 },        { F64x2Add, F64x2Eq, F64 },
+        { F64x2Sub, F64x2Eq, F64 },         { F64x2Mul, F64x2Eq, F64 },
+        { F64x2Div, F64x2Eq, F64 },         { F64x2Min, F64x2Eq, F64 },
+        { F64x2Max, F64x2Eq, F64 },         { F64x2PromoteLowF32x4, F64x2Eq, F64 },
+        { F64x2RelaxedMadd, F64x2Eq, F64 }, { F64x2RelaxedNmadd, F64x2Eq, F64 },
+        { F64x2RelaxedMin, F64x2Eq, F64 },  { F64x2RelaxedMax, F64x2Eq, F64 },
+    });
+}();
+
+/// The vector instructions that take a float scalar's bits into a vector: the scalar is a sink.
+constexpr auto ScalarIntoVector = std::to_array<binary::Opcode>({
+    binary::Opcode::F32x4Splat,
+    binary::Opcode::F64x2Splat,
+    binary::Opcode::F32x4ReplaceLane,
+    binary::Opcode::F64x2ReplaceLane,
+});
+
+} // namespace
+
+TEST_CASE("ModuleGenerator.canonicalizeCoversVectorLanes")
+{
+    // NanPolicy::Canonicalize covers vectors too (D21): a vector operation that may make a NaN of an engine's
+    // bits is followed at once by the vector canonicalization in its own lanes' view, `local.tee s;
+    // v128.const <canonical NaN in every lane>; local.get s; local.get s; <view>.eq; v128.bitselect;
+    // local.tee s`, as a vector's view is lost at its first bitwise, integer or control-flow use; and a float
+    // scalar that may hold one is canonicalized before it goes into a vector (splat, replace_lane).
+    auto const limits = GeneratorLimits { .nans = fuzz::NanPolicy::Canonicalize };
+    auto canonicalized = std::map<binary::Opcode, uint64_t> {};
+    auto scalarsIntoVectors = uint64_t { 0 };
+    for (auto const index: seedsOfThisEntry(SeedCount))
+    {
+        auto const module = generateModule(entropyOf(index), limits, GeneratorMode::Harness);
+        auto const validated = loaded(module, index);
+        auto const& decoded = validated->module();
+        for (auto const& function: decoded.code)
+        {
+            auto const& body = function.body;
+            for (auto const at: std::views::iota(std::size_t { 0 }, body.size()))
+            {
+                auto const opcode = body[at].opcode;
+                if (std::ranges::find(ScalarIntoVector, opcode) != ScalarIntoVector.end() && at > 0)
+                {
+                    auto const previous = body[at - 1].opcode;
+                    if (std::ranges::find(NanProducing, previous) != NanProducing.end())
+                    {
+                        UNSCOPED_INFO("entropy " << index << ": " << binary::opcodeInfo(previous).text
+                                                 << " into " << binary::opcodeInfo(opcode).text);
+                        CHECK(false);
+                    }
+                    ++scalarsIntoVectors;
+                }
+                auto const row = std::ranges::find(VectorNanProducing, opcode, &VectorNanRow::opcode);
+                if (row == VectorNanProducing.end())
+                    continue;
+                using enum binary::Opcode;
+                auto const isCanonicalization = [&] {
+                    if (at + 7 >= body.size())
+                        return false;
+                    auto const& scratch = body[at + 1];
+                    auto const& constant = body[at + 2];
+                    if (scratch.opcode != LocalTee || constant.opcode != V128Const)
+                        return false;
+                    auto const literal = binary::v128LiteralOf(decoded, constant);
+                    auto bytes = std::array<std::byte, 16> {};
+                    for (auto const lane: std::views::iota(std::size_t { 0 }, bytes.size()))
+                        bytes.at(lane) = static_cast<std::byte>((row->canonical >> ((lane % 8) * 8)) & 0xFFU);
+                    return std::ranges::equal(literal, bytes) && body[at + 3].opcode == LocalGet
+                           && body[at + 3].a == scratch.a && body[at + 4].opcode == LocalGet
+                           && body[at + 4].a == scratch.a && body[at + 5].opcode == row->equal
+                           && body[at + 6].opcode == V128Bitselect && body[at + 7].opcode == LocalTee
+                           && body[at + 7].a == scratch.a;
+                }();
+                if (!isCanonicalization)
+                {
+                    UNSCOPED_INFO("entropy " << index << ": " << binary::opcodeInfo(opcode).text
+                                             << " is not canonicalized");
+                    CHECK(false);
+                }
+                ++canonicalized[opcode];
+            }
+        }
+    }
+    // Not vacuous: every row is reached, and scalars go into vectors.
+    for (auto const& row: VectorNanProducing)
+    {
+        INFO(binary::opcodeInfo(row.opcode).text);
+        CHECK(canonicalized[row.opcode] > 0);
+    }
+    CHECK(scalarsIntoVectors > 0);
 }

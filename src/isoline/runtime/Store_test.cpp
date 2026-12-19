@@ -31,19 +31,25 @@
 #include <isoline/garbagecollection/Roots.hpp>
 #include <isoline/garbagecollection/testing/StressCollector.hpp>
 #include <isoline/meta/EnumRows.hpp>
+#include <isoline/platform/VirtualMemory.hpp>
+#include <isoline/platform/testing/RecordingVirtualMemory.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
+#include <isoline/runtime/DispatchRows.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/PollGate.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
+#include <isoline/runtime/testing/DispatchRows.hpp>
 #include <isoline/runtime/testing/PollCounter.hpp>
 #include <isoline/runtime/testing/ProvidedMemory.hpp>
+#include <isoline/runtime/testing/TableElements.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
 using isoline::binary::AddressType;
@@ -59,9 +65,8 @@ using isoline::binary::testing::ModuleBuilder;
 using isoline::runtime::AllocationError;
 using isoline::runtime::AllocationFailure;
 using isoline::runtime::BudgetState;
-using isoline::runtime::DispatchChunkRows;
 using isoline::runtime::DispatchRows;
-using isoline::runtime::DispatchView;
+using isoline::runtime::DispatchTargets;
 using isoline::runtime::FuncAddr;
 using isoline::runtime::FunctionDispatch;
 using isoline::runtime::GrowthRecord;
@@ -73,6 +78,7 @@ using isoline::runtime::InstantiationError;
 using isoline::runtime::InvocationScope;
 using isoline::runtime::Limit;
 using isoline::runtime::LimitExceeded;
+using isoline::runtime::MemoryLayout;
 using isoline::runtime::PollSite;
 using isoline::runtime::Ref;
 using isoline::runtime::RefKind;
@@ -86,7 +92,9 @@ using isoline::runtime::Trap;
 using isoline::runtime::TrapCode;
 using isoline::runtime::Value;
 using isoline::runtime::testing::GrowDecision;
+using isoline::runtime::testing::keptDispatchRows;
 using isoline::runtime::testing::ProvidedMemoryAllocator;
+using isoline::runtime::testing::ProvidedReach;
 using isoline::runtime::testing::ReallocatingMemoryAllocator;
 
 namespace
@@ -125,6 +133,13 @@ class LimitedStore
 
     /// @param limits The store's limits; its memories are allocated on the heap.
     explicit LimitedStore(StoreLimits limits): LimitedStore { limits, _heap } {}
+
+    /// @param limits The store's limits; its memories are allocated on the heap.
+    /// @param rows The store's dispatch rows: none, or reserved for limits.maxFunctionInstances functions.
+    LimitedStore(StoreLimits limits, std::optional<isoline::runtime::DispatchRowTable> rows):
+        _store { limits, StoreServices { .allocator = _heap, .dispatchRows = std::move(rows) } }
+    {
+    }
 
     /// Decodes, validates and instantiates @p builder's module, which must be valid.
     /// @param builder The module.
@@ -193,7 +208,7 @@ TEST_CASE("Store.constAccessors")
     // A const store answers through the const overloads, with the same instances.
     auto const& view = static_cast<Store const&>(store);
     CHECK(view.function(function).isHost());
-    CHECK(view.table(*table).elements().size() == 1);
+    CHECK(isoline::runtime::testing::elementsOf(view.table(*table)).size() == 1);
     CHECK(view.memory(*memory).bytes().size() == PageSize);
     CHECK(view.global(global).value() == Value { I32 { .bits = 7 } });
     CHECK(&view.global(global) == &store.global(global));
@@ -217,7 +232,7 @@ TEST_CASE("Store.addressTypesBoundGrowth", "[memory]")
     CHECK(store.growTable(*table, ~uint64_t { 0 }, Ref {}) == std::unexpected { Refusal::TypeMaximum });
     CHECK(store.growTable(*table, uint64_t { 1 } << 62, Ref {}) == std::unexpected { Refusal::TypeMaximum });
     CHECK(store.memory(*memory).bytes().size() == PageSize);
-    CHECK(store.table(*table).elements().size() == 1);
+    CHECK(isoline::runtime::testing::elementsOf(store.table(*table)).size() == 1);
     // What the store grants, it grows by.
     CHECK(store.growMemory(*memory, 1) == 1U);
     CHECK(store.growTable(*table, 1, Ref {}) == 1U);
@@ -828,6 +843,31 @@ TEST_CASE("Store.stressCollectsAtEveryThrow")
     CHECK(std::ranges::max(plain) == 16);
 }
 
+TEST_CASE("Store.sweepPassesOverAFreeSlot")
+{
+    // A sweep the payloads' cap forces while a slot an earlier sweep freed is still free: it reclaims the
+    // unreferenced exception, leaves the free slot as it is, and the allocation takes the lowest address.
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits { .maxExceptionValues = 2 }, StoreServices { .allocator = allocator } };
+    using isoline::binary::I32;
+    auto const one = store.addTag(store.internType(FuncType { .params = { I32 }, .results = {} })).value();
+    auto const two =
+        store.addTag(store.internType(FuncType { .params = { I32, I32 }, .results = {} })).value();
+    auto const value = Value { isoline::runtime::I32 { .bits = 7 } };
+    REQUIRE(store.addException(one, { value }).value() == 0);
+    REQUIRE(store.addException(one, { value }).value() == 1);
+    // A third value exceeds the cap: the sweep reclaims both, and slot 1 stays free.
+    REQUIRE(store.addException(one, { value }).value() == 0);
+    REQUIRE(store.liveExceptions() == 1);
+    // Two more exceed it again: the sweep reclaims slot 0 and passes over slot 1.
+    auto const added = store.addException(two, { value, value });
+    REQUIRE(added.has_value());
+    CHECK(*added == 0);
+    CHECK(store.liveExceptions() == 1);
+    CHECK_FALSE(store.isLiveException(1));
+    CHECK(store.exception(*added).payload.size() == 2);
+}
+
 TEST_CASE("Store.memoryLimitIsStoreWide")
 {
     // 100 memories of one page in a store of 10 pages in all: refused before any is allocated.
@@ -861,7 +901,7 @@ TEST_CASE("Store.growPastLimitIsRefused", "[memory]")
     REQUIRE(table.has_value());
     CHECK(store.growTable(*table, 1, NullFunction) == 1U);
     CHECK(store.growTable(*table, 1, NullFunction) == std::unexpected { Refusal::Limit });
-    CHECK(store.table(*table).elements().size() == 2);
+    CHECK(isoline::runtime::testing::elementsOf(store.table(*table)).size() == 2);
 }
 
 TEST_CASE("Store.tableLimitIsStoreWide")
@@ -987,12 +1027,14 @@ TEST_CASE("Store.hostAdditionsShareTheGuestsBudgets")
     auto const ofWidth = [](std::size_t params) {
         return FuncType { .params = std::vector(params, isoline::binary::I32), .results = {} };
     };
-    CHECK(store.addHostFunction(ofWidth(9), host) == std::unexpected { LimitExceeded { Limit::Types } });
+    CHECK(store.addHostFunction(ofWidth(9), host)
+          == std::unexpected { AllocationError { LimitExceeded { Limit::Types } } });
     CHECK(store.typeCount() == 1);
     CHECK(store.addHostFunction(ofWidth(90), host).has_value());
     CHECK(store.addHostFunction(ofWidth(8), host).has_value());
     CHECK(store.used(Limit::Types) == 100);
-    CHECK(store.addHostFunction(FuncType {}, host) == std::unexpected { LimitExceeded { Limit::Types } });
+    CHECK(store.addHostFunction(FuncType {}, host)
+          == std::unexpected { AllocationError { LimitExceeded { Limit::Types } } });
 
     auto const typeId = store.tag(store.moduleInstance(*instance).tags.at(0)).typeId;
     CHECK(store.addTag(typeId) == std::unexpected { LimitExceeded { Limit::Tags } });
@@ -1014,6 +1056,11 @@ TEST_CASE("Store.usedReadsEveryLimit")
     REQUIRE(store.addException(tag, { I32 { .bits = 1 } }).has_value());
     REQUIRE(store.addException(tag, { I32 { .bits = 2 } }).has_value());
     std::ignore = store.addModuleInstance(isoline::runtime::ModuleInstance {});
+    // Of the tag's type, which the store holds already: one function, no type units.
+    REQUIRE(store
+                .addHostFunction(FuncType { .params = { isoline::binary::I32 }, .results = {} },
+                                 isoline::runtime::makeHostFunction(NoHost))
+                .has_value());
     struct Row
     {
         Limit limit;
@@ -1033,6 +1080,7 @@ TEST_CASE("Store.usedReadsEveryLimit")
         { .limit = Limit::Types, .used = 2 },
         { .limit = Limit::Tags, .used = 1 },
         { .limit = Limit::Steps, .used = 0 },
+        { .limit = Limit::Functions, .used = 1 },
         // The heap charges its own reservation, and the root table its slots: no entity claims either.
         { .limit = Limit::GcHeapBytes, .used = 0 },
         { .limit = Limit::HostRoots, .used = 0 },
@@ -1061,6 +1109,61 @@ TEST_CASE("Store.tagLimitIsStoreWide")
     CHECK(limited.instantiate(tags(2)).has_value());
     CHECK(limitOf(limited.instantiate(tags(1))) == LimitExceeded { Limit::Tags });
     CHECK(limited.instantiate(tags(0)).has_value());
+}
+
+TEST_CASE("Store.functionLimitRefusesAWholeInstance")
+{
+    // maxFunctionInstances caps the store's functions, an instance's own counted before it changes the store:
+    // one past what is left adds no instance and no function, with dispatch rows or without.
+    auto const functions = [](uint32_t count) {
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType {});
+        for ([[maybe_unused]] auto const index: std::views::iota(uint32_t { 0 }, count))
+            builder.function(0, {}, {});
+        return builder;
+    };
+    for (auto const rows: { DispatchRows::Omitted, DispatchRows::Kept })
+    {
+        INFO("rows kept: " << (rows == DispatchRows::Kept));
+        auto limited = LimitedStore { StoreLimits { .maxFunctionInstances = 3 },
+                                      isoline::runtime::testing::dispatchRowsOf(rows, 3) };
+        CHECK(limitOf(limited.instantiate(functions(4))) == LimitExceeded { Limit::Functions });
+        CHECK(limited.store().moduleInstanceCount() == 0);
+        CHECK(limited.store().functionCount() == 0);
+        CHECK(limited.instantiate(functions(3)).has_value());
+        CHECK(limitOf(limited.instantiate(functions(1))) == LimitExceeded { Limit::Functions });
+        CHECK(limited.store().moduleInstanceCount() == 1);
+        CHECK(limited.store().functionCount() == 3);
+        CHECK(limited.instantiate(functions(0)).has_value());
+    }
+}
+
+TEST_CASE("Store.refusedRowsRefuseTheInstance")
+{
+    // The host refuses to commit the pages of an instance's dispatch rows: the instantiation is refused
+    // AllocationFailure{Func, HostMemory} before it changes the store, and the next one, the host willing,
+    // instantiates.
+    auto system = isoline::platform::SystemVirtualMemory {};
+    // The reservation is the first call; the commit the second, refused; its undo the third.
+    auto const memory = std::make_shared<isoline::platform::testing::RecordingVirtualMemory>(
+        system,
+        isoline::platform::testing::CallRefusal {
+            .call = 2, .failure = { .error = isoline::platform::VirtualMemoryError::ProtectRefused } });
+    auto rows = isoline::runtime::DispatchRowTable::reserve(memory, 16);
+    REQUIRE(rows.has_value());
+    auto limited = LimitedStore { StoreLimits { .maxFunctionInstances = 16 }, std::move(*rows) };
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType {});
+    builder.function(0, {}, {});
+    auto const refused = limited.instantiate(builder);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error()
+          == InstantiationError { isoline::runtime::AllocationFailure {
+              .kind = isoline::binary::ExternKind::Func, .reason = isoline::runtime::Refusal::HostMemory } });
+    CHECK(limited.store().moduleInstanceCount() == 0);
+    CHECK(limited.store().functionCount() == 0);
+    CHECK(limited.instantiate(builder).has_value());
+    CHECK(limited.store().functionCount() == 1);
 }
 
 TEST_CASE("Store.importsClaimNoBudget")
@@ -1100,30 +1203,113 @@ GrowDecision grantAll(uint64_t /*newBytes*/)
     return GrowDecision::Grant;
 }
 
+constexpr auto KiB = uint64_t { 1 } << 10;
+constexpr auto MiB = uint64_t { 1 } << 20;
+constexpr auto GiB = uint64_t { 1 } << 30;
+
+/// Allocates on the heap, and keeps the last request.
+class RecordingAllocator final: public IMemoryAllocator
+{
+  public:
+    [[nodiscard]] std::expected<std::unique_ptr<isoline::runtime::ILinearMemory>, Refusal> allocate(
+        isoline::runtime::MemoryRequest const& request) noexcept override
+    {
+        last = request;
+        return _heap.allocate(request);
+    }
+
+    std::optional<isoline::runtime::MemoryRequest> last; ///< The last request.
+
+  private:
+    HeapMemoryAllocator _heap;
+};
+
 } // namespace
 
-TEST_CASE("Store.providedMemoryGuardTooSmallIsRefused")
+TEST_CASE("Store.refusesAShortGuard")
 {
-    auto allocator = ProvidedMemoryAllocator { 4 * PageSize, /*guardBytes=*/4'096, grantAll };
+    // Contour's layout: every memory32 of 64 KiB pages needs the 32 MiB guard, and no reach.
+    auto const capped = MemoryLayout { .reservationBytes = 32 * MiB, .guardBytes = 32 * MiB };
+    auto const refusedForItsGuard = std::unexpected { AllocationError {
+        AllocationFailure { .kind = ExternKind::Memory, .reason = Refusal::Guard } } };
+
+    auto shortGuard = ProvidedMemoryAllocator { 4 * PageSize, (32 * MiB) - (4 * KiB), grantAll };
     auto store =
-        Store { StoreLimits {}, StoreServices { .allocator = allocator, .requiredGuardBytes = PageSize } };
-    CHECK(store.addMemory(oneToFourPages())
-          == std::unexpected { AllocationError {
-              AllocationFailure { .kind = ExternKind::Memory, .reason = Refusal::Guard } } });
+        Store { StoreLimits {}, StoreServices { .allocator = shortGuard, .guardPageLayout = capped } };
+    CHECK(store.addMemory(oneToFourPages()) == refusedForItsGuard);
     CHECK(store.memoryCount() == 0);
 
     // The heap's memories have no guard at all.
     auto heap = HeapMemoryAllocator {};
-    auto guarded = Store { StoreLimits {}, StoreServices { .allocator = heap, .requiredGuardBytes = 1 } };
-    CHECK(guarded.addMemory(oneToFourPages())
-          == std::unexpected { AllocationError {
-              AllocationFailure { .kind = ExternKind::Memory, .reason = Refusal::Guard } } });
+    auto guarded = Store { StoreLimits {}, StoreServices { .allocator = heap, .guardPageLayout = capped } };
+    CHECK(guarded.addMemory(oneToFourPages()) == refusedForItsGuard);
 
     // A guard as large as required is enough.
-    auto exact = ProvidedMemoryAllocator { 4 * PageSize, PageSize, grantAll };
-    auto store2 =
-        Store { StoreLimits {}, StoreServices { .allocator = exact, .requiredGuardBytes = PageSize } };
+    auto exact = ProvidedMemoryAllocator { 4 * PageSize, 32 * MiB, grantAll };
+    auto store2 = Store { StoreLimits {}, StoreServices { .allocator = exact, .guardPageLayout = capped } };
     CHECK(store2.addMemory(oneToFourPages()).has_value());
+
+    // In explicit mode no memory needs one.
+    auto unguarded = Store { StoreLimits {}, StoreServices { .allocator = heap } };
+    CHECK(unguarded.addMemory(oneToFourPages()).has_value());
+}
+
+TEST_CASE("Store.growKeepsTheGuard")
+{
+    // A provided mapping of 64 MiB under Contour's layout: its guard is what the mapping leaves behind the
+    // bytes, and must stay 32 MiB. A grow to 32 MiB keeps it exactly; one past it is the memory breaking its
+    // contract, which the store checks (the canary's store-grow-below-the-guard case).
+    auto const capped = MemoryLayout { .reservationBytes = 32 * MiB, .guardBytes = 32 * MiB };
+    auto allocator = ProvidedMemoryAllocator { 64 * MiB, ProvidedReach { 64 * MiB }, grantAll };
+    auto store =
+        Store { StoreLimits {}, StoreServices { .allocator = allocator, .guardPageLayout = capped } };
+    auto const memory = store.addMemory(MemoryType { .limits = between(1, 1'024) });
+    REQUIRE(memory.has_value());
+    CHECK(store.growMemory(*memory, 511) == 1);
+    CHECK(store.memory(*memory).bytes().size() == 32 * MiB);
+}
+
+TEST_CASE("Store.refusesAShortReach")
+{
+    // The parity layout elides every check of a memory32, so the memory must stay inaccessible up to
+    // the reservation and its guard: 4 GiB + 32 MiB from its first byte.
+    auto const parity = MemoryLayout { .reservationBytes = 4 * GiB, .guardBytes = 32 * MiB };
+    auto const refusedForItsGuard = std::unexpected { AllocationError {
+        AllocationFailure { .kind = ExternKind::Memory, .reason = Refusal::Guard } } };
+    auto const requiredReach = (4 * GiB) + (32 * MiB);
+
+    // A guard of 32 MiB behind the bytes holds the guard, but not the reach.
+    auto guardOnly = ProvidedMemoryAllocator { 4 * PageSize, 32 * MiB, grantAll };
+    auto store =
+        Store { StoreLimits {}, StoreServices { .allocator = guardOnly, .guardPageLayout = parity } };
+    CHECK(store.addMemory(oneToFourPages()) == refusedForItsGuard);
+
+    // A provided memory reaching 4 GiB only is one guard short.
+    auto fourGiB = ProvidedMemoryAllocator { 4 * PageSize, ProvidedReach { 4 * GiB }, grantAll };
+    auto store2 = Store { StoreLimits {}, StoreServices { .allocator = fourGiB, .guardPageLayout = parity } };
+    CHECK(store2.addMemory(oneToFourPages()) == refusedForItsGuard);
+
+    // One byte short is refused, the reach itself accepted.
+    auto oneShort = ProvidedMemoryAllocator { 4 * PageSize, ProvidedReach { requiredReach - 1 }, grantAll };
+    auto store3 =
+        Store { StoreLimits {}, StoreServices { .allocator = oneShort, .guardPageLayout = parity } };
+    CHECK(store3.addMemory(oneToFourPages()) == refusedForItsGuard);
+    auto exact = ProvidedMemoryAllocator { 4 * PageSize, ProvidedReach { requiredReach }, grantAll };
+    auto store4 = Store { StoreLimits {}, StoreServices { .allocator = exact, .guardPageLayout = parity } };
+    CHECK(store4.addMemory(oneToFourPages()).has_value());
+
+    // A guard of 2^64 - 1 covers any reach: the check never wraps bytes + guard.
+    auto endless = ProvidedMemoryAllocator { 4 * PageSize, std::numeric_limits<uint64_t>::max(), grantAll };
+    auto store5 = Store { StoreLimits {}, StoreServices { .allocator = endless, .guardPageLayout = parity } };
+    CHECK(store5.addMemory(oneToFourPages()).has_value());
+
+    // The request names both, for an allocator that sizes its reservation from them.
+    auto heap = RecordingAllocator {};
+    auto recorded = Store { StoreLimits {}, StoreServices { .allocator = heap, .guardPageLayout = parity } };
+    CHECK(recorded.addMemory(oneToFourPages()) == refusedForItsGuard);
+    REQUIRE(heap.last.has_value());
+    CHECK(heap.last->requiredGuardBytes == 32 * MiB);
+    CHECK(heap.last->requiredReachBytes == requiredReach);
 }
 
 TEST_CASE("Store.providedMemoryGrowthIsTheEmbeddersCall")
@@ -1149,13 +1335,15 @@ TEST_CASE("Store.providedMemoryGrowthIsTheEmbeddersCall")
     CHECK(store.growMemory(*memory, 1) == std::unexpected { Refusal::Embedder });
     CHECK(decisions == std::vector { 2 * PageSize, 3 * PageSize });
     CHECK(store.memory(*memory).bytes().size() == 2 * PageSize);
-    CHECK(store.growthRecord() == GrowthRecord { .memory = Refusal::Embedder, .table = std::nullopt });
+    CHECK(store.growthRecord()
+          == GrowthRecord { { .memory = Refusal::Embedder, .table = std::nullopt, .sharedMaximum = {} } });
 
     // Past the type's maximum the store refuses without asking the embedder.
     CHECK(store.growMemory(*memory, 3) == std::unexpected { Refusal::TypeMaximum });
     CHECK(decisions.size() == 2);
     // The record keeps the first refusal.
-    CHECK(store.growthRecord() == GrowthRecord { .memory = Refusal::Embedder, .table = std::nullopt });
+    CHECK(store.growthRecord()
+          == GrowthRecord { { .memory = Refusal::Embedder, .table = std::nullopt, .sharedMaximum = {} } });
 }
 
 namespace
@@ -1248,7 +1436,8 @@ TEST_CASE("Store.storageRefusalsAreAttributedToTheEmbedder")
         auto const memory = growingStore.addMemory(oneToFourPages());
         REQUIRE(memory.has_value());
         CHECK(growingStore.growMemory(*memory, 1) == std::unexpected { row.growth });
-        CHECK(growingStore.growthRecord() == GrowthRecord { .memory = row.growth, .table = std::nullopt });
+        CHECK(growingStore.growthRecord()
+              == GrowthRecord { { .memory = row.growth, .table = std::nullopt, .sharedMaximum = {} } });
     }
 }
 
@@ -1346,10 +1535,12 @@ TEST_CASE("Store.growthRecordIsPerKind")
     REQUIRE(memory.has_value());
 
     CHECK(store.growTable(*table, 1, NullFunction) == std::unexpected { Refusal::Limit });
-    CHECK(store.growthRecord() == GrowthRecord { .memory = std::nullopt, .table = Refusal::Limit });
+    CHECK(store.growthRecord()
+          == GrowthRecord { { .memory = std::nullopt, .table = Refusal::Limit, .sharedMaximum = {} } });
     // A refused table.grow does not mask a later memory refusal: past its one-page buffer.
     CHECK(store.growMemory(*memory, 1) == std::unexpected { Refusal::Embedder });
-    CHECK(store.growthRecord() == GrowthRecord { .memory = Refusal::Embedder, .table = Refusal::Limit });
+    CHECK(store.growthRecord()
+          == GrowthRecord { { .memory = Refusal::Embedder, .table = Refusal::Limit, .sharedMaximum = {} } });
 }
 
 TEST_CASE("Store.secondProvidedMemoryIsRefused")
@@ -1496,7 +1687,8 @@ TEST_CASE("Store.growRefusesATailTheMemoryCannotKeep")
     {
         INFO("delta " << delta);
         CHECK(store.growMemory(*address, delta) == std::unexpected { Refusal::Guard });
-        CHECK(store.growthRecord() == GrowthRecord { .memory = Refusal::Guard, .table = std::nullopt });
+        CHECK(store.growthRecord()
+              == GrowthRecord { { .memory = Refusal::Guard, .table = std::nullopt, .sharedMaximum = {} } });
         CHECK(linear.bytes().empty());
         CHECK(linear.bytes().data() == data);
         CHECK(linear.tailBytes() == MaxAccessWidth);
@@ -1513,32 +1705,18 @@ TEST_CASE("Store.growRefusesATailTheMemoryCannotKeep")
 
 TEST_CASE("Store.memoryRequestNamesItsBounds")
 {
-    /// Allocates on the heap, and keeps the last request.
-    class RecordingAllocator final: public IMemoryAllocator
-    {
-      public:
-        [[nodiscard]] std::expected<std::unique_ptr<isoline::runtime::ILinearMemory>, Refusal> allocate(
-            isoline::runtime::MemoryRequest const& request) noexcept override
-        {
-            last = request;
-            return _heap.allocate(request);
-        }
-
-        std::optional<isoline::runtime::MemoryRequest> last; ///< The last request.
-
-      private:
-        HeapMemoryAllocator _heap;
-    };
     auto allocator = RecordingAllocator {};
     auto store = Store { StoreLimits { .maxMemoryBytes = (3 * PageSize) + 100 },
-                         StoreServices { .allocator = allocator, .requiredGuardBytes = 0 } };
+                         StoreServices { .allocator = allocator } };
 
     // Bounded by its type's maximum.
     REQUIRE(store.addMemory(MemoryType { .limits = between(1, 2) }).has_value());
     REQUIRE(allocator.last.has_value());
     CHECK(allocator.last->initialBytes == PageSize);
     CHECK(allocator.last->maximumBytes == 2 * PageSize);
+    // Explicit mode requires neither a guard nor a reach.
     CHECK(allocator.last->requiredGuardBytes == 0);
+    CHECK(allocator.last->requiredReachBytes == 0);
     CHECK(allocator.last->requiredTailBytes == 0);
 
     // Bounded by the store's limit, rounded down to whole pages.
@@ -1559,7 +1737,8 @@ TEST_CASE("Store.refusalScopeRestoresTheOuterRecord")
     auto const table =
         store.addTable(TableType { .element = FuncRef, .limits = between(1, 2) }, NullFunction);
     REQUIRE(table.has_value());
-    auto const outerRecord = GrowthRecord { .memory = std::nullopt, .table = Refusal::Limit };
+    auto const outerRecord =
+        GrowthRecord { { .memory = std::nullopt, .table = Refusal::Limit, .sharedMaximum = {} } };
 
     SECTION("the outer record survives a nested refusal")
     {
@@ -1568,7 +1747,9 @@ TEST_CASE("Store.refusalScopeRestoresTheOuterRecord")
             auto const inner = RefusalScope { store };
             CHECK(store.growthRecord() == GrowthRecord {});
             CHECK(store.growTable(*table, 5, NullFunction) == std::unexpected { Refusal::TypeMaximum });
-            CHECK(inner.record() == GrowthRecord { .memory = std::nullopt, .table = Refusal::TypeMaximum });
+            CHECK(inner.record()
+                  == GrowthRecord {
+                      { .memory = std::nullopt, .table = Refusal::TypeMaximum, .sharedMaximum = {} } });
         }
         CHECK(store.growthRecord() == outerRecord);
     }
@@ -1675,7 +1856,7 @@ TEST_CASE("Store.sharedInvocationRestoresTheRecord", "[memory]")
     REQUIRE(memory.has_value());
     CHECK(store.growMemory(*memory, 1) == std::unexpected { Refusal::Limit });
     auto const before = store.growthRecord();
-    REQUIRE(before == GrowthRecord { .memory = Refusal::Limit, .table = {} });
+    REQUIRE(before == GrowthRecord { { .memory = Refusal::Limit, .table = {}, .sharedMaximum = {} } });
     {
         auto const held = SharedInvocationScope { store };
         CHECK(store.isInvocationHeld());
@@ -1690,47 +1871,52 @@ TEST_CASE("Store.sharedInvocationRestoresTheRecord", "[memory]")
 namespace
 {
 
-/// The dispatch row of @p address in @p view, as generated code finds it: chunk, then row in the chunk.
-FunctionDispatch const& dispatchRowOf(DispatchView const& view, FuncAddr address)
+/// The dispatch row of @p address in @p store, as generated code finds it: rows + address.
+FunctionDispatch const& dispatchRowOf(Store const& store, FuncAddr address)
 {
-    REQUIRE(address < view.rows);
-    return view.chunks[address / DispatchChunkRows][address % DispatchChunkRows];
+    REQUIRE(store.dispatchRows() != nullptr);
+    REQUIRE(address < store.functionCount());
+    return store.dispatchRows()[address];
 }
 
 } // namespace
 
 TEST_CASE("Store.dispatchRowsAreStable")
 {
-    // Every function added gets a dispatch row with its TypeId and no code; adding more, across
-    // chunk boundaries, moves no row, and the view at its fixed address counts every one.
+    // Every function added, host or module, gets a dispatch row with its TypeId, its own function address and
+    // no code; adding more, across many pages, moves no row: the rows stay where the store was made with
+    // them.
     auto allocator = HeapMemoryAllocator {};
     auto store = Store { StoreLimits {},
-                         StoreServices { .allocator = allocator, .dispatchRows = DispatchRows::Kept } };
-    auto const& view = store.dispatchView();
-    CHECK(view.rows == 0);
+                         StoreServices { .allocator = allocator, .dispatchRows = keptDispatchRows() } };
+    auto const* const rows = store.dispatchRows();
+    REQUIRE(rows != nullptr);
+    CHECK(store.dispatchCapacity() == StoreLimits {}.maxFunctionInstances);
     auto const nullary = store.internType(FuncType {});
     auto const unary = store.internType(FuncType { .params = { isoline::binary::I32 }, .results = {} });
     auto const host = store.addHostFunction(FuncType {}, isoline::runtime::makeHostFunction(NoHost));
     REQUIRE(host.has_value());
     constexpr auto Count = uint32_t { 10'000 };
+    REQUIRE(store.reserveFunctions(Count - 1).has_value());
     auto addresses = std::vector<FuncAddr> { *host };
-    auto rows = std::vector<FunctionDispatch const*> { &dispatchRowOf(view, *host) };
+    auto pointers = std::vector<FunctionDispatch const*> { &dispatchRowOf(store, *host) };
     for (auto const index: std::views::iota(uint32_t { 1 }, Count))
     {
         auto const address = store.addModuleFunction(index % 2 == 0 ? nullary : unary, 0, index);
         addresses.push_back(address);
-        rows.push_back(&dispatchRowOf(view, address));
+        pointers.push_back(&dispatchRowOf(store, address));
     }
-    REQUIRE(&store.dispatchView() == &view);
-    CHECK(view.rows == Count);
-    CHECK(view.rows == store.functionCount());
+    CHECK(store.dispatchRows() == rows);
+    CHECK(store.functionCount() == Count);
     for (auto const index: std::views::iota(std::size_t { 0 }, addresses.size()))
     {
         auto const address = addresses[index];
         INFO("function " << address);
-        auto const& current = dispatchRowOf(view, address);
-        REQUIRE(&current == rows[index]);
+        auto const& current = dispatchRowOf(store, address);
+        REQUIRE(&current == pointers[index]);
+        REQUIRE(&current == rows + address);
         CHECK(current.typeId == store.function(address).typeId);
+        CHECK(current.address == address);
         CHECK(current.code == nullptr);
         CHECK(current.context == nullptr);
     }
@@ -1741,35 +1927,68 @@ TEST_CASE("Store.bindDispatchWritesTheModuleFunctionsRow")
     // An executor binds a module function's code and context; no other row changes.
     auto allocator = HeapMemoryAllocator {};
     auto store = Store { StoreLimits {},
-                         StoreServices { .allocator = allocator, .dispatchRows = DispatchRows::Kept } };
+                         StoreServices { .allocator = allocator, .dispatchRows = keptDispatchRows() } };
     auto const typeId = store.internType(FuncType {});
+    REQUIRE(store.reserveFunctions(2).has_value());
     auto const first = store.addModuleFunction(typeId, 0, 0);
     auto const second = store.addModuleFunction(typeId, 0, 1);
     auto const code = std::array<std::byte, 2> {};
     auto const context = 7;
-    store.bindDispatch(second, 0, &code, &context);
-    auto const& view = store.dispatchView();
-    CHECK(dispatchRowOf(view, second).code == &code);
-    CHECK(dispatchRowOf(view, second).context == &context);
-    CHECK(dispatchRowOf(view, second).typeId == typeId);
-    CHECK(dispatchRowOf(view, first).code == nullptr);
-    CHECK(dispatchRowOf(view, first).context == nullptr);
+    store.bindDispatch(
+        second, 0, DispatchTargets { .code = &code, .tailCode = &code[1], .context = &context });
+    CHECK(dispatchRowOf(store, second).code == &code);
+    CHECK(dispatchRowOf(store, second).tailCode == &code[1]);
+    CHECK(dispatchRowOf(store, second).context == &context);
+    CHECK(dispatchRowOf(store, second).typeId == typeId);
+    CHECK(dispatchRowOf(store, second).address == second);
+    CHECK(dispatchRowOf(store, first).code == nullptr);
+    CHECK(dispatchRowOf(store, first).context == nullptr);
 }
 
 TEST_CASE("Store.dispatchRowsOnlyWhenKept")
 {
-    // A store that omits the rows, as the interpreters' do, allocates none as functions are added: its
-    // view stays empty. One that keeps them has a row per function.
+    // A store made without rows, as the interpreters' are, has none however many functions it adds; one made
+    // with them has a row per function, within their capacity.
     auto allocator = HeapMemoryAllocator {};
     auto const rows = GENERATE(DispatchRows::Omitted, DispatchRows::Kept);
-    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator, .dispatchRows = rows } };
+    auto store = Store { StoreLimits {},
+                         StoreServices { .allocator = allocator,
+                                         .dispatchRows = isoline::runtime::testing::dispatchRowsOf(rows) } };
     auto const typeId = store.internType(FuncType {});
-    for (auto const index: std::views::iota(uint32_t { 0 }, DispatchChunkRows + 1))
+    constexpr auto Functions = uint32_t { 5'000 };
+    REQUIRE(store.reserveFunctions(Functions).has_value());
+    for (auto const index: std::views::iota(uint32_t { 0 }, Functions))
         std::ignore = store.addModuleFunction(typeId, 0, index);
-    auto const& view = store.dispatchView();
     INFO("rows kept: " << (rows == DispatchRows::Kept));
-    CHECK(view.rows == (rows == DispatchRows::Kept ? DispatchChunkRows + 1 : 0));
-    CHECK((view.chunks == nullptr) == (rows == DispatchRows::Omitted));
+    CHECK((store.dispatchRows() == nullptr) == (rows == DispatchRows::Omitted));
+    CHECK(store.dispatchCapacity() == (rows == DispatchRows::Kept ? StoreLimits {}.maxFunctionInstances : 0));
+}
+
+TEST_CASE("Store.functionsPastTheLimitAreRefused")
+{
+    // maxFunctionInstances caps the host functions and every instance's together, in a store with rows or
+    // without: reserving past what is left is refused Functions and adds nothing.
+    auto allocator = HeapMemoryAllocator {};
+    auto const rows = GENERATE(DispatchRows::Omitted, DispatchRows::Kept);
+    INFO("rows kept: " << (rows == DispatchRows::Kept));
+    auto store =
+        Store { StoreLimits { .maxFunctionInstances = 3 },
+                StoreServices { .allocator = allocator,
+                                .dispatchRows = isoline::runtime::testing::dispatchRowsOf(rows, 3) } };
+    auto const typeId = store.internType(FuncType {});
+    CHECK(store.reserveFunctions(4)
+          == std::unexpected { AllocationError { LimitExceeded { Limit::Functions } } });
+    auto const host = store.addHostFunction(FuncType {}, isoline::runtime::makeHostFunction(NoHost));
+    REQUIRE(host.has_value());
+    REQUIRE(store.reserveFunctions(2).has_value());
+    std::ignore = store.addModuleFunction(typeId, 0, 0);
+    std::ignore = store.addModuleFunction(typeId, 0, 1);
+    CHECK(store.used(Limit::Functions) == 3);
+    CHECK(store.reserveFunctions(1)
+          == std::unexpected { AllocationError { LimitExceeded { Limit::Functions } } });
+    CHECK(store.addHostFunction(FuncType {}, isoline::runtime::makeHostFunction(NoHost))
+          == std::unexpected { AllocationError { LimitExceeded { Limit::Functions } } });
+    CHECK(store.functionCount() == 3);
 }
 
 TEST_CASE("Store.heapAndCollectorFromServices")
@@ -1846,6 +2065,20 @@ TEST_CASE("Contract.Store.hostRootsWithinTheSlotBits", "[.contract]")
     FAIL("SURVIVED: a host root limit past a handle's slot bits");
 }
 
+TEST_CASE("Contract.Store.sharedMemoryHasNoSpan", "[.contract]")
+{
+    // A shared memory's bytes are reached through its primitives only (D5): bytes() would hand out a span
+    // other agents write meanwhile.
+    isoline::runtime::testing::endAtContractViolation();
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    auto const address = store.addMemory(isoline::binary::MemoryType {
+        .limits = { .min = 1, .max = 1 }, .sharing = isoline::binary::Sharing::Shared });
+    REQUIRE(address.has_value());
+    std::ignore = store.memory(*address).bytes();
+    FAIL("SURVIVED: a span of a shared memory's bytes");
+}
+
 TEST_CASE("Contract.Store.addGlobalOfItsOwnKind", "[.contract]")
 {
     isoline::runtime::testing::endAtContractViolation();
@@ -1870,6 +2103,20 @@ TEST_CASE("Contract.Store.internRecursionGroupInGroupForm", "[.contract]")
                                 .results = {} } } };
     std::ignore = store.internRecursionGroup(group);
     FAIL("SURVIVED: a group naming a type the store does not hold");
+}
+
+TEST_CASE("Contract.Store.guardPageLayoutIsWellFormed", "[.contract]")
+{
+    // A guard larger than MaximumGuardBytes is no layout the code can rely on: the store refuses to be made
+    // with it.
+    isoline::runtime::testing::endAtContractViolation();
+    auto allocator = HeapMemoryAllocator {};
+    auto const layout =
+        isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 1 } << 20,
+                                         .guardBytes = isoline::runtime::MaximumGuardBytes + 1 };
+    [[maybe_unused]] auto const store =
+        Store { StoreLimits {}, StoreServices { .allocator = allocator, .guardPageLayout = layout } };
+    FAIL("SURVIVED: a store made with a guard past MaximumGuardBytes");
 }
 
 TEST_CASE("Contract.Store.grownMemoryKeepsItsTail", "[.contract]")
@@ -1980,11 +2227,11 @@ TEST_CASE("Contract.Store.bindOnlyModuleFunctions", "[.contract]")
     isoline::runtime::testing::endAtContractViolation();
     auto allocator = HeapMemoryAllocator {};
     auto store = Store { StoreLimits {},
-                         StoreServices { .allocator = allocator, .dispatchRows = DispatchRows::Kept } };
+                         StoreServices { .allocator = allocator, .dispatchRows = keptDispatchRows() } };
     auto const host = store.addHostFunction(FuncType {}, isoline::runtime::makeHostFunction(NoHost));
     REQUIRE(host.has_value());
     auto const code = 1;
-    store.bindDispatch(*host, 0, &code, nullptr);
+    store.bindDispatch(*host, 0, DispatchTargets { .code = &code, .context = nullptr });
     FAIL("SURVIVED: a host function's dispatch row bound to code");
 }
 
@@ -1993,9 +2240,9 @@ TEST_CASE("Contract.Store.bindOnlyExistingFunctions", "[.contract]")
     isoline::runtime::testing::endAtContractViolation();
     auto allocator = HeapMemoryAllocator {};
     auto store = Store { StoreLimits {},
-                         StoreServices { .allocator = allocator, .dispatchRows = DispatchRows::Kept } };
+                         StoreServices { .allocator = allocator, .dispatchRows = keptDispatchRows() } };
     auto const code = 1;
-    store.bindDispatch(0, 0, &code, nullptr);
+    store.bindDispatch(0, 0, DispatchTargets { .code = &code, .context = nullptr });
     FAIL("SURVIVED: a dispatch row bound past the last function");
 }
 
@@ -2006,10 +2253,11 @@ TEST_CASE("Contract.Store.bindOnlyTheInstancesOwnFunctions", "[.contract]")
     isoline::runtime::testing::endAtContractViolation();
     auto allocator = HeapMemoryAllocator {};
     auto store = Store { StoreLimits {},
-                         StoreServices { .allocator = allocator, .dispatchRows = DispatchRows::Kept } };
+                         StoreServices { .allocator = allocator, .dispatchRows = keptDispatchRows() } };
+    REQUIRE(store.reserveFunctions(1).has_value());
     auto const imported = store.addModuleFunction(store.internType(FuncType {}), 0, 0);
     auto const code = 1;
-    store.bindDispatch(imported, 1, &code, nullptr);
+    store.bindDispatch(imported, 1, DispatchTargets { .code = &code, .context = nullptr });
     FAIL("SURVIVED: an instance bound a function another instance defines");
 }
 
@@ -2021,7 +2269,7 @@ TEST_CASE("Contract.Store.bindOnlyWhereRowsAreKept", "[.contract]")
     auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
     auto const function = store.addModuleFunction(store.internType(FuncType {}), 0, 0);
     auto const code = 1;
-    store.bindDispatch(function, 0, &code, nullptr);
+    store.bindDispatch(function, 0, DispatchTargets { .code = &code, .context = nullptr });
     FAIL("SURVIVED: a dispatch row bound on a store that omits them");
 }
 
@@ -2767,8 +3015,8 @@ TEST_CASE("Store.globalsTablesSegmentsAreRoots")
     allocateGarbage(store, 8);
     CHECK(store.completedCollections() >= 8);
     CHECK(markOf(store, std::get<Ref>(store.global(global).value())) == 1);
-    CHECK(markOf(store, store.table(*anyTable).elements()[0]) == 2);
-    auto const kept = store.table(*externTable).elements()[0];
+    CHECK(markOf(store, isoline::runtime::testing::elementsOf(store.table(*anyTable))[0]) == 2);
+    auto const kept = isoline::runtime::testing::elementsOf(store.table(*externTable))[0];
     CHECK(kept.heap.kind == isoline::binary::AbstractHeapType::Extern);
     CHECK(markOf(store, kept) == 3);
     REQUIRE(store.isLiveException(exception));
@@ -2834,7 +3082,7 @@ TEST_CASE("Store.noCollectionUnderHostFunctionUntilHandles")
     auto& store = allocating.store;
     auto const before = store.completedCollections();
     {
-        auto const host = isoline::runtime::HostCallScope { store };
+        auto const host = isoline::runtime::HostCallScope { store, isoline::runtime::HostOrigin::Embedder };
         auto const held = markedStruct(store, 8);
         REQUIRE(store.collect(isoline::garbagecollection::CollectionCause::HostRequest).has_value());
         allocateGarbage(store, 2);
@@ -2916,7 +3164,7 @@ TEST_CASE("Store.instanceCallableAfterInterruptedCollection")
     CHECK_FALSE(store.isCollectionPaused());
     CHECK(store.completedCollections() == 1);
     CHECK(markOf(store, std::get<Ref>(store.global(global).value())) == 1);
-    auto const elements = store.table(*table).elements();
+    auto const elements = isoline::runtime::testing::elementsOf(store.table(*table));
     CHECK(markOf(store, elements.front()) == 2);
     CHECK(markOf(store, elements.back()) == 2);
     CHECK(elements.front().address == elements.back().address);

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-// ProcessRunner::run() on Windows: CreateProcessW, standard input from NUL, each output to a file, and a
-// deadline past which the process is terminated.
-#include <algorithm>
+// ProcessRunner::run() on Windows: CreateProcessW, standard input from NUL, each output to a file, and the
+// process judged by its CPU time (GetProcessTimes) and the wall time (KillRule), terminated once its rule
+// says.
+#include <bit>
 #include <chrono>
 #include <cstdint>
 #include <expected>
@@ -26,8 +27,36 @@ namespace
     /// The first NTSTATUS error status (severity "error"): a process that ends with one ended abnormally,
     /// by an unhandled exception or a fail-fast.
     constexpr auto ErrorStatusBase = DWORD { 0xC000'0000 };
-    /// The status the runner ends a process with at its deadline.
+    /// The status the runner ends a process with once its rule says.
     constexpr auto KilledStatus = UINT { 0xC000'013A };
+    /// How long the runner waits for a process between two looks at its clocks.
+    constexpr auto LookEvery = DWORD { 10 };
+    /// The FILETIME unit: 100 ns.
+    constexpr auto NanosecondsPerFileTimeUnit = uint64_t { 100 };
+
+    /// @p time, a count of 100 ns units in two halves, as one number.
+    [[nodiscard]] constexpr uint64_t unitsOf(FILETIME const& time) noexcept
+    {
+        return (uint64_t { time.dwHighDateTime } << 32U) | time.dwLowDateTime;
+    }
+
+    /// The system's accounting of a process's CPU time: GetProcessTimes() of its handle, kernel and user.
+    class SystemChildCpuClock final: public IChildCpuClock
+    {
+      public:
+        [[nodiscard]] std::optional<std::chrono::nanoseconds> cpuTimeOf(
+            ChildProcess child) const noexcept override
+        {
+            auto creation = FILETIME {};
+            auto exit = FILETIME {};
+            auto kernel = FILETIME {};
+            auto user = FILETIME {};
+            if (GetProcessTimes(std::bit_cast<HANDLE>(child.native), &creation, &exit, &kernel, &user) == 0)
+                return std::nullopt;
+            return std::chrono::nanoseconds { static_cast<std::chrono::nanoseconds::rep>(
+                (unitsOf(kernel) + unitsOf(user)) * NanosecondsPerFileTimeUnit) };
+        }
+    };
 
     /// A handle, closed with its scope.
     class Handle
@@ -108,11 +137,14 @@ namespace
                            FILE_ATTRIBUTE_NORMAL,
                            nullptr);
     }
-    /// Starts @p program with its standard handles, and waits for it until @p timeout, terminating it then.
+    /// Starts @p program with its standard handles, and waits for it to end, terminating it once @p rule
+    /// says, judged against its CPU time and the wall time since @p started.
     /// @return Its exit status, or why it gave no result.
     [[nodiscard]] std::expected<DWORD, ProcessError> runToItsEnd(std::filesystem::path const& program,
                                                                  std::span<std::string const> arguments,
-                                                                 std::chrono::milliseconds timeout,
+                                                                 KillRule const& rule,
+                                                                 ProcessClocks clocks,
+                                                                 core::SteadyTimePoint started,
                                                                  Handle const& input,
                                                                  Handle const& output,
                                                                  Handle const& error)
@@ -144,15 +176,22 @@ namespace
                 .detail = std::format("cannot run {}: error {}", program.string(), GetLastError()) } };
         auto const processHandle = Handle { process.hProcess };
         auto const threadHandle = Handle { process.hThread };
-        auto const milliseconds = static_cast<DWORD>(std::min<std::chrono::milliseconds::rep>(
-            timeout.count(), std::chrono::milliseconds::rep { INFINITE - 1 }));
-        if (WaitForSingleObject(processHandle.get(), milliseconds) == WAIT_TIMEOUT)
+        auto const child = ChildProcess { .native = std::bit_cast<std::intptr_t>(processHandle.get()) };
+        auto childJudge = ChildJudge { rule };
+        while (WaitForSingleObject(processHandle.get(), LookEvery) == WAIT_TIMEOUT)
         {
+            auto const verdict = childJudge.look(
+                clocks.cpu.cpuTimeOf(child),
+                std::chrono::duration_cast<std::chrono::nanoseconds>(clocks.wall.now() - started));
+            if (verdict == KillVerdict::KeepRunning)
+                continue;
+            // A process that ended since the wait above is reported by its exit status, not as killed.
+            if (WaitForSingleObject(processHandle.get(), 0) == WAIT_OBJECT_0)
+                break;
             TerminateProcess(processHandle.get(), KilledStatus);
             WaitForSingleObject(processHandle.get(), INFINITE);
-            return std::unexpected { ProcessError {
-                .kind = ProcessErrorKind::TimedOut,
-                .detail = std::format("{} ran past its deadline and was killed", program.string()) } };
+            return std::unexpected { ProcessError { .kind = ProcessErrorKind::TimedOut,
+                                                    .detail = killDetail(program, verdict, childJudge) } };
         }
         auto exitCode = DWORD { 0 };
         GetExitCodeProcess(processHandle.get(), &exitCode);
@@ -160,10 +199,22 @@ namespace
     }
 } // namespace
 
+IChildCpuClock const& systemChildCpuClock() noexcept
+{
+    static auto const clock = SystemChildCpuClock {};
+    return clock;
+}
+
+ChildProcess thisProcess() noexcept
+{
+    return ChildProcess { .native = std::bit_cast<std::intptr_t>(GetCurrentProcess()) };
+}
+
 std::expected<ProcessResult, ProcessError> ProcessRunner::run(std::filesystem::path const& program,
                                                               std::span<std::string const> arguments,
                                                               std::chrono::milliseconds timeout)
 {
+    auto const started = _wallClock->now();
     auto const stem = _scratchDirectory / std::format("process-{}-{}", GetCurrentProcessId(), _runs++);
     auto const outputPath = std::filesystem::path { stem.wstring() + L".out" };
     auto const errorPath = std::filesystem::path { stem.wstring() + L".err" };
@@ -181,7 +232,14 @@ std::expected<ProcessResult, ProcessError> ProcessRunner::run(std::filesystem::p
 
         if (!failure)
         {
-            if (auto const ran = runToItsEnd(program, arguments, timeout, input, output, error))
+            if (auto const ran = runToItsEnd(program,
+                                             arguments,
+                                             killRuleFor(timeout, _killPolicy),
+                                             ProcessClocks { .cpu = *_cpuClock, .wall = *_wallClock },
+                                             started,
+                                             input,
+                                             output,
+                                             error))
                 exitCode = *ran;
             else
                 failure = ran.error();

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <array>
 #include <expected>
 #include <optional>
 #include <span>
@@ -11,6 +12,7 @@
 #include <isoline/api/ExecutionEngines.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 
 namespace isoline::spectest
 {
@@ -23,8 +25,11 @@ struct SpecEngine
         api::engines::rowOf(runtime::ExecutionEngine::Reference);     ///< Never null.
     interpreter::Dispatch dispatch = interpreter::bestDispatch();     ///< The reference ignores it.
     runtime::ExecutionMode mode = runtime::ExecutionMode::Production; ///< The execution mode.
+    /// The published layout (runtime::MemoryLayoutTable) the compiled engine's code leaves its bounds checks
+    /// to guard pages of; none for explicit checks, which every other engine makes.
+    std::optional<runtime::LayoutRow> guardPages {};
 
-    /// Two engines are equal when row, dispatch and mode are.
+    /// Two engines are equal when row, dispatch, mode and bounds are.
     bool operator==(SpecEngine const&) const = default;
 };
 
@@ -44,16 +49,38 @@ struct RunOptions
 
 /// Reads the options of a command line: `--features <wasm2|wasm3|all>[,-name…]` (featuresNamed()), required,
 /// then `--engine <name>` (an api::engines row; reference unless named), for the interpreter only,
-/// `--dispatch <name>` (a interpreter::dispatchNamed() name; this build's fastest unless named), and
-/// `--mode <production|deterministic>` (production unless named), each at most once, in any order.
+/// `--dispatch <name>` (a interpreter::dispatchNamed() name; this build's fastest unless named),
+/// `--mode <production|deterministic>` (production unless named), and for the compiled engine only
+/// `--bounds <explicit|guard-parity|guard-capped>` (boundsNamed(); explicit unless named), each at most once,
+/// in any order.
 /// @param arguments The arguments after the directory and the expected skips.
 /// @return The options, or why the command line names none: an unknown or repeated option, a value no
-///         table names, a dispatch for an engine that lowers nothing, or one this build did not compile.
+///         table names, a dispatch for an engine that lowers nothing, or one this build did not compile, or
+///         guard pages for an engine that compiles nothing.
 [[nodiscard]] std::expected<RunOptions, std::string> parseOptions(std::span<char const* const> arguments);
 
 /// The execution mode named @p name: production or deterministic.
 /// @param name A name.
 /// @return The mode, or nothing when no mode has that name.
 [[nodiscard]] std::optional<runtime::ExecutionMode> modeNamed(std::string_view name) noexcept;
+
+/// How a run's compiled code bounds-checks, as a command line names it.
+struct BoundsName
+{
+    std::optional<runtime::LayoutRow> guardPages; ///< The published layout of guard pages; none for explicit.
+    std::string_view name;                        ///< Its name.
+};
+
+/// Every bounds mode a run may name: explicit checks, and guard pages of each published layout.
+inline constexpr auto BoundsNames = std::to_array<BoundsName>({
+    { .guardPages = std::nullopt, .name = "explicit" },
+    { .guardPages = runtime::LayoutRow::WasmtimeParity, .name = "guard-parity" },
+    { .guardPages = runtime::LayoutRow::Capped, .name = "guard-capped" },
+});
+
+/// The bounds mode named @p name (BoundsNames).
+/// @param name A name.
+/// @return Its row, or nothing when no bounds mode has that name.
+[[nodiscard]] BoundsName const* boundsNamed(std::string_view name) noexcept;
 
 } // namespace isoline::spectest

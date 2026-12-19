@@ -71,15 +71,23 @@ TEST_CASE("Features.namesAreWasmToolsFlags")
 
 TEST_CASE("Features.p11Support")
 {
-    // P11 implements what WASI 0.3.2 adopted bar concurrency, decodes async, and refuses the rest.
+    // P11 implements what WASI 0.3.2 adopted bar concurrency and refuses the rest; P12 implements
+    // fixed-length lists, 64-bit memories and the asynchronous half: async, its stackful form, threading, the
+    // more async built-ins and forward (D16).
     for (auto const& row: ComponentFeatureTable)
     {
         auto const expected = [&] {
             switch (row.feature)
             {
                 case ComponentFeature::Map:
-                case ComponentFeature::Implements: return Implementation::Implemented;
-                case ComponentFeature::Async: return Implementation::Decoded;
+                case ComponentFeature::Implements:
+                case ComponentFeature::FixedLengthLists:
+                case ComponentFeature::Memory64:
+                case ComponentFeature::Async:
+                case ComponentFeature::StackfulAsync:
+                case ComponentFeature::Threading:
+                case ComponentFeature::MoreAsyncBuiltins:
+                case ComponentFeature::Forward: return Implementation::Implemented;
                 default: return Implementation::Refused;
             }
         }();
@@ -93,10 +101,12 @@ TEST_CASE("Features.p11Support")
 TEST_CASE("Features.admission")
 {
     auto const wasi = ComponentFeatureSet::wasi03();
-    // Decoded: the decoder admits async, the validator does not.
+    // Implemented: both admit it, when the set enables it; an embedder's set validates async (P12).
     CHECK(decodeAdmits(wasi, ComponentFeature::Async));
-    CHECK_FALSE(validationAdmits(wasi, ComponentFeature::Async));
-    // Implemented: both admit it, when the set enables it.
+    CHECK(validationAdmits(wasi, ComponentFeature::Async));
+    CHECK_FALSE(validationAdmits(ComponentFeatureSet::defaults(), ComponentFeature::Async));
+    CHECK_FALSE(validationAdmits(wasi, ComponentFeature::StackfulAsync));
+    CHECK(validationAdmits(wasi.with(ComponentFeature::StackfulAsync), ComponentFeature::StackfulAsync));
     CHECK(decodeAdmits(wasi, ComponentFeature::Map));
     CHECK(validationAdmits(wasi, ComponentFeature::Map));
     CHECK_FALSE(decodeAdmits(ComponentFeatureSet::defaults(), ComponentFeature::Map));

@@ -146,7 +146,7 @@ constexpr auto ContourFeatureNames = std::to_array<ContourFeatureName>({
     { .contourName = "reference-types", .side = IsolineSide::Switch, .feature = Feature::ReferenceTypes },
     { .contourName = "gc", .side = IsolineSide::Switch, .feature = Feature::GarbageCollection },
     { .contourName = "exceptions", .side = IsolineSide::Switch, .feature = Feature::ExceptionHandling },
-    { .contourName = "threads", .side = IsolineSide::Absent }, // no shared memory
+    { .contourName = "threads", .side = IsolineSide::Switch, .feature = Feature::Threads },
     { .contourName = "memory64", .side = IsolineSide::Switch, .feature = Feature::Memory64 },
     { .contourName = "multi-memory", .side = IsolineSide::Switch, .feature = Feature::MultiMemory },
     { .contourName = "tail-call", .side = IsolineSide::Switch, .feature = Feature::TailCall },
@@ -905,9 +905,10 @@ TEST_CASE("ContourClock.renderShowsTime")
             == std::format("memory allocation of {} bytes failed\n"
                            "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n",
                            tabs * RustTabBytes));
-        // The adapter opened the three standard streams, and Rust read the environment (for RUST_BACKTRACE)
-        // once.
-        CHECK(run.wasi->openStreams() == 3);
+        // The adapter opened the three standard streams, which its tables held until the lockdown closed them
+        // (D13), and Rust read the environment (for RUST_BACKTRACE) once.
+        CHECK(run.wasi->capture().streamsOpened == 3);
+        CHECK(run.wasi->openStreams() == 0);
         CHECK(run.wasi->capture().environmentReads == 1);
         CHECK(run.wasi->capture().standardOutput.empty());
         CHECK(run.store.isLockedDown());
@@ -1194,7 +1195,7 @@ TEST_CASE("Wasi02Subset.outputStreamsCapture")
     auto standardError = run.open<OutputStream>("wasi:cli/stderr@0.2.12", "get-stderr");
     CHECK(run.wasi->openStreams() == 2);
     auto const borrow = [&](Own<OutputStream> const& own) {
-        auto lent = hostBorrow<OutputStream>(run.store, run.wasi->resources(), own.rep());
+        auto lent = hostBorrow<OutputStream>(run.store, run.wasi->resources(), own.hostRep());
         REQUIRE(lent.has_value());
         return *lent;
     };
@@ -1210,7 +1211,7 @@ TEST_CASE("Wasi02Subset.outputStreamsCapture")
     CHECK(run.wasi->capture().standardError == textBytes("err"));
 
     // A dropped stream is destroyed, and is closed to a borrow that outlived it.
-    auto const rep = standardError.rep();
+    auto const rep = standardError.hostRep();
     REQUIRE(isoline::component::api::typed::drop(run.store, standardError).has_value());
     CHECK(run.wasi->openStreams() == 1);
     auto stale = hostBorrow<OutputStream>(run.store, run.wasi->resources(), rep);
@@ -1281,7 +1282,7 @@ TEST_CASE("Wasi02Subset.writesKeepToTheirLimits")
         Streams,
         row.isBlocking ? "[method]output-stream.blocking-write-and-flush" : "[method]output-stream.write");
     auto stream = run.open<OutputStream>("wasi:cli/stdout@0.2.12", "get-stdout");
-    auto lent = hostBorrow<OutputStream>(run.store, run.wasi->resources(), stream.rep());
+    auto lent = hostBorrow<OutputStream>(run.store, run.wasi->resources(), stream.hostRep());
     REQUIRE(lent.has_value());
     if (row.isPermitted)
         REQUIRE(valueOf(checkWrite(*lent)).has_value());

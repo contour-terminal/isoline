@@ -161,7 +161,7 @@ by the name at its invocation, so a macro invoked through another macro is not s
 | `src/isoline/**/*.cpp`, tests and `testing/` directories left out | a `Require(` or `Guarantee(` beyond the file's throwing-site rows, fewer than they count, or a row whose file is gone or no longer defines its function (the name before a parameter list a definition's tail follows, not a call) | use `ISOLINE_PRECONDITION`/`ISOLINE_INVARIANT` in a `noexcept` function, or add a row |
 
 Comments are never code, and literals are blanked for every pattern but an `#include`. On success the lint
-prints how many `Require()`s the installed headers keep (81, the component layer's among them). They are
+prints how many `Require()`s the installed headers keep (127, the component layer's among them). They are
 inline header code, where a contract would be evaluated under the consumer's semantic, so they stay `Require()`.
 
 ### Declaration contracts
@@ -286,21 +286,33 @@ throwing interface (not declared `noexcept`, a lambda or a virtual override amon
 calls may not throw). The rows were made by spelling every check as a contract and building the native
 lane, whose `static_assert` names each site in a function that may throw.
 
-Twenty-two checks, in eighteen functions, are contracts. The entry checks: `Engine::Engine`'s three and
+Forty-nine checks, in thirty-five functions, are contracts. The entry checks: `Engine::Engine`'s three and
 `ThreadPreparation`'s constructor (`api/Engine.cpp`), `StoreLink::owner()`, `Function::type()` and
 `Tag::type()` (`api/Extern.cpp`), `Store::define()` (`api/Store.cpp`), `sectionWriterOf()`'s two, that its
 anchor is neither `BeforeFirst` nor past `LastSectionAnchor` (`binary/Encoder.cpp`), `storeValue()` and
 `loadValue()`'s slot counts (`interpreter/SlotCodec.cpp`), `callHostFunction()`'s host function
 (`runtime/HostCall.cpp`), `CountingArena::release()` (`runtime/CountingArena.cpp`),
 `Store::releaseTrailing()` and `InvocationScope`'s constructor (`runtime/Store.cpp`), and
-`Natural::bitWidth()` (`text/FloatLiteral.cpp`). The others: `Store::call()`'s refusal naming a mismatch
+`Natural::bitWidth()` (`text/FloatLiteral.cpp`), `requireReservationSize()`'s two, `requirePageRange()`'s three and
+`requireWholeReservation()` (`platform/VirtualMemory.cpp`), `SystemVirtualMemory`'s constructor of a decommit row
+(`platform/VirtualMemoryPosix.cpp`, `platform/VirtualMemoryWindows.cpp`, one per build), `requireJitMapping()` and
+`requireJitThreadToggle()` (`platform/JitMemory.cpp`), and the instruction cache's constructor, that it has its cache
+maintenance (`platform/InstructionCache.cpp`), and `storeFaultAtomicityOf()`'s architecture, `strategyRuleFor()`,
+`boundsStrategyFor()` and `memoryRequirementsFor()`, that a guard-page layout is well-formed, `requireAccessSize()`'s,
+which the first two call, that an access's size is a power of two of at most 16 bytes, and `layoutOf()`'s three
+(`runtime/MemoryLayout.cpp`), and `ReservedMemoryAllocator`'s constructor, that its layout is well-formed
+(`runtime/ReservedMemoryAllocator.cpp`). The others: `Store::call()`'s refusal naming a mismatch
 (`api/Store.cpp`), `throwReferenceFrom()`'s exnref (`interpreter/Interpreter.cpp`), `callHostFunction()`'s
-argument and result counts (`runtime/HostCall.cpp`) and `addressOf()`'s value (`runtime/Instantiate.cpp`);
+argument and result counts (`runtime/HostCall.cpp`), `addressOf()`'s value (`runtime/Instantiate.cpp`),
+`JitWriteScope`'s destructor, that it ends on the thread that opened it (`platform/JitMemory.cpp`) and `commit()`'s,
+that a refused commit is undone (`runtime/ReservedMemoryAllocator.cpp`);
 `shuffle()`'s lane is a check of an installed header (`numerics/SimdLanes.hpp`). The compiled engine's
 sources (`compiler/`, `execution/`, and its additions to `runtime/Store.cpp`) were migrated the same way:
-78 of their checks are contracts, 43 of them entry checks (the `Function`, `MachineFunction` and
-`DominatorTree` accessors, the pool narrowings, `Store::bindDispatch()`'s four among them). In all, 282
-checks in 204 functions keep `Require()`, as do the 41 of the installed headers. The `noexcept` accessors behind installed declarations, `Engine::Engine`, `StoreLink::owner()`,
+84 of their checks are contracts, 46 of them entry checks (the `Function`, `MachineFunction` and
+`DominatorTree` accessors, the pool narrowings, `Store::bindDispatch()`'s four among them). arm64's backend (P6,
+`compiler/arm64/`) was spelled the same way: 12 of its checks are contracts, 3 of them entry checks, and its
+other 89 keep `Require()` in 68 functions, most of which emit into a buffer and so allocate. In all, 336
+checks in 225 functions keep `Require()`, as do the 41 of the installed headers. The `noexcept` accessors behind installed declarations, `Engine::Engine`, `StoreLink::owner()`,
 `Function::type()` and `Tag::type()`, also carry their entry check on the declaration ("Declaration
 contracts", above).
 
@@ -453,6 +465,44 @@ The last seven cases pin the positions a check must be evaluated in (`tests/cana
 `ISOLINE_PRECONDITION` as a function's first statement and as a braceless `if`'s body, and
 `ISOLINE_INVARIANT` as a braceless `else`'s body and as the first statement of a `for`, `while`, `do`
 and range-based `for` body.
+
+## C++23 library features
+
+A C++23 standard-library facility that not every supported library ships is a row of
+`ISOLINE_LIBRARY_FEATURE_ROWS`, `feature|standard|probe|fallback|purpose`. Its probe alone decides, at the
+project's standard: no measured minimum, flag or option, and `ISOLINE_EXPECT_LANGUAGE_FEATURES` does not cover it,
+so a lane that expects the C++26 fallback still has the facility. The result is the cache entry
+`ISOLINE_<FEATURE>_PATH`, `native` or `fallback`, which a generated header reads, and the configure prints one
+line per row:
+
+```text
+-- [isoline] C++23 atomic_ref: native (cmake/probes/atomic_ref.cpp compiles)
+```
+
+| Feature | Standard | Probe | Fallback | Purpose |
+|---|---|---|---|---|
+| atomic_ref | 23 | `cmake/probes/atomic_ref.cpp` | the GNU `__atomic` builtins, or MSVC's `_Interlocked` intrinsics | every access to a shared memory's bytes (`runtime/AtomicAccess.hpp`) |
+
+The `atomic_ref` probe compiles and links what the shared-memory primitives use: an `atomic_ref` of 1, 2, 4 and
+8 bytes over a byte buffer, each always lock-free and aligned to no more than its size, its relaxed and
+sequentially consistent loads and stores, an exchange, a compare-exchange and every fetch operation. Where it
+fails, `runtime/AtomicSupport.hpp` (generated by `src/isoline/CMakeLists.txt`) selects the front end's builtins
+behind the same primitives, and `AtomicAccess_test.cpp` runs every cell the compiler offers, the fallback
+included, wherever it compiles. The `_Interlocked` cell is the fallback of an MSVC front end, and every MSVC and
+clang-cl has `atomic_ref`, so no lane selects it: an MSVC-front-end build also builds `isoline_interlocked_cell_test`,
+`AtomicAccess_test.cpp` against a generated `AtomicSupport.hpp` that forces the cell.
+
+`sharedCopy()`, `memory.copy` on a shared memory, runs a per-target assembly kernel where the target has one, the
+rows of `cmake/IsolineSharedCopyKernel.cmake`: `runtime/SharedCopyX86_64.S` (GNU syntax, System V and Win64
+conventions by the target), `runtime/SharedCopyX86_64.asm` (MASM: `ml64`, or `llvm-ml64` for clang-cl) and
+`runtime/SharedCopyArm64.S` (ELF and Mach-O). Each row names the calling convention its source implements, and
+the configure refuses a row whose convention is not the target's, so a System V kernel never reaches a Win64
+target (test `shared-copy-kernel-selftest`). Windows on arm64, and every other target, copies in relaxed C++
+steps. Each kernel source has a companion of tier rows, the one source that declares its entries, which
+`src/isoline/CMakeLists.txt` derives from the kernel's name (`.S` or `.asm` → `Tiers.cpp`):
+`runtime/SharedCopyX86_64Tiers.cpp` for both x86-64 sources, whose kernels also fill (`memory.fill`), shared and
+unshared; `runtime/SharedCopyArm64Tiers.cpp`; and `runtime/SharedCopyPortableTiers.cpp` for the C++ steps. The
+runtime picks a row at startup ([compiler.md](compiler.md#bulk-memory)).
 
 ## The installed headers stay C++23
 
@@ -639,6 +689,18 @@ and one that deletes a registered table's row, which must fail.
 <!-- source-local-tables:begin -->
 - `c/detail/ErrorRows.hpp`: `Rows`, EnumErrorRows<Enum>'s member, one per error enumeration the C API reports; rowsAreComplete() checks each
 - `c/detail/Convert.cpp`: `TypeRefusalRows`, indexed by TypeRefusal (c/detail/Convert.hpp); its rows hold the messages only the file's typeRefusalError() reads
+- `cache/Cache.cpp`: `MissReasons`, indexed by MissReason; whether a miss removes the entry, read by the file's lookup() alone
+- `cache/Cache.cpp`: `ObjectErrorMisses`, indexed by ObjectError; the miss each verification refusal is, and what becomes of its entry, read by the file's lookup() alone
+- `cache/Cache.cpp`: `StorageErrorMisses`, indexed by StorageErrorCode; the miss each failed read is, and what becomes of its entry, read by the file's lookup() alone
+- `cache/DirectoryCacheStorage.cpp`: `directories`, openBeneath()'s local, indexed by StorageDirectory as StorageLayout's rows open; it becomes the storage's Directories, read through directory()
+- `cache/DirectoryCacheStorage.cpp`: `DirectoryRefusals`, indexed by detail::DirectoryRefusal; maps the shared walk's refusals to the storage's errors, read by the file alone
+- `cache/IdentityEncoding.cpp`: `IdentityFields`, indexed by FieldId, the encoding's own field ids; each row writes and reads one field, read by the file's encodeIdentity() and decodeIdentity() alone
+- `cache/KeyCustody.cpp`: `DirectoryRefusals`, indexed by detail::DirectoryRefusal; maps the shared walk's refusals to key errors, read by the file alone
+- `object/Structure.cpp`: `ArchitectureRows`, indexed by compiler::machine::Architecture; the signing and unwind-blob reading only the structure checks ask of an architecture
+- `object/Structure.cpp`: `OperationRegisters`, indexed by compiler::UnwindOperation; the registers a record names and where it saves them, which only the structure checks read
+- `object/Structure.cpp`: `LandingPadEntries`, indexed by compiler::machine::Architecture; the instruction a landing pad starts with, which only the structure checks read
+- `object/Structure.cpp`: `CountdownRows`, indexed by compiler::machine::FaultSiteLocationKind; where the fault handler may read a step countdown, which only the structure checks ask
+- `cli/FileAccess.cpp`: `OpenErrors`, keyed by core::fs::FsErrorCode, a subset; what opening an input failed with, read by SystemFileAccess::read alone
 - `component/runtime/Forwarding.cpp`: `SortsOfKinds`, the two core kinds a forwarded import follows (its function, its table), read only by the file's followed()
 - `runtime/Forwarders.cpp`: `TableWrites`, the table instructions that change a table and where they name it, read only by the file's writtenTable()
 - `component/api/Linker.cpp`: `EntityWords`, indexed by EntityWord; its rows hold the words only the file's linker messages read
@@ -667,6 +729,9 @@ and one that deletes a registered table's row, which must fail.
 - `component/validate/Names.cpp`: `SemanticVersionPartWords`, indexed by a version part, no row struct; the words only the file's name errors read
 - `component/validate/Subtyping.cpp`: `ValueKindRuleTable`, indexed by ValueKind; its rows hold the subtyping rules only the file's checker reads
 - `component/validate/Validator.cpp`: `CoreAliasWords`, indexed by ExternKind, no row struct; the words only the file's core export alias refusals read
+- `component/validate/Validator.cpp`: `SyncNames`, rows keyed by NameKind, the extern names whose function may not be async; only the file's asyncNameRule() reads it
+- `component/validate/Validator.cpp`: `PlainBuiltinTable`, keyed by CanonBuiltin, the built-ins of a fixed core type of i32s; only the file's plainBuiltin() reads it
+- `component/validate/Validator.cpp`: `StreamBuiltinTable`, keyed by CanonBuiltin, the stream and future built-ins; only the file's streamBuiltin() reads it
 - `component/validate/Validator.cpp`: `Words`, indexed by ValueKind, a prefix up to V128, no row struct; local to coreTypeListText(), the spellings only it reads
 - `runtime/Forwarders.cpp`: `ElementConstants`, keyed by Opcode, a subset: the two constants a forwarder names its element by, read only by the file's forwarder match
 - `binary/Encoder.cpp`: `SectionWriters`, keyed by SectionAnchor; its rows name ModuleEncoder's member functions
@@ -678,6 +743,7 @@ and one that deletes a registered table's row, which must fail.
 - `reference/Numerics.cpp`: `table`, the lambda's working copy that becomes NumericByOpcode
 - `reference/Simd.cpp`: `LaneTable`, keyed by Opcode, a subset: the splat, extract and replace lane operations, whose evaluators only the file runs
 - `numerics/SimdKernels.cpp`: `SimdTable`, keyed by Opcode, a subset; its rows hold the kernels the file's getters hand out
+- `api/EngineChoice.cpp`: `IdentityRefusalRows`, keyed by PrecompiledRefusal, a subset: each refusal of checkIdentityRunnableHere() but the CPU features' with the EngineChoiceError only the file's chooseEngine(identity) reports
 - `api/ExecutionEngines.cpp`: `FailureLimits`, keyed by LoweringFailure, a subset: the failures but the host's memory, each with the CompileLimit only the file's loweringErrorOf() reports
 - `api/ExecutionEngines.cpp`: `Rows`, indexed by ExecutionEngine, read through engines::rowOf(), which checks the index; its rows name each engine's executor factory
 - `interpreter/Lowering.cpp`: `operands`, not a table: lowerSimdKernel()'s buffer of up to three popped operand entries, whose first member is their kind
@@ -699,24 +765,62 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/FeatureSupport.cpp`: `PositionFeatureTable`, indexed by Position, whose rows name the feature a module holding it needs; read by the file's feature check alone
 - `compiler/FeatureSupport.cpp`: `TypeFeatureTable`, keyed by ValueKind, a subset in the order checkValueType() tries them; read by the file's feature check alone
 - `compiler/intermediate/Verifier.cpp`: `OperandTypeTable`, indexed by OperandType; its rows hold the type masks only the verifier reads
+- `compiler/intermediate/KnownBits.cpp`: `KnownBitsTable`, keyed by Operation, a subset in its order: the integer operations whose known bits follow from their operands', read by the file's knownBitsOf() alone
 - `compiler/machine/TargetTable.cpp`: `TargetTable`, keyed by Architecture, in its order; read through the file's targetRowOf(), which TargetTable.hpp declares
+- `compiler/x86_64/Lowering.cpp`: `CopyMemoryTable`, keyed by Pseudo, its two memory.copy pseudo-instructions; its rows name the copy and the helper only the file's copyMemory() emits
+- `compiler/x86_64/Lowering.cpp`: `FillMemoryTable`, keyed by Pseudo, its two memory.fill pseudo-instructions; its rows name the fill and the helper only the file's fillMemory() emits
 - `compiler/x86_64/Lowering.cpp`: `CounterFormTable`, keyed by IntegerWidth and CounterAdjustment together; its rows name the in-place forms only the file's counterStepOf() picks
+- `compiler/arm64/Lowering.hpp`: `Columns`, indexed by AccessForm; member pointers of the LoadForm or StoreForm that mnemonicOf<Form>() is instantiated for, so no namespace-scope table can hold both
+- `compiler/optimization/LoopConstants.cpp`: `LoopConstantTable`, keyed by Operation, a subset in its order: what the loop-constant pass moves and in which round; read by the file's loopConstantRoundOf() alone
 - `compiler/optimization/StoreForwarding.cpp`: `KnownBytesTable`, indexed by Effect; its rows say what an instruction does to the bytes only the file's pass knows
 - `compiler/optimization/StoreForwarding.cpp`: `KnownBytesExceptions`, keyed by Operation, a few Poll rows and a global's store; read by the file's knownBytesAfter() alone
-- `compiler/x86_64/Selector.cpp`: `UpperBoundTable`, keyed by Operation, the I32 operations a constant operand bounds; read by the selector's upperBoundOf() alone
 - `compiler/x86_64/Selector.cpp`: `LoadFormTable`, keyed by the IR Type of a load's result, with its width and extension; its rows name the instruction only the selector emits
 - `compiler/x86_64/Selector.cpp`: `StoreFormTable`, keyed by the IR Type of a stored value, with its width; its rows name the instruction only the selector emits
+- `compiler/x86_64/Selector.cpp`: `StoredOperationTable`, keyed by Operation, the add, sub, and, or and xor a store folds with the load of its first operand; read by the selector's storedReadModifyWriteOf() alone
+- `compiler/x86_64/Selector.cpp`: `created`, not a table: emitVectorSequence()'s registers of one sequence, per SequenceSlot, created as its steps first name them
+- `compiler/x86_64/Selector.cpp`: `constants`, not a table: emitVectorSequence()'s and operandConstantsOf()'s V128 constants of one sequence, per SequenceSlot, the module pool's memory operands of its steps
+- `compiler/x86_64/LoweringAtomics.cpp`: `Columns`, indexed by Locking, then InMemoryOperand; member pointers to AtomicReadModifyWriteRow's in-memory columns, read by the file's inMemoryFormOf() alone
 - `compiler/x86_64/Target.cpp`: `PseudoNameTable`, indexed by Pseudo; its rows hold the names only the file's nameOf() reports
+- `compiler/x86_64/Target.cpp`: `EvexMnemonicConstraintTable`, indexed by Mnemonic: MnemonicConstraintTable with each legacy form's XMM operands those of its same-shape VEX form, which only the file's X64Target::constraints() reads under VectorEncoding::Evex
+- `compiler/x86_64/Target.cpp`: `MnemonicConstraintTables`, indexed by VectorEncoding; its entries point at the constraint table only the file's X64Target::constraints() reads in code of each
+- `compiler/x86_64/Target.cpp`: `table`, the working copy of a constexpr spread that becomes EvexMnemonicConstraintTable
 - `execution/RuntimeStubs.cpp`: `FloatRoundTable`, indexed by FloatRoundOperation; its rows hold the kernel only the FloatRound stub calls
+- `execution/RuntimeStubs.cpp`: `FusedMultiplyAddTable`, indexed by FusedMultiplyAddOperation; its rows name the relaxed instruction whose fused choice only the VectorFusedMultiplyAdd stub computes
 - `api/ExecutionEngines.cpp`: `StoreErrorOfExecutorError`, indexed by ExecutorError; the StoreError only the file's executor factory reports
 - `api/Module.cpp`: `importsByKind`, indexed by ExternKind; local to its function, each row collects one kind's import positions
 - `compiler/Compiler.cpp`: `WeightClassOfOpcode`, CompileWeightOpcodes indexed by Opcode for lookup, built from it by a lambda; read by the file's reservation alone
 - `compiler/Compiler.cpp`: `classes`, the lambda's working copy that becomes WeightClassOfOpcode
+- `compiler/Compiler.cpp`: `CalleeTypeOfOpcode`, each opcode's CalleeType indexed by Opcode for lookup, derived from OpcodeTable and WeightClassOfOpcode by a lambda; read by the file's callArgumentsOf() alone
+- `compiler/Compiler.cpp`: `callees`, the lambda's working copy that becomes CalleeTypeOfOpcode
 - `compiler/optimization/FoldingTable.hpp`: `index`, the working copy of a consteval spread that becomes FoldingRowIndex
 - `compiler/x86_64/Encoder.cpp`: `ImmediateFieldBytes`, indexed by Immediate, no row struct; the field widths only the file's encoder writes
 - `compiler/x86_64/Encoder.cpp`: `Names`, indexed by EncodeError, no row struct; local to describe(), the messages it returns
 - `compiler/x86_64/Instructions.hpp`: `table`, the working copy of a consteval spread that becomes MnemonicConstraintTable
 - `compiler/x86_64/Selector.hpp`: `ranges`, the working copy of a consteval spread that becomes RowsByOperation
+- `compiler/intermediate/SimdOperations.hpp`: `operations`, the working copy of a constexpr spread that becomes detail::VectorOperations
+- `compiler/translation/VectorTranslation.cpp`: `VectorFormTable`, keyed by Operation, the vector operations of an instruction with an immediate: how translation emits each; read by the file's formOf() alone
+- `compiler/optimization/ConstantFolding.cpp`: `FusedFoldTable`, keyed by Operation, the fused multiply-adds: the relaxed instruction whose choice 0 each computes; read by the file's vectorFoldOf() alone
+- `compiler/optimization/ConstantFolding.cpp`: `ConstantOperations`, indexed by Type, the constant operation of each folded value's type; read by the file's constantOperationOf() alone
+- `compiler/optimization/ConstantFolding.cpp`: `KernelShapes`, a subset of SimdShape, the shapes a kernel folds; read by the file's vectorFoldOf() alone
+- `compiler/optimization/ConstantFolding.cpp`: `CommutativeOperations`, keyed by Operation, the commutative integer operations of two operands; read by the file's commuteConstant() alone
+- `compiler/arm64/Encoder.cpp`: `Names`, indexed by EncodeError, no row struct; local to describe(), the messages it returns
+- `compiler/arm64/EncodingSamples.cpp`: `FieldSampleTable`, keyed by Field, a subset: the immediate fields' sampled values, which only the file's sample generator reads
+- `compiler/arm64/EncodingSamples.cpp`: `SamplingBreadthTable`, indexed by Breadth, a source-local enum: each run of rows' cap, which only the file's sample generator reads
+- `compiler/arm64/EncodingSamples.cpp`: `BareImmediateFields`, a set of Field, searched by it, no row struct: the lane fields llvm-mc spells without a #, which only the file's intended texts render
+- `compiler/arm64/EncodingSamples.cpp`: `VectorImmediateSpellingTable`, indexed by VectorImmediateForm; how llvm-mc spells each form, which only the file's intended texts render
+- `compiler/arm64/Expansion.cpp`: `SlotAccessTable`, keyed by RegisterClass; its rows name the spill slot's load and store, which only the file's expansions emit
+- `compiler/arm64/Lowering.cpp`: `OverflowCheckFormTable`, indexed by OperandWidth; its rows name the overflow check's forms only the file's lowering emits
+- `compiler/arm64/LoweringAtomics.cpp`: `ExclusiveRoleTable`, keyed by Mnemonic, a subset: the rows an exclusive pair admits, which only the file's pair check (verifyExclusivePairs()) reads
+- `compiler/arm64/LoweringFrame.cpp`: `SaveFormTable`, keyed by RegisterClass; its rows name the saves and restores only the file's frame lowering emits
+- `compiler/arm64/LoweringMemory.cpp`: `SubjectTrapCodes`, a set of TrapCode, searched by it, no row struct: the traps whose subject is the guarded index
+- `compiler/arm64/Selector.cpp`: `ContextValueTable`, indexed by ContextValue; its rows say where the selector's loadContext and storeContext find each value
+- `compiler/arm64/Selector.cpp`: `CountFormTable`, indexed by OperandWidth; its rows name the bit-count forms only the selector emits
+- `compiler/arm64/Selector.cpp`: `ZeroTestFormTable`, indexed by OperandWidth; its rows name the cbz and cbnz forms only the selector emits
+- `compiler/arm64/Selector.cpp`: `SelectFormTable`, indexed by the IR Type of a select's result; its rows name the csel, fcsel or bsl only the selector emits
+- `compiler/arm64/Selector.cpp`: `ShiftedRegisterRootTable`, keyed by Operation, the roots a shifted-register operand folds into; read by the selector's RhsShiftedRegister match alone
+- `compiler/arm64/Selector.cpp`: `SplatOperandTable`, keyed by Operation, the products a splat folds into as fmul by lane 0; read by the selector's SplatOperand match alone
+- `compiler/arm64/Selector.hpp`: `ranges`, the working copy of a constexpr grouping that becomes rowsByOperation()'s result
+- `compiler/arm64/Target.cpp`: `RegisterCopies`, a set of Mnemonic, not indexed by it: the forms only Arm64Target::copiesRegister() reads
 - `execution/RuntimeStubs.cpp`: `addresses`, indexed by RuntimeStub; the stubs' entry addresses, which only a run-time initializer can take
 - `interpreter/Interpreter.cpp`: `Runners`, indexed by Dispatch, no row struct; the file's own runner functions
 - `interpreter/Lowering.cpp`: `RefusalFailures`, indexed by ArenaRefusalReason, no row struct; the LoweringFailure only the file's lowering reports
@@ -726,6 +830,12 @@ and one that deletes a registered table's row, which must fail.
 - `text/Annotations.cpp`: `overrides`, indexed by NameKind; local to readNames(), each row collects one kind's name overrides
 - `binary/Decoder.cpp`: `BranchSiteOpcodes`, a set of Opcode, searched by it, no row struct: the instructions a branch hint may attach to, which the decoder records
 - `interpreter/LoweringTable.hpp`: `TailCalls`, a set of Opcode, searched by it, no row struct: local to callRowsAreWellFormed(), the return_calls whose rows must be tail calls
+- `api/Engine.cpp`: `PrepareErrorTable`, one PrepareError per AlternateSignalStackError, no row struct; read by the file's prepareThread() alone
+- `api/ExecutionEngines.cpp`: `UnavailableOfCodeMemoryError`, one EngineUnavailableReason per CodeMemoryError, no row struct; read by the file's compileFor() alone
+- `compiler/optimization/BoundsChecks.cpp`: `EliminationRules`, one member function per StrategyElimination, no row struct: the elimination pass's rules, which only it calls
+- `compiler/x86_64/Selector.cpp`: `barrier`, not a table: the selection's per-block working copy of the last barrier position per fold rule, local to its walk
+- `execution/FaultHandler.cpp`: `InstallErrorTable`, one FaultHandlerError per InterceptionError, no row struct; read by the file's install() alone
+- `compiler/WindowsUnwind.cpp`: `WindowsUnwindFormats`, keyed by platform::Architecture; its rows name the file's per-architecture blob encoders, which only encodeWindowsUnwindInfo() reads
 <!-- source-local-tables:end -->
 
 `interpreter/Simd.cpp`'s `Evaluator` is a variant with one alternative per `SimdShape`, not a table;
@@ -1009,8 +1119,9 @@ Each has a build and a test preset. `gcc-debug` keeps `AUTO`, so on GCC 16.2 it 
 
 `linux-gcc-cxx26` is one row of a matrix in the shape of `linux-gcc-modules`: the preset, the compiler and
 the release it must report (`compilerVersion`), where CMake and Ninja come from (`pinned`: the release
-archives of `scripts/tools.lock`), and the path its features must take (`languageFeatures`). Adding a native
-lane means adding a row. The job refuses to go on unless:
+archives of `scripts/tools.lock`), the path its features must take (`languageFeatures`), and how many shards
+its suite runs as (`shards`, balanced by `scripts/<preset>-test-times.txt`). Adding a native lane means adding
+a row, its preset to the matrix's list and its measured times table. The job refuses to go on unless:
 
 - every tool reports its row's version (`scripts/fetch-tools.py --check-version`), the compiler the row's
   release and no snapshot, so a changed image cannot swap it;

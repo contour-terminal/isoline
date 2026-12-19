@@ -45,9 +45,70 @@ enum class TrapCode : uint8_t
     LendOutstanding,     ///< An own handle removed while it is lent.
     OwnExpected,         ///< A borrow handle lifted where an own is expected.
     WrongResource,       ///< A resource lowered as another resource type than its own.
-    UncaughtException,   ///< A core exception no handler caught reached the component boundary.
-    StoreDeleted, ///< The component store is gone, or tearing down: what a host destructor's call meets.
-    Core,         ///< A core trap (Trap::core), its message the core's.
+    /// A borrow lowered into its implementor whose `(rep i64)` representation passes 32 bits: the i32
+    /// every borrow flattens to (wasmparser 0.262) cannot hold it.
+    RepresentationTooWide,
+    UncaughtException, ///< A core exception no handler caught reached the component boundary.
+    StoreDeleted,      ///< The component store is gone, or tearing down: what a host destructor's call meets.
+    // The async canonical ABI's traps (P12): later tasks append their rows here, before Core.
+    BlockSync,          ///< A synchronous task blocked before it returned, or something blocked off a fiber.
+    Deadlock,           ///< The event loop has no thread it can run, and nothing outstanding to wait for.
+    CallbackCode,       ///< A callback returned a code the ABI does not define.
+    TaskResolved,       ///< A task resolved (`task.return`, or cancelled) a second time.
+    TaskSynchronous,    ///< A built-in only an async task may call, called by a synchronous one.
+    TaskReturnMismatch, ///< `task.return`'s type or options are not the current task's.
+    TaskUnresolved,     ///< A task's last thread exited before the task resolved.
+    Threads,            ///< The store's threads would pass ComponentLimits::maxThreads.
+    FiberStackBytes,    ///< The store's fiber stacks would pass ComponentLimits::maxFiberStackBytes.
+    FiberUnavailable,   ///< The host refused a fiber stack's mapping (not deterministic, like running out of
+                        ///< memory).
+    Unwound, ///< The store unwound a suspended thread at its lockdown or teardown (carried as a pending
+             ///< trap).
+    WaitableSyncAndAsync, ///< A waitable used synchronously while it is in a waitable set.
+    DropSetWithWaiters,   ///< A waitable set dropped while a thread waits on it.
+    DropSetWithMembers,   ///< A waitable set dropped while a waitable is in it (definitions.py's
+                          ///< WaitableSet.drop).
+    TaskNotCancelled,     ///< `task.cancel` called by a task whose cancellation was not delivered.
+    StreamOpTooBig,       ///< A stream copy's count past Buffer.MAX_LENGTH.
+    /// A copy on a stream or future end that is copying already, or a cancel while a thread waits on it.
+    ConcurrentFutureStreamOp,
+    ReadFromDroppedStream,    ///< A read from a stream end that was told its writable end dropped.
+    WriteToDroppedStream,     ///< A write to a stream end that was told its readable end dropped.
+    WriteToDroppedFuture,     ///< A write to a future end that wrote, or was told its readable end dropped.
+    ReadFromDoneFuture,       ///< A read from a future end that read its value.
+    IntraComponentNonNumeric, ///< A copy within one instance of a payload that is not a number.
+    DropBusyStream,           ///< A stream end dropped while it copies.
+    DropBusyFuture,           ///< A future end dropped while it copies.
+    RemoveBusyStream,         ///< A stream end removed from its table while it copies.
+    RemoveBusyFuture,         ///< A future end removed from its table while it copies.
+    DropUnwrittenFuture,      ///< A writable future end dropped before it wrote its value.
+    LiftDroppedStream,        ///< A stream end lifted after it was told its writable end dropped.
+    LiftDoneFuture,           ///< A future end lifted after it read its value.
+    LiftInWaitableSet,        ///< A stream or future end lifted while it is in a waitable set.
+    LowerWrongEnd, ///< A host's stream or future value that is no idle, unheld end of the type lowered.
+    ForwardBusy,   ///< A stream or future end forwarded while it copies.
+    ForwardInWaitableSet,        ///< A stream or future end forwarded while it is in a waitable set.
+    ForwardAfterWritableDropped, ///< A stream forwarded after it was told its writable end dropped.
+    ForwardAfterReadableDropped, ///< A stream forwarded after it was told its readable end dropped.
+    CancelWithoutCopy,           ///< A copy cancelled on an end that has none in progress.
+    ResumeNotSuspended,    ///< A thread switch or resume named a thread that is not suspended, or itself.
+    DropUnresolvedSubtask, ///< `subtask.drop` of a subtask whose resolution was not delivered.
+    BackpressureOverflow,  ///< `backpressure.inc` would count to MaxBackpressure.
+    BackpressureUnderflow, ///< `backpressure.dec` of a counter at zero.
+    SubtaskDelivered,      ///< `subtask.cancel` of a subtask whose resolution was delivered.
+    CancelRequested,       ///< `subtask.cancel` of a subtask whose cancellation was requested already.
+    UnknownThread,         ///< A thread built-in named an index its instance's thread table does not hold.
+    /// The host ran out of memory for a host call's records: an asynchronous call's, or the list of the ends
+    /// among a call's arguments (not deterministic, like FiberUnavailable). A trap, unlike the core API's
+    /// HostMemoryExhausted refusal: it locks the store down.
+    HostCallOutOfMemory,
+    /// A host stream's or future's producer or consumer failed (P12 D11): the HostFailure it reported is the
+    /// call's, which the API records before the trap reaches the guest's built-in.
+    HostEndFailed,
+    /// `stream.forward` or `future.forward` of two ends whose peers are both the host's (P12 D11): no host
+    /// serves another host, so the data would never move.
+    ForwardHostToHost,
+    Core, ///< A core trap (Trap::core), its message the core's.
 };
 
 /// The last TrapCode enumerator; it must name whichever enumerator is listed last above.
@@ -95,8 +156,79 @@ inline constexpr auto TrapCodeTable = std::to_array<TrapCodeRow>({
     { .code = TrapCode::LendOutstanding, .format = "cannot remove owned resource while borrowed" },
     { .code = TrapCode::OwnExpected, .format = "handle index {} is a borrow where an own is expected" },
     { .code = TrapCode::WrongResource, .format = "resource {} lowered as another resource type" },
+    { .code = TrapCode::RepresentationTooWide,
+      .format = "resource representation {} does not fit a borrow's i32" },
     { .code = TrapCode::UncaughtException, .format = "uncaught exception" },
     { .code = TrapCode::StoreDeleted, .format = "component store is gone" },
+    { .code = TrapCode::BlockSync, .format = "cannot block a synchronous task before returning" },
+    { .code = TrapCode::Deadlock, .format = "deadlock detected: event loop cannot make further progress" },
+    { .code = TrapCode::CallbackCode, .format = "unsupported callback code" },
+    { .code = TrapCode::TaskResolved, .format = "task already resolved" },
+    { .code = TrapCode::TaskSynchronous, .format = "`{}` called by a synchronous task" },
+    { .code = TrapCode::TaskReturnMismatch,
+      .format = "invalid `task.return` signature and/or options for current task" },
+    { .code = TrapCode::TaskUnresolved, .format = "task exited without resolving" },
+    { .code = TrapCode::Threads,
+      .format = LimitTable[static_cast<std::size_t>(ComponentLimit::Threads)].message },
+    { .code = TrapCode::FiberStackBytes,
+      .format = LimitTable[static_cast<std::size_t>(ComponentLimit::FiberStackBytes)].message },
+    { .code = TrapCode::FiberUnavailable, .format = "fiber stack unavailable: {}" },
+    { .code = TrapCode::Unwound, .format = "thread unwound by its store" },
+    // Wasmtime 51's environ/src/trap_encoding.rs.
+    { .code = TrapCode::WaitableSyncAndAsync,
+      .format = "waitable cannot be used synchronously while added to a waitable set" },
+    { .code = TrapCode::DropSetWithWaiters, .format = "cannot drop waitable set with waiters" },
+    // definitions.py's trap_if(len(self.elems) > 0), which no spec suite asserts; Wasmtime 51 has no such
+    // trap.
+    { .code = TrapCode::DropSetWithMembers, .format = "cannot drop waitable set with members" },
+    { .code = TrapCode::TaskNotCancelled,
+      .format = "`task.cancel` called by task which has not been cancelled" },
+    // The streams' and futures' (Task 6): Wasmtime 51's trap_encoding.rs, vm/component/handle_table.rs and
+    // concurrent/futures_and_streams.rs.
+    { .code = TrapCode::StreamOpTooBig, .format = "stream read/write count too large" },
+    { .code = TrapCode::ConcurrentFutureStreamOp,
+      .format = "cannot have concurrent operations active on a future/stream" },
+    { .code = TrapCode::ReadFromDroppedStream,
+      .format = "cannot read from stream after being notified that the writable end dropped" },
+    { .code = TrapCode::WriteToDroppedStream,
+      .format = "cannot write to stream after being notified that the readable end dropped" },
+    { .code = TrapCode::WriteToDroppedFuture,
+      .format = "cannot write to future after previous write succeeded or readable end dropped" },
+    { .code = TrapCode::ReadFromDoneFuture,
+      .format = "cannot read from future after previous read succeeded" },
+    { .code = TrapCode::IntraComponentNonNumeric,
+      .format = "cannot read from and write to intra-component future/stream with non-numeric payload" },
+    { .code = TrapCode::DropBusyStream, .format = "cannot drop busy stream" },
+    { .code = TrapCode::DropBusyFuture, .format = "cannot drop busy future" },
+    { .code = TrapCode::RemoveBusyStream, .format = "cannot remove busy stream" },
+    { .code = TrapCode::RemoveBusyFuture, .format = "cannot remove busy future" },
+    { .code = TrapCode::DropUnwrittenFuture,
+      .format = "cannot drop future write end without first writing a value" },
+    { .code = TrapCode::LiftDroppedStream,
+      .format = "cannot lift stream after being notified that the writable end dropped" },
+    { .code = TrapCode::LiftDoneFuture, .format = "cannot lift future after previous read succeeded" },
+    { .code = TrapCode::LiftInWaitableSet, .format = "cannot lift {} while it's in a waitable set" },
+    // Isoline's own: only a host's value reaches it (Wasmtime 51 checks one in host_reader_take() and
+    // typecheck_lowered_transmit()).
+    { .code = TrapCode::LowerWrongEnd,
+      .format = "cannot lower {}: it is gone, held by an instance, or of another type" },
+    { .code = TrapCode::ForwardBusy, .format = "cannot forward busy {}" },
+    { .code = TrapCode::ForwardInWaitableSet, .format = "cannot forward {} while it's in a waitable set" },
+    { .code = TrapCode::ForwardAfterWritableDropped,
+      .format = "cannot forward stream after being notified that the writable end dropped" },
+    { .code = TrapCode::ForwardAfterReadableDropped,
+      .format = "cannot forward stream after being notified that the readable end dropped" },
+    { .code = TrapCode::CancelWithoutCopy, .format = "stream or future {} cancelled when no {} is pending" },
+    { .code = TrapCode::ResumeNotSuspended, .format = "cannot resume thread which is not suspended" },
+    { .code = TrapCode::DropUnresolvedSubtask, .format = "cannot drop a subtask which has not yet resolved" },
+    { .code = TrapCode::BackpressureOverflow, .format = "backpressure counter overflow" },
+    { .code = TrapCode::BackpressureUnderflow, .format = "backpressure counter underflow" },
+    { .code = TrapCode::SubtaskDelivered, .format = "subtask has already delivered its resolution" },
+    { .code = TrapCode::CancelRequested, .format = "subtask cancellation was already requested" },
+    { .code = TrapCode::UnknownThread, .format = "unknown thread index {}" },
+    { .code = TrapCode::HostCallOutOfMemory, .format = "out of host memory for a host call" },
+    { .code = TrapCode::HostEndFailed, .format = "a host stream or future end failed" },
+    { .code = TrapCode::ForwardHostToHost, .format = "cannot forward a host's {} to a host" },
     { .code = TrapCode::Core, .format = "{}" },
 });
 

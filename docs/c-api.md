@@ -144,7 +144,7 @@ give every value.
 | `ISOLINE_ERROR_ENGINE_UNAVAILABLE` | 5 | No engine of the kind asked for is available. | [EngineUnavailableReason](#details-engineunavailablereason) |
 | `ISOLINE_ERROR_MODULE_TOO_LARGE` | 6 | A module past the engine's size limit. | always 0 |
 | `ISOLINE_ERROR_DECODE` | 7 | A module that is malformed. | [DecodeErrorCode](#details-decodeerrorcode) |
-| `ISOLINE_ERROR_VALIDATION` | 8 | A module that is invalid. | [ValidationErrorCode](#details-validationerrorcode) |
+| `ISOLINE_ERROR_VALIDATION` | 8 | A module that is invalid, or valid but of a proposal not run yet (UnsupportedProposal). | [ValidationErrorCode](#details-validationerrorcode) |
 | `ISOLINE_ERROR_COMPILE_LIMIT_EXCEEDED` | 9 | A module past what the engine compiles. | always 0 |
 | `ISOLINE_ERROR_ENGINE_MISMATCH` | 10 | A module loaded by an engine of another identity. | always 0 |
 | `ISOLINE_ERROR_FOREIGN_STORE` | 11 | An entity or a handle of another store. | always 0 |
@@ -168,6 +168,8 @@ give every value.
 | `ISOLINE_ERROR_EMBEDDER` | 29 | The embedder's own error (isoline_error_new). | always 0 |
 | `ISOLINE_ERROR_REENTRANT_CALL` | 30 | A call not allowed from inside a callback. | always 0 |
 | `ISOLINE_ERROR_COMPILE_REFUSED` | 31 | A module the compiled engine's compiler refused: a feature it defers, or past one of its caps. | always 0 |
+| `ISOLINE_ERROR_OBSERVER_POLLS_MISSING` | 32 | A module whose code lacks the observer-only poll sites it has, instantiated in a store with a poll observer. | always 0 |
+| `ISOLINE_ERROR_NATIVE_GRANT_BELOW_REQUIRED` | 33 | A Deterministic engine's native stack grant below what a module's code needs: a module that involves a v128 takes the wide frame rate. Nothing was added to the store. | always 0 |
 
 <a id="details-invalidtypereason"></a>
 ### Details: InvalidTypeReason
@@ -180,7 +182,8 @@ Reported with `ISOLINE_ERROR_INVALID_ARGUMENT`.
 | 2 | `PageSize` |
 | 3 | `BottomHeap` |
 | 4 | `NonReferenceElement` |
-| 5 | `GarbageCollectionHeap` |
+| 5 | `Shared` |
+| 6 | `GarbageCollectionHeap` |
 
 <a id="details-engineunavailablereason"></a>
 ### Details: EngineUnavailableReason
@@ -195,6 +198,9 @@ Reported with `ISOLINE_ERROR_ENGINE_UNAVAILABLE`, `ISOLINE_ERROR_CPU_FEATURES_MI
 | 4 | `CodeMemoryRefused` |
 | 5 | `TargetRefused` |
 | 6 | `ProfilerUnavailable` |
+| 7 | `CodeRegistryFull` |
+| 8 | `FloatEnvironmentUnpinned` |
+| 9 | `GuardPagesWithheld` |
 
 <a id="details-decodeerrorcode"></a>
 ### Details: DecodeErrorCode
@@ -280,26 +286,29 @@ Reported with `ISOLINE_ERROR_VALIDATION`.
 | 27 | `UninitializedLocal` |
 | 28 | `NonEmptyTagResultType` |
 | 29 | `OperandStackLimitExceeded` |
-| 30 | `NonFunctionType` |
-| 31 | `UnsupportedGarbageCollection` |
-| 32 | `MultipleSupertypes` |
-| 33 | `ForwardSupertype` |
-| 34 | `FinalSupertype` |
-| 35 | `SubtypeMismatch` |
-| 36 | `SubtypeHierarchyTooDeep` |
-| 37 | `NonStructType` |
-| 38 | `NonArrayType` |
-| 39 | `UnknownField` |
-| 40 | `PackedField` |
-| 41 | `UnpackedField` |
-| 42 | `ImmutableField` |
-| 43 | `NonDefaultableField` |
-| 44 | `PackedArray` |
-| 45 | `UnpackedArray` |
-| 46 | `ImmutableArray` |
-| 47 | `NonDefaultableArray` |
-| 48 | `NonNumericArray` |
-| 49 | `ArrayTypesDoNotMatch` |
+| 30 | `UnsupportedProposal` |
+| 31 | `SharedMemoryMustHaveMaximum` |
+| 32 | `AtomicAlignmentMustBeNatural` |
+| 33 | `NonFunctionType` |
+| 34 | `UnsupportedGarbageCollection` |
+| 35 | `MultipleSupertypes` |
+| 36 | `ForwardSupertype` |
+| 37 | `FinalSupertype` |
+| 38 | `SubtypeMismatch` |
+| 39 | `SubtypeHierarchyTooDeep` |
+| 40 | `NonStructType` |
+| 41 | `NonArrayType` |
+| 42 | `UnknownField` |
+| 43 | `PackedField` |
+| 44 | `UnpackedField` |
+| 45 | `ImmutableField` |
+| 46 | `NonDefaultableField` |
+| 47 | `PackedArray` |
+| 48 | `UnpackedArray` |
+| 49 | `ImmutableArray` |
+| 50 | `NonDefaultableArray` |
+| 51 | `NonNumericArray` |
+| 52 | `ArrayTypesDoNotMatch` |
 
 <a id="details-limit"></a>
 ### Details: Limit
@@ -321,8 +330,9 @@ Reported with `ISOLINE_ERROR_LIMIT_EXCEEDED`.
 | 11 | `Types` |
 | 12 | `Tags` |
 | 13 | `Steps` |
-| 14 | `GcHeapBytes` |
-| 15 | `HostRoots` |
+| 14 | `Functions` |
+| 15 | `GcHeapBytes` |
+| 16 | `HostRoots` |
 
 <a id="details-refusal"></a>
 ### Details: Refusal
@@ -360,6 +370,7 @@ Reported with `ISOLINE_ERROR_THREAD_PREPARATION_UNAVAILABLE`.
 | Detail | Cause |
 |---|---|
 | 1 | `Unavailable` |
+| 2 | `AlternateStackRefused` |
 
 <a id="details-mismatchkind"></a>
 ### Details: MismatchKind

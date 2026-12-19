@@ -228,8 +228,8 @@ class ICollector
     /// @param context What it works on now.
     /// @param mode Whether it polls: a guest re-entry polls, a host accessor completes it.
     /// @return Nothing once it completed; or why it paused again (only when @p mode polls).
-    [[nodiscard]] virtual std::expected<void, CollectionStop> resume(CollectionContext& context,
-                                                                     PollMode mode) = 0;
+    [[nodiscard]] virtual std::expected<void, CollectionStop> resumeCollection(CollectionContext& context,
+                                                                               PollMode mode) = 0;
 };
 
 /// A collector that never reclaims an object: Wasmtime's null collector's analogue, the benchmark floor, and

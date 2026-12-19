@@ -86,6 +86,18 @@ constexpr void setLane(runtime::V128& v, unsigned index, Lane value) noexcept
     detail::putLane<Lane>(v, index, value);
 }
 
+/// The vector whose every lane of type @p Lane is @p value: what @c splat gives, as a constant.
+/// @param value The lane's bits.
+/// @return The vector.
+template <std::unsigned_integral Lane>
+[[nodiscard]] constexpr runtime::V128 splat(Lane value) noexcept
+{
+    auto vector = runtime::V128 {};
+    for (auto const index: std::views::iota(0U, LaneCount<Lane>))
+        detail::putLane<Lane>(vector, index, value);
+    return vector;
+}
+
 // --- Lane types ---------------------------------------------------------------------------
 
 /// A lane type: an unsigned integer of the lane's width, or a scalar value type, whose bits are a

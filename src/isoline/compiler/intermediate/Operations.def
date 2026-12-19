@@ -165,6 +165,12 @@ ISOLINE_OPERATION(I64TruncSatF32S, "i64.trunc_sat_f32_s", F32, I64, Pure, None)
 ISOLINE_OPERATION(I64TruncSatF32U, "i64.trunc_sat_f32_u", F32, I64, Pure, None)
 ISOLINE_OPERATION(I64TruncSatF64S, "i64.trunc_sat_f64_s", F64, I64, Pure, None)
 ISOLINE_OPERATION(I64TruncSatF64U, "i64.trunc_sat_f64_u", F64, I64, Pure, None)
+// Wide arithmetic (P5b Decision D9): two 128-bit values, or two I64 multiplied in full, to a 128-bit value,
+// each value its low half, then its high half; the results are modulo 2^128 and nothing traps.
+ISOLINE_OPERATION(I64Add128, "i64.add128", I64I64I64I64, Multiple, Pure, None)
+ISOLINE_OPERATION(I64Sub128, "i64.sub128", I64I64I64I64, Multiple, Pure, None)
+ISOLINE_OPERATION(I64MulWideS, "i64.mul_wide_s", I64I64, Multiple, Pure, None)
+ISOLINE_OPERATION(I64MulWideU, "i64.mul_wide_u", I64I64, Multiple, Pure, None)
 
 // Parametric: select's operands are its two values, then the I32 condition.
 ISOLINE_OPERATION(Select, "select", Select, SameAsOperand0, Pure, None)
@@ -184,33 +190,82 @@ ISOLINE_OPERATION(CanonicalizeNan, "canonicalize_nan", Float, SameAsOperand0, Pu
 // minimum in bytes, which every size the memory can have reaches (memories never shrink). It traps nowhere
 // and selects nothing: no index the guest chooses reaches it. The verifier holds it to the minimum it is
 // given (verify()), so no pass can claim more.
+// Guard pages (BoundsMode::GuardPages, runtime::BoundsStrategy) add three, each of a 32-bit memory of 64 KiB
+// pages only, whose offset + size the layout's guard holds: checkMemoryIndex(index, base, bound) traps unless
+// the zero-extended index is below bound, and returns base + index + offset, its index selected 0 under
+// misspeculation (base + offset, which the guard holds): an access past the end faults in the guard
+// (IndexOnly). clampAddress(index, base, guard) is a dominated checkMemoryIndex's replacement under
+// SpectreGuard::Enabled: base + index + offset with the clamped index of `guard`, the pointer of a dominating
+// checkMemoryIndex or clampAddress of the same memory and index, compared nowhere again, since that one
+// trapped already where the index was past the end. unguardedAddress(index, base) is base + index
+// + offset, checked nowhere: the layout's reservation and guard hold every index (Elided), or a dominating
+// checkMemoryIndex did under SpectreGuard::Disabled. An access through any of the three may fault
+// (GuardTable's FaultMode column), so no pass removes it or moves it past another effect.
+// checkMemoryContained(index, base, bound) is checkMemory without its select (runtime::BoundsStrategy::
+// Contained): it compares and traps as checkMemory does, but the layout's reservation and guard contain every
+// address it can form, so a misspeculated access through it reaches nothing outside them (GuardTable's
+// clamp column). A store that may tear takes it where the layout proves that; it never faults.
 ISOLINE_OPERATION(CheckMemory, "check_memory", CheckMemory, Pointer, MayTrap, MemoryAccess)
 ISOLINE_OPERATION(GuardAddress, "guard_address", Pointer, Pointer, Pure, Offset)
 ISOLINE_OPERATION(InBoundsAddress, "in_bounds_address", Base, Pointer, Pure, MemoryAccess)
+ISOLINE_OPERATION(CheckMemoryIndex, "check_memory_index", CheckMemory, Pointer, MayTrap, MemoryAccess)
+ISOLINE_OPERATION(ClampAddress, "clamp_address", IndexBaseGuard, Pointer, Pure, MemoryAccess)
+ISOLINE_OPERATION(UnguardedAddress, "unguarded_address", IndexBase, Pointer, Pure, MemoryAccess)
+ISOLINE_OPERATION(CheckMemoryContained, "check_memory_contained", CheckMemory, Pointer, MayTrap, MemoryAccess)
 ISOLINE_OPERATION(Load, "load", Pointer, FromImmediate, ReadsMemory, Load)
 ISOLINE_OPERATION(Store, "store", Store, None, WritesMemory, StoreAccess)
 ISOLINE_OPERATION(MemoryBase, "memory_base", None, Pointer, ReadsContext, Memory)
 ISOLINE_OPERATION(MemoryBound, "memory_bound", None, I64, ReadsContext, Memory)
+// Atomics (the threads proposal, D3, D4). checkAlignment(index) [memory, offset, span] traps UnalignedAtomic
+// unless index + offset is a multiple of span, the access's width: the first check of an atomic access
+// (runtime::AtomicTrapOrderTable), before its checkMemory. atomicLoad, atomicStore, atomicReadModifyWrite
+// [memory, size, operation, type] and atomicCompareExchange(address, expected, replacement) [memory, size, type]
+// are sequentially consistent accesses of a shared memory, through the address their checkMemory returned; a
+// narrow one zero-extends what it reads and wraps what it writes to its width, a compare-exchange's expected
+// value too; the read-modify-writes and the compare-exchange return what the bytes held. fence is atomic.fence.
+// sharedMemorySize [memory] is a shared memory's size in bytes, a sequentially consistent load of its view's
+// length, and its new bound. Each of these but checkAlignment is Effect::Atomic: what translation reloads the
+// shared memories' bounds after (translation/Atomics.cpp). An unshared memory's atomics lower as plain loads and
+// stores (binary::UnsharedLowering::Plain), so none of these but checkAlignment names one.
+ISOLINE_OPERATION(CheckAlignment, "check_alignment", Integer, None, MayTrap, MemoryAccess)
+ISOLINE_OPERATION(AtomicLoad, "atomic_load", Pointer, FromImmediate, Atomic, Load)
+ISOLINE_OPERATION(AtomicStore, "atomic_store", Store, None, Atomic, StoreAccess)
+ISOLINE_OPERATION(AtomicReadModifyWrite, "atomic_read_modify_write", Store, FromImmediate, Atomic, AtomicReadModifyWrite)
+ISOLINE_OPERATION(AtomicCompareExchange, "atomic_compare_exchange", CompareExchange, FromImmediate, Atomic, AtomicCompareExchange)
+ISOLINE_OPERATION(Fence, "fence", None, None, Atomic, None)
+ISOLINE_OPERATION(SharedMemorySize, "shared_memory_size", None, I64, Atomic, Memory)
 
 // Tables. checkTable(index) traps with its `trap` code unless index < the table's size, and returns the
 // guarded address of the element (GuardTable's row, guardTableIndex()); an UndefinedElement trap names
-// the index as its subject. A table's element is read and written field by field at its immediates'
-// offsets (runtime::RefLayout), never as one 16-byte copy: loadTableElement packs kind, heap.kind and
-// address into the Ref's word, storeTableElement unpacks them and writes a heap type index of 0, which
-// every compiled Ref has (typed function references are not compiled).
+// the index as its subject. A table's element is a slot (runtime::RefSlot), its fields at its immediates'
+// offsets: loadTableElement reads the slot's word, the Ref's word as it is; storeTableElement writes the
+// word, then the slot's dispatch row, which it computes from the word as the store does (Store::slotOf()):
+// a function's row in the store's rows, its address clamped against their capacity, and null for any other
+// reference.
 // tableSize is the table's size as an I64; a 32-bit table's is narrowed by i32.wrap_i64.
 ISOLINE_OPERATION(CheckTable, "check_table", Integer, Pointer, MayTrap, TableCheck)
 ISOLINE_OPERATION(LoadTableElement, "load_table_element", Pointer, Ref, ReadsMemory, TableElement)
 ISOLINE_OPERATION(StoreTableElement, "store_table_element", StoreReference, None, WritesMemory, TableElement)
 ISOLINE_OPERATION(TableSize, "table_size", None, I64, ReadsContext, Table)
 
-// Indirect calls. checkDispatch(reference, index) traps with its `trap` code (UndefinedElement, naming
-// the element index as its subject) unless the function address of the non-null reference is below the
-// store's dispatch rows, and returns the guarded address of its row (guardFunctionAddress());
-// loadDispatchType reads the row's TypeId, typeId the TypeId of a type of the module.
-ISOLINE_OPERATION(CheckDispatch, "check_dispatch", RefIndex, Pointer, MayTrap, Trap)
+// Indirect calls. loadTableRow(slot, index) reads the dispatch row a table slot holds (runtime::RefSlot), what
+// call_indirect calls through, and traps with its `trap` code (UninitializedElement), naming the index as its
+// subject, where the row is null: a null reference's. The slot is checkTable's guarded address; the row was
+// formed within the store's rows where the slot was made (Store::slotOf(), storeTableElement's clamp), so
+// nothing selects it here. loadDispatchType reads the row's TypeId, typeId the TypeId of a type of the module.
+ISOLINE_OPERATION(LoadTableRow, "load_table_row", PointerIndex, Pointer, MayTrap, TableRow)
 ISOLINE_OPERATION(LoadDispatchType, "load_dispatch_type", Pointer, I32, ReadsMemory, None)
 ISOLINE_OPERATION(TypeId, "type_id", None, I32, ReadsContext, TypeIndex)
+// call_ref's callee. checkFunctionReference(reference) traps with its `trap` code (NullFunctionReference)
+// when the reference is null, and returns the guarded address of its function's dispatch row
+// (guardFunctionAddress()): rows + address × 24. A non-null function reference's address is one the store
+// issued, always below its dispatch rows, so the address is never compared to trap; under
+// SpectreGuard::Enabled an address at or past the rows' capacity, which only a misspeculated path forms,
+// selects 0. The validator typed the reference, so no TypeId is compared either (P5b Decision D8). It is
+// the root guard of every use of a dispatch row (GuardedUseTable), loadTableRow's included. Its `nullness`
+// NonNull says translation proved the reference not null where it is read (a br_on_null's fall-through, a
+// ref.as_non_null), so a backend may omit the test.
+ISOLINE_OPERATION(CheckFunctionReference, "check_function_reference", Ref, Pointer, MayTrap, FunctionReferenceCheck)
 
 // References: a Ref is one 64-bit word, kind | heap.kind << 8 | address << 32.
 ISOLINE_OPERATION(RefNull, "ref.null", None, Ref, Pure, Heap)
@@ -228,27 +283,47 @@ ISOLINE_OPERATION(StoreGlobal, "store_global", Wasm, None, WritesMemory, Global)
 ISOLINE_OPERATION(LoadContext, "load_context", None, FromImmediate, ReadsContext, ContextType)
 ISOLINE_OPERATION(StoreContext, "store_context", Any, None, Poll, Context)
 ISOLINE_OPERATION(TrapCountdown, "trap_countdown", I64, None, Poll, None)
+// countdownPastEntry(countdown) is the countdown a call left in the execution state when its callee charges
+// its entry's step and nothing else (translation's chargesOnlyItsEntry()): one less, or 0 where it was 0, an
+// observed store lending none. The caller takes it without reloading the state, which holds the same (#42).
+ISOLINE_OPERATION(CountdownPastEntry, "countdown_past_entry", I64, I64, ReadsContext, None)
 
-// The execution budget: poll(countdown) at a PollSite returns the countdown after it; pollStored polls
-// the countdown the execution state holds, where a function's entry finds it (its caller stored it before
-// the call), and leaves it there; enterFrame and leaveFrame charge and release a frame of `frameCost`
-// stack values, after the call depth.
-ISOLINE_OPERATION(Poll, "poll", I64, I64, Poll, PollSite)
+// The execution budget: poll(countdown, flag) at a PollSite tests the store's interrupt flag, whose address
+// interruptFlagAddress is, and returns the countdown after it; pollStored polls the countdown the execution
+// state holds, where a function's entry finds it (its caller stored it before the call), and leaves it there;
+// enterFrame and leaveFrame charge and release a frame of `frameCost` stack values, after the call depth. The
+// flag's address is the same for the whole of an execution, so interruptFlagAddress is pure: a loop's leaves
+// it with its constants (HoistLoopConstants), and its polls test the flag with one load. pollCountdown(countdown)
+// is poll without the flag's test, the countdown charged and tested alone, its slow path the same full poll of
+// the store: a loop back edge whose interrupt test a callee's entry poll covers (translation/BackEdgePolls.hpp).
+ISOLINE_OPERATION(InterruptFlagAddress, "interrupt_flag_address", None, Pointer, Pure, None)
+ISOLINE_OPERATION(Poll, "poll", CountdownFlag, I64, Poll, PollSite)
+ISOLINE_OPERATION(PollCountdown, "poll_countdown", I64, I64, Poll, PollSite)
 ISOLINE_OPERATION(PollStored, "poll_stored", None, None, Poll, PollSite)
 ISOLINE_OPERATION(EnterFrame, "enter_frame", None, None, Poll, FrameCost)
 ISOLINE_OPERATION(LeaveFrame, "leave_frame", None, None, Poll, FrameCost)
 
 // Calls: their operands are the arguments (call_indirect's first is the callee's dispatch row, which
-// checkDispatch returned), their results the callee's. A stub's operands are its RuntimeStub row's.
+// loadTableRow returned; call_reference's is checkFunctionReference's), their results the callee's. A
+// stub's operands are its RuntimeStub row's. Where its module uses exception handling, a call of the function
+// index space (call, callIndirect, callReference, callImport) is a safepoint (P5b Decision D16): it appends
+// SafepointSite's immediates to its own, and its exception roots, then its exception edges' arguments, to its
+// operands (SafepointCallTable). A call with exception edges is followed only by its block's jump.
 ISOLINE_OPERATION(Call, "call", Variadic, Multiple, Call, Function)
 ISOLINE_OPERATION(CallIndirect, "call_indirect", PointerVariadic, Multiple, Call, CallIndirect)
+ISOLINE_OPERATION(CallReference, "call_reference", PointerVariadic, Multiple, Call, TypeIndex)
 ISOLINE_OPERATION(CallImport, "call_import", Variadic, Multiple, Call, Function)
 ISOLINE_OPERATION(CallStub, "call_stub", Variadic, Multiple, Call, Stub)
 
-// Traps with its `trap` code when its I32 condition is non-zero; trapIfSubject also names its second
-// operand, an element index, zero-extended, as the trap's subject (runtime::TrapDetail::Index).
+// Traps with its `trap` code when its I32 condition is non-zero. A trap that names an element index as its
+// subject (runtime::TrapDetail::Index) is its guard's own: checkTable's, loadTableRow's.
 ISOLINE_OPERATION(TrapIf, "trap_if", I32, None, MayTrap, Trap)
-ISOLINE_OPERATION(TrapIfSubject, "trap_if_subject", ConditionIndex, None, MayTrap, Trap)
+
+// Exception handling (P5b Decision D15). caughtValue [cell, type] is a value a landing pad receives: the
+// caught exception's payload, one ExecutionState::hostScratch cell per value, then, for a clause that hands
+// its label the exnref, that in the cell after; read first in its landing pad, before any call reuses the
+// cells.
+ISOLINE_OPERATION(CaughtValue, "caught_value", None, FromImmediate, ReadsContext, CaughtValue)
 
 // Terminators, one ending every block. A target is a (block, argumentCount) pair of immediates; the
 // arguments of each target follow the fixed operands, target after target. switch's first target is its
@@ -257,4 +332,68 @@ ISOLINE_OPERATION(Jump, "jump", Variadic, None, Control, Jump)
 ISOLINE_OPERATION(Branch, "branch", ConditionVariadic, None, Control, Branch)
 ISOLINE_OPERATION(Switch, "switch", ConditionVariadic, None, Control, Switch)
 ISOLINE_OPERATION(Return, "return", Variadic, None, Control, None)
+// Tail calls (P5b Decision D7): a return_call's terminator, whose operands are the callee's arguments (a
+// return_call_indirect's and return_call_reference's first is its dispatch row, as their calls' is). The
+// callee's results are the caller's, so it has none, and nothing follows it: the caller's frame is released
+// first (leaveFrame, after every check), and the callee returns to the caller's caller. return_call names a
+// function of the function index space, an import's too, whose row the target goes through as it does
+// return_call_indirect's.
+ISOLINE_OPERATION(ReturnCall, "return_call", Variadic, None, Control, Function)
+ISOLINE_OPERATION(ReturnCallIndirect, "return_call_indirect", PointerVariadic, None, Control, CallIndirect)
+ISOLINE_OPERATION(ReturnCallReference, "return_call_reference", PointerVariadic, None, Control, TypeIndex)
+// throw's operands are its tag's payload, throwReference's the exnref; both are safepoints (P5b Decision D16),
+// their exception roots and their exception edges' arguments after those, and neither returns: the exception
+// unwinds to a landing pad, of this function's exception edges or an outer frame's, or leaves the invocation.
+ISOLINE_OPERATION(Throw, "throw", Variadic, None, Control, ThrowSite)
+ISOLINE_OPERATION(ThrowReference, "throw_ref", Ref, None, Control, SafepointSite)
 ISOLINE_OPERATION(Trap, "trap", None, None, Control, Trap)
+
+// Vectors (P5b Task 18, Decisions D4, D11, D13, D14): a V128 is one value of the Float register class.
+// v128.const's immediates are its low 64 bits, then its high ones. i8x16.shuffle's sixteen immediates are
+// the bytes of its two operands, 0 to 15 the first's and 16 to 31 the second's, that the result's bytes take,
+// its lowest first. extractLane [lane, size, extension, type] reads the lane of `size` bytes at `lane`,
+// extended to the scalar `type` (an i8 or i16 lane to an I32, signed or not, every other lane as it is);
+// replaceLane [lane, size] writes its scalar operand's low `size` bytes into that lane. loadVector [memory,
+// size, vector_load] reads `size` bytes at its guarded address as its VectorLoad says; loadLane and storeLane
+// [memory, size, lane] read or write one lane of `size` bytes there, loadLane passing the other lanes of its
+// vector through; v128.store is a store of a V128 value of size 16. canonicalizeNanVector [lanes] replaces each
+// NaN lane of the float lane type by its canonical NaN, the way canonicalizeNan does a scalar's
+// (Deterministic). The fused multiply-adds compute a * b + c and -(a * b) + c lane by lane, rounded once: the
+// production operations of relaxed madd and nmadd (RelaxedTranslationTable), choice 0 of RelaxedResults.hpp
+// (R_fmadd = 1). A relaxed operation's production row computes the choice of RelaxedResults.hpp the target's
+// selection row names, a normative one; its deterministic row is SimdOperations.def's of its own name.
+ISOLINE_OPERATION(V128Const, "v128.const", None, V128, Pure, Vector)
+ISOLINE_OPERATION(Shuffle, "i8x16.shuffle", V128V128, V128, Pure, Shuffle)
+ISOLINE_OPERATION(ExtractLane, "extract_lane", V128, FromImmediate, Pure, ExtractLane)
+ISOLINE_OPERATION(ReplaceLane, "replace_lane", V128Number, V128, Pure, ReplaceLane)
+ISOLINE_OPERATION(LoadVector, "load_vector", Pointer, V128, ReadsMemory, LoadVector)
+ISOLINE_OPERATION(LoadLane, "load_lane", PointerV128, V128, ReadsMemory, LaneAccess)
+ISOLINE_OPERATION(StoreLane, "store_lane", PointerV128, None, WritesMemory, LaneAccess)
+ISOLINE_OPERATION(CanonicalizeNanVector, "canonicalize_nan_vector", V128, SameAsOperand0, Pure, LaneType)
+ISOLINE_OPERATION(FusedMultiplyAddF32x4, "f32x4.fused_multiply_add", V128V128V128, V128, Pure, None)
+ISOLINE_OPERATION(FusedNegatedMultiplyAddF32x4, "f32x4.fused_negated_multiply_add", V128V128V128, V128, Pure, None)
+ISOLINE_OPERATION(FusedMultiplyAddF64x2, "f64x2.fused_multiply_add", V128V128V128, V128, Pure, None)
+ISOLINE_OPERATION(FusedNegatedMultiplyAddF64x2, "f64x2.fused_negated_multiply_add", V128V128V128, V128, Pure, None)
+ISOLINE_OPERATION(I8x16RelaxedSwizzleProduction, "i8x16.relaxed_swizzle_production", V128V128, V128, Pure, None)
+ISOLINE_OPERATION(I32x4RelaxedTruncF32x4SProduction, "i32x4.relaxed_trunc_f32x4_s_production", V128, V128, Pure, None)
+ISOLINE_OPERATION(I32x4RelaxedTruncF32x4UProduction, "i32x4.relaxed_trunc_f32x4_u_production", V128, V128, Pure, None)
+ISOLINE_OPERATION(I32x4RelaxedTruncF64x2SZeroProduction, "i32x4.relaxed_trunc_f64x2_s_zero_production", V128, V128, Pure, None)
+ISOLINE_OPERATION(I32x4RelaxedTruncF64x2UZeroProduction, "i32x4.relaxed_trunc_f64x2_u_zero_production", V128, V128, Pure, None)
+ISOLINE_OPERATION(I8x16RelaxedLaneselectProduction, "i8x16.relaxed_laneselect_production", V128V128V128, V128, Pure, None)
+ISOLINE_OPERATION(I16x8RelaxedLaneselectProduction, "i16x8.relaxed_laneselect_production", V128V128V128, V128, Pure, None)
+ISOLINE_OPERATION(I32x4RelaxedLaneselectProduction, "i32x4.relaxed_laneselect_production", V128V128V128, V128, Pure, None)
+ISOLINE_OPERATION(I64x2RelaxedLaneselectProduction, "i64x2.relaxed_laneselect_production", V128V128V128, V128, Pure, None)
+ISOLINE_OPERATION(F32x4RelaxedMinProduction, "f32x4.relaxed_min_production", V128V128, V128, Pure, None)
+ISOLINE_OPERATION(F32x4RelaxedMaxProduction, "f32x4.relaxed_max_production", V128V128, V128, Pure, None)
+ISOLINE_OPERATION(F64x2RelaxedMinProduction, "f64x2.relaxed_min_production", V128V128, V128, Pure, None)
+ISOLINE_OPERATION(F64x2RelaxedMaxProduction, "f64x2.relaxed_max_production", V128V128, V128, Pure, None)
+ISOLINE_OPERATION(I16x8RelaxedQ15mulrSProduction, "i16x8.relaxed_q15mulr_s_production", V128V128, V128, Pure, None)
+ISOLINE_OPERATION(I16x8RelaxedDotI8x16I7x16SProduction, "i16x8.relaxed_dot_i8x16_i7x16_s_production", V128V128, V128, Pure, None)
+ISOLINE_OPERATION(I32x4RelaxedDotI8x16I7x16AddSProduction, "i32x4.relaxed_dot_i8x16_i7x16_add_s_production", V128V128V128, V128, Pure, None)
+
+// The vector instructions without an immediate, one row each, generated from Opcodes.def
+// (SimdOperations.def); each is Pure and takes no immediate.
+#define ISOLINE_SIMD_OPERATION(name, text, operands, result, proposal) \
+    ISOLINE_OPERATION(name, text, operands, result, Pure, None)
+#include <isoline/compiler/intermediate/SimdOperations.def>
+#undef ISOLINE_SIMD_OPERATION

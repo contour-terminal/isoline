@@ -271,6 +271,9 @@ namespace
                     | shapeBit(ValueShape::FixedList) | shapeBit(ValueShape::Cases)
                     | shapeBit(ValueShape::Map) },
         { .step = BuildStep::Resource, .text = "a handle", .shapes = shapeBit(ValueShape::Handle) },
+        { .step = BuildStep::EndValue,
+          .text = "a stream or future end",
+          .shapes = shapeBit(ValueShape::End) },
     });
 
     static_assert(
@@ -294,9 +297,6 @@ namespace
     {
         return kind == ValueKind::Own ? Ownership::Own : Ownership::Borrow;
     }
-
-    /// The bits a handle node's payload packs a resource into.
-    constexpr auto RepresentationBits = 32U;
 
     /// The payload type of case @p caseIndex of the variant, option or result @p type.
     [[nodiscard]] std::optional<TypeId> casePayload(types::DefinedType const& type,
@@ -328,6 +328,7 @@ namespace
             case ValueShape::Enum: return lhs.caseIndex() == rhs.caseIndex();
             case ValueShape::Flags: return lhs.flagBits() == rhs.flagBits();
             case ValueShape::Handle: return lhs.resource() == rhs.resource();
+            case ValueShape::End: return lhs.endValue() == rhs.endValue();
             case ValueShape::Fields:
             case ValueShape::List:
             case ValueShape::FixedList:
@@ -403,6 +404,11 @@ namespace
             case ValueShape::Handle: {
                 auto const resource = value.resource();
                 text += std::format("{} {} {}", row.form, resource.type.value, resource.rep);
+                return;
+            }
+            case ValueShape::End: {
+                auto const end = value.endValue();
+                text += std::format("{} {} {}", row.form, end.slot, end.generation);
                 return;
             }
             case ValueShape::Fields:
@@ -554,6 +560,23 @@ std::string ValueError::message() const
 // -------------------------------------------------------------------------------------------------
 // Values, ValueView, ChildIterator
 
+std::expected<Values, BudgetExceeded> Values::copyTo(std::shared_ptr<LiveBytesBudget> const& budget) const
+{
+    auto nodes = _nodes.copyTo(budget);
+    if (!nodes)
+        return std::unexpected { nodes.error() };
+    auto pool = _pool.copyTo(budget);
+    if (!pool)
+        return std::unexpected { pool.error() };
+    auto ranges = _ranges.copyTo(budget);
+    if (!ranges)
+        return std::unexpected { ranges.error() };
+    auto roots = _roots.copyTo(budget);
+    if (!roots)
+        return std::unexpected { roots.error() };
+    return Values { _arena, std::move(*nodes), std::move(*pool), std::move(*ranges), std::move(*roots) };
+}
+
 ValueView Values::root(std::size_t index) const
 {
     Require(index < _roots.size());
@@ -622,6 +645,7 @@ std::size_t ValueView::childCount() const noexcept
         case ValueShape::Enum:
         case ValueShape::Flags:
         case ValueShape::Handle:
+        case ValueShape::End:
         case ValueShape::Unsupported: break;
     }
     return 0;
@@ -693,10 +717,15 @@ uint32_t ValueView::flagBits() const
 ResourceValue ValueView::resource() const
 {
     Require(_form == ViewForm::Node && shapeRow().shape == ValueShape::Handle);
-    auto const bits = node().payload;
-    return ResourceValue { .type = ResourceTypeIndex { static_cast<uint32_t>(bits >> RepresentationBits) },
-                           .rep = static_cast<uint32_t>(bits),
+    return ResourceValue { .type = ResourceTypeIndex { node().aux },
+                           .rep = node().payload,
                            .ownership = ownershipOf(kind()) };
+}
+
+EndValue ValueView::endValue() const
+{
+    Require(_form == ViewForm::Node && shapeRow().shape == ValueShape::End);
+    return EndValue { .slot = static_cast<uint32_t>(node().payload), .generation = node().aux };
 }
 
 ValueView ChildIterator::operator*() const noexcept
@@ -800,6 +829,11 @@ ValueBuilder& ValueBuilder::end()
 ValueBuilder& ValueBuilder::resource(ResourceValue value)
 {
     return step([&] { return buildResource(value); });
+}
+
+ValueBuilder& ValueBuilder::endValue(EndValue value)
+{
+    return step([&] { return buildEndValue(value); });
 }
 
 std::expected<Values, ValueError> ValueBuilder::finish()
@@ -1128,8 +1162,25 @@ std::expected<void, ValueError> ValueBuilder::buildResource(ResourceValue value)
             std::format("expected {}, given {}",
                         kindText(slot->kind),
                         OwnershipTexts[static_cast<std::size_t>(value.ownership)])) };
-    auto const payload = (uint64_t { value.type.value } << RepresentationBits) | value.rep;
-    if (auto pushed = pushNode(ValueNode { .type = slot->type, .kind = slot->kind, .payload = payload }, 0);
+    if (auto pushed = pushNode(
+            ValueNode {
+                .type = slot->type, .kind = slot->kind, .payload = value.rep, .aux = value.type.value },
+            0);
+        !pushed)
+        return pushed;
+    completed();
+    return {};
+}
+
+std::expected<void, ValueError> ValueBuilder::buildEndValue(EndValue value)
+{
+    auto const slot = slotFor(BuildStep::EndValue);
+    if (!slot)
+        return std::unexpected { slot.error() };
+    if (auto pushed = pushNode(
+            ValueNode {
+                .type = slot->type, .kind = slot->kind, .payload = value.slot, .aux = value.generation },
+            0);
         !pushed)
         return pushed;
     completed();

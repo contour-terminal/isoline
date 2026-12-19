@@ -1,0 +1,33 @@
+;; Shuffles and swizzles: i8x16.shuffle at the immediates whose lowerings differ (the identity, one source
+;; reversed, an interleave of both, a broadcast, a byte rotation across both, every lane from the second
+;; source, a scattered mix) and i8x16.swizzle at any indices, the out-of-range ones among them.
+(module
+  (func (export "identity") (param v128 v128) (result v128)
+    (i8x16.shuffle 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 (local.get 0) (local.get 1)))
+  (func (export "reverse") (param v128 v128) (result v128)
+    (i8x16.shuffle 15 14 13 12 11 10 9 8 7 6 5 4 3 2 1 0 (local.get 0) (local.get 1)))
+  (func (export "interleave") (param v128 v128) (result v128)
+    (i8x16.shuffle 0 16 1 17 2 18 3 19 4 20 5 21 6 22 7 23 (local.get 0) (local.get 1)))
+  (func (export "interleaveHigh32") (param v128 v128) (result v128)
+    (i8x16.shuffle 8 9 10 11 24 25 26 27 12 13 14 15 28 29 30 31 (local.get 0) (local.get 1)))
+  (func (export "broadcast") (param v128 v128) (result v128)
+    (i8x16.shuffle 5 5 5 5 5 5 5 5 5 5 5 5 5 5 5 5 (local.get 0) (local.get 1)))
+  (func (export "broadcast64") (param v128 v128) (result v128)
+    (i8x16.shuffle 24 25 26 27 28 29 30 31 24 25 26 27 28 29 30 31 (local.get 0) (local.get 1)))
+  (func (export "rotate") (param v128 v128) (result v128)
+    (i8x16.shuffle 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 (local.get 0) (local.get 1)))
+  (func (export "second") (param v128 v128) (result v128)
+    (i8x16.shuffle 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 (local.get 0) (local.get 1)))
+  (func (export "scattered") (param v128 v128) (result v128)
+    (i8x16.shuffle 31 0 17 9 2 2 28 13 16 7 30 1 4 19 11 22 (local.get 0) (local.get 1)))
+  (func (export "sameSource") (param v128) (result v128)
+    (i8x16.shuffle 1 18 3 20 5 22 7 24 9 26 11 28 13 30 15 0 (local.get 0) (local.get 0)))
+  (func (export "swizzle") (param v128 v128) (result v128)
+    (i8x16.swizzle (local.get 0) (local.get 1)))
+  (func (export "swizzleMasked") (param v128 v128) (result v128)
+    (i8x16.swizzle (local.get 0) (v128.and (local.get 1) (v128.const i8x16 15 15 15 15 15 15 15 15 31 31 31 31 31 31 31 31))))
+  (func (export "chain") (param v128 v128) (result v128)
+    (i8x16.shuffle 0 2 4 6 8 10 12 14 16 18 20 22 24 26 28 30
+      (i8x16.shuffle 7 23 6 22 5 21 4 20 3 19 2 18 1 17 0 16 (local.get 0) (local.get 1))
+      (i8x16.swizzle (local.get 1) (local.get 0))))
+)

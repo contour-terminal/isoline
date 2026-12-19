@@ -13,7 +13,9 @@ namespace isoline::interpreter
 template <OperationId Id>
 Flow runOutOfLine(State& state) noexcept
 {
-    if constexpr (familyRow(operationRow(Id).family).placement == SwitchPlacement::OutOfLine)
+    constexpr auto Family = familyRow(operationRow(Id).family);
+    if constexpr (Family.inSwitch == SwitchPlacement::OutOfLine
+                  || Family.inThreaded == SwitchPlacement::OutOfLine)
         return operation<Id>(state);
     else
         // The loops run every other operation inline (placedOperation()).

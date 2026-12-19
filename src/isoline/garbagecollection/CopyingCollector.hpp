@@ -31,8 +31,8 @@ enum class CollectionPhase : uint8_t
 /// then breadth-first what the copies refer to; the payload of each exception it reaches is visited once
 /// the scan caught up with the copies, in the order the exceptions were reached. Every visit counts a unit,
 /// and every object scanned one per CollectionGranuleBytes of it, so a collection polls before every
-/// CollectionPollItems units (D7); a poll that stops pauses it, its scan state kept here, and resume()
-/// completes it.
+/// CollectionPollItems units (D7); a poll that stops pauses it, its scan state kept here, and
+/// resumeCollection() completes it.
 ///
 /// Forwarding an object copies its header only; the scan copies each granule of it just before tracing it,
 /// so the work between two polls is bounded by CollectionPollItems granules and as many headers, whatever the
@@ -43,9 +43,9 @@ enum class CollectionPhase : uint8_t
 /// of it visited, and in the objects from the scan's granule. Nothing is walked again, so each slice that
 /// pauses again first does CollectionPollItems units of work no slice did before, and a collection
 /// interrupted at every poll still completes. That holds because nothing the mutator does comes between two
-/// slices (D7's resume-first rule), which resume() checks of the one trace of it the collector can see, an
-/// allocation. A completed collection grows the heap by doubling, within its limit, when the survivors fill
-/// more than half of to-space.
+/// slices (D7's resume-first rule), which resumeCollection() checks of the one trace of it the collector can
+/// see, an allocation. A completed collection grows the heap by doubling, within its limit, when the
+/// survivors fill more than half of to-space.
 ///
 /// It is a store's, used by one thread at a time.
 class CopyingCollector final: public ICollector
@@ -65,8 +65,8 @@ class CopyingCollector final: public ICollector
     [[nodiscard]] bool isPaused() const noexcept override { return _phase != CollectionPhase::Idle; }
 
     /// Precondition (checked): the heap allocated nothing since the pause: the mutator did not run (D7).
-    [[nodiscard]] std::expected<void, CollectionStop> resume(CollectionContext& context,
-                                                             PollMode mode) override;
+    [[nodiscard]] std::expected<void, CollectionStop> resumeCollection(CollectionContext& context,
+                                                                       PollMode mode) override;
 
   private:
     class Tracer;

@@ -14,10 +14,12 @@
 #include <limits>
 #include <memory_resource>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <utility>
 #include <vector>
 
+#include <isoline/compiler/StackMaps.hpp>
 #include <isoline/compiler/intermediate/Interruption.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -76,6 +78,27 @@ struct BranchTo
     std::span<ValueId const> arguments {}; ///< Its arguments.
 };
 
+/// What a safepoint records of its site besides its exception roots and edges (P5b Decisions D15 and D16):
+/// the immediates ImmediateSchema::SafepointSite holds before its exception edges, Roots aside.
+struct SafepointSite
+{
+    uint32_t opaqueCount = 0; ///< The items of the root set that hold no exnref (StackMapEntry::opaqueCount).
+    uint32_t labelDepth = 0;  ///< The labels open at the site (ExceptionSite::labelDepth).
+    uint32_t handler = NoHandler; ///< The innermost try_table around it, by index among Function::handlers().
+
+    /// Whether both record the same site.
+    [[nodiscard]] bool operator==(SafepointSite const&) const = default;
+};
+
+/// What one safepoint instruction carries (Function::safepointOf()): its site, and its exception roots as a
+/// run of its operands; its exception edges are its targets (Function::forEachTarget()).
+struct Safepoint
+{
+    SafepointSite site {};  ///< Its site.
+    OperandRange roots {};  ///< Its exception roots, in the operand pool.
+    uint32_t edgeCount = 0; ///< How many exception edges it has.
+};
+
 /// One instruction: an operation of Operations.def over runs of the function's pools.
 struct Instruction
 {
@@ -106,7 +129,8 @@ struct Block
 inline constexpr auto Unnumbered = std::numeric_limits<uint32_t>::max();
 
 /// The most entries a Function's operand or immediate pool can hold: what a 32-bit pool index addresses.
-/// Builder Requires it; a translation of guest input refuses before it (CompileLimits::maxPoolEntries).
+/// Builder Requires it; a translation of guest input refuses long before it
+/// (translation::translationPoolCap()).
 inline constexpr auto MaxPoolEntries = uint64_t { std::numeric_limits<uint32_t>::max() };
 
 /// A function of the intermediate representation. Movable, not copyable: a copy would leave the arena.
@@ -202,11 +226,36 @@ class Function
     [[nodiscard]] std::span<uint64_t> immediates(ImmediateRange range) noexcept;
 
     /// Calls @p visit with each target of @p instruction, in its immediates' order: switch's fallback
-    /// first. An instruction whose schema has no target fields has none.
+    /// first, a safepoint's exception edges in unwind order. An instruction whose layout has no target fields
+    /// has none. The targets' arguments are the instruction's last operands, target after target.
     /// @param instruction A well-formed instruction of the function (verify()).
     /// @param visit Called as visit(BranchTarget).
     template <typename Visit>
     void forEachTarget(Instruction const& instruction, Visit const& visit) const;
+
+    /// The safepoint @p instruction is (P5b Decision D16): a throw's, or a call's that carries one.
+    /// @param instruction A well-formed instruction of the function (verify()).
+    /// @return Its site, roots and edge count; none where it is no safepoint.
+    [[nodiscard]] std::optional<Safepoint> safepointOf(Instruction const& instruction) const noexcept;
+
+    /// The instruction of @p block that carries exception edges and is no terminator: a call inside a
+    /// try_table, which only its block's jump follows. Its edges are successors of the block too.
+    /// @param block A well-formed block of the function.
+    /// @return Its index; none when the block has none.
+    [[nodiscard]] std::optional<uint32_t> edgeCall(BlockId block) const noexcept;
+
+    /// Appends a try_table's handler record: its clauses are the next @p record.clausesCount of catches().
+    /// @return Its index.
+    uint32_t addHandler(HandlerRecord const& record);
+
+    /// Appends a catch clause of the handler being recorded.
+    void addCatch(CatchRecord const& clause);
+
+    /// The try_tables of the function, each after the one around it (HandlerRecord::parent).
+    [[nodiscard]] std::span<HandlerRecord const> handlers() const noexcept { return _handlers; }
+
+    /// Every catch clause of the function's try_tables, each try_table's in a run (HandlerRecord).
+    [[nodiscard]] std::span<CatchRecord const> catches() const noexcept { return _catches; }
 
     /// The targets of @p instruction, as forEachTarget() visits them.
     /// @param instruction A well-formed instruction of the function.
@@ -219,7 +268,8 @@ class Function
     [[nodiscard]] std::optional<uint32_t> terminator(BlockId block) const noexcept;
 
     /// The successors of @p block: its terminator's targets' blocks, in their order, repeated when a
-    /// terminator names one twice. None when it has no terminator().
+    /// terminator names one twice, then its edge call's exception edges (edgeCall()). None when it has no
+    /// terminator().
     /// @param block A well-formed block of the function.
     /// @return Them, allocated from memory().
     [[nodiscard]] std::pmr::vector<BlockId> successors(BlockId block) const;
@@ -255,13 +305,16 @@ class Function
 
     std::pmr::memory_resource* _memory;
     std::pmr::vector<Block> _blocks;
-    /// Per block, the pool slots reserved for its parameters, from parameters.begin on: addParameter()
-    /// moves a block's parameters to the pool's end with twice the room when they fill it.
+    /// Per block, the pool slots reserved for its parameters, from parameters.begin on: sized once by
+    /// Builder::reserveParameters(), else addParameter() moves a block's parameters to the pool's end
+    /// with twice the room when they fill it.
     std::pmr::vector<uint32_t> _parameterCapacity;
     std::pmr::vector<Instruction> _instructions;
     std::pmr::vector<ValueId> _operands;
     std::pmr::vector<uint64_t> _immediates;
     std::pmr::vector<Type> _valueTypes;
+    std::pmr::vector<HandlerRecord> _handlers;
+    std::pmr::vector<CatchRecord> _catches;
 };
 
 /// Appends blocks, block parameters and instructions to a Function. Leaves the checking to verify().
@@ -275,6 +328,14 @@ class Builder
     /// Appends an empty block.
     /// @return Its ID.
     [[nodiscard]] BlockId createBlock();
+
+    /// Sizes the parameter run of @p block, which has none yet, to hold exactly @p count parameters: the
+    /// next @p count addParameter() calls append nothing else to the operand pool. A translation that
+    /// knows the count up front reserves exactly that many entries, where the doubling runs of unreserved
+    /// blocks would take up to twice as many.
+    /// @param block A block of the function without parameters or reserved room (Require).
+    /// @param count The parameters it is about to receive.
+    void reserveParameters(BlockId block, uint64_t count);
 
     /// Appends a parameter to @p block, which may already hold instructions.
     /// @param block A block of the function.
@@ -326,6 +387,39 @@ class Builder
     /// @param immediates Its new immediates.
     void replaceImmediates(uint32_t index, std::span<uint64_t const> immediates);
 
+    /// Moves the last result of the instruction at @p index, which defines more than one, to a new
+    /// instruction of @p operation over @p immediates, with no operands: for a pass that splits an
+    /// instruction of several results, such as wide arithmetic folded into two constants. The value keeps its
+    /// ID, so its uses stay as they are. The new instruction is listed in no block yet: the caller lists it
+    /// after @p index's, before any use of the value (Function::block()).
+    /// @param index An instruction of the function, of more than one result (Require).
+    /// @param operation The new instruction's operation, of one result of the value's type.
+    /// @param immediates Its immediates, laid out as operation's row says.
+    /// @return The new instruction's index.
+    [[nodiscard]] uint32_t splitLastResult(uint32_t index,
+                                           Operation operation,
+                                           std::span<uint64_t const> immediates);
+
+    /// Appends an instruction that is a safepoint to the current block (switchTo(), Require): a throw, or a
+    /// call of SafepointCallTable (P5b Decision D16). Its operands are @p operands, then @p roots, then each
+    /// edge's arguments; its immediates @p immediates (its row's own), then @p site's with the roots' count,
+    /// then each edge's target and argument count.
+    /// @param operation A call of SafepointCallTable, or throw or throwReference.
+    /// @param resultTypes The types of the values it defines.
+    /// @param operands Its own operands: a call's arguments, a throw's payload.
+    /// @param immediates Its own immediates, as its row's schema lays them out (a throw's tag).
+    /// @param site The site.
+    /// @param roots Its exception roots.
+    /// @param edges Its exception edges, in unwind order.
+    /// @return The values it defines, in the operand pool: valid until the function next changes.
+    [[nodiscard]] std::span<ValueId const> emitSafepoint(Operation operation,
+                                                         std::span<Type const> resultTypes,
+                                                         std::span<ValueId const> operands,
+                                                         std::span<uint64_t const> immediates,
+                                                         SafepointSite const& site,
+                                                         std::span<ValueId const> roots,
+                                                         std::span<BranchTo const> edges);
+
     /// Ends the current block by returning @p values.
     void ret(std::span<ValueId const> values);
 
@@ -339,8 +433,14 @@ class Builder
                                     std::span<std::span<ValueId const> const> operandParts,
                                     std::span<uint64_t const> immediates);
 
+    /// Moves the parameter run of @p block to the operand pool's end, with room for @p capacity.
+    void moveParameters(BlockId block, uint64_t capacity);
+
     /// Appends a value of @p type.
     ValueId createValue(Type type);
+
+    /// Requires that @p block has neither parameters nor reserved room yet.
+    void requireUnsizedParameters(BlockId block) const noexcept;
 
     Function* _function;
     std::optional<BlockId> _current; ///< The block emit() appends to; none before switchTo().
@@ -349,14 +449,22 @@ class Builder
 template <typename Visit>
 void Function::forEachTarget(Instruction const& instruction, Visit const& visit) const
 {
-    auto const& row = operationRow(instruction.operation);
-    auto const& schema = immediateSchemaRow(row.immediates);
     auto const values = immediates(instruction.immediates);
-    auto argumentBegin = uint64_t { instruction.operands.begin } + operandSignatureRow(row.operands).count;
+    auto const layout = immediateLayoutOf(instruction.operation, values.size());
+    if (!layout.hasTargets())
+        return;
+    // The targets' arguments are the last operands: a branch's condition, a switch's index, a call's
+    // arguments and roots come before them.
+    auto arguments = uint64_t { 0 };
+    for (auto const index: std::views::iota(std::size_t { 0 }, values.size()))
+        if (layout.fieldAt(index) == ImmediateField::ArgumentCount)
+            arguments += values[index];
+    Require(arguments <= instruction.operands.count);
+    auto argumentBegin = uint64_t { instruction.operands.begin } + instruction.operands.count - arguments;
     auto index = std::size_t { 0 };
     while (index < values.size())
     {
-        if (immediateFieldAt(schema, index) != ImmediateField::Target)
+        if (layout.fieldAt(index) != ImmediateField::Target)
         {
             ++index;
             continue;

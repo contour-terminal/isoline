@@ -1,0 +1,5 @@
+commands 14
+0 1 wasm SB.0.wasm
+4 8 wasm SB.4.wasm
+8 25 wasm SB.8.wasm
+12 44 wasm SB.12.wasm

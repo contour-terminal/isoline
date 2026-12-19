@@ -6,9 +6,10 @@
 // label is bound. How a kind of fixup lays the displacement into its field is a row of FixupKindTable: the
 // field's parts (each a run of bits of the displacement, placed at a bit offset of the field), whether the
 // displacement is signed, and what it is relative to. Each row's range follows from its parts, and
-// resolve() refuses a displacement outside it with BranchOutOfRange, never truncating it. P5 lands x86-64's
-// rows; P6 appends arm64's branch rows (amended for P6, 2026-11-26: F3). Resolution depends on nothing but
-// the emitted bytes and fixups, in their order: the same emission gives the same bytes.
+// resolve() refuses a displacement outside it with BranchOutOfRange, never truncating it. x86-64's rows come
+// first, then arm64's branch rows (amended for P6, 2026-11-26: F3), each a field of one instruction word.
+// Resolution depends on nothing but the emitted bytes and fixups, in their order: the same emission gives the
+// same bytes.
 
 #include <algorithm>
 #include <array>
@@ -23,6 +24,8 @@
 #include <vector>
 
 #include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/FaultSite.hpp>
+#include <isoline/compiler/FrameDescription.hpp>
 
 namespace isoline::compiler::machine
 {
@@ -35,10 +38,22 @@ enum class FixupKind : uint8_t
     Rel32,
     /// A jump table's entry: a signed 32-bit displacement from the table's own label to a target.
     TableEntry32,
+    /// arm64's b and bl: imm26 at bits 0..25, the displacement from the instruction over 4 (±128 MiB).
+    Branch26,
+    /// arm64's b.cond, cbz and cbnz: imm19 at bits 5..23, the displacement over 4 (−1 MiB .. 1 MiB − 4).
+    Branch19,
+    /// arm64's tbz and tbnz: imm14 at bits 5..18, the displacement over 4 (±32 KiB).
+    Branch14,
+    /// arm64's adrp: immhi:immlo at bits 5..23 and 29..30, the 4 KiB pages from the fixup site's page to the
+    /// target's (±4 GiB): how a function reaches its module's constant pool (P5b Decision D11).
+    Page21,
+    /// arm64's ldr q of a 16-byte aligned target's offset within its 4 KiB page: imm12 at bits 10..21, the
+    /// offset over 16, after the adrp of its page (D11's `ldr q, [xN, #:lo12:]`).
+    PageOffset16,
 };
 
 /// The last FixupKind enumerator.
-inline constexpr auto LastFixupKind = FixupKind::TableEntry32;
+inline constexpr auto LastFixupKind = FixupKind::PageOffset16;
 
 /// Whether a fixup's displacement is signed.
 enum class Signedness : uint8_t
@@ -52,6 +67,11 @@ enum class Anchor : uint8_t
 {
     FixupSite, ///< The fixup's own offset: the start of its field.
     Label,     ///< A label the fixup names (a jump table's).
+    /// The fixup site's 4 KiB page: the displacement is the target's page less the site's (adrp). Offsets
+    /// count from the buffer's start, which the code memory maps at a page's start (ICodeMemory::seal()).
+    Page,
+    /// None: the displacement is the target's offset within its 4 KiB page (the lo12 after an adrp).
+    PageOffset,
 };
 
 /// Where a fixup's field lies: within an instruction, or as data of its own between instructions.
@@ -86,7 +106,8 @@ struct FixupKindRow
     FieldPlacement placement = FieldPlacement::Instruction;
 };
 
-/// Every FixupKind's row, in enumerator order. P6 appends arm64's Branch26, Branch19 and Branch14.
+/// Every FixupKind's row, in enumerator order. An arm64 row's field is the instruction word itself (the
+/// fixup site is the instruction, which its displacement counts from), of which it patches only its bits.
 inline constexpr auto FixupKindTable = std::to_array<FixupKindRow>({
     { .kind = FixupKind::Rel32,
       .name = "rel32",
@@ -101,7 +122,41 @@ inline constexpr auto FixupKindTable = std::to_array<FixupKindRow>({
       .signedness = Signedness::Signed,
       .anchor = Anchor::Label,
       .placement = FieldPlacement::Data },
+    { .kind = FixupKind::Branch26,
+      .name = "branch26",
+      .parts = { { { .bitOffset = 0, .width = 26, .sourceShift = 2 } } },
+      .partCount = 1,
+      .signedness = Signedness::Signed,
+      .anchor = Anchor::FixupSite },
+    { .kind = FixupKind::Branch19,
+      .name = "branch19",
+      .parts = { { { .bitOffset = 5, .width = 19, .sourceShift = 2 } } },
+      .partCount = 1,
+      .signedness = Signedness::Signed,
+      .anchor = Anchor::FixupSite },
+    { .kind = FixupKind::Branch14,
+      .name = "branch14",
+      .parts = { { { .bitOffset = 5, .width = 14, .sourceShift = 2 } } },
+      .partCount = 1,
+      .signedness = Signedness::Signed,
+      .anchor = Anchor::FixupSite },
+    { .kind = FixupKind::Page21,
+      .name = "page21",
+      .parts = { { { .bitOffset = 29, .width = 2, .sourceShift = 12 },
+                   { .bitOffset = 5, .width = 19, .sourceShift = 14 } } },
+      .partCount = 2,
+      .signedness = Signedness::Signed,
+      .anchor = Anchor::Page },
+    { .kind = FixupKind::PageOffset16,
+      .name = "page-offset16",
+      .parts = { { { .bitOffset = 10, .width = 8, .sourceShift = 4 } } },
+      .partCount = 1,
+      .signedness = Signedness::Unsigned,
+      .anchor = Anchor::PageOffset },
 });
+
+/// The 4 KiB page arm64's adrp counts in (Anchor::Page).
+inline constexpr auto PageBytes = uint64_t { 4096 };
 
 /// The parts of @p row in use.
 [[nodiscard]] constexpr std::span<FixupPart const> partsOf(FixupKindRow const& row) noexcept
@@ -218,6 +273,43 @@ struct FixupRequest
     int64_t addend = 0;
 };
 
+/// Whether a fault site may be recorded at an offset, after the sites recorded so far.
+enum class FaultSiteAdmission : uint8_t
+{
+    Admitted,            ///< It may: the sites stay sorted and unique, and the offset fits a site.
+    NotAfterThePrevious, ///< The last site recorded is at or after it: two memory operands at one
+                         ///< instruction.
+    PastThirtyTwoBits,   ///< The offset does not fit FaultSite::codeOffset.
+};
+
+/// Whether a fault site may be recorded at @p offset after @p recorded: code is emitted in order, one memory
+/// operand per instruction, so the sites are sorted and unique, and each offset fits 32 bits.
+/// @param offset The offset the site would record.
+/// @param recorded The sites recorded so far, in order.
+/// @return Admitted, or the rule it breaks.
+[[nodiscard]] FaultSiteAdmission faultSiteAdmissionOf(uint64_t offset,
+                                                      std::span<FaultSite const> recorded) noexcept;
+
+/// A call's return address as its encoder emitted it (CodeBuffer::recordReturnAddress()).
+struct ReturnAddress
+{
+    uint32_t instruction = 0; ///< The machine instruction whose call it returns from, in its function.
+    uint64_t offset = 0;      ///< Its offset into the buffer: the byte right after the call.
+
+    /// Whether both are the same return address.
+    [[nodiscard]] constexpr bool operator==(ReturnAddress const&) const noexcept = default;
+};
+
+/// A landing pad as its encoder placed it (CodeBuffer::recordLandingPad()).
+struct LandingPadOffset
+{
+    uint32_t instruction = 0; ///< The safepoint whose exception edge leads to it: its call, in its function.
+    uint64_t offset = 0;      ///< The pad's offset into the buffer: its block's first byte.
+
+    /// Whether both are the same pad.
+    [[nodiscard]] constexpr bool operator==(LandingPadOffset const&) const noexcept = default;
+};
+
 /// A run of a CodeBuffer's bytes that is data, not instructions (CodeBuffer::dataRanges()).
 struct DataRange
 {
@@ -246,6 +338,15 @@ class CodeBuffer
     /// @return It; none while it is not bound.
     [[nodiscard]] std::optional<uint64_t> labelOffset(CodeLabel label) const noexcept;
 
+    /// Where the fixup whose field starts at @p site lands, before resolve() writes it into the bytes.
+    /// @return The offset of the label it names; none where no fixup starts there or its label is not bound.
+    [[nodiscard]] std::optional<uint64_t> fixupTarget(uint64_t site) const noexcept;
+
+    /// The label the fixup whose field starts at @p site names, bound or not: what a check of which labels a
+    /// branch may reach tests by label, without the offsets of every candidate label.
+    /// @return The label; none where no fixup starts there.
+    [[nodiscard]] std::optional<CodeLabel> fixupLabel(uint64_t site) const noexcept;
+
     /// Appends @p bytes.
     void emit(std::span<uint8_t const> bytes);
 
@@ -268,6 +369,66 @@ class CodeBuffer
     ///         with |displacement| requested and the largest |displacement| of that sign the row takes as
     ///         its limit. The buffer is then partly resolved and is not to be used.
     [[nodiscard]] std::expected<void, CompileError> resolve();
+
+    /// Records a fault site at the current offset: the next instruction's first byte, prefixes included,
+    /// where the native context's instruction pointer stands when its memory operand faults (Require:
+    /// faultSiteAdmissionOf() admits it).
+    /// @param memory The memory the instruction accesses.
+    /// @param trap The trap a fault there is.
+    /// @param countdown Where the step countdown is there.
+    void recordFaultSite(uint32_t memory, runtime::TrapCode trap, FaultSiteLocation countdown);
+
+    /// The fault sites recorded, in the order of their offsets.
+    [[nodiscard]] std::span<FaultSite const> faultSites() const noexcept { return _faultSites; }
+
+    /// Opens a frame description at the current offset (FrameDescription.hpp), closing the open one, if
+    /// any, there: the range of code that unwinds alike starts here, and recordUnwind() describes its
+    /// prologue.
+    /// @param signing Whether the frame signs its return address.
+    void recordFrame(ReturnAddressSigning signing);
+
+    /// Records one prologue instruction of the open frame, just emitted: its effect ends at the current
+    /// offset (Require: a frame is open, the offset lies within UnwindRecord::prologueOffset's range of the
+    /// frame's start, and at or after the frame's previous record). Recorded at the frame's start, before
+    /// any instruction, a record describes the frame the range is entered with.
+    /// @param operation What the instruction does.
+    /// @param registerNumber The register it saves or establishes (0 for an allocation).
+    /// @param size Its bytes: the allocation, the frame pointer's offset or the save's.
+    void recordUnwind(UnwindOperation operation, uint8_t registerNumber, uint32_t size);
+
+    /// Closes the open frame at the current offset (Require: one is open).
+    void closeFrame();
+
+    /// Gives frame @p frame its spill range (FrameDescription::spillOffset and spillBytes, frame-pointer
+    /// relative): where its root cells lie, which the stack maps' slots and P8's loader check against (P5b
+    /// Decision D16). Set only for a function with safepoints, so every other frame stays P5's.
+    /// @param frame A frame recorded so far, by index.
+    /// @param spillOffset The spill area's start, from the frame pointer.
+    /// @param spillBytes Its bytes.
+    void setSpillRange(uint32_t frame, int32_t spillOffset, uint32_t spillBytes);
+
+    /// Records the return address of the call just emitted, the current offset, as machine instruction
+    /// @p instruction's of the function being encoded: what that safepoint's stack map is keyed by (P5b
+    /// Decision D16). The encoders record a Wasm call's (CallDirect, CallDispatched), never a stub's or the
+    /// host-call path's inner CallHost; only for a function with safepoints.
+    void recordReturnAddress(uint32_t instruction);
+
+    /// The return addresses recorded, in the order they were.
+    [[nodiscard]] std::span<ReturnAddress const> returnAddresses() const noexcept { return _returnAddresses; }
+
+    /// Records that the landing pad of an exception edge of the safepoint at machine instruction
+    /// @p instruction (its call or throw's stub call) starts at @p offset (P5b Decision D15): the encoder
+    /// records each safepoint's pads in its edges' order, which is its clauses' unwind order.
+    void recordLandingPad(uint32_t instruction, uint64_t offset);
+
+    /// The landing pads recorded, in the order they were.
+    [[nodiscard]] std::span<LandingPadOffset const> landingPads() const noexcept { return _landingPads; }
+
+    /// The frames recorded, in code order; the last one may still be open (its functionBytes 0).
+    [[nodiscard]] std::span<FrameDescription const> frames() const noexcept { return _frames; }
+
+    /// The unwind records of every frame, frame by frame, each frame's in prologue order.
+    [[nodiscard]] std::span<UnwindRecord const> unwindRecords() const noexcept { return _unwindRecords; }
 
     /// The current offset: how many bytes were emitted.
     [[nodiscard]] uint64_t offset() const noexcept { return _bytes.size(); }
@@ -296,6 +457,12 @@ class CodeBuffer
     std::pmr::vector<uint64_t> _labels; ///< Per label, its offset, or Unbound.
     std::pmr::vector<Fixup> _fixups;
     std::pmr::vector<DataRange> _data; ///< What emitData() appended, adjacent runs joined, in offset order.
+    std::pmr::vector<FaultSite> _faultSites;
+    std::pmr::vector<FrameDescription> _frames;
+    std::pmr::vector<UnwindRecord> _unwindRecords;
+    std::pmr::vector<ReturnAddress> _returnAddresses;
+    std::pmr::vector<LandingPadOffset> _landingPads;
+    std::optional<uint32_t> _openFrame {}; ///< The index of the open frame; none while none is.
 };
 
 } // namespace isoline::compiler::machine

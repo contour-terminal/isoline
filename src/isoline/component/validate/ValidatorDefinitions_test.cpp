@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -28,9 +29,12 @@
 #include <isoline/component/binary/Component.hpp>
 #include <isoline/component/binary/testing/Builder.hpp>
 #include <isoline/component/binary/testing/DecoderFixtures.hpp>
+#include <isoline/component/text/ComponentReader.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 #include <isoline/component/validate/Validator.hpp>
 #include <isoline/component/validate/testing/CoreModuleValidator.hpp>
+#include <isoline/text/SExpression.hpp>
+#include <isoline/text/TextError.hpp>
 
 using isoline::binary::ExternKind;
 using isoline::binary::FuncType;
@@ -2260,4 +2264,936 @@ TEST_CASE("Validator.declaredCoreTypesKeepToTheEngine")
     CHECK_FALSE(
         requiredCoreFeature(ValidationError { .code = ValidationErrorCode::LimitExceeded, .position = {} })
             .has_value());
+}
+
+namespace
+{
+/// The validation of @p pool under @p features.
+[[nodiscard]] Validated validatedUnder(ComponentPool pool, ComponentFeatureSet features)
+{
+    auto coreModules = CoreModuleValidator {};
+    return validateComponent(std::move(pool), features, ComponentLimits {}, coreModules);
+}
+
+/// A module of memory "memory64" of i64 addresses, memory "memory" of i32 ones, "realloc64" of
+/// [i64 i64 i64 i64] -> [i64] and "realloc32" of [i32 i32 i32 i32] -> [i32].
+[[nodiscard]] Bytes memory64Library()
+{
+    using isoline::binary::I64;
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType { .params = { I64, I64, I64, I64 }, .results = { I64 } })
+        .type(FuncType { .params = { I32, I32, I32, I32 }, .results = { I32 } })
+        .function(0, {}, { 0x20, 0x00 }) // local.get 0
+        .function(1, {}, { 0x20, 0x00 })
+        .memory(Limits { .min = 1, .max = std::nullopt, .addressType = isoline::binary::AddressType::I64 })
+        .memory(Limits { .min = 1, .max = std::nullopt })
+        .exportEntity("memory64", ExternKind::Memory, 0)
+        .exportEntity("memory", ExternKind::Memory, 1)
+        .exportFunction("realloc64", 0)
+        .exportFunction("realloc32", 1);
+    return moduleBytes(builder);
+}
+
+/// A component of memory64Library() lowering an import "f" of @p type with @p options: core memory 0 is
+/// the 64-bit one, 1 the 32-bit one; core function 0 realloc64, 1 realloc32, 2 the lowering of
+/// component function 0, the import.
+[[nodiscard]] ComponentPool memory64Lowering(TypeDefinition type, std::vector<CanonOption> options)
+{
+    auto builder = ComponentBuilder {};
+    std::ignore = builder.coreModule(memory64Library());
+    std::ignore = builder.coreInstantiate(0, {});
+    std::ignore = builder.aliasCoreExport(0, "memory64", CoreSort::Memory);
+    std::ignore = builder.aliasCoreExport(0, "memory", CoreSort::Memory);
+    std::ignore = builder.aliasCoreExport(0, "realloc64", CoreSort::Func);
+    std::ignore = builder.aliasCoreExport(0, "realloc32", CoreSort::Func);
+    auto const signature = builder.type(std::move(type));
+    std::ignore = builder.import("f", ExternDesc { .sort = Sort::Func, .index = signature });
+    std::ignore = builder.canonLower(0, std::move(options));
+    return builder.pool();
+}
+
+/// Validation's features with 🐘.
+[[nodiscard]] ComponentFeatureSet memory64Features()
+{
+    return ComponentFeatureSet::defaults().with(isoline::component::ComponentFeature::Memory64);
+}
+} // namespace
+
+TEST_CASE("Validator.memory64ReallocSignature")
+{
+    // check_options with cm64: a realloc's core type is [p p p p] -> [p], p the memory's pointer type.
+    auto const stringResult = function({}, PrimitiveValueType::String);
+    auto const with = [&](uint32_t memory, uint32_t realloc) {
+        return validatedUnder(memory64Lowering(stringResult,
+                                               { option(CanonOptionKind::Memory, memory),
+                                                 option(CanonOptionKind::Realloc, realloc) }),
+                              memory64Features());
+    };
+    CHECK(with(0, 0).has_value());
+    CHECK(with(1, 1).has_value());
+    for (auto const& refused: { with(0, 1), with(1, 0) })
+    {
+        REQUIRE_FALSE(refused.has_value());
+        CHECK(refused.error().code == isoline::component::validate::ValidationErrorCode::ReallocSignature);
+        CHECK(specMessage(refused.error())
+              == "canonical option `realloc` uses a core function with an incorrect signature");
+    }
+}
+
+TEST_CASE("Validator.memory64LowerSignature")
+{
+    // flatten_functype with an i64 memory: a string parameter is an i64 pointer and an i64 length.
+    auto const stringParam = function({ LabeledType { .label = "x", .type = PrimitiveValueType::String } });
+    auto const result = validatedUnder(memory64Lowering(stringParam, { option(CanonOptionKind::Memory, 0) }),
+                                       memory64Features());
+    REQUIRE(result.has_value());
+    auto const& component = **result;
+    auto const& functions = component.scopes.front().coreFunctions;
+    REQUIRE(functions.size() == 3);
+    CHECK(component.types[functions[2]]
+          == FuncType { .params = { isoline::binary::I64, isoline::binary::I64 }, .results = {} });
+    // With the 32-bit memory, the same function lowers to i32s.
+    auto const narrow = validatedUnder(memory64Lowering(stringParam, { option(CanonOptionKind::Memory, 1) }),
+                                       memory64Features());
+    REQUIRE(narrow.has_value());
+    CHECK((*narrow)->types[(*narrow)->scopes.front().coreFunctions[2]]
+          == FuncType { .params = { I32, I32 }, .results = {} });
+}
+
+TEST_CASE("Validator.fixedLengthListRules")
+{
+    // 🔧: at least one element, at most MAX_WASM_FIXED_LENGTH_LIST_ELEMENTS, flattened length times.
+    using isoline::component::ComponentFeature;
+    using isoline::component::binary::FixedListType;
+    using isoline::component::validate::ValidationErrorCode;
+    auto const features = ComponentFeatureSet::defaults().with(ComponentFeature::FixedLengthLists);
+    auto const listOf = [&](uint32_t length) {
+        auto builder = withLibrary();
+        auto const list =
+            builder.type(defined(FixedListType { .element = PrimitiveValueType::U8, .length = length }));
+        auto const signature = builder.type(function({ LabeledType { .label = "x", .type = at(list) } }));
+        std::ignore = builder.import("f", ExternDesc { .sort = Sort::Func, .index = signature });
+        std::ignore = builder.canonLower(0, {});
+        return validatedUnder(builder.pool(), features);
+    };
+    auto const empty = listOf(0);
+    REQUIRE_FALSE(empty.has_value());
+    CHECK(empty.error().code == ValidationErrorCode::EmptyFixedList);
+    CHECK(specMessage(empty.error()) == "Fixed-length lists must have more than zero elements");
+    auto const tooLong = listOf(1'073'741'825);
+    REQUIRE_FALSE(tooLong.has_value());
+    CHECK(tooLong.error().code == ValidationErrorCode::FixedListTooLong);
+    auto const four = listOf(4);
+    REQUIRE(four.has_value());
+    auto const& component = **four;
+    CHECK(component.types[component.scopes.front().coreFunctions.back()]
+          == FuncType { .params = std::vector(4, I32), .results = {} });
+    // Without the feature, refused at its type.
+    auto builder = withLibrary();
+    std::ignore = builder.type(defined(FixedListType { .element = PrimitiveValueType::U8, .length = 4 }));
+    CHECK(refusal(builder.pool()).disabled == ComponentFeature::FixedLengthLists);
+}
+
+namespace
+{
+/// A module of memory "memory", "realloc" of [i32 i32 i32 i32] -> [i32], "callback" of
+/// [i32 i32 i32] -> [i32], "badCallback" of [i32 i32] -> [i32], "five" of [i32 x 5] -> [i32],
+/// "fiveNothing" of [i32 x 5] -> [] and "nothing" of [] -> [].
+[[nodiscard]] Bytes asyncLibrary()
+{
+    auto builder = ModuleBuilder {};
+    builder
+        .type(FuncType { .params = { I32, I32, I32, I32 }, .results = { I32 } }) // 0
+        .type(FuncType { .params = { I32, I32, I32 }, .results = { I32 } })      // 1
+        .type(FuncType { .params = { I32, I32 }, .results = { I32 } })           // 2
+        .type(FuncType { .params = std::vector(5, I32), .results = { I32 } })    // 3
+        .type(FuncType { .params = std::vector(5, I32), .results = {} })         // 4
+        .type(FuncType {})                                                       // 5
+        .function(0, {}, { 0x20, 0x00 })                                         // local.get 0
+        .function(1, {}, { 0x20, 0x00 })
+        .function(2, {}, { 0x20, 0x00 })
+        .function(3, {}, { 0x20, 0x00 })
+        .function(4, {}, {})
+        .function(5, {}, {})
+        .memory(Limits { .min = 1, .max = std::nullopt })
+        .exportEntity("memory", ExternKind::Memory, 0)
+        .exportFunction("realloc", 0)
+        .exportFunction("callback", 1)
+        .exportFunction("badCallback", 2)
+        .exportFunction("five", 3)
+        .exportFunction("fiveNothing", 4)
+        .exportFunction("nothing", 5);
+    return moduleBytes(builder);
+}
+
+/// The core function indices of withAsyncLibrary().
+enum AsyncLibraryFunction : uint8_t
+{
+    AsyncRealloc = 0,
+    Callback = 1,
+    BadCallback = 2,
+    Five = 3,
+    FiveNothing = 4,
+    AsyncNothing = 5,
+};
+
+/// A component instantiating asyncLibrary() as core instance 0, its exports aliased: core memory 0
+/// "memory", then the core functions of AsyncLibraryFunction.
+[[nodiscard]] ComponentBuilder withAsyncLibrary()
+{
+    auto builder = ComponentBuilder {};
+    std::ignore = builder.coreModule(asyncLibrary());
+    std::ignore = builder.coreInstantiate(0, {});
+    std::ignore = builder.aliasCoreExport(0, "memory", CoreSort::Memory);
+    for (auto const* name: { "realloc", "callback", "badCallback", "five", "fiveNothing", "nothing" })
+        std::ignore = builder.aliasCoreExport(0, name, CoreSort::Func);
+    return builder;
+}
+
+/// An `async` function type of @p params and @p result.
+[[nodiscard]] TypeDefinition asyncFunction(std::vector<LabeledType> params,
+                                           std::optional<ValueTypeRef> result = {})
+{
+    return TypeDefinition { .type = FunctionTypeDefinition { .asyncness =
+                                                                 isoline::component::binary::Asyncness::Async,
+                                                             .params = std::move(params),
+                                                             .result = result } };
+}
+
+/// The features the async canonical definitions validate under: WASI 0.3's.
+[[nodiscard]] ComponentFeatureSet asyncFeatures()
+{
+    return ComponentFeatureSet::wasi03();
+}
+
+/// WASI 0.3's features without async (map and implements alone): the set the async gate refuses under,
+/// now that wasi03() admits async as Wasmtime 51's default does.
+[[nodiscard]] ComponentFeatureSet withoutAsync()
+{
+    using isoline::component::ComponentFeature;
+    return ComponentFeatureSet::defaults().with(ComponentFeature::Map).with(ComponentFeature::Implements);
+}
+
+/// The refusal of @p pool under @p features: its code and its message.
+[[nodiscard]] std::pair<isoline::component::validate::ValidationErrorCode, std::string> refusalUnder(
+    ComponentPool pool, ComponentFeatureSet features)
+{
+    auto const result = validatedUnder(std::move(pool), features);
+    REQUIRE_FALSE(result.has_value());
+    return { result.error().code, specMessage(result.error()) };
+}
+
+/// The component of withAsyncLibrary() lifting @p core as @p type with @p options.
+[[nodiscard]] ComponentPool asyncLifting(uint32_t core, TypeDefinition type, std::vector<CanonOption> options)
+{
+    auto builder = withAsyncLibrary();
+    auto const signature = builder.type(std::move(type));
+    std::ignore = builder.canonLift(core, std::move(options), signature);
+    return builder.pool();
+}
+
+/// The component of withAsyncLibrary() lowering an import "f" of @p type with @p options: the lowering is
+/// core function 6.
+[[nodiscard]] ComponentPool asyncLowering(TypeDefinition type, std::vector<CanonOption> options)
+{
+    auto builder = withAsyncLibrary();
+    auto const signature = builder.type(std::move(type));
+    std::ignore = builder.import("f", ExternDesc { .sort = Sort::Func, .index = signature });
+    std::ignore = builder.canonLower(0, std::move(options));
+    return builder.pool();
+}
+
+/// The component of withAsyncLibrary() defining `task.return` of @p result (a type it defines with
+/// @p define, if any) with @p options: the built-in is core function 6.
+[[nodiscard]] ComponentPool taskReturning(
+    std::function<std::optional<ValueTypeRef>(ComponentBuilder&)> const& define,
+    std::vector<CanonOption> options)
+{
+    auto builder = withAsyncLibrary();
+    auto const result = define(builder);
+    std::ignore = builder.canon(isoline::component::binary::CanonDefinition {
+        .builtin = isoline::component::binary::CanonBuiltin::TaskReturn,
+        .immediates = {},
+        .options = std::move(options),
+        .result = result });
+    return builder.pool();
+}
+
+/// The core type of the scope's core function @p index in the validated @p component.
+[[nodiscard]] FuncType coreFunctionType(Validated const& component, std::size_t index)
+{
+    REQUIRE(component.has_value());
+    auto const& functions = (*component)->scopes.front().coreFunctions;
+    REQUIRE(index < functions.size());
+    return (*component)->types[functions[index]];
+}
+
+/// The component @p text, in the text format (REQUIREd to read).
+[[nodiscard]] ComponentPool poolOfText(std::string_view text)
+{
+    auto const tree = isoline::text::parseSExpressions(text, {});
+    REQUIRE(tree.has_value());
+    auto const reader =
+        isoline::component::text::ComponentReader { {}, ComponentLimits {}, ComponentFeatureSet::defaults() };
+    auto pool = reader.read(*tree, tree->firstTopLevel());
+    if (!pool)
+        FAIL("unreadable: " << isoline::text::specMessage(pool.error()));
+    return std::move(*pool);
+}
+
+/// The features the task, waitable and thread built-ins validate under: asyncFeatures() with threading and
+/// the more async built-ins.
+[[nodiscard]] ComponentFeatureSet threadingFeatures()
+{
+    return asyncFeatures()
+        .with(isoline::component::ComponentFeature::Threading)
+        .with(isoline::component::ComponentFeature::MoreAsyncBuiltins);
+}
+
+/// A component whose core table "t" holds @p element (a core table type's text), with `thread.new-indirect`
+/// of the core type @p start over it.
+[[nodiscard]] std::string newIndirectOver(std::string_view start, std::string_view element)
+{
+    return std::format(R"((component
+      (core type $start {})
+      (core module $libc (table (export "t") {}))
+      (core instance $libc (instantiate $libc))
+      (core func (canon thread.new-indirect $start (core table $libc "t")))))",
+                       start,
+                       element);
+}
+} // namespace
+
+TEST_CASE("ValidatorDefinitions.asyncCanon")
+{
+    // check_options, check_lift, check_lower, check_asyncness, task_return and ComponentFuncType::lower's
+    // async arms (wasmparser 0.263.0 component.rs:284-424, 1326-1500, 2651-2875;
+    // component_types.rs:1242-1376).
+    using isoline::component::ComponentFeature;
+    using isoline::component::validate::ValidationErrorCode;
+    auto const async = option(CanonOptionKind::Async);
+    auto const callback = [](uint32_t index) {
+        return option(CanonOptionKind::Callback, index);
+    };
+    auto const memory = option(CanonOptionKind::Memory, 0);
+    auto const fiveU32ToU32 = asyncFunction(u32Params(5), PrimitiveValueType::U32);
+
+    // The `async` option needs an async function type, lifted or lowered.
+    CHECK(refusalUnder(asyncLifting(Five,
+                                    function(u32Params(5), PrimitiveValueType::U32),
+                                    { async, callback(Callback) }),
+                       asyncFeatures())
+          == std::pair { ValidationErrorCode::AsyncOptionNeedsAsyncType,
+                         std::string { "the `async` canonical option requires an async function type" } });
+    CHECK(refusalUnder(asyncLowering(function(u32Params(1)), { async }), asyncFeatures()).first
+          == ValidationErrorCode::AsyncOptionNeedsAsyncType);
+    CHECK(refusalUnder(asyncLowering(function(u32Params(1)), { async, async }), asyncFeatures())
+          == std::pair { ValidationErrorCode::RepeatedOption,
+                         std::string { "canonical option `async` is specified more than once" } });
+
+    // An async lift: no post-return, a callback of [i32 i32 i32] -> [i32], or else the stackful feature.
+    CHECK(refusalUnder(
+              asyncLifting(Five,
+                           fiveU32ToU32,
+                           { async, callback(Callback), option(CanonOptionKind::PostReturn, AsyncNothing) }),
+              asyncFeatures())
+          == std::pair { ValidationErrorCode::PostReturnInAsync,
+                         std::string { "cannot specify post-return function in async" } });
+    CHECK(
+        refusalUnder(asyncLifting(Five, fiveU32ToU32, { async, callback(BadCallback) }), asyncFeatures())
+        == std::pair {
+            ValidationErrorCode::CallbackSignature,
+            std::string { "canonical option `callback` uses a core function with an incorrect signature" } });
+    CHECK(refusalUnder(asyncLifting(Five, fiveU32ToU32, { async, callback(99) }), asyncFeatures()).first
+          == ValidationErrorCode::CoreFunctionIndexOutOfBounds);
+    CHECK(refusalUnder(asyncLifting(FiveNothing, fiveU32ToU32, { async }), asyncFeatures())
+          == std::pair { ValidationErrorCode::FeatureDisabled,
+                         std::string { "requires the component model async stackful feature" } });
+    CHECK(validatedUnder(asyncLifting(FiveNothing, fiveU32ToU32, { async }),
+                         asyncFeatures().with(ComponentFeature::StackfulAsync))
+              .has_value());
+    // An accepted callback lift: its core function is [i32 x 5] -> [i32], the result returned by
+    // `task.return`, and the function enters the component's function space.
+    auto const lifted =
+        validatedUnder(asyncLifting(Five, fiveU32ToU32, { async, callback(Callback) }), asyncFeatures());
+    REQUIRE(lifted.has_value());
+    CHECK((*lifted)->scopes.front().functions.size() == 1);
+    CHECK(
+        refusalUnder(asyncLifting(FiveNothing, fiveU32ToU32, { async, callback(Callback) }), asyncFeatures())
+            .first
+        == ValidationErrorCode::LiftResultsMismatch);
+    // An async lift's result needs the memory when it holds a pointer or spills past 16 flat values, yet
+    // adds nothing to its core signature: the callback code is its one result.
+    auto const stringResult = asyncFunction({}, PrimitiveValueType::String);
+    CHECK(
+        refusalUnder(asyncLifting(AsyncNothing, stringResult, { async, callback(Callback) }), asyncFeatures())
+        == std::pair { ValidationErrorCode::MemoryRequired,
+                       std::string { "canonical option `memory` is required" } });
+    CHECK(refusalUnder(asyncLifting(AsyncNothing, stringResult, { async, callback(Callback), memory }),
+                       asyncFeatures())
+          == std::pair { ValidationErrorCode::LiftResultsMismatch,
+                         std::string { "lowered result types `[I32]` do not match result types `[]` of core "
+                                       "function 5" } });
+    // The spill is past MaxFlatParams (16), not MaxFlatResults (1): 2 flat values need no memory, 17 do.
+    auto const tupleLifting = [&](size_t count) {
+        auto builder = withAsyncLibrary();
+        auto const tuple = builder.type(defined(isoline::component::binary::TupleType {
+            .elements = std::vector<ValueTypeRef>(count, PrimitiveValueType::U32) }));
+        auto const signature = builder.type(asyncFunction({}, at(tuple)));
+        std::ignore = builder.canonLift(AsyncNothing, { async, callback(Callback) }, signature);
+        return builder.pool();
+    };
+    CHECK(refusalUnder(tupleLifting(17), asyncFeatures()).first == ValidationErrorCode::MemoryRequired);
+    CHECK(refusalUnder(tupleLifting(2), asyncFeatures()).first == ValidationErrorCode::LiftResultsMismatch);
+    CHECK(validatedUnder(
+              asyncLifting(AsyncNothing, asyncFunction({}, PrimitiveValueType::String), { async, memory }),
+              asyncFeatures().with(isoline::component::ComponentFeature::StackfulAsync))
+              .has_value());
+
+    // An async lower: no callback; its parameters spill past 4 flat values and a result goes through an
+    // out pointer, both needing the memory; it returns the subtask's i32 status.
+    CHECK(refusalUnder(asyncLowering(fiveU32ToU32, { async, callback(Callback) }), asyncFeatures())
+          == std::pair { ValidationErrorCode::CallbackInLower,
+                         std::string { "canonical option `callback` cannot be specified for lowerings" } });
+    CHECK(refusalUnder(asyncLowering(fiveU32ToU32, { async }), asyncFeatures())
+          == std::pair { ValidationErrorCode::MemoryRequired,
+                         std::string { "canonical option `memory` is required" } });
+    CHECK(refusalUnder(asyncLowering(asyncFunction(u32Params(4), PrimitiveValueType::U32), { async }),
+                       asyncFeatures())
+              .first
+          == ValidationErrorCode::MemoryRequired);
+    CHECK(refusalUnder(asyncLowering(asyncFunction(u32Params(5)), { async }), asyncFeatures()).first
+          == ValidationErrorCode::MemoryRequired);
+    CHECK(coreFunctionType(validatedUnder(asyncLowering(fiveU32ToU32, { async, memory }), asyncFeatures()), 6)
+          == FuncType { .params = { I32, I32 }, .results = { I32 } });
+    CHECK(coreFunctionType(
+              validatedUnder(asyncLowering(asyncFunction(u32Params(4)), { async }), asyncFeatures()), 6)
+          == FuncType { .params = { I32, I32, I32, I32 }, .results = { I32 } });
+    // A lowered result holding a pointer needs the realloc, async or not.
+    CHECK(refusalUnder(asyncLowering(stringResult, { async, memory }), asyncFeatures()).first
+          == ValidationErrorCode::ReallocRequired);
+    // An async-typed function lowered without `async` lowers as a synchronous one.
+    CHECK(coreFunctionType(validatedUnder(asyncLowering(fiveU32ToU32, {}), asyncFeatures()), 6)
+          == FuncType { .params = std::vector(5, I32), .results = { I32 } });
+
+    // An async constructor is refused by its name.
+    auto constructing = ComponentBuilder {};
+    auto const resource = constructing.import(
+        "r", ExternDesc { .sort = Sort::Type, .index = 0, .bound = TypeBound::SubResource });
+    auto const own = constructing.type(defined(OwnType { .resource = resource }));
+    auto const make = constructing.type(asyncFunction({}, at(own)));
+    std::ignore = constructing.import("[constructor]r", ExternDesc { .sort = Sort::Func, .index = make });
+    CHECK(refusalUnder(constructing.pool(), asyncFeatures())
+          == std::pair {
+              ValidationErrorCode::AsyncConstructor,
+              std::string {
+                  "import name `[constructor]r` is not valid\nconstructor function cannot be async" } });
+
+    // `task.return`: a result without borrows, no realloc, post-return, callback or `async`; its core type
+    // lowers func(v: result) synchronously, and returns nothing.
+    auto const none = [](ComponentBuilder&) {
+        return std::optional<ValueTypeRef> {};
+    };
+    auto const u32 = [](ComponentBuilder&) {
+        return std::optional<ValueTypeRef> { PrimitiveValueType::U32 };
+    };
+    auto const string = [](ComponentBuilder&) {
+        return std::optional<ValueTypeRef> { PrimitiveValueType::String };
+    };
+    auto const borrowInResult = [](ComponentBuilder& builder) {
+        auto const resource = builder.import(
+            "r", ExternDesc { .sort = Sort::Type, .index = 0, .bound = TypeBound::SubResource });
+        auto const borrow = builder.type(defined(BorrowType { .resource = resource }));
+        return std::optional<ValueTypeRef> { at(
+            builder.type(defined(ResultType { .ok = at(borrow), .error = std::nullopt }))) };
+    };
+    CHECK(refusalUnder(taskReturning(borrowInResult, {}), asyncFeatures())
+          == std::pair { ValidationErrorCode::TaskReturnBorrow,
+                         std::string { "`task.return` result cannot contain a `borrow` type" } });
+    CHECK(refusalUnder(taskReturning(u32, { memory, option(CanonOptionKind::Realloc, AsyncRealloc) }),
+                       asyncFeatures())
+          == std::pair { ValidationErrorCode::TaskReturnRealloc,
+                         std::string { "cannot specify `realloc` option on `task.return`" } });
+    CHECK(refusalUnder(taskReturning(u32, { option(CanonOptionKind::PostReturn, AsyncNothing) }),
+                       asyncFeatures())
+          == std::pair { ValidationErrorCode::TaskReturnPostReturn,
+                         std::string { "cannot specify `post-return` option on `task.return`" } });
+    CHECK(refusalUnder(taskReturning(u32, { async }), asyncFeatures())
+          == std::pair { ValidationErrorCode::TaskReturnAsync,
+                         std::string { "cannot specify `async` option on `task.return`" } });
+    CHECK(refusalUnder(taskReturning(u32, { async, callback(Callback) }), asyncFeatures()).first
+          == ValidationErrorCode::CallbackInLower);
+    CHECK(refusalUnder(taskReturning(string, {}), asyncFeatures()).first
+          == ValidationErrorCode::MemoryRequired);
+    CHECK(coreFunctionType(validatedUnder(taskReturning(string, { memory }), asyncFeatures()), 6)
+          == FuncType { .params = { I32, I32 }, .results = {} });
+    CHECK(coreFunctionType(validatedUnder(taskReturning(u32, {}), asyncFeatures()), 6)
+          == FuncType { .params = { I32 }, .results = {} });
+    CHECK(coreFunctionType(validatedUnder(taskReturning(none, {}), asyncFeatures()), 6) == FuncType {});
+}
+
+TEST_CASE("ValidatorDefinitions.withoutAsyncRefusesAsync")
+{
+    // Without 🔀, async is refused where wasm-tools gates it: the async function type, the `async` option
+    // and `task.return`.
+    using isoline::component::validate::ValidationErrorCode;
+    auto const wasi = withoutAsync();
+    CHECK(refusalUnder(
+              asyncLifting(Five,
+                           asyncFunction(u32Params(5), PrimitiveValueType::U32),
+                           { option(CanonOptionKind::Async), option(CanonOptionKind::Callback, Callback) }),
+              wasi)
+          == std::pair {
+              ValidationErrorCode::FeatureDisabled,
+              std::string { "async component functions require the component model async feature" } });
+    CHECK(refusalUnder(asyncLowering(function(u32Params(1)), { option(CanonOptionKind::Async) }), wasi)
+          == std::pair {
+              ValidationErrorCode::FeatureDisabled,
+              std::string { "canonical option `async` requires the component model async feature" } });
+    CHECK(refusalUnder(taskReturning([](ComponentBuilder&) { return std::optional<ValueTypeRef> {}; }, {}),
+                       wasi)
+          == std::pair { ValidationErrorCode::FeatureDisabled,
+                         std::string { "`task.return` requires the component model async feature" } });
+}
+
+TEST_CASE("ValidatorDefinitions.asyncBuiltins")
+{
+    // The task, waitable and thread built-ins (wasmparser 0.262.0 component.rs:1428-1640, 2130-2357): each
+    // pushes its core type; context.get/set check their slot and type, async subtask.cancel its gate, and
+    // thread.new-indirect its start type and table.
+    using isoline::component::ComponentFeature;
+    using isoline::component::validate::ValidationErrorCode;
+    auto const refusedText = [](std::string_view text, ComponentFeatureSet features) {
+        return refusalUnder(poolOfText(text), features);
+    };
+    auto const coreTypeOf = [](std::string_view text, ComponentFeatureSet features) {
+        return coreFunctionType(validatedUnder(poolOfText(text), features), 0);
+    };
+
+    // context.get and context.set: slot 0, or slot 1 under 🧵.
+    CHECK(refusedText("(component (core func (canon context.get i32 2)))", threadingFeatures())
+          == std::pair { ValidationErrorCode::ContextImmediate,
+                         std::string { "`context.get` immediate must be zero or one: 2" } });
+    CHECK(refusedText("(component (core func (canon context.set i32 100)))", threadingFeatures()).second
+          == "`context.set` immediate must be zero or one: 100");
+    CHECK(refusedText("(component (core func (canon context.get i32 1)))", asyncFeatures())
+          == std::pair { ValidationErrorCode::FeatureDisabled,
+                         std::string { "`context.get` immediate must be zero: 1" } });
+    CHECK(coreTypeOf("(component (core func (canon context.get i32 1)))", threadingFeatures())
+          == FuncType { .params = {}, .results = { I32 } });
+    CHECK(coreTypeOf("(component (core func (canon context.set i32 0)))", asyncFeatures())
+          == FuncType { .params = { I32 }, .results = {} });
+    // Only i32, or i64 under 🐘, and one type per component.
+    CHECK(refusedText("(component (core func (canon context.get f32 0)))", threadingFeatures())
+          == std::pair { ValidationErrorCode::ContextType,
+                         std::string { "`context.get` only supports `i32` or `i64`" } });
+    CHECK(
+        refusedText("(component (core func (canon context.set i64 0)))", threadingFeatures())
+        == std::pair { ValidationErrorCode::FeatureDisabled,
+                       std::string { "64-bit `context.set` requires the component model 64-bit feature" } });
+    CHECK(
+        refusedText("(component (core func (canon context.get i64 0)) (core func (canon context.set i32 0)))",
+                    threadingFeatures().with(ComponentFeature::Memory64))
+        == std::pair { ValidationErrorCode::ContextTypeMismatch,
+                       std::string { "`context.set` type must match previous context type" } });
+    CHECK(validatedUnder(poolOfText("(component (core func (canon context.get i32 0)) (component (core func "
+                                    "(canon context.set i64 0))))"),
+                         threadingFeatures().with(ComponentFeature::Memory64))
+              .has_value());
+
+    // subtask.cancel: async only under 🚝.
+    CHECK(refusedText("(component (core func (canon subtask.cancel async)))", asyncFeatures())
+          == std::pair {
+              ValidationErrorCode::FeatureDisabled,
+              std::string {
+                  "async `subtask.cancel` requires the component model more async builtins feature" } });
+    CHECK(coreTypeOf("(component (core func (canon subtask.cancel async)))", threadingFeatures())
+          == FuncType { .params = { I32 }, .results = { I32 } });
+
+    // The plain built-ins' core types.
+    auto const plain = std::to_array<std::pair<std::string_view, FuncType>>({
+        { "backpressure.inc", FuncType {} },
+        { "backpressure.dec", FuncType {} },
+        { "task.cancel", FuncType {} },
+        { "subtask.drop", FuncType { .params = { I32 }, .results = {} } },
+        { "waitable-set.new", FuncType { .params = {}, .results = { I32 } } },
+        { "waitable-set.drop", FuncType { .params = { I32 }, .results = {} } },
+        { "waitable.join", FuncType { .params = { I32, I32 }, .results = {} } },
+        { "thread.index", FuncType { .params = {}, .results = { I32 } } },
+        { "thread.resume-later", FuncType { .params = { I32 }, .results = {} } },
+        { "thread.suspend", FuncType { .params = {}, .results = { I32 } } },
+        { "thread.yield", FuncType { .params = {}, .results = { I32 } } },
+        { "thread.suspend-then-resume", FuncType { .params = { I32 }, .results = { I32 } } },
+        { "thread.yield-then-resume", FuncType { .params = { I32 }, .results = { I32 } } },
+        { "thread.suspend-then-promote", FuncType { .params = { I32 }, .results = { I32 } } },
+        { "thread.yield-then-promote", FuncType { .params = { I32 }, .results = { I32 } } },
+    });
+    for (auto const& [name, type]: plain)
+    {
+        CAPTURE(name);
+        CHECK(coreTypeOf(std::format("(component (core func (canon {})))", name), threadingFeatures())
+              == type);
+    }
+
+    // waitable-set.wait and .poll take the set and a pointer into their memory.
+    auto const withMemory = [](std::string_view builtin, std::string_view memory) {
+        return std::format(R"((component
+          (core module $m (memory (export "m") {}))
+          (core instance $i (instantiate $m))
+          (alias core export $i "m" (core memory $mem))
+          (core func (canon {} (memory $mem)))))",
+                           memory,
+                           builtin);
+    };
+    CHECK(
+        coreFunctionType(validatedUnder(poolOfText(withMemory("waitable-set.wait", "1")), asyncFeatures()), 0)
+        == FuncType { .params = { I32, I32 }, .results = { I32 } });
+    CHECK(coreFunctionType(validatedUnder(poolOfText(withMemory("waitable-set.poll", "i64 1")),
+                                          asyncFeatures().with(ComponentFeature::Memory64)),
+                           0)
+          == FuncType { .params = { I32, isoline::binary::I64 }, .results = { I32 } });
+
+    // thread.new-indirect: a start function of one i32 (or i64 under 🐘) returning nothing, a funcref table.
+    CHECK(coreTypeOf(newIndirectOver("(func (param i32))", "1 funcref"), threadingFeatures())
+          == FuncType { .params = { I32, I32 }, .results = { I32 } });
+    CHECK(refusedText(newIndirectOver("(func (param i64))", "1 funcref"), threadingFeatures())
+          == std::pair { ValidationErrorCode::ThreadStartParams,
+                         std::string { "start function must take a single `i32` argument (currently)" } });
+    CHECK(coreTypeOf(newIndirectOver("(func (param i64))", "1 funcref"),
+                     threadingFeatures().with(ComponentFeature::Memory64))
+          == FuncType { .params = { I32, isoline::binary::I64 }, .results = { I32 } });
+    CHECK(refusedText(newIndirectOver("(func (param i32) (result i32))", "1 funcref"), threadingFeatures())
+          == std::pair { ValidationErrorCode::ThreadStartResults,
+                         std::string { "start function must not return any values" } });
+    CHECK(refusedText(newIndirectOver("(func (param i32))", "1 externref"), threadingFeatures())
+          == std::pair { ValidationErrorCode::ThreadTable,
+                         std::string { "table is not a 32-bit table of (ref null (func))\nexpected table "
+                                       "element type funcref, found externref" } });
+    CHECK(refusedText(newIndirectOver("(func (param i32))", "i64 1 funcref"), threadingFeatures())
+          == std::pair { ValidationErrorCode::FeatureDisabled,
+                         std::string { "64-bit tables require the component model 64-bit feature" } });
+    CHECK(coreTypeOf(newIndirectOver("(func (param i32))", "i64 1 funcref"),
+                     threadingFeatures().with(ComponentFeature::Memory64))
+          == FuncType { .params = { isoline::binary::I64, I32 }, .results = { I32 } });
+    CHECK(refusedText(R"((component
+            (core type $start (module))
+            (core module $libc (table (export "t") 1 funcref))
+            (core instance $libc (instantiate $libc))
+            (core func (canon thread.new-indirect $start (core table $libc "t")))))",
+                      threadingFeatures())
+          == std::pair { ValidationErrorCode::NotCoreFunctionType,
+                         std::string { "expected a core function type" } });
+    CHECK(refusedText(R"((component
+            (core type $start (func (param i32)))
+            (core func (canon thread.new-indirect $start (core table 0)))))",
+                      threadingFeatures())
+              .second
+          == "unknown table 0: table index out of bounds");
+    // Without 🧵, the thread built-ins are refused by their gate.
+    CHECK(refusedText(newIndirectOver("(func (param i32))", "1 funcref"), asyncFeatures())
+          == std::pair {
+              ValidationErrorCode::FeatureDisabled,
+              std::string { "`thread.new-indirect` requires the component model threading feature" } });
+}
+
+namespace
+{
+/// A component defining `type $t` as @p type and the core function (canon @p builtin) over it, after the
+/// exports of a library: memories "m" and, 64-bit, "m64", and the `realloc`s "r" and "r64".
+[[nodiscard]] std::string endBuiltin(std::string_view type, std::string_view builtin)
+{
+    return std::format(R"((component
+      (core module $libc
+        (memory (export "m") 1)
+        (memory (export "m64") i64 1)
+        (func (export "r") (param i32 i32 i32 i32) (result i32) unreachable)
+        (func (export "r64") (param i64 i64 i64 i64) (result i64) unreachable))
+      (core instance $libc (instantiate $libc))
+      (type $t {})
+      (core func $f (canon {}))))",
+                       type,
+                       builtin);
+}
+
+/// The refusal of @p text under @p features.
+[[nodiscard]] std::pair<isoline::component::validate::ValidationErrorCode, std::string> endRefusal(
+    std::string_view text, ComponentFeatureSet features)
+{
+    return refusalUnder(poolOfText(text), features);
+}
+
+/// The core type of @p text's last core function under @p features.
+[[nodiscard]] FuncType lastCoreType(std::string_view text, ComponentFeatureSet features)
+{
+    auto const component = validatedUnder(poolOfText(text), features);
+    REQUIRE(component.has_value());
+    auto const& functions = (*component)->scopes.front().coreFunctions;
+    REQUIRE_FALSE(functions.empty());
+    return (*component)->types[functions.back()];
+}
+} // namespace
+
+TEST_CASE("Validator.streamPayloadRules")
+{
+    // create_defined_type's Future and Stream arms (wasmparser 0.263.0 component.rs:4120-4178): no payload
+    // holds a borrow, at any depth, and no stream is one of `char`, under whatever name.
+    using isoline::component::validate::ValidationErrorCode;
+    auto const ofResource = [](std::string_view types) {
+        return std::format("(component (type $r (resource (rep i32))) {})", types);
+    };
+    auto const charStream =
+        std::pair { ValidationErrorCode::StreamOfChar,
+                    std::string {
+                        "`stream<char>` is not valid at this time, use `stream<u8>` with a defined by "
+                        "encoding instead for now" } };
+    CHECK(endRefusal("(component (type (stream char)))", asyncFeatures()) == charStream);
+    CHECK(endRefusal("(component (type $t char) (type (stream $t)))", asyncFeatures()) == charStream);
+    CHECK(endRefusal("(component (type (func (param \"x\" (stream char)))))", asyncFeatures()) == charStream);
+
+    for (auto const word: { "stream", "future" })
+    {
+        CAPTURE(word);
+        auto const borrow = std::pair { ValidationErrorCode::BorrowInPayload,
+                                        std::format("`{}` payload cannot contain a `borrow` type", word) };
+        for (auto const* const payload:
+             { "(borrow $r)",
+               "(list (borrow $r))",
+               "(tuple u32 (option (result (borrow $r))))",
+               R"((record (field "a" (variant (case "b") (case "c" (list (borrow $r)))))))" })
+        {
+            CAPTURE(payload);
+            CHECK(endRefusal(ofResource(std::format("(type ({} {}))", word, payload)), asyncFeatures())
+                  == borrow);
+        }
+        for (auto const* const payload: { "",
+                                          "(own $r)",
+                                          "string",
+                                          "(list char)",
+                                          "(stream (own $r))",
+                                          "(future (option (stream u8)))" })
+        {
+            CAPTURE(payload);
+            CHECK(validatedUnder(poolOfText(ofResource(std::format("(type ({} {}))", word, payload))),
+                                 asyncFeatures())
+                      .has_value());
+        }
+        // A map's value holds no handle, and an end is one.
+        CHECK(endRefusal(std::format("(component (type (map u8 (list ({} u8)))))", word), asyncFeatures())
+              == std::pair { ValidationErrorCode::HandleInMapValue,
+                             std::string { "map value type cannot contain a handle" } });
+        // Without 🔀, the gate refuses the type first.
+        CHECK(endRefusal(std::format("(component (type ({} char)))", word), withoutAsync())
+              == std::pair { ValidationErrorCode::FeatureDisabled,
+                             std::format("`{}` requires the component model async feature", word) });
+    }
+    CHECK(validatedUnder(poolOfText("(component (type (future char)))"), asyncFeatures()).has_value());
+}
+
+TEST_CASE("Validator.absentPayloadIsATypeOfItsOwn")
+{
+    // component_defined_type's Stream and Future arms (wasmparser 0.263.0 component_types.rs:4233-4418): a
+    // type with a payload and one without are unrelated, whichever side has it.
+    auto const passing = [](std::string_view expected, std::string_view actual) {
+        return std::format(R"((component
+          (component $C (import "f" (func (param "s" ({})))))
+          (import "g" (func $g (param "s" ({}))))
+          (instance (instantiate $C (with "f" (func $g))))))",
+                           expected,
+                           actual);
+    };
+    for (auto const* const word: { "stream", "future" })
+    {
+        CAPTURE(word);
+        auto const of = std::format("{} u8", word);
+        auto const context = std::string { "type mismatch for import `f`\ntype mismatch in function "
+                                           "parameter `s`\n" };
+        CHECK(endRefusal(passing(word, of), asyncFeatures()).second
+              == std::format("{}expected {} type to not be present", context, word));
+        CHECK(endRefusal(passing(of, word), asyncFeatures()).second
+              == std::format("{}expected {} type, but found none", context, word));
+        for (auto const& same: { std::string { word }, of })
+            CHECK(validatedUnder(poolOfText(passing(same, same)), asyncFeatures()).has_value());
+        // Nested, where the pair is a child of other types.
+        CHECK(endRefusal(passing(std::format("{0} ({0})", word), std::format("{0} ({0} u8)", word)),
+                         asyncFeatures())
+                  .second.ends_with(std::format("expected {} type to not be present", word)));
+        // One definition interned once, with no children, as the arena documents it.
+        auto const component = validatedUnder(
+            poolOfText(std::format("(component (type ({0})) (type (tuple ({0}))))", word)), asyncFeatures());
+        REQUIRE(component.has_value());
+        auto const type =
+            std::get<isoline::component::types::TypeId>((*component)->scopes.front().types.front().type);
+        CHECK((*component)->types[type].children.empty());
+    }
+}
+
+TEST_CASE("Validator.streamBuiltinSignatures")
+{
+    // The stream and future built-ins' core types (wasmparser 0.263.0 component.rs:1641-2070).
+    using isoline::binary::I64;
+    using isoline::component::ComponentFeature;
+    using isoline::component::validate::ValidationErrorCode;
+    auto const features = threadingFeatures().with(ComponentFeature::Memory64);
+    struct Row
+    {
+        std::string_view type;
+        std::string_view builtin;
+        FuncType signature;
+    };
+    auto const rows = std::vector<Row> {
+        { "(stream u8)", "stream.new $t", { .params = {}, .results = { I64 } } },
+        { "(future u8)", "future.new $t", { .params = {}, .results = { I64 } } },
+        { "(stream u8)",
+          "stream.read $t async (memory (core memory $libc \"m\"))",
+          { .params = { I32, I32, I32 }, .results = { I32 } } },
+        { "(stream u8)",
+          "stream.read $t async (memory (core memory $libc \"m64\"))",
+          { .params = { I32, I64, I64 }, .results = { I64 } } },
+        { "(stream string)",
+          R"(stream.read $t async (memory (core memory $libc "m")) (realloc (core func $libc "r")))",
+          { .params = { I32, I32, I32 }, .results = { I32 } } },
+        { "(stream string)",
+          "stream.write $t async (memory (core memory $libc \"m\"))",
+          { .params = { I32, I32, I32 }, .results = { I32 } } },
+        { "(stream string)",
+          "stream.write $t (memory (core memory $libc \"m64\"))",
+          { .params = { I32, I64, I64 }, .results = { I64 } } },
+        // An end is a handle: no pointer, so no realloc.
+        { "(stream (stream u8))",
+          "stream.read $t async (memory (core memory $libc \"m\"))",
+          { .params = { I32, I32, I32 }, .results = { I32 } } },
+        { "(stream)", "stream.read $t async", { .params = { I32, I32, I32 }, .results = { I32 } } },
+        { "(future u8)",
+          "future.read $t async (memory (core memory $libc \"m\"))",
+          { .params = { I32, I32 }, .results = { I32 } } },
+        { "(future u8)",
+          "future.read $t async (memory (core memory $libc \"m64\"))",
+          { .params = { I32, I64 }, .results = { I32 } } },
+        { "(future string)",
+          "future.write $t (memory (core memory $libc \"m64\"))",
+          { .params = { I32, I64 }, .results = { I32 } } },
+        { "(future)", "future.write $t async", { .params = { I32, I32 }, .results = { I32 } } },
+        { "(stream u8)", "stream.cancel-read $t", { .params = { I32 }, .results = { I32 } } },
+        { "(stream u8)", "stream.cancel-write $t async", { .params = { I32 }, .results = { I32 } } },
+        { "(future u8)", "future.cancel-read $t async", { .params = { I32 }, .results = { I32 } } },
+        { "(future u8)", "future.cancel-write $t", { .params = { I32 }, .results = { I32 } } },
+        { "(stream u8)", "stream.drop-readable $t", { .params = { I32 }, .results = {} } },
+        { "(stream u8)", "stream.drop-writable $t", { .params = { I32 }, .results = {} } },
+        { "(future u8)", "future.drop-readable $t", { .params = { I32 }, .results = {} } },
+        { "(future u8)", "future.drop-writable $t", { .params = { I32 }, .results = {} } },
+    };
+    for (auto const& row: rows)
+    {
+        CAPTURE(row.type, row.builtin);
+        CHECK(lastCoreType(endBuiltin(row.type, row.builtin), features) == row.signature);
+    }
+
+    // Each names a type of its own family.
+    for (auto const* const operation:
+         { "new", "read", "write", "cancel-read", "cancel-write", "drop-readable", "drop-writable" })
+    {
+        CAPTURE(operation);
+        for (auto const* const other: { "(future u8)", "string" })
+            CHECK(endRefusal(endBuiltin(other, std::format("stream.{} $t", operation)), features)
+                  == std::pair { ValidationErrorCode::StreamTypeRequired,
+                                 std::format("`stream.{}` requires a stream type", operation) });
+        CHECK(endRefusal(endBuiltin("(stream u8)", std::format("future.{} $t", operation)), features)
+              == std::pair { ValidationErrorCode::FutureTypeRequired,
+                             std::format("`future.{}` requires a future type", operation) });
+    }
+    CHECK(endRefusal(endBuiltin("(func)", "stream.new $t"), features).first
+          == ValidationErrorCode::NotDefinedType);
+    CHECK(endRefusal(endBuiltin("(stream u8)", "stream.new 9"), features).second
+          == "unknown type 9: type index out of bounds");
+
+    // A payload needs the memory; a read of one that holds a pointer also the realloc, a write not.
+    for (auto const* const read: { "stream.read $t async", "future.read $t async" })
+    {
+        auto const* const type =
+            std::string_view { read }.starts_with("stream") ? "(stream string)" : "(future string)";
+        CHECK(endRefusal(endBuiltin(type, read), features).first == ValidationErrorCode::MemoryRequired);
+        CHECK(
+            endRefusal(endBuiltin(type, std::format("{} (memory (core memory $libc \"m\"))", read)), features)
+                .first
+            == ValidationErrorCode::ReallocRequired);
+    }
+    CHECK(endRefusal(endBuiltin("(stream u8)", "stream.write $t async"), features).first
+          == ValidationErrorCode::MemoryRequired);
+    // They lower: no callback, which is checked after the realloc.
+    CHECK(endRefusal(endBuiltin("(stream)", "stream.read $t async (callback (core func $libc \"r\"))"),
+                     features)
+              .first
+          == ValidationErrorCode::CallbackInLower);
+    CHECK(endRefusal(endBuiltin("(stream string)",
+                                "stream.read $t async (memory (core memory $libc \"m\")) "
+                                "(callback (core func $libc \"r\"))"),
+                     features)
+              .first
+          == ValidationErrorCode::ReallocRequired);
+}
+
+TEST_CASE("Validator.forwardRequiresStream")
+{
+    using isoline::component::ComponentFeature;
+    using isoline::component::validate::ValidationErrorCode;
+    auto const features = asyncFeatures().with(ComponentFeature::Forward);
+    auto const joins = FuncType { .params = { I32, I32 }, .results = {} };
+    CHECK(lastCoreType(endBuiltin("(stream u8)", "stream.forward $t"), features) == joins);
+    CHECK(lastCoreType(endBuiltin("(future u8)", "future.forward $t"), features) == joins);
+    CHECK(endRefusal(endBuiltin("(future u8)", "stream.forward $t"), features)
+          == std::pair { ValidationErrorCode::StreamTypeRequired,
+                         std::string { "`stream.forward` requires a stream type" } });
+    CHECK(endRefusal(endBuiltin("(stream u8)", "future.forward $t"), features)
+          == std::pair { ValidationErrorCode::FutureTypeRequired,
+                         std::string { "`future.forward` requires a future type" } });
+    CHECK(endRefusal(endBuiltin("(stream u8)", "stream.forward $t"), asyncFeatures())
+          == std::pair { ValidationErrorCode::FeatureDisabled,
+                         std::string { "`stream.forward` requires the component model forward feature" } });
+    // The async gate first: a type there is no stream without is refused by neither.
+    auto const forwardAlone = ComponentFeatureSet::defaults().with(ComponentFeature::Forward);
+    for (auto const* const word: { "stream", "future" })
+        for (auto const without: std::array { withoutAsync().with(ComponentFeature::Forward), forwardAlone })
+            CHECK(endRefusal(endBuiltin("string", std::format("{}.forward $t", word)), without)
+                  == std::pair {
+                      ValidationErrorCode::FeatureDisabled,
+                      std::format("`{}.forward` requires the component model async feature", word) });
+}
+
+TEST_CASE("Validator.cancelAsyncNeedsMoreAsyncBuiltins")
+{
+    // 🚝: an `async` cancel and a read or a write without `async`, the gate before the cancel's type and
+    // after the copy's.
+    using isoline::component::validate::ValidationErrorCode;
+    auto const gated = [](std::string_view form, std::string_view name) {
+        return std::pair {
+            ValidationErrorCode::FeatureDisabled,
+            std::format("{} `{}` requires the component model more async builtins feature", form, name)
+        };
+    };
+    for (auto const* const family: { "stream", "future" })
+        for (auto const* const way: { "read", "write" })
+        {
+            CAPTURE(family, way);
+            auto const cancel = std::format("{}.cancel-{}", family, way);
+            auto const copy = std::format("{}.{}", family, way);
+            auto const type = std::format("({})", family);
+            CHECK(endRefusal(endBuiltin(type, cancel + " $t async"), asyncFeatures())
+                  == gated("async", cancel));
+            CHECK(endRefusal(endBuiltin("string", cancel + " $t async"), asyncFeatures())
+                  == gated("async", cancel));
+            CHECK(validatedUnder(poolOfText(endBuiltin(type, cancel + " $t")), asyncFeatures()).has_value());
+            CHECK(endRefusal(endBuiltin(type, copy + " $t"), asyncFeatures()) == gated("synchronous", copy));
+            CHECK(endRefusal(endBuiltin("string", copy + " $t"), asyncFeatures()).first
+                  == (std::string_view { family } == "stream" ? ValidationErrorCode::StreamTypeRequired
+                                                              : ValidationErrorCode::FutureTypeRequired));
+            // The options are checked before the gate, the memory a payload needs after it.
+            CHECK(endRefusal(endBuiltin(type, copy + " $t string-encoding=utf8 string-encoding=utf8"),
+                             asyncFeatures())
+                      .first
+                  == ValidationErrorCode::EncodingConflict);
+            CHECK(endRefusal(endBuiltin(std::format("({} u8)", family), copy + " $t"), asyncFeatures())
+                  == gated("synchronous", copy));
+            CHECK(
+                validatedUnder(poolOfText(endBuiltin(type, copy + " $t")), threadingFeatures()).has_value());
+        }
 }

@@ -59,20 +59,24 @@ enum class OperationForm : uint8_t
 /// the switch dispatch runs them inline or out of line (OperationFamilyTable).
 enum class OperationFamily : uint8_t
 {
-    Control,    ///< Moves (a scalar global's too), constants, branches, calls and leaving the function.
-    Numeric,    ///< The numeric operations and their immediate twins.
-    Variable,   ///< The instance's state reached through the store: wide globals, memories other than
-                ///< memory 0, tables, segments, references to its functions and types, and the bulk
-                ///< operations.
-    Memory,     ///< Linear memory access.
-    Simd,       ///< The vector operations.
-    Exceptions, ///< Throwing and catching.
+    Control,       ///< Moves (a scalar global's too), constants, branches, calls and leaving the function.
+    Numeric,       ///< The numeric operations and their immediate twins.
+    Variable,      ///< The instance's state reached through the store: wide globals, memories other than
+                   ///< memory 0, tables, segments, references to its functions and types, and the bulk
+                   ///< operations.
+    Memory,        ///< Linear memory access.
+    Simd,          ///< The vector operations.
+    Exceptions,    ///< Throwing and catching.
+    Atomics,       ///< The threads instructions: atomic accesses, wait, notify and fence.
+    InlineAtomics, ///< The atomic accesses of the common case, each with its checks (InlineAtomicTable).
+    Memory64,      ///< Linear memory access of a memory of i64 addresses: Memory's twins, rare in practice.
 };
 
 /// The last OperationFamily enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastOperationFamily = OperationFamily::Exceptions;
+inline constexpr auto LastOperationFamily = OperationFamily::Memory64;
 
-/// Where the switch dispatch runs the operations of a family.
+/// Where a dispatch that runs every operation in one function, the switch loop or the threaded one, runs the
+/// operations of a family.
 enum class SwitchPlacement : uint8_t
 {
     Inline,    ///< In its loop: the hot operations.
@@ -83,19 +87,57 @@ enum class SwitchPlacement : uint8_t
 /// What the dispatches know about one OperationFamily.
 struct OperationFamilyRow
 {
-    OperationFamily family;    ///< The family; equal to the row's index in OperationFamilyTable.
-    std::string_view name;     ///< Its name, as the tail-call handler files' names spell it.
-    SwitchPlacement placement; ///< Where the switch dispatch runs its operations.
+    OperationFamily family;     ///< The family; equal to the row's index in OperationFamilyTable.
+    std::string_view name;      ///< Its name, as the tail-call handler files' names spell it.
+    SwitchPlacement inSwitch;   ///< Where the switch dispatch runs its operations.
+    SwitchPlacement inThreaded; ///< Where the threaded dispatch runs them.
 };
 
 /// Every OperationFamily, in enumerator order.
+///
+/// Two families the two dispatches place apart. The inline atomics: inside the switch loop their cases cost
+/// the guests without one, as Clang keeps fewer of the loop's registers (shootout-heapsort 2.1 % more
+/// instructions, micro-loop 1.8 %, #237); outside it, an atomic access pays some 26 instructions for the
+/// call. The memory64 accesses: MSVC, the compiler of the builds that ship the switch loop, pays for them in
+/// it on every guest (6.3 % of the instructions on average, micro-loop 18 %), Clang 0.4 %. The threaded
+/// dispatch loses 4.7 % on average without the inline atomics, and keeps both.
 inline constexpr auto OperationFamilyTable = std::to_array<OperationFamilyRow>({
-    { .family = OperationFamily::Control, .name = "Control", .placement = SwitchPlacement::Inline },
-    { .family = OperationFamily::Numeric, .name = "Numeric", .placement = SwitchPlacement::Inline },
-    { .family = OperationFamily::Variable, .name = "Variable", .placement = SwitchPlacement::OutOfLine },
-    { .family = OperationFamily::Memory, .name = "Memory", .placement = SwitchPlacement::Inline },
-    { .family = OperationFamily::Simd, .name = "Simd", .placement = SwitchPlacement::OutOfLine },
-    { .family = OperationFamily::Exceptions, .name = "Exceptions", .placement = SwitchPlacement::OutOfLine },
+    { .family = OperationFamily::Control,
+      .name = "Control",
+      .inSwitch = SwitchPlacement::Inline,
+      .inThreaded = SwitchPlacement::Inline },
+    { .family = OperationFamily::Numeric,
+      .name = "Numeric",
+      .inSwitch = SwitchPlacement::Inline,
+      .inThreaded = SwitchPlacement::Inline },
+    { .family = OperationFamily::Variable,
+      .name = "Variable",
+      .inSwitch = SwitchPlacement::OutOfLine,
+      .inThreaded = SwitchPlacement::OutOfLine },
+    { .family = OperationFamily::Memory,
+      .name = "Memory",
+      .inSwitch = SwitchPlacement::Inline,
+      .inThreaded = SwitchPlacement::Inline },
+    { .family = OperationFamily::Simd,
+      .name = "Simd",
+      .inSwitch = SwitchPlacement::OutOfLine,
+      .inThreaded = SwitchPlacement::OutOfLine },
+    { .family = OperationFamily::Exceptions,
+      .name = "Exceptions",
+      .inSwitch = SwitchPlacement::OutOfLine,
+      .inThreaded = SwitchPlacement::OutOfLine },
+    { .family = OperationFamily::Atomics,
+      .name = "Atomics",
+      .inSwitch = SwitchPlacement::OutOfLine,
+      .inThreaded = SwitchPlacement::OutOfLine },
+    { .family = OperationFamily::InlineAtomics,
+      .name = "InlineAtomics",
+      .inSwitch = SwitchPlacement::OutOfLine,
+      .inThreaded = SwitchPlacement::Inline },
+    { .family = OperationFamily::Memory64,
+      .name = "Memory64",
+      .inSwitch = SwitchPlacement::OutOfLine,
+      .inThreaded = SwitchPlacement::Inline },
 });
 
 /// Every operation lowered code holds, one enumerator per row of Operations.def, in its order.
@@ -480,9 +522,13 @@ static_assert(BranchTableEntryWords <= MaxWordsPerBodyUnit,
 struct LoweringStats
 {
     uint64_t bodyUnits = 0; ///< The decoded body units of every function (bodyUnits()), summed.
+    /// The body units of the functions lowered a second time, as an observed body (D10): those with a threads
+    /// instruction. At most bodyUnits.
+    uint64_t observedBodyUnits = 0;
     /// The abstract operand stack entries lowering touched: each push, pop and materialization one, a run
     /// of a block's values pushed at once one too, and each look-up and binding of a branch's label one.
-    /// At most WorkPerBodyUnit per body unit, so lowering's time is linear in the module.
+    /// At most WorkPerBodyUnit per body unit lowered, bodyUnits + observedBodyUnits of them, so lowering's
+    /// time is linear in the module.
     uint64_t work = 0;
 
     /// Whether both record the same measures.
@@ -526,7 +572,45 @@ struct LoweredFunction
     LoweringVector<SiteRecord> sites;
     LoweringVector<HandlerRecord> handlers; ///< Its try_tables.
     LoweringVector<CatchRecord> catches;    ///< Their catch clauses, one run per handler.
+    /// Its observed body (D10), lowered with an AtomicPoll before every threads instruction but a wait, which
+    /// a store with a poll observer runs in its place; null where it has no such instruction, and in an
+    /// observed body itself.
+    LoweredFunction const* observedBody = nullptr;
 };
+
+/// Which of a module's two body sets a store runs (D10): the production one, or, where the store has a poll
+/// observer, the observed one, in which every function with an ObserverOnly poll site runs its observed body.
+enum class BodySet : uint8_t
+{
+    Production, ///< Every function's own body: no ObserverOnly poll anywhere.
+    Observed,   ///< Each function's observed body where it has one, its own body elsewhere.
+};
+
+/// A module's lowered bodies (D10): every defined function's own body, the observed body of each that has an
+/// ObserverOnly poll site, and the two body sets, which index them by code index. Every container allocates
+/// from the lowering arena.
+struct LoweredBodies
+{
+    /// No bodies yet, whose containers allocate their storage from @p resource. Not noexcept, as
+    /// LoweredFunction's constructor is not.
+    /// @param resource The lowering arena.
+    explicit LoweredBodies(std::pmr::memory_resource* resource):
+        functions(resource), observed(resource), productionSet(resource), observedSet(resource)
+    {
+    }
+
+    LoweringVector<LoweredFunction> functions; ///< Every defined function's own body, by code index.
+    LoweringVector<LoweredFunction> observed;  ///< The observed bodies, in code order; never reallocated.
+    LoweringVector<LoweredFunction const*> productionSet; ///< BodySet::Production, by code index.
+    /// BodySet::Observed, by code index; empty where no function has an observed body, whose observed set is
+    /// the production one.
+    LoweringVector<LoweredFunction const*> observedSet;
+};
+
+/// Builds @p bodies' two body sets from its bodies, and links each function to its observed body, which
+/// @p bodies.observed holds in code order. Throws std::bad_alloc where the arena refuses the sets.
+/// @param bodies The bodies, whose sets are empty.
+void indexBodies(LoweredBodies& bodies);
 
 /// A module's code as the interpreter runs it: every defined function, lowered once, at load.
 ///
@@ -540,21 +624,45 @@ class LoweredModule final: public runtime::ModuleCode
     /// Precondition (checked): @p functions and every container of each function allocate from
     /// @p arena, which the module keeps alive as long as they are.
     /// @param arena The lowering arena every container allocates from.
-    /// @param functions The defined functions, by code index.
+    /// @param bodies The defined functions' bodies and body sets (indexBodies()).
     /// @param dispatch The dispatch the code's header words are for.
     /// @param mode The execution mode the code was lowered in.
     /// @param loweredBytes What the arena charged for lowering the module.
     /// @param stats What lowering it took.
     LoweredModule(std::shared_ptr<std::pmr::memory_resource> arena,
-                  LoweringVector<LoweredFunction> functions,
+                  LoweredBodies bodies,
                   Dispatch dispatch,
                   runtime::ExecutionMode mode,
                   uint64_t loweredBytes,
                   LoweringStats stats);
 
+    // Its body sets point into its bodies: a copy's would point into the original's. A move keeps them,
+    // whose vectors keep their storage, but a module is shared, never moved.
+    LoweredModule(LoweredModule const&) = delete;
+    LoweredModule(LoweredModule&&) = delete;
+    LoweredModule& operator=(LoweredModule const&) = delete;
+    LoweredModule& operator=(LoweredModule&&) = delete;
+    ~LoweredModule() override = default;
+
     /// The defined functions' code. Inline: every call by code index reads it.
     /// @return The functions, by code index.
-    [[nodiscard]] std::span<LoweredFunction const> functions() const noexcept { return _functions; }
+    [[nodiscard]] std::span<LoweredFunction const> functions() const noexcept { return _bodies.functions; }
+
+    /// The observed bodies of the functions that have one (LoweredFunction::observedBody), in code order.
+    /// @return The bodies.
+    [[nodiscard]] std::span<LoweredFunction const> observedBodies() const noexcept
+    {
+        return _bodies.observed;
+    }
+
+    /// A body set: each defined function's body a store of @p set runs, by code index. Inline: every call
+    /// by code index reads it, through the pointer its frame keeps.
+    /// @param set The body set.
+    /// @return The bodies.
+    [[nodiscard]] std::span<LoweredFunction const* const> bodies(BodySet set) const noexcept
+    {
+        return { _sets[std::to_underlying(set)], _bodies.functions.size() };
+    }
 
     /// The dispatch the code was lowered for. Inline: every invocation checks it.
     /// @return The dispatch.
@@ -575,7 +683,10 @@ class LoweredModule final: public runtime::ModuleCode
   private:
     // Declared first, so it is destroyed last: every container below allocates from it.
     std::shared_ptr<std::pmr::memory_resource> _arena;
-    LoweringVector<LoweredFunction> _functions;
+    LoweredBodies _bodies;
+    /// Each BodySet's first body, of _bodies: one word each, so that bodies() of a set chosen at run time is
+    /// one scaled load. Each set holds as many as _bodies.functions, as indexBodies() builds both.
+    std::array<LoweredFunction const* const*, 2> _sets;
     Dispatch _dispatch;
     runtime::ExecutionMode _mode;
     uint64_t _loweredBytes;

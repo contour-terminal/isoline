@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // stopAfter() on POSIX systems: fork and execv, standard input from /dev/null, both outputs to one file,
 // SIGINT or SIGTERM after the delay, and SIGKILL past the deadline.
+#include <core/platform/NativeFileSystem.hpp>
+
 #include <sys/stat.h>
 #include <sys/wait.h>
 
-#include <array>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -66,27 +67,6 @@ namespace
         }
     }
 
-    /// Everything @p path holds; empty where it cannot be read. Read with read(2), not a stream: GCC 14 at
-    /// -O2 reports a null dereference inside std::basic_streambuf for an istreambuf_iterator over a file.
-    [[nodiscard]] std::string contentsOf(std::filesystem::path const& path)
-    {
-        auto contents = std::string {};
-        auto const descriptor = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-        if (descriptor < 0)
-            return contents;
-        auto buffer = std::array<char, 4096> {};
-        while (true)
-        {
-            auto const count = ::read(descriptor, buffer.data(), buffer.size());
-            if (count < 0 && errno == EINTR)
-                continue;
-            if (count <= 0)
-                break;
-            contents.append(buffer.data(), static_cast<std::size_t>(count));
-        }
-        ::close(descriptor);
-        return contents;
-    }
 } // namespace
 
 std::expected<StopResult, StopProbeError> stopAfter(std::filesystem::path const& program,
@@ -142,7 +122,8 @@ std::expected<StopResult, StopProbeError> stopAfter(std::filesystem::path const&
     if (auto const early = waitUntil(child, start + delay))
     {
         auto result = resultOf(*early, std::nullopt);
-        result.output = contentsOf(outputFile);
+        result.output =
+            core::platform::NativeFileSystem::instance().readFile(outputFile).value_or(std::string {});
         return result;
     }
     ::kill(child, request == StopRequest::Interrupt ? SIGINT : SIGTERM);
@@ -160,7 +141,8 @@ std::expected<StopResult, StopProbeError> stopAfter(std::filesystem::path const&
         auto ignored = 0;
         ::waitpid(child, &ignored, 0);
     }
-    result.output = contentsOf(outputFile);
+    result.output =
+        core::platform::NativeFileSystem::instance().readFile(outputFile).value_or(std::string {});
     return result;
 }
 

@@ -20,8 +20,7 @@ target_include_directories(isoline_module_test_mixed_inclusion PRIVATE "${PROJEC
 target_link_libraries(isoline_module_test_mixed_inclusion PRIVATE Catch2::Catch2 isoline_core)
 isoline_add_module_consumer(isoline_module_test_mixed_inclusion isoline)
 isoline_apply_target_policy(isoline_module_test_mixed_inclusion TEST)
-# E2 (D13), rows include-then-import of ISOLINE_MODULE_TIDY_FALSE_POSITIVES: readability-redundant-declaration,
-# performance-trivially-destructible.
+# E2 (D13), row include-then-import of ISOLINE_MODULE_TIDY_FALSE_POSITIVES: readability-redundant-declaration.
 isoline_lift_module_tidy_checks(isoline_module_test_mixed_inclusion include-then-import)
 
 add_executable(isoline_module_test ImportConsumer_test.cpp)
@@ -35,6 +34,11 @@ isoline_apply_target_policy(isoline_module_test TEST)
 isoline_lift_module_tidy_checks(isoline_module_test import-only)
 add_test(NAME isoline_module_test COMMAND isoline_module_test)
 set_tests_properties(isoline_module_test PROPERTIES LABELS "unit;modules" TIMEOUT 300)
+# Modules.guardPagesThroughImport installs Isoline's fault handler, over AddressSanitizer's where it runs.
+if(ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT)
+    set_tests_properties(isoline_module_test PROPERTIES
+                         ENVIRONMENT_MODIFICATION "${ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT}")
+endif()
 
 # D7, import then include in one TU, as measured (2026-11-27), one row per compiler id the support table
 # accepts and per version from which its outcome holds: (compiler id, lowest version, works|fails, a
@@ -116,8 +120,7 @@ add_library(isoline_module_tidy_tripwire_include_then_import OBJECT tidy-tripwir
 target_link_libraries(isoline_module_tidy_tripwire_include_then_import PRIVATE isoline_core)
 isoline_add_module_consumer(isoline_module_tidy_tripwire_include_then_import isoline)
 isoline_apply_target_policy(isoline_module_tidy_tripwire_include_then_import)
-# E2 (D13), rows include-then-import of ISOLINE_MODULE_TIDY_FALSE_POSITIVES: readability-redundant-declaration,
-# performance-trivially-destructible.
+# E2 (D13), row include-then-import of ISOLINE_MODULE_TIDY_FALSE_POSITIVES: readability-redundant-declaration.
 isoline_lift_module_tidy_checks(isoline_module_tidy_tripwire_include_then_import include-then-import)
 
 # The import-then-include source, a target only where clang-tidy runs (the tripwire is its one user) and its

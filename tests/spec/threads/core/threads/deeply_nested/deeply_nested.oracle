@@ -1,0 +1,8 @@
+commands 32
+0 1 wasm deeply_nested.0.wasm
+4 10 wasm deeply_nested.4.wasm
+7 24 wasm deeply_nested.7.wasm
+11 35 wasm deeply_nested.11.wasm
+14 44 wasm deeply_nested.14.wasm
+18 54 wasm deeply_nested.18.wasm
+28 77 wasm deeply_nested.28.wasm

@@ -5,6 +5,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <format>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <ranges>
@@ -12,23 +14,36 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
 
+#include <isoline/Features.hpp>
+#include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/Opcode.hpp>
+#include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
+#include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
+#include <isoline/compiler/intermediate/SimdOperations.hpp>
 #include <isoline/compiler/intermediate/testing/FixedInterruption.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/translation/NumericRules.hpp>
 #include <isoline/compiler/translation/testing/OpcodeSamples.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
 #include <isoline/compiler/x86_64/Selector.hpp>
+#include <isoline/compiler/x86_64/SimdTierTable.hpp>
 #include <isoline/compiler/x86_64/testing/Selection.hpp>
+#include <isoline/compiler/x86_64/testing/SimdLowering.hpp>
 #include <isoline/compiler/x86_64/testing/TableTarget.hpp>
 #include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
+#include <isoline/text/TextLimits.hpp>
+#include <isoline/text/TopLevel.hpp>
 
 namespace
 {
@@ -47,6 +62,7 @@ using isoline::compiler::translation::numericOperationOf;
 using isoline::compiler::translation::testing::Bytes;
 using isoline::compiler::translation::testing::everyCompiledOpcode;
 using isoline::compiler::translation::testing::ModuleBuilder;
+using isoline::compiler::translation::testing::ofParameters;
 using isoline::compiler::translation::testing::opcodeBytes;
 using isoline::compiler::x86_64::Emission;
 using isoline::compiler::x86_64::encodingRow;
@@ -94,14 +110,35 @@ Bytes loadOf(OperandType type)
     return code({ localGet(2), memoryAccess(opcode, 0, 0) });
 }
 
-/// A module of one function (param @p first, @p second, i32) with @p body, a memory and a table.
-ModuleBuilder moduleOf(ValueType first, ValueType second, Bytes const& body)
+/// A module of one function (param @p first, @p second, @p third) with @p body, a memory and a table.
+ModuleBuilder moduleOf(ValueType first, ValueType second, ValueType third, Bytes const& body)
 {
     auto builder = ModuleBuilder {};
-    builder.type(FuncType { .params = { first, second, isoline::binary::I32 }, .results = {} });
+    builder.type(FuncType { .params = { first, second, third }, .results = {} });
     builder.function(0, {}, body);
     builder.memory(isoline::compiler::translation::testing::memoryOf(isoline::binary::AddressType::I32));
     return builder;
+}
+
+/// A module of one function (param @p first, @p second, i32) with @p body, a memory and a table.
+ModuleBuilder moduleOf(ValueType first, ValueType second, Bytes const& body)
+{
+    return moduleOf(first, second, isoline::binary::I32, body);
+}
+
+/// The bytes of wide arithmetic's instruction @p code: 19 i64.add128, 20 i64.sub128, 22 i64.mul_wide_u.
+Bytes wideOpcode(uint8_t code)
+{
+    return { 0xFC, code };
+}
+
+/// A module of one function (param i64 i64 i64) applying the 128-bit @p operation (add128, sub128) to its
+/// parameters and @p high as the right high half, both results dropped.
+ModuleBuilder wideOfConstantHigh(Bytes const& operation, Bytes const& high)
+{
+    auto const i64 = isoline::binary::I64;
+    return moduleOf(
+        i64, i64, i64, code({ localGet(0), localGet(1), localGet(2), high, operation, { 0x1A }, { 0x1A } }));
 }
 
 /// One example of selection: a module and how it is selected.
@@ -112,13 +149,244 @@ struct Example
     SelectionOptions options; ///< How.
 };
 
+/// Every SIMD operation x86-64 lowers (P5b Task 22: the float ones; Task 21: the integer ones; Task 23b: the
+/// integer ones an AVX-512 row lowers), of its parameters, its result dropped, at every SimdTierTable row
+/// that lowers it (each tier's rows: SSE2's, SSE4.1's, AVX's, AVX-512's) and in both modes (Deterministic's
+/// canonicalizeNanVector); and a select of two vectors.
+std::vector<Example> vectorExamples()
+{
+    auto result = std::vector<Example> {};
+    // Every SimdTierTable row, by name and features.
+    auto tiers = std::vector<std::pair<std::string_view, MachineCpuFeatures>> {};
+    for (auto const& tier: isoline::compiler::x86_64::SimdTierTable)
+        tiers.emplace_back(tier.name, tier.features);
+    auto const first = std::to_underlying(isoline::compiler::intermediate::FirstGeneratedVectorOperation);
+    auto const last = std::to_underlying(isoline::compiler::intermediate::LastOperation);
+    for (auto const index:
+         std::views::iota(first, static_cast<std::remove_cvref_t<decltype(first)>>(last + 1)))
+    {
+        auto const& range = RowsByOperation[index];
+        auto const rows = std::span { SelectionTable }.subspan(range.begin, range.end - range.begin);
+        // The row a tier selects: the first whose features it has (every vector row matches Any).
+        auto const lowersAt = [&](MachineCpuFeatures features) {
+            auto const row = std::ranges::find_if(rows, [&](SelectionRow const& candidate) {
+                return features.containsAll(candidate.requirement);
+            });
+            return row->emitter.kind != isoline::compiler::x86_64::EmitterKind::Unlowered;
+        };
+        if (std::ranges::none_of(isoline::compiler::x86_64::SimdTierTable,
+                                 [&](auto const& tier) { return lowersAt(tier.features); }))
+            continue;
+        auto const opcode = isoline::compiler::intermediate::generatedFromOf(static_cast<Operation>(index));
+        REQUIRE(opcode.has_value());
+        auto const& info = isoline::binary::opcodeInfo(*opcode);
+        auto const params = isoline::binary::signatureInfo(info.signature).paramKinds();
+        auto const typeOf = [&](std::size_t position) {
+            return ValueType { .kind = params[std::min(position, params.size() - 1)] };
+        };
+        auto body = Bytes {};
+        // The module's third parameter is an i32: a third operand of another type (v128.bitselect's mask)
+        // is the first parameter again, a v128 too.
+        for (auto const position: std::views::iota(std::size_t { 0 }, params.size()))
+        {
+            auto const isThirdVector = position == 2 && params[position] != isoline::binary::ValueKind::I32;
+            body = code({ body, localGet(isThirdVector ? 0U : static_cast<uint32_t>(position)) });
+        }
+        for (auto const& [tierName, tierFeatures]:
+             tiers | std::views::filter([&](auto const& tier) { return lowersAt(tier.second); }))
+            for (auto const mode: { isoline::runtime::ExecutionMode::Deterministic,
+                                    isoline::runtime::ExecutionMode::Production })
+            {
+                auto options = isoline::compiler::x86_64::testing::simdSelection(tierFeatures);
+                options.translation.mode = mode;
+                result.push_back(Example {
+                    .name = std::format("{} at {}", info.text, tierName),
+                    .module = moduleOf(typeOf(0),
+                                       typeOf(1),
+                                       params.size() > 2 ? typeOf(2)
+                                                         : ValueType { .kind = isoline::binary::I32.kind },
+                                       code({ body, opcodeBytes(*opcode), { 0x1A } })),
+                    .options = options });
+            }
+    }
+    // The vector operations no SimdOperations.def row generated (P5b Task 23's constants, shuffles, lanes,
+    // loads and stores): each SIMD instruction's sample of one, at every tier.
+    for (auto const& sample: everyCompiledOpcode(isoline::compiler::translation::testing::Placement::Body,
+                                                 isoline::compiler::x86_64::testing::simdLowered()))
+    {
+        auto const operation = isoline::compiler::intermediate::vectorOperationOf(sample.info->opcode);
+        if (sample.info->proposal != isoline::Feature::Simd || !operation
+            || isoline::compiler::intermediate::generatedFromOf(*operation))
+            continue;
+        for (auto const& [tierName, tierFeatures]: tiers)
+        {
+            auto const options = isoline::compiler::x86_64::testing::simdSelection(tierFeatures);
+            result.push_back(Example { .name = std::format("{} at {}", sample.info->text, tierName),
+                                       .module = sample.module,
+                                       .options = options });
+        }
+    }
+    // The shifts by a constant count (P5b Task 23b): vpsraq's immediate at the AVX-512 tiers, and GFNI's byte
+    // shifts, which no tier holds (D29), at AVX2's and AVX-512 full's with GFNI.
+    auto const avx2 = std::ranges::find(isoline::compiler::x86_64::SimdTierTable,
+                                        std::string_view { "AVX2" },
+                                        &isoline::compiler::x86_64::SimdTierRow::name);
+    auto const full = std::ranges::find(isoline::compiler::x86_64::SimdTierTable,
+                                        std::string_view { "AVX-512 full" },
+                                        &isoline::compiler::x86_64::SimdTierRow::name);
+    REQUIRE(avx2 != isoline::compiler::x86_64::SimdTierTable.end());
+    REQUIRE(full != isoline::compiler::x86_64::SimdTierTable.end());
+    for (auto const opcode: { isoline::binary::Opcode::I8x16Shl,
+                              isoline::binary::Opcode::I8x16ShrS,
+                              isoline::binary::Opcode::I8x16ShrU,
+                              isoline::binary::Opcode::I64x2ShrS })
+        for (auto const features: { avx2->features.with(isoline::compiler::machine::CpuFeature::Gfni),
+                                    full->features.with(isoline::compiler::machine::CpuFeature::Gfni) })
+            result.push_back(Example {
+                .name = std::format("{} by a constant", isoline::binary::opcodeInfo(opcode).text),
+                .module = moduleOf(isoline::binary::V128,
+                                   isoline::binary::I32,
+                                   code({ localGet(0), i32Const(11), opcodeBytes(opcode), { 0x1A } })),
+                .options = isoline::compiler::x86_64::testing::simdSelection(features) });
+    // Every shift by a constant count at SSE2's tier and AVX2's, without GFNI: their immediate rows.
+    auto const sse2 = std::ranges::find(isoline::compiler::x86_64::SimdTierTable,
+                                        std::string_view { "SSE2" },
+                                        &isoline::compiler::x86_64::SimdTierRow::name);
+    REQUIRE(sse2 != isoline::compiler::x86_64::SimdTierTable.end());
+    for (auto const opcode: { isoline::binary::Opcode::I8x16Shl,
+                              isoline::binary::Opcode::I8x16ShrS,
+                              isoline::binary::Opcode::I8x16ShrU,
+                              isoline::binary::Opcode::I16x8Shl,
+                              isoline::binary::Opcode::I16x8ShrS,
+                              isoline::binary::Opcode::I16x8ShrU,
+                              isoline::binary::Opcode::I32x4Shl,
+                              isoline::binary::Opcode::I32x4ShrS,
+                              isoline::binary::Opcode::I32x4ShrU,
+                              isoline::binary::Opcode::I64x2Shl,
+                              isoline::binary::Opcode::I64x2ShrS,
+                              isoline::binary::Opcode::I64x2ShrU })
+        for (auto const features: { sse2->features, avx2->features })
+            result.push_back(Example {
+                .name = std::format("{} by a constant, no GFNI", isoline::binary::opcodeInfo(opcode).text),
+                .module = moduleOf(isoline::binary::V128,
+                                   isoline::binary::I32,
+                                   code({ localGet(0), i32Const(11), opcodeBytes(opcode), { 0x1A } })),
+                .options = isoline::compiler::x86_64::testing::simdSelection(features) });
+    // D23's fusions (P5b Task 23c), at AVX-512 full: a bitwise tree of two nodes under each root, the rotates
+    // of either width, and the VNNI dot-accumulate.
+    auto const v128 = isoline::binary::V128;
+    auto const fusion = [&](std::string_view name, Bytes const& body) {
+        result.push_back(
+            Example { .name = std::string { name },
+                      .module = moduleOf(v128, v128, v128, code({ body, { 0x1A } })),
+                      .options = isoline::compiler::x86_64::testing::simdSelection(full->features) });
+    };
+    auto const simd = [](isoline::binary::Opcode opcode) {
+        return opcodeBytes(opcode);
+    };
+    auto const pair = code({ localGet(0), localGet(1), simd(isoline::binary::Opcode::V128Xor), localGet(2) });
+    using enum isoline::binary::Opcode;
+    fusion("a not of a bitwise tree", code({ pair, simd(V128And), simd(V128Not) }));
+    fusion("an and of a bitwise tree", code({ pair, simd(V128And) }));
+    fusion("an andnot of a bitwise tree", code({ pair, simd(V128Andnot) }));
+    fusion("an or of a bitwise tree", code({ pair, simd(V128Or) }));
+    fusion("a xor of a bitwise tree", code({ pair, simd(V128Xor) }));
+    for (auto const& [shl, shr, left, right]:
+         { std::tuple { I32x4Shl, I32x4ShrU, 7, 25 }, std::tuple { I64x2Shl, I64x2ShrU, 12, 52 } })
+        fusion(std::format("a rotate of {}", isoline::binary::opcodeInfo(shl).text),
+               code({ localGet(0),
+                      i32Const(left),
+                      simd(shl),
+                      localGet(0),
+                      i32Const(right),
+                      simd(shr),
+                      simd(V128Or) }));
+    fusion("a dot-accumulate",
+           code({ localGet(0), localGet(1), simd(I32x4DotI16x8S), localGet(2), simd(I32x4Add) }));
+    // AVX-VNNI's VEX rows (D23), which no tier holds: the dot-accumulate and the relaxed dot product's
+    // production row, at AVX2's with AVX-VNNI (no AVX-512 VNNI, whose rows would take the relaxed one).
+    auto vnni = isoline::compiler::x86_64::testing::simdSelection(
+        avx2->features.with(isoline::compiler::machine::CpuFeature::AvxVnni));
+    vnni.translation.mode = isoline::runtime::ExecutionMode::Production;
+    for (auto const& [name, body]:
+         { std::pair {
+               "a VEX dot-accumulate",
+               code({ localGet(0), localGet(1), simd(I32x4DotI16x8S), localGet(2), simd(I32x4Add) }) },
+           std::pair {
+               "a VEX relaxed dot product",
+               code({ localGet(0), localGet(1), localGet(2), simd(I32x4RelaxedDotI8x16I7x16AddS) }) } })
+        result.push_back(Example {
+            .name = name, .module = moduleOf(v128, v128, v128, code({ body, { 0x1A } })), .options = vnni });
+    result.push_back(Example {
+        .name = "a select of two vectors",
+        .module = moduleOf(v128, v128, code({ localGet(0), localGet(1), localGet(2), { 0x1B, 0x1A } })),
+        .options = isoline::compiler::x86_64::testing::simdSelection({}) });
+    // Its condition a comparison the select folds (CompareIntoSelect): the vectors' select reads its flags.
+    result.push_back(Example {
+        .name = "a select of two vectors by a comparison",
+        .module = moduleOf(
+            v128, v128, code({ localGet(0), localGet(1), localGet(2), i32Const(7), { 0x48, 0x1B, 0x1A } })),
+        .options = isoline::compiler::x86_64::testing::simdSelection({}) });
+    return result;
+}
+
+/// A dispatch row's TypeId read into a register: a type check whose cmp cannot read it in memory, the TypeId
+/// used twice. No translation emits that; the rewrite builds it.
+Example typeIdInARegister()
+{
+    auto checked = ModuleBuilder {};
+    checked.type(FuncType {});
+    checked.table(isoline::compiler::translation::testing::tableOf(isoline::binary::AddressType::I32));
+    checked.function(0, {}, code({ i32Const(0), { 0x11, 0x00, 0x00 } }));
+    return Example { .name = "a dispatch row's TypeId in a register",
+                     .module = std::move(checked),
+                     .options = SelectionOptions {
+                         .rewrite = [](isoline::compiler::intermediate::Function& function) {
+                             auto read = std::optional<isoline::compiler::intermediate::ValueId> {};
+                             for (auto const index: std::views::iota(0U, function.instructionCount()))
+                             {
+                                 auto const& instruction = function.instruction(index);
+                                 if (instruction.operation == Operation::LoadDispatchType)
+                                     read = function.operands(instruction.results)[0];
+                                 else if (instruction.operation == Operation::I32Ne && read)
+                                     std::ranges::fill(function.operands(instruction.operands), *read);
+                             }
+                             REQUIRE(read.has_value());
+                         } } };
+}
+
+/// f32.const 1.5 or f64.const 1.5, by @p type.
+Bytes floatConstantOf(OperandType type)
+{
+    return type == OperandType::F32 ? Bytes { 0x43, 0x00, 0x00, 0xC0, 0x3F }
+                                    : Bytes { 0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF8, 0x3F };
+}
+
+/// The float operation @p name, of opcode @p op and operands of type @p operand, of a constant on either
+/// side, read from the function's pool; none for an integer operation.
+std::vector<Example> floatConstantExamples(std::string const& name, OperandType operand, Bytes const& op)
+{
+    auto result = std::vector<Example> {};
+    if (operand != OperandType::F32 && operand != OperandType::F64)
+        return result;
+    auto const type = valueTypeOf(operand);
+    auto const constant = floatConstantOf(operand);
+    for (auto const& [side, body]: { std::pair { " of a constant", code({ localGet(0), constant }) },
+                                     std::pair { " of a constant left", code({ constant, localGet(0) }) } })
+        result.push_back(Example { .name = name + side,
+                                   .module = moduleOf(type, type, code({ body, op, { 0x1A } })),
+                                   .options = {} });
+    return result;
+}
+
 /// Every opcode sample of the translation suite at @p features, and every numeric operation of two operands
 /// with its right operand a local, a constant and a load, with its comparisons into a branch and a select.
 std::vector<Example> examples()
 {
     auto result = std::vector<Example> {};
     for (auto const features: { MachineCpuFeatures {}, AllFeatures })
-        for (auto& sample: everyCompiledOpcode())
+        for (auto& sample: everyCompiledOpcode(isoline::compiler::translation::testing::Placement::Body,
+                                               isoline::compiler::x86_64::testing::sampledFeatures()))
             result.push_back(Example { .name = std::string { sample.info->text },
                                        .module = std::move(sample.module),
                                        .options = SelectionOptions { .features = features } });
@@ -132,6 +400,16 @@ std::vector<Example> examples()
                                   .fixed();
         auto const name = std::string { info.text };
         auto const op = opcodeBytes(info.opcode);
+        if (isoline::binary::signatureInfo(info.signature).resultCount != 1)
+        {
+            // Wide arithmetic: of its parameters, each of its results dropped, without and with every feature
+            // (mul_wide_u's mulx is BMI2's).
+            for (auto const features: { MachineCpuFeatures {}, AllFeatures })
+                result.push_back(Example { .name = name + " of locals",
+                                           .module = ofParameters(info),
+                                           .options = SelectionOptions { .features = features } });
+            continue;
+        }
         if (operands.size() == 1)
         {
             auto const type = valueTypeOf(operands[0]);
@@ -152,6 +430,7 @@ std::vector<Example> examples()
             .name = name + " of a load",
             .module = moduleOf(type, type, code({ localGet(0), loadOf(operands[0]), op, { 0x1A } })),
             .options = {} });
+        std::ranges::move(floatConstantExamples(name, operands[0], op), std::back_inserter(result));
         if (!isInteger)
             continue;
         auto const constant = operands[0] == OperandType::I32 ? i32Const(7) : i64Const(-7);
@@ -181,6 +460,11 @@ std::vector<Example> examples()
             }
         }
     }
+    // A 128-bit add and sub of a right high half that is a small constant: adc and sbb of an imm8.
+    for (auto const& wide: { wideOpcode(19), wideOpcode(20) })
+        result.push_back(Example { .name = "a 128-bit operation of a constant high half",
+                                   .module = wideOfConstantHigh(wide, i64Const(0)),
+                                   .options = {} });
     for (auto const& eqz: { Bytes { 0x45 }, Bytes { 0x50 } })
     {
         auto const type = eqz[0] == 0x45 ? isoline::binary::I32 : isoline::binary::I64;
@@ -217,6 +501,17 @@ std::vector<Example> examples()
             .module =
                 moduleOf(type, type, code({ localGet(0), localGet(1), shift, { shl }, { add }, { 0x1A } })),
             .options = {} });
+    // An add of a constant to an add of one use: one lea of both registers and the constant (AddOfAddConst),
+    // in both widths.
+    for (auto const& [type, constant, add]: std::to_array<std::tuple<ValueType, Bytes, uint8_t>>({
+             { i32, i32Const(12345), 0x6A },
+             { isoline::binary::I64, i64Const(12345), 0x7C },
+         }))
+        result.push_back(Example {
+            .name = "an add of a constant to an add",
+            .module = moduleOf(
+                type, type, code({ localGet(0), localGet(1), { add }, constant, { add }, { 0x1A } })),
+            .options = {} });
     // An and of a not of one use: andn (AndOfNot, BMI1), in both widths.
     for (auto const& [type, ones, xorOpcode, andOpcode]:
          std::to_array<std::tuple<ValueType, Bytes, uint8_t, uint8_t>>({
@@ -236,6 +531,38 @@ std::vector<Example> examples()
         Example { .name = "a constant access",
                   .module = moduleOf(i32, i32, code({ i32Const(16), memoryAccess(0x28, 0, 0), { 0x1A } })),
                   .options = SelectionOptions { .optimization = Optimization::Passes } });
+    // Guard pages: a capped layout checks the index alone and clamps the access it dominates
+    // (checkMemoryIndex, clampAddress); Wasmtime's layout checks nothing (unguardedAddress).
+    auto capped = SelectionOptions { .optimization = Optimization::Passes };
+    capped.translation.guardLayout =
+        isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 1 } << 20,
+                                         .guardBytes = uint64_t { 32 } << 20 };
+    result.push_back(Example { .name = "a dominated access under a capped layout",
+                               .module = moduleOf(i32,
+                                                  i32,
+                                                  code({ localGet(2),
+                                                         memoryAccess(0x28, 0, 0),
+                                                         { 0x1A },
+                                                         localGet(2),
+                                                         memoryAccess(0x28, 0, 64),
+                                                         { 0x1A } })),
+                               .options = capped });
+    auto parity = SelectionOptions {};
+    parity.translation.guardLayout =
+        isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 4 } << 30,
+                                         .guardBytes = uint64_t { 32 } << 20 };
+    result.push_back(
+        Example { .name = "an access under Wasmtime's layout",
+                  .module = moduleOf(i32, i32, code({ localGet(2), memoryAccess(0x28, 0, 8), { 0x1A } })),
+                  .options = parity });
+    // x86-64's straddling stores never tear, so its translation emits no checkMemoryContained; the row
+    // exists for the operation's sake and is reached here by translating as for a target whose stores may.
+    auto tearing = parity;
+    tearing.translation.storeAtomicity = isoline::runtime::StoreFaultAtomicity::MayTear;
+    result.push_back(
+        Example { .name = "a contained store check",
+                  .module = moduleOf(i32, i32, code({ localGet(2), i32Const(7), memoryAccess(0x36, 0, 0) })),
+                  .options = tearing });
     // A loop's back edge polls its countdown; a Deterministic f32.add is canonicalized; memory 1's base and
     // bound come through the instance's views; an imported function is called through its dispatch row; and
     // an instruction a pass removed (left in place) selects nothing.
@@ -271,6 +598,28 @@ std::vector<Example> examples()
     imports.importFunction("host", "f", 1);
     imports.function(0, {}, code({ localGet(0), isoline::binary::testing::call(0), { 0x1A } }));
     result.push_back(Example { .name = "a call of an import", .module = std::move(imports), .options = {} });
+    // A throw with its payload, caught in its own frame (P5b Decision D15): the pad reads the caught value
+    // (caughtValue's row).
+    auto caught = ModuleBuilder {};
+    caught.type(FuncType { .params = {}, .results = {} });
+    caught.type(FuncType { .params = { i32 }, .results = {} });
+    caught.tag(1);
+    caught.function(0,
+                    {},
+                    code({ { 0x02, 0x7F },                         // block $h (result i32)
+                           { 0x1F, 0x40, 0x01, 0x00, 0x00, 0x00 }, // try_table (catch $e $h)
+                           i32Const(7),
+                           { 0x08, 0x00 },                 // throw $e
+                           { 0x0B, 0x00, 0x0B, 0x1A } })); // end; unreachable; end; drop
+    result.push_back(Example { .name = "a throw caught", .module = std::move(caught), .options = {} });
+    // A Production loop around a call: its back edge charges the countdown alone (PollCountdown).
+    auto callingLoop = ModuleBuilder {};
+    callingLoop.type(FuncType {});
+    callingLoop.function(
+        0, {}, code({ { 0x03, 0x40 }, isoline::binary::testing::call(1), { 0x0C, 0x00, 0x0B } }));
+    callingLoop.function(0, {}, code({}));
+    result.push_back(
+        Example { .name = "a loop around a call", .module = std::move(callingLoop), .options = {} });
     result.push_back(Example {
         .name = "an unused constant, removed",
         .module = moduleOf(i32, i32, code({ i32Const(3), { 0x1A } })),
@@ -327,6 +676,7 @@ std::vector<Example> examples()
                                        .module = std::move(dispatched),
                                        .options = SelectionOptions { .spectre = spectre, .abi = abi } });
         }
+    result.push_back(typeIdInARegister());
     // The entry poll and charge where the prologue cannot run them: after another poll, after another
     // instruction, in another block. No translation emits that; the rewrite builds it.
     auto late = ModuleBuilder {};
@@ -392,6 +742,87 @@ std::vector<Example> examples()
         .module =
             moduleOf(i32, i32, code({ localGet(0), localGet(2), memoryAccess(0x2D, 0, 0), { 0x6A, 0x1A } })),
         .options = {} });
+    // The threads proposal's operations, on a shared memory (Atomics_test.cpp runs each row).
+    using Opcode = isoline::binary::Opcode;
+    auto threads = SelectionOptions {};
+    threads.translation.features = isoline::compiler::compiledFeatures().with(isoline::Feature::Threads);
+    auto const atomic = [](Opcode opcode) {
+        auto const alignment = isoline::binary::naturalAlignmentOf(opcode).value_or(0);
+        return code({ isoline::compiler::translation::testing::opcodeBytes(opcode),
+                      isoline::binary::testing::encodeU32(alignment),
+                      isoline::binary::testing::encodeU32(0) });
+    };
+    auto const withMemory = [i32](Bytes body, isoline::binary::Sharing sharing) {
+        auto builder = isoline::compiler::translation::testing::oneFunction(
+            isoline::binary::FuncType { .params = { i32, i32, i32 }, .results = { i32 } },
+            {},
+            std::move(body));
+        builder.memory(isoline::binary::MemoryType {
+            .limits = isoline::binary::Limits { .min = 1,
+                                                .max = 2,
+                                                .addressType = isoline::binary::AddressType::I32 },
+            .sharing = sharing });
+        return builder;
+    };
+    auto const shared = [&](Bytes body) {
+        return withMemory(std::move(body), isoline::binary::Sharing::Shared);
+    };
+    for (auto const& [name, body]: std::to_array<std::pair<std::string_view, Bytes>>({
+             { "an atomic load", code({ localGet(0), atomic(Opcode::I32AtomicLoad) }) },
+             { "an atomic store",
+               code({ localGet(0), localGet(1), atomic(Opcode::I32AtomicStore), localGet(1) }) },
+             { "an atomic add",
+               code({ localGet(0), localGet(1), atomic(Opcode::I32AtomicReadModifyWriteAdd) }) },
+             { "an atomic or of no use",
+               code({ localGet(0),
+                      localGet(1),
+                      atomic(Opcode::I32AtomicReadModifyWriteOr),
+                      { 0x1A },
+                      localGet(1) }) },
+             { "an atomic add of a constant, of no use",
+               code({ localGet(0),
+                      isoline::binary::testing::i32Const(1),
+                      atomic(Opcode::I32AtomicReadModifyWriteAdd),
+                      { 0x1A },
+                      localGet(1) }) },
+             { "an atomic compare-exchange",
+               code({ localGet(0),
+                      localGet(1),
+                      localGet(2),
+                      atomic(Opcode::I32AtomicReadModifyWriteCompareExchange) }) },
+             { "a fence",
+               code({ isoline::compiler::translation::testing::opcodeBytes(Opcode::AtomicFence),
+                      { 0x00 },
+                      localGet(1) }) },
+             { "a shared memory.copy",
+               code({ localGet(0), localGet(1), localGet(2), { 0xFC, 0x0A, 0x00, 0x00 }, localGet(1) }) },
+             { "a shared memory.fill",
+               code({ localGet(0), localGet(1), localGet(2), { 0xFC, 0x0B, 0x00 }, localGet(1) }) },
+             { "a shared memory's size",
+               code({ isoline::compiler::translation::testing::opcodeBytes(Opcode::MemorySize), { 0x00 } }) },
+         }))
+        result.push_back(
+            Example { .name = std::string { name }, .module = shared(body), .options = threads });
+    // An unshared memory's read-modify-write is a load, an operation and a store, folded into one plain
+    // instruction in memory.
+    for (auto const& [name, body]: std::to_array<std::pair<std::string_view, Bytes>>({
+             { "an unshared atomic xor, of no use",
+               code({ localGet(0),
+                      localGet(1),
+                      atomic(Opcode::I32AtomicReadModifyWriteXor),
+                      { 0x1A },
+                      localGet(1) }) },
+             { "an unshared atomic add of a constant, of no use",
+               code({ localGet(0),
+                      isoline::binary::testing::i32Const(1),
+                      atomic(Opcode::I32AtomicReadModifyWriteAdd),
+                      { 0x1A },
+                      localGet(1) }) },
+         }))
+        result.push_back(Example { .name = std::string { name },
+                                   .module = withMemory(body, isoline::binary::Sharing::Unshared),
+                                   .options = threads });
+    std::ranges::move(vectorExamples(), std::back_inserter(result));
     return result;
 }
 
@@ -422,10 +853,11 @@ TEST_CASE("Selector.standsInATableOfTheSameShape")
     rerooted.front().root = rerooted.back().root;
     CHECK_FALSE(isSelectionTableShaped(rerooted));
     auto ungated = std::vector<SelectionRow>(SelectionTable.begin(), SelectionTable.end());
-    auto const gated =
-        std::ranges::find_if(ungated, [](SelectionRow const& row) { return row.requirement.has_value(); });
+    auto const gated = std::ranges::find_if(ungated, [](SelectionRow const& row) {
+        return row.requirement != isoline::compiler::machine::CpuFeatures {};
+    });
     REQUIRE(gated != ungated.end());
-    gated->requirement.reset();
+    gated->requirement = isoline::compiler::machine::CpuFeatures {};
     CHECK_FALSE(isSelectionTableShaped(ungated));
     auto recosted = std::vector<SelectionRow>(SelectionTable.begin(), SelectionTable.end());
     ++recosted.back().cost;
@@ -464,7 +896,8 @@ TEST_CASE("Selector.tableIsComplete")
     emptied[0].end = emptied[0].begin;
     CHECK_FALSE(isSelectionTableComplete(SelectionTable, emptied));
     auto gated = std::vector<SelectionRow>(SelectionTable.begin(), SelectionTable.end());
-    gated[ranges[0].end - 1U].requirement = isoline::compiler::machine::CpuFeature::Sse41;
+    gated[ranges[0].end - 1U].requirement =
+        isoline::compiler::machine::CpuFeatures {}.with(isoline::compiler::machine::CpuFeature::Sse41);
     CHECK_FALSE(isSelectionTableComplete(gated, ranges));
     auto names = std::set<std::string_view> {};
     for (auto const& row: SelectionTable)
@@ -480,7 +913,7 @@ TEST_CASE("Selector.tableIsComplete")
         INFO(isoline::compiler::intermediate::nameOf(static_cast<Operation>(operation)));
         REQUIRE(range.begin < range.end);
         auto const& baseline = SelectionTable[range.end - 1];
-        CHECK_FALSE(baseline.requirement.has_value());
+        CHECK(baseline.requirement == isoline::compiler::machine::CpuFeatures {});
         CHECK(baseline.pattern == Pattern::Any);
         for (auto const index: std::views::iota(range.begin, range.end))
             CHECK(SelectionTable[index].root == static_cast<Operation>(operation));
@@ -526,6 +959,9 @@ TEST_CASE("Selector.everyRowIsExercised")
     }
     for (auto const& row: SelectionTable)
     {
+        // An Unlowered row refuses rather than selects (Compiler.selectionRefusesTailCallsOnArm64).
+        if (row.emitter.kind == isoline::compiler::x86_64::EmitterKind::Unlowered)
+            continue;
         INFO("row never selected: " << row.name);
         CHECK(hits[static_cast<std::size_t>(row.row)] != 0);
     }
@@ -553,6 +989,25 @@ TEST_CASE("Selector.foldsSingleUseLoadOnlyAcrossAllowedEffects")
         auto const names = namesOf(*selected->function);
         INFO(joined(names));
         CHECK(std::ranges::contains(names, std::string_view { "Add32RM" }));
+    }
+    SECTION("a load that may fault (guard pages), a division between: a separate load")
+    {
+        // Explicitly checked, the same load folds across the division (above); under Wasmtime's layout the
+        // load is the access's only check, a trap site of its own, and stays where translation put it.
+        auto const divide = code({ localGet(0), localGet(2), { 0x6D, 0x1A } }); // i32.div_s, drop
+        auto options = SelectionOptions {};
+        options.translation.guardLayout =
+            isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 4 } << 30,
+                                             .guardBytes = uint64_t { 32 } << 20 };
+        auto const selected =
+            selectOf(moduleOf(i32, i32, code({ localGet(0), load, divide, add, { 0x1A } })), options);
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(selected->statistics.hitsOf(SelectionRowId::UnguardedAddress) == 1);
+        CHECK(selected->statistics.hitsOf(SelectionRowId::I32AddMemory) == 0);
+        CHECK(std::ranges::contains(names, std::string_view { "Mov32RM" }));
+        // The add takes the loaded register, however it is selected: never the load as its operand.
+        CHECK_FALSE(std::ranges::contains(names, std::string_view { "Add32RM" }));
     }
     SECTION("a store between (WritesMemory): a separate load")
     {
@@ -653,10 +1108,11 @@ TEST_CASE("Selector.addsOfTwoRegistersTakeThreeAddresses")
 
 TEST_CASE("Selector.indicesAZeroExtendingFormWroteAreNotExtendedAgain")
 {
-    // An I32 index is zero-extended before its bounds check (mov r32, r32), unless the block last wrote it
-    // with a 32-bit form, which zero-extends already: an i32.add's lea, a shift. A parameter, a select (cmov
-    // r64), and a value written in another block keep the copy, once per block: a second access through the
-    // same index reads the block's copy.
+    // An I32 index is zero-extended before its bounds check (mov r32, r32), unless a 32-bit form wrote it,
+    // which zero-extends already: an i32.add's lea, a shift, in the block or in one before it (#42: ctype's
+    // frame base, made in the entry block, was copied again in its loop on every pass). A parameter and a
+    // select (cmov r64) keep the copy, once per block: a second access through the same index reads the
+    // block's copy.
     auto const i32 = isoline::binary::I32;
     auto const load = memoryAccess(0x28, 2, 0);
     struct Row
@@ -685,7 +1141,7 @@ TEST_CASE("Selector.indicesAZeroExtendingFormWroteAreNotExtendedAgain")
                  localGet(0),
                  load,
                  { 0x1A } }),
-          1 },
+          0 },
     });
     for (auto const& row: rows)
     {
@@ -783,6 +1239,145 @@ TEST_CASE("Selector.rotatesByAConstantTakeThreeAddressesWithBmi2")
     }
 }
 
+TEST_CASE("Selector.scalarFloatArithmeticReadsItsConstantsInMemory")
+{
+    // A float constant is the instruction's memory operand, an entry of the function's pool, on the right of
+    // any operation and, unless it is a NaN, on the left of a commutative one: nothing loads it into a
+    // register first (micro-float built seven in its loop, two instructions each). Under AVX the operation is
+    // its VEX form of three operands, and its other operand, which stays live here, is not copied first.
+    // NumericEdges.constantFloatOperandsMatchOnEdgeValues runs them all.
+    struct Row
+    {
+        std::string_view name;
+        ValueType type;
+        Bytes body;              ///< The operation of local 0 and the constant.
+        uint8_t add;             ///< The type's add, which reads local 0 again.
+        std::string_view legacy; ///< The form without AVX.
+        std::string_view vex;    ///< The form with it.
+        std::string_view load;   ///< The constant's load into a register, where it takes one; else empty.
+    };
+    auto const f32 = isoline::binary::F32;
+    auto const f64 = isoline::binary::F64;
+    auto const single = floatConstantOf(OperandType::F32);
+    auto const twice = floatConstantOf(OperandType::F64);
+    auto const nan = Bytes { 0x44, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF8, 0x7F };
+    auto const rows = std::to_array<Row>({
+        { "x + c", f32, code({ localGet(0), single, { 0x92 } }), 0x92, "AddssRM", "VaddssRRM", "" },
+        { "c * x", f32, code({ single, localGet(0), { 0x94 } }), 0x92, "MulssRM", "VmulssRRM", "" },
+        { "x - c", f64, code({ localGet(0), twice, { 0xA1 } }), 0xA0, "SubsdRM", "VsubsdRRM", "" },
+        { "x / c", f64, code({ localGet(0), twice, { 0xA3 } }), 0xA0, "DivsdRM", "VdivsdRRM", "" },
+        { "c + x", f64, code({ twice, localGet(0), { 0xA0 } }), 0xA0, "AddsdRM", "VaddsdRRM", "" },
+        { "c - x", f64, code({ twice, localGet(0), { 0xA1 } }), 0xA0, "SubsdRR", "VsubsdRRR", "MovsdRM" },
+        { "c / x", f64, code({ twice, localGet(0), { 0xA3 } }), 0xA0, "DivsdRR", "VdivsdRRR", "MovsdRM" },
+        { "NaN * x", f64, code({ nan, localGet(0), { 0xA2 } }), 0xA0, "MulsdRR", "VmulsdRRR", "MovsdRM" },
+        { "x * NaN", f64, code({ localGet(0), nan, { 0xA2 } }), 0xA0, "MulsdRM", "VmulsdRRM", "" },
+    });
+    for (auto const& row: rows)
+    {
+        INFO(row.name);
+        auto const body = code({ row.body, localGet(0), { row.add }, { 0x1A } });
+        auto const namesWith = [&](MachineCpuFeatures features) {
+            return namesOf(
+                *selectOf(moduleOf(row.type, row.type, body), SelectionOptions { .features = features })
+                     ->function);
+        };
+        auto const legacy = namesWith(MachineCpuFeatures {});
+        auto const vex = namesWith(MachineCpuFeatures {}.with(isoline::compiler::machine::CpuFeature::Avx));
+        INFO(joined(legacy) << " / " << joined(vex));
+        CHECK(std::ranges::contains(legacy, row.legacy));
+        CHECK(std::ranges::contains(vex, row.vex));
+        CHECK_FALSE(std::ranges::contains(vex, row.legacy));
+        for (auto const& names: { legacy, vex })
+        {
+            CHECK(std::ranges::count(names, std::string_view { "MovsdRM" }) == (row.load.empty() ? 0 : 1));
+            CHECK_FALSE(std::ranges::contains(names, std::string_view { "MovqXR" }));
+            CHECK_FALSE(std::ranges::contains(names, std::string_view { "MovdXR" }));
+        }
+        // Two copies of a first operand without AVX, the operation's and the add's; none with it.
+        CHECK(std::ranges::count(legacy, std::string_view { "MovapsRR" })
+              == std::ranges::count(vex, std::string_view { "MovapsRR" }) + 2);
+    }
+    SECTION("zero takes no pool entry")
+    {
+        auto const zero = Bytes { 0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+        auto const selected = selectOf(moduleOf(f64, f64, code({ zero, localGet(0), { 0xA1 }, { 0x1A } })),
+                                       SelectionOptions {});
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(selected->function->constants().empty());
+        CHECK_FALSE(std::ranges::contains(names, std::string_view { "MovsdRM" }));
+    }
+}
+
+TEST_CASE("Selector.unsignedWideProductsTakeMulxWithBmi2")
+{
+    // i64.mul_wide_u with BMI2 is one mulx: the multiplicand read in rdx, the product's halves into
+    // registers of their own, rax untouched (wide-bignum-mul's mov; mov rax; mul; mov; mov). Without BMI2 it
+    // is mul of a copy of the multiplicand, the product in rdx:rax: one register copy more. mul_wide_s keeps
+    // imul either way, mulx having no signed form. WideArithmetic.loweringsMatchNumerics runs all three.
+    auto const i64 = isoline::binary::I64;
+    auto const namesWith = [&](uint8_t operation, MachineCpuFeatures features) {
+        auto const body = code({ localGet(0), localGet(1), wideOpcode(operation), { 0x1A }, { 0x1A } });
+        return namesOf(
+            *selectOf(moduleOf(i64, i64, body), SelectionOptions { .features = features })->function);
+    };
+    auto const baseline = namesWith(22, MachineCpuFeatures {});
+    auto const mulx = namesWith(22, AllFeatures);
+    auto const mulxOnly =
+        namesWith(22, MachineCpuFeatures {}.with(isoline::compiler::machine::CpuFeature::Bmi2));
+    auto const signedProduct = namesWith(21, AllFeatures);
+    INFO(joined(baseline) << " / " << joined(mulx) << " / " << joined(signedProduct));
+    CHECK(std::ranges::count(baseline, std::string_view { "Mul64R" }) == 1);
+    CHECK_FALSE(std::ranges::contains(baseline, std::string_view { "Mulx64RRR" }));
+    CHECK(std::ranges::count(mulx, std::string_view { "Mulx64RRR" }) == 1);
+    CHECK_FALSE(std::ranges::contains(mulx, std::string_view { "Mul64R" }));
+    CHECK(std::ranges::count(mulx, std::string_view { "Mov64RR" })
+          == std::ranges::count(baseline, std::string_view { "Mov64RR" }) - 1);
+    CHECK(std::ranges::count(mulxOnly, std::string_view { "Mulx64RRR" }) == 1);
+    CHECK(std::ranges::count(signedProduct, std::string_view { "Imul64R" }) == 1);
+    CHECK_FALSE(std::ranges::contains(signedProduct, std::string_view { "Mulx64RRR" }));
+}
+
+TEST_CASE("Selector.carryChainsReadASmallConstantHighHalfAsAnImmediate")
+{
+    // An i64.add128 or i64.sub128 whose right high half is a constant that fits an imm8 is adc or sbb of
+    // the immediate: the constant in no register (wide-bignum-mul's mov r11d, 0 before each adc of a word
+    // added to a 128-bit value). A wider constant stays in a register. WideArithmetic.loweringsMatchNumerics
+    // runs them.
+    struct Row
+    {
+        std::string_view name;
+        Bytes operation;            ///< add128 or sub128.
+        Bytes high;                 ///< The right high half.
+        std::string_view immediate; ///< The high halves' form of an imm8.
+        std::string_view registers; ///< Their form of a register.
+        std::ptrdiff_t immediates; ///< How many of the immediate form it takes: 1, or 0 for a wider constant.
+    };
+    auto const rows = std::to_array<Row>({
+        { "add128 of 0", wideOpcode(19), i64Const(0), "Adc64RI8", "Adc64RR", 1 },
+        { "add128 of 127", wideOpcode(19), i64Const(127), "Adc64RI8", "Adc64RR", 1 },
+        { "add128 of -128", wideOpcode(19), i64Const(-128), "Adc64RI8", "Adc64RR", 1 },
+        { "add128 of 128", wideOpcode(19), i64Const(128), "Adc64RI8", "Adc64RR", 0 },
+        { "sub128 of 0", wideOpcode(20), i64Const(0), "Sbb64RI8", "Sbb64RR", 1 },
+        { "sub128 of -1", wideOpcode(20), i64Const(-1), "Sbb64RI8", "Sbb64RR", 1 },
+        { "sub128 of 2^32", wideOpcode(20), i64Const(int64_t { 1 } << 32), "Sbb64RI8", "Sbb64RR", 0 },
+    });
+    for (auto const& row: rows)
+    {
+        INFO(row.name);
+        auto const namesOfHigh = [&](Bytes const& high) {
+            return namesOf(*selectOf(wideOfConstantHigh(row.operation, high), SelectionOptions {})->function);
+        };
+        auto const names = namesOfHigh(row.high);
+        // The same of a register high half: as many instructions, but for a wider constant's materialization.
+        auto const ofRegister = namesOfHigh(localGet(2));
+        INFO(joined(names) << " / " << joined(ofRegister));
+        CHECK(std::ranges::count(names, row.immediate) == row.immediates);
+        CHECK(std::ranges::count(names, row.registers) == 1 - row.immediates);
+        CHECK(std::ssize(names) == std::ssize(ofRegister) + 1 - row.immediates);
+    }
+}
+
 TEST_CASE("Selector.andsOfANotTakeAndnWithBmi1")
 {
     // An and of a not (a xor with all ones) of one use, in the block, is one andn with BMI1: the not's
@@ -848,6 +1443,65 @@ TEST_CASE("Selector.andsOfANotTakeAndnWithBmi1")
         CHECK(std::ranges::count(baseline, andn) == 0);
         CHECK(std::ranges::count(bmi1, andn) == row.andns);
         CHECK(xors(bmi1) == xors(baseline) - row.andns);
+    }
+}
+
+TEST_CASE("Selector.anAddOfAConstantToAnAddIsOneLea")
+{
+    // (a + b) + c, the inner add of one use, in the block, and c a constant a displacement holds, is one lea
+    // of both registers and c: micro-memory's index update, index × C + sum + 12345, made two dependent lea
+    // on its loop's chain where Cranelift makes one (#42). An inner add of a second use, or a constant past
+    // 32 bits, stays two.
+    auto const i32 = isoline::binary::I32;
+    auto const i64 = isoline::binary::I64;
+    struct Row
+    {
+        std::string_view name;
+        ValueType type;
+        Bytes body;           ///< Its instructions, the result dropped.
+        std::ptrdiff_t fused; ///< How many adds take both registers and the constant in one lea.
+        std::ptrdiff_t leas;  ///< How many lea it makes.
+    };
+    auto const rows = std::to_array<Row>({
+        { "i32: (a + b) + 12345",
+          i32,
+          code({ localGet(0), localGet(1), { 0x6A }, i32Const(12345), { 0x6A }, { 0x1A } }),
+          1,
+          1 },
+        { "i64: (a + b) + 12345",
+          i64,
+          code({ localGet(0), localGet(1), { 0x7C }, i64Const(12345), { 0x7C }, { 0x1A } }),
+          1,
+          1 },
+        { "i32: (a + b) + 12345, the sum used again",
+          i32,
+          code({ localGet(0),
+                 localGet(1),
+                 { 0x6A },
+                 { 0x22, 0x01 },
+                 i32Const(12345),
+                 { 0x6A },
+                 localGet(1),
+                 { 0x6A },
+                 { 0x1A } }),
+          0,
+          3 },
+        { "i64: (a + b) + 2^40, a constant past 32 bits",
+          i64,
+          code({ localGet(0), localGet(1), { 0x7C }, i64Const(int64_t { 1 } << 40), { 0x7C }, { 0x1A } }),
+          0,
+          2 },
+    });
+    for (auto const& row: rows)
+    {
+        INFO(row.name);
+        auto const selected = selectOf(moduleOf(row.type, row.type, row.body));
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        auto const fusedRow = row.type == i32 ? SelectionRowId::I32AddOfAdd : SelectionRowId::I64AddOfAdd;
+        CHECK(std::cmp_equal(selected->statistics.hitsOf(fusedRow), row.fused));
+        auto const lea = row.type == i32 ? std::string_view { "Lea32RM" } : std::string_view { "Lea64RM" };
+        CHECK(std::ranges::count(names, lea) == row.leas);
     }
 }
 
@@ -964,6 +1618,60 @@ TEST_CASE("Selector.floatOrderingsFoldIntoTheirBranchAndSelect")
         INFO(joined(selectNames));
         CHECK(std::ranges::count(selectNames, row.compare) == 1);
         CHECK(std::ranges::count(selectNames, std::string_view { "Setcc8R" }) == row.setccs);
+    }
+}
+
+TEST_CASE("Selector.andsWithAConstantTestIntoTheirBranchAndSelect")
+{
+    // A branch or a select on an and with a constant of one use, in the block, or on its zero test, tests the
+    // operand against the constant (test x, imm) with no and, no copy for it and no test of its result: the
+    // callref benchmark's mov r13, rbx; and r13d, 15; test r13d, r13d; je is test ebx, 15; je. An and of a
+    // second use, or with a constant no immediate holds, keeps its and. Lowering.andsWithAConstantTested-
+    // MatchTheReference runs them.
+    auto const i32 = isoline::binary::I32;
+    auto const i64 = isoline::binary::I64;
+    struct Row
+    {
+        std::string_view name;
+        ValueType type;
+        Bytes condition;       ///< Its instructions, leaving the I32 condition.
+        std::string_view test; ///< The test it emits; empty where its and stays.
+    };
+    auto const and32 = code({ localGet(0), i32Const(15), { 0x71 } });
+    auto const and64 = code({ localGet(0), i64Const(-16), { 0x83 } });
+    auto const wide64 = code({ localGet(0), i64Const(int64_t { 1 } << 40), { 0x83 } });
+    auto const rows = std::to_array<Row>({
+        { "i32: x & 15", i32, and32, "Test32RI" },
+        { "i32: eqz(x & 15)", i32, code({ and32, { 0x45 } }), "Test32RI" },
+        { "i64: x & -16, wrapped", i64, code({ and64, { 0xA7 } }), "" },
+        { "i64: eqz(x & -16)", i64, code({ and64, { 0x50 } }), "Test64RI" },
+        { "i64: eqz(x & 1 << 40), no immediate", i64, code({ wide64, { 0x50 } }), "" },
+        { "i32: eqz(x & 15), the and stored too",
+          i32,
+          code({ and32, { 0x22, 0x02 }, { 0x45 }, i32Const(0), localGet(2), { 0x36, 0x02, 0x00 } }),
+          "" },
+    });
+    auto const isAnd = [](std::string_view name) {
+        return name.starts_with("And");
+    };
+    for (auto const& row: rows)
+    {
+        INFO(row.name);
+        // block (br_if 0 (condition)) end: a branch on it.
+        auto const branch = selectOf(
+            moduleOf(row.type, row.type, code({ { 0x02, 0x40 }, row.condition, { 0x0D, 0x00 }, { 0x0B } })));
+        auto const branchNames = namesOf(*branch->function);
+        INFO(joined(branchNames));
+        // select(1, 0, condition): a cmov on it.
+        auto const select = selectOf(moduleOf(
+            row.type, row.type, code({ i32Const(1), i32Const(0), row.condition, { 0x1B }, { 0x1A } })));
+        auto const selectNames = namesOf(*select->function);
+        INFO(joined(selectNames));
+        auto const fused = !row.test.empty();
+        CHECK((std::ranges::count_if(branchNames, isAnd) == 0) == fused);
+        CHECK((std::ranges::count_if(selectNames, isAnd) == 0) == fused);
+        if (fused)
+            CHECK(std::ranges::contains(selectNames, row.test));
     }
 }
 
@@ -1146,10 +1854,10 @@ TEST_CASE("Selector.anIndexClampWithoutOffsetCopiesTheIndexWhole")
 
 TEST_CASE("Selector.aSwitchOnABoundedIndexNeedsNoGuard")
 {
-    // br_table of four targets and a fallback, on an index its operation bounds by four (UpperBoundTable),
-    // four being the fallback's entry, the last of the table's five: the switch goes without a guard; an
-    // index that may pass four, or that nothing bounds, keeps the clamp, or without Spectre mitigations the
-    // compare and branch.
+    // br_table of four targets and a fallback, on an index its operations bound by four
+    // (intermediate::knownBitsOf()), four being the fallback's entry, the last of the table's five: the
+    // switch goes without a guard; an index that may pass four, or that nothing bounds, keeps the clamp, or
+    // without Spectre mitigations the compare and branch.
     auto const i32 = isoline::binary::I32;
     using isoline::compiler::x86_64::SwitchGuard;
     struct Row
@@ -1316,6 +2024,99 @@ TEST_CASE("Selector.featureGatedRowsFallBack")
     CHECK(std::ranges::contains(namesOf(*baseline->function), std::string_view { "call-stub" }));
 }
 
+TEST_CASE("X86_64Selector.requiresIsASubsetTest")
+{
+    // D25: a row applies when every feature of its Requires set is the target's, not one of them.
+    // f32.nearest's SSE4.1 row, made to require {AVX, FMA} in a table of the test's own, is skipped under
+    // {AVX} alone and under {FMA} alone, and taken under both: a subset test, not an overlap.
+    using isoline::compiler::machine::CpuFeature;
+    using isoline::compiler::machine::CpuFeatures;
+    auto table = std::vector<SelectionRow>(SelectionTable.begin(), SelectionTable.end());
+    auto& gated = table[static_cast<std::size_t>(SelectionRowId::F32NearestSse41)];
+    gated.requirement = CpuFeatures {}.with(CpuFeature::Avx).with(CpuFeature::Fma);
+    auto const f32 = isoline::binary::F32;
+    auto const module = moduleOf(f32, f32, code({ localGet(0), { 0x90, 0x1A } }));
+    struct Case
+    {
+        CpuFeatures features {};
+        SelectionRowId selected = SelectionRowId::F32Nearest;
+    };
+    auto const avx = CpuFeatures {}.with(CpuFeature::Avx);
+    auto const fma = CpuFeatures {}.with(CpuFeature::Fma);
+    for (auto const& entry: { Case { avx, SelectionRowId::F32Nearest },
+                              Case { fma, SelectionRowId::F32Nearest },
+                              Case { AllFeatures.with(CpuFeature::Avx), SelectionRowId::F32Nearest },
+                              Case { avx.with(CpuFeature::Fma), SelectionRowId::F32NearestSse41 },
+                              Case { AllFeatures.with(CpuFeature::Avx).with(CpuFeature::Fma),
+                                     SelectionRowId::F32NearestSse41 } })
+    {
+        auto const selected =
+            selectOf(module, SelectionOptions { .features = entry.features, .table = table });
+        CHECK(selected->statistics.hitsOf(entry.selected) == 1);
+        CHECK(selected->statistics.hitsOf(SelectionRowId::F32Nearest)
+                  + selected->statistics.hitsOf(SelectionRowId::F32NearestSse41)
+              == 1);
+    }
+}
+
+TEST_CASE("X86_64Selector.anAlignedSlotTakesOnlyAProvenAlignment")
+{
+    // A legacy SSE packed operand (M128A) raises #GP at an address not 16-byte aligned, so the machine
+    // verifier takes there only a memory operand whose alignment is proven: not a computed address, and not a
+    // constant-pool slot, which is 8-byte aligned (ConstantSlotBytes; a V128 constant is the module's
+    // pool's). The same operand stands in the unaligned move's M128 slot, and in the VEX form's.
+    using isoline::compiler::machine::ConstantOperand;
+    using isoline::compiler::machine::MachineFunction;
+    using isoline::compiler::machine::MachineOperand;
+    using isoline::compiler::machine::MemoryOperand;
+    using isoline::compiler::machine::RegisterClass;
+    using isoline::compiler::machine::RegisterOperand;
+    auto const target = isoline::compiler::x86_64::X64Target::create(
+        isoline::compiler::x86_64::testing::descriptionOf(SelectionOptions { .features = AllFeatures }));
+    REQUIRE(target.has_value());
+    /// The memory operand a case puts in the row's memory slot.
+    enum class Address : uint8_t
+    {
+        Computed, ///< A base register's address.
+        Constant, ///< A constant-pool slot's.
+    };
+    // Whether the verifier takes @p mnemonic's row with each register operand a fresh register of its class
+    // and role, and an @p address in its memory slot.
+    auto const verifies = [&](Mnemonic mnemonic, Address address) {
+        auto arena = std::pmr::monotonic_buffer_resource {};
+        auto function = MachineFunction { arena };
+        auto const entry = function.createBlock(isoline::compiler::machine::Hotness::Normal);
+        auto const memory =
+            address == Address::Constant
+                ? MachineOperand { ConstantOperand { .slot = 0 } }
+                : MachineOperand { MemoryOperand {
+                      .base = function.name(function.createVirtualRegister(RegisterClass::General)) } };
+        auto operands = std::vector<MachineOperand> {};
+        for (auto const& constraint: isoline::compiler::x86_64::constraintsOf(mnemonic))
+            if (constraint.memory == isoline::compiler::machine::AllowsMemory::No)
+                operands.emplace_back(RegisterOperand {
+                    .name = function.name(function.createVirtualRegister(constraint.registerClass)),
+                    .role = constraint.role });
+            else
+                operands.push_back(memory);
+        std::ignore = function.append(entry, isoline::compiler::x86_64::opcodeOf(mnemonic), operands);
+        return isoline::compiler::machine::verifyMachineFunction(function, *target).has_value();
+    };
+    for (auto const address: { Address::Computed, Address::Constant })
+    {
+        INFO("address " << (address == Address::Computed ? "computed" : "constant"));
+        CHECK_FALSE(verifies(Mnemonic::MovapsRM, address));
+        CHECK_FALSE(verifies(Mnemonic::MovapsMR, address));
+        CHECK_FALSE(verifies(Mnemonic::AndpsRM, address));
+        CHECK_FALSE(verifies(Mnemonic::PadddRM, address));
+        CHECK_FALSE(verifies(Mnemonic::VmovapsRM, address));
+        CHECK(verifies(Mnemonic::MovupsRM, address));
+        CHECK(verifies(Mnemonic::MovdquMR, address));
+        CHECK(verifies(Mnemonic::VandpsRRM, address));
+        CHECK(verifies(Mnemonic::VmovupsRM, address));
+    }
+}
+
 TEST_CASE("Selector.spectreGuardFollowsConfig")
 {
     // checkMemory's cmova replaces the effective pointer (base + index + offset, a lea) by 0, after the
@@ -1447,6 +2248,41 @@ TEST_CASE("Selector.contextLoadsShareMemoryZerosView")
     CHECK(views == 2);
 }
 
+TEST_CASE("Selector.tableZerosViewIsOneLoadFromTheContext")
+{
+    // Table 0's view is the context's table0 (r14 + InstanceContextField::Table0), one load, as memory 0's is
+    // memory0; another table's is two, the context's tables, then its entry.
+    constexpr auto Wat = std::string_view { R"((module
+  (type $t (func (param i32) (result i32)))
+  (table $first 2 funcref)
+  (table $second 2 funcref)
+  (func (param i32 i32) (result i32)
+    (i32.add (call_indirect $first (type $t) (local.get 0) (local.get 1)) (table.size $second))))
+)" };
+    auto const bytes = isoline::text::compileText(Wat, isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    auto const selected = selectOf(*bytes);
+    auto const& function = *selected->function;
+    auto const instanceContext = isoline::compiler::machine::RegisterName::of(
+        isoline::compiler::x86_64::physical(isoline::compiler::x86_64::Gpr::R14));
+    auto const countOf = [&](isoline::compiler::InstanceContextField field) {
+        auto const displacement = static_cast<int64_t>(isoline::compiler::layoutOf(field).offset);
+        auto count = 0;
+        for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
+            for (auto const index: function.instructions(isoline::compiler::machine::BlockId { block }))
+                for (auto const& operand: function.operands(index))
+                    if (auto const* address =
+                            std::get_if<isoline::compiler::machine::MemoryOperand>(&operand);
+                        address != nullptr && address->base == instanceContext
+                        && address->displacement == displacement)
+                        ++count;
+        return count;
+    };
+    INFO(joined(namesOf(function)));
+    CHECK(countOf(isoline::compiler::InstanceContextField::Table0) == 1); // call_indirect's table 0
+    CHECK(countOf(isoline::compiler::InstanceContextField::Tables) == 1); // table.size's table 1
+}
+
 TEST_CASE("Selector.pollsWhileItsMachineFunctionGrows")
 {
     // A function of 64 loads: far too little work for selection's own count to ask anything (an interval of
@@ -1511,6 +2347,10 @@ std::vector<Emission> emissionsAtRunTime()
     using enum isoline::compiler::x86_64::RotateDirection;
     using enum isoline::compiler::x86_64::RoundingMode;
     using enum isoline::compiler::FloatRoundOperation;
+    using enum isoline::compiler::x86_64::VectorEncoding;
+    using enum isoline::compiler::x86_64::VectorSequence;
+    using enum isoline::compiler::x86_64::VectorTier;
+    using enum isoline::compiler::FusedMultiplyAddOperation;
     auto emissions = std::vector<Emission> {};
 #define ISOLINE_SELECTION(rowName, rowRoot, rowPattern, rowRequires, rowCost, rowEmitter) \
     emissions.push_back(rowEmitter);
@@ -1532,4 +2372,238 @@ TEST_CASE("Selector.emittersSpellTheirRows")
         CHECK(emissions[static_cast<std::size_t>(row.row)] == row.emitter);
         CHECK(isoline::compiler::x86_64::nameOf(row.row) == row.name);
     }
+}
+
+TEST_CASE("Selector.spectreRowsFollowStrategy")
+{
+    // The clamp follows the strategy: IndexOnly selects 0 with a cmov under SpectreGuard::Enabled and not
+    // under Disabled; Elided compares nothing, so it emits no cmov under either.
+    auto const i32 = isoline::binary::I32;
+    auto const body = code({ localGet(0), memoryAccess(0x28, 0, 8), { 0x1A } });
+    for (auto const spectre: { SpectreGuard::Enabled, SpectreGuard::Disabled })
+        for (auto const reservation: { uint64_t { 1 } << 20, uint64_t { 4 } << 30 })
+        {
+            INFO("spectre " << static_cast<int>(spectre) << " reservation " << reservation);
+            auto options = SelectionOptions { .spectre = spectre };
+            options.translation.guardLayout =
+                isoline::runtime::MemoryLayout { .reservationBytes = reservation,
+                                                 .guardBytes = uint64_t { 32 } << 20 };
+            auto const selected = selectOf(moduleOf(i32, i32, body), options);
+            auto const names = namesOf(*selected->function);
+            INFO(joined(names));
+            auto const elided = reservation == (uint64_t { 4 } << 30);
+            CHECK(selected->statistics.hitsOf(elided ? SelectionRowId::UnguardedAddress
+                                                     : SelectionRowId::CheckMemoryIndex)
+                  == 1);
+            CHECK(std::ranges::contains(names, std::string_view { "Cmovcc64RM" })
+                  == (!elided && spectre == SpectreGuard::Enabled));
+        }
+}
+
+TEST_CASE("Selector.comparisonsFoldIntoTrapsAndNullTests")
+{
+    // A trap's or a branch's condition defined by a comparison of one use in the block is that comparison's
+    // flags (CompareIntoTrap, CompareIntoBranch): no setcc, no movzx, no second test. ref.is_null is such a
+    // comparison, a test of the Ref's kind byte; and call_ref tests no reference translation proved not null.
+    struct Case
+    {
+        std::string_view name;              ///< What it is.
+        std::string_view body;              ///< Function 0's body, of (param i32 i32) (result i32).
+        std::vector<SelectionRowId> rows;   ///< The fusing rows it selects, once each.
+        std::vector<SelectionRowId> unused; ///< The rows it no longer selects.
+        uint32_t byteTests; ///< How many Test8RR it holds outside a compare-branch, which names its form.
+    };
+    using enum SelectionRowId;
+    auto const cases = std::to_array<Case>({
+        { "call_indirect: the type check",
+          "(call_indirect $t (type $unary) (local.get 1) (local.get 0))",
+          { TrapIfCompare },
+          { TrapIf, I32Ne, LoadDispatchType },
+          0 },
+        { "ref.as_non_null, then call_ref: one test, the trap's",
+          "(call_ref $unary (local.get 1) (ref.as_non_null (table.get $typed (local.get 0))))",
+          { TrapIfCompare },
+          { TrapIf, RefIsNull },
+          1 },
+        { "br_on_null, then call_ref: one test, the branch's",
+          "(block $null (return (call_ref $unary (local.get 1)"
+          " (br_on_null $null (table.get $typed (local.get 0)))))) (i32.const -1)",
+          { BranchCompare },
+          { Branch, RefIsNull },
+          0 },
+        { "call_ref of a reference not proved: its own test",
+          "(call_ref $unary (local.get 1) (table.get $typed (local.get 0)))",
+          {},
+          { RefIsNull },
+          1 },
+        { "a division's zero divisor",
+          "(i32.div_u (local.get 0) (local.get 1))",
+          { TrapIfCompare },
+          { TrapIf, I32Eqz },
+          0 },
+    });
+    for (auto const& [name, body, rows, unused, byteTests]: cases)
+    {
+        INFO(name);
+        auto const wat = std::format(R"((module
+  (type $unary (func (param i32) (result i32)))
+  (table $t 2 funcref)
+  (table $typed 2 (ref null $unary))
+  (func (param i32 i32) (result i32) {}))
+)",
+                                     body);
+        auto bytes = isoline::text::compileText(wat, isoline::text::TextLimits {});
+        REQUIRE(bytes.has_value());
+        auto const selected = selectOf(*bytes);
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        for (auto const row: rows)
+            CHECK(selected->statistics.hitsOf(row) == 1);
+        for (auto const row: unused)
+            CHECK(selected->statistics.hitsOf(row) == 0);
+        CHECK_FALSE(std::ranges::contains(names, std::string_view { "Setcc8R" }));
+        CHECK_FALSE(std::ranges::contains(names, std::string_view { "Movzx32R8" }));
+        CHECK(std::ranges::count(names, std::string_view { "Test8RR" }) == byteTests);
+        // call_indirect's type check reads the row's TypeId in memory.
+        if (name.starts_with("call_indirect"))
+            CHECK(std::ranges::contains(names, std::string_view { "Cmp32RM" }));
+    }
+}
+
+TEST_CASE("Selector.typeCheckReadsTheRowInMemoryOnlyWhereItMayMove")
+{
+    // call_indirect's type check reads the dispatch row's TypeId as its cmp's memory operand (Cmp32RM), which
+    // moves the read from its loadDispatchType down to the trap: for i32.eq and i32.ne, whichever operand it
+    // is, and only within the block and past nothing that writes. Each case rewrites the check translation
+    // emits into one no translation emits.
+    using isoline::compiler::intermediate::BlockId;
+    using isoline::compiler::intermediate::Function;
+    struct Check
+    {
+        uint32_t read;    ///< The loadDispatchType.
+        uint32_t compare; ///< The comparison of the TypeId it reads.
+    };
+    struct Case
+    {
+        std::string_view name;             ///< What the rewrite makes of the check.
+        void (*rewrite)(Function&, Check); ///< Rewrites function 0's check.
+        bool readsInMemory;                ///< Whether the cmp reads the TypeId in memory.
+    };
+    auto const cases = std::to_array<Case>({
+        { "as translated", [](Function&, Check) {}, true },
+        { "an i32.eq",
+          [](Function& function, Check check) {
+              function.instruction(check.compare).operation = Operation::I32Eq;
+          },
+          true },
+        { "the TypeId read is the second operand",
+          [](Function& function, Check check) {
+              std::ranges::reverse(function.operands(function.instruction(check.compare).operands));
+          },
+          true },
+        { "an ordered comparison",
+          [](Function& function, Check check) {
+              function.instruction(check.compare).operation = Operation::I32LtU;
+          },
+          false },
+        { "a comparison with a parameter, which no instruction defines",
+          [](Function& function, Check check) {
+              auto const parameter = function.operands(function.block(BlockId { 0 }).parameters)[0];
+              function.operands(function.instruction(check.compare).operands)[0] = parameter;
+          },
+          false },
+        { "a store between the read and the trap",
+          [](Function& function, Check check) {
+              auto& instructions = function.block(BlockId { 0 }).instructions;
+              auto const store = std::ranges::find_if(instructions, [&](uint32_t index) {
+                  return function.instruction(index).operation == Operation::StoreGlobal;
+              });
+              REQUIRE(store != instructions.end());
+              auto const read = std::ranges::find(instructions, check.read);
+              REQUIRE(store < read);
+              std::rotate(store, store + 1, read + 1);
+          },
+          false },
+        { "the read in the block before the trap's",
+          [](Function& function, Check check) {
+              auto builder = isoline::compiler::intermediate::Builder { function };
+              auto const after = builder.createBlock();
+              auto& instructions = function.block(BlockId { 0 }).instructions;
+              auto const compare = std::ranges::find(instructions, check.compare);
+              REQUIRE(compare != instructions.end());
+              function.block(after).instructions.assign(compare, instructions.end());
+              instructions.erase(compare, instructions.end());
+              builder.switchTo(BlockId { 0 });
+              builder.jump(after, {});
+          },
+          false },
+    });
+    auto const bytes = isoline::text::compileText(R"((module
+  (type $unary (func (param i32) (result i32)))
+  (table $t 2 funcref)
+  (global $g (mut i32) (i32.const 0))
+  (func (param i32 i32) (result i32)
+    (global.set $g (local.get 1))
+    (call_indirect $t (type $unary) (local.get 1) (local.get 0))))
+)",
+                                                  isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    for (auto const& [name, rewrite, readsInMemory]: cases)
+    {
+        INFO(name);
+        auto options = SelectionOptions {};
+        options.rewrite = [rewrite](Function& function) {
+            auto read = std::optional<uint32_t> {};
+            auto compare = std::optional<uint32_t> {};
+            for (auto const index: std::views::iota(0U, function.instructionCount()))
+            {
+                auto const operation = function.instruction(index).operation;
+                if (operation == Operation::LoadDispatchType)
+                    read = index;
+                else if (operation == Operation::I32Ne && read)
+                    compare = index;
+            }
+            REQUIRE(read.has_value());
+            REQUIRE(compare.has_value());
+            rewrite(function, Check { .read = *read, .compare = *compare });
+        };
+        auto const selected = selectOf(*bytes, options);
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(selected->statistics.hitsOf(SelectionRowId::TrapIfCompare) == 1);
+        CHECK(std::ranges::contains(names, std::string_view { "Cmp32RM" }) == readsInMemory);
+    }
+}
+
+TEST_CASE("X86_64Selector.refusesWhatNoRowLowers")
+{
+    // A function whose operation's row is Unlowered is refused, the row's feature named; and one of a V128
+    // value, where the features selection lowers lack SIMD, is refused naming SIMD before any row is read.
+    auto const add =
+        moduleOf(isoline::binary::I32,
+                 isoline::binary::I32,
+                 code({ localGet(0), localGet(1), opcodeBytes(isoline::binary::Opcode::I32Add), { 0x1A } }));
+    auto unlowered = std::vector<SelectionRow>(SelectionTable.begin(), SelectionTable.end());
+    for (auto& row: unlowered)
+        if (row.root == Operation::I32Add)
+            row.emitter = isoline::compiler::x86_64::emitters::unlowered(isoline::Feature::WideArithmetic);
+    auto options = SelectionOptions {};
+    options.table = unlowered;
+    auto const refused = isoline::compiler::x86_64::testing::trySelectOf(add.build(), options);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code == isoline::compiler::CompileErrorCode::UnsupportedFeature);
+    CHECK(refused.error().feature == isoline::Feature::WideArithmetic);
+    CHECK(refused.error().function == 0);
+
+    auto const vectors = moduleOf(isoline::binary::V128,
+                                  isoline::binary::V128,
+                                  code({ localGet(0), localGet(1), localGet(2), { 0x1B, 0x1A } }));
+    auto withoutSimd = SelectionOptions {};
+    withoutSimd.lowered = isoline::compiler::moduleFeatures(isoline::compiler::machine::Architecture::X64)
+                              .without(isoline::Feature::Simd)
+                              .without(isoline::Feature::RelaxedSimd);
+    auto const noSimd = isoline::compiler::x86_64::testing::trySelectOf(vectors.build(), withoutSimd);
+    REQUIRE_FALSE(noSimd.has_value());
+    CHECK(noSimd.error().code == isoline::compiler::CompileErrorCode::UnsupportedFeature);
+    CHECK(noSimd.error().feature == isoline::Feature::Simd);
 }

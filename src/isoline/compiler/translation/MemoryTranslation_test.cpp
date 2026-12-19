@@ -26,7 +26,9 @@
 #include <isoline/compiler/translation/NumericRules.hpp>
 #include <isoline/compiler/translation/testing/OpcodeSamples.hpp>
 #include <isoline/compiler/translation/testing/Translation.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/RawValue.hpp>
+#include <isoline/runtime/RefSlot.hpp>
 #include <isoline/runtime/Trap.hpp>
 
 using isoline::binary::AddressType;
@@ -51,6 +53,7 @@ using isoline::compiler::intermediate::Type;
 using isoline::compiler::translation::StubCallTable;
 using isoline::runtime::TrapCode;
 using namespace isoline::compiler::translation::testing;
+using TranslateOptions = isoline::compiler::translation::testing::Options;
 
 namespace
 {
@@ -279,10 +282,10 @@ TEST_CASE("MemoryTranslation.everyStubRowCallsItsStub")
 
 TEST_CASE("MemoryTranslation.callIndirectCheckOrder")
 {
-    // call_indirect, in the reference's order: the element (UndefinedElement), a null element
-    // (UninitializedElement, naming the index), the dispatch row (UndefinedElement, naming the index), the
-    // type (IndirectCallTypeMismatch), then the call of the row, all before the callee's entry. The countdown
-    // stored at the first trap site is the call's: no second store.
+    // call_indirect, in the reference's order: the slot (UndefinedElement), its dispatch row, read from the
+    // slot, null for a null element (UninitializedElement, naming the index), the type
+    // (IndirectCallTypeMismatch), then the call of the row, all before the callee's entry. The word is never
+    // read. The countdown stored at the first trap site is the call's: no second store.
     auto builder = ModuleBuilder {};
     builder.type(FuncType { .params = { I64 }, .results = { I32 } });
     builder.type(FuncType { .params = { I64, I32 }, .results = { I32 } });
@@ -292,10 +295,7 @@ TEST_CASE("MemoryTranslation.callIndirectCheckOrder")
     auto const& function = *translated->function;
     auto const first = onlyOf(function, Operation::CheckTable);
     auto const expected = std::to_array({ Operation::CheckTable,
-                                          Operation::LoadTableElement,
-                                          Operation::RefIsNull,
-                                          Operation::TrapIfSubject,
-                                          Operation::CheckDispatch,
+                                          Operation::LoadTableRow,
                                           Operation::LoadDispatchType,
                                           Operation::TypeId,
                                           Operation::I32Ne,
@@ -307,16 +307,17 @@ TEST_CASE("MemoryTranslation.callIndirectCheckOrder")
     auto const index = operandsOf(function, first)[0];
     CHECK(function.typeOf(index) == Type::I32);
     CHECK(immediatesOf(function, first)[1] == immediateOf(TrapCode::UndefinedElement));
-    auto const nullTrap = first + 3;
-    CHECK(operandsOf(function, nullTrap)[1] == index);
-    CHECK(immediatesOf(function, nullTrap)[0] == immediateOf(TrapCode::UninitializedElement));
-    auto const dispatch = first + 4;
-    CHECK(operandsOf(function, dispatch)[0] == resultOf(function, first + 1));
+    auto const dispatch = first + 1;
+    REQUIRE(operandsOf(function, dispatch).size() == 2);
+    CHECK(operandsOf(function, dispatch)[0] == resultOf(function, first));
     CHECK(operandsOf(function, dispatch)[1] == index);
-    CHECK(immediatesOf(function, dispatch)[0] == immediateOf(TrapCode::UndefinedElement));
-    CHECK(immediatesOf(function, first + 6)[0] == 0);
-    CHECK(immediatesOf(function, first + 8)[0] == immediateOf(TrapCode::IndirectCallTypeMismatch));
-    auto const call = first + 9;
+    CHECK(std::ranges::equal(immediatesOf(function, dispatch),
+                             std::array { uint64_t { 0 },
+                                          uint64_t { isoline::runtime::RefSlot::layout().rowOffset },
+                                          immediateOf(TrapCode::UninitializedElement) }));
+    CHECK(immediatesOf(function, first + 3)[0] == 0);
+    CHECK(immediatesOf(function, first + 5)[0] == immediateOf(TrapCode::IndirectCallTypeMismatch));
+    auto const call = first + 6;
     auto const arguments = operandsOf(function, call);
     REQUIRE(arguments.size() == 2);
     CHECK(arguments[0] == resultOf(function, dispatch));
@@ -328,8 +329,8 @@ TEST_CASE("MemoryTranslation.callIndirectCheckOrder")
 TEST_CASE("MemoryTranslation.tableElementsByField")
 {
     // A defined table's table.set: checkTable (OutOfBoundsTableAccess), then storeTableElement, whose
-    // immediates name the table and RefLayout's four field offsets; no 16-byte access anywhere. table.get
-    // reads the same fields.
+    // immediates name the table and where RefSlot's word and row lie; no 16-byte access anywhere. table.get
+    // reads the same slot.
     auto builder = oneFunction(FuncType { .params = { I32 }, .results = {} },
                                {},
                                code({ localGet(0),
@@ -340,10 +341,8 @@ TEST_CASE("MemoryTranslation.tableElementsByField")
     auto const translated = translateOf(builder);
     auto const& function = *translated->function;
     CHECK(instructionsOf(function, Operation::CallStub).empty());
-    auto const& layout = isoline::runtime::RefLayoutOfRef;
-    auto const fields = std::array<uint64_t, 5> {
-        0, layout.kindOffset, layout.heapKindOffset, layout.heapTypeIndexOffset, layout.addressOffset
-    };
+    constexpr auto Layout = isoline::runtime::RefSlot::layout();
+    auto const fields = std::array<uint64_t, 3> { 0, Layout.wordOffset, Layout.rowOffset };
     auto const store = onlyOf(function, Operation::StoreTableElement);
     CHECK(std::ranges::equal(immediatesOf(function, store), fields));
     CHECK(std::ranges::equal(immediatesOf(function, onlyOf(function, Operation::LoadTableElement)), fields));
@@ -437,7 +436,8 @@ TEST_CASE("MemoryTranslation.otherMemoriesReloadPerBlockAndAfterCalls")
                             localGet(0),
                             access(Opcode::I32Load, 1, 8),
                             drop() }));
-    builder.function(1, {}, {});
+    // A loop, so that the call may move memory: a leaf's call keeps every memory's values (#42).
+    builder.function(1, {}, code({ { 0x03, 0x40, 0x0B } }));
     builder.memory(memoryOf(AddressType::I32));
     builder.memory(memoryOf(AddressType::I32));
     auto const translated = translateOf(builder);
@@ -451,9 +451,9 @@ TEST_CASE("MemoryTranslation.otherMemoriesReloadPerBlockAndAfterCalls")
 
 TEST_CASE("MemoryTranslation.everyCompiledOpcodeTranslates")
 {
-    // Every instruction of every feature compiledFeatures() holds translates: none reaches a refusal it
-    // should not, or the end of the translator's routes. A row of a compiled feature added without a
-    // sample (testing/OpcodeSamples.hpp) fails, as does one whose route is missing.
+    // Every instruction of every feature moduleFeatures() holds translates: none reaches a refusal it
+    // should not, or the end of the translator's routes. A row of a compiled or staged feature added without
+    // a sample (testing/OpcodeSamples.hpp) fails, as does one whose route is missing.
     auto translatedCount = 0;
     for (auto const& sample: everyCompiledOpcode())
     {
@@ -462,8 +462,12 @@ TEST_CASE("MemoryTranslation.everyCompiledOpcodeTranslates")
         CHECK(translated->function.has_value());
         ++translatedCount;
     }
-    // Every row of a compiled feature: 172 of the MVP, 5 + 8 + 9 + 7 of four proposals.
-    CHECK(translatedCount == 201);
+    // Every row of a compiled feature: 172 of the MVP, 5 + 8 + 9 + 7 of four proposals, 4 of wide arithmetic
+    // and the 67 of threads (63 atomic accesses, notify, two waits and the fence); 4 of a staged one, typed
+    // function references, the 3 tail calls, staged on arm64 (P5b Task 7), exception handling's throw,
+    // throw_ref and try_table, staged on arm64 (P5b Task 15), and SIMD's 236 and relaxed SIMD's 20, staged on
+    // arm64 (P5b Tasks 25 and 26).
+    CHECK(translatedCount == 282 + 236 + 20);
 }
 
 TEST_CASE("MemoryTranslation.wideIndirectCallsRefuseAtThePoolCap", "[.hostile]")
@@ -492,6 +496,7 @@ TEST_CASE("MemoryTranslation.wideIndirectCallsRefuseAtThePoolCap", "[.hostile]")
     auto const error = refusalOf(*refused);
     CHECK(error.code == isoline::compiler::CompileErrorCode::PoolTooLarge);
     CHECK(error.limit == 100'000);
+    CHECK(error.poolCheck == isoline::compiler::PoolCheck::Reservation);
     CHECK(error.requested - error.limit <= Parameters + 1'100);
     auto const taken = translateOf(builder);
     CHECK(instructionsOf(*taken->function, Operation::CallIndirect).size() == Calls);
@@ -507,8 +512,9 @@ TEST_CASE("MemoryTranslation.wideIndirectCallsRefuseAtThePoolCap", "[.hostile]")
     lone.function(0, {}, single);
     lone.table(tableOf(AddressType::I32));
     limits.maxPoolEntries = 1'500;
-    CHECK(refusalOf(*translateOf(lone, Options { .limits = limits })).code
-          == isoline::compiler::CompileErrorCode::PoolTooLarge);
+    auto const loneError = refusalOf(*translateOf(lone, Options { .limits = limits }));
+    CHECK(loneError.code == isoline::compiler::CompileErrorCode::PoolTooLarge);
+    CHECK(loneError.poolCheck == isoline::compiler::PoolCheck::Reservation);
 }
 
 TEST_CASE("MemoryTranslation.lookupsMissOutsideTheirTables")
@@ -557,21 +563,18 @@ TEST_CASE("MemoryTranslation.importedEntitiesComeFirst")
           == immediateOf(RuntimeStub::TableGet));
 }
 
-TEST_CASE("MemoryTranslation.tablesOfDeferredTypesAreRefused")
+TEST_CASE("MemoryTranslation.tablesOfExceptionReferencesTranslate")
 {
-    // A table of references to a concrete type, met by each instruction that names one, in either of its
-    // table positions: refused, as its elements need more than one word.
-    auto const typed =
-        isoline::binary::ValueType { .kind = isoline::binary::ValueKind::Ref,
-                                     .nullable = isoline::binary::Nullable::Yes,
-                                     .heap = { .kind = isoline::binary::AbstractHeapType::Concrete,
-                                               .typeIndex = 0 } };
+    // A table of exception references, met by each instruction that names one, in either of its table
+    // positions: translated, as exception handling is (P5b Task 11), and checkModule() admits the module on
+    // both targets, which stage it (P5b Tasks 14 and 15). (A table of typed function references is staged
+    // now, P5b Decision D2, and translated; call_indirect cannot name a table of exnref.)
+    auto const exceptionReference = isoline::binary::ExnRef;
     auto const bodies = std::to_array<Bytes>({
         code({ i32Const(0), withIndices(Opcode::TableGet, { 1 }), drop() }),
         code({ withIndices(Opcode::TableSize, { 1 }), drop() }),
-        code({ i32Const(0), i32Const(0), i32Const(0), withIndices(Opcode::TableInit, { 1, 1 }) }),
-        code({ i32Const(0), i32Const(0), i32Const(0), withIndices(Opcode::TableCopy, { 0, 1 }) }),
-        code({ i32Const(0), { 0x11, 0x00, 0x01 } }),
+        code({ i32Const(0), i32Const(0), i32Const(0), withIndices(Opcode::TableInit, { 0, 1 }) }),
+        code({ i32Const(0), i32Const(0), i32Const(0), withIndices(Opcode::TableCopy, { 1, 1 }) }),
     });
     for (auto const& body: bodies)
     {
@@ -579,11 +582,14 @@ TEST_CASE("MemoryTranslation.tablesOfDeferredTypesAreRefused")
         builder.type(FuncType { .params = {}, .results = {} });
         builder.function(0, {}, body);
         builder.table(tableOf(AddressType::I32));
-        builder.table(TableType { .element = typed, .limits = Limits { .min = 1, .max = std::nullopt } });
-        builder.element({ 0x01, 0x00, 0x00 });
-        builder.element({ 0x05, 0x63, 0x00, 0x00 }); // passive, of (ref null 0), empty
+        builder.table(
+            TableType { .element = exceptionReference, .limits = Limits { .min = 1, .max = std::nullopt } });
+        builder.element({ 0x05, 0x69, 0x00 }); // passive, of exnref, empty
         auto const translated = translateOf(builder);
-        CHECK(refusalOf(*translated).code == isoline::compiler::CompileErrorCode::UnsupportedFeature);
+        CHECK(translated->function.has_value());
+        for (auto const architecture: { isoline::compiler::machine::Architecture::X64,
+                                        isoline::compiler::machine::Architecture::Arm64 })
+            CHECK(isoline::compiler::checkModule(*translated->module, architecture).has_value());
     }
 }
 
@@ -591,12 +597,14 @@ TEST_CASE("MemoryTranslation.trapSitesStoreTheCountdown")
 {
     // In a loop the countdown is the header's parameter, not the stored one: a load's checkMemory and a
     // table.get's checkTable each follow a trapCountdown naming it to their trap paths; a call_indirect's
-    // checkTable follows the store its call needs.
+    // checkTable and a call_ref's checkFunctionReference follow the store their call needs.
     auto const firstIn = [](Bytes const& access) {
         auto builder = oneFunction(FuncType { .params = { I32 }, .results = {} },
                                    {},
                                    code({ { 0x03, 0x40 }, access, localGet(0), { 0x0D, 0x00, 0x0B } }));
         builder.type(FuncType { .params = {}, .results = {} });
+        builder.function(1, {}, {});
+        builder.element({ 0x03, 0x00, 0x01, 0x01 });
         builder.memory(memoryOf(AddressType::I32));
         builder.table(tableOf(AddressType::I32));
         return translateOf(builder);
@@ -616,6 +624,8 @@ TEST_CASE("MemoryTranslation.trapSitesStoreTheCountdown")
                Operation::TrapCountdown },
              // call_indirect stores it for its call before its first trap site.
              { code({ localGet(0), { 0x11, 0x01, 0x00 } }), Operation::CheckTable, Operation::StoreContext },
+             // call_ref of ref.func 1 alike, before its null check.
+             { Bytes { 0xD2, 0x01, 0x14, 0x01 }, Operation::CheckFunctionReference, Operation::StoreContext },
          }))
     {
         auto const translated = firstIn(row.access);
@@ -623,4 +633,136 @@ TEST_CASE("MemoryTranslation.trapSitesStoreTheCountdown")
         auto const check = onlyOf(function, row.check);
         CHECK(function.instruction(check - 1).operation == row.before);
     }
+}
+
+namespace
+{
+
+/// Wasmtime's layout (runtime::LayoutRow::WasmtimeParity): 4 GiB reserved, a 32 MiB guard.
+constexpr auto ParityLayout = isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 4 } << 30,
+                                                               .guardBytes = uint64_t { 32 } << 20 };
+
+/// A capped layout: 1 MiB reserved, a 32 MiB guard, which covers every offset but no index.
+constexpr auto CappedLayout = isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 1 } << 20,
+                                                               .guardBytes = uint64_t { 32 } << 20 };
+
+/// The text of function 0 of a module of one 32-bit memory of @p pages to at most @p maximum pages of
+/// 2^@p pageSizeLog2 bytes, whose function takes an index and runs @p body, under @p options.
+std::string guardedTextOf(isoline::binary::testing::Bytes const& body,
+                          TranslateOptions options,
+                          std::optional<uint64_t> maximum = std::nullopt,
+                          AddressType address = AddressType::I32,
+                          uint8_t pageSizeLog2 = isoline::binary::DefaultPageSizeLog2)
+{
+    auto const index = address == AddressType::I32 ? I32 : I64;
+    auto builder = oneFunction(FuncType { .params = { index }, .results = {} }, {}, body);
+    builder.memory(
+        isoline::binary::MemoryType { .limits = Limits { .min = 1, .max = maximum, .addressType = address },
+                                      .pageSizeLog2 = pageSizeLog2 });
+    return translateOf(builder, options)->text();
+}
+
+/// Translation options under @p layout, on a target whose straddling stores do as @p atomicity says.
+TranslateOptions underLayout(
+    isoline::runtime::MemoryLayout layout,
+    isoline::runtime::StoreFaultAtomicity atomicity = isoline::runtime::StoreFaultAtomicity::AllOrNothing)
+{
+    return TranslateOptions { .guardLayout = layout, .storeAtomicity = atomicity };
+}
+
+} // namespace
+
+TEST_CASE("MemoryTranslation.explicitModeIsUnchanged")
+{
+    // Without a layout every scalar access is checkMemory, as before guard pages; under a layout, a 64-bit
+    // memory and a memory of 1-byte pages translate exactly as without one (spec §7).
+    for (auto const& row: isoline::compiler::translation::MemoryAccessTable)
+    {
+        INFO(isoline::binary::OpcodeTable[std::to_underlying(row.opcode)].text);
+        // Each row's own access: a store stores a value of its own type, so narrow stores are covered too.
+        auto const value = [&row] {
+            switch (row.type)
+            {
+                case Type::I32: return i32Const(0);
+                case Type::I64: return i64Const(0);
+                case Type::F32: return Bytes { 0x43, 0, 0, 0, 0 };
+                default: return Bytes { 0x44, 0, 0, 0, 0, 0, 0, 0, 0 };
+            }
+        }();
+        auto const body = row.kind == isoline::compiler::translation::AccessKind::Load
+                              ? code({ localGet(0), access(row.opcode, 0, 8), drop() })
+                              : code({ localGet(0), value, access(row.opcode, 0, 8) });
+        auto const text = guardedTextOf(body, TranslateOptions {});
+        CHECK(text.contains("check_memory v"));
+        CHECK_FALSE(text.contains("check_memory_index"));
+        CHECK_FALSE(text.contains("unguarded_address"));
+        CHECK(guardedTextOf(body, underLayout(ParityLayout), std::nullopt, AddressType::I32, 0)
+              == guardedTextOf(body, TranslateOptions {}, std::nullopt, AddressType::I32, 0));
+    }
+    auto const wide = code({ localGet(0), access(Opcode::I32Load, 0, 8), drop() });
+    CHECK(guardedTextOf(wide, underLayout(ParityLayout), std::nullopt, AddressType::I64)
+          == guardedTextOf(wide, TranslateOptions {}, std::nullopt, AddressType::I64));
+}
+
+TEST_CASE("MemoryTranslation.indexOnlyFoldsTheOffset")
+{
+    // A capped layout covers the offset but not every index: i32.load offset=8 is checkMemoryIndex of the
+    // index with [memory 0, offset 8, size 4], whose address already holds the offset, then a load of it.
+    auto const text = guardedTextOf(code({ localGet(0), access(Opcode::I32Load, 0, 8), drop() }),
+                                    underLayout(CappedLayout));
+    CHECK(text.contains("check_memory_index v0, v2, v3 [memory=0, offset=8, span=4]"));
+    CHECK(text.contains("load v4 [memory=0, size=4"));
+    CHECK_FALSE(text.contains("check_memory v"));
+    CHECK_FALSE(text.contains("unguarded_address"));
+}
+
+TEST_CASE("MemoryTranslation.elidedHasNoCheck")
+{
+    // Wasmtime's layout covers every index of a 32-bit memory and the offset: nothing is checked, the
+    // address is unguardedAddress of the index and the base, and the bound is not even read.
+    auto const text = guardedTextOf(code({ localGet(0), access(Opcode::I32Load, 0, 8), drop() }),
+                                    underLayout(ParityLayout));
+    CHECK(text.contains("unguarded_address v0, v2 [memory=0, offset=8, span=4]"));
+    CHECK_FALSE(text.contains("check_memory"));
+    // A maximum past the reservation leaves an index the reservation does not hold: IndexOnly.
+    auto const capped = guardedTextOf(
+        code({ localGet(0), access(Opcode::I32Load, 0, 8), drop() }),
+        underLayout(isoline::runtime::MemoryLayout { .reservationBytes = (uint64_t { 4 } << 30) - 65'536,
+                                                     .guardBytes = uint64_t { 32 } << 20 }));
+    CHECK(capped.contains("check_memory_index"));
+}
+
+TEST_CASE("MemoryTranslation.offsetBeyondTheGuardStaysExplicit")
+{
+    // An access whose offset + size passes the guard is checked whole; one that ends at the guard is not.
+    auto const guard = ParityLayout.guardBytes;
+    auto const textAt = [&](uint64_t offset) {
+        return guardedTextOf(code({ localGet(0), access(Opcode::I32Load, 0, offset), drop() }),
+                             underLayout(ParityLayout));
+    };
+    CHECK(textAt(guard - 4).contains("unguarded_address"));
+    auto const past = textAt(guard - 3);
+    CHECK(past.contains("check_memory v"));
+    CHECK_FALSE(past.contains("unguarded_address"));
+}
+
+TEST_CASE("MemoryTranslation.tearingStoresStayExplicit")
+{
+    // On a target whose straddling stores may write some bytes before they fault (arm64), a store wider
+    // than a byte is checked whole; a byte store and every load rely on the guard. x86-64's stores do not
+    // tear: there an i64.store relies on the guard too.
+    auto const store = [](Opcode opcode) {
+        return code({ localGet(0), i64Const(0), access(opcode, 0, 8) });
+    };
+    using isoline::runtime::StoreFaultAtomicity;
+    auto const tearing = underLayout(ParityLayout, StoreFaultAtomicity::MayTear);
+    // Parity's reservation contains every address the store can form: its check selects nothing
+    // (checkMemoryContained). A capped one does not, and keeps checkMemory's select.
+    CHECK(guardedTextOf(store(Opcode::I64Store), tearing).contains("check_memory_contained v"));
+    CHECK(guardedTextOf(store(Opcode::I64Store), underLayout(CappedLayout, StoreFaultAtomicity::MayTear))
+              .contains("check_memory v"));
+    CHECK(guardedTextOf(store(Opcode::I64Store8), tearing).contains("unguarded_address"));
+    CHECK(guardedTextOf(code({ localGet(0), access(Opcode::I64Load, 0, 8), drop() }), tearing)
+              .contains("unguarded_address"));
+    CHECK(guardedTextOf(store(Opcode::I64Store), underLayout(ParityLayout)).contains("unguarded_address"));
 }

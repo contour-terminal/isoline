@@ -14,13 +14,13 @@
 namespace isoline::component::canonical
 {
 
-Trap outOfBounds(uint32_t address, uint64_t length, uint64_t memorySize)
+Trap outOfBounds(uint64_t address, uint64_t length, uint64_t memorySize)
 {
     return trapOf(TrapCode::OutOfBounds,
                   std::format("{} bytes at {} pass its end at {}", length, address, memorySize));
 }
 
-std::expected<void, Trap> rangeTrap(uint32_t address,
+std::expected<void, Trap> rangeTrap(uint64_t address,
                                     uint64_t length,
                                     uint32_t alignment,
                                     uint64_t memorySize)
@@ -32,10 +32,10 @@ std::expected<void, Trap> rangeTrap(uint32_t address,
     return std::unexpected { outOfBounds(address, length, memorySize) };
 }
 
-std::expected<uint32_t, Trap> reallocate(
-    IGuestMemoryAccess& memory, uint32_t old, uint32_t oldSize, uint32_t alignment, uint32_t newSize)
+std::expected<uint64_t, Trap> reallocate(
+    IGuestMemoryAccess& memory, uint64_t old, uint64_t oldSize, uint32_t alignment, uint64_t newSize)
 {
-    return memory.reallocate(old, oldSize, alignment, newSize).and_then([&](uint32_t block) {
+    return memory.reallocate(old, oldSize, alignment, newSize).and_then([&](uint64_t block) {
         return checkRange(block, newSize, alignment, memory.size()).transform([block] { return block; });
     });
 }

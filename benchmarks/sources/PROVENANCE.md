@@ -37,7 +37,32 @@ chain, from the Sightglass history:
 | shootout-xblabla20 | eb97061395, 2019-02-05 | Frank Denis | BSD-3-Clause | – |
 | shootout-xchacha20 | eb97061395, 2019-02-05 | Frank Denis | BSD-3-Clause AND ISC | libsodium's ChaCha20 and HChaCha20 cores (`crypto_stream/chacha20/ref`, `crypto_core/hchacha20`) |
 
-The micro-kernels (`micro-*.c`) and the shim are Isoline's, under Apache-2.0.
+The micro-kernels (`micro-*.c`) and the shim (`benchmarks/shim/`, `cxx-runtime.c` included) are Isoline's, under
+Apache-2.0.
+
+## The P5b guests
+
+The cells of P5b's performance bar (`docs/design/p5b-compiler-language-completion.md` D20, D28, D29) run these.
+Each kernel is frozen: `benchmarks/guests.lock` pins its SHA-256, and tuning never edits it.
+
+- **`.wat` kernels** in `simd/`, `exceptions/`, `tailcall/`, `references/` and `wide/`, and the C++ exnref guest
+  `exceptions/eh-cxx-expressions.cpp`: written for Isoline, Apache-2.0. They reproduce no third-party code.
+- **Sightglass's SIMD guests** in `sightglass/`: `blake3-simd` and `intgemm-simd` at Sightglass commit
+  f0d2040f1b4c521be5b763241f5c3b1146efff97. Sightglass is Apache-2.0 WITH LLVM-exception.
+  - Taken unchanged from Sightglass's `benchmarks/<benchmark>/`: each `wasm_sse_compat.h` (x86 SSE intrinsics
+    over `<wasm_simd128.h>`) and patch (`blake3-wasm-sse2.patch`, `patch-intgemm.diff`).
+  - Adapted from Sightglass's `benchmark.c` and `benchmark.cpp`: the drivers `blake3-simd.c` and
+    `intgemm-simd.cpp`. They take `run(iterations)` and generate their input, where Sightglass reads a file
+    through WASI, prints and times. They keep Sightglass's licence.
+  - The libraries are fetched by `build-guests.sh` at the commits `scripts/tools.lock` pins (`blake3.*`,
+    `intgemm.*`, Sightglass's own pins), and are not committed.
+
+| part | pin | licence |
+|---|---|---|
+| BLAKE3's C implementation (`c/blake3.c`, `blake3_dispatch.c`, `blake3_portable.c`, `blake3_sse2.c`) | `blake3.*`, commit 8aa51450 | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception |
+| intgemm (`intgemm/intgemm.cc` and its headers) | `intgemm.*`, commit be305351 | MIT |
+| wasi-libc `libc.a` members of `sightglass-intgemm-simd` and `eh-cxx-expressions`: `dlmalloc`, `sbrk`, `strlen`, `strcmp` (the C++ guest only), `exit`, `_Exit`, `__wasilibc_real` | wasi-sdk 34 | as for the QuickJS guests, below |
+| libc++abi and libunwind (`eh-cxx-expressions`), the exception-enabled builds wasi-sdk 34 ships | wasi-sdk 34 | Apache-2.0 WITH LLVM-exception |
 
 ## The QuickJS guests
 

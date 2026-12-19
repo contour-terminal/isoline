@@ -20,6 +20,8 @@
 
 #include <isoline/Features.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
+#include <isoline/binary/MemoryAccess.hpp>
+#include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
@@ -40,6 +42,7 @@
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
@@ -82,6 +85,7 @@ using isoline::compiler::optimization::Verification;
 using isoline::compiler::translation::testing::Translated;
 using isoline::compiler::translation::testing::translateOf;
 using isoline::runtime::ExecutionMode;
+using isoline::runtime::StoreFaultAtomicity;
 using isoline::runtime::TrapCode;
 
 namespace intermediate = isoline::compiler::intermediate;
@@ -103,7 +107,12 @@ enum class StepKind : uint8_t
     /// Divides the sum by 1 (i64.div_u): a trap site that moves no memory, which closes a window of checks
     /// (no widening across it).
     Divide,
+    /// Stores size bytes of StoredPattern at index + offset of a memory; the sum is left as it was.
+    Store,
 };
+
+/// What a Store step writes, truncated to its width: no byte of it is 0, so a load sees every write.
+constexpr auto StoredPattern = uint64_t { 0x5A5A'5A5A'5A5A'5A5A };
 
 /// Where a load's index comes from.
 enum class IndexSource : uint8_t
@@ -130,6 +139,12 @@ Step loadOf(uint64_t offset, uint64_t size, uint32_t memory = 0)
     return Step { .kind = StepKind::Load, .memory = memory, .offset = offset, .size = size };
 }
 
+/// A store of @p size bytes of StoredPattern at the first parameter plus @p offset, of memory 0.
+Step storeOf(uint64_t offset, uint64_t size)
+{
+    return Step { .kind = StepKind::Store, .offset = offset, .size = size };
+}
+
 /// A load of @p size bytes at the constant @p index plus @p offset.
 Step constantLoadOf(uint64_t index, uint64_t offset, uint64_t size)
 {
@@ -149,6 +164,18 @@ uint8_t loadOpcodeOf(uint64_t size)
         case 2: return 0x33;  // i64.load16_u
         case 4: return 0x35;  // i64.load32_u
         default: return 0x29; // i64.load
+    }
+}
+
+/// The opcode of the i64 store of @p size bytes.
+uint8_t storeOpcodeOf(uint64_t size)
+{
+    switch (size)
+    {
+        case 1: return 0x3C;  // i64.store8
+        case 2: return 0x3D;  // i64.store16
+        case 4: return 0x3E;  // i64.store32
+        default: return 0x37; // i64.store
     }
 }
 
@@ -214,13 +241,22 @@ struct Program
                 case StepKind::Divide:
                     body = code({ body, isoline::binary::testing::i64Const(1), { 0x80 } }); // i64.div_u
                     break;
+                case StepKind::Store:
+                    body = code({ body,
+                                  isoline::binary::testing::localGet(0),
+                                  isoline::binary::testing::i64Const(static_cast<int64_t>(StoredPattern)),
+                                  { storeOpcodeOf(step.size) },
+                                  memargOf(step.memory, step.offset) });
+                    break;
             }
         auto builder = ModuleBuilder {};
         builder.type(FuncType { .params = { index, index }, .results = { isoline::binary::I64 } })
             .type(FuncType {});
         for (auto const& memory: memories)
             builder.memory(memory);
-        builder.function(0, {}, body).function(1, {}, Bytes {});
+        // The callee holds a loop, so that its call may move memory as far as translation knows: a leaf's
+        // call keeps the caller's context (#42).
+        builder.function(0, {}, body).function(1, {}, code({ { 0x03, 0x40, 0x0B } }));
         return builder;
     }
 };
@@ -239,6 +275,7 @@ struct Optimized
 {
     std::unique_ptr<Translated> translated;
     std::vector<uint64_t> minimums;
+    std::vector<uint8_t> pageSizes;
     PassStatistics statistics {};
 
     /// The function.
@@ -259,19 +296,33 @@ struct Optimized
     [[nodiscard]] uint64_t counted(PassStatistic statistic) const { return statistics.count(statistic); }
 };
 
-/// Translates function 0 of @p builder and runs @p rows over it in @p spectre, verifying after each against
-/// the module's memory minimums.
+/// Translates function 0 of @p builder, its straddling stores doing what @p atomicity says, and runs @p rows
+/// over it in @p spectre, verifying after each against the module's memory minimums.
 Optimized optimize(ModuleBuilder const& builder,
                    SpectreGuard spectre,
-                   std::span<PassRow const> rows = PassTable)
+                   std::span<PassRow const> rows = PassTable,
+                   std::optional<isoline::runtime::MemoryLayout> layout = std::nullopt,
+                   StoreFaultAtomicity atomicity = StoreFaultAtomicity::AllOrNothing)
 {
     auto result = Optimized {};
-    result.translated = translateOf(builder);
+    auto options = isoline::compiler::translation::testing::Options {};
+    options.guardLayout = layout;
+    options.storeAtomicity = atomicity;
+    result.translated = translateOf(builder, options);
     REQUIRE(result.translated->function.has_value());
     auto& memory = result.translated->memory;
     auto const minimums = memoryMinimumBytesOf(*result.translated->module, memory);
     result.minimums.assign(minimums.begin(), minimums.end());
-    auto const config = CompileConfig { TargetDescription {}, ExecutionMode::Production, spectre };
+    auto const pageSizes =
+        isoline::compiler::optimization::memoryPageSizeLog2sOf(*result.translated->module, memory);
+    result.pageSizes.assign(pageSizes.begin(), pageSizes.end());
+    auto const config = layout ? CompileConfig { TargetDescription {},
+                                                 ExecutionMode::Production,
+                                                 spectre,
+                                                 {},
+                                                 isoline::compiler::BoundsMode::GuardPages,
+                                                 *layout }
+                               : CompileConfig { TargetDescription {}, ExecutionMode::Production, spectre };
     auto const cancellation = CompileCancellation {};
     auto const interruption = CancellationInterruption { cancellation };
     auto context = PassContext { .module = *result.translated->module,
@@ -280,7 +331,8 @@ Optimized optimize(ModuleBuilder const& builder,
                                  .memory = memory,
                                  .verification = Verification::AfterEachPass,
                                  .codeIndex = 0,
-                                 .memoryMinimumBytes = result.minimums };
+                                 .memoryMinimumBytes = result.minimums,
+                                 .memoryPageSizeLog2s = result.pageSizes };
     auto const ran = runPasses(*result.translated->function, context, rows);
     INFO((ran ? std::string {} : isoline::compiler::describe(ran.error())) << "\n"
                                                                            << result.translated->text());
@@ -330,6 +382,14 @@ struct Pointer
     std::optional<uint32_t> memory; ///< Its memory; none for the null pointer a select left.
     uint64_t generation = 0;        ///< The memory's generation it was formed in.
     uint64_t offset = 0;            ///< Its offset into the memory.
+    /// Whether an access through it may land in the guard past the end, and fault there.
+    isoline::compiler::FaultMode faultMode = isoline::compiler::FaultMode::CannotFault;
+    /// Where it may fault: how far from the memory's base its strategy keeps every access, the guard
+    /// included; IndexOnly's is the size its index was checked against plus the guard, Elided's the
+    /// reservation (or the maximum) plus the guard.
+    uint64_t reach = 0;
+    /// A guard-page guard's index, as its select left it: what a clampAddress of it takes.
+    std::optional<uint64_t> index {};
 };
 
 /// A small interpreter of the intermediate representation, for the shapes Program translates to: every
@@ -341,10 +401,19 @@ class Evaluator
     using Instruction = intermediate::Instruction;
 
   public:
-    Evaluator(Function const& function, std::vector<EvaluatedMemory> memories, Speculation speculation):
+    /// @param layout The guard layout the function relies on; none in explicit mode.
+    /// @param spectre The guard the function was compiled with: under Enabled a mispredicted access stays
+    ///        within its strategy's reach too.
+    Evaluator(Function const& function,
+              std::vector<EvaluatedMemory> memories,
+              Speculation speculation,
+              std::optional<isoline::runtime::MemoryLayout> layout = std::nullopt,
+              SpectreGuard spectre = SpectreGuard::Enabled):
         _function { function },
         _memories { std::move(memories) },
         _speculation { speculation },
+        _layout { layout },
+        _spectre { spectre },
         _bits(function.valueCount(), 0),
         _pointers(function.valueCount())
     {
@@ -489,6 +558,97 @@ class Evaluator
                     Pointer { .memory = memory, .generation = base.generation, .offset = *effective });
                 return {};
             }
+            case Operation::CheckMemoryContained: {
+                // checkMemory's compare and trap, but no select: mispredicted past the trap, the access
+                // reaches base + index + offset, which must lie within the reservation and its guard (the
+                // maximum's, were it larger), the reach no select keeps it in.
+                auto const memory = static_cast<uint32_t>(immediates[0]);
+                auto const base = pointerOf(operands[1]);
+                REQUIRE(base.memory == std::optional { memory });
+                CHECK(base.generation == _memories[memory].generation);
+                REQUIRE(_layout.has_value());
+                // A 32-bit memory's only (the verifier): its index is the low word.
+                auto const index = bitsOf(operands[0]) & 0xFFFF'FFFF;
+                if (auto const effective = guardMemoryAccess(_function.typeOf(operands[0]),
+                                                             index,
+                                                             immediates[1],
+                                                             immediates[2],
+                                                             bitsOf(operands[2])))
+                {
+                    definePointer(
+                        instruction,
+                        Pointer { .memory = memory, .generation = base.generation, .offset = *effective });
+                    return {};
+                }
+                auto const maximum =
+                    *_memories[memory].type.limits.max << _memories[memory].type.pageSizeLog2;
+                definePointer(
+                    instruction,
+                    Pointer { .memory = memory,
+                              .generation = base.generation,
+                              .offset = index + immediates[1],
+                              .faultMode = isoline::compiler::FaultMode::MayFault,
+                              .reach = std::max(_layout->reservationBytes, maximum) + _layout->guardBytes });
+                return trapped(TrapCode::OutOfBoundsMemoryAccess);
+            }
+            case Operation::ClampAddress: {
+                // The dominating guard's selected index at its own offset: an index below the size that guard
+                // compared it with, or 0 where it trapped (only ever mispredicted).
+                auto const memory = static_cast<uint32_t>(immediates[0]);
+                auto const base = pointerOf(operands[1]);
+                auto const dominating = pointerOf(operands[2]);
+                REQUIRE(base.memory == std::optional { memory });
+                REQUIRE(dominating.memory == std::optional { memory });
+                REQUIRE(dominating.index.has_value());
+                auto pointer = dominating;
+                pointer.generation = base.generation;
+                pointer.offset = *dominating.index + immediates[1];
+                definePointer(instruction, pointer);
+                return {};
+            }
+            case Operation::CheckMemoryIndex:
+            case Operation::UnguardedAddress: {
+                auto const memory = static_cast<uint32_t>(immediates[0]);
+                auto const base = pointerOf(operands[1]);
+                REQUIRE(base.memory == std::optional { memory });
+                CHECK(base.generation == _memories[memory].generation);
+                REQUIRE(_layout.has_value());
+                auto const index = bitsOf(operands[0]) & 0xFFFF'FFFF;
+                auto const checks = instruction.operation == Operation::CheckMemoryIndex;
+                // The strategy's reach: an index guard keeps the index below the size it was compared with;
+                // unguardedAddress relies on the reservation where the layout elides (it covers 2^32), and
+                // otherwise stands for a dominated index check, whose index was below the size.
+                auto const maximum =
+                    *_memories[memory].type.limits.max << _memories[memory].type.pageSizeLog2;
+                auto const elides = _layout->reservationBytes >= (uint64_t { 1 } << 32U);
+                auto const reach = !checks && elides
+                                       ? std::max(_layout->reservationBytes, maximum) + _layout->guardBytes
+                                       : _memories[memory].bytes.size() + _layout->guardBytes;
+                auto pointer = Pointer { .memory = memory,
+                                         .generation = base.generation,
+                                         .offset = index + immediates[1],
+                                         .faultMode = isoline::compiler::FaultMode::MayFault,
+                                         .reach = reach,
+                                         .index = index };
+                if (checks
+                    && !isoline::compiler::intermediate::guardMemoryIndex(
+                        bitsOf(operands[0]), immediates[1], bitsOf(operands[2])))
+                {
+                    // Past the end: it traps; mispredicted past the trap, its select leaves the index 0, and
+                    // the access reads base + offset, within the guard. Without the select, nothing.
+                    if (_spectre == SpectreGuard::Enabled)
+                    {
+                        pointer.index = 0;
+                        pointer.offset = immediates[1];
+                        definePointer(instruction, pointer);
+                    }
+                    else
+                        definePointer(instruction, Pointer {});
+                    return trapped(TrapCode::OutOfBoundsMemoryAccess);
+                }
+                definePointer(instruction, pointer);
+                return {};
+            }
             case Operation::GuardAddress: {
                 auto pointer = pointerOf(operands[0]);
                 if (pointer.memory)
@@ -506,6 +666,7 @@ class Evaluator
                 return {};
             }
             case Operation::Load: return load(instruction, operands, immediates);
+            case Operation::Store: return store(operands, immediates);
             case Operation::CallStub: {
                 REQUIRE(immediates[0] == std::to_underlying(RuntimeStub::MemoryGrow));
                 REQUIRE(operands.size() == 2);
@@ -573,6 +734,21 @@ class Evaluator
                         << memory.bytes.size() << " bytes)");
         // The sandbox: never a stale base, never a byte past the end, even under misprediction.
         REQUIRE(pointer.generation == memory.generation);
+        if (pointer.faultMode == isoline::compiler::FaultMode::MayFault
+            && (pointer.offset > memory.bytes.size() || size > memory.bytes.size() - pointer.offset))
+        {
+            // Past the end: an access lies within its strategy's reach and faults in the guard there; a
+            // retired one traps, a mispredicted one reads nothing. Only a mispredicted access past a
+            // dominating index check the Spectre guard was disabled for may leave the reach.
+            if (_speculation == Speculation::Architectural || _spectre == SpectreGuard::Enabled)
+                REQUIRE(pointer.offset + size <= pointer.reach);
+            if (_speculation == Speculation::Mispredicted)
+            {
+                define(instruction, 0);
+                return {};
+            }
+            return Outcome { .trap = TrapCode::OutOfBoundsMemoryAccess };
+        }
         REQUIRE(pointer.offset <= memory.bytes.size());
         REQUIRE(size <= memory.bytes.size() - pointer.offset);
         auto bits = uint64_t { 0 };
@@ -584,9 +760,42 @@ class Evaluator
         return {};
     }
 
+    /// A Store of StoredPattern (StepKind::Store): in bounds, as load() holds it, under misprediction too,
+    /// where it writes nothing, as a store that never retires.
+    std::optional<Outcome> store(std::span<ValueId const> operands, std::span<uint64_t const> immediates)
+    {
+        auto const pointer = pointerOf(operands[0]);
+        auto const size = immediates[1];
+        CHECK(bitsOf(operands[1]) == StoredPattern);
+        if (!pointer.memory)
+        {
+            CHECK(_speculation == Speculation::Mispredicted);
+            return {};
+        }
+        auto& memory = _memories[*pointer.memory];
+        INFO("store of " << size << " bytes at " << pointer.offset << " of memory " << *pointer.memory << " ("
+                         << memory.bytes.size() << " bytes)");
+        REQUIRE(pointer.generation == memory.generation);
+        if (pointer.offset > memory.bytes.size() || size > memory.bytes.size() - pointer.offset)
+        {
+            // Only mispredicted, and only through a pointer that may leave the memory, within its reach.
+            REQUIRE(_speculation == Speculation::Mispredicted);
+            REQUIRE(pointer.faultMode == isoline::compiler::FaultMode::MayFault);
+            REQUIRE(pointer.offset + size <= pointer.reach);
+            return {};
+        }
+        if (_speculation == Speculation::Mispredicted)
+            return {};
+        for (auto const position: std::views::iota(uint64_t { 0 }, size))
+            memory.bytes[pointer.offset + position] = static_cast<std::byte>(StoredPattern >> (8 * position));
+        return {};
+    }
+
     Function const& _function;
     std::vector<EvaluatedMemory> _memories;
     Speculation _speculation;
+    std::optional<isoline::runtime::MemoryLayout> _layout; ///< The guard layout; none in explicit mode.
+    SpectreGuard _spectre;                                 ///< The guard the function was compiled with.
     std::vector<uint64_t> _bits;
     std::vector<Pointer> _pointers;
 };
@@ -668,7 +877,7 @@ std::vector<uint64_t> indicesOf(Program const& program)
         indices.push_back(bytes - size);
     // Each access's own edge: the last index it reaches in bounds, and the first past it.
     for (auto const& step: program.steps)
-        if (step.kind == StepKind::Load && step.offset + step.size <= bytes)
+        if ((step.kind == StepKind::Load || step.kind == StepKind::Store) && step.offset + step.size <= bytes)
             indices.insert(indices.end(),
                            { bytes - step.offset - step.size, bytes - step.offset - step.size + 1 });
     if (program.addressType() == AddressType::I64)
@@ -685,7 +894,9 @@ std::vector<uint64_t> indicesOf(Program const& program)
 /// Runs @p program in both Spectre modes against the reference on every index of indicesOf(): the same
 /// outcome architecturally, and every access in bounds when every check is mispredicted.
 /// @return The checks the passes eliminated, by statistic, summed over both modes.
-PassStatistics differential(Program const& program)
+PassStatistics differential(Program const& program,
+                            std::optional<isoline::runtime::MemoryLayout> layout = std::nullopt,
+                            StoreFaultAtomicity atomicity = StoreFaultAtomicity::AllOrNothing)
 {
     auto totals = PassStatistics {};
     // One instance for every run: each evaluator starts from the memories as the reference holds them then,
@@ -693,20 +904,23 @@ PassStatistics differential(Program const& program)
     auto reference = Reference { program };
     for (auto const spectre: { SpectreGuard::Disabled, SpectreGuard::Enabled })
     {
-        auto const optimized = optimize(program.module(), spectre);
+        auto const optimized = optimize(program.module(), spectre, PassTable, layout, atomicity);
         INFO(optimized.translated->text());
         for (auto const statistic: { PassStatistic::ChecksProvedByMinimum,
                                      PassStatistic::ChecksSharingDominatingAddress,
-                                     PassStatistic::ChecksMovedFromDominatingAddress })
+                                     PassStatistic::ChecksMovedFromDominatingAddress,
+                                     PassStatistic::IndexChecksProvedByDominator })
             totals.add(statistic, optimized.counted(statistic));
         for (auto const index: indicesOf(program))
         {
             INFO("index " << index);
             auto const arguments = std::array { index, uint64_t { 0 } };
-            auto architectural =
-                Evaluator { optimized.function(), reference.memories(), Speculation::Architectural };
-            auto mispredicted =
-                Evaluator { optimized.function(), reference.memories(), Speculation::Mispredicted };
+            auto architectural = Evaluator {
+                optimized.function(), reference.memories(), Speculation::Architectural, layout, spectre
+            };
+            auto mispredicted = Evaluator {
+                optimized.function(), reference.memories(), Speculation::Mispredicted, layout, spectre
+            };
             CHECK(architectural.run(arguments) == reference.run(program.addressType(), arguments));
             std::ignore = mispredicted.run(arguments);
         }
@@ -1042,6 +1256,69 @@ TEST_CASE("BoundsChecks.widensABlockAtExactCapacity")
     CHECK(context.statistics.count(PassStatistic::ChecksWidened) == 1);
 }
 
+TEST_CASE("BoundsChecks.widensAcrossTheWindowsTrapCountdown")
+{
+    // A loop's trap sites each name the step countdown first (trapCountdown): one naming the countdown the
+    // window's sites already name keeps the window open, since the widened check stores that same countdown
+    // where it traps for a later one; another countdown closes it.
+    struct Row
+    {
+        std::string_view name;
+        bool isSameCountdown; ///< Whether both checks' sites name one countdown.
+        uint64_t widened;     ///< PassStatistic::ChecksWidened.
+        std::size_t checks;   ///< The checkMemory left.
+    };
+    for (auto const& row: std::to_array<Row>({
+             { "one countdown", true, 1, 1 },
+             { "two countdowns", false, 0, 2 },
+         }))
+    {
+        INFO(row.name);
+        auto& memory = *std::pmr::new_delete_resource();
+        auto function = Function { memory };
+        auto builder = Builder { function };
+        auto const entry = builder.createBlock();
+        builder.switchTo(entry);
+        auto const index = builder.addParameter(entry, Type::I32);
+        auto const bound = builder.addParameter(entry, Type::I64);
+        auto const first = builder.addParameter(entry, Type::I64);
+        auto const second = builder.addParameter(entry, Type::I64);
+        auto const base = builder.emit(
+            Operation::MemoryBase, std::array { Type::Pointer }, {}, std::array<uint64_t, 1> { 0 })[0];
+        for (auto const& [offset, countdown]:
+             { std::pair { uint64_t { 0 }, first },
+               std::pair { uint64_t { 256 }, row.isSameCountdown ? first : second } })
+        {
+            std::ignore = builder.emit(Operation::TrapCountdown, {}, std::array { countdown }, {});
+            auto const checked = builder.emit(Operation::CheckMemory,
+                                              std::array { Type::Pointer },
+                                              std::array { index, base, bound },
+                                              std::array<uint64_t, 3> { 0, offset, 16 })[0];
+            std::ignore = builder.emit(Operation::Load,
+                                       std::array { Type::I64 },
+                                       std::array { checked },
+                                       std::array<uint64_t, 4> { 0, 8, 0, std::to_underlying(Type::I64) });
+        }
+        builder.ret({});
+        auto const anyModule = translateOf(Program { .memories = { memoryOf(1) }, .steps = {} }.module());
+        auto const config = CompileConfig { TargetDescription {}, ExecutionMode::Production };
+        auto const cancellation = CompileCancellation {};
+        auto const interruption = CancellationInterruption { cancellation };
+        auto context = PassContext { .module = *anyModule->module,
+                                     .config = config,
+                                     .interruption = interruption,
+                                     .memory = memory,
+                                     .verification = Verification::AfterEachPass };
+        REQUIRE(runPasses(function, context, rowOf(Pass::EliminateBoundsChecks)).has_value());
+        CHECK(context.statistics.count(PassStatistic::ChecksWidened) == row.widened);
+        auto checks = std::size_t { 0 };
+        for (auto const instruction: function.block(entry).instructions)
+            if (function.instruction(instruction).operation == Operation::CheckMemory)
+                ++checks;
+        CHECK(checks == row.checks);
+    }
+}
+
 TEST_CASE("BoundsChecks.neverAcrossSiblingsMemoriesOrIndices")
 {
     // Rule (b) needs the same memory, the same SSA index, a dominating check, and nothing on any path
@@ -1189,7 +1466,7 @@ TEST_CASE("BoundsChecks.brTableEndsTheProofOnlyOnTheArmThatCalls")
                          dropped,
                          { 0x0B }, // end $exit
                          load }))
-        .function(1, {}, Bytes {});
+        .function(1, {}, code({ { 0x03, 0x40, 0x0B } })); // a loop: not a leaf, whose call keeps the context
     auto reference = Reference { builder };
     for (auto const spectre: { SpectreGuard::Disabled, SpectreGuard::Enabled })
     {
@@ -1466,5 +1743,505 @@ TEST_CASE("BoundsChecks.linearOnLongChains", "[.perf]")
             std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
         INFO(indices << " indices: " << seconds << " s");
         CHECK(seconds < 2.0);
+    }
+}
+
+namespace
+{
+
+/// A layout that covers every offset of the programs here but none of their indices: IndexOnly.
+constexpr auto IndexOnlyLayout = isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 1 } << 20,
+                                                                  .guardBytes = uint64_t { 32 } << 20 };
+
+/// Wasmtime's layout, which covers every index of a 32-bit memory: Elided.
+constexpr auto ElidedLayout = isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 4 } << 30,
+                                                               .guardBytes = uint64_t { 32 } << 20 };
+
+} // namespace
+
+TEST_CASE("BoundsChecks.indexOnlyDominatorElidesAnyOffset")
+{
+    // Two loads of one index, at offsets 0 and 4'096: the dominating checkMemoryIndex proves the index, so
+    // the second check goes whatever its offset, and becomes the address of its own offset unclamped.
+    auto const program =
+        Program { .memories = { memoryOf(1) }, .steps = { loadOf(0, 4), loadOf(4'096, 8), loadOf(16, 1) } };
+    auto const optimized = optimize(program.module(), SpectreGuard::Disabled, PassTable, IndexOnlyLayout);
+    CHECK(optimized.countOf(Operation::CheckMemoryIndex) == 1);
+    CHECK(optimized.countOf(Operation::UnguardedAddress) == 2);
+    CHECK(optimized.countOf(Operation::GuardAddress) == 0);
+    CHECK(optimized.counted(PassStatistic::IndexChecksProvedByDominator) == 2);
+    CHECK(differential(program, IndexOnlyLayout).count(PassStatistic::IndexChecksProvedByDominator) == 4);
+}
+
+TEST_CASE("BoundsChecks.spectreClampKeptInIndexOnly")
+{
+    // Under the Spectre guard a proved checkMemoryIndex keeps the dominating one's select: clampAddress, its
+    // own offset on that check's selected index, never the dominating pointer plus a displacement, and never
+    // an index no select passed (unguardedAddress).
+    auto const program = Program { .memories = { memoryOf(1) }, .steps = { loadOf(0, 4), loadOf(4'096, 4) } };
+    auto const optimized = optimize(program.module(), SpectreGuard::Enabled, PassTable, IndexOnlyLayout);
+    CHECK(optimized.countOf(Operation::CheckMemoryIndex) == 1);
+    CHECK(optimized.countOf(Operation::ClampAddress) == 1);
+    CHECK(optimized.countOf(Operation::UnguardedAddress) == 0);
+    CHECK(optimized.countOf(Operation::GuardAddress) == 0);
+    CHECK(optimized.translated->text().contains("[memory=0, offset=4096, span=4]"));
+}
+
+TEST_CASE("BoundsChecks.manyProvedIndexChecksRecordTheirOwnAddress")
+{
+    // Each checkMemoryIndex a dominating one proves is rewritten (clampAddress), which appends to the
+    // function's operand and immediate pools and moves them as they grow: the fact it records (its own
+    // pointer, offset and span) is read before that rewrite. The function lives on new/delete, not on a
+    // monotonic arena that never frees, so ASan sees a read of the old pools.
+    auto& memory = *std::pmr::new_delete_resource();
+    auto function = Function { memory };
+    auto builder = Builder { function };
+    auto const entry = builder.createBlock();
+    builder.switchTo(entry);
+    auto const index = builder.addParameter(entry, Type::I32);
+    auto const bound = builder.addParameter(entry, Type::I64);
+    auto const base = builder.emit(
+        Operation::MemoryBase, std::array { Type::Pointer }, {}, std::array<uint64_t, 1> { 0 })[0];
+    for (auto const offset: std::views::iota(uint64_t { 0 }, uint64_t { 512 }))
+    {
+        auto const checked = builder.emit(Operation::CheckMemoryIndex,
+                                          std::array { Type::Pointer },
+                                          std::array { index, base, bound },
+                                          std::array<uint64_t, 3> { 0, offset * 8, 4 })[0];
+        std::ignore = builder.emit(Operation::Load,
+                                   std::array { Type::I32 },
+                                   std::array { checked },
+                                   std::array<uint64_t, 4> { 0, 4, 0, std::to_underlying(Type::I32) });
+    }
+    builder.ret({});
+    auto const anyModule = translateOf(Program { .memories = { memoryOf(1) }, .steps = {} }.module());
+    auto const minimums = std::array { uint64_t { 65'536 } };
+    auto const pageSizes = std::array { uint8_t { 16 } };
+    auto const config = CompileConfig { TargetDescription {},
+                                        ExecutionMode::Production,
+                                        SpectreGuard::Enabled,
+                                        {},
+                                        isoline::compiler::BoundsMode::GuardPages,
+                                        IndexOnlyLayout };
+    auto const cancellation = CompileCancellation {};
+    auto const interruption = CancellationInterruption { cancellation };
+    auto context = PassContext { .module = *anyModule->module,
+                                 .config = config,
+                                 .interruption = interruption,
+                                 .memory = memory,
+                                 .verification = Verification::AfterEachPass,
+                                 .codeIndex = 0,
+                                 .memoryMinimumBytes = minimums,
+                                 .memoryPageSizeLog2s = pageSizes };
+    auto const ran = runPasses(function, context, rowOf(Pass::EliminateBoundsChecks));
+    INFO((ran ? std::string {} : isoline::compiler::describe(ran.error())));
+    REQUIRE(ran.has_value());
+    CHECK(context.statistics.count(PassStatistic::IndexChecksProvedByDominator) == 511);
+}
+
+TEST_CASE("BoundsChecks.guardPageAccessesOfOneOffsetShareTheirAddress")
+{
+    // A guard-page guard of the same memory, index and offset as a dominating one at least as wide is the
+    // same address and the same select: it is removed and its access takes that pointer, which is what lets
+    // store forwarding see one address. A proved index check's clampAddress is shared on in its turn; a wider
+    // access keeps a guard of its own, as does another offset (the verifier holds a use to its guard's span).
+    auto const program = Program {
+        .memories = { memoryOf(1) },
+        .steps = { loadOf(8, 4), loadOf(8, 1), loadOf(16, 8), loadOf(16, 4), loadOf(24, 1), loadOf(24, 4) },
+    };
+    SECTION("IndexOnly under the Spectre guard")
+    {
+        auto const optimized = optimize(program.module(), SpectreGuard::Enabled, PassTable, IndexOnlyLayout);
+        CHECK(optimized.countOf(Operation::CheckMemoryIndex) == 1);
+        CHECK(optimized.countOf(Operation::ClampAddress) == 3);
+        CHECK(optimized.counted(PassStatistic::ChecksSharingDominatingAddress) == 2);
+        CHECK(optimized.counted(PassStatistic::IndexChecksProvedByDominator) == 3);
+    }
+    SECTION("IndexOnly without it")
+    {
+        auto const optimized = optimize(program.module(), SpectreGuard::Disabled, PassTable, IndexOnlyLayout);
+        CHECK(optimized.countOf(Operation::CheckMemoryIndex) == 1);
+        CHECK(optimized.countOf(Operation::UnguardedAddress) == 3);
+        CHECK(optimized.counted(PassStatistic::ChecksSharingDominatingAddress) == 2);
+    }
+    SECTION("Elided")
+    {
+        auto const optimized = optimize(program.module(), SpectreGuard::Enabled, PassTable, ElidedLayout);
+        CHECK(optimized.countOf(Operation::UnguardedAddress) == 4);
+        CHECK(optimized.counted(PassStatistic::ChecksSharingDominatingAddress) == 2);
+    }
+    for (auto const layout: { IndexOnlyLayout, ElidedLayout })
+        CHECK(differential(program, layout).count(PassStatistic::ChecksSharingDominatingAddress) == 4);
+}
+
+TEST_CASE("BoundsChecks.guardPageAddressesAreNotSharedAcrossMotionOrMemories")
+{
+    // A grow between two accesses of one offset, or another memory, keeps the second guard: a memory may move
+    // on grow, and another memory's pointer is another address.
+    for (auto const layout: { IndexOnlyLayout, ElidedLayout })
+    {
+        auto const grown =
+            Program { .memories = { memoryOf(1) },
+                      .steps = { loadOf(8, 4), Step { .kind = StepKind::Grow }, loadOf(8, 4) } };
+        auto const optimized = optimize(grown.module(), SpectreGuard::Enabled, PassTable, layout);
+        CHECK(optimized.counted(PassStatistic::ChecksSharingDominatingAddress) == 0);
+        std::ignore = differential(grown, layout);
+        auto const twoMemories = Program { .memories = { memoryOf(1), memoryOf(1) },
+                                           .steps = { loadOf(8, 4, 0), loadOf(8, 4, 1) } };
+        CHECK(optimize(twoMemories.module(), SpectreGuard::Enabled, PassTable, layout)
+                  .counted(PassStatistic::ChecksSharingDominatingAddress)
+              == 0);
+    }
+}
+
+TEST_CASE("BoundsChecks.indexFactPastTheLookupsReadsIsKept")
+{
+    // Five memories' checkMemoryIndex at one index, then the first memory's again: the lookup reads the
+    // newest four facts (FactsReadPerIndex), none of the first memory's, so the last check stays.
+    auto steps = std::vector<Step> {};
+    for (auto const memory: std::views::iota(uint32_t { 0 }, uint32_t { 5 }))
+        steps.push_back(loadOf(0, 8, memory));
+    steps.push_back(loadOf(16, 4, 0));
+    auto const program = Program {
+        .memories = { memoryOf(1), memoryOf(1), memoryOf(1), memoryOf(1), memoryOf(1) },
+        .steps = steps,
+    };
+    auto const optimized = optimize(program.module(), SpectreGuard::Enabled, PassTable, IndexOnlyLayout);
+    CHECK(optimized.countOf(Operation::CheckMemoryIndex) == 6);
+    CHECK(optimized.counted(PassStatistic::IndexChecksProvedByDominator) == 0);
+    std::ignore = differential(program, IndexOnlyLayout);
+}
+
+TEST_CASE("BoundsChecks.guardPagesProveConstantsByTheMinimum")
+{
+    // Rule (a) holds under every strategy: a constant index within the minimum is inBoundsAddress, which
+    // cannot fault, whether the layout checked its index or elided it.
+    for (auto const layout: { IndexOnlyLayout, ElidedLayout })
+    {
+        auto const program = Program { .memories = { memoryOf(1) }, .steps = { constantLoadOf(8, 4, 4) } };
+        auto const optimized = optimize(program.module(), SpectreGuard::Enabled, PassTable, layout);
+        CHECK(optimized.countOf(Operation::InBoundsAddress) == 1);
+        CHECK(optimized.countOf(Operation::CheckMemoryIndex) == 0);
+        CHECK(optimized.countOf(Operation::UnguardedAddress) == 0);
+        CHECK(optimized.counted(PassStatistic::ChecksProvedByMinimum) == 1);
+    }
+}
+
+TEST_CASE("BoundsChecks.explicitAndIndexChecksNeverProveEachOther")
+{
+    // An offset past the guard keeps checkMemory beside checkMemoryIndex of the same index: neither proves
+    // the other, one covering bytes and the other an index.
+    auto const guardEnd = IndexOnlyLayout.guardBytes;
+    auto const program = Program { .memories = { memoryOf(1) },
+                                   .steps = { loadOf(guardEnd, 4), loadOf(0, 4), loadOf(guardEnd + 4, 4) } };
+    auto const optimized = optimize(program.module(), SpectreGuard::Disabled, PassTable, IndexOnlyLayout);
+    CHECK(optimized.countOf(Operation::CheckMemoryIndex) == 1);
+    CHECK(optimized.countOf(Operation::CheckMemory) == 2);
+    CHECK(optimized.counted(PassStatistic::IndexChecksProvedByDominator) == 0);
+    std::ignore = differential(program, IndexOnlyLayout);
+}
+
+TEST_CASE("BoundsChecks.aTearingStoreCheckProvesTheGuardPageAccessesItCovers")
+{
+    // A counter in memory, bumped twice, then a byte of it read: i32.store offset=8 (i, i32.load offset=8 (i)
+    // + 1), twice, then i32.load8_u offset=10 (i). A store that may tear keeps its explicit checkMemory under
+    // guard pages, and the bytes it proved hold every access within them: the second load takes the first
+    // store's pointer, which lets forwarding see one address, and the byte moves on from it by guardAddress.
+    // Only the first load, which no check dominates, keeps its guard-page guard. The other way round proves
+    // nothing: a guard-page guard compares no end.
+    auto const bump = code({ isoline::binary::testing::localGet(0),
+                             isoline::binary::testing::localGet(0),
+                             { 0x28 }, // i32.load
+                             memargOf(0, 8),
+                             isoline::binary::testing::i32Const(1),
+                             { 0x6A }, // i32.add
+                             { 0x36 }, // i32.store
+                             memargOf(0, 8) });
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType { .params = { isoline::binary::I32 }, .results = {} })
+        .memory(memoryOf(1))
+        .function(0,
+                  {},
+                  code({ bump,
+                         bump,
+                         isoline::binary::testing::localGet(0),
+                         { 0x2D }, // i32.load8_u
+                         memargOf(0, 10),
+                         isoline::binary::testing::drop() }));
+    for (auto const layout: { IndexOnlyLayout, ElidedLayout })
+    {
+        CAPTURE(layout.reservationBytes);
+        auto const optimized =
+            optimize(builder, SpectreGuard::Enabled, PassTable, layout, StoreFaultAtomicity::MayTear);
+        // Capped keeps the store's clamp; parity's reservation contains it, so its check selects nothing.
+        CHECK(optimized.countOf(layout == ElidedLayout ? Operation::CheckMemoryContained
+                                                       : Operation::CheckMemory)
+              == 1);
+        CHECK(optimized.countOf(Operation::CheckMemory) + optimized.countOf(Operation::CheckMemoryContained)
+              == 1);
+        CHECK(optimized.countOf(Operation::CheckMemoryIndex) + optimized.countOf(Operation::UnguardedAddress)
+              == 1);
+        CHECK(optimized.countOf(Operation::GuardAddress) == 1);
+        // The second store and the second load share the first store's address; the byte moves on from it.
+        CHECK(optimized.counted(PassStatistic::ChecksSharingDominatingAddress) == 2);
+        CHECK(optimized.counted(PassStatistic::ChecksMovedFromDominatingAddress) == 1);
+        CHECK(optimized.counted(PassStatistic::LoadsForwarded) == 1);
+    }
+}
+
+TEST_CASE("BoundsChecks.aContainedStoreCheckServesItsLoadsSafely")
+{
+    // Under Wasmtime parity a store that may tear keeps its check, without the select: the reservation and
+    // its guard contain every address it can form (checkMemoryContained). The loads it covers take its
+    // pointer, and under misprediction past its trap they reach base + index + offset unclamped, which must
+    // stay within the reservation and the guard, as their own unguarded pointers would have: the evaluator
+    // holds every such access to that reach, on every edge index, in both Spectre modes. Capped keeps the
+    // store's select (checkMemory), and its loads their own index checks or its pointer.
+    auto const program = Program {
+        .memories = { memoryOf(1) },
+        .steps = { storeOf(8, 4), loadOf(8, 4), loadOf(10, 1), storeOf(16, 8), loadOf(20, 4), loadOf(16, 8) },
+    };
+    for (auto const layout: { ElidedLayout, IndexOnlyLayout })
+    {
+        CAPTURE(layout.reservationBytes);
+        auto const optimized = optimize(
+            program.module(), SpectreGuard::Enabled, PassTable, layout, StoreFaultAtomicity::MayTear);
+        auto const contained = layout == ElidedLayout;
+        CHECK(optimized.countOf(Operation::CheckMemoryContained) == (contained ? 2U : 0U));
+        CHECK(optimized.countOf(Operation::CheckMemory) == (contained ? 0U : 2U));
+        // Every load is covered by the store before it: none keeps a guard-page guard of its own.
+        CHECK(optimized.countOf(Operation::UnguardedAddress) + optimized.countOf(Operation::CheckMemoryIndex)
+              == 0);
+        auto const statistics = differential(program, layout, StoreFaultAtomicity::MayTear);
+        CHECK(statistics.count(PassStatistic::ChecksSharingDominatingAddress) > 0);
+    }
+}
+
+TEST_CASE("BoundsChecks.aCheckWithoutASelectProvesOnlyWhatNeedsNone")
+{
+    // A dominating checkMemoryContained covers the bytes of a later guard of the same memory and index. It
+    // stands in for an unguardedAddress or another contained check, which need no select either, but never
+    // for a checkMemory or a checkMemoryIndex, whose select it has not got. A checkMemory, which has one,
+    // stands in for a contained check.
+    struct Case
+    {
+        Operation dominating = Operation::CheckMemory;
+        Operation dominated = Operation::CheckMemory;
+        uint64_t proved = 0; ///< ChecksSharingDominatingAddress: 1 where the dominated guard is removed.
+    };
+    auto const cases = std::to_array<Case>({
+        { Operation::CheckMemoryContained, Operation::UnguardedAddress, 1 },
+        { Operation::CheckMemoryContained, Operation::CheckMemoryContained, 1 },
+        { Operation::CheckMemoryContained, Operation::CheckMemory, 0 },
+        { Operation::CheckMemoryContained, Operation::CheckMemoryIndex, 0 },
+        { Operation::CheckMemory, Operation::CheckMemoryContained, 1 },
+    });
+    for (auto const& entry: cases)
+    {
+        CAPTURE(isoline::compiler::intermediate::nameOf(entry.dominating),
+                isoline::compiler::intermediate::nameOf(entry.dominated));
+        auto& memory = *std::pmr::new_delete_resource();
+        auto function = Function { memory };
+        auto builder = Builder { function };
+        auto const block = builder.createBlock();
+        builder.switchTo(block);
+        auto const index = builder.addParameter(block, Type::I32);
+        auto const bound = builder.addParameter(block, Type::I64);
+        auto const base = builder.emit(
+            Operation::MemoryBase, std::array { Type::Pointer }, {}, std::array<uint64_t, 1> { 0 })[0];
+        // The guard of @p operation over its row's operands, then an access of @p size bytes through it.
+        auto const guarded = [&](Operation operation, uint64_t size) {
+            auto const all = std::array { index, base, bound };
+            auto const operands = std::span { all }.first(
+                isoline::compiler::intermediate::strategyGuardRowOf(operation)->operands
+                        == isoline::compiler::intermediate::StrategyOperands::IndexBaseBound
+                    ? 3
+                    : 2);
+            auto const pointer = builder.emit(
+                operation, std::array { Type::Pointer }, operands, std::array<uint64_t, 3> { 0, 8, size })[0];
+            std::ignore = builder.emit(Operation::Load,
+                                       std::array { Type::I32 },
+                                       std::array { pointer },
+                                       std::array<uint64_t, 4> { 0, size, 0, std::to_underlying(Type::I32) });
+        };
+        guarded(entry.dominating, 4);
+        guarded(entry.dominated, 4);
+        builder.ret({});
+        auto const anyModule = translateOf(Program { .memories = { memoryOf(1) }, .steps = {} }.module());
+        auto const minimums = std::array { uint64_t { 65'536 } };
+        auto const pageSizes = std::array { uint8_t { 16 } };
+        auto const config = CompileConfig { TargetDescription {},
+                                            ExecutionMode::Production,
+                                            SpectreGuard::Enabled,
+                                            {},
+                                            isoline::compiler::BoundsMode::GuardPages,
+                                            ElidedLayout };
+        auto const cancellation = CompileCancellation {};
+        auto const interruption = CancellationInterruption { cancellation };
+        auto context = PassContext { .module = *anyModule->module,
+                                     .config = config,
+                                     .interruption = interruption,
+                                     .memory = memory,
+                                     .verification = Verification::AfterEachPass,
+                                     .codeIndex = 0,
+                                     .memoryMinimumBytes = minimums,
+                                     .memoryPageSizeLog2s = pageSizes };
+        auto const ran = runPasses(function, context, rowOf(Pass::EliminateBoundsChecks));
+        INFO((ran ? std::string {} : isoline::compiler::describe(ran.error())));
+        REQUIRE(ran.has_value());
+        CHECK(context.statistics.count(PassStatistic::ChecksSharingDominatingAddress) == entry.proved);
+        CHECK(context.statistics.count(PassStatistic::IndexChecksProvedByDominator) == 0);
+    }
+}
+
+TEST_CASE("BoundsChecks.randomProgramsUnderGuardPages")
+{
+    // Seeded programs of 32-bit memories under both layouts, against the reference on the edge indices:
+    // the same outcome, every access within the reservation and the guard, under misprediction too.
+    auto random = SplitMix { 0x15'01'1E'0A };
+    auto const pick = [&](auto const& choices) {
+        return choices[random() % choices.size()];
+    };
+    auto totals = PassStatistics {};
+    for ([[maybe_unused]] auto const program: std::views::iota(0, 60))
+    {
+        auto const layout = pick(std::array { IndexOnlyLayout, ElidedLayout });
+        auto const pages = pick(std::array<uint64_t, 3> { 0, 1, 2 });
+        auto const bytes = pages << 16U;
+        auto const offsets = std::vector<uint64_t> {
+            0, 1, 4, 7, bytes, bytes - 4, bytes - 8, 4'096, (uint64_t { 32 } << 20) - 8, 0xFFFF'FFF8
+        };
+        auto generated = Program { .memories = { memoryOf(pages) }, .steps = {} };
+        for ([[maybe_unused]] auto const step: std::views::iota(0, 3 + static_cast<int>(random() % 4)))
+        {
+            auto const roll = random() % 12;
+            if (roll == 0)
+            {
+                generated.steps.push_back(Step { .kind = StepKind::Grow });
+                continue;
+            }
+            if (roll == 1)
+            {
+                generated.steps.push_back(Step { .kind = StepKind::Call });
+                continue;
+            }
+            auto load = loadOf(pick(offsets) & 0xFFFF'FFFF, pick(std::array<uint64_t, 4> { 1, 2, 4, 8 }));
+            if (roll == 2)
+            {
+                load.index = IndexSource::Constant;
+                load.constant = pick(offsets) & 0xFFFF'FFFF;
+            }
+            generated.steps.push_back(load);
+        }
+        auto const counted = differential(generated, layout);
+        for (auto const statistic:
+             { PassStatistic::ChecksProvedByMinimum, PassStatistic::IndexChecksProvedByDominator })
+            totals.add(statistic, counted.count(statistic));
+    }
+    CHECK(totals.count(PassStatistic::ChecksProvedByMinimum) > 0);
+    CHECK(totals.count(PassStatistic::IndexChecksProvedByDominator) > 0);
+}
+
+namespace
+{
+
+/// The bytes of vector instruction @p opcode: its prefix and its sub-opcode.
+Bytes vectorOpcode(isoline::binary::Opcode opcode)
+{
+    auto const& info = isoline::binary::opcodeInfo(opcode);
+    return code({ { info.prefix }, isoline::binary::testing::encodeU32(info.code) });
+}
+
+/// v128.const of sixteen zero bytes.
+Bytes zeroVector()
+{
+    return code({ vectorOpcode(isoline::binary::Opcode::V128Const), Bytes(16, 0x00) });
+}
+
+/// One vector access of memory 0 at offset @p offset of the address @p address pushes: a load's result
+/// dropped, a store's or a lane's vector a zero one.
+Bytes vectorAccessOf(isoline::binary::Opcode opcode, Bytes const& address, uint64_t offset)
+{
+    auto const* access = isoline::binary::memoryAccessOf(opcode);
+    REQUIRE(access != nullptr);
+    auto const isLoad = access->access == isoline::binary::MemoryAccessKind::Load;
+    auto const hasLane = access->shape == isoline::binary::VectorShape::Lane;
+    auto const vector = !isLoad || hasLane ? zeroVector() : Bytes {};
+    auto const lane = hasLane ? Bytes { 0x00 } : Bytes {};
+    return code({ address,
+                  vector,
+                  vectorOpcode(opcode),
+                  memargOf(0, offset),
+                  lane,
+                  isLoad ? isoline::binary::testing::drop() : Bytes {} });
+}
+
+/// A module of one memory of one page and one function of an i32 parameter whose body is @p body.
+ModuleBuilder onePageFunction(Bytes body)
+{
+    auto builder = ModuleBuilder {};
+    builder.memory(memoryOf(1))
+        .type(FuncType { .params = { isoline::binary::I32 }, .results = {} })
+        .function(0, {}, std::move(body));
+    return builder;
+}
+
+} // namespace
+
+TEST_CASE("BoundsChecks.vectorAccessesUseTheirWidth")
+{
+    // A vector access is checked, proved and widened by the bytes it moves (P5b Task 18): 16 for v128.load
+    // and v128.store, 8 or 4 for an extending, splat or zero load, a lane's width for a lane's load or store.
+    using enum isoline::binary::Opcode;
+    SECTION("a constant index is proved by the minimum only when the access's width ends within it")
+    {
+        for (auto const& [opcode, width]: std::to_array<std::pair<isoline::binary::Opcode, uint64_t>>({
+                 { V128Load, 16 },
+                 { V128Store, 16 },
+                 { V128Load16x4S, 8 },
+                 { V128Load64Splat, 8 },
+                 { V128Load32Zero, 4 },
+                 { V128Load8Lane, 1 },
+                 { V128Load32Lane, 4 },
+                 { V128Store64Lane, 8 },
+             }))
+            for (auto const& [index, elided]: std::array { std::pair { PageBytes - width, true },
+                                                           std::pair { PageBytes - width + 1, false } })
+            {
+                INFO(isoline::binary::opcodeInfo(opcode).text << " at " << index);
+                auto const body = vectorAccessOf(
+                    opcode, isoline::binary::testing::i32Const(static_cast<int32_t>(index)), 0);
+                auto const optimized = optimize(onePageFunction(body), SpectreGuard::Enabled);
+                CHECK(optimized.countOf(Operation::CheckMemory) == (elided ? 0U : 1U));
+                CHECK(optimized.countOf(Operation::InBoundsAddress) == (elided ? 1U : 0U));
+                CHECK(optimized.counted(PassStatistic::ChecksProvedByMinimum) == (elided ? 1U : 0U));
+            }
+    }
+    SECTION("a v128.load's check covers the eight bytes of an i64.load at its offset 8")
+    {
+        auto const body = code({ vectorAccessOf(V128Load, isoline::binary::testing::localGet(0), 0),
+                                 isoline::binary::testing::localGet(0),
+                                 { 0x29 },
+                                 memargOf(0, 8),
+                                 isoline::binary::testing::drop() });
+        auto const optimized = optimize(onePageFunction(body), SpectreGuard::Disabled);
+        CHECK(optimized.countOf(Operation::CheckMemory) == 1);
+        CHECK(optimized.counted(PassStatistic::ChecksMovedFromDominatingAddress) == 1);
+    }
+    SECTION("an i32.load's check is widened to the sixteen bytes of a v128.load after it")
+    {
+        auto const body = code({ isoline::binary::testing::localGet(0),
+                                 { 0x28 },
+                                 memargOf(0, 0),
+                                 isoline::binary::testing::drop(),
+                                 vectorAccessOf(V128Load, isoline::binary::testing::localGet(0), 0) });
+        auto const optimized = optimize(onePageFunction(body), SpectreGuard::Enabled);
+        CHECK(optimized.countOf(Operation::CheckMemory) == 1);
+        CHECK(optimized.counted(PassStatistic::ChecksWidened) == 1);
+        auto const& function = optimized.function();
+        for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
+            for (auto const index: function.block(BlockId { block }).instructions)
+                if (function.instruction(index).operation == Operation::CheckMemory)
+                    CHECK(function.immediates(function.instruction(index).immediates)[2] == 16);
     }
 }

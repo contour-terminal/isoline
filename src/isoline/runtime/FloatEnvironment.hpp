@@ -35,7 +35,34 @@ struct FloatControlLayout
     /// all zero is round-to-nearest-even. A scope then reads the C library's rounding mode only where these
     /// bits say the host rounds otherwise (hostRoundingMode()). 0 where the register carries none (portable).
     FloatControlWord rounding = 0;
+    /// The bits that change what an operation returns other than by rounding or flushing results, a
+    /// subset of cleared: arm64's default-NaN mode (FPCR.DN) and its alternate floating-point behaviour
+    /// (FEAT_AFP's AH, FIZ and NEP, which read as zero on cores without it); 0 where the target has none.
+    FloatControlWord alternate = 0;
+    /// The default-NaN bit, a subset of alternate: arm64's FPCR.DN, which every arm64 core holds (unlike
+    /// FEAT_AFP's bits), and under which a NaN result loses its operand's payload and sign. 0 where the
+    /// target has none.
+    FloatControlWord defaultNan = 0;
 };
+
+/// Whether a build's float row pins the control register (hostFloatControlLayout()): what the compiled
+/// engine requires, since its code never writes the register and so runs under whatever it holds.
+/// HostTarget.hpp's HostFloatEnvironmentPinning names the build's, which CMake chooses with the row.
+enum class FloatEnvironmentPinning : uint8_t
+{
+    Portable, ///< The portable row: only the C library's rounding mode is pinned, not the register.
+    Pinned,   ///< A row of the target's control register: the IEEE defaults are established in it.
+};
+
+/// Whether @p layout pins a control register: Portable for the row of zeros that governs no bit of one (the
+/// portable fallback), Pinned for every other. What CMake's HostFloatEnvironmentPinning must agree with.
+/// @param layout The target's row.
+/// @return The row's pinning.
+[[nodiscard]] constexpr FloatEnvironmentPinning pinningOf(FloatControlLayout const& layout) noexcept
+{
+    return (layout.cleared | layout.set) != 0 ? FloatEnvironmentPinning::Pinned
+                                              : FloatEnvironmentPinning::Portable;
+}
 
 /// The control bits of @p word that @p layout governs, the sticky exception flags and every other bit
 /// aside: what FloatEnvironmentScope restores.
@@ -141,11 +168,28 @@ class IRoundingMode
 /// @param rounding How the rounding mode is read and set.
 void establishFloatDefaults(IRoundingMode& rounding) noexcept;
 
+/// What a FloatEnvironmentScope gives back at its end.
+enum class FloatRestorePolicy : uint8_t
+{
+    /// The host's environment, where the scope switched it at entry: a host already in the defaults costs
+    /// no read of the register at exit. What an invocation's scope does (InvocationScope), whose own guest
+    /// code cannot change the environment and whose host functions' returns pin the defaults again.
+    WhereSwitched,
+    /// The host's environment, whatever the scope found at entry: what a switch onto a fiber's context does
+    /// (ExecutionContextSwitch), since host code on the fiber may leave another environment at its suspend.
+    Always,
+};
+
 /// Pins the floating-point environment of the calling thread to the IEEE defaults for as long as it
 /// lives, and gives the host its own back at the end: what every invocation of guest code opens
-/// (InvocationScope), nested ones included, because a host function may change the environment and
-/// then re-enter. A host that rounds upward or flushes subnormals therefore cannot change a Wasm
-/// result.
+/// (InvocationScope), on every stack, nested ones included, because a host function may change the
+/// environment and then re-enter, and what every switch onto a fiber's context opens
+/// (ExecutionContextSwitch). It restores what it saved where it began: one opened on a fiber, which may end
+/// on another thread after a migration, restores what the fiber's own host code had set there, and nothing
+/// where that was the defaults, as the switch onto the fiber left them; the switch restores always
+/// (FloatRestorePolicy::Always), and so gives each thread its own back when the fiber suspends or ends, even
+/// a thread in the defaults whose fiber's host code left another environment there. A host that rounds
+/// upward or flushes subnormals therefore cannot change a Wasm result.
 ///
 /// What it restores is the host's control state: its rounding mode and its row's bits (cleared and
 /// set). The sticky exception flags are status, not control: the guest's float operations may raise
@@ -163,12 +207,23 @@ void establishFloatDefaults(IRoundingMode& rounding) noexcept;
 class FloatEnvironmentScope
 {
   public:
-    /// Saves the host's environment and establishes the defaults.
+    /// Saves the host's environment and establishes the defaults; restores it where it switched it
+    /// (FloatRestorePolicy::WhereSwitched).
     /// @param rounding How the rounding mode is read and set; must outlive the scope.
     explicit FloatEnvironmentScope(IRoundingMode& rounding) noexcept;
 
-    /// Restores the host's environment saved at construction.
-    ~FloatEnvironmentScope();
+    /// Saves the host's environment and establishes the defaults.
+    /// @param rounding How the rounding mode is read and set; must outlive the scope.
+    /// @param policy What it gives back at its end.
+    FloatEnvironmentScope(IRoundingMode& rounding, FloatRestorePolicy policy) noexcept;
+
+    /// Restores the host's environment saved at construction, as the policy says. Inline, so that a host
+    /// already in the defaults, the common one, pays one compare at exit and no call.
+    ~FloatEnvironmentScope()
+    {
+        if (_restore != Restore::Nothing)
+            restore();
+    }
 
     FloatEnvironmentScope(FloatEnvironmentScope const&) = delete;
     FloatEnvironmentScope(FloatEnvironmentScope&&) = delete;
@@ -179,9 +234,11 @@ class FloatEnvironmentScope
     /// Saves the host's environment, its register's value @p control under the target's row @p layout, both
     /// read once here, and establishes the defaults.
     /// @param rounding How the rounding mode is read and set; must outlive the scope.
+    /// @param policy What it gives back at its end.
     /// @param layout The target's row (hostFloatControlLayout()).
     /// @param control The register's value now (readFloatControl()).
     FloatEnvironmentScope(IRoundingMode& rounding,
+                          FloatRestorePolicy policy,
                           FloatControlLayout const& layout,
                           FloatControlWord control) noexcept;
 
@@ -191,7 +248,13 @@ class FloatEnvironmentScope
     {
         Nothing,     ///< The host's environment was the defaults: nothing was switched.
         Environment, ///< The scope switched the rounding mode or the register: both go back.
+        /// Both go back, whatever the scope switched and whatever code inside it left: the rounding mode also
+        /// where the host's was round-to-nearest and it departs from that now (FloatRestorePolicy::Always).
+        Always,
     };
+
+    /// Gives the host its environment back: the destructor's work where the scope switched it.
+    void restore() noexcept;
 
     IRoundingMode* _rounding;      ///< How the rounding mode is read and set.
     FloatControlWord _hostControl; ///< The host's control register.

@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: Apache-2.0
+# The Fedora runner image (docs/ci.md, "Self-hosted runners"): one container per job, started by isoline-runner@.service
+# on the host and deleted after its one job. Its compilers are the host's own, byte for byte: install.sh passes the
+# Koji URLs of the exact clang, LLVM, GCC and CMake builds the host has installed (TOOLCHAIN_URLS), each RPM checked
+# against Fedora's signing keys. So a toolchain fingerprint here is the host's, and our jobs share the Pace fleet's
+# cache with the local builds of every developer machine: their entries are each other's hits. It takes the clang
+# lanes (ASan, clang-tidy, clang-format) and the jobs of the plan; GCC 14's lane has an image of its own.
+
+# Pace, built from the commit the fleet runs (pace-node --version: 0.8.0-20-g9a165df2): no release carries it, and the
+# release the workflow pins for hosted runs writes a value generation the fleet refuses. The commit is the pin.
+FROM registry.fedoraproject.org/fedora:44@sha256:27aeac3935c2eb2649d7927563e637389a60b2b60d213348c00e0f933d10264a AS pace
+ARG PACE_COMMIT=9a165df22f0b13d9701f40a2a663b96a45582048
+RUN dnf -y -q install --setopt=install_weak_deps=False git gcc-c++ libstdc++-static cmake ninja-build make \
+ && git clone -q --filter=blob:none --no-checkout https://github.com/LASTRADA-Software/pace /src \
+ && git -C /src checkout -q "$PACE_COMMIT" && test "$(git -C /src rev-parse HEAD)" = "$PACE_COMMIT" \
+ && cmake -S /src -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPACE_BUILD_TESTS=OFF -DPACE_ENABLE_TLS=OFF \
+      -DUSE_COMPILER_CACHE=OFF -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc" \
+ && cmake --build /build --target pace-cc pace-node pacectl \
+ && install -D -m 0755 -t /opt/pace/bin /build/target/pace-cc /build/target/pace-node /build/target/pacectl
+
+FROM registry.fedoraproject.org/fedora:44@sha256:27aeac3935c2eb2649d7927563e637389a60b2b60d213348c00e0f933d10264a
+ARG RUNNER_VERSION=2.339.0
+ARG RUNNER_SHA256=f0838d46be1acab720e7d01fdb60ff7b3b5b6c763c3de9d045aadfcbbb4a1599
+ARG LLVM_VERSION=22
+# The host's toolchain, one Koji URL per RPM, separated by spaces (install.sh, TOOLCHAIN_PACKAGES).
+ARG TOOLCHAIN_URLS
+
+# What a job's steps run beside the compilers, as the hosted image has it.
+RUN dnf -y -q install --setopt=install_weak_deps=False sudo ca-certificates curl wget gnupg2 git git-lfs python3 \
+      zstd xz unzip zip jq file rsync patch diffutils findutils which procps-ng iproute tar gzip bzip2 make \
+      pkgconf-pkg-config glibc-langpack-en \
+ && dnf clean all
+
+# The toolchain: the host's exact builds, every signature checked before one is installed. Older than the repository's
+# newest where the host is: dnf downgrades the base image's runtime libraries to match.
+RUN test -n "$TOOLCHAIN_URLS" \
+ && rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary \
+ && mkdir /tmp/toolchain && cd /tmp/toolchain \
+ && for url in $TOOLCHAIN_URLS; do curl -fsSLO --retry 3 "$url"; done \
+ && rpm -K *.rpm | awk '!/digests signatures OK$/ { print; bad = 1 } END { exit bad }' \
+ && dnf -y -q install --setopt=install_weak_deps=False --allowerasing ./*.rpm \
+ && cd / && rm -rf /tmp/toolchain && dnf clean all \
+ && for tool in clang-tidy clang-format llvm-profdata llvm-cov llvm-symbolizer clang-scan-deps; do \
+      test -e "/usr/bin/$tool-$LLVM_VERSION" || ln -s "$tool" "/usr/bin/$tool-$LLVM_VERSION"; done
+
+COPY --from=pace /opt/pace/bin /opt/pace/bin
+COPY --chmod=0755 runner-setup.sh /tmp/runner-setup.sh
+RUN /tmp/runner-setup.sh "$RUNNER_VERSION" "$RUNNER_SHA256" && rm /tmp/runner-setup.sh && dnf clean all
+COPY --chmod=0755 entrypoint.sh /usr/local/bin/isoline-runner-entrypoint
+COPY --chmod=0755 job-started.sh /usr/local/libexec/isoline-runner/job-started.sh
+
+USER runner
+# The runner runs the hook as this user, at the path whose hook alone ends the runner on a refusal: fail the build if
+# it cannot (the Mac's first install made /usr/local/libexec 0700, and its hook never ran).
+RUN test -r /usr/local/libexec/isoline-runner/job-started.sh -a -x /usr/local/libexec/isoline-runner/job-started.sh \
+ && test "$(readlink -f /usr/local/libexec/isoline-runner/job-started.sh)" = /usr/local/libexec/isoline-runner/job-started.sh
+WORKDIR /opt/actions-runner
+# The trust boundary (docs/ci.md): the runner runs this before any step of every job, and it ends the runner unless
+# the job's event is a trusted one. A workflow cannot change it: it is part of this image.
+ENV ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/libexec/isoline-runner/job-started.sh \
+    ISOLINE_PACE_BIN=/opt/pace/bin LANG=C.UTF-8 ImageOS=fedora44 \
+    RUNNER_TOOL_CACHE=/opt/hostedtoolcache AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache
+ENTRYPOINT ["/usr/local/bin/isoline-runner-entrypoint"]

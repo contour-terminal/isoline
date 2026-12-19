@@ -7,10 +7,17 @@
 #include <limits>
 #include <memory_resource>
 #include <optional>
+#include <ranges>
 #include <vector>
 
 #include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/FaultSite.hpp>
+#include <isoline/compiler/FrameDescription.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
+#include <isoline/compiler/machine/FaultSiteLocation.hpp>
+#include <isoline/compiler/machine/Target.hpp>
+#include <isoline/runtime/Trap.hpp>
+#include <isoline/runtime/testing/ContractViolation.hpp>
 
 using isoline::compiler::CompileErrorCode;
 using isoline::compiler::machine::Anchor;
@@ -119,6 +126,65 @@ TEST_CASE("CodeBuffer.labelsAreBoundOnce")
     CHECK(buffer.bytes()[7] == 0x01);
     // A buffer without fixups resolves to itself.
     CHECK(buffer.resolve().has_value());
+}
+
+TEST_CASE("CodeBuffer.fixupTargetIsKnownBeforeResolution")
+{
+    // A fixup's target is its label's offset once that is bound, before resolve() writes it: where a fixup's
+    // field starts, nowhere else.
+    auto arena = Arena {};
+    auto buffer = CodeBuffer { arena.memory };
+    auto const back = buffer.createLabel();
+    auto const forward = buffer.createLabel();
+    buffer.bind(back);
+    buffer.emitLittleEndian(0x90, 1);
+    jumpTo(buffer, back);    // its field at 2
+    jumpTo(buffer, forward); // its field at 7
+    CHECK(buffer.fixupTarget(2) == 0);
+    CHECK(buffer.fixupTarget(7) == std::nullopt); // not bound yet
+    buffer.bind(forward);
+    CHECK(buffer.fixupTarget(7) == 11);
+    CHECK(buffer.fixupTarget(1) == std::nullopt);
+    CHECK(buffer.fixupTarget(3) == std::nullopt);
+    CHECK(buffer.fixupTarget(11) == std::nullopt);
+}
+
+TEST_CASE("CodeBuffer.fixupLabelIsKnownBoundOrNot")
+{
+    // A fixup names its label from its emission on, bound or not, where its field starts and nowhere else.
+    auto arena = Arena {};
+    auto buffer = CodeBuffer { arena.memory };
+    auto const back = buffer.createLabel();
+    auto const forward = buffer.createLabel();
+    buffer.bind(back);
+    buffer.emitLittleEndian(0x90, 1);
+    jumpTo(buffer, back);    // its field at 2
+    jumpTo(buffer, forward); // its field at 7
+    CHECK(buffer.fixupLabel(2) == back);
+    CHECK(buffer.fixupLabel(7) == forward);
+    CHECK(buffer.fixupLabel(1) == std::nullopt);
+    CHECK(buffer.fixupLabel(3) == std::nullopt);
+    CHECK(buffer.fixupLabel(11) == std::nullopt);
+}
+
+TEST_CASE("CodeBuffer.isEntryLabelSearchesBothSpans")
+{
+    // A module's entries and tail entries, each ascending by label as the Compiler creates them: an entry of
+    // either span is one, any other label of the buffer is not.
+    auto arena = Arena {};
+    auto buffer = CodeBuffer { arena.memory };
+    auto const entries = std::array { buffer.createLabel(), buffer.createLabel(), buffer.createLabel() };
+    auto const tailEntries = std::array { buffer.createLabel(), buffer.createLabel() };
+    auto const block = buffer.createLabel();
+    auto const labels =
+        isoline::compiler::machine::ModuleLabels { .functions = entries, .tailEntries = tailEntries };
+    for (auto const label: entries)
+        CHECK(isoline::compiler::machine::isEntryLabel(labels, label));
+    for (auto const label: tailEntries)
+        CHECK(isoline::compiler::machine::isEntryLabel(labels, label));
+    CHECK_FALSE(isoline::compiler::machine::isEntryLabel(labels, block));
+    CHECK_FALSE(
+        isoline::compiler::machine::isEntryLabel(isoline::compiler::machine::ModuleLabels {}, entries[0]));
 }
 
 TEST_CASE("CodeBuffer.outOfRangeFixupIsRefused")
@@ -235,6 +301,48 @@ TEST_CASE("CodeBuffer.fixupRangesFollowFromTheRows")
     CHECK_FALSE(isWellFormed(zeroWidth));
 }
 
+TEST_CASE("CodeBuffer.faultSitesAreSortedUniqueAndThirtyTwoBit")
+{
+    // A site may follow only an earlier one, and its offset must fit FaultSite::codeOffset; a buffer records
+    // one at its current offset, the instruction about to be emitted.
+    using isoline::compiler::FaultSite;
+    using isoline::compiler::machine::FaultSiteAdmission;
+    using isoline::compiler::machine::faultSiteAdmissionOf;
+    constexpr auto Largest = uint64_t { std::numeric_limits<uint32_t>::max() };
+    auto const earlier = std::array { FaultSite { .codeOffset = 7 } };
+    CHECK(faultSiteAdmissionOf(0, {}) == FaultSiteAdmission::Admitted);
+    CHECK(faultSiteAdmissionOf(8, earlier) == FaultSiteAdmission::Admitted);
+    CHECK(faultSiteAdmissionOf(7, earlier) == FaultSiteAdmission::NotAfterThePrevious);
+    CHECK(faultSiteAdmissionOf(6, earlier) == FaultSiteAdmission::NotAfterThePrevious);
+    CHECK(faultSiteAdmissionOf(Largest, earlier) == FaultSiteAdmission::Admitted);
+    CHECK(faultSiteAdmissionOf(Largest + 1, {}) == FaultSiteAdmission::PastThirtyTwoBits);
+    CHECK(faultSiteAdmissionOf(Largest + 1, earlier) == FaultSiteAdmission::PastThirtyTwoBits);
+
+    auto buffer = CodeBuffer { *std::pmr::new_delete_resource() };
+    buffer.emit(std::array<uint8_t, 3> { 0x90, 0x90, 0x90 });
+    buffer.recordFaultSite(2,
+                           isoline::runtime::TrapCode::OutOfBoundsMemoryAccess,
+                           isoline::compiler::machine::memoryAccessFault(std::nullopt).stepCountdown);
+    REQUIRE(buffer.faultSites().size() == 1);
+    CHECK(buffer.faultSites()[0]
+          == FaultSite { .codeOffset = 3,
+                         .memory = 2,
+                         .trap = isoline::runtime::TrapCode::OutOfBoundsMemoryAccess,
+                         .stepCountdown =
+                             isoline::compiler::machine::memoryAccessFault(std::nullopt).stepCountdown });
+}
+
+TEST_CASE("Contract.CodeBuffer.oneFaultSitePerInstruction", "[.contract]")
+{
+    // Two sites at one offset would be two memory operands at one instruction: the buffer refuses the second.
+    isoline::runtime::testing::endAtContractViolation();
+    auto buffer = CodeBuffer { *std::pmr::new_delete_resource() };
+    auto const countdown = isoline::compiler::machine::memoryAccessFault(std::nullopt).stepCountdown;
+    buffer.recordFaultSite(0, isoline::runtime::TrapCode::OutOfBoundsMemoryAccess, countdown);
+    buffer.recordFaultSite(0, isoline::runtime::TrapCode::OutOfBoundsMemoryAccess, countdown);
+    FAIL("SURVIVED");
+}
+
 TEST_CASE("CodeBuffer.dataRangesAreTheDataFields")
 {
     // Two tables, the second right after the first, then a jump and a third table: the first two make one
@@ -287,4 +395,205 @@ TEST_CASE("CodeBuffer.emittedDataJoinsTheDataRanges")
           == std::vector { DataRange { .offset = 0, .size = 12 }, DataRange { .offset = 17, .size = 14 } });
     CHECK(buffer.bytes()[4] == 0x88);
     CHECK(buffer.bytes()[11] == 0x11);
+}
+
+TEST_CASE("Contract.CodeBuffer.unwindRecordNeedsAnOpenFrame", "[.contract]")
+{
+    // A prologue record outside any frame would describe no range the unwinder can find.
+    isoline::runtime::testing::endAtContractViolation();
+    auto buffer = CodeBuffer { *std::pmr::new_delete_resource() };
+    buffer.recordUnwind(isoline::compiler::UnwindOperation::PushNonvolatile, 5, 0);
+    FAIL("SURVIVED");
+}
+
+TEST_CASE("Contract.CodeBuffer.unwindRecordWithinItsPrologueRange", "[.contract]")
+{
+    // A record past 255 bytes into its frame: no unwind format's prologue offset holds it.
+    isoline::runtime::testing::endAtContractViolation();
+    auto buffer = CodeBuffer { *std::pmr::new_delete_resource() };
+    buffer.recordFrame(isoline::compiler::ReturnAddressSigning::None);
+    buffer.emit(std::vector<uint8_t>(256, 0x90));
+    buffer.recordUnwind(isoline::compiler::UnwindOperation::PushNonvolatile, 5, 0);
+    FAIL("SURVIVED");
+}
+
+TEST_CASE("Contract.CodeBuffer.closeFrameNeedsAnOpenFrame", "[.contract]")
+{
+    // Closing a frame never opened would size a range that does not exist.
+    isoline::runtime::testing::endAtContractViolation();
+    auto buffer = CodeBuffer { *std::pmr::new_delete_resource() };
+    buffer.closeFrame();
+    FAIL("SURVIVED");
+}
+
+TEST_CASE("CodeBuffer.framesCloseWhereTheNextOpens")
+{
+    // Opening a frame closes the open one where the next starts, so consecutive ranges are contiguous; the
+    // last stays open until closed.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto buffer = CodeBuffer { memory };
+    buffer.recordFrame(isoline::compiler::ReturnAddressSigning::None);
+    buffer.emit(std::vector<uint8_t>(3, 0x90));
+    buffer.recordUnwind(isoline::compiler::UnwindOperation::PushNonvolatile, 5, 0);
+    buffer.emit(std::vector<uint8_t>(2, 0x90));
+    buffer.recordFrame(isoline::compiler::ReturnAddressSigning::None);
+    buffer.emit(std::vector<uint8_t>(4, 0x90));
+    REQUIRE(buffer.frames().size() == 2);
+    CHECK(buffer.frames()[0].functionOffset == 0);
+    CHECK(buffer.frames()[0].functionBytes == 5);
+    CHECK(buffer.frames()[0].prologueBytes == 3);
+    CHECK(buffer.frames()[0].recordCount == 1);
+    CHECK(buffer.frames()[1].functionOffset == 5);
+    CHECK(buffer.frames()[1].functionBytes == 0);
+    CHECK(buffer.frames()[1].firstRecord == 1);
+    buffer.closeFrame();
+    CHECK(buffer.frames()[1].functionBytes == 4);
+}
+
+namespace
+{
+
+/// Resolves one fixup of @p kind whose target is its own site, displaced by @p displacement, in the
+/// instruction word @p word; @p resolved is the word afterwards.
+std::expected<void, isoline::compiler::CompileError> resolveInWord(FixupKind kind,
+                                                                   int64_t displacement,
+                                                                   uint32_t word,
+                                                                   uint32_t& resolved)
+{
+    auto arena = Arena {};
+    auto buffer = CodeBuffer { arena.memory };
+    auto const site = buffer.createLabel();
+    buffer.bind(site);
+    buffer.emitFixup(FixupRequest { .kind = kind, .target = site, .anchor = {}, .addend = displacement });
+    buffer.emitLittleEndian(word, 4);
+    auto const result = buffer.resolve();
+    resolved = 0;
+    for (auto const index: std::views::iota(uint32_t { 0 }, uint32_t { 4 }))
+        resolved |= uint32_t { buffer.bytes()[index] } << (8U * index);
+    return result;
+}
+
+/// One arm64 branch row's published range: what its instructions reach.
+struct Arm64BranchRange
+{
+    FixupKind kind;
+    int64_t minimum;
+    int64_t maximum;
+};
+
+/// b and bl (±128 MiB), b.cond, cbz and cbnz (−1 MiB .. 1 MiB − 4), tbz and tbnz (±32 KiB).
+constexpr auto Arm64BranchRanges = std::to_array<Arm64BranchRange>({
+    { .kind = FixupKind::Branch26,
+      .minimum = -(int64_t { 1 } << 27U),
+      .maximum = (int64_t { 1 } << 27U) - 4 },
+    { .kind = FixupKind::Branch19,
+      .minimum = -(int64_t { 1 } << 20U),
+      .maximum = (int64_t { 1 } << 20U) - 4 },
+    { .kind = FixupKind::Branch14,
+      .minimum = -(int64_t { 1 } << 15U),
+      .maximum = (int64_t { 1 } << 15U) - 4 },
+});
+
+} // namespace
+
+TEST_CASE("CodeBuffer.arm64FixupRowsPatchTheirFields")
+{
+    // Each word as llvm-mc -triple=aarch64 reads it after the patch; the instruction's other bits (the
+    // condition, the register, the tested bit) are kept.
+    struct Sample
+    {
+        FixupKind kind;
+        int64_t displacement;
+        uint32_t word;     ///< The instruction with its displacement field zero.
+        uint32_t expected; ///< The instruction with it filled in.
+    };
+    constexpr auto Samples = std::to_array<Sample>({
+        { .kind = FixupKind::Branch19,
+          .displacement = 4096,
+          .word = 0x5400'0001,
+          .expected = 0x5400'8001 }, // b.ne
+        { .kind = FixupKind::Branch19,
+          .displacement = 8,
+          .word = 0xB400'0007,
+          .expected = 0xB400'0047 }, // cbz x7
+        { .kind = FixupKind::Branch26,
+          .displacement = 4096,
+          .word = 0x1400'0000,
+          .expected = 0x1400'0400 }, // b
+        { .kind = FixupKind::Branch26,
+          .displacement = -8,
+          .word = 0x1400'0000,
+          .expected = 0x17FF'FFFE }, // b
+        { .kind = FixupKind::Branch14,
+          .displacement = 4096,
+          .word = 0x3618'0000,
+          .expected = 0x3618'8000 }, // tbz w0, #3
+        // Backward, over words whose other bits are set: the sign fills the field only, never the opcode.
+        { .kind = FixupKind::Branch19,
+          .displacement = -8,
+          .word = 0x5400'0001,
+          .expected = 0x54FF'FFC1 }, // b.ne
+        { .kind = FixupKind::Branch19,
+          .displacement = -4096,
+          .word = 0x3500'0003,
+          .expected = 0x35FF'8003 }, // cbnz w3
+        { .kind = FixupKind::Branch14,
+          .displacement = -8,
+          .word = 0xB708'0005,
+          .expected = 0xB70F'FFC5 }, // tbnz x5, #33
+    });
+    for (auto const& sample: Samples)
+    {
+        INFO(fixupKindRow(sample.kind).name << " by " << sample.displacement);
+        auto resolved = uint32_t { 0 };
+        REQUIRE(resolveInWord(sample.kind, sample.displacement, sample.word, resolved).has_value());
+        CHECK(resolved == sample.expected);
+    }
+
+    // Through a label bound 4 KiB on, as an encoder records it: b.ne at 0, its target at 4096.
+    auto arena = Arena {};
+    auto buffer = CodeBuffer { arena.memory };
+    auto const target = buffer.createLabel();
+    buffer.emitFixup(
+        FixupRequest { .kind = FixupKind::Branch19, .target = target, .anchor = {}, .addend = 0 });
+    buffer.emitLittleEndian(0x5400'0001, 4);
+    buffer.emit(std::vector<uint8_t>(4092, 0));
+    buffer.bind(target);
+    REQUIRE(buffer.resolve().has_value());
+    CHECK(std::vector<uint8_t> { buffer.bytes().begin(), buffer.bytes().begin() + 4 }
+          == std::vector<uint8_t> { 0x01, 0x80, 0x00, 0x54 });
+}
+
+TEST_CASE("CodeBuffer.arm64FixupRangesAreAsymmetric")
+{
+    for (auto const& range: Arm64BranchRanges)
+    {
+        auto const& row = fixupKindRow(range.kind);
+        INFO(row.name);
+        CHECK(isWellFormed(row));
+        CHECK(row.anchor == Anchor::FixupSite);
+        CHECK(fieldBytes(row) <= 4);
+        CHECK(minimumDisplacement(row) == range.minimum);
+        CHECK(maximumDisplacement(row) == range.maximum);
+
+        // Both ends resolve; one instruction past either is refused, with what it asked and what the row
+        // takes.
+        auto const pastMaximum = static_cast<uint64_t>(range.maximum + 4);
+        auto const maximum = static_cast<uint64_t>(range.maximum);
+        auto const pastMinimum = static_cast<uint64_t>(-(range.minimum - 4));
+        auto const minimum = static_cast<uint64_t>(-range.minimum);
+        auto resolved = uint32_t { 0 };
+        CHECK(resolveInWord(range.kind, range.minimum, 0, resolved).has_value());
+        CHECK(resolveInWord(range.kind, range.maximum, 0, resolved).has_value());
+        auto const above = resolveInWord(range.kind, range.maximum + 4, 0, resolved);
+        REQUIRE_FALSE(above.has_value());
+        CHECK(above.error().code == CompileErrorCode::BranchOutOfRange);
+        CHECK(above.error().requested == pastMaximum);
+        CHECK(above.error().limit == maximum);
+        auto const below = resolveInWord(range.kind, range.minimum - 4, 0, resolved);
+        REQUIRE_FALSE(below.has_value());
+        CHECK(below.error().code == CompileErrorCode::BranchOutOfRange);
+        CHECK(below.error().requested == pastMinimum);
+        CHECK(below.error().limit == minimum);
+    }
 }

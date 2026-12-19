@@ -19,16 +19,29 @@
 #include <type_traits>
 #include <utility>
 #include <variant>
+#include <vector>
 
+#include <isoline/compiler/HostScratch.hpp>
+#include <isoline/compiler/intermediate/Guards.hpp>
+#include <isoline/execution/AlternateSignalStack.hpp>
+#include <isoline/execution/CompiledModuleCode.hpp>
 #include <isoline/execution/InlineCells.hpp>
+#include <isoline/execution/Unwinder.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/numerics/Float.hpp>
+#include <isoline/numerics/RelaxedResults.hpp>
+#include <isoline/numerics/SimdKernels.hpp>
+#include <isoline/runtime/AtomicExecution.hpp>
+#include <isoline/runtime/ExecutionContext.hpp>
 #include <isoline/runtime/HostCall.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/RawValue.hpp>
 #include <isoline/runtime/Segment.hpp>
+#include <isoline/runtime/SharedBulk.hpp>
+#include <isoline/runtime/SharedLinearMemory.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/ValueWords.hpp>
+#include <isoline/runtime/Waiting.hpp>
 
 namespace isoline::execution
 {
@@ -69,7 +82,9 @@ namespace
         StubCall(ExecutionState& state, RuntimeStub stub) noexcept:
             _state { &state },
             _record { static_cast<ExecutorRecord*>(state.executorState) },
-            _settles { rowOf(stub).settles }
+            _declared { rowOf(stub).settles },
+            _settles { settlesOn(_declared, *_record->gate) },
+            _stackSwitch { rowOf(stub).stackSwitch }
         {
             ISOLINE_PRECONDITION(_record != nullptr);
             if (_settles == Settles::Yes)
@@ -101,11 +116,15 @@ namespace
             return _record->store->moduleInstance(context.moduleInstance);
         }
 
-        /// Polls at @p site through the gate, the budget settled: the store's own order, observer included.
+        /// Polls at @p site through the gate: the store's own order, observer included. Settled, it polls the
+        /// store's budget; still lent (Settles::WhenObserved on an unobserved store), it counts down the lent
+        /// countdown, as generated code's own polls do.
         [[nodiscard]] std::expected<void, runtime::Trap> poll(runtime::PollSite site) const noexcept
         {
-            ISOLINE_PRECONDITION(_settles == Settles::Yes);
+            ISOLINE_PRECONDITION(_declared != Settles::No);
             auto& gate = *_record->gate;
+            if (_settles == Settles::No)
+                return gate.poll(site, _state->stepsLeft);
             auto steps = gate.reload();
             auto polled = gate.poll(site, steps);
             gate.commit(steps);
@@ -122,6 +141,43 @@ namespace
 
         /// The executor's record.
         [[nodiscard]] ExecutorRecord& record() const noexcept { return *_record; }
+
+        /// Runs @p work, which may switch the store's stack (a host call), keeping the calling stack's state
+        /// across it (StackState): restored as soon as it returned, before anything reads it (an exception's
+        /// unwind walks from the exit frame); then the thread it returned on, which may be another than it
+        /// left on, synchronizes itself through @p code, as a thread first reaching code other than through
+        /// the trampoline does (ISealedCode::synchronizeThisThread(): an isb on arm64, nothing where
+        /// instruction fetch is coherent). Only a StackSwitch::MayYield stub's call does. The outcome
+        /// fields are checked, not kept: nothing is pending (ExecutionState::pending) and no Abrupt is
+        /// recorded (ExecutorRecord::abrupt) before the work, nor after it, since another stack's compiled
+        /// code that ran meanwhile had its executor take its own before it switched back;
+        /// ExecutionState::resume is read by generated code straight after the stub that wrote it returned,
+        /// never across a call into the runtime, so it holds nothing to keep or check.
+        /// @param code The calling code's.
+        /// @param work The work; it does not throw, as no stub does.
+        /// @return What it returned.
+        template <typename Work>
+        [[nodiscard]] auto mayYield(CompiledModuleCode const& code, Work&& work) const noexcept
+        {
+            ISOLINE_PRECONDITION(_stackSwitch == StackSwitch::MayYield);
+            ISOLINE_PRECONDITION(!_record->abrupt.has_value());
+            auto const kept = StackState { *_state, *_record->store, _record->preparedThreads };
+            // Whether the call returned on the thread it left, no code added meanwhile: what lets the thread
+            // skip its synchronization, as it reaches no code it has not synchronized with (the store's code
+            // is the only code its own reaches, and an instantiation adds its functions). Where the thread's
+            // key is unknown, it always synchronizes.
+            auto const generation = std::as_const(*_record->store).callableGeneration();
+            auto const thread =
+                _record->stackBounds != nullptr ? _record->stackBounds->threadKey() : std::nullopt;
+            auto outcome = std::forward<Work>(work)();
+            kept.restore(*_state, *_record->store);
+            if (!thread || thread != _record->stackBounds->threadKey()
+                || generation != std::as_const(*_record->store).callableGeneration())
+                code.synchronizeThisThread();
+            ISOLINE_PRECONDITION(_state->pending.kind == compiler::PendingKind::None
+                                 && !_record->abrupt.has_value());
+            return outcome;
+        }
 
         /// The stub did its work, with @p value.
         [[nodiscard]] static StubResult done(uint64_t value = 0) noexcept
@@ -146,9 +202,120 @@ namespace
         }
 
       private:
+        /// Whether a stub whose row says @p declared settles on @p gate's store: Settles::WhenObserved
+        /// resolved to Yes on an observed store and to No on any other.
+        [[nodiscard]] static Settles settlesOn(Settles declared, runtime::PollGate const& gate) noexcept
+        {
+            if (declared == Settles::WhenObserved)
+                return gate.isObserved() ? Settles::Yes : Settles::No;
+            return declared;
+        }
+
+        /// What a StackSwitch::MayYield call keeps of the stack that called it, on that stack's own frame:
+        /// the fields of ExecutionState that are the calling stack's, which another stack's compiled
+        /// invocations overwrite while this one waits (P12 D6), and the store-wide counts, whose change
+        /// meanwhile is other stacks' (NativeStackState's foreign counts), and the thread it ran on, which
+        /// the stack may come back on another of (a fiber resumed elsewhere). The exit frame is parked on the
+        /// stack (NativeStackState::parked) for as long as the call runs: what the calling invocation's
+        /// exception roots walk from meanwhile, a sweep run on this stack or another (#238). Not copied nor
+        /// moved: the stack holds its address.
+        class StackState
+        {
+          public:
+            /// Keeps @p state's per-stack fields, @p store's counts and the calling thread, and parks the
+            /// exit frame. Pre (checked): nothing is pending, and the calling invocation, the innermost on
+            /// its stack, has none parked: it calls the stub only from its running code.
+            /// @param preparedThreads The stacks a thread resuming the code must have prepared; null for
+            /// none.
+            StackState(ExecutionState const& state,
+                       runtime::Store& store,
+                       platform::IAlternateStack const* preparedThreads) noexcept:
+                _preparedThreads { preparedThreads },
+                _thread { preparedThreads != nullptr ? preparedThreads->currentThread()
+                                                     : std::uintptr_t { 0 } },
+                _context { &store.executionContext() },
+                _entryStackPointer { state.entryStackPointer },
+                _faultResume { state.faultResume },
+                _nativeStackFloor { state.nativeStackFloor },
+                _parked { .exit = { .framePointer = state.exitFramePointer,
+                                    .returnAddress = state.exitReturnAddress },
+                          .depth = _context->nativeStack().entries,
+                          .outer = _context->nativeStack().parked },
+                _callDepthLeft { state.callDepthLeft },
+                _chargedStackValues { store.chargedStackValues() },
+                _foreignCallDepth { _context->nativeStack().foreignCallDepth },
+                _foreignStackValues { _context->nativeStack().foreignStackValues }
+            {
+                // Generated code leaves nothing pending across a call into the runtime: a switch carries
+                // none.
+                ISOLINE_PRECONDITION(state.pending.kind == compiler::PendingKind::None);
+                ISOLINE_PRECONDITION(_parked.outer == nullptr || _parked.outer->depth < _parked.depth);
+                _context->nativeStack().parked = &_parked;
+            }
+
+            StackState(StackState const&) = delete;
+            StackState(StackState&&) = delete;
+            StackState& operator=(StackState const&) = delete;
+            StackState& operator=(StackState&&) = delete;
+            ~StackState() = default;
+
+            /// Restores the kept fields to @p state, and counts what the store-wide counts changed by
+            /// meanwhile as other stacks'. Pre (checked): @p store runs on the stack it ran on when kept: a
+            /// host function that switched stacks switched back before it returned; and a thread the stack
+            /// came back on in place of the one it left is prepared (P12 reconciliation item 21: the
+            /// embedder's contract, as for any thread that enters). Only a thread change asks the system,
+            /// so a call that stays on its thread pays no system call. The outcome fields are not restored
+            /// (mayYield()).
+            void restore(ExecutionState& state, runtime::Store& store) const noexcept
+            {
+                auto const& storeContext = std::as_const(store).executionContext();
+                ISOLINE_PRECONDITION(&storeContext == _context);
+                // Read anew (IAlternateStack::currentThread()), which no compiler folds across the switch the
+                // host function may have made, link-time optimization included: the POSIX row calls glibc's
+                // const pthread_self() through a volatile pointer.
+                ISOLINE_PRECONDITION(_preparedThreads == nullptr
+                                     || _preparedThreads->currentThread() == _thread
+                                     || isThreadPrepared(*_preparedThreads));
+                state.entryStackPointer = _entryStackPointer;
+                state.faultResume = _faultResume;
+                state.nativeStackFloor = _nativeStackFloor;
+                state.exitFramePointer = _parked.exit.framePointer;
+                state.exitReturnAddress = _parked.exit.returnAddress;
+                // Running again, the invocation's exit frame is the state's: it is parked no more. Calls
+                // parked on the stack meanwhile, by invocations nested on it, each unparked as it returned.
+                auto& native = _context->nativeStack();
+                auto const* const innermost = native.parked;
+                ISOLINE_PRECONDITION(innermost == &_parked);
+                native.parked = _parked.outer;
+                // This stack's own nested invocations each gave back what they took: the whole difference is
+                // other stacks', set absolutely, so that a nested call's update is not counted twice.
+                native.foreignCallDepth =
+                    _foreignCallDepth
+                    + (static_cast<int64_t>(_callDepthLeft) - static_cast<int64_t>(state.callDepthLeft));
+                native.foreignStackValues = _foreignStackValues
+                                            + (static_cast<int64_t>(store.chargedStackValues())
+                                               - static_cast<int64_t>(_chargedStackValues));
+            }
+
+          private:
+            platform::IAlternateStack const* _preparedThreads; ///< What a resuming thread must have prepared.
+            std::uintptr_t _thread;                            ///< The thread the call was made on, if asked.
+            runtime::ExecutionContext* _context;               ///< The stack the call was made on.
+            std::uintptr_t _entryStackPointer;
+            std::uintptr_t _faultResume;
+            std::uintptr_t _nativeStackFloor;
+            runtime::ParkedExit _parked;  ///< The exit frame, parked on the stack while the call runs.
+            uint32_t _callDepthLeft;      ///< The store-wide depth left, as the call began.
+            uint64_t _chargedStackValues; ///< The store's charged stack values, as the call began.
+            int64_t _foreignCallDepth;    ///< The stack's foreign depth, as the call began.
+            int64_t _foreignStackValues;  ///< The stack's foreign stack values, as the call began.
+        };
+
         ExecutionState* _state;
         ExecutorRecord* _record;
-        Settles _settles;
+        Settles _declared;        ///< What the stub's row says.
+        Settles _settles;         ///< Whether this call settles: Yes or No, WhenObserved resolved.
+        StackSwitch _stackSwitch; ///< What the stub's row says.
     };
 
     /// What a refused grow returns: -1 as an I64, which translation narrows for a 32-bit memory or table.
@@ -218,6 +385,16 @@ namespace
 
 } // namespace
 
+runtime::Ref decodeReferenceWord(uint64_t word) noexcept
+{
+    return runtime::refOf(word);
+}
+
+uint64_t encodeReferenceWord(runtime::Ref const& ref) noexcept
+{
+    return runtime::wordOf(ref);
+}
+
 void const* entryAddress(StubEntry const& entry) noexcept
 {
     return std::visit([](auto function) { return reinterpret_cast<void const*>(function); }, entry);
@@ -234,23 +411,36 @@ std::span<void const* const> stubEntries() noexcept
     return entries;
 }
 
-void coverHostFunctions(ExecutionState& state, ExecutorRecord& record)
+void coverHostScratch(ExecutionState& state, ExecutorRecord& record)
 {
     auto const& store = *record.store;
+    // Nothing added since the last cover: the scratch covers it already, at the address the state holds.
+    if (record.functionsCovered == store.functionCount() && record.tagsCovered == store.tagCount()
+        && state.hostScratch == record.hostScratch.data()) [[likely]]
+        return;
     auto values = record.hostScratch.size();
     for (auto const address: std::views::iota(record.functionsCovered, store.functionCount()))
     {
         auto const& function = store.function(static_cast<runtime::FuncAddr>(address));
         if (!function.isHost())
             continue;
-        auto const& type = store.type(function.typeId);
-        values = std::max({ values, type.params.size(), type.results.size() });
+        values = std::max<std::size_t>(values, compiler::hostScratchCellsOf(store.type(function.typeId)));
     }
+    // A throw hands its payload to the Throw stub through the scratch too, and the unwinder hands the landing
+    // pad that catches it its payload and then its exnref (P5b D15): every tag's, whichever instance's code
+    // may throw or catch it. The exnref's cell is counted for every tag, not only for those a _ref clause
+    // catches: a clause of any module may catch a tag of any other, so no one module's code tells.
+    for (auto const address: std::views::iota(record.tagsCovered, store.tagCount()))
+        values = std::max<std::size_t>(values,
+                                       compiler::caughtScratchCellsOf(store.type(
+                                           store.tag(static_cast<runtime::TagAddr>(address)).typeId)));
     if (values > record.hostScratch.size())
         record.hostScratch.resize(values);
     record.functionsCovered = store.functionCount();
+    record.tagsCovered = store.tagCount();
     state.hostScratch = record.hostScratch.data();
     state.hostScratchCapacity = static_cast<uint32_t>(record.hostScratch.size());
+    state.typedHostFrame.results = state.hostScratch;
 }
 
 StubResult pollSlow(ExecutionState* state, InstanceContext const* /*context*/, uint64_t site) noexcept
@@ -412,7 +602,7 @@ StubResult tableGrow(ExecutionState* state,
     auto const call = StubCall { *state, RuntimeStub::TableGrow };
     auto const address = itemAt(call.instance(*context).tables, table);
     return StubCall::done(
-        call.store().growTable(address, delta, runtime::referenceOfWord(initial)).value_or(RefusedGrowth));
+        call.store().growTable(address, delta, decodeReferenceWord(initial)).value_or(RefusedGrowth));
 }
 
 StubResult tableFill(ExecutionState* state,
@@ -424,10 +614,10 @@ StubResult tableFill(ExecutionState* state,
 {
     auto const call = StubCall { *state, RuntimeStub::TableFill };
     auto poll = call.granulePoll();
-    return call.finish(runtime::fillItems(tableAt(call, *context, table).elements(),
+    return call.finish(runtime::fillItems(tableAt(call, *context, table).slots(),
                                           destination,
                                           count,
-                                          runtime::referenceOfWord(value),
+                                          call.store().slotOf(decodeReferenceWord(value)),
                                           runtime::TrapCode::OutOfBoundsTableAccess,
                                           poll));
 }
@@ -444,9 +634,9 @@ StubResult tableCopy(ExecutionState* state,
     auto poll = call.granulePoll();
     auto& to = tableAt(call, *context, destinationTable);
     auto const& from = tableAt(call, *context, sourceTable);
-    return call.finish(runtime::copyItems(std::span<runtime::Ref const> { from.elements() },
+    return call.finish(runtime::copyItems(from.slots(),
                                           source,
-                                          to.elements(),
+                                          to.slots(),
                                           destination,
                                           count,
                                           runtime::TrapCode::OutOfBoundsTableAccess,
@@ -463,14 +653,15 @@ StubResult tableInit(ExecutionState* state,
 {
     auto const call = StubCall { *state, RuntimeStub::TableInit };
     auto const& elements = itemAt(call.instance(*context).elements, segment);
-    return call.finish(runtime::copySegment(elements ? std::span<runtime::Ref const> { *elements }
-                                                     : std::span<runtime::Ref const> {},
-                                            source,
-                                            count,
-                                            tableAt(call, *context, table).elements(),
-                                            destination,
-                                            runtime::TrapCode::OutOfBoundsTableAccess,
-                                            call.granulePoll()));
+    return call.finish(runtime::copySegment(
+        elements ? std::span<runtime::Ref const> { *elements } : std::span<runtime::Ref const> {},
+        source,
+        count,
+        tableAt(call, *context, table).slots(),
+        destination,
+        runtime::TrapCode::OutOfBoundsTableAccess,
+        call.granulePoll(),
+        [&call](runtime::Ref const& reference) { return call.store().slotOf(reference); }));
 }
 
 StubResult elementDrop(ExecutionState* state, InstanceContext const* context, uint64_t segment) noexcept
@@ -486,10 +677,10 @@ StubResult tableGet(ExecutionState* state,
                     uint64_t index) noexcept
 {
     auto const call = StubCall { *state, RuntimeStub::TableGet };
-    auto const elements = tableAt(call, *context, table).elements();
-    if (index >= elements.size())
+    auto const slots = tableAt(call, *context, table).slots();
+    if (index >= slots.size())
         return call.pending(runtime::Abrupt { runtime::Trap { runtime::TrapCode::OutOfBoundsTableAccess } });
-    return StubCall::done(runtime::referenceWord(elements[static_cast<std::size_t>(index)]));
+    return StubCall::done(slots[static_cast<std::size_t>(index)].word());
 }
 
 StubResult tableSet(ExecutionState* state,
@@ -499,15 +690,59 @@ StubResult tableSet(ExecutionState* state,
                     uint64_t value) noexcept
 {
     auto const call = StubCall { *state, RuntimeStub::TableSet };
-    auto const elements = tableAt(call, *context, table).elements();
-    if (index >= elements.size())
+    auto const slots = tableAt(call, *context, table).slots();
+    if (index >= slots.size())
         return call.pending(runtime::Abrupt { runtime::Trap { runtime::TrapCode::OutOfBoundsTableAccess } });
-    elements[static_cast<std::size_t>(index)] = runtime::referenceOfWord(value);
+    slots[static_cast<std::size_t>(index)] = call.store().slotOf(decodeReferenceWord(value));
     return StubCall::done();
 }
 
+namespace
+{
+    /// Unwinds @p exception from the exit frame generated code recorded before it called @p call's stub
+    /// (unwind()): Resume where a compiled frame of the invocation catches it, ExecutionState::resume saying
+    /// where; else its Abrupt pending, Thrown where none catches it, as the trap exit takes it out of the
+    /// invocation. Both targets' code takes Resume to its function's resume sequence (P5b Tasks 14 and 15).
+    [[nodiscard]] StubResult unwound(StubCall const& call,
+                                     ExecutionState& state,
+                                     runtime::ExnAddr exception) noexcept
+    {
+        auto& record = call.record();
+        ISOLINE_PRECONDITION(record.codeIndex != nullptr);
+        auto const resumed = unwind(call.store(), *record.gate, state, *record.codeIndex, exception);
+        if (!resumed)
+            return call.pending(resumed.error());
+        state.resume = *resumed;
+        return StubResult { .status = std::to_underlying(StubStatus::Resume), .value = 0 };
+    }
+
+    /// The exit frame of one call of a stub that may unwind (P5b D17), spent once it returns: valid while the
+    /// stub works (its unwinding and the sweeps under it walk from it), zeroed however the stub ends. So no
+    /// later stub call finds this one's pair: code that records no exit (a module compiled without exception
+    /// sites) finds 0, from which a walk has no frame and a host's exception leaves as Thrown, never a pair
+    /// naming a frame that has returned since.
+    class SpentExitFrame
+    {
+      public:
+        explicit SpentExitFrame(ExecutionState& state) noexcept: _state { &state } {}
+        ~SpentExitFrame()
+        {
+            _state->exitFramePointer = 0;
+            _state->exitReturnAddress = 0;
+        }
+        SpentExitFrame(SpentExitFrame const&) = delete;
+        SpentExitFrame(SpentExitFrame&&) = delete;
+        SpentExitFrame& operator=(SpentExitFrame const&) = delete;
+        SpentExitFrame& operator=(SpentExitFrame&&) = delete;
+
+      private:
+        ExecutionState* _state;
+    };
+} // namespace
+
 StubResult callHost(ExecutionState* state, InstanceContext const* context, uint64_t function) noexcept
 {
+    auto const exit = SpentExitFrame { *state };
     auto const call = StubCall { *state, RuntimeStub::CallHost };
     auto& store = call.store();
     // The callee's entry in the reference's order: the FunctionEntry poll, then the host frame
@@ -517,6 +752,10 @@ StubResult callHost(ExecutionState* state, InstanceContext const* context, uint6
     auto const& host = store.function(static_cast<runtime::FuncAddr>(function));
     auto const& type = store.type(host.typeId);
     ISOLINE_INVARIANT(std::max(type.params.size(), type.results.size()) <= state->hostScratchCapacity);
+    auto const& instanceCode = call.record().instanceCode;
+    ISOLINE_INVARIANT(context->moduleInstance < instanceCode.size()
+                      && instanceCode[context->moduleInstance] != nullptr);
+    auto const& callerCode = *instanceCode[context->moduleInstance];
     try
     {
         auto values = InlineCells<runtime::Value> { type.params.size() + type.results.size() };
@@ -526,22 +765,82 @@ StubResult callHost(ExecutionState* state, InstanceContext const* context, uint6
         for (auto const [index, parameter]: core::views::enumerate(type.params))
             arguments[static_cast<std::size_t>(index)] =
                 runtime::decodeValue(scratch[static_cast<std::size_t>(index)], parameter);
-        auto const done = runtime::callHostFunction(
-            store, *call.record().executor, host, context->moduleInstance, arguments, results);
+        auto const done = call.mayYield(callerCode, [&] {
+            return runtime::callHostFunction(
+                store, *call.record().executor, host, context->moduleInstance, arguments, results);
+        });
         if (!done)
+        {
+            // A host's exception unwinds from the dispatched call's site that took the host path (P5b D15).
+            if (auto const* thrown = std::get_if<runtime::Thrown>(&done.error()))
+                return unwound(call, *state, thrown->exception);
             return call.pending(done.error());
-        // The host may have added a wider host function, which generated code may call next.
-        coverHostFunctions(*state, call.record());
+        }
+        // The host may have added a wider host function, which generated code may call next, or a wider tag.
+        coverHostScratch(*state, call.record());
         for (auto const [index, result]: core::views::enumerate(results))
             state->hostScratch[static_cast<std::size_t>(index)] = runtime::encodeValue(result);
     }
     catch (std::bad_alloc const&)
     {
-        // uncovered-begin(host-call-out-of-memory)
         return call.pending(runtime::Abrupt { runtime::Trap { runtime::TrapCode::CallStackExhausted } });
     }
-    // uncovered-end(host-call-out-of-memory)
     return StubCall::done();
+}
+
+runtime::TypedHostResult runTypedContext(runtime::TypedHostFrame* frame,
+                                         uint64_t cost,
+                                         runtime::TypedHostBody body,
+                                         void* data) noexcept
+{
+    // The frame is the execution state's own (ExecutionState::typedHostFrame); the adapter wrote the caller.
+    auto* const state = reinterpret_cast<ExecutionState*>(reinterpret_cast<std::byte*>(frame)
+                                                          - offsetof(ExecutionState, typedHostFrame));
+    auto const* const context = static_cast<InstanceContext const*>(frame->caller);
+    ISOLINE_PRECONDITION(context != nullptr);
+    // CallHost's frame around the call, which the typed one shares: the budget settled while the host runs, a
+    // stack switch below it kept, the exit frame spent however it ends.
+    auto const exit = SpentExitFrame { *state };
+    auto const call = StubCall { *state, RuntimeStub::CallHost };
+    auto const& instanceCode = call.record().instanceCode;
+    ISOLINE_INVARIANT(context->moduleInstance < instanceCode.size()
+                      && instanceCode[context->moduleInstance] != nullptr);
+    auto const done = call.mayYield(*instanceCode[context->moduleInstance], [&] {
+        return runtime::callTypedHost(
+            call.store(), *call.record().executor, context->moduleInstance, cost, body, data);
+    });
+    if (!done)
+    {
+        // A host's exception unwinds from the exit frame the host-call path recorded, as CallHost's does.
+        if (auto const* thrown = std::get_if<runtime::Thrown>(&done.error()))
+        {
+            auto const resumed = unwound(call, *state, thrown->exception);
+            return runtime::TypedHostResult { .status =
+                                                  resumed.status == std::to_underlying(StubStatus::Resume)
+                                                      ? runtime::TypedHostResumed
+                                                      : runtime::TypedHostPending,
+                                              .value = 0 };
+        }
+        std::ignore = call.pending(done.error());
+        return runtime::TypedHostResult { .status = runtime::TypedHostPending, .value = 0 };
+    }
+    // The host may have added a wider host function, which generated code may call next, or a wider tag.
+    coverHostScratch(*state, call.record());
+    return runtime::TypedHostResult { .status = runtime::TypedHostContextReturned, .value = 0 };
+}
+
+StubResult typedHostFailed(ExecutionState* state, InstanceContext const* /*context*/) noexcept
+{
+    auto const call = StubCall { *state, RuntimeStub::TypedHostFailed };
+    ISOLINE_PRECONDITION(call.record().abrupt.has_value());
+    auto const abrupt = *call.record().abrupt;
+    // A leaf takes no HostContext, so no exception of the store is its to throw: a Thrown it names, live or
+    // not, is a HostFailure{ResultMismatch}, as a generic host function's of an exception the store does not
+    // hold is (runtime::checkHostAbrupt()).
+    if (std::holds_alternative<runtime::Thrown>(abrupt))
+        return call.pending(runtime::Abrupt { runtime::HostFailure {
+            .kind = runtime::HostFailureKind::ResultMismatch, .code = 0, .mismatch = std::nullopt } });
+    return call.pending(abrupt);
 }
 
 StubResult floatRound(ExecutionState* state,
@@ -557,6 +856,299 @@ StubResult floatRound(ExecutionState* state,
             numerics::roundToIntegral(runtime::F32 { .bits = static_cast<uint32_t>(bits) }, row.rounding)
                 .bits);
     return StubCall::done(numerics::roundToIntegral(runtime::F64 { .bits = bits }, row.rounding).bits);
+}
+
+namespace
+{
+    /// One fused multiply-add VectorFusedMultiplyAdd computes: the relaxed instruction whose fused choice it
+    /// is.
+    struct FusedMultiplyAddRow
+    {
+        compiler::FusedMultiplyAddOperation operation; ///< The operation; equal to the row's index.
+        binary::Opcode opcode;                         ///< Its relaxed instruction.
+    };
+
+    /// Every VectorFusedMultiplyAdd operation, in compiler::FusedMultiplyAddOperation's order.
+    constexpr auto FusedMultiplyAddTable = std::to_array<FusedMultiplyAddRow>({
+        { compiler::FusedMultiplyAddOperation::F32x4Madd, binary::Opcode::F32x4RelaxedMadd },
+        { compiler::FusedMultiplyAddOperation::F32x4Nmadd, binary::Opcode::F32x4RelaxedNmadd },
+        { compiler::FusedMultiplyAddOperation::F64x2Madd, binary::Opcode::F64x2RelaxedMadd },
+        { compiler::FusedMultiplyAddOperation::F64x2Nmadd, binary::Opcode::F64x2RelaxedNmadd },
+    });
+
+    /// The choice of RelaxedChoiceTable that is fused (R_fmadd = 1): choice 0 of every madd and nmadd.
+    constexpr auto FusedChoice = uint8_t { 0 };
+
+    static_assert(
+        [] {
+            auto index = std::size_t { 0 };
+            for (auto const& row: FusedMultiplyAddTable)
+                if (static_cast<std::size_t>(row.operation) != index++
+                    || numerics::relaxedChoiceRow(row.opcode, FusedChoice).parameter
+                           != numerics::RelaxedParameter::Fmadd
+                    || numerics::relaxedChoiceRow(row.opcode, FusedChoice).parameterValue != 1)
+                    return false;
+            return index == static_cast<std::size_t>(compiler::LastFusedMultiplyAddOperation) + 1;
+        }(),
+        "FusedMultiplyAddTable must hold one row per FusedMultiplyAddOperation, at the index of its "
+        "enumerator, each of a fused choice");
+} // namespace
+
+StubResult vectorFusedMultiplyAdd(ExecutionState* state,
+                                  InstanceContext const* /*context*/,
+                                  uint64_t operation,
+                                  uint64_t a,
+                                  uint64_t b,
+                                  uint64_t c) noexcept
+{
+    auto const call = StubCall { *state, RuntimeStub::VectorFusedMultiplyAdd };
+    ISOLINE_INVARIANT(operation < FusedMultiplyAddTable.size());
+    auto const& row = FusedMultiplyAddTable[static_cast<std::size_t>(operation)];
+    // The half in a vector's low lanes: each lane of a multiply-add is its own, so the zeros above it change
+    // nothing of it.
+    auto const operands = std::to_array<runtime::V128>({ runtime::V128 { .lanes = { a, 0 } },
+                                                         runtime::V128 { .lanes = { b, 0 } },
+                                                         runtime::V128 { .lanes = { c, 0 } } });
+    return StubCall::done(numerics::evaluateRelaxed(row.opcode, FusedChoice, operands).lanes[0]);
+}
+
+StubResult vectorSwizzle(ExecutionState* state,
+                         InstanceContext const* /*context*/,
+                         uint64_t low,
+                         uint64_t high,
+                         uint64_t indices) noexcept
+{
+    auto const call = StubCall { *state, RuntimeStub::VectorSwizzle };
+    // The indices in the low lanes: each result byte is its own index's, so the zeros above change nothing.
+    auto const swizzled = numerics::simdBinaryKernel(binary::Opcode::I8x16Swizzle)(
+        runtime::V128 { .lanes = { low, high } }, runtime::V128 { .lanes = { indices, 0 } });
+    return StubCall::done(swizzled.lanes[0]);
+}
+
+namespace
+{
+    /// memory.atomic.wait32 or wait64 of @p width bytes (atomicWait32(), atomicWait64()), as the interpreters
+    /// run it: the checks, the AtomicWait poll, then the store's wait at the masked address (D9), whose
+    /// compare load the mask keeps inside the memory under a mispredicted check.
+    [[nodiscard]] StubResult atomicWaitOf(ExecutionState& state,
+                                          InstanceContext const& context,
+                                          RuntimeStub stub,
+                                          uint8_t width,
+                                          uint64_t memory,
+                                          uint64_t address,
+                                          uint64_t offset,
+                                          uint64_t expected,
+                                          uint64_t timeout) noexcept
+    {
+        auto const call = StubCall { state, stub };
+        auto& instance = memoryAt(call, context, memory);
+        auto const view = runtime::atomicMemoryOf(instance);
+        auto const effective =
+            runtime::checkAtomicAddress(runtime::AtomicAddressUse::Wait, view, address, offset, width);
+        if (!effective)
+            return call.finish(std::unexpected { effective.error() });
+        // D7 step 2: the AtomicWait poll, a wait's only one, stays on every wait. Its row settles only on an
+        // observed store (Settles::WhenObserved): the poll is all a wait charges, and on an unobserved store
+        // it counts down the lent countdown as generated code's polls do, so the settle and the lend are
+        // dropped.
+        if (auto const polled = call.poll(runtime::PollSite::AtomicWait); !polled)
+            return call.finish(std::unexpected { polled.error() });
+        // The wait's checks trap on an unshared memory before this, so it has a shared one.
+        static_assert(runtime::checksAddress(runtime::AtomicAddressUse::Wait, runtime::AtomicCheck::Sharing),
+                      "memory.atomic.wait checks sharing, so that it never waits on an unshared memory");
+        auto const outcome =
+            call.store().atomicWait(*instance.shared(),
+                                    runtime::maskedAtomicAddress(*effective, view, width),
+                                    runtime::ExpectedValue { .value = expected, .widthBytes = width },
+                                    static_cast<int64_t>(timeout));
+        if (!outcome)
+            return call.finish(std::unexpected { outcome.error() });
+        return StubCall::done(
+            uint64_t { runtime::WaitOutcomeTable[std::to_underlying(*outcome)].resultCode });
+    }
+} // namespace
+
+StubResult atomicWait32(ExecutionState* state,
+                        InstanceContext const* context,
+                        uint64_t memory,
+                        uint64_t address,
+                        uint64_t offset,
+                        uint64_t expected,
+                        uint64_t timeout) noexcept
+{
+    return atomicWaitOf(*state,
+                        *context,
+                        RuntimeStub::AtomicWait32,
+                        sizeof(uint32_t),
+                        memory,
+                        address,
+                        offset,
+                        expected,
+                        timeout);
+}
+
+StubResult atomicWait64(ExecutionState* state,
+                        InstanceContext const* context,
+                        uint64_t memory,
+                        uint64_t address,
+                        uint64_t offset,
+                        uint64_t expected,
+                        uint64_t timeout) noexcept
+{
+    return atomicWaitOf(*state,
+                        *context,
+                        RuntimeStub::AtomicWait64,
+                        sizeof(uint64_t),
+                        memory,
+                        address,
+                        offset,
+                        expected,
+                        timeout);
+}
+
+StubResult atomicNotify(ExecutionState* state,
+                        InstanceContext const* context,
+                        uint64_t memory,
+                        uint64_t address,
+                        uint64_t offset,
+                        uint64_t count) noexcept
+{
+    auto const call = StubCall { *state, RuntimeStub::AtomicNotify };
+    auto& instance = memoryAt(call, *context, memory);
+    auto const view = runtime::atomicMemoryOf(instance);
+    auto const effective = runtime::checkAtomicAddress(
+        runtime::AtomicAddressUse::Notify, view, address, offset, uint32_t { sizeof(uint32_t) });
+    if (!effective)
+        return call.finish(std::unexpected { effective.error() });
+    if (view.sharing != binary::Sharing::Shared)
+        return StubCall::done(0);
+    return StubCall::done(uint64_t { instance.shared()->waiters().notify(
+        runtime::maskedAtomicAddress(*effective, view, sizeof(uint32_t)), static_cast<uint32_t>(count)) });
+}
+
+StubResult sharedMemoryFill(ExecutionState* state,
+                            InstanceContext const* context,
+                            uint64_t memory,
+                            uint64_t destination,
+                            uint64_t value,
+                            uint64_t count) noexcept
+{
+    auto const call = StubCall { *state, RuntimeStub::SharedMemoryFill };
+    auto poll = call.granulePoll();
+    auto const bytes = runtime::bytesNowOf(memoryAt(call, *context, memory));
+    return call.finish(runtime::fillSharedBytes(bytes.data(),
+                                                bytes.size(),
+                                                destination,
+                                                count,
+                                                static_cast<uint8_t>(value),
+                                                runtime::TrapCode::OutOfBoundsMemoryAccess,
+                                                poll));
+}
+
+StubResult sharedMemoryCopy(ExecutionState* state,
+                            InstanceContext const* context,
+                            uint64_t destinationMemory,
+                            uint64_t sourceMemory,
+                            uint64_t destination,
+                            uint64_t source,
+                            uint64_t count) noexcept
+{
+    auto const call = StubCall { *state, RuntimeStub::SharedMemoryCopy };
+    auto poll = call.granulePoll();
+    auto const to = runtime::bytesNowOf(memoryAt(call, *context, destinationMemory));
+    auto const from = runtime::bytesNowOf(memoryAt(call, *context, sourceMemory));
+    return call.finish(runtime::copySharedBytes(from.data(),
+                                                from.size(),
+                                                source,
+                                                to.data(),
+                                                to.size(),
+                                                destination,
+                                                count,
+                                                runtime::TrapCode::OutOfBoundsMemoryAccess,
+                                                poll));
+}
+
+uint64_t sharedMemoryCopyStored(ExecutionState* state, InstanceContext const* context) noexcept
+{
+    auto const& operands = state->stubOperands;
+    return sharedMemoryCopy(state, context, operands[0], operands[1], operands[2], operands[3], operands[4])
+        .status;
+}
+
+uint64_t memoryFillStored(ExecutionState* state, InstanceContext const* context) noexcept
+{
+    auto const& operands = state->stubOperands;
+    return memoryFill(state, context, operands[0], operands[1], operands[2], operands[3]).status;
+}
+
+uint64_t sharedMemoryFillStored(ExecutionState* state, InstanceContext const* context) noexcept
+{
+    auto const& operands = state->stubOperands;
+    return sharedMemoryFill(state, context, operands[0], operands[1], operands[2], operands[3]).status;
+}
+
+StubResult sharedMemoryInit(ExecutionState* state,
+                            InstanceContext const* context,
+                            uint64_t segment,
+                            uint64_t memory,
+                            uint64_t destination,
+                            uint64_t source,
+                            uint64_t count) noexcept
+{
+    auto const call = StubCall { *state, RuntimeStub::SharedMemoryInit };
+    auto const& data = itemAt(call.instance(*context).data, segment);
+    auto const bytes = runtime::bytesNowOf(memoryAt(call, *context, memory));
+    return call.finish(runtime::copySegmentToShared(data.value_or(std::span<std::byte const> {}),
+                                                    source,
+                                                    count,
+                                                    bytes.data(),
+                                                    bytes.size(),
+                                                    destination,
+                                                    runtime::TrapCode::OutOfBoundsMemoryAccess,
+                                                    call.granulePoll()));
+}
+
+StubResult throwException(ExecutionState* state, InstanceContext const* context, uint64_t tag) noexcept
+{
+    auto const exit = SpentExitFrame { *state };
+    auto const call = StubCall { *state, RuntimeStub::Throw };
+    auto& store = call.store();
+    auto const address = context->tags[tag];
+    auto const& params = store.type(store.tag(address).typeId).params;
+    ISOLINE_INVARIANT(params.size() <= state->hostScratchCapacity);
+    try
+    {
+        auto payload = std::vector<runtime::Value> {};
+        payload.reserve(params.size());
+        auto const scratch = std::span { state->hostScratch, state->hostScratchCapacity };
+        for (auto const [index, parameter]: core::views::enumerate(params))
+            payload.push_back(runtime::decodeValue(scratch[static_cast<std::size_t>(index)], parameter));
+        auto const exception = store.addException(address, std::move(payload));
+        if (!exception)
+            return call.pending(runtime::Abrupt { exception.error() });
+        return unwound(call, *state, *exception);
+    }
+    catch (std::bad_alloc const&)
+    {
+        // The payload's values, or the arena's slot, refused: a resource exhausted, as CallHost's refusal is.
+        return call.pending(runtime::Abrupt { runtime::Trap { runtime::TrapCode::CallStackExhausted } });
+    }
+}
+
+StubResult throwReference(ExecutionState* state,
+                          InstanceContext const* /*context*/,
+                          uint64_t reference) noexcept
+{
+    auto const exit = SpentExitFrame { *state };
+    auto const call = StubCall { *state, RuntimeStub::ThrowReference };
+    auto const ref = decodeReferenceWord(reference);
+    if (ref.kind == runtime::RefKind::Null)
+        return call.pending(runtime::Abrupt { runtime::Trap { runtime::TrapCode::NullExceptionReference } });
+    // Validation typed it an exnref, and every exnref from a host is checked: its address is an exception's,
+    // and a live one, as every root that holds it is one a sweep reads (compiled frames' through
+    // CompiledRoots).
+    ISOLINE_INVARIANT(call.store().isLiveException(ref.address));
+    return unwound(call, *state, ref.address);
 }
 
 } // namespace isoline::execution

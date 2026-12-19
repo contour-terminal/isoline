@@ -2,6 +2,7 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -12,7 +13,7 @@
 
 #include <isoline/meta/EnumRows.hpp>
 
-// The command lines of the seven fuzz tools: what each one does, what it takes, and its usage text, as one
+// The command lines of the eight fuzz tools: what each one does, what it takes, and its usage text, as one
 // table that both the parsers and the help read. docs/fuzzing.md is the guide they point at.
 namespace isoline::fuzz
 {
@@ -25,6 +26,7 @@ enum class FuzzTool : uint8_t
     TextFuzzer,         ///< isoline_text_fuzzer.
     CompileFuzzer,      ///< isoline_compile_fuzzer.
     DisassemblerFuzzer, ///< isoline_disassembler_fuzzer.
+    ThreadsFuzzer,      ///< isoline_threads_fuzzer.
     ModuleWriter,       ///< isoline-fuzz-module.
     SeedWriter,         ///< isoline-fuzz-seeds.
 };
@@ -78,19 +80,27 @@ static_assert(meta::firstMisplacedRow<LastFuzzToolOption>(FuzzToolOptions, &Fuzz
                   == meta::NoMisplacedRow,
               "FuzzToolOptions must hold one row per FuzzToolOption, at the index of its enumerator");
 
+/// Whether a command line must give an operand.
+enum class OperandPresence : uint8_t
+{
+    Required, ///< It must be given.
+    Optional, ///< It may be left out, and with it every operand after it: optional operands come last.
+};
+
 /// One operand of a tool's command line.
 struct FuzzToolOperand
 {
-    std::string_view placeholder; ///< What it is called in the usage text.
-    std::string_view help;        ///< What it is.
+    std::string_view placeholder;                         ///< What it is called in the usage text.
+    std::string_view help;                                ///< What it is.
+    OperandPresence presence = OperandPresence::Required; ///< Whether it must be given.
 };
 
 /// How many operands a tool takes.
 enum class OperandCount : uint8_t
 {
-    Exactly,      ///< One per FuzzToolRow::operands row.
-    AtLeast,      ///< One or more of the last row, after one of each before it.
-    LastOptional, ///< One per row, but the last row's, which may be left out.
+    Exactly,          ///< One per FuzzToolRow::operands row.
+    AtLeast,          ///< One or more of the last row, after one of each before it.
+    TrailingOptional, ///< One per row, but the Optional rows', which may be left out from the last on.
 };
 
 /// The replay main's operand: every fuzz target's, outside libFuzzer.
@@ -106,7 +116,12 @@ inline constexpr auto ModuleWriterOperands = std::to_array<FuzzToolOperand>({
     { .placeholder = "DIRECTORY",
       .help = "Where <seed>.wasm is written: tests/differential/regressions for a regression." },
     { .placeholder = "LANE",
-      .help = "The lane whose module to write, deterministic or production; deterministic when left out." },
+      .help = "The lane whose module to write, deterministic or production; deterministic when left out.",
+      .presence = OperandPresence::Optional },
+    { .placeholder = "ENGINES",
+      .help = "The engine set whose module to write, explicit or guard-pages (the guard-page fuzzer's); "
+              "explicit when left out.",
+      .presence = OperandPresence::Optional },
 });
 
 /// isoline-fuzz-seeds's operands.
@@ -116,6 +131,12 @@ inline constexpr auto SeedWriterOperands = std::to_array<FuzzToolOperand>({
     { .placeholder = "MAX_LEN",
       .help = "The target's -max_len in bytes (262144 for both): a longer seed is an error, not written." },
 });
+
+/// The -timeout every documented command line gives libFuzzer, unless a target's row gives its own
+/// (FuzzToolRow::libFuzzerTimeout): the usage text's, and CI's (fuzz.yml). A target that runs an engine or a
+/// process under a deadline of its own keeps that deadline below its -timeout, so that a hang is a divergence
+/// naming what hung, not libFuzzer's anonymous timeout.
+inline constexpr auto DocumentedLibFuzzerTimeout = std::chrono::seconds { 10 };
 
 /// One fuzz tool: what it does and what it takes, which its usage text says.
 struct FuzzToolRow
@@ -130,6 +151,8 @@ struct FuzzToolRow
     std::size_t maxLength;        ///< A fuzz target's -max_len in bytes, as CI runs it; 0 for a writer.
     std::string_view seeds;       ///< How a fuzz target's generated seeds are written, or empty.
     std::string_view environment; ///< The environment it reads, or empty.
+    /// A fuzz target's -timeout, as its usage text and CI give it.
+    std::chrono::seconds libFuzzerTimeout = DocumentedLibFuzzerTimeout;
 };
 
 /// Every fuzz tool. Adding one is adding a row, and its executable in tests/fuzz/CMakeLists.txt.
@@ -140,7 +163,10 @@ inline constexpr auto FuzzTools = std::to_array<FuzzToolRow>({
       .summary =
           "Generates a valid module from each input and runs it on every engine of the build, comparing "
           "every observable (results, traps, memory, globals, tables) against the reference "
-          "interpreter. A difference is a finding: it prints the divergence and stops.",
+          "interpreter. A difference is a finding: it prints the divergence and stops. A fuzz-table row's "
+          "-isoline_participants=, -isoline_lane= and -isoline_features= narrow the engines, the lane and "
+          "the "
+          "modules (tests/fuzz/targets.txt).",
       .operands = ReplayOperands,
       .operandCount = OperandCount::AtLeast,
       .inputs = "differential",
@@ -198,6 +224,24 @@ inline constexpr auto FuzzTools = std::to_array<FuzzToolRow>({
       .maxLength = 4096,
       .seeds = "",
       .environment = "" },
+    { .tool = FuzzTool::ThreadsFuzzer,
+      .kind = FuzzToolKind::Fuzzer,
+      .name = "isoline_threads_fuzzer",
+      .summary =
+          "Generates a threads program from each input (agents sharing one memory) and runs it on every "
+          "engine of the build in each threads lane: T1 under the interleaving scheduler, every value "
+          "exactly; T2 race-free on real threads, what no schedule changes; T2s one agent, exactly. A "
+          "difference is a finding: it prints the divergence and stops.",
+      .operands = ReplayOperands,
+      .operandCount = OperandCount::AtLeast,
+      .inputs = "threads",
+      .maxLength = 4096,
+      .seeds = "",
+      .environment =
+          "ISOLINE_FUZZ_LANE=t1|t2|t2s runs that one lane; unset, every lane. ISOLINE_WASMTIME and "
+          "ISOLINE_WASMTIME_THREADS_RUNNER add Wasmtime to T2s and T2.",
+      // Room for a Wasmtime run killed at its deadline and its rerun at four times that (OracleRecovery).
+      .libFuzzerTimeout = std::chrono::seconds { 30 } },
     { .tool = FuzzTool::ModuleWriter,
       .kind = FuzzToolKind::Writer,
       .name = "isoline-fuzz-module",
@@ -205,7 +249,7 @@ inline constexpr auto FuzzTools = std::to_array<FuzzToolRow>({
                  "of a differential regression, which isoline-differential-replay replays with that seed. "
                  "Prints the path written. Never overwrites a file.",
       .operands = ModuleWriterOperands,
-      .operandCount = OperandCount::LastOptional,
+      .operandCount = OperandCount::TrailingOptional,
       .inputs = "",
       .maxLength = 0,
       .seeds = "",

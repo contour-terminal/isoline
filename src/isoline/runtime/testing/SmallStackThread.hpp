@@ -7,8 +7,10 @@
 #include <functional>
 
 /// A thread of a chosen stack size, for tests that bound how deep the engine nests on the host stack: host
-/// re-entries nest an invocation each, and must fit a small thread. The platform's half is CMake-selected
-/// (SmallStackThreadPosix.cpp, SmallStackThreadWindows.cpp). Tests only.
+/// re-entries nest an invocation each, and must fit a small thread. The spec harness runs a script's threads
+/// on it too (tests/spec/ScriptRunner.cpp), so that each holds the build's nesting bound. The platform's half
+/// is CMake-selected (SmallStackThreadPosix.cpp, SmallStackThreadWindows.cpp), in the
+/// isoline_small_stack_thread library. Tests only.
 namespace isoline::runtime::testing
 {
 

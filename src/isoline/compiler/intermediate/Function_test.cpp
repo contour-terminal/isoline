@@ -13,6 +13,8 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/Features.hpp>
+#include <isoline/binary/MemoryAccess.hpp>
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
@@ -21,6 +23,7 @@
 #include <isoline/compiler/intermediate/Interruption.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/intermediate/Printer.hpp>
+#include <isoline/compiler/intermediate/SimdOperations.hpp>
 #include <isoline/compiler/intermediate/Verifier.hpp>
 #include <isoline/compiler/intermediate/testing/FixedInterruption.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
@@ -65,7 +68,8 @@ OperandType operandTypeOf(isoline::binary::ValueKind kind)
         case ValueKind::I64: return OperandType::I64;
         case ValueKind::F32: return OperandType::F32;
         case ValueKind::F64: return OperandType::F64;
-        default: FAIL("no scalar kind"); return OperandType::Any;
+        case ValueKind::V128: return OperandType::V128;
+        default: FAIL("no numeric kind"); return OperandType::Any;
     }
 }
 
@@ -79,7 +83,8 @@ ResultRule resultRuleOf(isoline::binary::ValueKind kind)
         case ValueKind::I64: return ResultRule::I64;
         case ValueKind::F32: return ResultRule::F32;
         case ValueKind::F64: return ResultRule::F64;
-        default: FAIL("no scalar kind"); return ResultRule::None;
+        case ValueKind::V128: return ResultRule::V128;
+        default: FAIL("no numeric kind"); return ResultRule::None;
     }
 }
 
@@ -145,10 +150,17 @@ TEST_CASE("Function.operationTableIsComplete")
         auto const fixedType = std::ranges::count(schema.fixed, ImmediateField::Type);
         CHECK((row.result == ResultRule::FromImmediate) == (fixedType == 1));
         CHECK(std::ranges::count(schema.repeated, ImmediateField::Type) == 0);
-        // Any number of results only for what takes any number of operands.
-        if (row.result == ResultRule::Multiple)
-            CHECK(operands.tail == OperandTail::Variadic);
-        // A terminator defines nothing; an operation with targets is a terminator whose operands go on.
+        // Any number of results only for what takes any number of operands, or for a WebAssembly instruction
+        // of a fixed list that pushes more than one: wide arithmetic's two halves.
+        if (row.result == ResultRule::Multiple && operands.tail != OperandTail::Variadic)
+        {
+            auto const instruction =
+                std::ranges::find(isoline::binary::OpcodeTable, row.text, &isoline::binary::OpcodeInfo::text);
+            REQUIRE(instruction != isoline::binary::OpcodeTable.end());
+            CHECK(isoline::binary::signatureInfo(instruction->signature).resultCount > 1);
+        }
+        // A terminator defines nothing; an operation with targets is a terminator, whose targets' arguments
+        // are its last operands: variadic, but for a safepoint's, which holds its count of roots before them.
         if (isTerminator(row.operation))
             CHECK(row.result == ResultRule::None);
         auto const targets = std::ranges::count(schema.fixed, ImmediateField::Target)
@@ -156,7 +168,8 @@ TEST_CASE("Function.operationTableIsComplete")
         if (targets != 0)
         {
             CHECK(isTerminator(row.operation));
-            CHECK(operands.tail == OperandTail::Variadic);
+            auto const isSafepoint = std::ranges::contains(schema.fixed, ImmediateField::Roots);
+            CHECK((operands.tail == OperandTail::Variadic || isSafepoint));
         }
         // SameAsOperand0 operand types refer back to a first operand of their own.
         for (auto const position: std::views::iota(std::size_t { 0 }, std::size_t { operands.count }))
@@ -175,14 +188,19 @@ TEST_CASE("Function.operationTableIsComplete")
                     CHECK(fields[index + 1] == ImmediateField::ArgumentCount);
                 }
 
-    // One row per scalar numeric WebAssembly instruction the compiler compiles, named as the text format
+    // One row per scalar numeric WebAssembly instruction the compiler compiles (staged ones included: wide
+    // arithmetic compiles on both targets before its row is offered), named as the text format
     // names it, with the instruction's operand and result types; the trapping ones, and only they, MayTrap.
     auto numeric = std::size_t { 0 };
     for (auto const& info: isoline::binary::OpcodeTable)
     {
         using isoline::binary::OpcodeSignature;
+        // A vector instruction with an immediate (a lane's extract or replace) is one of the hand-written
+        // forms of SimdOperations.hpp's vectorFormOf(), which no generated row spells.
         if (info.signature == OpcodeSignature::Special || info.signature == OpcodeSignature::None
-            || !isoline::compiler::compiledFeatures().includes(info.required))
+            || !isoline::compiler::moduleFeatures().includes(info.required)
+            || (isoline::compiler::intermediate::isVectorInstruction(info)
+                && info.immediate != isoline::binary::ImmediateKind::None))
             continue;
         INFO(info.text);
         ++numeric;
@@ -195,15 +213,19 @@ TEST_CASE("Function.operationTableIsComplete")
         REQUIRE(operands.count == signature.paramCount);
         for (auto const position: std::views::iota(std::size_t { 0 }, std::size_t { operands.count }))
             CHECK(operands.types[position] == operandTypeOf(signature.params[position]));
-        REQUIRE(signature.resultCount == 1);
-        CHECK(found->result == resultRuleOf(signature.results[0]));
+        if (signature.resultCount == 1)
+            CHECK(found->result == resultRuleOf(signature.results[0]));
+        else
+            CHECK(found->result == ResultRule::Multiple); // wide arithmetic's halves, typed by the signature
         auto const text = std::string_view { info.text };
         auto const traps = text.contains(".div_") || text.contains(".rem_")
                            || (text.contains(".trunc_f") && !text.contains("_sat_"));
         CHECK((found->effect == Effect::MayTrap) == traps);
         CHECK((found->effect == Effect::Pure) == !traps);
     }
-    CHECK(numeric == 140);
+    // 144 scalar ones, SIMD's 198 without an immediate and relaxed SIMD's 20, staged on arm64 since P5b Tasks
+    // 25 and 26.
+    CHECK(numeric == 144 + 198 + 20);
 }
 
 TEST_CASE("Function.buildsBlockParameters")
@@ -312,7 +334,11 @@ TEST_CASE("Function.printsEveryFormOfInstruction")
              "  switch v5, b1(), b1()\n"
              "b1():\n"
              "  trap [trap=0]\n");
-    function.remove(function.block(entry).instructions[2]);
+    // A type immediate past the type table, as only a malformed instruction holds, prints as its number.
+    auto const load = function.block(entry).instructions[2];
+    builder.replaceImmediates(load, std::array { immediate(0), immediate(1), immediate(1), immediate(999) });
+    CHECK(print(function).contains("  v4 = load v3 [memory=0, size=1, extension=1, type=999]\n"));
+    function.remove(load);
     CHECK(print(function).contains("  removed\n"));
 }
 
@@ -507,6 +533,31 @@ TEST_CASE("Function.parameterGrowthDoublesTheRoom")
     CHECK(growths == std::vector<uint64_t> { 4, 0, 0, 0, 8, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 32 });
 }
 
+TEST_CASE("Function.reserveParametersSizesTheRunOnce")
+{
+    // A block's run sized by reserveParameters() takes exactly the count reserved, and the parameters
+    // added within it append nothing more; one past it grows the run by doubling again. Reserving none
+    // appends nothing.
+    auto arena = Arena {};
+    auto function = Function { arena.memory };
+    auto builder = Builder { function };
+    auto const block = builder.createBlock();
+    auto const empty = builder.createBlock();
+    builder.reserveParameters(empty, 0);
+    CHECK(function.operandPoolSize() == 0);
+    constexpr auto Count = uint64_t { 1'025 };
+    builder.reserveParameters(block, Count);
+    CHECK(function.operandPoolSize() == Count);
+    for ([[maybe_unused]] auto const index: std::views::iota(uint64_t { 0 }, Count))
+    {
+        CHECK(function.parameterGrowth(block) == 0);
+        std::ignore = builder.addParameter(block, Type::I32);
+    }
+    CHECK(function.operandPoolSize() == Count);
+    CHECK(function.block(block).parameters.count == Count);
+    CHECK(function.parameterGrowth(block) == 2 * Count);
+}
+
 TEST_CASE("Function.moveAssignmentWithinItsArena")
 {
     auto arena = Arena {};
@@ -551,6 +602,75 @@ TEST_CASE("Function.schemaTypeColumnsMatchTheirFields")
         CHECK((schema.width != AccessWidth::OfType || hasType));
         CHECK((schema.width != AccessWidth::OfValue || !hasType));
     }
+}
+
+TEST_CASE("Function.everySimdOpcodeHasOneOperation")
+{
+    // Every instruction of SIMD and of relaxed SIMD has one operation (P5b Task 18). One without an immediate
+    // has the row SimdOperations.def generated for it: the only row of its text, Pure, with its instruction's
+    // operand and result types. One with an immediate has the hand-written row of its form: v128.const,
+    // i8x16.shuffle, a lane's extract or replace, a vector load, a lane's load or store, or v128.store, which
+    // is a store of a V128 value.
+    using isoline::binary::ImmediateKind;
+    using isoline::compiler::intermediate::ImmediateSchema;
+    using isoline::compiler::intermediate::OperationRow;
+    using isoline::compiler::intermediate::vectorOperationOf;
+    /// The row of the form of an instruction with an immediate, as the instruction's own row says it.
+    auto const formOf = [](isoline::binary::OpcodeInfo const& info) {
+        switch (info.immediate)
+        {
+            case ImmediateKind::V128Const: return Operation::V128Const;
+            case ImmediateKind::Shuffle: return Operation::Shuffle;
+            case ImmediateKind::LaneIndex:
+                return isoline::binary::signatureInfo(info.signature).resultKinds().front()
+                               == isoline::binary::ValueKind::V128
+                           ? Operation::ReplaceLane
+                           : Operation::ExtractLane;
+            default: break;
+        }
+        auto const* access = isoline::binary::memoryAccessOf(info.opcode);
+        REQUIRE(access != nullptr);
+        auto const lane = access->shape == isoline::binary::VectorShape::Lane;
+        if (access->access == isoline::binary::MemoryAccessKind::Store)
+            return lane ? Operation::StoreLane : Operation::Store;
+        return lane ? Operation::LoadLane : Operation::LoadVector;
+    };
+    auto instructions = std::size_t { 0 };
+    auto generated = std::size_t { 0 };
+    for (auto const& info: isoline::binary::OpcodeTable)
+    {
+        if (info.proposal != isoline::Feature::Simd && info.proposal != isoline::Feature::RelaxedSimd)
+        {
+            CHECK_FALSE(vectorOperationOf(info.opcode).has_value());
+            continue;
+        }
+        INFO(info.text);
+        ++instructions;
+        auto const operation = vectorOperationOf(info.opcode);
+        REQUIRE(operation.has_value());
+        if (info.immediate != ImmediateKind::None)
+        {
+            CHECK(*operation == formOf(info));
+            continue;
+        }
+        ++generated;
+        CHECK(std::ranges::count(OperationTable, info.text, &OperationRow::text) == 1);
+        auto const& row = OperationTable[std::to_underlying(*operation)];
+        CHECK(row.text == info.text);
+        CHECK(row.effect == Effect::Pure);
+        CHECK(row.immediates == ImmediateSchema::None);
+        auto const& signature = isoline::binary::signatureInfo(info.signature);
+        auto const& operands = operandSignatureRow(row.operands);
+        CHECK(operands.tail == OperandTail::Fixed);
+        REQUIRE(operands.count == signature.paramCount);
+        for (auto const position: std::views::iota(std::size_t { 0 }, std::size_t { operands.count }))
+            CHECK(operands.types[position] == operandTypeOf(signature.params[position]));
+        REQUIRE(signature.resultCount == 1);
+        CHECK(row.result == resultRuleOf(signature.results[0]));
+    }
+    // SIMD's 236 and relaxed SIMD's 20; of them 218 take no immediate.
+    CHECK(instructions == 256);
+    CHECK(generated == 218);
 }
 
 TEST_CASE("Function.terminatorOfAnOpenBlock")
@@ -680,6 +800,20 @@ TEST_CASE("Contract.Function.removeBlocksLeavesNoEdgeIntoThem", "[.contract]")
     auto blocks = TwoBlocks {};
     blocks.function.removeBlocks(std::array { blocks.other });
     FAIL("SURVIVED: a removed block a kept one branches to");
+}
+
+TEST_CASE("Contract.Builder.reserveParametersOnce", "[.contract]")
+{
+    // A block's parameter run is sized once, before its first parameter: a second reservation would
+    // leave the first's room unused.
+    isoline::runtime::testing::endAtContractViolation();
+    std::pmr::monotonic_buffer_resource memory;
+    auto function = Function { memory };
+    auto builder = Builder { function };
+    auto const block = builder.createBlock();
+    builder.reserveParameters(block, 2);
+    builder.reserveParameters(block, 2);
+    FAIL("SURVIVED: a parameter run reserved twice");
 }
 
 TEST_CASE("Function.removeBlocksKeepsAnUnterminatedBlock")

@@ -30,8 +30,8 @@ auto imports = Imports {};
 auto const i32 = ValueType { .kind = ValueKind::I32 };
 imports.define("env", "log", FuncType { .params = { i32 }, .results = {} }, makeHostFunction(log));
 auto const instance = store.instantiate(*module, imports);  // std::expected<Instance, InstantiateError>
-auto results = std::array<Value, 1> {};
-auto const called = instance->call(*instance->function("run"), args, results);
+auto const run = instance->typed<int32_t(int32_t)>("run");  // std::expected<TypedCall<...>, TypedCallError>
+auto const result = run->call(store, 42);                   // std::expected<int32_t, CallError>
 ```
 
 1. **`Engine`** holds an `EngineConfig`, and the memory its lowered code comes from: the features modules
@@ -44,23 +44,39 @@ auto const called = instance->call(*instance->function("run"), args, results);
    `ExecutionEngine::Reference` runs the reference interpreter instead. The interpreter's code is
    allocated from `EngineConfig::loweringMemory`, a `std::shared_ptr<std::pmr::memory_resource>` (the
    global heap when null), which the code keeps alive for as long as any module or instance holds it.
-   `ExecutionEngine::Compiled` compiles modules to native code on hosts with a backend (x86-64; elsewhere
-   every load is refused `EngineUnavailable{NoBackendForHost}`). Its features must lie within
+   `ExecutionEngine::Compiled` compiles modules to native code on hosts with a backend (x86-64 and arm64;
+   elsewhere every load is refused `EngineUnavailable{NoBackendForHost}`) whose build pins the
+   floating-point control register (*Floating point*, below; a build that cannot, MSVC on arm64, is refused
+   `EngineUnavailable{FloatEnvironmentUnpinned}`). A universal macOS build, compiled for several architectures
+   at once, names no host architecture, so it is refused `NoBackendForHost` before its float row is asked
+   about. Its features must lie within
    `compiledFeatures()` (checked), and it needs `EngineConfig::cpuFeatures`, the CPU features its code may
    use, which the embedder names and a load checks against the running CPU (`cpuProbe`, CPUID by default):
    none given is `EngineUnavailable{CpuFeaturesNotGiven}`, one the CPU lacks `MissingCpuFeatures`. A load
    compiles within `LoadLimits::maxCompileBytes` and the caps of `EngineConfig::compile`
    (`CompileRefused` past one), and seals the code once through `EngineConfig::codeMemory` (mapped pages
    by default; `CodeMemoryRefused` when the system refuses them). `spectre` clamps checked addresses
-   (on by default), and `nativeStackBytes` is the native stack an outermost invocation may take (under
-   *Deterministic mode*).
+   (on by default), `speculationBarrier` follows each clamp with arm64's `csdb` (off by default:
+   [the ruling](design/rulings/p5b/2026-12-12-arm64-clamp-without-csdb.md)), `rowContextEntry` says
+   whether a call through a dispatch row keeps the context across a same-instance call (`SameInstanceKept`, the
+   default) or loads the callee's always (`AlwaysLoaded`:
+   [the ruling](design/rulings/p5b/2026-12-17-same-instance-context-kept-by-default.md)). **A host that runs
+   untrusted code in several instances of one process sets `speculationBarrier` to
+   `SpeculationBarrier::AfterClamp`,** on x86-64 as on arm64: it overrides `rowContextEntry`, so that no
+   mispredicted call runs one instance's code with another's context. `nativeStackBytes` is the native stack an
+   outermost invocation may take (under *Deterministic mode*).
 2. **`Module`** is what `Engine::load()` makes of a module's bytes: decoded, validated, described
    (`imports()`, `exports()`) and, by the interpreter, lowered once, or by the compiled engine compiled and
    sealed once (`code()`), never linked. Every store that instantiates it runs that one code. A module
    loads whatever it imports. It carries the engine's `EngineIdentity` (engine, mode, features, the
-   dispatch of an interpreter's code, and a compiled engine's CPU features, Spectre guard and compile
-   limits), and only a store of an engine of the same identity instantiates it (`EngineMismatch`
-   otherwise): two reference engines that differ only in `EngineConfig::dispatch` share their modules.
+   dispatch of an interpreter's code, and a compiled engine's target (architecture, ABI and CPU features),
+   Spectre guard, compile limits and guard-page layout), and only a store of an engine of the same identity
+   instantiates it (`EngineMismatch` otherwise): two reference engines that differ only in
+   `EngineConfig::dispatch` share their modules. `identityOf()` (`isoline/api/IdentityOf.hpp`) is the one
+   computation of it, which `EngineConfig::identity()` calls too: an embedder that never constructs an engine
+   links `isoline::identity`, a standard-library-only library, and computes the same identity from its own
+   settings, `hostTarget()` (the host's architecture and ABI, with the CPU features of its
+   `HostCpuFeatureProbe`) and `runtime::layoutOf(hostLayoutRow(), ...)`, sized by its `HostPageSizeProbe`.
 3. **`Store`** is where instances live, with their memories, tables, globals, tags and host functions,
    under one `StoreLimits`: its engine's, or its own (`StoreOptions`, under *Limits*). Every limit caps
    the whole store, all its instances together.
@@ -133,12 +149,22 @@ hardware choices), as the compiler will; an embedder that needs bit-identical re
   store runs.
 - A host function implementation defined in an `Imports` that several stores use is called on each of
   their threads at once, so it must be thread-safe.
+- A `SharedMemory` (see *Shared memories*) belongs to no store: any thread may use it at any time, while
+  the stores that import it run.
 - A thread calls `Engine::prepareThread()` before its first call into guest code and keeps the
   `ThreadPreparation` token while it runs any. Interpreters need nothing of a thread: their token holds
   nothing and the call cannot fail. Tokens nest: a thread may hold any number at once, of one engine
   and of several, destroyed in any order, and stays prepared while any of them lives; a compiling
   engine releases a resource only when the last token needing it goes. Destroy a token on the thread it
   prepared, after that thread's last call into guest code.
+- `maxNestedInvocations` bounds the host-to-guest nesting on one stack; on a fiber (P12) each fiber has its
+  own count, while `maxCallDepth` and `maxStackValues` count the frames of every stack, suspended ones
+  included. A fiber's nesting is also fitted to its host reserve: in `Production` to what the reserve holds,
+  `(reserve − base) / bytesPerHop` hops, where `bytesPerHop` and `base` are the build's measured hop cost
+  (`Calls.stackPerHop`, `Typed.stackPerDirectReentryHop`) times 2; in `Deterministic` it is never fitted, so
+  that every host nests alike, and the fiber's host part grows to hold the limit instead. A fiber suspended in
+  a host function may be resumed on another thread, which must be prepared (`Engine::prepareThread()`) as
+  for any call.
 
 ## Lifetimes
 
@@ -186,10 +212,16 @@ The store allocates every linear memory through the `IMemoryAllocator` it was gi
 embedder places guest memory in storage of its own.
 
 - `MemoryRequest` names the memory's type, its `initialBytes`, the `maximumBytes` it may grow to (its
-  maximum, capped by its address type's reach and by `StoreLimits::maxMemoryBytes`, in whole pages) and
-  the `requiredGuardBytes` the engine's code needs past the end (`Engine::requiredGuardBytes()`, 0 for
-  the interpreters, which check every access). A memory whose `guardBytes()` is smaller is refused with
-  `Refusal::Guard`; the guard must hold after every grow, as long as the memory lives.
+  maximum, capped by its address type's reach and by `StoreLimits::maxMemoryBytes`, in whole pages), and
+  what the memory's code relies on: the `requiredGuardBytes` of inaccessible guard past the end, and the
+  `requiredReachBytes` from the memory's base that `bytes().size() + guardBytes()` must reach. Both are
+  `runtime::memoryRequirementsFor()` of the memory's type under the store's guard-page layout
+  (`StoreServices::guardPageLayout`; none in explicit mode, the default of every engine, which needs
+  neither): `{0, 0}` for memory64 and custom page sizes, which stay explicitly checked; the layout's guard
+  where the index is checked and the offset folded; and the guard plus a reach of the reservation and the
+  guard where every check is elided (the Wasmtime-parity layout of a 4 GiB reservation). A memory that
+  provides less is refused with `Refusal::Guard`; the guard must hold after every grow, as long as the
+  memory lives.
 - A memory of `size` bytes must keep `MaxAccessWidth − min(size, MaxAccessWidth)` bytes past its end
   (`requiredTailBytesOf()`), readable (`ILinearMemory::tailBytes()`: storage the memory owns, never the guest's or
   another object's) or guarded (`guardBytes()`), together, whatever its page size: a memory of no pages needs
@@ -221,6 +253,89 @@ embedder places guest memory in storage of its own.
   `AllocationFailure { Memory, Embedder }`. Such an embedder gives each store its own allocator, or one
   that can provide several memories.
 
+## Bounds checks: explicit or guard pages
+
+The compiled engine checks every memory access explicitly unless the embedder asks otherwise: explicit mode
+is the default on every platform, installs no signal handler and needs nothing of a thread. Guard pages are
+opt-in (`EngineConfig::guardPages`, a `GuardPageMode`): every linear memory is reserved with an inaccessible
+guard past it, the code leaves the checks the layout covers to the guard, and a fault in the guard becomes the
+trap the check would have raised. Interpreters always check explicitly, and an interpreter engine given a
+`GuardPageMode` is a contract failure. A guard-mode engine on a host whose backend generates no guard-page code
+is refused before any compile, `EngineUnavailable{GuardPagesWithheld}` (every backend offers it today).
+
+**Choosing.** Take explicit checks under sanitizers (ASan, TSan, coverage tools that intercept faults),
+where signal handlers are forbidden, in a process that cannot reserve gigabytes of address space, and
+wherever a fault handler would fight the host's own (crash reporters, below). Take guard pages for speed:
+they remove the per-access compare and branch (`docs/performance.md` measures both). The trap and the
+result are the same in both modes; the spec suite runs in both (`docs/conformance.md`).
+
+**Turning them on.**
+
+```cpp
+using namespace isoline::api; // every name below is isoline::api's, so `import isoline;` reaches them too
+auto handler = FaultHandler::install(FaultHandlerConfig {}, systemFaultInterception()).value();
+auto config = EngineConfig {};
+config.engine = ExecutionEngine::Compiled;
+config.cpuFeatures = /* the features the code may use */;
+config.guardPages = GuardPageMode {
+    .layout = layoutOf(LayoutRow::WasmtimeParity, maxMemoryBytes, SystemVirtualMemory {}.pageSize()),
+    .faultHandler = handler,
+};
+auto engine = Engine { config };
+```
+
+- **One handler per process.** `FaultHandler::install()` refuses a second while one lives
+  (`AlreadyInstalled`). The embedder owns it and shares it with every guard-mode engine; every module
+  registered with it co-owns it, so it outlives them. Its destructor uninstalls and waits until no fault on
+  any thread is inside it.
+- **Chaining.** A fault that is not a guest's (a host bug, another library's guard page) goes to whatever was
+  installed before Isoline: a handler is called with its own `sa_mask`; `SIG_DFL` dies of the same signal; a
+  sent `SIGSEGV` under `SIG_IGN` stays ignored (`docs/platform.md`, "Fault handling"). Under AddressSanitizer,
+  whose handler is installed before `main`, run with `ASAN_OPTIONS=allow_user_segv_handler=1` so that Isoline
+  may install over it and chain host faults to it.
+- **Crash reporters go first.** Install a crash reporter's signal handler **before** Isoline's, so that Isoline
+  chains to it; one installed after replaces Isoline's and sees every guest out-of-bounds access as a crash.
+  On macOS a Mach-exception-port reporter (Sentry, PLCrashReporter, Crashpad) sees `EXC_BAD_ACCESS` before any
+  signal handler runs, so it reports every guest out-of-bounds access in guard mode whatever the order; take
+  explicit checks with such a reporter, or have it ignore faults in guard regions.
+- **Debuggers.** Every guest out-of-bounds access is a real fault, which stops a debugger by default. In gdb:
+  `handle SIGSEGV nostop noprint pass` (and `handle SIGBUS nostop noprint pass` on macOS and FreeBSD, which
+  raise `SIGBUS` too). In lldb on macOS: `settings set platform.plugin.darwin.ignored-exceptions
+  EXC_BAD_ACCESS`. On Windows, continue first-chance access violations (Visual Studio's exception settings,
+  or WinDbg's `sxd av`).
+- **Threads.** Every thread that runs guest code calls `Engine::prepareThread()` first and keeps the token
+  while it does (see *Threads*). In guard mode on POSIX the token gives the thread an alternate signal stack
+  (`EngineConfig::alternateSignalStackBytes`, with a guard below), on which the fault handler runs; a thread that has one large enough keeps its own. Destroy the token **on the
+  thread it prepared** (a contract failure elsewhere), after that thread's last call into guest code. Windows
+  needs no alternate stack.
+
+**Layouts and their address-space cost.** A layout is a reservation and a guard per memory
+(`runtime::MemoryLayoutTable`): `wasmtime-parity` reserves 4 GiB plus a 32 MiB guard, which elides every check
+of a 32-bit memory; `capped` reserves only the memory cap (`StoreLimits::maxMemoryBytes`, in whole pages) plus
+a 32 MiB guard, which checks the index and leaves the constant offset to the guard. Reservations are address
+space, not memory: only the pages a memory's size spans are committed. A 64-bit Linux, macOS or Windows
+process holds tens of thousands of `wasmtime-parity` memories. Take `capped` under an address-space cap
+(`RLIMIT_AS`), and always on FreeBSD, where Contour's helper runs under `RLIMIT_AS` = 2 × its data limit +
+256 MiB and cannot hold one 4 GiB reservation. Linux's `RLIMIT_DATA` and a Windows job's
+`ProcessMemoryLimit` count committed pages only, so they do not see the reservation. A memory64 or
+custom-page-size memory is reserved by the same rule but checked explicitly. A memory whose reservation the
+system refuses is `Refusal::HostMemory`.
+
+**Provided memory.** `Engine::defaultMemoryAllocator()` reserves every memory with the engine's layout. An
+embedder that provides its own memories asks `Engine::memoryRequirements(type)` for each: the guard it must
+keep past the end at every size, and how far from the base every address must stay inaccessible
+(`requiredReachBytes`). A memory that provides less is refused with `Refusal::Guard` (see *Memory
+provision*).
+
+**Executable memory.** The compiled engine maps its code read-write, copies it in, and makes it read-execute;
+nothing is ever writable and executable at once (`docs/platform.md`, "Sealing"). On macOS it maps `MAP_JIT`,
+so a hardened-runtime application needs the `com.apple.security.cs.allow-jit` entitlement, and no other. On
+Windows the process must not enable Arbitrary Code Guard (`ProcessDynamicCodePolicy`), which forbids
+executable pages made at run time; Control Flow Guard is supported (the trampoline is the one valid call
+target), and so is CET's user shadow stack (`/CETCOMPAT`): a guard-page fault resumes at a return address
+the shadow stack holds. On Linux x86-64 the installed package is CET-marked, so linking Isoline never takes a
+process off its shadow stack.
+
 ## Globals, tables, memories and exports
 
 An instance's exports are reached by name, of one kind (`Instance::function()`, `memory()`, `global()`,
@@ -242,9 +357,9 @@ without an instance:
 | `tableType(table)` | its `TableType`, its minimum the current size | `ForeignHandle` |
 | `memorySize(memory)` | its `MemorySize`, in pages and bytes | `ForeignHandle` |
 | `memoryType(memory)` | its `MemoryType`, its minimum the current size in pages | `ForeignHandle` |
-| `memoryRange(memory, offset, length)` | a view of its bytes | `ForeignHandle`, `OutOfBounds` |
-| `memoryView(memory)` | a view of all its bytes, empty for an empty memory | `ForeignHandle` |
-| `memoryBytes(memory)` | a `MemoryBytes`: where its whole view is renewed from, with no look-up | `ForeignHandle` |
+| `memoryRange(memory, offset, length)` | a view of its bytes | `ForeignHandle`, `Shared`, `OutOfBounds` |
+| `memoryView(memory)` | a view of all its bytes, empty for an empty memory | `ForeignHandle`, `Shared` |
+| `memoryBytes(memory)` | a `MemoryBytes`: where its whole view is renewed from, with no look-up | `ForeignHandle`, `Shared` |
 | `growMemory(memory, deltaPages)` | the old size in pages | `MemoryGrowthError`: `ForeignHandle`, or a `Refusal` |
 
 A refused call changes nothing. A value is checked as a call's arguments are: of the global's type, or
@@ -252,7 +367,7 @@ of the table's element type, a reference of another heap or one naming what the 
 included (`ValueMismatch`; `InitValueMismatch` for `growTable()`'s `init`). `growTable()` goes through
 the guest's own path: it is charged against `maxTableElements` and refused as `table.grow` would be
 (`TypeMaximum`, `Limit`, `HostMemory`). A refusal while a call into the store runs (a host function
-growing a table) belongs to that call: it is recorded in the call's `refusedGrowth.table`, as a refused
+growing a table) belongs to that call: it is recorded in the call's `refusedGrowth.table()`, as a refused
 `table.grow` of the guest's is, and a `CallError` the call ends with reports it. Types are in their
 store's form, as `Function::type()` is: a concrete heap names a type of the store. An `exnref` that
 `globalValue()` or `tableGet()` returns is escaped (see *Exceptions*).
@@ -272,7 +387,7 @@ host may pass, not a stored one, and it never equals what comes back; the stored
 `growMemory()` is `memory.grow`'s path, as `growTable()` is `table.grow`'s: charged against
 `maxMemoryBytes`, refused alike (`TypeMaximum` past the memory's maximum or its address type's reach,
 `Limit`, or the memory's own `Embedder` or `HostMemory`), and a refusal during a call is recorded in its
-`refusedGrowth.memory`. Each growth error is a variant of what its call can produce, so a `Refusal`
+`refusedGrowth.memory()`. Each growth error is a variant of what its call can produce, so a `Refusal`
 alternative always means the guest's own refusal: `MemoryGrowthError` is `ForeignHandle` or a `Refusal`,
 `TableGrowthError` adds `InitValueMismatch`. A view of a memory (`memoryRange()`, `memoryView()`, or
 `Instance::memoryRange()`) is valid until the next call into the store or grow of that memory; a view
@@ -316,7 +431,71 @@ hierarchy (any, eq, i31, struct, array, none; no store holds such values yet), `
 does not admit (1 byte and 64 KiB are the two it does). Each define adds its entity in one step that
 leaves the store unchanged when the host runs out of memory, which is then `HostMemoryExhausted`; a
 memory's bytes and a table's elements are allocated before that step, and their exhaustion is
-`AllocationFailure { …, HostMemory }`.
+`AllocationFailure { …, HostMemory }`. A shared memory belongs to no store, so `defineMemory()` refuses a
+shared type as `InvalidType { Shared }`: see *Shared memories*.
+
+## Shared memories
+
+With `Feature::Threads` enabled, a module may declare or import a shared memory (`(memory 1 16 shared)`) and
+use atomics, `memory.atomic.wait32`/`wait64` and `memory.atomic.notify` on it. Every engine runs them: the
+reference interpreter, the fast interpreter under every dispatch, and the compiled engine on x86-64 and arm64,
+in explicit and guard-page mode. A store with a poll observer needs a compiled engine built with
+`EngineConfig::observerPolls` set to `ObserverPolls::Emitted` for a module that has atomics
+([threads.md, Observer polls in compiled code](threads.md#interrupts-and-the-slice)). [threads.md](threads.md)
+has the memory model, waiting and notifying, the determinism lanes and what is left.
+
+**One store per thread.** A store stays one unit used by one thread at a time (see *Threads*); what several
+threads share is a memory, never a store. Each agent is a store of its own on its own thread, instantiating its
+module there, and every store that binds one shared memory holds that memory itself.
+
+A shared memory belongs to no store. `SharedMemory::create(engine, type, options)` makes one for the stores of
+an engine; `Imports::define(module, name, sharedMemory)` binds it to an import, and every store that
+instantiates with it imports the memory itself, once, on whatever thread that store runs. A module's own shared
+memory is reached with `Instance::sharedMemory(name)`, which binds into another store's imports the same way. A
+`SharedMemory` is a copyable handle that keeps the memory alive: the memory outlives every store that holds it.
+
+| Call | Returns | Refusals |
+|---|---|---|
+| `SharedMemory::create(engine, type, options)` | the memory, `type.limits.min` zeroed pages | `InvalidSharedMemory` (`ThreadsDisabled`, `Unshared`, `NoMaximum`, `PageSize`), `AllocationFailure` |
+| `sizeBytes()`, `effectiveMaximumPages()` | its size now; the most pages it may reach | none |
+| `grow(deltaPages)` | the old size in pages | `MemoryGrowthError`: a `Refusal` |
+| `read(offset, into)`, `write(offset, from)` | nothing | `OutOfBounds` |
+| `atomicLoad<T>(offset)`, `atomicStore<T>(offset, value)` | the value; nothing | `Unaligned`, then `OutOfBounds` |
+| `notify(offset, count)` | how many waiters it woke | `Unaligned`, then `OutOfBounds` |
+
+A shared memory reserves its *effective maximum* once and never moves: its declared maximum, clamped to
+`SharedMemoryOptions::maxBytes` (4 GiB by default) for one the host creates, or to what is left of the store's
+`maxMemoryBytes` for a module's own, and to the address space the host can reserve. A grow past it fails, as
+`memory.grow` may; `effectiveMaximumPages()` reports it, and a module's own memory notes the clamp in its
+defining store's `GrowthRecord` (`sharedMaximum()`). `SharedMemoryOptions::maxWaiters` (65,536) caps the agents
+waiting on it at once; one more traps `WaiterLimitExceeded`.
+
+**Accounting** happens once, when the memory is created. The store whose module defines it charges one memory
+against `maxMemories` and its effective maximum's bytes against `maxMemoryBytes`; a store that imports it
+charges one memory and no bytes; one the host creates is charged to no store, `SharedMemoryOptions::maxBytes`
+capping it instead. A grow, by any agent or by `SharedMemory::grow()`, charges nothing more: grows arrive from
+many stores' threads, and charging one would change a store's counters from another store's thread. A refused
+grow is recorded in the growing store's `GrowthRecord`.
+
+Its bytes are never a span, which the agents' writes would race with: `Store::memoryRange()`, `memoryView()`
+and `memoryBytes()` refuse a shared memory with `MemoryAccessError::Shared`, and `Memory::sharing()`
+tells a handle's kind before asking. `read()` and `write()` copy in relaxed steps, as a guest's plain accesses
+do; `atomicLoad()` and `atomicStore()` (1, 2, 4 or 8 bytes) are sequentially consistent, as the guest's atomics
+are. A host function reaches its caller's shared memory as a handle with `callerSharedMemory(context, index)`;
+`callerMemory()` answers `std::nullopt` for one. An unshared memory stays bound to its store: another store's
+import of it is `ForeignImport`.
+
+**Waiting.** `StoreOptions::waitPolicy` decides what a guest's wait does: `Block` (the default) parks the
+thread until a `notify`, its timeout or an interrupt; `Trap` traps `WaitNotAllowed` before it compares, for a
+thread that must never park. `StoreOptions::waitEnvironment` is what the store parks through and measures
+deadlines on: by default the store's own `SystemWaitEnvironment`, which parks on the futex where the host has
+it (Linux), so that `interrupt()` ends a parked wait at once, and elsewhere in slices of
+`EngineConfig::waitInterruptSlice` (1 ms), so that it ends within one slice; an embedder may pass one that
+parks on another wake seam (`SystemWaitEnvironment::create(ParkWake::Pipe)`), or a test's clock. An
+environment parking on a seam serves one store at a time: a second thread parking on it is a contract
+violation. The host's `notify()` wakes each waiter through the
+environment of the store that parked it. *Interrupts and poll sites* has how an interrupt ends a parked wait,
+and what each environment's latency is.
 
 ## Calls and re-entrancy
 
@@ -337,6 +516,35 @@ nests N + 1 invocations, within the same limit. The frames of every invocation i
 stack budget (`maxStackValues`), one call depth (`maxCallDepth`: a Wasm frame a host function's
 `invoke()` reaches is one deeper than the frame that called the host) and one step budget (`maxSteps`,
 opened by the outermost).
+
+**Typed calls.** A host that calls one function many times takes a `TypedCall`, which checks the function's type once:
+
+```cpp
+auto const step = instance.typed<int32_t(int64_t, double)>("step"); // or store.typed<...>(function)
+if (!step)
+    return report(step.error());                // TypedCallError: no such function, or another signature
+auto const result = step->call(store, 7, 0.5); // std::expected<int32_t, CallError>
+```
+
+The C++ types are `int32_t`/`uint32_t`, `int64_t`/`uint64_t`, `float`, `double`, `V128` and `Ref`; a function of no
+result is `void(...)`, one of several returns a `std::tuple`. `TypedCall::call()` does what `Store::call()` does, with
+the same limits, polls, traps and errors, and copies freely. On the compiled engine the outermost call of a thread
+runs straight into the function, some twenty times faster ([performance.md](performance.md)). These calls take
+`Store::call()`'s path inside, and its time:
+
+- the first on a thread, and the first after the store gained code, a host function or a tag;
+- one made from a host function, while an `InvocationScope` is open, or on a fiber;
+- one of a signature with a `Ref`, whose store is checked;
+- every one in a store with a poll observer, on an interpreter, or on the main thread of FreeBSD.
+
+Unlike `Store::call()`, which runs the guest under the IEEE defaults whatever the host set, a typed call that runs
+straight into the function finds the calling thread's floating-point control as the host left it, as Wasmtime's calls
+do: a host that changes the rounding mode, or flushes subnormals to zero, restores the defaults before a typed call, or
+its guest computes under its setting. (The owner's decision on #385, 2026-12-18: the check cost 1.4 ns of a call on
+x86-64, where reading MXCSR is slow.)
+
+A thread that calls compiled code by turns with another pays the first-call price at each turn: one store's lane serves
+one thread at a time.
 
 **One invocation across calls.** A component call is several core calls: `realloc`, the callee and
 `post-return`. `Store::openInvocation()` returns an `InvocationScope` (move-only) that holds one
@@ -379,12 +587,40 @@ type is a `HostFailure` of `ResultMismatch` or `ArgumentMismatch`. `HostContext`
 read-only (`store()`); a host writes only through its checked members: `invoke()`, `addException()`,
 `callerMemory()` (valid until the next grow or invoke) and `markEscaped()`.
 
+**Typed host functions.** A host function whose signature is known when it is written is a `makeTypedHostFunction()`
+([typed-host-functions.md](design/typed-host-functions.md)): its C++ signature is its type, and compiled code calls it
+natively, its arguments in registers, with none of the generic path's tagged values, virtual call or result check.
+
+```cpp
+imports.define("env", "add", FuncType { .params = { i32, i32 }, .results = { i32 } },
+               makeTypedHostFunction<int32_t(int32_t, int32_t)>([](int32_t a, int32_t b) noexcept { return a + b; }));
+```
+
+- Its types are 32- and 64-bit integers of either sign, `float`, `double` and `V128`; a result is `void`, one of them,
+  or a `std::tuple` of them. A signature with a reference does not compile: such a host function is a
+  `makeHostFunction()`.
+- A callable that takes the arguments alone is a **leaf**: it cannot reach the store, so its call settles nothing and
+  costs about as much as a C++ call through a pointer. One that takes a `HostContext&` first is a **context
+  callable**, with `invoke()`, `addException()`, `callerMemory()` and the rest; its call settles the budget and opens
+  the host call's scope, as a generic one does.
+- Either may return its result, or a `std::expected<Result, Abrupt>` to end the call abruptly, as above. A context
+  callable's `Thrown` must name an exception the store holds, as a generic one's must; a leaf, which cannot add one,
+  throws none: its `Thrown` is a `HostFailure` of `ResultMismatch`.
+- Every engine runs it: an interpreter through its generic call. Its type is checked against the import's at
+  instantiation, as any host function's.
+- A leaf's call leaves the floating-point control as the host left it, as a typed call into the guest does
+  (the owner's ruling for #385 and #416); a context callable's scope restores the defaults, as a generic one's does.
+
 **Out of memory.** Where the host runs out of memory before anything is added to the store
 (`Engine::load()`, `Store::instantiate()` while it prepares, `Store::define()` while it reserves, and
 `defineMemory()`, `defineTable()` and `defineGlobal()` wholly, as each adds its entity in one step that
 leaves the store unchanged when it fails), the call is refused with `HostMemoryExhausted`. Once the store is being changed (an instantiation
 committing, a host function being added, a call running) the calls are `noexcept`, and running out of
-memory terminates the process: the store is not exception-safe midway through a change.
+memory terminates the process: the store is not exception-safe midway through a change. That holds on
+a component thread's fiber too (P12): the scheduler catches what escapes a thread's entry on its fiber and
+rethrows it on the thread's resumer, never across the switch, but every resumer in production (`liftCall()`
+and `canonLift()`) is `noexcept`, so the process terminates one frame later there. The rethrow keeps a fiber
+switch free of an unwinding exception; it makes no call exception-safe.
 
 MSVC's debug STL (Debug builds with MSVC or clang-cl) allocates a container proxy inside container
 constructors that are `noexcept`, so there even a refusal before the store changes is an allocation
@@ -442,7 +678,7 @@ Contour's `IWasmBackend` contract maps onto these as follows:
 |---|---|
 | `CallFailure::Trap` | `CallFailure::Trap`, or `UncaughtException` |
 | `CallFailure::Interrupted` | `CallFailure::Interrupted` |
-| `CallFailure::MemoryGrowthRefused` | `CallFailure::Trap` with `refusedGrowth.memory` `Limit` or `Embedder` (a hosted memory refuses as `Embedder`) |
+| `CallFailure::MemoryGrowthRefused` | `CallFailure::Trap` with `refusedGrowth.memory()` `Limit` or `Embedder` (a hosted memory refuses as `Embedder`) |
 | `CallFailure::HostFailure` | `CallFailure::HostFailure` |
 | `OutOfMemory` at instantiation | `LimitExceeded { Limit::MemoryBytes }`, or `{ Limit::TableElements }` for a table |
 
@@ -522,7 +758,8 @@ when the thread's stack cannot hold `maxNestedInvocations` nestings of an interp
 per nesting, `runtime::nestedInvocationBytes()`), or when a Deterministic compiled store's grant does not
 cover `requiredNativeStack()` of its limits or exceeds what the thread has left; `StackBoundsUnavailable`
 when the compiled engine cannot learn where the thread's stack ends (an interpreter's store is then not
-checked); `NoBackendForHost` for the compiled engine on a host without a backend. An embedder whose limits
+checked); `NoBackendForHost` for the compiled engine on a host without a backend; `HostMemory` when the host
+refuses the address space of a compiled store's dispatch rows (`maxFunctionInstances`). An embedder whose limits
 come from its input calls it. Mind a small main thread: Windows gives its main thread 1 MiB, which the default
 `maxNestedInvocations` of 100 does not fit on a debug or MSVC build's interpreters (13 KB a nesting), so
 `Store::create` refuses default limits there with `NativeStackTooSmall`. Ask it to fit them instead:
@@ -580,6 +817,7 @@ instantiation would exceed refuses it with `LimitExceeded`. The defaults:
 - `maxTypes` (types): 1000000 type units
 - `maxTags` (tags): 1000000 tags
 - `maxSteps` (steps): unlimited
+- `maxFunctionInstances` (functions): 4194304 functions
 - `maxGcHeapBytes` (GC heap bytes): 1073741824 bytes
 - `maxHostRoots` (host roots): 65536 roots
 <!-- limits:end -->
@@ -592,6 +830,17 @@ counts the steps each poll site charges (below); every outermost call and every 
 instantiation outside any `InvocationScope` starts a fresh budget, while one made inside a scope shares
 the scope's, its start function included, and an instantiation a host function makes shares the budget
 of the call that reached it. The default is no limit.
+
+`maxFunctionInstances` caps the host functions a store defines and every instance's own together; an
+instantiation past what is left is refused `LimitExceeded{Functions}` before it changes the store, and a
+host function past it likewise. A store of the compiled engine reserves address space for that many
+dispatch rows when it is made (24 bytes a function: 96 MiB by default, through `EngineConfig::virtualMemory`),
+and commits it a page at a time as functions are added; `Store::create()` refuses `StoreError::HostMemory`
+where the host will not reserve it, and a page the host will not commit refuses the instantiation or host
+function that needed it `AllocationFailure{Func, HostMemory}`, before the store changes. The reservation is
+never clamped to the host, so the limit means the same everywhere; it counts against an address-space limit
+(`RLIMIT_AS`) whole, so a process of many compiled stores under such a limit lowers `maxFunctionInstances`. A
+store of an interpreter reserves nothing.
 
 `LoadLimits` bound loading: `maxModuleBytes` (64 MiB), and the decode limits of
 `binary::DecodeLimits` (function body size, locals, operand height and the rest), so that what loading
@@ -660,7 +909,7 @@ A component store's handles are capped by `maxHandles` (1000000), where the comp
 `definitions.py` caps only each table's indices (2^28 − 1) and has no store-wide cap at all. The cap
 counts handle *slots*, every table's together, plus the handles lent to calls in progress: a table
 keeps a slot it grew by once the handle in it is gone (`definitions.py`'s array never shrinks, and its
-free list hands the slot out again), and gives it back only when the store goes. So the store's handle
+free list hands the slot out again), and gives it back only when the store locks down or goes. So the store's handle
 memory is bounded however handles move, at a price the reference does not have: moving handles from
 one instance's table to another's can trap `Handles` at a full budget although fewer handles are live,
 and a call passing a `list<borrow<r>>` of N handles to another instance costs about 3N: the caller's N
@@ -670,20 +919,31 @@ A component store (`component::runtime::ComponentStore`) holds every core instan
 instance in one core `Store`, of its engine's limits, allocator and interrupter. Instantiating runs the
 component's plans on an explicit stack, so nesting takes no host stack, and counts each component
 instance (`maxComponentInstances`), core instance (`maxCoreInstances`) and plan step, a frame's slots
-included (`maxInstantiationSteps`), before what it counts is created. All core instantiations of one
+included (`maxInstantiationSteps`), before what it counts is created. For the functions that pass a
+`stream` or a `future` it also gives each type those ends carry its identity in the store, which calls
+then compare: a step per type, inner type and label (and per 64 bytes of a longer label), an interrupt
+poll every 1024 of them, and the host bytes of the identities held in `maxLiveValueBytes` until the store
+goes. All core instantiations of one
 `instantiate` share one invocation, so one step budget, start functions included. A refusal before the
 first step (a store already instantiating or calling, code of another engine, imports that do not fit,
 no instance left) changes nothing; **any failure after it locks the store down**, as does any failure of
 a component call: a trap, an interrupt, the step limit, an uncaught core exception, a host function's
 failure, and a nested trap even when a host function swallowed it. A locked-down store runs no guest code
 again (`CannotEnter`); core instances alone keep the core contract, staying callable after a trap. The
-embedder drops the store and instantiates afresh. One component call runs in one invocation scope, so the
-argument `realloc`s, the callee and `post-return` share one step budget; synchronous re-entrance, a host
-function calling back into the store, is allowed, and each such hop is one more nested invocation of
-the store's core store. Arguments a call lifts are destroyed once lowered into the callee, so a chain of
-hops holds one copy of them live at a time. The host running out of memory during a call (`canonLift`,
-`callComponentFunction`, a lowered function) terminates the process, as it does in a core call;
-`instantiate` reports it as `HostMemoryExhausted`.
+embedder drops the store and instantiates afresh. **Lockdown gives back at the trap** (P12 D13): as the
+outermost entry that locked the store down returns, the store unwinds every component thread still blocked or
+suspended in it and releases what they held, rather than at its end; the caller still gets the trap that locked
+it down. *Lockdown and core modules* below says what is released, what is not, and what later entries get. One
+component call runs in one invocation scope, so the argument `realloc`s, the callee and `post-return` share
+one step budget; synchronous re-entrance, a host function calling back into the store, is allowed, and each
+such hop is one more nested invocation of the store's core store. Arguments a call lifts are destroyed once
+lowered into the callee, so a chain of hops holds one copy of them live at a time. The host running out of
+memory during a call (`canonLift`, `callComponentFunction`, a lowered function) terminates the process, as it
+does in a core call; `instantiate` reports it as `HostMemoryExhausted`. The one exception is a host call's
+records, an asynchronous call's and the list of the stream and future ends among any host call's arguments:
+running out of memory for them traps `out of host memory for a host call` (`TrapCode::HostCallOutOfMemory`),
+which, unlike the core API's `HostMemoryExhausted` refusal, locks the store down; the host function is never
+started.
 
 **Stack per hop.** Each hop takes host stack on the calling thread, more than a core-only nesting does,
 so the component store's core store nests at most the lower of `ComponentLimits::maxNestedCalls` (80)
@@ -699,15 +959,21 @@ embedder's frames).
 Measured with `isoline_component_test "Calls.stackPerHop"` (a lowered import of a lifted export
 calling itself) and `"Typed.stackPerDirectReentryHop"` (P9's re-entry shape: a guest calling a typed
 host function that calls back into the guest on the direct route, `TypedFunction` and `callDirect()`),
-each between depth 10 and 40 on the Reference engine; the margin column takes the larger of the two:
+each between depth 10 and 40 on every engine the build runs (the reference, the interpreter and, where the
+host runs compiled code, the compiled one), each column the largest of them; the margin column takes the
+larger of the two hops. The compiled engine's hop is the largest in both clang builds. The rows marked \*
+were measured on the reference engine alone and have not been measured again since:
 
 | Build                        | Bytes per hop | Base   | Direct re-entry hop | Its base | 80 hops, 2× margin |
 |------------------------------|---------------|--------|---------------------|----------|--------------------|
-| clang, release               | 4 704         | 5 264  | 3 840               | 3 584    | 753 KB             |
-| MSVC (cl.exe), release       | 5 824         | 8 016  | 5 728               | 5 424    | 932 KB             |
-| GCC, debug                   | 8 128         | 10 432 | 9 392               | 8 992    | 1.50 MB            |
-| clang, debug + ASan + UBSan  | 11 744        | 13 408 | 14 176              | 13 760   | 2.27 MB            |
-| MSVC (cl.exe), debug         | 15 760        | 19 584 | 16 160              | 15 760   | 2.59 MB            |
+| clang, release               | 5 712         | 6 272  | 4 592               | 4 336    | 914 KB             |
+| MSVC (cl.exe), release \*    | 5 824         | 8 016  | 5 728               | 5 424    | 932 KB             |
+| GCC, debug \*                | 8 128         | 10 432 | 9 392               | 8 992    | 1.50 MB            |
+| MSVC (cl.exe), debug \*      | 15 760        | 19 584 | 16 160              | 15 760   | 2.59 MB            |
+| clang, debug + ASan + UBSan  | 12 768        | 14 752 | 16 288              | 15 872   | 2.61 MB            |
+
+The runtime's own reservation for a hop (`runtime::buildHopCost()`) is twice the clang rows, and
+`Calls.hopCostTableCoversThisBuild` holds it to what each build measures.
 
 So 80 hops fit the 1 MiB a Windows thread reserves by default with a 2× margin in release builds, and
 fit an 8 MiB Linux or macOS main thread in every build; a debug build on Windows, or an embedder that
@@ -774,6 +1040,10 @@ failure is a row of `ComponentCallFailureTable`, which names its detail and what
 - `StoreDeleted` (`std::monostate`): unchanged; component store is gone.
 - `Instantiating` (`std::monostate`): unchanged; component store is instantiating.
 - `ResourceExhausted` (`canonical::Trap`): locked down; component store resources exhausted.
+- `LoopReentered` (`std::monostate`): unchanged; component store loop entered from inside the store.
+- `NotResolved` (`std::monostate`): unchanged; component call has no results to take.
+- `Cancelled` (`std::monostate`): unchanged; component call cancelled.
+- `NoRoomForArguments` (`canonical::Trap`): unchanged; no room in the component store for the call's arguments.
 <!-- component-call-failures:end -->
 
 The block is generated from `api::ComponentCallFailureTable`; `CallError.docsMatchTable` fails, printing
@@ -786,25 +1056,29 @@ own handle among its arguments is the host's (lifting removed it from the guest'
 a table of the owns the host holds, as Wasmtime does: lifting an own to the host, as an argument or a
 call's result, and `hostResource(Own)` add one; `drop`, passing it to a call and returning it from a host
 function take one, and an own the host does not hold is refused (`ArgumentMismatch`, or the host
-function's `HostFailure`), so a resource is destroyed once. The table is capped by `maxHostOwns`
+function's `HostFailure`), so a resource is destroyed once. An own passed to a call whose callee never takes it
+(it never starts, or its lowering fails) is the host's again (`hostHolds` tells): `drop` destroys one of a host type though the failure locked the store
+down, and refuses one of a guest's type (`LockedDown`), which ends with the store; an own a
+call returned before it failed (a trapping `post-return`, a trap after `task.return`) is destroyed as the store
+locks down. The table is capped by `maxHostOwns`
 (1000000), and each of its entries is charged `HostOwnEntryBytes` (64) to `maxLiveValueBytes`, so no
 guest grows it without bound: an own past either cap fails the call that would hand it to the host
-(`ResourceExhausted`, which locks the store down; the owns it could not hold are destroyed at the store's
-end), and `hostResource` refuses it (`HostOwns` or `LiveValueBytes`). The store's end destroys every own
+(`ResourceExhausted`, which locks the store down; the owns it could not hold are destroyed as it does), and
+`hostResource` refuses it (`HostOwns` or `LiveValueBytes`). The store's end destroys every own
 the host still holds once, by its host type's destructor (no guest destructor runs, as for the owns guest
 tables hold), so an own the host forgot no longer outlives the store. A host destructor that calls back
 into the store during that teardown (a parent's destructor dropping a child's own) is refused with
 `StoreDeleted`: the store names no state once its teardown starts, and its instances' tokens have expired. The host hands an own back or drops it with
 `ComponentStore::drop`, which runs a host type's destructor, or a guest
 type's through the canonical ABI (refused in a locked-down store), and refuses a borrow. A host type's
-destructor also runs once for each own a guest table still holds when the store is destroyed, never at
-lockdown. The store is move-only; its instances and functions stay valid across a move, and moving it
+destructor also runs once for each own a guest table still holds when the store locks down or, if it
+never does, when it is destroyed. The store is move-only; its instances and functions stay valid across a move, and moving it
 while a call or an instantiation of it runs is a precondition violation (`isBusy()` tells). A drop while
 the store instantiates, from a host function a start function calls, is refused (`Instantiating`).
 
 **Typed bindings.** `component::api::typed` (`Typed.hpp`) puts C++ types over the same calls, one
 `TypeOf<T>` row per type: `bool`, the integers, `float`, `double`, `char32_t`, `std::string`,
-`std::vector<T>` (`list`), `std::optional<T>`, `std::tuple<T…>`, `std::expected<T, E>` (`result`, with
+`std::vector<T>` (`list`), `std::array<T, N>` (`list<T, N>`, a fixed-length list), `std::optional<T>`, `std::tuple<T…>`, `std::expected<T, E>` (`result`, with
 `Unit` for a case without payload), `std::map<K, V>` (a duplicated key read from a guest keeps its last
 value), records and enums and flags the embedder describes by specializing `Record`, `Enum` and `Flags`,
 `std::variant` of `Case<"label", T>` alternatives, and `Own<R>` and `Borrow<R>` for the host resource type
@@ -824,6 +1098,93 @@ resources)` checks that an `Own<R>` or `Borrow<R>` of an `R` bound in `resources
 resource type; a resource the guest defines, which no `HostResourceType` stands for, matches by kind. `HostResourceTable<T>` keeps the host's objects behind their reps: a rep carries its slot
 and the slot's generation, so an erased object's rep finds nothing however the slot is reused, and a slot
 whose generations run out is retired; a full table is a `Handles` trap.
+
+**64-bit memories.** A component whose canonical options name a 64-bit memory (`cm64`, 🐘) passes its
+pointers and lengths as `i64`, and a resource it defines with `(rep i64)` has 64-bit reps:
+`canonical::ResourceValue::rep` is a `uint64_t`. A host resource type's rep stays a `uint32_t` in the
+host's API (`HostResourceTable`, `HostResourceType`'s destructor, and `Own<R>::hostRep()` and
+`Borrow<R>::hostRep()`); `Own<R>::rep()` and `Borrow<R>::rep()` return the whole `uint64_t`, since a guest's
+resource may hold any rep it chooses. Every borrow flattens to an `i32`, as wasmparser flattens it, so a
+borrow lowered into the component that implements its `(rep i64)` resource traps
+(`RepresentationTooWide`) when its rep passes 32 bits, rather than arriving truncated. A typed call of a function lifted with a
+64-bit memory takes the `Values` route, as the direct route is 32-bit only.
+
+## Precompiled code and the cache
+
+The compiled engine can hand its code out and take it back, so that a module is compiled once. The contract
+of the object, the key and the threat model is [cache.md](cache.md); this is the API's side. Everything here
+is in `isoline::api` and `isoline::cache` (`#include <isoline/api/Engine.hpp>`,
+`#include <isoline/cache/Cache.hpp>`).
+
+```cpp
+// The key holder: look up, or compile and store.
+auto const identity = engine.identity();                      // or api::identityOf(inputs), below
+auto const source = cache::CoreModuleSource { .moduleHash = cache::hashModule(bytes) };
+auto found = co_await cache.lookup(cache.keyFor(source, identity));   // VerifiedObject or Miss
+if (auto const* const hit = std::get_if<cache::VerifiedObject>(&found))
+    if (auto module = engine.loadPrecompiled(*hit, {}); module)
+        co_return std::move(*module);                         // no compile
+auto precompiled = engine.precompileWithProof(bytes);         // code only, and the proof it validated `bytes`
+auto contents = cache::ObjectContents { .source = source, .identity = identity,
+                                        .moduleBytes = bytes, .payload = std::move(precompiled->payload) };
+auto sealed = cache.seal(std::move(contents));                // the key holder's key, identity and module bytes
+auto module = engine.loadPrecompiled(sealed, precompiled->proof, {}); // load first, without validating again
+if (module)
+    co_await cache.store(std::move(sealed));                  // atomic; a failure is a value, not an exception
+```
+
+Load first and store only an object the engine accepted: a refused object would otherwise be stored, refused
+and rewritten by every later run. A loaded `Module` owns its decoded copy, so `store(VerifiedObject&&)` can
+take the object's buffer without copying it.
+
+- **`Engine::precompile(bytes)`** compiles as `load()` does, for the engine's identity, and returns the
+  *payload*: the code and what describes it, nothing sealed and nothing run. Only the compiled engine has
+  one (`PrecompiledRefused{NotCompiledEngine}` otherwise). The payload is not an object: it says nothing
+  about who made it, so the key holder builds the object itself from its own key, module bytes and identity.
+- **`Engine::precompileWithProof(bytes)`** is `precompile()` returning, beside the payload, an
+  `api::ValidationProof` that the engine decoded and validated `bytes` (a `PrecompiledModule`). Only an
+  `Engine` makes a proof. Passed to `loadPrecompiled(verifiedObject, proof, caller)` in the same process, it
+  spares that load a second decode and validation of the module; every other check still runs, and a proof
+  of another module, another engine identity or other load limits is refused
+  (`PrecompiledRefused{ValidationProofMismatch}`). Objects from the cache or a trusted channel have no proof,
+  and validate in full ([cache.md](cache.md#what-a-load-re-checks)).
+- **`Engine::loadPrecompiled(object, CallerModuleBytes)`** takes the code of an object back, re-checking
+  every assumption it rests on ([cache.md](cache.md#what-a-load-re-checks)), in a fixed order, and fails with
+  a `LoadError`: a `PrecompiledRefused` naming which assumption failed (`NotCompiledEngine`, `WrongBuild`,
+  `IdentityMismatch`, `UnexpectedModuleBytes`, `PayloadMalformed`, `ModuleBytesMismatch`,
+  `ValidationProofMismatch` with a proof, `StructureInvalid`, and last `FaultHandlerMissing`), or what `load()` fails with too (`EngineUnavailable`, `ModuleTooLarge`, a
+  validation error, `CompileRefused`). It does not check the object's format version: `verifyObject()` and
+  `acceptFromTrustedChannel()` do, before an object exists. There are two overloads, one per way an object reaches the engine: a
+  `cache::VerifiedObject`, which only `verifyObject()` and `sealObject()` make (the key holder's), and a
+  `cache::TrustedChannelObject`, which only `cache::acceptFromTrustedChannel()` makes, for a process that
+  received the bytes over the embedder's own verified channel and holds no key. There is no overload for
+  bytes read from a file: verification comes first, by construction. The seams that turn a payload into
+  sealed code pages (`sealedCodeOf`, `precompiledCodeOf`) are internal (`api/detail/PrecompiledCode.hpp`)
+  and not exported by module `isoline`.
+- **`CallerModuleBytes`** is the core module's bytes for an object of a component's *embedded* core module
+  (the component loader has them); empty (`{}`) for the object of a core module, which carries its own.
+  Bytes given for an object that carries its own are refused (`UnexpectedModuleBytes`); bytes whose hash is
+  not the payload's are `ModuleBytesMismatch`.
+- **`identityOf(IdentityInputs)`** is the one function that builds an `EngineIdentity`; `EngineConfig::identity()`
+  calls it. A process that holds the key but no compiler builds `IdentityInputs` from its own settings:
+  `target = hostTarget(features)` with the features of its own `HostCpuFeatureProbe`, and
+  `guardLayout = runtime::layoutOf(hostLayoutRow(), maxMemoryBytes, pageSize)` with its own
+  `HostPageSizeProbe`. `hostTarget()` and `hostLayoutRow()` live in `isoline_identity` (engine-free) and are
+  what the engine itself uses, so the two sides cannot disagree about the host. The proposals may be the
+  ones requested: `identityOf()` narrows a compiled engine's to what its compiler compiles (`compiledPart()`),
+  as `chooseEngine()` narrows the engine's own. It gets the identity the engine in another process will
+  compute. Nothing the compiler reports enters the key (rule 2).
+  `api::checkIdentityRunnableHere(identity, HostFacts)` answers, as values and before any engine exists,
+  whether an engine of an identity that arrived from outside (an `.isoline` file) can run on this host.
+- **`isoline::cache`** is engine-free: `Cache` over an `ICacheStorage` (`DirectoryCacheStorage` for a
+  directory, `InMemoryCacheStorage` for tests), a `MacKey`, an injected wall clock and a `CacheConfig`; all of
+  it complete at construction. File access goes through `core::fs` descriptors, time through
+  `core::platform::IWallClock`, randomness through `core::IRandom`. `lookup()`, `store()` and the storage
+  calls are coroutines (`core::async::Task`); Isoline's libraries create no threads, the embedder's executors
+  run them. A lookup that finds nothing usable is a `Miss` with a `MissReason`, never an error.
+- **A split embedder** (key holder and guest runner in different processes) must follow
+  [the hand-off contract](cache.md#engine-free-and-the-hand-off-contract): verify a private buffer, send that
+  buffer by copy or sealed memfd, never a path or a descriptor.
 
 ## Components
 
@@ -952,7 +1313,7 @@ allocator). The guests' `mode` configuration makes them misbehave, each containe
 | returns 4 MiB its memory holds, against a `maxLiveValueBytes` of 1 MiB | `Trap` `LiveValueBytes`, charged before it is allocated |
 | passes 80 KiB to a host function of a 64 KiB `maxCallBytes` | `Trap` `HostCallBytes`, before the host function runs |
 | executes `unreachable` | `Trap` `Core` (`unreachable`) |
-| keeps every surface it opens, until the host's 64-slot table is full | the host body's `HostFailure`, its code `SurfaceTableFull`; the store's end destroys the 64 it kept |
+| keeps every surface it opens, until the host's 64-slot table is full | the host body's `HostFailure`, its code `SurfaceTableFull`; the lockdown destroys the 64 it kept |
 | hands out memory it does not have from `cabi_realloc` while `host.state` is lowered | `Trap` `OutOfBounds`, before a byte is written |
 
 Each locks the store down.
@@ -963,6 +1324,258 @@ each runs there; a second instance in the same store is refused (`AllocationFail
 and so is a provision smaller than the guest's initial memory. The Reference engine needs no guard
 (`Engine::requiredGuardBytes()` is 0), so no guard is too small for it; an engine that compiles will need
 one, and refuse a memory with less (`Refusal::Guard`).
+
+### Async host functions and the event loop
+
+A host function of an async type (`FunctionTypeSpec::asyncness = Async`) is an `IAsyncHostComponentFunction`,
+defined with `Linker::defineAsyncFunction` (a sync body for an async type, or the reverse, is refused:
+`AsyncnessMismatch`; an import of the other asyncness does not bind it, `ImportTypeMismatch`). Its `start`
+takes its arguments by value, the host's to keep, and an `IHostCompletion`, the host's end of the call. A
+guest's sync lower of it blocks the guest's thread until the call completes; an async lower returns a subtask.
+The function sees no difference. As Wasmtime 51's `func_wrap_concurrent`, which also covers its
+`func_wrap_async`.
+
+**The completion contract.** The host settles the call once, with exactly one of `resolve`, `fail` and
+`cancelled`, from any thread, during `start` or at any time after it. A second settlement is a contract
+violation (checked), with one exception: once the caller asked for the call's cancellation, the first
+settlement wins and later ones do nothing, since the timing of the request is the guest's and the cancel
+callback may answer while another thread resolves. `cancelled` is allowed only after the request (checked).
+
+- `resolve(produce)` hands over a `ResultProducer`; the store runs it on its own thread, once, when its loop
+  next drains (during `start`: before the call returns to its caller), so that every budget charge is taken
+  there. A producer that fails, or builds results not of the function's type, fails the call as a host
+  function's failure does: the store locks down. A call that ended first never runs it.
+- `fail(failure)` ends the call in `failure`, and the store locks down, as for a synchronous host function.
+- `onCancel(callback)` registers what runs on the store's thread when the caller asks for the call's
+  cancellation (`subtask.cancel`, or `PendingCall::cancel`); the host answers `cancelled()`, or resolves anyway.
+- **Abandonment.** A completion whose last reference ends unsettled abandons the call: it never resolves and
+  no longer counts as outstanding, so that a guest only it could wake deadlocks instead of waiting for ever
+  (the reference's `never-return`). A callback or producer that captures its own completion keeps the call
+  outstanding until it runs, or the call ends.
+- **After the store.** A completion holds the store's queue weakly: settled after its store locked down or is
+  gone, it does nothing.
+
+**The event loop.** `ComponentInstance::call` drives the store's loop itself until its call resolves, waiting
+for the host's completions while no thread is ready; with nothing ready and nothing outstanding it traps
+`deadlock detected: event loop cannot make further progress` and locks the store down. An embedder that
+drives the loop itself uses three calls of `ComponentStore`:
+
+- `callAsync(function, args)` starts a call and returns a `PendingCall` once the callee cannot go on at once
+  (Wasmtime's `call_concurrent`). It refuses what `call` refuses, and keeps a copy of the arguments it lends:
+  `NoRoomForArguments`, the store unchanged, when the store's budget has no room for the copy.
+  The `PendingCall` is move-only and weak to the store: `state()` (`Running`, `Returned`, `Cancelled`,
+  `Failed` once the store locked down or is gone), `takeResults()` once (`NotResolved` before and after,
+  `Cancelled` for a cancelled call), and `cancel()`. What the call keeps lives in the store and ends with it;
+  a `PendingCall` that ends first lets go of its call, which runs on, as Wasmtime's task runs on once its
+  `call_concurrent` future is dropped. An exported guest function still starts, with the arguments the store
+  keeps, and what it returns is discarded, the owns among it orphaned to the store, which destroys them at its
+  end or lockdown. A call of an async host function never builds its results, still counts as outstanding, and
+  a failure it settles with still locks the store down, as Wasmtime's event loop returns a host task's error
+  whoever awaits it.
+- `tick()` is one turn (`Store.tick`): it runs the completions and deferred work posted so far, then resumes
+  one ready thread. It never waits: `Ran`, `AwaitingHost` (no thread ready, a host call or deferred work
+  outstanding) or `Idle`.
+- `runUntil(pending)` ticks until the call resolved (`Done`), waiting for completions through the waiter of
+  the store's wait environment, which its interrupter ends (`Interrupted`). Where `call` traps a deadlock it
+  returns `Idle`, the call still running and the store unchanged, as Wasmtime's `run_concurrent` returns
+  pending.
+
+Contour's model, one store per extension driven from its own event loop, calls `tick` whenever the
+extension's completions may have arrived (a completion from another thread also wakes a waiting `runUntil`),
+and `runUntil` where it must wait for one call.
+
+**Re-entry.** A host function may call back into its store, as before, and may start calls with `callAsync`
+(the reference's `Store.invoke` allows it); the outer loop runs them once it returns. It may not run the loop:
+`tick` and `runUntil` from inside the store (a host function, a producer, a deferred work) are refused,
+`LoopReentered`, the store unchanged, as the reference ticks only at nesting depth 0 and Wasmtime refuses a
+nested event loop. A `call` from inside the store runs its callee instance's loop only, whether the export is
+sync- or async-typed: if the callee needs anything else to finish (another instance's thread, a host call made
+from another instance), it traps `cannot block a synchronous task before returning`. Work the host needs to do
+in the store later, from a host function or a deferred work (a completion, settled from any thread, has no
+`HostComponentContext`; its producer runs on the store's thread), it defers with
+`HostComponentContext::deferToNextTurn(work)`: the work runs on the store's thread in the next turn, before any
+thread that turn resumes, counts as outstanding until it ran, and is host code as a host function is: it
+returns `std::expected<void, HostFailure>`, and a failure locks the store down, the turn returning it as
+`HostFailure`.
+
+**Typed and coroutine bodies.** `Typed.hpp` types the same calls: `asyncFunctionType<Signature>()` is
+`functionType<Signature>()` made async, and `makeTypedAsyncHostFunction<Signature>(body)` reads the arguments as
+`Params` (`HostFailure{ArgumentMismatch}` otherwise) and starts a `noexcept` body, `(HostComponentContext&,
+Params…, TypedCompletion<Result>)` or the same without the context, returning `std::expected<void,
+HostFailure>`. `TypedCompletion<R>` is the completion with the result as a C++ value: `resolve(value)` (or
+`resolve()` for none) writes it on the store's thread, checked as a synchronous typed host function's result is
+(an empty own, a surrogate `char` or invalid text fails the call `ResultMismatch`); its copies share the call.
+
+Neither the body nor a deferred work may throw, and `resolve()` and `deferToNextTurn()` may (`std::bad_alloc`),
+so each catches it and fails instead:
+
+```cpp
+// The failure of a host that ran out of memory.
+[[nodiscard]] HostFailure outOfMemory() noexcept
+{
+    return HostFailure { .kind = HostFailureKind::Embedder, .code = 1 };
+}
+
+auto spec = typed::asyncFunctionType<uint32_t(uint32_t)>(linker);
+linker.defineAsyncFunction("echo-slowly", *spec, typed::makeTypedAsyncHostFunction<uint32_t(uint32_t)>(
+    [](HostComponentContext& context, uint32_t x, typed::TypedCompletion<uint32_t> done) noexcept
+    -> std::expected<void, HostFailure> {
+        try
+        {
+            // Resolve in the store's next turn, as Wasmtime's host yields once (yield_now).
+            auto deferred = context.deferToNextTurn(
+                [x, done](HostComponentContext&) noexcept -> std::expected<void, HostFailure> {
+                    try
+                    {
+                        done.resolve(x);
+                        return {};
+                    }
+                    catch (std::bad_alloc const&)
+                    {
+                        return std::unexpected { outOfMemory() };
+                    }
+                });
+            if (!deferred)
+                return std::unexpected { outOfMemory() };
+            return {};
+        }
+        catch (std::bad_alloc const&)
+        {
+            return std::unexpected { outOfMemory() };
+        }
+    }));
+```
+
+An embedder whose host code is written in `core::async` coroutines links `isoline::component_async_task`
+(the component library itself does not link `core::async`) and uses `makeTaskHostFunction<Signature>(body)`
+from `api/typed/AsyncTask.hpp`: the body takes the parameters and returns a `core::async::Task<Result>` (or of
+`std::expected<Result, HostFailure>`). The Task runs to its first suspension inside the call's start, and the
+call resolves with what it yields once it ends, on whichever thread resumes it. The call's cancellation
+requests the stop of the Task's token (`co_await core::async::thisCoroStopToken()`; the awaitables of
+`core::async` observe it), as Wasmtime drops a `func_wrap_concurrent` future: a Task that then throws
+`OperationCancelled` cancels the call, one that returns resolves it anyway. Any other exception, or that one
+unasked, fails the call `HostFailure{Embedder, TaskThrewCode}` (`0xA5`). The stop is requested whenever the call ends, not only on cancel: on its lockdown, at the store's
+end (as Wasmtime drops the future with its store), and when the call settles otherwise, so a child a body
+hands the token to and leaves running is stopped when the result is delivered; how the Task ends after a
+stop the store requested is not heard. A Task that never ends keeps the call outstanding while its frame lives, as
+Wasmtime's never-ending future does: a guest waiting on it waits, and a synchronous call blocks until it is
+interrupted, rather than trapping `deadlock detected`. The body takes no
+`HostComponentContext`, which would dangle across a suspension; the calls share the body, and each keeps it
+while its Task runs.
+
+### Host streams and futures
+
+A host gives a guest a `stream<T>` or a `future<T>` it produces, and takes one a guest writes, through the
+guest's own buffers (P12 D11, as Wasmtime 51's `StreamProducer`, `StreamConsumer`, `FutureProducer` and
+`FutureConsumer`). All of it lives in `api/HostStreams.hpp`.
+
+**Producers and consumers.** An `IStreamProducer<T>` serves a guest's read: `produce(context, destination,
+finish, waker)` writes what it can into the `Destination<T>`, at most its `remaining()` elements, and answers a
+`Progress`:
+
+- `Completed`: it moved what it could, and the stream goes on. A `remaining()` of 0 is a readiness probe,
+  answered `Completed` when elements are ready, else `Pending`; the guest's payload is then `0`. Answered to a
+  non-zero `remaining()` by a copy that has moved no element over all its asks, it is
+  `HostFailure{ResultMismatch}`, as in Wasmtime: the guest would ask again and spin. A copy that moved some
+  elements before a `Pending` may answer `Completed` to its next ask, `Finish::Yes` included, without moving
+  more.
+- `Dropped`: it moved what it could, and its side is done: the guest sees `DROPPED` with the count written
+  (`1 | n << 4`), and its end is `Done`.
+- `Pending`: not now. The guest's buffer stays with its end, and the producer keeps the `Waker`.
+- `Cancelled`: it finished a copy it was asked to finish early (`Finish::Yes`). Answered to `Finish::No`, it is
+  `HostFailure{ResultMismatch}`, as in Wasmtime.
+
+An `IStreamConsumer<T>` serves a guest's write the same way, reading out of a `Source<T>`. An `IFutureProducer<T>`
+answers `produce(context, finish, waker)` with the value, `FuturePending` (keeping the waker) or, to `Finish::Yes`,
+`FutureCancelled`; an `IFutureConsumer<T>` takes the value the guest wrote, or nothing when the guest cancels its
+write first. `Finish::Yes` comes only after a `Pending` answer, or as the first ask of a copy that waited before the
+host piped its end and that the guest cancels before the store's next turn serves it. A failure a producer or a
+consumer returns, or a write or read of it that traps, is the call's: the guest's copy traps `HostEndFailed`, the
+call reports the `HostFailure` or the trap, and the store locks down. Producers and consumers run on the store's
+thread, inside the guest's copy, and may call back into the store as a host function may. A serve is never re-entered
+for the same end, as Wasmtime never polls a producer inside its own poll: the guest's own copy, drop or forward of
+the very end being served traps (`ConcurrentFutureStreamOp`, or the drop's or forward's busy trap); its `cancel-read`
+or `cancel-write` of it returns `BLOCKED`, and the store asks the producer or consumer to finish once it answered; a
+synchronous cancel waits for that answer, which a cancel from another thread the call resumed gets, while one from
+the thread of the very call the producer is waiting for could never get it, and the loop it waits in traps
+(`BlockSync` or `Deadlock`); and a wake while it serves asks again once it answered `Pending`.
+
+**Waker.** A copyable handle on one record the end preallocated, so a wake allocates nothing. `wake()` may be
+called from any thread, any number of times, and after the store too, where it does nothing; the store asks the
+producer or consumer again in the next turn of its loop (`tick()`, `runUntil()`, or a waiting call's loop). An
+end the host keeps pending counts as outstanding, so a sync call waits for its wake instead of trapping a
+deadlock.
+
+**Destination and Source.** `write(elements)` lowers the first `remaining()` of them into the guest and returns how
+many it took; the producer keeps the rest. `read(count)` lifts up to `count` elements. For an integer `T` (on a
+little-endian host) whose guest element type is the same, the guest's bytes of the `remaining()` elements are in place too, little-endian as the guest stores them:
+`writeDirect(fill)` and `readDirect(take)` hand them to a callable, which answers how many elements it wrote or
+read. They are valid during that call only, and cannot go stale in it: guest code may grow and move its memory,
+so the store may not be entered while the callable runs, a contract violation that ends the process.
+Every other `T` goes through `write` and `read`, lifted and lowered as call values are; `float` and `double`
+too, whose NaNs are canonicalized as they cross, which bytes copied in place would skip.
+
+**The handles.** `HostStream<T>` and `HostFuture<T>` are move-only handles on a readable end the host holds, weak
+to the store as a `PendingCall` is:
+
+- `create(store, producer)` makes a stream or future the producer writes, the host holding its readable end.
+- `adopt(store, end)` claims an end a host function was passed (`ValueView::endValue()`).
+- `pipe(handle, consumer)` has the consumer read what the guest writes; the handle is empty after it.
+- `handOver()` hands the end to a value being built for a guest (`ValueBuilder::endValue()`, or a typed
+  function's result); the handle is empty after it.
+- `close()` drops the end now, its writer told; the handle's destruction does the same for an end it still
+  holds. After the store, `close()` says `StoreDeleted` and the destruction does nothing: the store ended the
+  end itself.
+
+Each end the host holds, by a handle, as an argument not yet settled, or as a result of a guest export not yet
+adopted, counts with the host's owns against `ComponentLimits::maxHostOwns`, and is charged to
+`maxLiveValueBytes` as every end is; past either, `create` fails `ResourceExhausted`. The end carries the
+host's hold itself: once a guest takes it, the host holds it no more, and a handle that named it before then
+claims nothing even when the end comes back to the host. The ends a guest export returns (`call`, or
+`takeResults` of a `callAsync`) are held for no handle, to `adopt` as a host function's arguments are; past
+`maxHostOwns` the store locks down, as for the owns it returns. Piping an end whose writer has already dropped
+succeeds and drops the end and the consumer at once. The store ends whatever the host still holds when it ends,
+and with it each producer and consumer, once. In a typed function (`TypedFunction`, `defineTypedFunction`) `HostStream<T>` and `HostFuture<T>`
+are rows that write: a result hands its end on. They do not read, since a handle is bound to its store, which a
+row's read does not see: a host function passed an end takes it by the `Values` route and `adopt`.
+
+A wrongly typed end a host passes a guest, by a host function's result or a guest export's argument (a stream
+of other elements, a stale or a held end), traps the lowering `LowerWrongEnd`, and the call reports the trap: the
+lowering is where the guest's type meets the end. A typed host function cannot get there, since its row's type
+is checked when it is defined.
+
+**Host to host.** A host's own stream does not reach another host's consumer. `pipe` refuses an end whose writer
+is the host (`ArgumentMismatch`), and a guest's `stream.forward` or `future.forward` of two ends whose peers are
+both the host's traps `ForwardHostToHost`, rather than leave both peers idle until the store ends. Wasmtime 51
+moves the data itself in that case; the host can do the same by reading one stream and writing the other.
+
+**Threads.** `HostStream`, `HostFuture`, `Destination` and `Source` are used, moved and destroyed on the store's
+thread: a handle's destruction drops its end in the store. Only `Waker::wake()` may be called from any thread.
+
+**Elements that hold owns.** `T` may hold `own` handles (`Own<R>` and compounds of it), as Wasmtime's
+`StreamReader<Resource<_>>`. `Destination::write(std::span<T>)` takes the owns of the elements the guest takes
+from those the host holds and leaves those elements with empty owns; when their lowering traps, the guest takes
+none, and the owns stay the host's, in the elements. An element whose own is already empty traps
+`HostEndFailed`. `Source::read` holds the owns it lifts, within `maxHostOwns`. Element types match by
+structure: an own's resource type is checked by the lowering itself, so an own of the wrong resource type
+traps at the first write. A consumer's elements are not checked so: `Source::read` reads an `own` by its kind,
+so a consumer piped as `Own<R1>` onto a stream the guest declared of `own<R2>` reads owns of `R2`. The stream's
+type is the guest's, and the host's `IStreamConsumer<Own<R>>` must name the resource type the guest's WIT does.
+
+**Argument ends a host ignores.** The ends lifted into a host function's arguments are the host's to adopt
+until the call settles. Those it neither adopted nor returns in its results are then dropped, their writers
+told `DROPPED`: a synchronous host function's as it returns, an asynchronous one's once its completion settles
+(resolved, failed, cancelled or abandoned, or its start failed). Each call settles its own, however calls nest.
+The runtime hands each call's unreturned argument ends to its callee once, through
+`IHostFunctionPolicy::argumentEndsSettled(store, unreturned)`, which an embedder implementing a runtime callee
+directly must implement; the api layer's host functions drop those not adopted.
+
+**Cancel with a pending host side.** A guest's `stream.cancel-read` or `cancel-write` (and the future forms) of a
+copy served by the host asks the producer or consumer once more, with `Finish::Yes`: after a `Pending` answer, or
+first, for a copy a pipe found waiting whose serve the store's next turn has not run yet. Whatever it answers, the
+copy ends now (D9), `CANCELLED` with what was written by then, or `DROPPED` when it answered `Dropped` (the result
+shape of D11: one `Progress`, not the plan's pair). A `Pending` answer to `Finish::Yes` cancels the copy at once with
+the progress already written (not 0), and a later wake asks nothing more for that copy.
 
 ### Component limits
 
@@ -997,12 +1610,19 @@ Every cap a component, its store and its calls are held to, with its default:
 - `maxCoreMatchingSteps` (10000000): steps of all core instantiations of one validation: one per import looked up and matched, and per export or inline export measured, plus one per 64 bytes of the names its lookups compare.
 - `maxNestedCalls` (80): invocations in progress at once in one ComponentStore's core store: the outermost component call and each hop back into a guest; one more traps CallStackExhausted.
 - `maxHostOwns` (1000000): owns one ComponentStore's host holds at once, each lifted to a host function or a call's caller or made by hostResource(); one more fails the call ResourceExhausted.
+- `maxThreads` (1024): live component threads of one ComponentStore, parked callback tasks included, which hold no fiber; one more traps `thread.new-indirect`, and refuses a task's implicit thread before it starts.
+- `fiberHostReserveBytes` (1048576): host stack bytes each fiber reserves above its engine's guest part (D4), charged to maxFiberStackBytes while its stack is live or pooled.
+- `maxFiberStackBytes` (1073741824): host reserves of the live and pooled fiber stacks of one ComponentStore together, each charged before its stack is mapped and released when the pool returns the stack to the OS.
 <!-- component-limits:end -->
 
 The block is generated from `component::LimitTable` and `ComponentLimits {}`; `Limits.docsMatchTable`
 fails, printing the block as it should read, when the two part. The decode caps are fixed when a
 component is loaded (`ComponentConfig::limits` given to `Component::load`), the store's when it is
-constructed, and the linker's (`maxSubtypingSteps` for one resolve) when it is.
+constructed, and the linker's (`maxSubtypingSteps` for one resolve) when it is. Limits that would refuse
+every thread a store made (`maxThreads` 0, or a `fiberHostReserveBytes` past `maxFiberStackBytes`) are a
+precondition violation of the `ComponentStore` constructor; an embedder that takes its limits from a user
+calls `component::checkStoreLimits()` (`<isoline/component/Limits.hpp>`) first, which returns the refusal's
+text.
 
 ### Mapping failures
 
@@ -1018,6 +1638,9 @@ failures onto them by a table, the first matching row winning, as `Extension_tes
 | `Interrupted` | | `DeadlineExceeded` |
 | `ArgumentMismatch`, `ForeignFunction` | | `WorldMismatch` |
 | `HostFailure`, `LockedDown`, `StoreDeleted`, `Instantiating`, `ResourceExhausted` | | `Trapped` |
+| `LoopReentered`, `NotResolved` (the host's own misuse: nothing ran) | | `Trapped` |
+| `Cancelled` (the host cancels a call it stopped waiting for) | | `DeadlineExceeded` |
+| `NoRoomForArguments` (the store's `maxLiveValueBytes`) | | `OutputTooLarge` |
 
 A failed instantiation (`InstantiateComponentError`) is a `WorldMismatch` when the component is of another
 engine or an import is unsatisfied, mistyped or foreign (`ImportMismatch` among the runtime's failures), and
@@ -1034,6 +1657,50 @@ rule, and it is stricter than the core's: a core `Store`'s instances stay callab
 store built on the core API alone keeps that contract. What lockdown leaves untouched is the `Component`:
 its core modules were loaded once, are shared and immutable, and serve every new store, so re-instantiating
 after a lockdown costs an instantiation, not a load (nor, with a cache behind the loader, a compile).
+
+**What the lockdown releases.** As the outermost entry returns (a call, a drop's guest destructor, an
+`instantiate`), in this order:
+
+1. Every component thread still blocked or suspended in the store is unwound, running no guest code: the
+   built-in it blocked in returns the trap `Unwound`, which ends its frames. No poll observer and no interrupt
+   sees it. A host function such a thread runs in gets `Unwound` from the call it made into the store, and can
+   only return: every call is refused by then, and what it returns is dropped.
+2. Their tasks end, unresolved, and the borrows lent to them with it.
+3. Every copy pending through a stream or a future ends, unreported, and its buffer goes. What a writer
+   offered and no reader took is still the writer's: an own among it is in its handle table, so step 4 destroys
+   it.
+4. Every host resource a guest handle table holds, or that the host could not hold, is destroyed once by its
+   host type's destructor. No guest destructor runs.
+5. The handle tables are emptied, then every end of a stream or a future is destroyed, those a failed call
+   lifted and did not deliver among them, and the waitables and waitable sets with them.
+
+So the threads (`maxThreads`), the handle slots and the live value bytes of all that are free again. The store
+is busy (`isBusy()`) until it is done: a host destructor it runs may not move or destroy the store.
+
+**What stays until the store is destroyed:**
+
+- the owns the host itself holds: `drop` them as before, else the store's end destroys them, once;
+- the fiber stacks, pooled and charged to `maxFiberStackBytes`;
+- the core instances with their memories and tables, and the host functions and resource types they import;
+- the queue host completions are posted to: a completion posted after the lockdown resolves nothing;
+- the API layer's own records: the table of the host's owns and the resource types it named.
+
+Destroying a store that never locked down releases the same things in the same order, its blocked threads
+first, then the owns the host holds. Its handles refuse (`StoreDeleted`) whatever an unwound host function or a
+host destructor calls on it. A `HostComponentContext` names its store wherever that has moved to since the host
+function was called.
+
+**What later entries get:**
+
+| Entry into a locked-down store | Outcome |
+|---|---|
+| `ComponentInstance::call`, a typed call | `LockedDown` |
+| `ComponentStore::instantiate` | `InstantiationFailure { LockedDown }`; `Reentrant` from a host function or destructor the lockdown runs |
+| `ComponentStore::drop` of a host type's own | its destructor runs, as before |
+| `ComponentStore::drop` of a guest type's own | `LockedDown`: the host keeps it |
+| `ComponentStore::hostResource` | as before |
+| `ComponentInstance::function`, `module`, `resource` | as before |
+| Moving or destroying the store | allowed once it is not busy |
 
 ### Calls, budgets and teardown
 
@@ -1052,10 +1719,11 @@ What a component store takes from the core store under it, and what it gives bac
   instances define two fails to instantiate with `AllocationFailure { Memory, Embedder }`. Give each
   `ComponentStore` an allocator of its own.
 - **Host destructors.** A host resource's destructor runs when its own handle is dropped, by the guest or the
-  host, and for every own the host still holds when the store is destroyed: once each, then. Lockdown runs
-  none; the store's destruction does, after the store refuses further calls, so a destructor that calls back
-  meets `StoreDeleted` (a call, a drop, a host own), and one that instantiates is refused `Reentrant`, as an
-  instantiate from inside the store is. Keep what the destructors reach alive until the store is gone.
+  host; for every own a guest still holds, when the store locks down or else is destroyed; and for every own
+  the host still holds, when the store is destroyed: once each. The store's destruction runs them after the
+  store refuses further calls, so a destructor that calls back meets `StoreDeleted` (a call, a drop, a host
+  own); one a lockdown runs finds calls refused `LockedDown`. One that instantiates is refused `Reentrant`,
+  as an instantiate from inside the store is. Keep what the destructors reach alive until the store is gone.
 - **No re-entrant instantiate.** `instantiate` while the store is instantiating or running a call (from a
   host function, say) is refused (`Reentrant`) before its first step, so it changes nothing and does not
   lock the store down. Instantiate before calling, or in a store of its own.
@@ -1085,21 +1753,62 @@ What Contour's extension host (P9) does, each item shown by `Extension_test.cpp`
 - Map every failure onto the embedder's own errors by a table (Mapping failures, above), and tell a host
   body's failures apart by their codes.
 
+For async components (Async host functions and the event loop, Host streams and futures, above):
+
+- Drive the store's loop from the host's own: call `tick()` whenever an extension's completions may have
+  arrived, and `runUntil(pending)` where the host must wait for one call; or use `call`, which is
+  `callAsync` plus that loop and traps a deadlock where `runUntil` would return `Idle`.
+- Never call `tick` or `runUntil` from inside the store (a host function, a producer, a consumer or a deferred
+  work): they are refused, `LoopReentered`. Defer work the store must run later with
+  `HostComponentContext::deferToNextTurn`.
+- Settle every `IHostCompletion` exactly once, from any thread; one whose last reference ends unsettled
+  abandons its call.
+- Use `HostStream`, `HostFuture`, `Destination` and `Source` on the store's thread only; only
+  `Waker::wake()` may be called from another.
+- Set the async caps with the rest: `maxThreads`, `fiberHostReserveBytes` and `maxFiberStackBytes`.
+
 ## Interrupts and poll sites
 
 `Store::interrupter()` returns the store's `Interrupter`, shared. `interrupt()` is one release store to
 a lock-free atomic, callable from any thread, any number of times; it is final, never cleared. It exists
 before any instantiation, so instantiation and start functions are interruptible too, and a watchdog
-may keep it past the store. Raising it ends the running call at its next poll with
-`Trap { Interrupted }`, and every later call and instantiation fails at its first poll, before any guest
+may keep it past the store. Raising it ends the running call with `Trap { Interrupted }` at its next poll
+that tests the interrupt, at most one loop iteration later in Production code
+([compiler.md](compiler.md#back-edges-that-call)), and every later call and instantiation fails at its first poll, before any guest
 instruction runs.
 
 `interrupt()` is async-signal-safe, but copying the `std::shared_ptr` is not: an embedder that
 interrupts from a signal handler keeps a raw `Interrupter*` (`store.interrupter().get()`) where the
 handler finds it, and keeps the `shared_ptr` alive for as long as the handler may run.
 
+A guest parked in `memory.atomic.wait32` or `wait64` on a shared memory ends on an interrupt too, with
+`Trap { Interrupted }`, even when a notify woke it at the same time (the notify still counts it). How fast
+depends on the store's wait environment (`runtime::StoreServices::waitEnvironment`, which pairs the waiter a
+wait parks through with the clock its timeout is measured on):
+
+- `runtime::systemWaitEnvironment()`, the default, parks on a condition variable in slices of
+  `runtime::DefaultWaitInterruptSlice` (1 ms) and sees an interrupt when its slice ends.
+- `runtime::SystemWaitEnvironment::create(ParkWake)` parks on a wake seam, which `interrupt()` wakes at once:
+  the store's `Interrupter` shares the waiter's ownership as its `api::IInterruptWake`, called after the
+  flag is raised. The seams (`ParkWakeTable`) are the futex and the eventfd on Linux and the pipe on every
+  POSIX system; Windows has none yet. One store parks on such an environment.
+
+An `api::Store` parks on a futex seam of its own where the host has the row, and elsewhere in slices of its
+engine's `EngineConfig::waitInterruptSlice` (1 ms by default, positive, checked), unless
+`StoreOptions::waitEnvironment` names another environment. Either way, the time from
+`interrupt()` to the end of the parked wait is held to p99 ≤ 10 ms (spec §7), on each wake seam and on the
+slices: `Wait.interruptLatencyP99` in [performance.md](performance.md#threads).
+
+A wake is wait-free, allocates nothing, takes no lock and calls only async-signal-safe functions, so
+`interrupt()` keeps all its guarantees with one. `runtime::StoreServices::waitPolicy` decides what a wait
+does at all: `WaitPolicy::Block` (the default) parks, `WaitPolicy::Trap` traps `WaitNotAllowed` before it
+compares, for a store on a thread that must never park. A memory admits `SharedMemoryOptions::maxWaiters`
+waiting agents at once; the next traps `WaiterLimitExceeded`.
+
 Every engine polls at the same Wasm-level places, so a limit cuts off at the same point in each.
-At one poll the interrupt is checked before the step charge, so `Interrupted` beats `StepLimitExceeded`:
+At one poll that tests the interrupt, the interrupt is checked before the step charge, so `Interrupted` beats
+`StepLimitExceeded`; a covered back edge ([compiler.md](compiler.md#back-edges-that-call)) tests it only where
+its budget runs out, in the same order:
 
 <!-- poll-sites:begin -->
 - **function entry** (one step): every callee entry, before its first instruction: call, call_indirect, call_ref, the tail calls return_call*, host callees, and the embedder's entry; before the call depth and the frame's stack charge are checked, so a call refused for its stack has cost its step, and a spent step budget traps before an exhausted stack.
@@ -1110,12 +1819,20 @@ At one poll the interrupt is checked before the step charge, so `Interrupted` be
 - **unwind** (no step): every 4096 labels, catch clauses and frames an exception unwinds past.
 - **collection** (no step): before every 4096 units of a collection's work, never before its first; a collection runs when an exception is allocated on a full arena and no host function is running; its units, in order: each escaped exception, each global, each slot of each table whose element type is in the any, extern or exn hierarchy, each item of each element segment not dropped, each operand and each local of every active frame of every invocation in progress, the earliest first (every one, none pruned as dead), each value of the payload being allocated; under the null collector, each reference field of each object of the heap; then what those reach: each 64 bytes of each object copied, and each payload value of each exception reached, once per exception; it charges no step, so only an interrupt stops it, before it reclaims anything: the copying collector pauses, and the next entry into guest code completes it, the null collector abandons it; the allocation ends with Interrupted.
 - **host bulk** (a step per 65536 bytes, at least one): where the embedder polls its own bulk work (Store::poll), at least every 65536 bytes of a component call's copies and transcodes; it charges the step budget of the invocation in progress, which an invocation scope (Store::openInvocation) shares between the calls made directly in it, and a charge the budget cannot take whole is refused, charging nothing.
+- **atomic** (no step): before every atomic instruction other than memory.atomic.wait32 and memory.atomic.wait64, memory.atomic.notify and atomic.fence included, once its operands are popped and before its bounds and alignment checks, so a trapping access polls too; only when the store has a poll observer, so it charges nothing and an unobserved run takes none.
+- **atomic wait** (one step): before every memory.atomic.wait32 and memory.atomic.wait64, after its bounds, alignment and sharing checks and before its wait policy is applied: the only poll a wait takes, so a spin on a wait whose timeout is 0 is metered as a loop is.
 - **allocation** (a step per 64 bytes allocated, rounded up): before every allocation of a GC object (struct.new*, array.new*, a constant expression's), before it bumps, whether or not it then collects; it charges a step per 64 bytes of the object's size, rounded up, the size its type's layout gives, the same in every engine.
 <!-- poll-sites:end -->
 
 The block is generated from `runtime::PollSiteTable`, as the limits are. An `IPollObserver` given to the
 store (`StoreOptions::observer`) sees every poll, on the executing thread, before the interrupt is
 checked; poll-counting tests and profilers use it.
+
+Every poll charges its step where the list says, in every mode. In Production code compiled without observer
+polls, a loop back edge that a call of a function the module defines covers on every path through the loop's
+body leaves the interrupt test to that callee's entry poll ([compiler.md](compiler.md#back-edges-that-call)):
+the interrupt is seen at most one iteration later, at the callee's entry, and every step limit still traps at
+the same back edge.
 
 **Callbacks under compiled code run on the stub reserve.** Under the compiled engine an observer's
 `onPoll` runs inside the `PollSlow` runtime stub, and an `IMemoryAllocator`'s grow inside `MemoryGrow`:
@@ -1182,6 +1899,43 @@ dropped. A host function that keeps an `exnref` it only borrowed (one read throu
 `HostContext::store()`, or returned by `addException()` or `invoke()`) past its frame calls
 `HostContext::markEscaped()`, or a later sweep may reclaim it.
 
+**Host functions that throw.** A host function throws by returning `Thrown { exception }`: an exception it
+allocated with `HostContext::addException(tag, payload)` (the payload checked against the tag's parameters, a
+mismatch a `HostFailure{ArgumentMismatch}`; `Trap{ExceptionLimitExceeded}` when the arena is full), or one a guest
+function it called through `invoke()` threw. It is thrown on in its Wasm caller, whose `try_table`s may catch it as
+if the caller had thrown it there; a `Thrown` of an exception the store does not hold (never allocated, or reclaimed) is a
+`HostFailure{ResultMismatch}`. Every engine counts the unwind alike: the labels, catch clauses and frames it passes
+poll as *unwind* (*Interrupts and poll sites*), so an unwind past many frames can be interrupted, and leaving a frame
+gives its depth and stack values back. The tag a clause catches is matched through the clause's own instance, so a
+tag a host imports into two instances is one tag to both.
+
+**The arena under compiled code.** The compiled engine reports the same roots to the sweep as the interpreters: every
+`exnref` local and operand of every compiled frame, dead ones included, read from the frame's stack map at the call
+it is stopped at, and the rest of its locals and operands counted. A full arena therefore reclaims, and refuses with
+`ExceptionLimitExceeded`, at the same throw in every engine and both modes. As in the interpreters, no sweep runs
+while a host function runs (its own locals are no roots): an `addException()` on a full arena under a host traps
+without reclaiming.
+
+**Uncaught, in compiled code.** An exception no compiled frame catches leaves the invocation through the entry
+trampoline's trap exit with `Thrown` pending, and the call ends as `UncaughtException`, as it does in the
+interpreters. A host function that called the guest through `invoke()` gets it back as `Thrown`, and may return it
+to throw it on into its own caller. The unwinder never unwinds C++ frames: a host function's frame always returns.
+
+**Compiled engines.** Exception handling compiles on x86-64 and arm64, and its row of the compiler's feature table
+is `Compiled` since P5b-b's gate (Task 17): `compiledFeatures()` includes it, so an `ExecutionEngine::Compiled`
+engine may be configured with it, and `chooseEngine()` and `identityOf()` keep a request for it. Three compile
+limits bound what the compiler builds for it, each part of the engine's identity:
+`CompileLimits::maxExceptionEdges` (4'000'000 per function, `TooManyExceptionEdges`), `maxRootCells` (100'000 per
+function, `TooManyRootCells`) and `maxStackMapSlots` (16'000'000 per function, `TooManyStackMapSlots`), each
+refused `CompileRefused` with that `CompileErrorCode`. How the compiler does it is [compiler.md](compiler.md#exception-handling-p5b-b).
+
+**Precompiled objects.** An object compiled with exception handling carries its exception records: every call site
+an exception may unwind through, the `try_table`s and their clauses, the landing pads and the stack maps, and each
+frame's spill range. The object format is version 4 since these records' loader checks: an object of an earlier
+version is a cache miss, never loaded, and `loadPrecompiled()` refuses records that would make the unwinder or the
+sweep read outside the code, its frames or the module (`PrecompiledRefused{StructureInvalid}`, its `PayloadError`
+naming the record; [cache.md](cache.md#the-payload)).
+
 ## Floating point
 
 Wasm's float operations assume the IEEE 754 defaults, which a host may have changed: a rounding mode set
@@ -1206,8 +1960,13 @@ subnormals there changes subnormal results.
   NaN, trap enables, and FEAT_AFP's FIZ, AH and NEP). Every other target, and a build for several architectures at once, takes the portable row,
   which pins only the rounding mode, through `<cfenv>`: flushing to zero cannot be controlled there.
 - MSVC on arm64 takes the portable row too, as MSVC has no inline assembly for FPCR, so FZ, AH, FIZ and
-  NEP are not pinned there yet, and nothing carries the FPSR flags across a flag-clearing C library. That
-  is a known follow-up, which must land before Windows arm64 runs compiled code.
+  NEP are not pinned there yet, and nothing carries the FPSR flags across a flag-clearing C library.
+  Compiled code never writes FPCR, so the compiled engine refuses every load on a build of the portable
+  row (`EngineUnavailable{FloatEnvironmentUnpinned}`, chosen by CMake with the row as
+  `HostFloatEnvironmentPinning`). A universal build, which takes the portable row too, is refused
+  `NoBackendForHost` first: it names no host architecture, and the backend is asked before the float row.
+  Windows arm64 runs the interpreters until a P3 follow-up gives MSVC an
+  `_M_ARM64` row of its own, through `_ReadStatusReg(ARM64_FPCR)` and `_WriteStatusReg`.
 - The environment belongs to a thread. An executor that resumes guest code on another thread (none does
   today) must establish the defaults there too.
 
@@ -1227,15 +1986,29 @@ being the target's, with these constants (generated, checked by `PublishedLimits
 
 <!-- native-stack:begin -->
 - `bytesPerStackValue` (x86-64): 32 bytes per Wasm stack value
+- `bytesPerStackValue` (arm64): 32 bytes per Wasm stack value
+- `bytesPerWideStackValue` (x86-64): 64 bytes per Wasm stack value
+- `bytesPerWideStackValue` (arm64): 64 bytes per Wasm stack value
 - `frameOverhead` (x86-64): 256 bytes per call
+- `frameOverhead` (arm64): 256 bytes per call
 - `StubReserve`: 16384 bytes
 - `NestedInvocationBytes`: 65536 bytes per nested invocation
 - `EntryOverheadBytes`: 512 bytes
 - `requiredNativeStack()` of the default limits (x86-64): 143348224 bytes
+- `requiredNativeStack()` of the default limits (arm64): 143348224 bytes
+- `requiredNativeStack()` of the default limits, wide (x86-64): 277565952 bytes
+- `requiredNativeStack()` of the default limits, wide (arm64): 277565952 bytes
 <!-- native-stack:end -->
 
 `bytesPerStackValue` bounds the frame bytes a function spends per Wasm stack value it charges, and
-`frameOverhead` what every frame may take beyond them (docs/compiler.md, "The native stack"). `StubReserve` is the stack every
+`frameOverhead` what every frame may take beyond them (docs/compiler.md, "The native stack"). A module whose
+code involves a `v128` takes `bytesPerWideStackValue` instead, for every value (`requiredNativeStack(rule,
+limits, WideValues::Yes)`): the engine and store checks above take the narrow rate, so in Deterministic mode
+`Store::instantiate` refuses such a module with `NativeGrantBelowRequired` when the grant covers only the
+narrow figure, before anything is added to the store. That is the wide grant, checked per module by the executor's
+`admitModule()` (P5b Decision D5), which instantiation asks before it allocates anything; an engine that admits
+every module (the interpreters) never refuses it. Scalar modules keep the narrow figure, and so does wide
+arithmetic, whose 128-bit values are pairs of `i64` halves: only a `v128` makes a module wide. `StubReserve` is the stack every
 prologue keeps free below its frame, for a callee's entry and the deepest runtime stub that is not a host call
 (`StackBounds.stubReserveCoversEveryStub` measures each). `NestedInvocationBytes` is what a host function that
 invokes the guest again adds below its caller (`Store.compiledNestingStackCostIsPublished` measures it, for a

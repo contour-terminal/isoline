@@ -1,0 +1,7 @@
+commands 6
+0 204 wasm exports.0.wasm
+1 205 wasm exports.1.wasm
+2 206 wasm exports.2.wasm
+3 207 wasm exports.3.wasm
+4 208 wasm exports.4.wasm
+5 209 wasm exports.5.wasm

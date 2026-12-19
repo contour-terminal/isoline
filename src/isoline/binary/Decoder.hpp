@@ -48,6 +48,20 @@ namespace isoline::binary
                                                                           FeatureSet const& features,
                                                                           DecodeLimits const& limits = {});
 
+/// Reads one value type (`valtype`: a number, vector or reference type) where another binary embeds
+/// the core grammar: a component's resource representation.
+///
+/// The type is read as a function type reads a parameter's.
+/// @param reader Over the embedding binary, at the type's first byte; advanced past the type when it
+///               decodes, and left where it was when it does not.
+/// @param features The proposals whose encodings are accepted, closed over their prerequisites as
+///                 decodeModule() requires.
+/// @param limits The implementation limits to enforce.
+/// @return The type, or the first error, at its absolute offset.
+[[nodiscard]] std::expected<ValueType, DecodeError> decodeEmbeddedValueType(ByteReader& reader,
+                                                                            FeatureSet const& features,
+                                                                            DecodeLimits const& limits = {});
+
 /// Reads one extern type (`externtype`: a kind byte, then the function type index, table, memory,
 /// global or tag type it names) where another binary embeds the core grammar: the imports and exports
 /// a component's core module type declares.

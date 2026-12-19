@@ -40,9 +40,13 @@
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/LinearMemory.hpp>
+#include <isoline/runtime/PollGate.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
+#include <isoline/runtime/Unwinding.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/testing/ComponentOrigin.hpp>
 #include <isoline/runtime/testing/PollCounter.hpp>
 
 // The interpreter's exceptions against the reference interpreter's: what a throw allocates and where
@@ -219,6 +223,7 @@ struct Observation
     std::vector<std::size_t> live;            ///< The store's live exceptions after each.
     std::vector<uint64_t> charged;            ///< The store's charged stack values after each.
     std::vector<std::vector<uint64_t>> polls; ///< The polls per site after each; empty unobserved.
+    std::vector<uint64_t> collections;        ///< The store's completed collections after each.
 
     /// Whether both did the same.
     [[nodiscard]] bool operator==(Observation const&) const = default;
@@ -250,6 +255,7 @@ enum class Observed : uint8_t
         observation.steps.push_back(harness.store().used(Limit::Steps));
         observation.live.push_back(harness.store().liveExceptions());
         observation.charged.push_back(harness.store().chargedStackValues());
+        observation.collections.push_back(harness.store().completedCollections());
         if (observed == Observed::Yes)
         {
             auto& polls = observation.polls.emplace_back();
@@ -426,6 +432,63 @@ TEST_CASE("Exceptions.unwindPollsMatchReference")
                 CHECK(pollsAt(reference, PollSite::Unwind) == expected);
             }
         }
+    }
+}
+
+namespace
+{
+
+/// The Unwind polls runtime::UnwindItems, the one count every engine shares (P5b D15), takes for an
+/// unwinding of @p items items, passed one run at a time as @p runs splits them.
+[[nodiscard]] uint64_t sharedUnwindPolls(std::vector<uint64_t> const& runs)
+{
+    auto counter = PollCounter {};
+    auto allocator = isoline::runtime::HeapMemoryAllocator {};
+    auto store =
+        Store { StoreLimits {},
+                isoline::runtime::StoreServices { .allocator = allocator, .pollObserver = &counter } };
+    auto const invocation = isoline::runtime::InvocationScope { store };
+    auto gate = isoline::runtime::PollGate { store };
+    auto steps = gate.reload();
+    auto unwinding = isoline::runtime::UnwindItems { gate };
+    for (auto const items: runs)
+        REQUIRE(unwinding.pass(items, steps).has_value());
+    return counter.count(PollSite::Unwind);
+}
+
+} // namespace
+
+TEST_CASE("Interpreter.unwindUnchangedByTheHoist")
+{
+    // The fast interpreter counts an unwinding's items through runtime::UnwindItems, hoisted out of it so
+    // that the compiled unwinder counts alike (P5b D15). Its outcomes, steps and polls at every site stay the
+    // reference's, observed and not, around three boundaries; and its Unwind polls are what UnwindItems takes
+    // for the items the shape passes: a host's exception past k labels uncaught, and past k - 1 labels and a
+    // catch_all's clause, caught.
+    auto const engine = interpreterOfEachDispatch();
+    for (auto const items: { (3 * UnwindPollItems) - 1, 3 * UnwindPollItems, (3 * UnwindPollItems) + 1 })
+    {
+        INFO(items << " items");
+        auto const blocks = static_cast<uint32_t>(items - 1);
+        auto module = withTypesAndTags();
+        module.importFunction("env", "throw", Nullary);
+        module.function(Nullary, {}, inBlocks(blocks, op(0x10, 0)));
+        module.function(Nullary,
+                        {},
+                        code({ tryTable(NoResult, { { .kind = CatchKind::CatchAll, .label = 0 } }),
+                               inBlocks(blocks - 1, op(0x10, 0)),
+                               end() }));
+        auto const imports = hostImport(FuncType {}, throwingHost(0, { i32(3) }));
+        auto const uncaught =
+            checkAgainstReference(module, engine, { { .function = 1, .args = {} } }, {}, imports);
+        CHECK(thrownOf(uncaught.outcomes.front()).exception == 0);
+        CHECK(pollsAt(uncaught, PollSite::Unwind) == sharedUnwindPolls({ items }));
+        // The catching frame's items in the interpreter's order: its labels out to the try_table's, then the
+        // clause.
+        auto const caught =
+            checkAgainstReference(module, engine, { { .function = 2, .args = {} } }, {}, imports);
+        CHECK(caught.outcomes.front() == Outcome { std::vector<Value> {} });
+        CHECK(pollsAt(caught, PollSite::Unwind) == sharedUnwindPolls({ items - 1, 1 }));
     }
 }
 
@@ -1075,6 +1138,36 @@ TEST_CASE("Exceptions.uncaughtReachesTheEmbedder")
     CHECK(reference.outcomes[4] == Outcome { std::vector { i32(5) } });
     CHECK(reference.outcomes[6] == Outcome { std::vector { i32(9) } });
     CHECK(reference.outcomes[7] == Outcome { std::vector { i32(5) } });
+}
+
+TEST_CASE("Exceptions.sweepUnderATailCalledHostFindsNoFrame")
+{
+    // A host function the guest tail-called runs while the guest's invocation holds no frame. One of the
+    // component runtime's own holds no sweep off (P12 item 21): the exceptions it allocates in a store of one
+    // sweep that invocation too, which has no roots left to give, as the reference's has none.
+    auto const engine = interpreterOfEachDispatch();
+    auto module = withTypesAndTags();
+    module.importFunction("env", "throw", Nullary);
+    module.function(Nullary, {}, code({ op(0x12, 0) }));
+    auto const imports = Harness::Imports { [](Store& store) {
+        auto const address =
+            store.addHostFunction(FuncType {},
+                                  makeHostFunction(throwingHost(0, { i32(3) }),
+                                                   isoline::runtime::testing::ComponentOriginAccess::key()));
+        REQUIRE(address.has_value());
+        return std::vector { ExternValue { .kind = ExternKind::Func, .address = *address } };
+    } };
+    auto const calls = std::vector<Call> { { .function = 1, .args = {} },
+                                           { .function = 1, .args = {} },
+                                           { .function = 1, .args = {} } };
+    auto const reference =
+        checkAgainstReference(module, engine, calls, StoreLimits { .maxExceptions = 1 }, imports);
+    // A collection this small polls at no Collection site (fewer than CollectionPollItems units, P20 D7), so
+    // the store's count of completed collections, which the engine's matches (checkAgainstReference()), is
+    // what shows they ran.
+    CHECK(pollsAt(reference, PollSite::Collection) == 0);
+    REQUIRE_FALSE(reference.collections.empty());
+    CHECK(reference.collections.back() > 0);
 }
 
 TEST_CASE("Exceptions.catchInAnotherInstanceRestoresMemory0")

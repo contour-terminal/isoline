@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // isoline-differential-replay <module.wasm|module.wat> <seed> [--lane deterministic|production]
-//                             [--nans arbitrary|canonical] [--interrupt-at <poll>] [--oracle <wasmtime>]
+//                             [--nans arbitrary|canonical] [--engines explicit|guard-pages]
+//                             [--interrupt-at <poll>] [--oracle <wasmtime>]
 //
 // What the module's floats may carry, which picks lane 2's rule, has no default: a regression's <seed>.policy
 // beside it names it, and --nans does for any other module (a corpus module's is arbitrary). Both given,
 // they must agree.
 //
-// Replays one module of the differential corpus (or a regression) on every engine of this build, prints
+// Replays one module of the differential corpus (or a regression) on every engine of this build (and with
+// --engines guard-pages the compiled engine on guard pages too, EngineSets), within the limits the fuzzer
+// runs it with (replayRunner()), prints
 // what each observed and the interpreter's lowered listing, and the first divergence. Exits with 0
 // when every participant agrees (or the module is not compared), 1 on a divergence, which is what
 // tests/fuzz/shrink-predicate.py asks of it, and 2 on a usage or input error.
@@ -57,6 +60,7 @@ struct Options
     uint64_t seed = 0;
     Lane lane = Lane::Deterministic;
     std::optional<ModuleNans> nans;
+    EngineSet engines = EngineSet::Explicit;
     InterruptionPlan interruptions;
     std::optional<std::filesystem::path> oracle;
 };
@@ -78,6 +82,7 @@ struct Options
                              .seed = 0,
                              .lane = Lane::Deterministic,
                              .nans = std::nullopt,
+                             .engines = EngineSet::Explicit,
                              .interruptions = {},
                              .oracle = std::nullopt };
     auto const seed = numberOf(arguments[1]);
@@ -105,6 +110,13 @@ struct Options
             if (!nans)
                 return std::unexpected { std::format("no NaN policy is named '{}'", value) };
             options.nans = nans;
+        }
+        else if (name == "--engines")
+        {
+            auto const engines = engineSetNamed(value);
+            if (!engines)
+                return std::unexpected { std::format("no engine set is named '{}'", value) };
+            options.engines = *engines;
         }
         else if (name == "--interrupt-at")
         {
@@ -190,9 +202,11 @@ int main(int argc, char const* argv[])
     if (!options)
     {
         std::println(stderr, "isoline-differential-replay: {}", options.error());
-        std::println(stderr,
-                     "usage: isoline-differential-replay <module.wasm|module.wat> <seed> [--lane "
-                     "deterministic|production] [--interrupt-at <poll>] [--oracle <wasmtime>]");
+        std::println(
+            stderr,
+            "usage: isoline-differential-replay <module.wasm|module.wat> <seed> [--lane "
+            "deterministic|production] [--nans arbitrary|canonical] [--engines explicit|guard-pages] "
+            "[--interrupt-at <poll>] [--oracle <wasmtime>]");
         return ExitUsage;
     }
     auto const module = readModule(options->module);
@@ -202,10 +216,7 @@ int main(int argc, char const* argv[])
         return ExitUsage;
     }
     auto const seed = seedBytes(options->seed);
-    auto participants = everyEngine(options->lane);
-    auto const limits = laneLimitsFor(*module, participants.size(), thisBuild().slowdown);
-    auto const runner =
-        DifferentialRunner { std::move(participants), options->lane, limits, options->interruptions };
+    auto const runner = replayRunner(*module, options->lane, options->engines, options->interruptions);
     auto const observations = runner.observe(*module, seed);
     if (!observations)
     {

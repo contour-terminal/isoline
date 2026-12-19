@@ -48,7 +48,7 @@ inline constexpr auto ComponentFeatureCount = static_cast<std::size_t>(LastCompo
 enum class Implementation : uint8_t
 {
     Refused,     ///< Refused by validation; a form the AST has no shape for is refused at decode too.
-    Decoded,     ///< Decoded into the AST, and refused by validation (P12 implements 🔀).
+    Decoded,     ///< Decoded into the AST, and refused by validation.
     Implemented, ///< Decoded, validated and run.
 };
 
@@ -67,13 +67,15 @@ struct ComponentFeatureRow
 ///
 /// P11 implements what WASI adopted up to 0.3.2 bar concurrency: map and implements, the latter
 /// gating external-id too, as wasm-tools has no feature of its own for it (wasmparser 0.263.0
-/// src/validator/component.rs:4785-4790). Async is decoded and refused by validation until P12; every
-/// other gate is refused. Every name is a flag of wasmparser 0.263.0's src/features.rs.
+/// src/validator/component.rs:4785-4790). P12 adds fixed-length lists and 64-bit component memories
+/// (P12 D16), and the asynchronous half: async, its stackful form, threading, the more async built-ins and
+/// forward (P12 D16); every other gate is refused. Every name is a flag of wasmparser 0.263.0's
+/// src/features.rs.
 inline constexpr auto ComponentFeatureTable = std::to_array<ComponentFeatureRow>({
     { .feature = ComponentFeature::Async,
       .gate = "🔀",
       .name = "cm-async",
-      .p11 = Implementation::Decoded,
+      .p11 = Implementation::Implemented,
       .refusal = "requires the component model async feature" },
     { .feature = ComponentFeature::Map,
       .gate = "🗺️",
@@ -98,17 +100,17 @@ inline constexpr auto ComponentFeatureTable = std::to_array<ComponentFeatureRow>
     { .feature = ComponentFeature::MoreAsyncBuiltins,
       .gate = "🚝",
       .name = "cm-more-async-builtins",
-      .p11 = Implementation::Refused,
+      .p11 = Implementation::Implemented,
       .refusal = "requires the component model more async builtins feature" },
     { .feature = ComponentFeature::StackfulAsync,
       .gate = "🚟",
       .name = "cm-async-stackful",
-      .p11 = Implementation::Refused,
+      .p11 = Implementation::Implemented,
       .refusal = "requires the component model async stackful feature" },
     { .feature = ComponentFeature::Threading,
       .gate = "🧵",
       .name = "cm-threading",
-      .p11 = Implementation::Refused,
+      .p11 = Implementation::Implemented,
       .refusal = "requires the component model threading feature" },
     { .feature = ComponentFeature::SharedThreading,
       .gate = "🧵②",
@@ -118,7 +120,7 @@ inline constexpr auto ComponentFeatureTable = std::to_array<ComponentFeatureRow>
     { .feature = ComponentFeature::FixedLengthLists,
       .gate = "🔧",
       .name = "cm-fixed-length-lists",
-      .p11 = Implementation::Refused,
+      .p11 = Implementation::Implemented,
       .refusal = "requires the component model fixed-length lists feature" },
     { .feature = ComponentFeature::ErrorContext,
       .gate = "📝",
@@ -133,7 +135,7 @@ inline constexpr auto ComponentFeatureTable = std::to_array<ComponentFeatureRow>
     { .feature = ComponentFeature::Memory64,
       .gate = "🐘",
       .name = "cm64",
-      .p11 = Implementation::Refused,
+      .p11 = Implementation::Implemented,
       .refusal = "requires the component model 64-bit feature" },
     { .feature = ComponentFeature::GettersSetters,
       .gate = "📡",
@@ -143,7 +145,7 @@ inline constexpr auto ComponentFeatureTable = std::to_array<ComponentFeatureRow>
     { .feature = ComponentFeature::Forward,
       .gate = "➡️",
       .name = "cm-forward",
-      .p11 = Implementation::Refused,
+      .p11 = Implementation::Implemented,
       .refusal = "requires the component model forward feature" },
 });
 
@@ -233,8 +235,7 @@ class ComponentFeatureSet
     return features.contains(feature) && componentFeatureRow(feature).p11 != Implementation::Refused;
 }
 
-/// Whether the validator admits a form gated by @p feature: the set enables it, and Isoline
-/// implements it.
+/// Whether the validator admits a form gated by @p feature: the set enables it, and Isoline implements it.
 /// @param features The features the validator was given.
 /// @param feature The form's gate.
 /// @return true when @p features contains @p feature and its row is Implementation::Implemented.

@@ -65,20 +65,6 @@ namespace
     /// 0.263.0 src/limits.rs:78.
     constexpr auto MaxFixedListElements = uint32_t { 1'073'741'824 };
 
-    /// The type of every address of a 32-bit memory, the only one P11 admits (🐘 is refused).
-    constexpr auto PointerType = isoline::binary::I32;
-
-    // A stream's or future's payload rules (no `borrow`, no `stream<char>`) and a fixed-length list's
-    // checks past its length are unreachable while their gates are not implemented; P12 and the
-    // fixed-length lists row add what they need when they flip them.
-    static_assert(componentFeatureRow(ComponentFeature::Async).p11 != Implementation::Implemented,
-                  "implementing async needs the stream and future payload rules here");
-    static_assert(componentFeatureRow(ComponentFeature::FixedLengthLists).p11 != Implementation::Implemented,
-                  "implementing fixed-length lists needs their validation here reviewed and tested");
-    // 🐘 is refused, so a canonical memory is a 32-bit one and every pointer an i32.
-    static_assert(componentFeatureRow(ComponentFeature::Memory64).p11 != Implementation::Implemented,
-                  "implementing cm64 needs 64-bit pointers in the canonical options here");
-
     /// The labels of one type, or the names of one scope's imports or exports, so far, for the
     /// uniqueness rule: each by its canonical form, mapped to its first spelling, which a conflict
     /// names. Ordered, not hashed, so no crafted set of labels makes the check quadratic.
@@ -177,6 +163,9 @@ namespace
         std::array<std::set<types::InstanceTypeId>, 2> registeredInstances {};
         /// The instance types whose exports were found nameable (per ExternKind), likewise.
         std::array<std::set<types::InstanceTypeId>, 2> nameableInstances {};
+        /// The core type of its first `context.get` or `context.set`, which every later one must use
+        /// (wasm-tools' context_type).
+        std::optional<binary::CoreValueKind> contextType {};
     };
 
     // A version suffix is refused while 🔗 is, so the rules past its gate (only instances, not empty,
@@ -345,6 +334,111 @@ namespace
         return isoline::binary::I32; // uncovered(exhaustive-switch)
     }
 
+    /// A canonical built-in of a fixed core type of i32s: how many it takes and returns.
+    struct PlainBuiltinRow
+    {
+        binary::CanonBuiltin builtin; ///< The built-in.
+        uint8_t params;               ///< Its i32 parameters.
+        uint8_t results;              ///< Its i32 results.
+    };
+
+    /// The built-ins of a fixed core type (wasm-tools 1.263.0, component.rs:1428-1640, 2130-2357): a new one
+    /// is a row.
+    constexpr auto PlainBuiltinTable = std::to_array<PlainBuiltinRow>({
+        { .builtin = binary::CanonBuiltin::BackpressureInc, .params = 0, .results = 0 },
+        { .builtin = binary::CanonBuiltin::BackpressureDec, .params = 0, .results = 0 },
+        { .builtin = binary::CanonBuiltin::TaskCancel, .params = 0, .results = 0 },
+        { .builtin = binary::CanonBuiltin::SubtaskCancel, .params = 1, .results = 1 },
+        { .builtin = binary::CanonBuiltin::SubtaskDrop, .params = 1, .results = 0 },
+        { .builtin = binary::CanonBuiltin::WaitableSetNew, .params = 0, .results = 1 },
+        { .builtin = binary::CanonBuiltin::WaitableSetDrop, .params = 1, .results = 0 },
+        { .builtin = binary::CanonBuiltin::WaitableJoin, .params = 2, .results = 0 },
+        { .builtin = binary::CanonBuiltin::ThreadIndex, .params = 0, .results = 1 },
+        { .builtin = binary::CanonBuiltin::ThreadResumeLater, .params = 1, .results = 0 },
+        { .builtin = binary::CanonBuiltin::ThreadSuspend, .params = 0, .results = 1 },
+        { .builtin = binary::CanonBuiltin::ThreadYield, .params = 0, .results = 1 },
+        { .builtin = binary::CanonBuiltin::ThreadSuspendThenResume, .params = 1, .results = 1 },
+        { .builtin = binary::CanonBuiltin::ThreadYieldThenResume, .params = 1, .results = 1 },
+        { .builtin = binary::CanonBuiltin::ThreadSuspendThenPromote, .params = 1, .results = 1 },
+        { .builtin = binary::CanonBuiltin::ThreadYieldThenPromote, .params = 1, .results = 1 },
+    });
+
+    /// What a stream or future built-in does, which its rules and its core type follow from.
+    enum class EndOperation : uint8_t
+    {
+        New,     ///< Makes both ends: [] -> [i64], an i32 handle in each half.
+        Read,    ///< A copy into memory, which lowers the elements there.
+        Write,   ///< A copy out of memory, which lifts them.
+        Cancel,  ///< Cancels a copy: [i32] -> [i32].
+        Drop,    ///< Drops an end: [i32] -> [].
+        Forward, ///< Joins a readable end to a writable one: [i32 i32] -> [].
+    };
+
+    /// A stream or future built-in: whose ends it takes and what it does.
+    struct StreamBuiltinRule
+    {
+        binary::CanonBuiltin builtin; ///< The built-in.
+        ValueKind kind;               ///< Stream or Future: what its type index must name.
+        EndOperation operation;       ///< What it does.
+    };
+
+    /// The stream and future built-ins (wasm-tools 1.263.0, component.rs:1641-2070).
+    constexpr auto StreamBuiltinTable = std::to_array<StreamBuiltinRule>({
+        { .builtin = binary::CanonBuiltin::StreamNew,
+          .kind = ValueKind::Stream,
+          .operation = EndOperation::New },
+        { .builtin = binary::CanonBuiltin::StreamRead,
+          .kind = ValueKind::Stream,
+          .operation = EndOperation::Read },
+        { .builtin = binary::CanonBuiltin::StreamWrite,
+          .kind = ValueKind::Stream,
+          .operation = EndOperation::Write },
+        { .builtin = binary::CanonBuiltin::StreamCancelRead,
+          .kind = ValueKind::Stream,
+          .operation = EndOperation::Cancel },
+        { .builtin = binary::CanonBuiltin::StreamCancelWrite,
+          .kind = ValueKind::Stream,
+          .operation = EndOperation::Cancel },
+        { .builtin = binary::CanonBuiltin::StreamDropReadable,
+          .kind = ValueKind::Stream,
+          .operation = EndOperation::Drop },
+        { .builtin = binary::CanonBuiltin::StreamDropWritable,
+          .kind = ValueKind::Stream,
+          .operation = EndOperation::Drop },
+        { .builtin = binary::CanonBuiltin::StreamForward,
+          .kind = ValueKind::Stream,
+          .operation = EndOperation::Forward },
+        { .builtin = binary::CanonBuiltin::FutureNew,
+          .kind = ValueKind::Future,
+          .operation = EndOperation::New },
+        { .builtin = binary::CanonBuiltin::FutureRead,
+          .kind = ValueKind::Future,
+          .operation = EndOperation::Read },
+        { .builtin = binary::CanonBuiltin::FutureWrite,
+          .kind = ValueKind::Future,
+          .operation = EndOperation::Write },
+        { .builtin = binary::CanonBuiltin::FutureCancelRead,
+          .kind = ValueKind::Future,
+          .operation = EndOperation::Cancel },
+        { .builtin = binary::CanonBuiltin::FutureCancelWrite,
+          .kind = ValueKind::Future,
+          .operation = EndOperation::Cancel },
+        { .builtin = binary::CanonBuiltin::FutureDropReadable,
+          .kind = ValueKind::Future,
+          .operation = EndOperation::Drop },
+        { .builtin = binary::CanonBuiltin::FutureDropWritable,
+          .kind = ValueKind::Future,
+          .operation = EndOperation::Drop },
+        { .builtin = binary::CanonBuiltin::FutureForward,
+          .kind = ValueKind::Future,
+          .operation = EndOperation::Forward },
+    });
+
+    /// The representations a resource may have (component.rs:620-633): every other core value type
+    /// decodes, and validation refuses it.
+    constexpr auto ResourceRepresentations =
+        std::to_array<binary::CoreValueKind>({ binary::CoreValueKind::I32, binary::CoreValueKind::I64 });
+
     /// The steps of a binary search for a name of @p bytes bytes among @p entries names: at most
     /// bit_width(entries) comparisons, each of the name and one byte more at most, a step per
     /// SubtypingBytesPerStep bytes, as the relation charges the names it compares.
@@ -447,7 +541,46 @@ namespace
         std::optional<uint32_t> memory {};                  ///< The core memory, if given.
         std::optional<uint32_t> realloc {};                 ///< The core realloc function, if given.
         std::optional<uint32_t> postReturn {};              ///< The core post-return function, if given.
+        /// The memory's pointer type (P12 D16): i64 for a 64-bit memory (🐘); i32 for a 32-bit one or none.
+        canonical::PointerType pointer = canonical::PointerType::I32;
+        canonical::AsyncOption async = canonical::AsyncOption::Sync; ///< Whether `async` was given.
+        std::optional<uint32_t> callback {}; ///< The core callback function, if given.
+
+        /// The options the core signature depends on.
+        [[nodiscard]] canonical::AbiOptions abi() const noexcept
+        {
+            return canonical::AbiOptions { .async = async,
+                                           .callback = callback ? canonical::CallbackOption::Present
+                                                                : canonical::CallbackOption::None,
+                                           .pointer = pointer };
+        }
     };
+
+    /// An extern name kind whose function may not be async, and its refusal when it is.
+    struct SyncNameRow
+    {
+        NameKind kind;            ///< The name kind.
+        ValidationErrorCode code; ///< Its refusal of an async function.
+    };
+
+    /// The extern name kinds whose function may not be async (component.rs:4916-4918): a constructor.
+    constexpr auto SyncNames = std::to_array<SyncNameRow>({
+        { .kind = NameKind::Constructor, .code = ValidationErrorCode::AsyncConstructor },
+    });
+
+    // `[get]` and `[set]` names are refused while 📡 is, so their functions' asyncness is not checked here
+    // yet (component.rs:4996-5003): implementing 📡 gives them rows of SyncNames, AsyncGetter and
+    // AsyncSetter.
+    static_assert(componentFeatureRow(ComponentFeature::GettersSetters).p11 != Implementation::Implemented,
+                  "implementing accessors needs their SyncNames rows");
+
+    /// The core type of an async lift's `callback` (check_lift, component.rs:390-400): [i32 i32 i32] ->
+    /// [i32].
+    [[nodiscard]] isoline::binary::FuncType callbackType()
+    {
+        using isoline::binary::I32;
+        return isoline::binary::FuncType { .params = { I32, I32, I32 }, .results = { I32 } };
+    }
 
     /// Whether an item of sort type made an extern of its own entry, as an export does, or shares the
     /// entry it names, as an instantiation argument and an inline export do (TypeAlloc::with_unique).
@@ -599,6 +732,10 @@ namespace
                                               std::vector<std::optional<binary::ValueTypeRef>> const& refs,
                                               uint32_t nominal,
                                               DefinitionPosition position);
+        [[nodiscard]] Result<TypeId> endOf(ValueKind kind,
+                                           std::optional<binary::ValueTypeRef> const& element,
+                                           uint32_t nominal,
+                                           DefinitionPosition position);
         [[nodiscard]] Result<TypeId> map(binary::MapType const& type,
                                          uint32_t nominal,
                                          DefinitionPosition position);
@@ -688,6 +825,8 @@ namespace
         [[nodiscard]] std::optional<std::string> resourceFunctionRule(ExternName const& parsed,
                                                                       ExternType const& type,
                                                                       ResourceNames const& resources) const;
+        [[nodiscard]] std::optional<ValidationErrorCode> asyncNameRule(ExternName const& parsed,
+                                                                       ExternType const& type) const;
 
         // Visibility (validate_and_register_named_types).
         [[nodiscard]] bool registerNamed(std::string const* name, ExternKind kind, ExternType const& type);
@@ -733,7 +872,34 @@ namespace
         [[nodiscard]] Result<void> canon(binary::CanonDefinition const& canon, DefinitionPosition position);
         [[nodiscard]] Result<CanonicalOptions> options(std::vector<binary::CanonOption> const& options,
                                                        DefinitionPosition position);
-        [[nodiscard]] Result<isoline::binary::FuncType> lowered(types::FunctionTypeId function,
+        [[nodiscard]] Result<void> taskReturn(binary::CanonDefinition const& canon,
+                                              DefinitionPosition position);
+        [[nodiscard]] std::optional<Result<void>> plainBuiltin(binary::CanonDefinition const& canon,
+                                                               DefinitionPosition position);
+        [[nodiscard]] Result<void> streamBuiltin(binary::CanonDefinition const& canon,
+                                                 std::string_view name,
+                                                 DefinitionPosition position);
+        [[nodiscard]] Result<void> streamCopy(binary::CanonDefinition const& canon,
+                                              StreamBuiltinRule const& rule,
+                                              std::optional<TypeId> element,
+                                              std::string_view name,
+                                              DefinitionPosition position);
+        [[nodiscard]] Result<void> admitNamed(GatedForm form,
+                                              std::string_view name,
+                                              DefinitionPosition position) const;
+        [[nodiscard]] Result<void> context(binary::CanonDefinition const& canon,
+                                           std::string_view name,
+                                           DefinitionPosition position);
+        [[nodiscard]] Result<void> eventBuiltin(binary::CanonDefinition const& canon,
+                                                DefinitionPosition position);
+        [[nodiscard]] Result<void> threadNewIndirect(binary::CanonDefinition const& canon,
+                                                     DefinitionPosition position);
+        [[nodiscard]] Result<void> checkLower(CanonicalOptions const& options,
+                                              DefinitionPosition position) const;
+        [[nodiscard]] Result<void> asyncnessOf(CanonicalOptions const& options,
+                                               types::FunctionTypeInfo const& function,
+                                               DefinitionPosition position) const;
+        [[nodiscard]] Result<isoline::binary::FuncType> lowered(types::FunctionTypeInfo const& signature,
                                                                 CanonicalOptions const& options,
                                                                 canonical::FlattenContext context,
                                                                 DefinitionPosition position);
@@ -1306,7 +1472,6 @@ namespace
                 else if constexpr (std::is_same_v<Alternative, binary::ListType>)
                     return elements(ValueKind::List, { alternative.element }, nominal, position);
                 else if constexpr (std::is_same_v<Alternative, binary::FixedListType>)
-                // uncovered-begin(fixed-length-lists): unreachable while the gate above refuses 🔧.
                 {
                     if (alternative.length < 1)
                         return std::unexpected { plainError(ValidationErrorCode::EmptyFixedList, position) };
@@ -1326,7 +1491,6 @@ namespace
                                                        .nominal = nominal },
                                   position);
                 }
-                // uncovered-end(fixed-length-lists)
                 else if constexpr (std::is_same_v<Alternative, binary::TupleType>)
                     return tuple(alternative, nominal, position);
                 else if constexpr (std::is_same_v<Alternative, binary::FlagsType>)
@@ -1353,13 +1517,9 @@ namespace
                 else if constexpr (std::is_same_v<Alternative, binary::BorrowType>)
                     return handle(ValueKind::Borrow, alternative.resource, nominal, position);
                 else if constexpr (std::is_same_v<Alternative, binary::StreamType>)
-                    // uncovered-begin(async): unreachable while the gate above refuses 🔀.
-                    return elements(ValueKind::Stream, { alternative.element }, nominal, position);
-                // uncovered-end(async)
+                    return endOf(ValueKind::Stream, alternative.element, nominal, position);
                 else if constexpr (std::is_same_v<Alternative, binary::FutureType>)
-                    // uncovered-begin(async): unreachable while the gate above refuses 🔀.
-                    return elements(ValueKind::Future, { alternative.element }, nominal, position);
-                // uncovered-end(async)
+                    return endOf(ValueKind::Future, alternative.element, nominal, position);
                 else
                 {
                     static_assert(std::is_same_v<Alternative, binary::MapType>,
@@ -1508,12 +1668,41 @@ namespace
                       position);
     }
 
+    Result<TypeId> ComponentValidator::endOf(ValueKind kind,
+                                             std::optional<binary::ValueTypeRef> const& element,
+                                             uint32_t nominal,
+                                             DefinitionPosition position)
+    {
+        // create_defined_type's Future and Stream arms (component.rs:4120-4178): a stream's payload is not
+        // `char`, and neither's holds a borrow, which no call would bound.
+        if (element)
+        {
+            auto const payload = valueType(*element, position);
+            if (!payload)
+                return payload;
+            auto const& held = _arena[*payload];
+            if (kind == ValueKind::Stream && held.kind == ValueKind::Char)
+                return std::unexpected { plainError(ValidationErrorCode::StreamOfChar, position) };
+            if (types::holds(held.handles, types::HandleContent::Borrow))
+                return std::unexpected { namedError(ValidationErrorCode::BorrowInPayload,
+                                                    std::string { types::valueKindRow(kind).text },
+                                                    {},
+                                                    position) };
+        }
+        // Without a payload it has no child, rather than an absent one: the arena's one form of it.
+        return elements(kind,
+                        element ? std::vector { element }
+                                : std::vector<std::optional<binary::ValueTypeRef>> {},
+                        nominal,
+                        position);
+    }
+
     Result<TypeId> ComponentValidator::map(binary::MapType const& type,
                                            uint32_t nominal,
                                            DefinitionPosition position)
     {
         // create_defined_type's Map arm (component.rs:4006-4058): the key must be a `keytype`, and the
-        // value may hold no handle, as bindings may drop the values of duplicate keys.
+        // value may hold no handle, an end among them, as bindings may drop the values of duplicate keys.
         auto const key = valueType(type.key, position);
         if (!key)
             return key;
@@ -1522,7 +1711,9 @@ namespace
         auto const value = valueType(type.value, position);
         if (!value)
             return value;
-        if (types::holds(_arena[*value].handles, types::HandleContent::Own | types::HandleContent::Borrow))
+        if (types::holds(_arena[*value].handles,
+                         types::HandleContent::Own | types::HandleContent::Borrow
+                             | types::HandleContent::End))
             return std::unexpected { plainError(ValidationErrorCode::HandleInMapValue, position) };
         return elements(ValueKind::Map, { type.key, type.value }, nominal, position);
     }
@@ -1601,31 +1792,33 @@ namespace
         // 🐘); a destructor of core type [rep] -> []; then a fresh resource the component defines.
         if (current().kind != binary::ScopeKind::Component)
             return std::unexpected { plainError(ValidationErrorCode::ResourceOutsideComponent, position) };
-        if (type.rep == binary::CoreValueKind::I64
-            && !validationAdmits(_features, ComponentFeature::Memory64))
+        if (type.rep == isoline::binary::I64 && !validationAdmits(_features, ComponentFeature::Memory64))
             return std::unexpected { ValidationError { .code = ValidationErrorCode::ResourceRepresentationI64,
                                                        .position = position,
                                                        .disabled = ComponentFeature::Memory64 } };
-        if (type.rep != binary::CoreValueKind::I32 && type.rep != binary::CoreValueKind::I64)
+        auto const representation = std::ranges::find(ResourceRepresentations, type.rep, coreValueOf);
+        if (representation == ResourceRepresentations.end())
             return std::unexpected { plainError(ValidationErrorCode::InvalidResourceRepresentation,
                                                 position) };
+        // From here on the representation is the validated kind, never the decoded type.
+        auto const rep = *representation;
         if (type.destructor)
         {
             auto const destructor = coreFunctionAt(*type.destructor, position);
             if (!destructor)
                 return std::unexpected { destructor.error() };
             auto const& signature = _arena[*destructor];
-            if (signature.params != std::vector { coreValueOf(type.rep) } || !signature.results.empty())
+            if (signature.params != std::vector { type.rep } || !signature.results.empty())
                 return std::unexpected { indexError(
                     ValidationErrorCode::DestructorSignature, *type.destructor, position) };
         }
         auto const resource =
-            _arena.newResource(types::ResourceTypeInfo { .rep = type.rep, .destructor = type.destructor });
+            _arena.newResource(types::ResourceTypeInfo { .rep = rep, .destructor = type.destructor });
         if (!resource)
             return std::unexpected { limitError(resource.error(), position) };
         if (auto pushed = pushType(TypeIdentity { .type = *resource }, position); !pushed)
             return pushed;
-        addLocalResource(*resource, type.rep);
+        addLocalResource(*resource, rep);
         return {};
     }
 
@@ -2576,6 +2769,8 @@ namespace
                                                  name.name,
                                                  nameErrorMessage(parsed.error()),
                                                  position) };
+        if (auto const refused = asyncNameRule(*parsed, type))
+            return std::unexpected { externError(*refused, kind, name.name, {}, position) };
         if (auto broken = resourceFunctionRule(*parsed, type, resources))
             return std::unexpected { externError(
                 ValidationErrorCode::InvalidExternNameUse, kind, name.name, std::move(*broken), position) };
@@ -2586,6 +2781,19 @@ namespace
                                                  std::move(*previous),
                                                  position) };
         return {};
+    }
+
+    std::optional<ValidationErrorCode> ComponentValidator::asyncNameRule(ExternName const& parsed,
+                                                                         ExternType const& type) const
+    {
+        // ComponentNameContext::validate (component.rs:4914-4918): a constructor's function is checked for
+        // `async` first; one that is no function is resourceFunctionRule()'s.
+        auto const row = std::ranges::find(SyncNames, parsed.kind, &SyncNameRow::kind);
+        auto const* function = std::get_if<types::FunctionTypeId>(&type);
+        if (row == SyncNames.end() || function == nullptr
+            || _arena[*function].asyncness != binary::Asyncness::Async)
+            return std::nullopt;
+        return row->code;
     }
 
     std::optional<std::string> ComponentValidator::resourceFunctionRule(ExternName const& parsed,
@@ -2614,7 +2822,7 @@ namespace
         switch (parsed.kind)
         {
             case NameKind::Constructor: {
-                // An async constructor is refused with its function type, while 🔀 is.
+                // An async constructor was refused by asyncNameRule().
                 if (!signature.result)
                     return ruleText(ResourceNameRule::ConstructorWithoutResult);
                 auto const* result = &_arena[*signature.result];
@@ -3421,6 +3629,11 @@ namespace
         auto const row =
             std::ranges::find(binary::CanonBuiltinTable, canon.builtin, &binary::CanonBuiltinRow::builtin);
         Require(row != binary::CanonBuiltinTable.end());
+        // A forward's feature comes on top of async, whose refusal is the first (component.rs:
+        // stream_forward).
+        if (row->gate == ComponentFeature::Forward)
+            if (auto admitted = admitNamed(GatedForm::ForwardBuiltin, row->text, position); !admitted)
+                return admitted;
         if (row->gate)
         {
             auto const refusal =
@@ -3468,7 +3681,25 @@ namespace
                         return std::unexpected { plainError(ValidationErrorCode::PostReturnSignature,
                                                             position) };
                 }
-                auto const expected = lowered(*function, *checked, canonical::FlattenContext::Lift, position);
+                // Then an async lift's form: a callback of callbackType(), or else the stackful one.
+                if (checked->callback)
+                {
+                    auto const callback = coreFunctionAt(*checked->callback, position);
+                    if (!callback)
+                        return std::unexpected { callback.error() };
+                    if (_arena[*callback] != callbackType())
+                        return std::unexpected { plainError(ValidationErrorCode::CallbackSignature,
+                                                            position) };
+                }
+                else if (checked->async == canonical::AsyncOption::Async)
+                {
+                    if (auto admitted = admit(GatedForm::StackfulLift, position); !admitted)
+                        return std::unexpected { admitted.error() };
+                }
+                if (auto checkedAsync = asyncnessOf(*checked, _arena[*function], position); !checkedAsync)
+                    return std::unexpected { checkedAsync.error() };
+                auto const expected =
+                    lowered(_arena[*function], *checked, canonical::FlattenContext::Lift, position);
                 if (!expected)
                     return std::unexpected { expected.error() };
                 if (expected->params != signature.params)
@@ -3494,14 +3725,22 @@ namespace
                 auto const checked = options(canon.options, position);
                 if (!checked)
                     return std::unexpected { checked.error() };
-                // check_lower (component.rs:330-353); a callback without `async` was refused above.
-                if (checked->postReturn)
-                    return std::unexpected { plainError(ValidationErrorCode::PostReturnInLower, position) };
-                return lowered(*function, *checked, canonical::FlattenContext::Lower, position)
+                return checkLower(*checked, position)
+                    .and_then([&] { return asyncnessOf(*checked, _arena[*function], position); })
+                    .and_then([&] {
+                        return lowered(
+                            _arena[*function], *checked, canonical::FlattenContext::Lower, position);
+                    })
                     .and_then([&](isoline::binary::FuncType type) {
                         return pushCoreFunction(std::move(type), position);
                     });
             }
+            case CanonBuiltin::TaskReturn: return taskReturn(canon, position);
+            case CanonBuiltin::ContextGet:
+            case CanonBuiltin::ContextSet: return context(canon, row->text, position);
+            case CanonBuiltin::WaitableSetWait:
+            case CanonBuiltin::WaitableSetPoll: return eventBuiltin(canon, position);
+            case CanonBuiltin::ThreadNewIndirect: return threadNewIndirect(canon, position);
             case CanonBuiltin::ResourceNew:
                 // resource_new (component.rs:1408-1413): [rep] -> [i32], of a resource of this component.
                 return localResourceAt(immediate(0), position).and_then([&](binary::CoreValueKind rep) {
@@ -3523,11 +3762,276 @@ namespace
                                                                         .results = { coreValueOf(rep) } },
                                             position);
                 });
-            default: break; // uncovered(gated-builtin)
+            default: break;
         }
-        // Every other built-in is gated by a feature P11 does not implement, refused above.
-        Require(false);
-        return {}; // uncovered(gated-builtin)
+        if (auto plain = plainBuiltin(canon, position))
+            return *plain;
+        // Every other built-in Isoline implements or stages is a stream's or a future's; one of a feature it
+        // refuses was refused above.
+        return streamBuiltin(canon, row->text, position);
+    }
+
+    Result<void> ComponentValidator::taskReturn(binary::CanonDefinition const& canon,
+                                                DefinitionPosition position)
+    {
+        // task_return (component.rs:1452-1500): the result, which may hold no borrow; the options, with no
+        // realloc, post-return, callback or `async`; the core type lowers func(v: result) synchronously.
+        auto signature = types::FunctionTypeInfo {};
+        if (canon.result)
+        {
+            auto const result = valueType(*canon.result, position);
+            if (!result)
+                return std::unexpected { result.error() };
+            if (types::holds(_arena[*result].handles, types::HandleContent::Borrow))
+                return std::unexpected { plainError(ValidationErrorCode::TaskReturnBorrow, position) };
+            signature.params.emplace_back(std::string { "v" }, *result);
+        }
+        auto const checked = options(canon.options, position);
+        if (!checked)
+            return std::unexpected { checked.error() };
+        if (checked->realloc)
+            return std::unexpected { plainError(ValidationErrorCode::TaskReturnRealloc, position) };
+        if (checked->postReturn)
+            return std::unexpected { plainError(ValidationErrorCode::TaskReturnPostReturn, position) };
+        return checkLower(*checked, position)
+            .and_then([&]() -> Result<void> {
+                if (checked->async == canonical::AsyncOption::Async)
+                    return std::unexpected { plainError(ValidationErrorCode::TaskReturnAsync, position) };
+                return {};
+            })
+            .and_then(
+                [&] { return lowered(signature, *checked, canonical::FlattenContext::Lower, position); })
+            .and_then(
+                [&](isoline::binary::FuncType type) { return pushCoreFunction(std::move(type), position); });
+    }
+
+    std::optional<Result<void>> ComponentValidator::plainBuiltin(binary::CanonDefinition const& canon,
+                                                                 DefinitionPosition position)
+    {
+        // A built-in of a fixed core type of i32s (component.rs:1428-1640, 2130-2357); subtask.cancel's
+        // `async` is gated under 🚝 (subtask_cancel, component.rs:1622-1640).
+        auto const plain = std::ranges::find(PlainBuiltinTable, canon.builtin, &PlainBuiltinRow::builtin);
+        if (plain == PlainBuiltinTable.end())
+            return std::nullopt;
+        if (canon.builtin == binary::CanonBuiltin::SubtaskCancel && !canon.immediates.empty()
+            && canon.immediates[0] != 0)
+            if (auto admitted = admit(GatedForm::AsyncSubtaskCancel, position); !admitted)
+                return admitted;
+        return pushCoreFunction(
+            isoline::binary::FuncType { .params = std::vector(plain->params, isoline::binary::I32),
+                                        .results = std::vector(plain->results, isoline::binary::I32) },
+            position);
+    }
+
+    Result<void> ComponentValidator::admitNamed(GatedForm form,
+                                                std::string_view name,
+                                                DefinitionPosition position) const
+    {
+        auto const& gate = gatedFormRow(form);
+        return admit(gate.feature, std::vformat(gate.text, std::make_format_args(name)), position);
+    }
+
+    Result<void> ComponentValidator::streamBuiltin(binary::CanonDefinition const& canon,
+                                                   std::string_view name,
+                                                   DefinitionPosition position)
+    {
+        // stream_* and future_* (component.rs:1641-2070): an `async` cancel's gate, the type, then for a
+        // read or a write its options (streamCopy()).
+        auto const rule = std::ranges::find(StreamBuiltinTable, canon.builtin, &StreamBuiltinRule::builtin);
+        Require(rule != StreamBuiltinTable.end() && !canon.immediates.empty());
+        if (rule->operation == EndOperation::Cancel && canon.immediates.back() != 0)
+            if (auto admitted = admitNamed(GatedForm::AsyncCancelOption, name, position); !admitted)
+                return admitted;
+        auto const entry = typeAt(canon.immediates.front(), position);
+        if (!entry)
+            return std::unexpected { entry.error() };
+        auto const* const type = std::get_if<TypeId>(&*entry);
+        if (type == nullptr)
+            return std::unexpected { indexError(
+                ValidationErrorCode::NotDefinedType, canon.immediates.front(), position) };
+        auto const& defined = _arena[*type];
+        if (defined.kind != rule->kind)
+            return std::unexpected { namedError(rule->kind == ValueKind::Stream
+                                                    ? ValidationErrorCode::StreamTypeRequired
+                                                    : ValidationErrorCode::FutureTypeRequired,
+                                                std::string { name },
+                                                {},
+                                                position) };
+        using isoline::binary::FuncType;
+        using isoline::binary::I32;
+        switch (rule->operation)
+        {
+            case EndOperation::New:
+                return pushCoreFunction(FuncType { .params = {}, .results = { isoline::binary::I64 } },
+                                        position);
+            case EndOperation::Read:
+            case EndOperation::Write:
+                return streamCopy(canon, *rule, types::payloadOf(defined), name, position);
+            case EndOperation::Cancel:
+                return pushCoreFunction(FuncType { .params = { I32 }, .results = { I32 } }, position);
+            case EndOperation::Drop:
+                return pushCoreFunction(FuncType { .params = { I32 }, .results = {} }, position);
+            case EndOperation::Forward: break;
+        }
+        return pushCoreFunction(FuncType { .params = { I32, I32 }, .results = {} }, position);
+    }
+
+    Result<void> ComponentValidator::streamCopy(binary::CanonDefinition const& canon,
+                                                StreamBuiltinRule const& rule,
+                                                std::optional<TypeId> element,
+                                                std::string_view name,
+                                                DefinitionPosition position)
+    {
+        // stream_read, stream_write, future_read and future_write (component.rs:1658-1737, 1872-1951): the
+        // options, the gate of a synchronous copy, the memory a payload needs and the realloc one holding
+        // a pointer needs where it is lowered. [i32 p p] -> [p] for a stream, which counts elements, and
+        // [i32 p] -> [i32] for a future, p the memory's pointer type.
+        auto const checked = options(canon.options, position);
+        if (!checked)
+            return std::unexpected { checked.error() };
+        if (checked->async != canonical::AsyncOption::Async)
+            if (auto admitted = admitNamed(GatedForm::SyncCopyOption, name, position); !admitted)
+                return admitted;
+        if (element)
+        {
+            if (!checked->memory)
+                return std::unexpected { plainError(ValidationErrorCode::MemoryRequired, position) };
+            layOutCopies();
+            if (rule.operation == EndOperation::Read && !checked->realloc
+                && _layouts[*element].pointers == canonical::PointerContent::Held)
+                return std::unexpected { plainError(ValidationErrorCode::ReallocRequired, position) };
+        }
+        return checkLower(*checked, position).and_then([&] {
+            using isoline::binary::I32;
+            auto const pointer = coreValueOf(canonical::pointerTypeRow(checked->pointer).flat);
+            return pushCoreFunction(
+                rule.kind == ValueKind::Stream
+                    ? isoline::binary::FuncType { .params = { I32, pointer, pointer },
+                                                  .results = { pointer } }
+                    : isoline::binary::FuncType { .params = { I32, pointer }, .results = { I32 } },
+                position);
+        });
+    }
+
+    Result<void> ComponentValidator::context(binary::CanonDefinition const& canon,
+                                             std::string_view name,
+                                             DefinitionPosition position)
+    {
+        // context_get and context_set (component.rs:1520-1608): an i32 slot, or an i64 one under 🐘, of
+        // the component's one context type; slot 0, or slot 1 under 🧵.
+        Require(canon.immediates.size() == 2);
+        auto const kind = static_cast<binary::CoreValueKind>(canon.immediates[0]);
+        auto const slot = canon.immediates[1];
+        if (kind == binary::CoreValueKind::I64)
+        {
+            auto const& gate = gatedFormRow(GatedForm::Context64);
+            if (auto admitted =
+                    admit(gate.feature, std::vformat(gate.text, std::make_format_args(name)), position);
+                !admitted)
+                return admitted;
+        }
+        else if (kind != binary::CoreValueKind::I32)
+            return std::unexpected { namedError(
+                ValidationErrorCode::ContextType, std::string { name }, {}, position) };
+        auto& frame = current();
+        if (!frame.contextType)
+            frame.contextType = kind;
+        else if (*frame.contextType != kind)
+            return std::unexpected { namedError(
+                ValidationErrorCode::ContextTypeMismatch, std::string { name }, {}, position) };
+        if (slot > 0)
+        {
+            auto const& gate = gatedFormRow(GatedForm::ContextSlot);
+            if (auto admitted =
+                    admit(gate.feature, std::vformat(gate.text, std::make_format_args(name, slot)), position);
+                !admitted)
+                return admitted;
+            if (slot > 1)
+                return std::unexpected { indexNamedError(
+                    ValidationErrorCode::ContextImmediate, slot, std::string { name }, {}, position) };
+        }
+        auto const value = coreValueOf(kind);
+        if (canon.builtin == binary::CanonBuiltin::ContextGet)
+            return pushCoreFunction(isoline::binary::FuncType { .params = {}, .results = { value } },
+                                    position);
+        return pushCoreFunction(isoline::binary::FuncType { .params = { value }, .results = {} }, position);
+    }
+
+    Result<void> ComponentValidator::eventBuiltin(binary::CanonDefinition const& canon,
+                                                  DefinitionPosition position)
+    {
+        // waitable_set_wait and waitable_set_poll (component.rs:2142-2172): a canonical memory, which the
+        // event is written to: [i32 p] -> [i32], p its pointer type.
+        Require(canon.immediates.size() == 1);
+        auto const checked = options(
+            { binary::CanonOption { .kind = binary::CanonOptionKind::Memory, .index = canon.immediates[0] } },
+            position);
+        if (!checked)
+            return std::unexpected { checked.error() };
+        auto const pointer = coreValueOf(canonical::pointerTypeRow(checked->pointer).flat);
+        return pushCoreFunction(isoline::binary::FuncType { .params = { isoline::binary::I32, pointer },
+                                                            .results = { isoline::binary::I32 } },
+                                position);
+    }
+
+    Result<void> ComponentValidator::threadNewIndirect(binary::CanonDefinition const& canon,
+                                                       DefinitionPosition position)
+    {
+        // thread_new_indirect (component.rs:2210-2276): a start function of one i32 (or i64 under 🐘)
+        // returning nothing, and a table of funcref, 64-bit under 🐘: [index closure] -> [i32].
+        Require(canon.immediates.size() == 2);
+        auto const type = coreTypeAt(current(), canon.immediates[0], position);
+        if (!type)
+            return std::unexpected { type.error() };
+        auto const* function = std::get_if<types::CoreFunctionTypeId>(&*type);
+        if (function == nullptr)
+            return std::unexpected { plainError(ValidationErrorCode::NotCoreFunctionType, position) };
+        auto const& start = _arena[*function];
+        auto const memory64 = validationAdmits(_features, ComponentFeature::Memory64);
+        if (start.params.size() != 1
+            || (start.params[0] != isoline::binary::I32
+                && (start.params[0] != isoline::binary::I64 || !memory64)))
+            return std::unexpected { plainError(ValidationErrorCode::ThreadStartParams, position) };
+        if (!start.results.empty())
+            return std::unexpected { plainError(ValidationErrorCode::ThreadStartResults, position) };
+        auto const& tables = current().spaces.coreTables;
+        if (canon.immediates[1] >= tables.size())
+            return std::unexpected { indexError(
+                ValidationErrorCode::TableIndexOutOfBounds, canon.immediates[1], position) };
+        auto const& table = tables[canon.immediates[1]];
+        auto const table64 = table.limits.addressType == isoline::binary::AddressType::I64;
+        if (table64)
+            if (auto admitted = admit(GatedForm::Table64, position); !admitted)
+                return admitted;
+        if (table.element != isoline::binary::FuncRef)
+            return std::unexpected { namedError(
+                ValidationErrorCode::ThreadTable, coreValueTypeText(table.element), {}, position) };
+        return pushCoreFunction(
+            isoline::binary::FuncType {
+                .params = { table64 ? isoline::binary::I64 : isoline::binary::I32, start.params[0] },
+                .results = { isoline::binary::I32 } },
+            position);
+    }
+
+    Result<void> ComponentValidator::checkLower(CanonicalOptions const& options,
+                                                DefinitionPosition position) const
+    {
+        // check_lower (component.rs:330-353): a lowering takes no post-return and no callback.
+        if (options.postReturn)
+            return std::unexpected { plainError(ValidationErrorCode::PostReturnInLower, position) };
+        if (options.callback)
+            return std::unexpected { plainError(ValidationErrorCode::CallbackInLower, position) };
+        return {};
+    }
+
+    Result<void> ComponentValidator::asyncnessOf(CanonicalOptions const& options,
+                                                 types::FunctionTypeInfo const& function,
+                                                 DefinitionPosition position) const
+    {
+        // check_asyncness (component.rs:415-424): the `async` option needs an async function type.
+        if (options.async == canonical::AsyncOption::Async && function.asyncness != binary::Asyncness::Async)
+            return std::unexpected { plainError(ValidationErrorCode::AsyncOptionNeedsAsyncType, position) };
+        return {};
     }
 
     Result<void> ComponentValidator::pushCoreFunction(isoline::binary::FuncType type, DefinitionPosition)
@@ -3566,11 +4070,11 @@ namespace
                                                          DefinitionPosition position)
     {
         // check_options (component.rs:2652-2875): each option in order, each at most once, one string
-        // encoding, a 32-bit memory; `async` is gated and a callback needs it; a realloc needs the
-        // memory and has core type [i32 i32 i32 i32] -> [i32].
+        // encoding, a 32-bit memory or a 64-bit one under 🐘; `async` is gated, a callback needs it and a
+        // post-return refuses it; a realloc needs the memory and has core type [p p p p] -> [p], p the
+        // memory's pointer type.
         using binary::CanonOptionKind;
         auto checked = CanonicalOptions {};
-        auto hasCallback = false;
         auto const once =
             [&](std::optional<uint32_t>& slot, std::string_view word, uint32_t index) -> Result<void> {
             if (slot)
@@ -3579,7 +4083,6 @@ namespace
             slot = index;
             return {};
         };
-        auto callback = std::optional<uint32_t> {};
         for (auto const& option: options)
         {
             auto handled = Result<void> {};
@@ -3609,6 +4112,7 @@ namespace
                     {
                         if (auto admitted = admit(GatedForm::Memory64CanonicalMemory, position); !admitted)
                             return std::unexpected { admitted.error() };
+                        checked.pointer = canonical::PointerType::I64;
                     }
                     checked.memory = option.index;
                     break;
@@ -3619,18 +4123,25 @@ namespace
                 case CanonOptionKind::PostReturn:
                     handled = once(checked.postReturn, "post-return", option.index);
                     break;
-                case CanonOptionKind::Async: handled = admit(GatedForm::AsyncOption, position); break;
+                case CanonOptionKind::Async:
+                    if (checked.async == canonical::AsyncOption::Async)
+                        return std::unexpected { namedError(
+                            ValidationErrorCode::RepeatedOption, "async", {}, position) };
+                    handled = admit(GatedForm::AsyncOption, position);
+                    checked.async = canonical::AsyncOption::Async;
+                    break;
                 case CanonOptionKind::Callback:
-                    handled = once(callback, "callback", option.index);
-                    hasCallback = true;
+                    handled = once(checked.callback, "callback", option.index);
                     break;
             }
             if (!handled)
                 return std::unexpected { handled.error() };
         }
-        // `async` is refused at its option, so a callback here is one without it.
-        if (hasCallback)
+        auto const isAsync = checked.async == canonical::AsyncOption::Async;
+        if (checked.callback && !isAsync)
             return std::unexpected { plainError(ValidationErrorCode::CallbackWithoutAsync, position) };
+        if (checked.postReturn && isAsync)
+            return std::unexpected { plainError(ValidationErrorCode::PostReturnInAsync, position) };
         if (checked.realloc)
         {
             if (!checked.memory)
@@ -3639,19 +4150,19 @@ namespace
             if (!realloc)
                 return std::unexpected { realloc.error() };
             auto const& signature = _arena[*realloc];
-            if (signature.params != std::vector(4, PointerType)
-                || signature.results != std::vector { PointerType })
+            auto const pointer = coreValueOf(canonical::pointerTypeRow(checked.pointer).flat);
+            if (signature.params != std::vector(4, pointer) || signature.results != std::vector { pointer })
                 return std::unexpected { plainError(ValidationErrorCode::ReallocSignature, position) };
         }
         return checked;
     }
 
-    Result<isoline::binary::FuncType> ComponentValidator::lowered(types::FunctionTypeId function,
+    Result<isoline::binary::FuncType> ComponentValidator::lowered(types::FunctionTypeInfo const& signature,
                                                                   CanonicalOptions const& options,
                                                                   canonical::FlattenContext context,
                                                                   DefinitionPosition position)
     {
-        // ComponentFuncType::lower (component_types.rs:1236-1359), synchronously: the signature is
+        // ComponentFuncType::lower (component_types.rs:1242-1376): the signature is
         // canonical::flattenFunction's. A pointer anywhere needs the memory; a lift's parameters and a
         // lower's result that hold one need the realloc, as does a lift whose parameters spill.
         auto const requireMemory = [&]() -> Result<void> {
@@ -3670,16 +4181,20 @@ namespace
             return _layouts[type].pointers == canonical::PointerContent::Held;
         };
         auto const isLower = context == canonical::FlattenContext::Lower;
-        auto const& signature = _arena[function];
+        auto const isAsync = options.async == canonical::AsyncOption::Async;
         layOutCopies();
         // The || is what bounds this scan. Every value type flattens to at least one core value, so
         // flatParamsShape answers Fits only for at most MaxFlatParams parameters, and it stops reading
         // after MaxFlatParams + 1 flat values when it answers Overflows: either way it reads a constant
         // number of parameters, and any_of runs only after Fits, over at most MaxFlatParams of them.
         // Swapped, any_of would walk every parameter of every lowering and lifting, so n canonical
-        // definitions of one n-parameter function type would cost n^2.
+        // definitions of one n-parameter function type would cost n^2. An async lower spills past
+        // MaxFlatAsyncParams.
+        auto const maxFlatParams =
+            isLower && isAsync ? canonical::MaxFlatAsyncParams : canonical::MaxFlatParams;
         auto const paramsNeedMemory =
-            canonical::flatParamsShape(_layouts, signature) == canonical::FlatShape::Overflows
+            canonical::flatParamsShape(_layouts, signature, options.pointer, maxFlatParams)
+                == canonical::FlatShape::Overflows
             || std::ranges::any_of(signature.params,
                                    [&](auto const& param) { return holdsPointer(param.second); });
         if (paramsNeedMemory)
@@ -3694,13 +4209,22 @@ namespace
                 if (auto required = requireRealloc(); !required)
                     return std::unexpected { required.error() };
             }
-            if (_layouts[*signature.result].flat.size() > canonical::MaxFlatResults)
+            // Synchronously a result past MaxFlatResults goes through memory; an async lower's always
+            // does, through its out pointer; an async lift's is given to `task.return`, through memory
+            // when it holds a pointer or spills past MaxFlatParams.
+            auto const resultNeedsMemory = [&] {
+                auto const flat = canonical::flattening(_layouts[*signature.result], options.pointer).size();
+                if (!isAsync)
+                    return flat > canonical::MaxFlatResults;
+                return isLower || flat > canonical::MaxFlatParams || holdsPointer(*signature.result);
+            }();
+            if (resultNeedsMemory)
             {
                 if (auto required = requireMemory(); !required)
                     return std::unexpected { required.error() };
             }
         }
-        auto const flat = canonical::flattenFunction(_layouts, signature, context);
+        auto const flat = canonical::flattenFunction(_layouts, signature, options.abi(), context);
         auto lowered = isoline::binary::FuncType {};
         for (auto const kind: flat.params)
             lowered.params.push_back(coreValueOf(kind));

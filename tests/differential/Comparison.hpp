@@ -96,7 +96,9 @@ namespace isoline::differential
 /// @return The text.
 [[nodiscard]] std::string describe(std::span<std::string const> items);
 
-/// Whether two values agree but for the bits of a NaN: equal, or two NaNs of the same float type.
+/// Whether two values agree but for the bits of a NaN: equal, two NaNs of the same float type, or two vectors
+/// whose every differing lane, read as f32x4 or else as f64x2, is a NaN in both and canonical in @p expected
+/// (D21).
 /// @param expected A value.
 /// @param actual Another.
 /// @return Whether they do.
@@ -244,6 +246,10 @@ inline constexpr auto ObservationFields = std::to_array<ObservationField>({
               return expected.chargedStackValues == actual.chargedStackValues;
           },
       .show = [](Observation const& observation) { return std::to_string(observation.chargedStackValues); } },
+    { .name = "staleSlots",
+      .agree = [](Observation const& expected,
+                  Observation const& actual) { return expected.staleSlots == actual.staleSlots; },
+      .show = [](Observation const& observation) { return std::to_string(observation.staleSlots); } },
     { .name = "hostTrace",
       .agree = [](Observation const& expected,
                   Observation const& actual) { return expected.hostTrace == actual.hostTrace; },

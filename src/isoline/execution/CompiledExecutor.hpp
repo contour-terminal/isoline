@@ -1,28 +1,64 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <map>
 #include <memory>
+#include <new>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
+#include <isoline/compiler/machine/TargetTable.hpp>
+#include <isoline/execution/CompiledCodeIndex.hpp>
 #include <isoline/execution/CompiledModuleCode.hpp>
 #include <isoline/execution/RuntimeStubs.hpp>
 #include <isoline/execution/StackBounds.hpp>
+#include <isoline/execution/TypedLane.hpp>
+#include <isoline/platform/AlternateStack.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/PollGate.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Value.hpp>
 
 namespace isoline::execution
 {
+
+/// Frees an ExecutionState that lineAlignedState() made.
+struct LineAlignedDelete
+{
+    /// Ends @p state and gives its line-aligned storage back.
+    /// @param state The state.
+    void operator()(compiler::ExecutionState* state) const noexcept
+    {
+        state->~ExecutionState();
+        ::operator delete(state, std::align_val_t { compiler::ExecutionStateAlignment });
+    }
+};
+
+/// An ExecutionState that owns its storage.
+using LineAlignedState = std::unique_ptr<compiler::ExecutionState, LineAlignedDelete>;
+
+/// @p initial, in storage of its own that starts a cache line (compiler::ExecutionStateAlignment), so that
+/// where its holder lands never makes a 16-byte access of it straddle two lines (ExecutionState).
+/// @param initial What it holds first.
+/// @return It.
+[[nodiscard]] inline LineAlignedState lineAlignedState(compiler::ExecutionState const& initial)
+{
+    auto* const storage = ::operator new(sizeof(compiler::ExecutionState),
+                                         std::align_val_t { compiler::ExecutionStateAlignment });
+    return LineAlignedState { new (storage) compiler::ExecutionState { initial } };
+}
 
 namespace testing
 {
@@ -35,9 +71,19 @@ struct CompiledExecutorConfig
     /// A configuration for code of @p mode.
     /// @param mode The mode of the code it runs.
     /// @param nativeStackBytes The native stack an outermost invocation is granted.
-    explicit CompiledExecutorConfig(runtime::ExecutionMode mode,
-                                    uint64_t nativeStackBytes = uint64_t { 1 } << 20) noexcept:
-        mode { mode }, nativeStackBytes { nativeStackBytes }
+    /// @param guardPageLayout The layout of the store it serves (runtime::Store::guardPageLayout()), which
+    ///        the guard-page code it runs must rely on; std::nullopt where the store checks explicitly.
+    /// @param preparedThreads The alternate signal stacks of the threads that run its code, which a thread
+    ///        resuming it must have prepared (isThreadPrepared()); null where no thread needs preparing.
+    explicit CompiledExecutorConfig(
+        runtime::ExecutionMode mode,
+        uint64_t nativeStackBytes = uint64_t { 1 } << 20,
+        std::optional<runtime::MemoryLayout> guardPageLayout = std::nullopt,
+        std::shared_ptr<platform::IAlternateStack const> preparedThreads = nullptr) noexcept:
+        mode { mode },
+        nativeStackBytes { nativeStackBytes },
+        guardPageLayout { guardPageLayout },
+        preparedThreads { std::move(preparedThreads) }
     {
     }
 
@@ -48,6 +94,14 @@ struct CompiledExecutorConfig
     /// The native stack an outermost invocation may take below its entry (P5 Decision "Native stack limit
     /// from the real stack"): 1 MiB unless the embedder grants another.
     uint64_t nativeStackBytes;
+    /// The layout of the store it serves: guard-page code it prepares an instance of must have been compiled
+    /// for exactly this layout (checked), and the store must have it (checked), so that every memory the code
+    /// reaches provides what the code relies on. Explicit code runs under any.
+    std::optional<runtime::MemoryLayout> guardPageLayout;
+    /// The alternate signal stacks of the threads that run its code: guard-page code takes its faults on
+    /// them, so compiled code resumed on another thread than the one it suspended on requires that thread
+    /// prepared (Engine::prepareThread(), P12 reconciliation item 21); null where no thread needs preparing.
+    std::shared_ptr<platform::IAlternateStack const> preparedThreads;
 };
 
 /// Why a CompiledExecutor could not be created.
@@ -63,15 +117,46 @@ enum class ExecutorError : uint8_t
     NoBackendForHost,
 };
 
-/// The frame rule of the compiled backend of @p architecture.
+/// The frame rule of the backend @p rows offer for @p architecture.
+/// @param rows The rows: compiler::machine::targetRows(), or a table a test makes.
 /// @param architecture The architecture.
-/// @return The rule; nullopt where no backend generates code (compiler::machine::targetRows()).
+/// @return The rule; nullopt where @p rows offer no backend for it (compiler::machine::offeredTargetRowOf()).
+[[nodiscard]] std::optional<compiler::machine::FrameRule> frameRuleOf(
+    std::span<compiler::machine::TargetRow const> rows,
+    compiler::machine::Architecture architecture) noexcept;
+
+/// The frame rule of the compiled backend of @p architecture: frameRuleOf() of targetRows().
+/// @param architecture The architecture.
+/// @return The rule; nullopt where the compiled engine offers no backend
+/// (compiler::machine::offeredTargetRowOf()).
 [[nodiscard]] std::optional<compiler::machine::FrameRule> frameRuleOf(
     compiler::machine::Architecture architecture) noexcept;
 
 /// The frame rule of the compiled backend of this host's architecture.
-/// @return The rule; nullopt where no backend runs (compiler::machine::targetRows()).
+/// @return The rule; nullopt where no backend is offered (compiler::machine::offeredTargetRowOf()).
 [[nodiscard]] std::optional<compiler::machine::FrameRule> hostFrameRule() noexcept;
+
+/// Whether compiled code runs on this host: the compiled engine offers a backend for its architecture
+/// (hostFrameRule()) and its float row pins the control register (HostFloatEnvironmentPinning), which code
+/// that never writes the register needs. Where it does not, the compiled engine refuses every load
+/// (api's EngineUnavailable), and no suite executes compiled code through the engine.
+/// @return Whether both hold.
+[[nodiscard]] bool hostRunsCompiledCode() noexcept;
+
+/// Whether guard-page code (compiler::BoundsMode::GuardPages) runs on this host: compiled code does
+/// (hostRunsCompiledCode()) and its backend's target row offers guard-page code
+/// (compiler::machine::offersGuardPages()). Where it does not, a guard-page compile is refused
+/// (UnsupportedTarget), and the suites that need guard-page code skip.
+/// @return Whether both hold.
+[[nodiscard]] bool hostRunsGuardPageCode() noexcept;
+
+/// Whether compiled code runs on a host whose backend's frame rule is @p rule and whose float row is
+/// @p pinning: hostRunsCompiledCode()'s decision, of any host.
+/// @param rule The frame rule of the backend offered for the host's architecture; nullopt where none is.
+/// @param pinning Whether the host's float row pins the control register.
+/// @return Whether a backend is offered and the row pins the register.
+[[nodiscard]] bool runsCompiledCode(std::optional<compiler::machine::FrameRule> rule,
+                                    runtime::FloatEnvironmentPinning pinning) noexcept;
 
 /// Runs compiled code (CompiledModuleCode) behind runtime::ICodeExecutor, with the published contract of
 /// every engine: polls at every PollSiteTable site in row order, the callee's entry as FunctionEntry poll →
@@ -80,14 +165,20 @@ enum class ExecutorError : uint8_t
 ///
 /// It serves one store: the first it prepares an instance in or invokes in (checked), and keeps that store's
 /// ExecutionState, ExecutorRecord and PollGate, shared by the invocations host functions nest
-/// (P5 Decision "Per-invocation state"). Each invocation saves {entryStackPointer, callDepthLeft, the stack
-/// values left at its entry, pending} on its own C++ frame and restores them on both ways out of the
-/// trampoline, so that a nested trap gives back the depth and stack its dropped frames held, and the outer
-/// invocation's trap exit finds its own entry stack pointer. Only the outermost invocation starts the depth
-/// count and sets the native stack limit, max(entry − grant, lowest + StubReserve); every entry, nested or
-/// not, first checks that the trampoline, its adapter's area and the stub reserve fit above that limit, and
-/// refuses the call with Trap{CallStackExhausted} before any poll when they do not
-/// (Trap{StackBoundsUnavailable} when an outermost entry's thread does not report its stack bounds).
+/// (P5 Decision "Per-invocation state"). Each invocation saves {entryStackPointer, faultResume,
+/// callDepthLeft, the stack values left at its entry, pending} on its own C++ frame and restores them on both
+/// ways out of the trampoline, so that a nested trap gives back the depth and stack its dropped frames held,
+/// and the outer invocation's trap exit finds its own entry stack pointer. The first compiled invocation on
+/// any stack starts the depth count, which every other carries on from, on every stack (P12 D6). The
+/// outermost invocation on the current stack (the store's runtime::ExecutionContext: the thread's own, or a
+/// fiber's) sets that stack's native stack limit, max(entry − grant, lowest + StubReserve), stored with the
+/// stub reserve folded in (ExecutionState::nativeStackFloor, nativeStackFloorOf()), from the context's range,
+/// or from IStackBounds for the thread's own stack only; every entry, nested or not, first checks that the
+/// trampoline, its adapter's area and the stub reserve fit above that limit, and refuses the call with
+/// Trap{CallStackExhausted} before any poll when they do not (Trap{StackBoundsUnavailable} when an outermost
+/// entry's thread does not report its stack bounds). A trap exit gives back its own frames, net of what other
+/// stacks gained while this one waited in its host calls (NativeStackState's foreign counts, which the
+/// CallHost stub, StackSwitch::MayYield, keeps along with the stack's own fields of the state).
 ///
 /// The embedder's callbacks reached from generated code run on the stack it left: the poll observer
 /// (PollSlow) and the memory allocator a memory.grow calls (MemoryGrow) run within the stub reserve
@@ -152,6 +243,25 @@ class CompiledExecutor final: public runtime::ICodeExecutor
     /// @param moduleInstance The instance's address.
     void prepareInstance(runtime::Store& store, uint32_t moduleInstance) noexcept override;
 
+    /// Admits a module of @p code: in Deterministic mode, code that involves a v128
+    /// (compiler::CompiledCode::wideValues) needs requiredNativeStack() at the wide rate of @p store's
+    /// limits, which create() did not check (P5b Decision D5); every other module is admitted, as create()
+    /// checked the narrow rate. Precondition (checked): @p code is the compiled engine's.
+    /// @param store The store the instance would be in.
+    /// @param code The module's code.
+    /// @return Nothing; or NativeGrantBelowRequired, with the grant the code needs and the executor's.
+    [[nodiscard]] std::expected<void, runtime::InstantiationError> admitModule(
+        runtime::Store const& store, runtime::ModuleCode const* code) const override;
+
+    /// How a typed call reaches @p function: its type's typed entry and the store's lane, made the first time
+    /// and kept as long as the executor.
+    /// @param store The store holding it.
+    /// @param function Its address.
+    /// @return The target; null for a host function, one of an instance it did not prepare, or one whose type
+    /// has no
+    ///         typed entry.
+    [[nodiscard]] TypedTarget* typedTarget(runtime::Store& store, runtime::FuncAddr function) override;
+
     /// How it runs code.
     [[nodiscard]] CompiledExecutorConfig const& config() const noexcept { return _config; }
 
@@ -175,14 +285,21 @@ class CompiledExecutor final: public runtime::ICodeExecutor
 
         runtime::Store* store;
         runtime::PollGate gate;
+        /// Every module's code the store's instances run, appended in prepareInstance(): what the stubs that
+        /// unwind and each invocation's CompiledRoots walk compiled frames by (P5b D18).
+        CompiledCodeIndex codeIndex;
         ExecutorRecord record;
-        compiler::ExecutionState state {};
+        LineAlignedState state;
         /// Per instance address, its binding; null for an instance it did not prepare.
         std::vector<std::unique_ptr<InstanceBinding>> instances;
         uint32_t invocations = 0; ///< Its invocations of module functions in progress, nested ones too.
         /// The thread's stack bounds, kept across its outermost entries: a store runs on one thread at a
         /// time.
         KnownStackBounds stack;
+        /// The fast lane of the store's typed calls, made with the first typed target.
+        std::unique_ptr<TypedLane> lane {};
+        /// The typed targets handed out, by function address: a map, whose elements stay where they are.
+        std::map<runtime::FuncAddr, TypedTarget> typedTargets {};
     };
 
     CompiledExecutor(CompiledExecutorConfig config, IStackBounds const& stackBounds) noexcept;

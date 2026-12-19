@@ -16,12 +16,14 @@ namespace isoline::interpreter
 
 /// Runs operation @p Id at State::pc, from a loop that runs every operation in one function: its body inline,
 /// or a call of runOutOfLine<Id>() for a family placed out of line (SwitchPlacement::OutOfLine).
+/// @tparam Id The operation.
+/// @tparam Placement The calling dispatch's column of OperationFamilyTable.
 /// @param state The registers; pc is left at the operation that runs next.
 /// @return Flow::Continue to go on, or how execution stops.
-template <OperationId Id>
+template <OperationId Id, SwitchPlacement OperationFamilyRow::* Placement>
 [[nodiscard]] ISOLINE_INTERPRETER_BODY Flow placedOperation(State& state) noexcept
 {
-    if constexpr (familyRow(operationRow(Id).family).placement == SwitchPlacement::Inline)
+    if constexpr (familyRow(operationRow(Id).family).*Placement == SwitchPlacement::Inline)
         return operation<Id>(state);
     else
         return runStep(state, runOutOfLine<Id>);

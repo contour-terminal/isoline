@@ -9,11 +9,12 @@ it a region with a kind and a name.
 
 | Kind | What it is | Its name |
 |---|---|---|
-| `pad` | The 16 bytes before the first entry, which nothing runs | `pad` |
+| `pad` | Bytes nothing runs: the 16 before the first entry, and the zeros before each typed entry | `pad` |
 | `function` | A function of the code section | Its name-section name; `func[N]` where it has none |
 | `trampoline` | How the host enters the module's code | `trampoline` |
 | `trap exit` | Where a trap leaves the code for the host | `trap exit` |
 | `entry adapter` | Places a host call's arguments for one function | Its function's name, then ` (entry adapter)` |
+| `typed entry` | A typed call's entry, one per function type ([typed-host-calls.md](design/typed-host-calls.md)) | The first function of its type, then ` (typed entry)` |
 
 `N` is the function's index in the module's function index space, imported functions first, so `func[N]`
 is what `wasm-tools print` and the text format call it. A name holding a control character shows it as `?`,
@@ -48,21 +49,25 @@ and refused `TooLarge` past it.
 
 ### `map`
 
-One line per region, the offset in hex, the size in bytes, and the function index of a function or an entry
-adapter (`-` for the others), which `--function=<index>` selects it by:
+One line per region, the offset in hex, the size in bytes, and the function index of a function, an entry
+adapter or a typed entry (`-` for the others), which `--function=<index>` selects a function by; on arm64:
 
 ```
 $ isoline_inspect tests/inspect/named.wat --dump=map
 offset    size      kind           index  name
 00000000  16        pad            -      pad
-00000010  373       function       1      square
-00000185  370       function       2      func[2]
-000002f7  501       function       3      switch
-000004ec  61        trampoline     -      trampoline
-00000529  14        trap exit      -      trap exit
-00000537  54        entry adapter  1      square (entry adapter)
-0000056d  51        entry adapter  2      func[2] (entry adapter)
-000005a0  54        entry adapter  3      switch (entry adapter)
+00000010  532       function       1      square
+00000224  532       function       2      func[2]
+00000438  616       function       3      switch
+000006a0  168       trampoline     -      trampoline
+00000748  56        trap exit      -      trap exit
+00000780  60        entry adapter  1      square (entry adapter)
+000007bc  56        entry adapter  2      func[2] (entry adapter)
+000007f4  60        entry adapter  3      switch (entry adapter)
+00000830  16        pad            -      pad
+00000840  140       typed entry    1      square (typed entry)
+000008cc  20        pad            -      pad
+000008e0  136       typed entry    2      func[2] (typed entry)
 ```
 
 `func[2]` has no name in the module's name section; the import `$host` is function 0 and has no code.
@@ -116,8 +121,9 @@ The disassembler decodes from the very encoding table the encoder interprets
 (`compiler/x86_64/Encodings.def`), so it reads exactly what the compiler can emit and nothing else, and a row
 added to the table is decoded with no code of its own. Every sample of every row is checked to round-trip:
 encoded, decoded and printed, it reads as `llvm-mc` reads the same bytes (`Disassembler.roundTripsEveryGoldenSample`
-offline against the cached agreement, and the `disassembler-oracle` test against the pinned `llvm-mc`). An
-arm64 disassembler arrives with arm64's backend; until then `--dump=asm` of arm64 code is refused.
+offline against the cached agreement, and the `disassembler-oracle` test against the pinned `llvm-mc`). arm64
+has no disassembler yet, so `--dump=asm` of arm64 code is refused (`inspect-refuses-asm-without-a-disassembler`
+checks it on an arm64 host).
 
 ## Profiling with perf
 

@@ -378,4 +378,31 @@ class ModuleTypeContext final: public ITypeContext
 [[nodiscard]] std::expected<void, ValidationError> checkSubtypeDepth(
     uint32_t typeIndex, ModuleTypeContext const& context) noexcept;
 
+/// Whether limits @p actual fit @p required, their current size aside, which may grow before
+/// instantiation: the same address type, and no maximum beyond a required one (limits match by
+/// subtyping).
+/// @param actual The limits of the entity offered.
+/// @param required The limits the import requires.
+/// @return Whether they fit, the minimum left to the entity's current size.
+[[nodiscard]] constexpr bool limitsFitButSize(binary::Limits const& actual,
+                                              binary::Limits const& required) noexcept
+{
+    if (actual.addressType != required.addressType)
+        return false;
+    return !required.max || (actual.max && *actual.max <= *required.max);
+}
+
+/// Whether a memory of type @p actual fits an import requiring @p required, its current size aside: its
+/// page size and its sharing exactly (a shared memory never stands for an unshared one, nor the reverse),
+/// and its limits.
+/// @param actual The type of the memory offered.
+/// @param required The type the import requires.
+/// @return Whether it fits, the minimum left to the memory's current size.
+[[nodiscard]] constexpr bool memoryTypeFitsButSize(binary::MemoryType const& actual,
+                                                   binary::MemoryType const& required) noexcept
+{
+    return actual.pageSizeLog2 == required.pageSizeLog2 && actual.sharing == required.sharing
+           && limitsFitButSize(actual.limits, required.limits);
+}
+
 } // namespace isoline::validate

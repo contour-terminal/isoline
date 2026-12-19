@@ -18,7 +18,9 @@ namespace isoline::spectest
 /// ScriptCommands table: `module` and `component` (each with `$name`, `definition`, `instance`, `binary`
 /// and `quote`), `register`, `invoke`, `get`, `assert_return`, `assert_trap`,
 /// `assert_exhaustion`, `assert_exception`, `assert_invalid`, `assert_malformed`, `assert_unlinkable`,
-/// `assert_invalid_custom` and `assert_malformed_custom`. Annotations between commands are ignored. A
+/// `assert_invalid_custom` and `assert_malformed_custom`, and the threads proposal's `thread` and `wait`.
+/// A thread's commands follow it in the result, nested threads' included (ThreadCommand::commands counts
+/// them), and are read without recursion. Annotations between commands are ignored. A
 /// script whose first list is no command is an inline module, one Module command whose text is the
 /// whole script, as the reference reads it.
 ///

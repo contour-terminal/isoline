@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <core/platform/NativeFileSystem.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
@@ -6,7 +8,6 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
-#include <fstream>
 #include <functional>
 #include <iterator>
 #include <optional>
@@ -19,7 +20,13 @@
 #include <vector>
 
 #include "FuzzTargets.hpp"
+#include "ModuleGenerator.hpp"
+#include "PinnedInputs.hpp"
 #include "Seeds.hpp"
+#include <Corpus.hpp>
+#include <DifferentialRunner.hpp>
+#include <Observation.hpp>
+#include <WorkBudget.hpp>
 #include <isoline/Features.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
@@ -27,6 +34,7 @@
 #include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/execution/testing/RequireGuardPages.hpp>
 #include <isoline/interpreter/Lowering.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 
@@ -43,11 +51,22 @@ namespace
     return { bytes.begin(), bytes.end() };
 }
 
+/// Whether a target's inputs replay through the generator, so that each names its feature set
+/// (fuzz::PinnedFeaturesFile).
+enum class ReplaysThroughGenerator : uint8_t
+{
+    No,
+    Yes,
+};
+
 /// A target's committed inputs, and what runs one: whether it passes.
 struct RegressionRow
 {
-    std::string_view directory;                                     ///< Under tests/fuzz/regressions/.
-    std::function<std::string(std::span<std::byte const>)> failure; ///< Empty when the input passes.
+    std::string_view directory;                                      ///< Under tests/fuzz/regressions/.
+    ReplaysThroughGenerator generated = ReplaysThroughGenerator::No; ///< Whether its inputs name their set.
+    /// Empty when the input passes, run with the features its compiled-mode modules draw from: those it
+    /// names, for a target whose inputs replay through the generator.
+    std::function<std::string(std::span<std::byte const>, FeatureSet)> failure;
 };
 
 /// Each target's regressions, one row per target.
@@ -58,28 +77,36 @@ struct RegressionRow
     };
     return {
         { .directory = "differential",
+          .generated = ReplaysThroughGenerator::Yes,
           .failure =
-              [](std::span<std::byte const> input) {
-                  auto const outcome = fuzz::runDifferential(input, fuzz::LaneSelection::Active);
+              [](std::span<std::byte const> input, FeatureSet compiledFeatures) {
+                  auto const outcome = fuzz::runDifferential(input,
+                                                             fuzz::DifferentialSelection {
+                                                                 .modes = {},
+                                                                 .participants = {},
+                                                                 .compiledFeatures = compiledFeatures,
+                                                             });
                   return outcome ? std::string {}
                                  : outcome.error().participant + " in " + outcome.error().field;
               } },
         { .directory = "load",
           .failure =
-              [=](std::span<std::byte const> input) {
+              [=](std::span<std::byte const> input, FeatureSet) {
                   return describeLoad(fuzz::runLoad(input, fuzz::LoadCompileBudget));
               } },
         { .directory = "text",
-          .failure = [=](std::span<std::byte const> input) { return describeLoad(fuzz::runText(input)); } },
+          .failure = [=](std::span<std::byte const> input,
+                         FeatureSet) { return describeLoad(fuzz::runText(input)); } },
         { .directory = "compile",
+          .generated = ReplaysThroughGenerator::Yes,
           .failure =
-              [](std::span<std::byte const> input) {
-                  auto const verdict = fuzz::runCompile(input);
+              [](std::span<std::byte const> input, FeatureSet compiledFeatures) {
+                  auto const verdict = fuzz::runCompile(input, compiledFeatures);
                   return verdict ? std::string {} : verdict.error();
               } },
         { .directory = "disassembler",
           .failure =
-              [](std::span<std::byte const> input) {
+              [](std::span<std::byte const> input, FeatureSet) {
                   auto const verdict = fuzz::runDisassembly(input);
                   return verdict ? std::string {} : verdict.error();
               } },
@@ -89,12 +116,38 @@ struct RegressionRow
 /// The bytes of @p path.
 [[nodiscard]] std::vector<std::byte> fileBytes(std::filesystem::path const& path)
 {
-    auto file = std::ifstream { path, std::ios::binary };
-    REQUIRE(file.good());
-    auto bytes = std::vector<std::byte> {};
-    for (auto const character: std::vector<char> { std::istreambuf_iterator<char> { file }, {} })
-        bytes.push_back(static_cast<std::byte>(character));
-    return bytes;
+    auto const text = core::platform::NativeFileSystem::instance().readFile(path);
+    REQUIRE(text.has_value());
+    auto const bytes = std::as_bytes(std::span { *text });
+    return { bytes.begin(), bytes.end() };
+}
+
+/// The committed inputs' root: tests/fuzz/regressions/.
+[[nodiscard]] std::filesystem::path regressionsRoot()
+{
+    return std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "fuzz" / "regressions";
+}
+
+/// The committed inputs' feature sets: fuzz::PinnedFeaturesFile.
+[[nodiscard]] std::vector<fuzz::PinnedInput> pinnedInputs()
+{
+    auto const text =
+        core::platform::NativeFileSystem::instance().readFile(regressionsRoot() / fuzz::PinnedFeaturesFile);
+    REQUIRE(text.has_value());
+    auto const parsed = fuzz::parsePinnedInputs(*text);
+    if (!parsed)
+        UNSCOPED_INFO(parsed.error());
+    REQUIRE(parsed.has_value());
+    return *parsed;
+}
+
+/// The features committed input @p path (`<target>/<file>`) names.
+[[nodiscard]] FeatureSet pinnedFeaturesOf(std::string_view path)
+{
+    auto const features = fuzz::pinnedFeaturesOf(pinnedInputs(), path);
+    INFO(path << " names no feature set in " << fuzz::PinnedFeaturesFile);
+    REQUIRE(features.has_value());
+    return *features;
 }
 
 } // namespace
@@ -251,18 +304,86 @@ TEST_CASE("DifferentialFuzzer.enginesAgreeOnGeneratedModules")
 
 TEST_CASE("FuzzRegressions.everyInputPasses")
 {
-    auto const root = std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "fuzz" / "regressions";
+    // An input that replays through the generator does so within the features it names, so that a row's flip
+    // in the compiler's feature table does not change what it replays.
+    auto const root = regressionsRoot();
+    auto const pinned = pinnedInputs();
     for (auto const& row: regressionRows())
     {
         auto inputs = 0;
         for (auto const& entry: std::filesystem::directory_iterator { root / row.directory })
         {
             INFO(entry.path().string());
-            CHECK(row.failure(fileBytes(entry.path())).empty());
+            auto const path = std::string { row.directory } + "/" + entry.path().filename().string();
+            auto const features = fuzz::pinnedFeaturesOf(pinned, path);
+            CHECK(features.has_value() == (row.generated == ReplaysThroughGenerator::Yes));
+            CHECK(row.failure(fileBytes(entry.path()), features.value_or(fuzz::CompiledGeneratorFeatures))
+                      .empty());
             ++inputs;
         }
         INFO(row.directory);
         CHECK(inputs > 0);
+    }
+}
+
+TEST_CASE("FuzzRegressions.pinnedSetsAreTheirOwn")
+{
+    // Every input the file pins exists, and the set every input before P5b's first flip names is P5's
+    // compiled features, spelled out: what GeneratorMode::Compiled drew from when they were found.
+    for (auto const& input: pinnedInputs())
+    {
+        INFO(input.path);
+        CHECK(std::filesystem::is_regular_file(regressionsRoot() / input.path));
+        CHECK(fuzz::GeneratorFeatures.includes(input.compiledFeatures));
+    }
+    CHECK(pinnedFeaturesOf("differential/timeout-wide-functions-production.bin")
+          == fuzz::P5CompiledGeneratorFeatures);
+}
+
+TEST_CASE("PinnedInputs.parsesSetsAndInputs")
+{
+    auto const parsed = fuzz::parsePinnedInputs("# a comment\n"
+                                                "\n"
+                                                "set narrow multi-value  memory64\n"
+                                                "set none-but-mvp\n"
+                                                "input differential/a.bin narrow\n");
+    REQUIRE_FALSE(parsed.has_value()); // A set names at least one feature.
+    auto const inputs = fuzz::parsePinnedInputs("# a comment\n"
+                                                "\n"
+                                                "set narrow multi-value  memory64\n"
+                                                "input differential/a.bin narrow\n"
+                                                "input compile/b.bin narrow");
+    REQUIRE(inputs.has_value());
+    REQUIRE(inputs->size() == 2);
+    auto const narrow = FeatureSet::none().with(Feature::MultiValue).with(Feature::Memory64);
+    CHECK(fuzz::pinnedFeaturesOf(*inputs, "differential/a.bin") == narrow);
+    CHECK(fuzz::pinnedFeaturesOf(*inputs, "compile/b.bin") == narrow);
+    CHECK_FALSE(fuzz::pinnedFeaturesOf(*inputs, "compile/c.bin").has_value());
+}
+
+TEST_CASE("PinnedInputs.refusesWhatItCannotRead")
+{
+    // Each refusal names its line.
+    struct Case
+    {
+        std::string_view text;
+        std::string_view error;
+    };
+    for (auto const& [text, error]: std::to_array<Case>({
+             { .text = "set a memory65", .error = "line 1: 'memory65' names no feature" },
+             { .text = "set a memory64\nset a memory64", .error = "line 2: set 'a' is defined twice" },
+             { .text = "input differential/a.bin a", .error = "line 1: 'a' names no set defined above" },
+             { .text = "set a memory64\ninput x a\ninput x a", .error = "line 3: input 'x' is pinned twice" },
+             { .text = "input x",
+               .error = "line 1: expected 'set <name> <feature>...' or 'input <target>/<file> <set>'" },
+             { .text = "features memory64",
+               .error = "line 1: expected 'set <name> <feature>...' or 'input <target>/<file> <set>'" },
+         }))
+    {
+        INFO(text);
+        auto const parsed = fuzz::parsePinnedInputs(text);
+        REQUIRE_FALSE(parsed.has_value());
+        CHECK(parsed.error() == error);
     }
 }
 
@@ -296,11 +417,36 @@ TEST_CASE("DifferentialFuzzer.fuzzesBothLanes")
     CHECK(fuzz::isFindingFor(fuzz::GeneratorMode::Harness, differential::Verdict::Finding));
 }
 
+TEST_CASE("DifferentialFuzzer.boundsTheWideFunctionTail")
+{
+    // The input of 7,875 empty functions that timed out on the arm64 runner under ASan (P6's campaign): each
+    // is compiled or lowered by every participant, work no step charges, so the tail of extra functions is
+    // capped at what fits the timeout's share.
+    // It replays within the features it names, which no row's flip changes.
+    constexpr auto Path = std::string_view { "differential/timeout-wide-functions-production.bin" };
+    auto const input = fileBytes(regressionsRoot() / Path);
+    auto const& production = fuzz::DifferentialLanes[std::to_underlying(differential::Lane::Production)];
+    auto const module = fuzz::differentialModule(fuzz::splitDifferentialInput(input),
+                                                 production,
+                                                 fuzz::EngineSet::Explicit,
+                                                 {},
+                                                 pinnedFeaturesOf(Path));
+    auto const loaded = differential::loadForComparison(module);
+    REQUIRE(loaded.has_value());
+    auto const functions = (*loaded)->module().code.size();
+    auto const ownFunctions = std::size_t { fuzz::DifferentialGeneratorLimits.maxFunctions } + 2;
+    INFO(functions << " functions");
+    CHECK(functions > ownFunctions); // It still reaches the tail.
+    CHECK(functions <= ownFunctions + differential::budgetedFunctions());
+    CHECK(differential::budgetedFunctions() * differential::FunctionMicroseconds
+          <= differential::FuzzTimeoutSeconds * 1'000'000 / differential::TimeoutShare);
+}
+
 TEST_CASE("CompileFuzzer.compilesGeneratedModules")
 {
     // Every flag combination of the first byte, over entropy of a few lengths: a generated module always
-    // compiles; raw bytes are refused or compiled, never a finding.
-    constexpr auto Flags = 16;
+    // compiles, for either architecture; raw bytes are refused or compiled, never a finding.
+    constexpr auto Flags = 32;
     for (auto const flags: std::views::iota(0, Flags))
     {
         for (auto const length: { 0, 64, 600 })
@@ -322,41 +468,54 @@ TEST_CASE("CompileFuzzer.compilesGeneratedModules")
         }
     }
     // The flags, bit by bit.
-    auto const allFlags = std::to_array<std::byte>({ std::byte { 0x0F }, std::byte { 0xAB } });
+    auto const allFlags = std::to_array<std::byte>({ std::byte { 0x1F }, std::byte { 0xAB } });
     auto const all = fuzz::splitCompileInput(allFlags);
     CHECK(all.source == fuzz::CompileSource::Raw);
     CHECK(all.mode == runtime::ExecutionMode::Deterministic);
-    CHECK(all.features.contains(compiler::machine::CpuFeature::Avx2));
+    CHECK(all.architecture == compiler::machine::Architecture::Arm64);
+    CHECK(all.features == compiler::machine::featuresOf(compiler::machine::Architecture::Arm64));
+    CHECK(all.features.contains(compiler::machine::CpuFeature::Cssc));
     CHECK(all.nans == fuzz::NanPolicy::Canonicalize);
     REQUIRE(all.moduleBytes.size() == 1);
+    auto const x64Flags = std::to_array<std::byte>({ std::byte { 0x0F } });
+    auto const x64 = fuzz::splitCompileInput(x64Flags);
+    CHECK(x64.architecture == compiler::machine::Architecture::X64);
+    CHECK(x64.features.contains(compiler::machine::CpuFeature::Avx2));
     auto const none = fuzz::splitCompileInput(std::span { allFlags }.first(0));
     CHECK(none.source == fuzz::CompileSource::Generated);
     CHECK(none.mode == runtime::ExecutionMode::Production);
     CHECK_FALSE(none.features.contains(compiler::machine::CpuFeature::Sse41));
     CHECK(none.nans == fuzz::NanPolicy::Raw);
+    CHECK(none.architecture == compiler::machine::Architecture::X64);
     // Which refusals are findings: any of a generated module; of raw bytes, the compiler's bugs alone.
     // An UnsupportedFeature of raw bytes is one only when it names a feature the compiler does not defer.
     using compiler::CompileErrorCode;
     auto const errorOf = [](CompileErrorCode code, std::optional<isoline::Feature> feature = std::nullopt) {
         return compiler::CompileError { .code = code, .feature = feature };
     };
-    auto const deferred = std::ranges::find(compiler::CompilerFeatureTable,
-                                            compiler::CompilerSupport::Deferred,
-                                            &compiler::CompilerFeatureRow::support);
+    // A feature the compiler still refuses on x86-64 (compiler::refusesModules(): Deferred, Intermediate, or
+    // Staged elsewhere), and one it compiles. P5b's gates flip rows until none is refused; the refused half
+    // of the checks then has no subject and is left out.
+    auto const deferred = std::ranges::find_if(compiler::CompilerFeatureTable, [](auto const& row) {
+        return compiler::refusesModules(row.feature, compiler::machine::Architecture::X64);
+    });
     auto const compiled = std::ranges::find(compiler::CompilerFeatureTable,
                                             compiler::CompilerSupport::Compiled,
                                             &compiler::CompilerFeatureRow::support);
-    REQUIRE(deferred != compiler::CompilerFeatureTable.end());
     REQUIRE(compiled != compiler::CompilerFeatureTable.end());
-    auto const unsupportedDeferred = errorOf(CompileErrorCode::UnsupportedFeature, deferred->feature);
     auto const unsupportedCompiled = errorOf(CompileErrorCode::UnsupportedFeature, compiled->feature);
     // The bound an ArtifactTooLarge must name: these errors are not one, so any.
     auto const findingOf = [](fuzz::CompileSource source, compiler::CompileError const& error) {
-        return fuzz::isCompileFinding(source, error, compiler::MaxModuleCodeBytes);
+        return fuzz::isCompileFinding(
+            source, error, compiler::MaxModuleCodeBytes, compiler::machine::Architecture::X64);
     };
-    CHECK(findingOf(fuzz::CompileSource::Generated, unsupportedDeferred));
+    if (deferred != compiler::CompilerFeatureTable.end())
+    {
+        auto const unsupportedDeferred = errorOf(CompileErrorCode::UnsupportedFeature, deferred->feature);
+        CHECK(findingOf(fuzz::CompileSource::Generated, unsupportedDeferred));
+        CHECK_FALSE(findingOf(fuzz::CompileSource::Raw, unsupportedDeferred));
+    }
     CHECK(findingOf(fuzz::CompileSource::Generated, errorOf(CompileErrorCode::BudgetExceeded)));
-    CHECK_FALSE(findingOf(fuzz::CompileSource::Raw, unsupportedDeferred));
     CHECK(findingOf(fuzz::CompileSource::Raw, unsupportedCompiled));
     CHECK(findingOf(fuzz::CompileSource::Raw, errorOf(CompileErrorCode::UnsupportedFeature)));
     CHECK_FALSE(findingOf(fuzz::CompileSource::Raw, errorOf(CompileErrorCode::BudgetExceeded)));
@@ -370,20 +529,29 @@ TEST_CASE("CompileFuzzer.compilesGeneratedModules")
             .code = CompileErrorCode::ArtifactTooLarge, .function = 0, .requested = requested, .limit = limit
         };
     };
-    CHECK_FALSE(fuzz::isCompileFinding(fuzz::CompileSource::Raw, tooLarge(70'000, 65'536), 65'536));
-    CHECK(fuzz::isCompileFinding(fuzz::CompileSource::Raw, tooLarge(70'000, 65'536), 131'072));
-    CHECK(fuzz::isCompileFinding(fuzz::CompileSource::Raw, tooLarge(65'536, 65'536), 65'536));
-    CHECK(fuzz::isCompileFinding(fuzz::CompileSource::Generated, tooLarge(70'000, 65'536), 65'536));
-    // A raw module the compiler defers a feature of is refused, not a finding.
+    CHECK_FALSE(fuzz::isCompileFinding(
+        fuzz::CompileSource::Raw, tooLarge(70'000, 65'536), 65'536, compiler::machine::Architecture::X64));
+    CHECK(fuzz::isCompileFinding(
+        fuzz::CompileSource::Raw, tooLarge(70'000, 65'536), 131'072, compiler::machine::Architecture::X64));
+    CHECK(fuzz::isCompileFinding(
+        fuzz::CompileSource::Raw, tooLarge(65'536, 65'536), 65'536, compiler::machine::Architecture::X64));
+    CHECK(fuzz::isCompileFinding(fuzz::CompileSource::Generated,
+                                 tooLarge(70'000, 65'536),
+                                 65'536,
+                                 compiler::machine::Architecture::X64));
+    // A raw SIMD module is refused, not a finding, while x86-64 defers SIMD, and compiles once it lowers it.
     auto simd = std::vector<std::byte> { std::byte { 0x01 } };
     for (auto const byte: { 0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60, 0x00,
                             0x01, 0x7B, 0x03, 0x02, 0x01, 0x00, 0x0A, 0x16, 0x01, 0x14, 0x00, 0xFD, 0x0C })
         simd.push_back(static_cast<std::byte>(byte));
     simd.insert(simd.end(), 16, std::byte { 0 });
     simd.push_back(std::byte { 0x0B });
-    auto const refused = fuzz::runCompile(simd);
-    REQUIRE(refused.has_value());
-    CHECK(*refused == fuzz::CompileVerdict::Refused);
+    auto const verdict = fuzz::runCompile(simd);
+    REQUIRE(verdict.has_value());
+    CHECK(*verdict
+          == (compiler::refusesModules(Feature::Simd, compiler::machine::Architecture::X64)
+                  ? fuzz::CompileVerdict::Refused
+                  : fuzz::CompileVerdict::Compiled));
 }
 
 TEST_CASE("DisassemblerFuzzer.readsEveryOffset")
@@ -405,4 +573,73 @@ TEST_CASE("DisassemblerFuzzer.readsEveryOffset")
         INFO("byte " << value);
         CHECK(fuzz::runDisassembly(run).has_value());
     }
+}
+
+TEST_CASE("DifferentialFuzzer.engineSetsNameTheirParticipants")
+{
+    // The explicit set runs every engine on the generator's default modules; the guard-page set the compiled
+    // engine on guard pages beside them, on modules biased to the edges. Each is found by its name.
+    auto const& explicitSet = differential::EngineSets[std::to_underlying(fuzz::EngineSet::Explicit)];
+    CHECK(explicitSet.participants == &differential::everyEngine);
+    CHECK(fuzz::EngineSetGenerations[std::to_underlying(fuzz::EngineSet::Explicit)].accessEdges
+          == fuzz::AccessEdges::Rare);
+    auto const& guardSet = differential::EngineSets[std::to_underlying(fuzz::EngineSet::WithGuardPages)];
+    CHECK(guardSet.participants == &differential::everyEngineWithGuardPages);
+    CHECK(fuzz::EngineSetGenerations[std::to_underlying(fuzz::EngineSet::WithGuardPages)].accessEdges
+          == fuzz::AccessEdges::Biased);
+    for (auto const& row: differential::EngineSets)
+        CHECK(fuzz::engineSetNamed(row.name) == row.set);
+    CHECK_FALSE(fuzz::engineSetNamed("guard").has_value());
+}
+
+TEST_CASE("FuzzRegressions.passOnGuardPages", "[guardpages]")
+{
+    // The committed differential inputs through the guard-page engine set, in every active lane: what
+    // isoline_differential_guard_fuzzer's replay runs, here under every build that runs guard pages.
+    if (!differential::hasCompiledEngine())
+        SKIP("this host runs no compiled code");
+    execution::testing::requireGuardPageCode();
+    auto const root = std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "fuzz" / "regressions";
+    auto inputs = 0;
+    for (auto const& entry: std::filesystem::directory_iterator { root / "differential" })
+    {
+        INFO(entry.path().string());
+        auto const outcome = fuzz::runDifferential(
+            fileBytes(entry.path()), fuzz::LaneSelection::Active, fuzz::EngineSet::WithGuardPages);
+        if (!outcome)
+            UNSCOPED_INFO(outcome.error().participant << " in " << outcome.error().field << "\n  expected "
+                                                      << outcome.error().expected << "\n  actual   "
+                                                      << outcome.error().actual);
+        CHECK(outcome.has_value());
+        ++inputs;
+    }
+    CHECK(inputs > 0);
+}
+
+TEST_CASE("DifferentialFuzzer.replayRunsWithTheFuzzersLimits")
+{
+    // isoline-differential-replay runs a module within the limits the fuzzer ran it with: a finding that
+    // exhausts its step budget (a module that throws, or one with a long body: fuzzLimitsFor()) reproduces,
+    // and shrink-predicate.py keeps it. Pinned on generated modules whose limits are not FuzzLimits'.
+    auto const& row = fuzz::DifferentialLanes.front();
+    auto bounded = 0;
+    for (auto const index: std::views::iota(uint32_t { 0 }, uint32_t { 200 }))
+    {
+        auto entropy = std::vector<std::byte> {};
+        for (auto const offset: std::views::iota(uint32_t { 0 }, uint32_t { 512 }))
+            entropy.push_back(static_cast<std::byte>(((index * 131U) + (offset * 7U)) & 0xFFU));
+        auto const input = fuzz::DifferentialInput { .seed = index, .moduleEntropy = entropy };
+        auto const module = fuzz::differentialModule(input, row);
+        auto const seed = differential::seedBytes(index);
+        auto const fuzzer = fuzz::differentialRunnerFor(module, row, fuzz::EngineSet::Explicit, seed);
+        auto const replay = differential::replayRunner(
+            module, row.lane, fuzz::EngineSet::Explicit, differential::interruptionFor(seed));
+        INFO("entropy " << index);
+        CHECK(replay.limits().maxSteps == fuzzer.limits().maxSteps);
+        CHECK(replay.limits().maxCallDepth == fuzzer.limits().maxCallDepth);
+        CHECK(replay.limits().maxMemoryBytes == fuzzer.limits().maxMemoryBytes);
+        if (fuzzer.limits().maxSteps != differential::FuzzLimits.maxSteps)
+            ++bounded;
+    }
+    CHECK(bounded > 0);
 }

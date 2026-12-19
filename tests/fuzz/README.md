@@ -1,8 +1,10 @@
 # Fuzz targets
 
-Five libFuzzer targets, two tools, and the module generator the differential and compile targets are driven by.
+Six libFuzzer targets, two tools, the module generator the differential and compile targets are driven by,
+and the threads generator the threads target is.
 What each target does with one input lives in `FuzzTargets.hpp`, a library the unit tests share. Each entry point
-(`DifferentialFuzzer.cpp`, `CompileFuzzer.cpp`, `LoadFuzzer.cpp`, `TextFuzzer.cpp`, `DisassemblerFuzzer.cpp`)
+(`DifferentialFuzzer.cpp`, `CompileFuzzer.cpp`, `LoadFuzzer.cpp`, `TextFuzzer.cpp`, `DisassemblerFuzzer.cpp`,
+`ThreadsFuzzer.cpp`)
 defines a `FuzzerEntry` of one call, and the two mains (`LibFuzzerMain.cpp` under libFuzzer, `FuzzReplayMain.cpp`
 elsewhere) own the command line, the signals and what a finding does. The tools' usage texts and command lines are
 one table, `FuzzTools.hpp`.
@@ -53,9 +55,14 @@ lowers to and every `PollSite`, that each kind of branch reaches a loop, that th
 and the bound on the output.
 
 Two generator modes and a NaN policy serve the compiled engine. `GeneratorMode::Compiled` keeps a module within
-`CompiledGeneratorFeatures`, `GeneratorFeatures` without every feature the compiler defers (no vector, tag,
-exception, tail call, typed reference or wide arithmetic), so that the compiled participant runs it rather than
-refusing it. `NanPolicy::Canonicalize` canonicalizes a float only where it reaches a sink, and only when its bits
+`GeneratorLimits::compiledFeatures`. For the live fuzzer that is `CompiledGeneratorFeatures`, `GeneratorFeatures`
+without every feature the compiler does not yet offer (`compiler::CompilerFeatureTable`), so that the compiled
+participant runs it rather than refusing it. That set follows the table, so a row's flip changes what an entropy
+generates. A pinned input therefore names its own set: a digest test generates within a constant of its own
+(`ModuleGenerator.rareEdgesGenerateAsBefore` within `RareEdgesFeatures`, P5's compiled features), and a committed
+input within the set `tests/fuzz/regressions/pinned-features.txt` names for it (docs/fuzzing.md, "Pinned feature
+sets"). `ModuleGenerator.pinnedFeaturesIgnoreTableFlips` flips each of P5b's gate rows in a test-local copy of the
+table: the live set would change the pinned digest, the pinned set does not. `NanPolicy::Canonicalize` canonicalizes a float only where it reaches a sink, and only when its bits
 may be an engine's (a NaN-producing operation's result, or a block's): a store, a `global.set` or `local.set`
 (so every local holds exact bits), a call's argument, a return or a branch out of the function, a
 reinterpretation, and copysign's sign. Seven instructions leave the value unless it is a NaN, and the positive
@@ -76,3 +83,37 @@ compiled participant that refuses a deferred feature makes a run `Inconclusive`,
 target observes one run in eight (`DifferentialObservers`), by its seed: the observer forces every poll down the
 slow path, and the other seven keep the fast paths fuzzed.
 
+
+## The threads generator
+
+`generateThreadsModule()` (`ThreadsGenerator.hpp`) builds a program of several agents from any bytes: one
+function, `agent`, which every agent's store instantiates and calls with its index, over one shared memory.
+It writes the text format, one instruction a line, and compiles it; the text is kept, so a test engine can
+rewrite one instruction (`Differential.injectedDivergenceIsFound`) and a finding reads as it ran.
+
+A statement is picked by its shape's weight (`ShapeRows`), and each statement leaves the stack as it found it.
+The memory's layout is fixed: i64 and i32 cells for the read-modify-writes, one counter per barrier, the wait
+cells, a region per agent, and the pages a grow adds. Every value the agent sees is folded into one of five
+digests by kind (`AgentResult`), which are its results; a wait's result reaches its own digest alone, so a
+divergence in it is named for it. Under `RaceFree` nothing schedule-dependent is kept: the plain accesses stay
+in the agent's own region, each cell takes the read-modify-writes of one commutative class (its index modulo
+four: add and sub, and, or, xor) at one width, waits are a barrier's (every agent reaches each barrier once, at
+the top level, and waits on it with timeout -1), a grow is one page at the top level, and the old values are
+dropped.
+
+## The component_async campaign
+
+`isoline_component_async_fuzzer` (`ComponentAsyncTargets.cpp`, D18) was run on a `clang-fuzz` tree for 10 minutes
+per scenario, one CPU each, every run from its scenario's two seeds in `seeds/component_async`
+(`-max_total_time=600 -max_len=64 -timeout=10 -rss_limit_mb=2048`). An input's first byte picks its scenario and
+mutates like the rest, so a corpus is a scenario's only by the seeds it started from: all six reached the same
+coverage. No run found anything; peak RSS was 48-50 MB.
+
+| Scenario seeds | Executions | Coverage | Corpus |
+|---|---|---|---|
+| `ping-pong` | 43 642 | 17 311 | 255 |
+| `future-relay` | 24 903 | 17 311 | 244 |
+| `cancel-race` | 25 470 | 17 311 | 244 |
+| `forward-chain` | 24 933 | 17 311 | 241 |
+| `yield` | 25 431 | 17 311 | 244 |
+| `host-stream` | 42 488 | 17 311 | 258 |

@@ -159,7 +159,7 @@ namespace
                 formatLine(line, offset, entry, std::format(".long {}", static_cast<int32_t>(value)));
                 length = DataEntryBytes;
             }
-            else if (auto const instruction = region.kind == CodeRegionKind::Pad
+            else if (auto const instruction = contentOf(region.kind) == CodeRegionContent::Data
                                                   ? std::nullopt
                                                   : disassemble(code.first(end), offset))
             {

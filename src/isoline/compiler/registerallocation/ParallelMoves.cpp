@@ -29,10 +29,11 @@ namespace
         return (static_cast<uint64_t>(location.kind) << 40U) | (registerClass << 32U) | location.index;
     }
 
-    /// @p place holding a value of @p registerClass.
-    [[nodiscard]] Location as(Location place, machine::RegisterClass registerClass) noexcept
+    /// @p place holding the value @p value holds: of its class and its width.
+    [[nodiscard]] Location as(Location place, Location const& value) noexcept
     {
-        place.registerClass = registerClass;
+        place.registerClass = value.registerClass;
+        place.width = value.width;
         return place;
     }
 
@@ -171,9 +172,20 @@ std::pmr::vector<Move> sequentializeParallelMoves(std::span<Move const> moves,
             });
             auto const& broken = pending[chosen];
             auto const saved = places.of(broken.to);
-            result.push_back(Move { .from = broken.to, .to = as(scratch, broken.to.registerClass) });
-            for (auto const reader: std::span { readerList }.subspan(
-                     readerBegin[saved], readerBegin[saved + 1] - readerBegin[saved]))
+            auto const savedReaders = std::span { readerList }.subspan(
+                readerBegin[saved], readerBegin[saved + 1] - readerBegin[saved]);
+            // The save keeps the value the place holds now, as its reader reads it: of its class and width,
+            // not of the value the broken move brings there. A v128 in v0 that an f64 replaces is saved
+            // whole, or its reader's restore reads stale bytes into its high lanes. The place has exactly one
+            // pending reader: with nothing ready, every pending move's destination is read by a pending move,
+            // and as each place is written once, the pending moves are disjoint cycles.
+            auto const pendingReader = std::ranges::find_if(savedReaders, [&](uint32_t candidate) {
+                return done[candidate] == 0 && source[candidate] == saved;
+            });
+            Require(pendingReader != savedReaders.end()); // in a cycle, the place has a pending reader
+            auto const held = pending[*pendingReader].from;
+            result.push_back(Move { .from = held, .to = as(scratch, held) });
+            for (auto const reader: savedReaders)
                 if (done[reader] == 0 && source[reader] == saved)
                 {
                     source[reader] = scratchPlace;
@@ -188,7 +200,7 @@ std::pmr::vector<Move> sequentializeParallelMoves(std::span<Move const> moves,
         auto from = move.from;
         if (source[index] == scratchPlace)
         {
-            from = as(scratch, move.from.registerClass);
+            from = as(scratch, move.from);
             --scratchReaders;
         }
         else

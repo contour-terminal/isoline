@@ -81,3 +81,19 @@ TEST_CASE("OpcodeNames.ruleRejectsAWrongName")
     STATIC_REQUIRE_FALSE(namedByRule("Select", "select_"));
     STATIC_REQUIRE_FALSE(namedByRule("", ""));
 }
+
+TEST_CASE("OpcodeNames.ruleSpellsOutTheReadModifyWriteWords")
+{
+    // rmw, xchg and cmpxchg are spelled out at a part's start, a width after them kept.
+    STATIC_REQUIRE(namedByRule("I32AtomicReadModifyWrite8CompareExchangeU", "i32.atomic.rmw8.cmpxchg_u"));
+    STATIC_REQUIRE(namedByRule("I64AtomicReadModifyWriteExchange", "i64.atomic.rmw.xchg"));
+    STATIC_REQUIRE(namedByRule("I32AtomicReadModifyWriteAdd", "i32.atomic.rmw.add"));
+    // The abbreviation itself, capitalized, is not the name.
+    STATIC_REQUIRE_FALSE(namedByRule("I32AtomicRmw8CmpxchgU", "i32.atomic.rmw8.cmpxchg_u"));
+    STATIC_REQUIRE_FALSE(namedByRule("I32AtomicReadModifyWrite8CmpxchgU", "i32.atomic.rmw8.cmpxchg_u"));
+    // Only a whole word is spelled out: a longer word that starts with one is capitalized as it is.
+    STATIC_REQUIRE(namedByRule("Rmwx", "rmwx"));
+    STATIC_REQUIRE_FALSE(namedByRule("ReadModifyWritex", "rmwx"));
+    // A spelled-out word is a part's start: a separator after it still ends the part.
+    STATIC_REQUIRE_FALSE(namedByRule("ReadModifyWrite", "rmw."));
+}

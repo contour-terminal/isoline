@@ -16,6 +16,7 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/binary/Types.hpp>
 #include <isoline/component/binary/Component.hpp>
 #include <isoline/component/binary/Encoder.hpp>
 
@@ -257,7 +258,7 @@ class ComponentBuilder
     uint32_t resource(std::optional<uint32_t> destructor = std::nullopt)
     {
         return type(TypeDefinition {
-            .type = ResourceTypeDefinition { .rep = CoreValueKind::I32, .destructor = destructor } });
+            .type = ResourceTypeDefinition { .rep = isoline::binary::I32, .destructor = destructor } });
     }
 
     /// Defines a component type of @p declarations. @return Its type index.

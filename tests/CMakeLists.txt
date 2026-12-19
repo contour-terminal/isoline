@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Suites that are not unit tests of one module.
+# The interleaving scheduler first: the spec harness runs a script's threads on it too.
+add_subdirectory(threads)
 add_subdirectory(spec)
 # Contour's clock extension, componentized with the preview-1 adapter, on a test double of WASI 0.2.
 add_subdirectory(component/contour-clock)
@@ -23,6 +25,12 @@ add_subdirectory(encoding)
 add_subdirectory(determinism)
 # The compiler's code dumps and profiler output, for a person or a profiler to read the generated code.
 add_subdirectory(inspect)
+# Outcomes that end a process: the fault handler's chaining, on a probe of its own.
+add_subdirectory(faults)
+# The build identity's lints: what its hash tracks, and that it misses no file of the engine.
+add_subdirectory(build-identity)
+# The documents' generated tables (docs/cache.md, docs/cli.md) are the ones the code reads.
+add_subdirectory(cache-doc)
 
 # The spec runner's self-test: a script with wrong assertions the runner must report and fail on.
 # Two are wrong in their values (1 + 2 is not 4, and dividing by zero is no overflow). The rest pin
@@ -80,6 +88,13 @@ add_test(NAME spec-native-stages
          COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/stages" 0 --features wasm3)
 set_tests_properties(spec-native-stages PROPERTIES LABELS unit
                      PASS_REGULAR_EXPRESSION "expected malformed custom failure 'unknown operator', got decode failure 'unknown operator x at 1:18 of its quoted text'.*stages.wast:6: unexpected failure: unknown operator x at 8:22.*passed 1, failed 2, skipped 0")
+# The threads proposal's script commands: a thread runs its commands as an agent of its own, the assert_return
+# that fails in it is reported at its line, and its module is not the script's; a thread sees no module it
+# does not share; the script's current module is untouched by both; a Wait of no thread fails.
+add_test(NAME spec-native-threads
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/threads" 0 --features all)
+set_tests_properties(spec-native-threads PROPERTIES LABELS "unit;threading"
+                     PASS_REGULAR_EXPRESSION "threads.wast:5: 'eight': expected i32:9, got i32:8.*threads.wast:8: no module named Counter.*threads.wast:11: no thread named Nobody.*passed 8, failed 3, skipped 0")
 # An oracle whose entries sit on the wrong commands fails the script as a harness failure: here the
 # module's binary is moved onto the assert_return after it.
 add_test(NAME spec-native-shifted
@@ -179,6 +194,13 @@ add_test(NAME spec-selftest-component-wrong-exit
          COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-selftest-component/component-wrong" 0
                  --features wasm3 --suite component)
 set_tests_properties(spec-selftest-component-wrong-exit PROPERTIES LABELS unit WILL_FAIL TRUE)
+# The runner's component feature set admits the staged gates: under --component-features cm-async an async
+# lift reaches the validator's async rules (a refused post-return function) rather than the feature gate.
+add_test(NAME spec-selftest-component-async
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-selftest-component/component-async" 0
+                 --features wasm3 --suite component --component-features cm-async)
+set_tests_properties(spec-selftest-component-async PROPERTIES LABELS unit
+                     PASS_REGULAR_EXPRESSION "^passed 1, failed 0, skipped 0, pending 0\n$")
 # The layer checks: a component value given to a core function or expected of it, a core value given to a
 # component function or expected of it, a global read of a component, a call of an export it lacks, a
 # register of a component instance, and an assert_exception of a component call that returns, each the
@@ -237,6 +259,13 @@ set_tests_properties(spec-selftest-component-core-skip PROPERTIES LABELS unit
 # exactly as many commands as the row pins. An `exclude` row names a file that is deliberately not imported.
 # The rules each source's files run by: wasm-tools' own tests validate their components and run nothing
 # else, so a component of them is instantiated only when a command acts on it.
+# The engines a file of the staged async features runs on: the compiled engine only where the core suites run
+# it too, a backend generating code for the host (ISOLINE_HOST_RUNS_COMPILED_CODE, tests/spec/CMakeLists.txt).
+get_property(componentSpecHostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE)
+set(componentSpecEngines reference interpreter)
+if(componentSpecHostRunsCompiledCode)
+    list(APPEND componentSpecEngines compiled)
+endif()
 set(componentSuite_component-model component)
 set(componentSuite_component-wasm-tools wasm-tools)
 set(componentSuite_component-wasmtime component)
@@ -259,6 +288,23 @@ foreach(entry IN LISTS componentSpecFiles)
                      "${CMAKE_MATCH_3}" --features "${CMAKE_MATCH_4}" --suite "${componentSuite_${CMAKE_MATCH_1}}"
                      --component-features "${CMAKE_MATCH_5}")
     set_tests_properties(${testName} PROPERTIES LABELS component-spec)
+    # A file run with the staged async features (P12) runs on every engine, in both modes; every other runs
+    # again with every component call on a fiber (`--force-fibers`), so the fiber path passes the suites too.
+    set(componentRunArguments "${CMAKE_CURRENT_SOURCE_DIR}/${CMAKE_MATCH_1}/${CMAKE_MATCH_2}" "${CMAKE_MATCH_3}"
+        --features "${CMAKE_MATCH_4}" --suite "${componentSuite_${CMAKE_MATCH_1}}"
+        --component-features "${CMAKE_MATCH_5}")
+    if(CMAKE_MATCH_5 MATCHES "(^|,)cm-async(,|$)")
+        foreach(engine IN LISTS componentSpecEngines)
+            foreach(mode IN ITEMS production deterministic)
+                add_test(NAME ${testName}.${engine}.${mode}
+                         COMMAND isoline_spec_runner ${componentRunArguments} --engine ${engine} --mode ${mode})
+                set_tests_properties(${testName}.${engine}.${mode} PROPERTIES LABELS component-spec)
+            endforeach()
+        endforeach()
+    else()
+        add_test(NAME ${testName}.fibers COMMAND isoline_spec_runner ${componentRunArguments} --force-fibers on)
+        set_tests_properties(${testName}.fibers PROPERTIES LABELS component-spec)
+    endif()
 endforeach()
 
 # The command line: a skip count and a feature set are required, the set must be one it knows, and so
@@ -266,6 +312,7 @@ endforeach()
 foreach(usage IN ITEMS "1" "1;--features" "1;--features;wasm4" "x;--features;wasm2" "1;--feature;wasm2"
                        "1;--features;wasm2;--engine;jit" "1;--features;wasm2;--suite;gc"
                        "1;--features;wasm2;--component-features;cm-nope"
+                       "1;--features;wasm2;--force-fibers;maybe"
                        "1;--features;wasm2;--features;wasm3" "1;--features;all,-nope" "1;--features;all,simd"
                        "1;--features;wasm3,-reference-types" "1;--features;wasm2;--suite;wasm-toolz")
     string(REPLACE ";" "-" usageName "${usage}")
@@ -281,7 +328,8 @@ set(isolineMainBuildTreeLock isoline-main-build-tree)
 # The api's preconditions, which end the process, one case of the canary each: Engine's constructor
 # refuses a feature set not closed over its prerequisites, the accessors of a handle whose store is gone
 # that return a reference into the store refuse to read it, and Imports refuses a host function of a type
-# no store could define. Each case is judged by its check's own text (PASS_REGULAR_EXPRESSION, which
+# no store could define; and x86-64's convention table refuses another architecture's convention rather
+# than read past its end. Each case is judged by its check's own text (PASS_REGULAR_EXPRESSION, which
 # ignores the exit status), so that an abort elsewhere does not pass for it; the line the canary prints
 # when the check let the call through fails it. The text around the check is the report row of the
 # case's spelling (cmake/IsolineLanguageFeatures.cmake): a Require() reports through core-cpp's fail
@@ -296,6 +344,7 @@ if(ISOLINE_CONTRACTS_PATH STREQUAL "native")
     set_target_properties(isoline_canary_check_positions PROPERTIES CXX_CLANG_TIDY "")
 endif()
 add_executable(isoline_require_canary canary/RequireCanary.cpp)
+target_compile_definitions(isoline_require_canary PRIVATE ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES})
 target_link_libraries(isoline_require_canary PRIVATE isoline_canary_check_positions isoline::core isoline::text)
 isoline_apply_target_policy(isoline_require_canary TEST)
 target_link_libraries(isoline_require_canary PRIVATE Catch2::Catch2) # testing/EngineRows.hpp's StringMaker
@@ -311,6 +360,8 @@ if(ISOLINE_CONTRACTS_PATH STREQUAL "native")
     target_link_libraries(isoline_require_canary_throwing_handler
                           PRIVATE isoline_canary_throwing_handler isoline_canary_check_positions isoline::core
                                   isoline::text Catch2::Catch2)
+    target_compile_definitions(isoline_require_canary_throwing_handler
+                               PRIVATE ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES})
     isoline_apply_target_policy(isoline_require_canary_throwing_handler TEST)
     # The same, its calls compiled with the compiler's caller-side checking of declaration contracts, which a
     # consumer may turn on: a caller-side `pre` must still end the process, not let the handler's exception
@@ -326,6 +377,8 @@ if(ISOLINE_CONTRACTS_PATH STREQUAL "native")
                                   PRIVATE isoline_canary_throwing_handler isoline_canary_check_positions isoline::core
                                           isoline::text Catch2::Catch2)
             target_compile_options(isoline_require_canary_client_check PRIVATE ${clientCheckFlag})
+            target_compile_definitions(isoline_require_canary_client_check
+                                       PRIVATE ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES})
             isoline_apply_target_policy(isoline_require_canary_client_check TEST)
         endif()
     endforeach()
@@ -515,6 +568,12 @@ add_test(NAME module-support
          COMMAND "${CMAKE_COMMAND}" -P "${PROJECT_SOURCE_DIR}/tests/cmake/module-support_test.cmake")
 set_tests_properties(module-support PROPERTIES LABELS lint TIMEOUT 60)
 
+# Which clang-tidy ISOLINE_CLANG_TIDY runs (cmake/IsolineClangTidy.cmake), in script mode: the names tried and the
+# refusal of a clang-tidy older than the compiler, each a row of expected verdicts.
+add_test(NAME clang-tidy-selection
+         COMMAND "${CMAKE_COMMAND}" -P "${PROJECT_SOURCE_DIR}/tests/cmake/clang-tidy-selection_test.cmake")
+set_tests_properties(clang-tidy-selection PROPERTIES LABELS lint TIMEOUT 60)
+
 # How check-install tells that an installed file names a path of the build (tests/cmake/check-install-paths.cmake),
 # in script mode, beside the install tests that use it and registered with or without them.
 add_test(NAME check-install-paths
@@ -544,6 +603,46 @@ add_test(NAME coverage-binaries
          COMMAND "${CMAKE_COMMAND}" "-DLIST=${ISOLINE_COVERAGE_BINARIES_FILE}"
                  "-DREQUIRED=${isolineRequiredCoverageBinaries}" -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckCoverageBinaries.cmake")
 set_tests_properties(coverage-binaries PROPERTIES LABELS lint)
+
+# The platform row's selection (cmake/IsolinePlatform.cmake), in script mode: an operating system without a
+# row fails the configure with a message naming the pair, an unknown architecture maps to Other, and every row
+# partitions the row files into the ones it selects and their alternatives (the build identity's excuse).
+add_test(NAME platform.unknownPlatformFailsTheConfigure
+         COMMAND "${CMAKE_COMMAND}" -P "${PROJECT_SOURCE_DIR}/tests/platform/UnknownPlatformConfigure.cmake")
+set_tests_properties(platform.unknownPlatformFailsTheConfigure PROPERTIES LABELS lint TIMEOUT 60)
+
+# Address-space exhaustion is a refusal, never a crash (src/isoline/runtime/ReservedMemoryAllocator.hpp): a
+# process of its own under prlimit's 12 GiB address-space cap, so that no setrlimit leaks into another test.
+# Natively only: a sanitizer's shadow memory defeats an address-space cap, and a cross build's emulator would
+# be capped instead of the test.
+if(ISOLINE_PRLIMIT AND NOT CMAKE_CROSSCOMPILING AND NOT ISOLINE_SANITIZE)
+    add_executable(isoline_address_space_exhaustion platform/AddressSpaceExhaustion.cpp)
+    target_link_libraries(isoline_address_space_exhaustion PRIVATE isoline::core)
+    isoline_apply_target_policy(isoline_address_space_exhaustion TEST)
+    add_test(NAME platform.addressSpaceExhaustionIsARefusal
+             COMMAND "${ISOLINE_PRLIMIT}" --as=12884901888 -- $<TARGET_FILE:isoline_address_space_exhaustion>)
+    set_tests_properties(platform.addressSpaceExhaustionIsARefusal PROPERTIES LABELS "unit;guardpages" TIMEOUT 120)
+endif()
+
+# The shadow-stack proof (P7 Decisions "Shadow-stack proof: probe first, then require"). The probe program is
+# built everywhere, so that a job whose build does not ask for shadow stacks (the arm64 GCS step) can still ask
+# whether its runner could enforce them. In a build that asks for them, platform.shadowStackEnforceable says
+# whether this runner can, a visible skip with its reason where it cannot; platform.shadowStackEnforced, built
+# and run as every test of the build, fails where the runner can but this process runs without, and skips alike
+# where it cannot.
+add_executable(isoline_shadow_stack_enforcement platform/ShadowStackEnforcement.cpp)
+target_link_libraries(isoline_shadow_stack_enforcement PRIVATE isoline::core)
+isoline_apply_target_policy(isoline_shadow_stack_enforcement TEST)
+if(ISOLINE_SHADOW_STACK)
+    # One row per ctest: its name, and the proof the program is asked for.
+    foreach(row IN ITEMS "platform.shadowStackEnforceable|enforceable" "platform.shadowStackEnforced|enforced")
+        string(REPLACE "|" ";" row "${row}")
+        list(GET row 0 name)
+        list(GET row 1 proof)
+        add_test(NAME ${name} COMMAND isoline_shadow_stack_enforcement ${proof})
+        set_tests_properties(${name} PROPERTIES LABELS "unit;shadow-stack" SKIP_RETURN_CODE 77 TIMEOUT 60)
+    endforeach()
+endif()
 
 # The coverage ratchet's checker, tested on fixture reports: it needs Python, not a coverage build.
 # The Python tests name the interpreter by its path, not as the imported target Python3::Interpreter:
@@ -576,10 +675,25 @@ if(Python3_Interpreter_FOUND)
     # (scripts/check-spectre-select.py, which traces the select's value to the access's address),
     # and the checker's own fixtures. Unoptimized, sanitized or coverage builds keep the mask's arithmetic as
     # written, so only an optimized one can lose it. Switch is built always, so every optimized ELF build runs it.
+    # Nothing thread-affine is live across a fiber switch (P12 D7, AGENT.md): no thread_local in the library's
+    # sources, and the switch sites are the few noinline functions scripts/check-thread-local.py lists, with no
+    # errno read after their switch and no JitWriteScope in them; and the checker's own fixtures.
+    add_test(NAME check-thread-local
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-thread-local.py")
+    set_tests_properties(check-thread-local PROPERTIES LABELS lint)
+    add_test(NAME check-thread-local-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-thread-local_test.py")
+    set_tests_properties(check-thread-local-selftest PROPERTIES LABELS lint)
     add_test(NAME check-spectre-select-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-spectre-select_test.py")
     set_tests_properties(check-spectre-select-selftest PROPERTIES LABELS lint)
     get_property(isolineDispatchNames GLOBAL PROPERTY ISOLINE_INTERPRETER_DISPATCH_NAMES)
+    # The target's objdump where the toolchain names one (CMAKE_OBJDUMP: a cross build's
+    # s390x-linux-gnu-objdump), so that the checker reads a cross build's objects, then skips an ISA it has
+    # no rule for (SKIP_RETURN_CODE below) rather than failing to read them.
+    if(CMAKE_OBJDUMP)
+        set(ISOLINE_OBJDUMP "${CMAKE_OBJDUMP}" CACHE FILEPATH "The objdump interpreter-spectre-select reads with")
+    endif()
     find_program(ISOLINE_OBJDUMP NAMES objdump llvm-objdump)
     if(isolineDispatchNames AND ISOLINE_OBJDUMP AND NOT WIN32 AND NOT APPLE
        AND CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo|MinSizeRel)$" AND NOT ISOLINE_SANITIZE
@@ -588,7 +702,9 @@ if(Python3_Interpreter_FOUND)
                  COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-spectre-select.py"
                          --objdump "${ISOLINE_OBJDUMP}" --dispatches "${isolineDispatchNames}"
                          --object "$<TARGET_OBJECTS:isoline_core>")
-        set_tests_properties(interpreter-spectre-select PROPERTIES LABELS "lint;interpreter")
+        # Objects a disassembler reads but the checker has no ISA for (s390x) are a visible skip, not a pass
+        # and not a failure: the script's SKIP_STATUS.
+        set_tests_properties(interpreter-spectre-select PROPERTIES LABELS "lint;interpreter" SKIP_RETURN_CODE 77)
     endif()
     # README.md's badges block is the one scripts/badges.py generates, every static badge's evidence still
     # matches, and the endpoint JSON CI publishes is valid, unknown on a missing or failed input.
@@ -606,10 +722,106 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME ctest-shards-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/ctest-shards_test.py")
     set_tests_properties(ctest-shards-selftest PROPERTIES LABELS lint)
-    # The x86-64 encoding oracle's checker, against a fake llvm-mc: every way a disassembly must fail it.
+    # The Build workflow's lanes (docs/ci.md): which events run which, and each lane's matrices.
+    add_test(NAME ci-plan-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/ci-plan_test.py")
+    set_tests_properties(ci-plan-selftest PROPERTIES LABELS lint)
+    # The website's pages hold no code of their own, and show every example made for them (scripts/site-gate.sh).
+    add_test(NAME site-pages
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-site-pages_test.py")
+    set_tests_properties(site-pages PROPERTIES LABELS lint)
+    # The x86-simd-tiers-sde job's runner (P5b D27): each SDE chip's rule, and when a spec directory joins it.
+    add_test(NAME simd-tiers-sde-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/simd-tiers-sde_test.py")
+    set_tests_properties(simd-tiers-sde-selftest PROPERTIES LABELS lint)
+    # Whether a change affects Windows, for the local Windows gate (docs/windows-gate.md): each rule's rows, the
+    # diff parser, and the exit codes against a repository of its own.
+    add_test(NAME windows-affected-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/windows-affected_test.py")
+    set_tests_properties(windows-affected-selftest PROPERTIES LABELS lint)
+    # The fuzz tables (docs/fuzzing.md, "The fuzz-target table"): tests/fuzz/targets.txt against the harnesses,
+    # FuzzTools.hpp, the build presets and the workflow that reads it, and scripts/build-kinds.txt's caps against
+    # the capped tests' (scripts/fuzz-tables.py reads both).
+    add_test(NAME fuzz-targets-table
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tests/fuzz/targets_test.py")
+    add_test(NAME fuzz-build-kinds-table
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/build-kinds_test.py")
+    set_tests_properties(fuzz-targets-table fuzz-build-kinds-table PROPERTIES LABELS lint)
+    # The self-hosted runners' watchdog (docs/ci.md): when it turns the switch off, and that it never turns it on.
+    add_test(NAME drop-unused-apt-sources-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/drop-unused-apt-sources_test.py")
+    set_tests_properties(drop-unused-apt-sources-selftest PROPERTIES LABELS lint)
+    add_test(NAME nightly-run-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/nightly-run_test.py")
+    set_tests_properties(nightly-run-selftest PROPERTIES LABELS lint)
+    add_test(NAME runner-watchdog-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/runner-watchdog_test.py")
+    set_tests_properties(runner-watchdog-selftest PROPERTIES LABELS lint)
+    # The project board's automation (docs/project-board.md): the Status transitions, their routes and whole runs,
+    # and the project's setup plan, each against a fake GitHub: offline.
+    add_test(NAME project-status-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/project-status_test.py")
+    add_test(NAME project-setup-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/project-setup_test.py")
+    set_tests_properties(project-status-selftest project-setup-selftest PROPERTIES LABELS lint)
+    # The quick lane's clang-tidy selection: a change selects every unit that includes it, at any depth.
+    add_test(NAME tidy-selection-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/tidy-selection_test.py")
+    set_tests_properties(tidy-selection-selftest PROPERTIES LABELS lint)
+    # The encoding oracles' checker, against a fake llvm-mc: every way a disassembly must fail it, per triple.
     add_test(NAME check-encodings-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-encodings_test.py")
     set_tests_properties(check-encodings-selftest PROPERTIES LABELS lint)
+    # Only verifyObject and acceptFromTrustedChannel parse an object's envelope (P8 D11): no other caller of
+    # cache::detail::parseObject hands unverified bytes to the loader. The other seams of the trust boundary
+    # have their roots too: detail::sealObject, detail::verifyObject, and the public acceptFromTrustedChannel,
+    # whose in-tree callers are named (scripts/check-parse-object-roots.py, over src/ and tests/). And the
+    # checker's own fixtures.
+    add_test(NAME parse-object-roots
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-parse-object-roots.py"
+                     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/tests")
+    set_tests_properties(parse-object-roots PROPERTIES LABELS lint)
+    add_test(NAME check-parse-object-roots-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-parse-object-roots_test.py")
+    set_tests_properties(check-parse-object-roots-selftest PROPERTIES LABELS lint)
+    # Engine-free (P8 rule 0): the cache's link probe holds no engine symbol and no function that maps
+    # executable memory or installs a fault handler (scripts/check-engine-free.py), read with nm, or dumpbin
+    # where there is none. The probe links core-cpp statically; on a shared build the script refuses to run,
+    # since the probe alone would hide the libraries' symbols. And the checker's own fixtures.
+    # Portable ranges: no first-party source uses a C++23 range adaptor that a supported standard library lacks
+    # (scripts/check-portable-ranges.py; Apple's libc++ lacks views::chunk, enumerate, stride and others, which
+    # libstdc++ and MSVC's STL have, so only the macOS lane would notice, after review). And its fixtures.
+    add_test(NAME check-portable-ranges
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-portable-ranges.py"
+                     --root "${PROJECT_SOURCE_DIR}")
+    set_tests_properties(check-portable-ranges PROPERTIES LABELS lint)
+    add_test(NAME check-portable-ranges-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-portable-ranges_test.py")
+    set_tests_properties(check-portable-ranges-selftest PROPERTIES LABELS lint)
+    add_test(NAME check-engine-free-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-engine-free_test.py")
+    set_tests_properties(check-engine-free-selftest PROPERTIES LABELS lint)
+    if(TARGET isoline_cache_link_probe)
+        set(isolineEngineFreeTool "${CMAKE_NM}")
+        set(isolineEngineFreeFormat nm)
+        if(NOT isolineEngineFreeTool)
+            find_program(ISOLINE_DUMPBIN NAMES dumpbin)
+            set(isolineEngineFreeTool "${ISOLINE_DUMPBIN}")
+            set(isolineEngineFreeFormat dumpbin)
+        endif()
+        set(isolineEngineFreeLibraries "")
+        foreach(library IN ITEMS isoline_cache isoline_identity core::base core::async core::fs core::platform)
+            get_target_property(libraryType ${library} TYPE)
+            list(APPEND isolineEngineFreeLibraries --library "${library}=${libraryType}")
+        endforeach()
+        if(isolineEngineFreeTool)
+            add_test(NAME cache-engine-free
+                     COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-engine-free.py"
+                             --tool "${isolineEngineFreeTool}" --format ${isolineEngineFreeFormat}
+                             ${isolineEngineFreeLibraries} "$<TARGET_FILE:isoline_cache_link_probe>")
+            set_tests_properties(cache-engine-free PROPERTIES LABELS lint TIMEOUT 120 SKIP_RETURN_CODE 77)
+        endif()
+    endif()
     # A contract is spelled through the seam's macros, never as a raw contract_assert
     # (scripts/check-contract-spelling.py), and the checker's own fixtures.
     add_test(NAME contract-spelling
@@ -618,19 +830,39 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME contract-spelling-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-contract-spelling_test.py")
     set_tests_properties(contract-spelling-selftest PROPERTIES LABELS lint)
+    # Every caller of a memory's bytes as a span is listed with how it keeps clear of a shared memory, whose
+    # bytes are no span (scripts/check-shared-memory-bytes.py, plan D5), and the checker's own fixtures.
+    add_test(NAME shared-memory-bytes
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-shared-memory-bytes.py")
+    set_tests_properties(shared-memory-bytes PROPERTIES LABELS lint)
+    add_test(NAME shared-memory-bytes-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-shared-memory-bytes_test.py")
+    set_tests_properties(shared-memory-bytes-selftest PROPERTIES LABELS lint)
     # Every enum-first table reflection cannot reach (in a source file, or in a header's function or
     # class) is a source-local row of src/isoline/meta/EnumTables.def, and docs/language-features.md
     # lists those rows. The lint reads Clang's AST of every source file of this tree, so it runs on Clang
     # trees with the GNU command line alone; the other compilers' sources are the same files, linted on
-    # CI's Clang lanes. Each translation unit's result is cached in the build tree.
+    # CI's Clang lanes. Each translation unit's result is cached in the build tree. The dumps are CPU-bound
+    # (407 s whole on CI's 4-vCPU ASan runner), so they split into isolineEnumTablesParts ctest entries
+    # enum-tables-current.<part>, each dumping its share of the units into the cache, and
+    # enum-tables-current.merge, the whole check over the cached results (a header's table is indexed in
+    # whichever unit); the fixture keeps them in order, and on one CI shard (scripts/ctest-shards.py).
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU"
        AND CMAKE_EXPORT_COMPILE_COMMANDS)
-        add_test(NAME enum-tables-current
-                 COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-enum-tables.py"
-                         --compile-commands "${PROJECT_BINARY_DIR}/compile_commands.json"
-                         --clang "${CMAKE_CXX_COMPILER}" --jobs 4
-                         --cache "${CMAKE_CURRENT_BINARY_DIR}/enum-tables-cache")
-        set_tests_properties(enum-tables-current PROPERTIES LABELS lint PROCESSORS 4 TIMEOUT 600)
+        set(isolineEnumTablesCommand "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-enum-tables.py"
+            --compile-commands "${PROJECT_BINARY_DIR}/compile_commands.json" --clang "${CMAKE_CXX_COMPILER}"
+            --jobs 4 --cache "${CMAKE_CURRENT_BINARY_DIR}/enum-tables-cache")
+        set(isolineEnumTablesParts 4)
+        math(EXPR isolineLastEnumTablesPart "${isolineEnumTablesParts} - 1")
+        foreach(part RANGE ${isolineLastEnumTablesPart})
+            add_test(NAME enum-tables-current.${part}
+                     COMMAND ${isolineEnumTablesCommand} --part ${part} --parts ${isolineEnumTablesParts})
+            set_tests_properties(enum-tables-current.${part} PROPERTIES LABELS lint PROCESSORS 4 TIMEOUT 600
+                                 FIXTURES_SETUP enum-tables-cache)
+        endforeach()
+        add_test(NAME enum-tables-current.merge COMMAND ${isolineEnumTablesCommand})
+        set_tests_properties(enum-tables-current.merge PROPERTIES LABELS lint PROCESSORS 4 TIMEOUT 600
+                             FIXTURES_REQUIRED enum-tables-cache)
         add_test(NAME check-enum-tables-selftest
                  COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-enum-tables_test.py"
                          --clang "${CMAKE_CXX_COMPILER}")
@@ -661,6 +893,16 @@ set_tests_properties(download-selftest PROPERTIES LABELS lint TIMEOUT 60)
 add_test(NAME module-surface-selftest
          COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/module-surface_test.cmake")
 set_tests_properties(module-surface-selftest PROPERTIES LABELS lint)
+# Which per-target kernel sharedCopy() takes, and that no row hands a target a kernel of another calling
+# convention (cmake/IsolineSharedCopyKernel.cmake), one row per case.
+add_test(NAME shared-copy-kernel-selftest
+         COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/shared-copy-kernel_test.cmake")
+set_tests_properties(shared-copy-kernel-selftest PROPERTIES LABELS lint)
+# Which fiber backend each target switches with, and that no row hands a Windows target the System V / AAPCS64
+# assembly (cmake/IsolineFiberBackend.cmake), one row per case.
+add_test(NAME fiber-backend-selftest
+         COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/fiber-backend_test.cmake")
+set_tests_properties(fiber-backend-selftest PROPERTIES LABELS lint)
 
 # The header check's seal, on a fixture project configured with this build's compiler and generator: a
 # target registered after the check fails the configure, naming it; registered before, it configures.
@@ -733,16 +975,16 @@ endif()
 # a compiler has.
 if(NOT CMAKE_CROSSCOMPILING AND ISOLINE_CONTRACTS_PATH STREQUAL "native")
     set(isolineContractOverrides
-        "interface-option|INTERFACE_COMPILE_OPTIONS of core::base [(]fixture_core_base[)], which isoline_core links: -fcontract-evaluation-semantic=ignore"
-        "transitive-option|INTERFACE_COMPILE_OPTIONS of fixture_core_detail, which isoline_core links: -fcontract-evaluation-semantic=observe"
-        "nested-genex-link|INTERFACE_COMPILE_OPTIONS of fixture_core_nested, which isoline_core links: -fcontract-evaluation-semantic=ignore"
-        "direct-link|INTERFACE_COMPILE_OPTIONS of fixture_core_direct, which isoline_core links: -fno-contracts"
-        "config-flags|CMAKE_CXX_FLAGS_DEBUG, as isoline_core's directory sees it: -fcontract-evaluation-semantic=ignore"
+        "interface-option|INTERFACE_COMPILE_OPTIONS of core::base [(]fixture_core_base[)], which isoline_identity links: -fcontract-evaluation-semantic=ignore"
+        "transitive-option|INTERFACE_COMPILE_OPTIONS of fixture_core_detail, which isoline_identity links: -fcontract-evaluation-semantic=observe"
+        "nested-genex-link|INTERFACE_COMPILE_OPTIONS of fixture_core_nested, which isoline_identity links: -fcontract-evaluation-semantic=ignore"
+        "direct-link|INTERFACE_COMPILE_OPTIONS of fixture_core_direct, which isoline_identity links: -fno-contracts"
+        "config-flags|CMAKE_CXX_FLAGS_DEBUG, as isoline_identity's directory sees it: -fcontract-evaluation-semantic=ignore"
         "target-option|COMPILE_OPTIONS of isoline_core: -fcontracts-definition-check=off"
         "target-flags|COMPILE_FLAGS of isoline_core: -fno-contracts"
         "source-option|COMPILE_OPTIONS of api/Extern[.]cpp in isoline_core: -fcontract-evaluation-semantic=quick_enforce"
-        "parent-directory|CMAKE_CXX_FLAGS, as isoline_core's directory sees it: -fcontract-evaluation-semantic=observe"
-        "c-parent|INTERFACE_COMPILE_OPTIONS of core::base [(]fixture_core_base[)], which isoline_core links: -fcontract-evaluation-semantic=ignore"
+        "parent-directory|CMAKE_CXX_FLAGS, as isoline_identity's directory sees it: -fcontract-evaluation-semantic=observe"
+        "c-parent|INTERFACE_COMPILE_OPTIONS of core::base [(]fixture_core_base[)], which isoline_identity links: -fcontract-evaluation-semantic=ignore"
         "add-definitions|src/isoline/[A-Za-z/]+[.]cpp is compiled with -fcontract-evaluation-semantic=observe, which is refused"
         "generated-flag|src/isoline/api/Extern[.]cpp is compiled with -fcontract-evaluation-semantic=ignore, which is refused"
         "missing-response-file|missing[.]rsp, which cannot be read"
@@ -794,6 +1036,44 @@ if(NOT CMAKE_CROSSCOMPILING AND ISOLINE_CONTRACTS_PATH STREQUAL "native")
     set_tests_properties(make-compile-time-module-selftest PROPERTIES LABELS lint)
 endif()
 
+# The arm64 cross scripts' checks, offline on fixtures: the sysroot's completeness (each file the cross build
+# needs, by name) and scripts/arm64-cross.sh's refusals (no binfmt registration, an unknown CPU). POSIX sh,
+# run on the host by path in every tree but Windows'.
+if(NOT CMAKE_HOST_WIN32)
+    add_test(NAME make-aarch64-sysroot-selftest
+             COMMAND sh "${PROJECT_SOURCE_DIR}/scripts/make-aarch64-sysroot_test.sh")
+    add_test(NAME arm64-cross-selftest COMMAND sh "${PROJECT_SOURCE_DIR}/scripts/arm64-cross_test.sh")
+    set_tests_properties(make-aarch64-sysroot-selftest arm64-cross-selftest PROPERTIES LABELS lint)
+endif()
+
+# The CPU feature probe's selection (cmake/IsolineCpuFeatureProbe.cmake): every build selects its files, and
+# an arm64 build on an operating system without a row fails its configure by name.
+add_test(NAME CpuFeatureProbe.selectionCoversEveryPair
+         COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckCpuFeatureProbeSelection.cmake")
+set_tests_properties(CpuFeatureProbe.selectionCoversEveryPair PROPERTIES LABELS unit)
+# The tests' CPU feature cap (cmake/IsolineCpuFeatureCap.cmake): a build without it reads no environment.
+add_test(NAME CpuFeatureCap.absentWithoutTheTests
+         COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckCpuFeatureCapSelection.cmake")
+set_tests_properties(CpuFeatureCap.absentWithoutTheTests PROPERTIES LABELS unit)
+# A cross build's emulator, for a cmake -P script that runs a test binary itself: a list, passed with | between
+# its items (the -P scripts split it again). Defined before its first use, CpuFeatureCap.unknownNameAborts'.
+string(REPLACE ";" "|" isolineTestEmulator "${CMAKE_CROSSCOMPILING_EMULATOR}")
+# Where the build has the cap, each platform's reader runs with a value in its environment (#185 review): a
+# known cap is read and caps the probe; an unknown name aborts, naming the caps. The target's name, so that a
+# cross build runs it through its emulator.
+if(ISOLINE_TEST_CPU_FEATURE_CAP)
+    add_test(NAME CpuFeatureCap.readFromTheEnvironment COMMAND isoline_test "CpuFeatureCap.sse41FromThisProcessEnvironment")
+    set_tests_properties(CpuFeatureCap.readFromTheEnvironment PROPERTIES
+                         LABELS unit ENVIRONMENT "ISOLINE_CPU_FEATURE_CAP=sse4.1")
+    add_test(NAME CpuFeatureCap.unknownNameAborts
+             COMMAND ${CMAKE_COMMAND} -DTEST_BINARY=$<TARGET_FILE:isoline_test>
+                     "-DTEST_EMULATOR=${isolineTestEmulator}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckCpuFeatureCapRefusal.cmake")
+    set_tests_properties(CpuFeatureCap.unknownNameAborts PROPERTIES LABELS unit)
+endif()
+
 # The compiler's translation handles every instruction of the features it compiles: no core::todo is
 # left under it (MemoryTranslation.everyCompiledOpcodeTranslates runs each of them).
 add_test(NAME compiler-translation-no-todo
@@ -835,9 +1115,14 @@ endif()
 # hence a binary of its own. TSan's runtime defines operator new itself, not replaceably, so a TSan
 # build leaves it out; the bounds hold under every other build.
 if(NOT ISOLINE_SANITIZE STREQUAL "thread")
+    # The runtime stubs' refusals out of host memory (StubHostMemory_test.cpp) call them in an instance of the
+    # compiled-code harness (execution/testing/CompileOne.hpp), which builds its modules from the text format.
     add_executable(isoline_memory_test
-                   memory/AllocationCounter.cpp memory/AmplifyingModules.cpp memory/MemoryBounds_test.cpp)
-    target_link_libraries(isoline_memory_test PRIVATE isoline::core Catch2::Catch2WithMain)
+                   memory/AllocationCounter.cpp memory/AmplifyingModules.cpp memory/InterruptWaitFree_test.cpp
+                   memory/MemoryBounds_test.cpp memory/StubHostMemory_test.cpp
+                   "${PROJECT_SOURCE_DIR}/src/isoline/execution/testing/CompileOne.cpp")
+    target_link_libraries(isoline_memory_test PRIVATE isoline::core isoline::text Catch2::Catch2WithMain)
+    target_compile_definitions(isoline_memory_test PRIVATE ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES})
     isoline_apply_target_policy(isoline_memory_test TEST)
     # The [host-memory] cases refuse allocations at every budget. MSVC's debug STL allocates a container
     # proxy in container constructors that are noexcept, where a refusal terminates (a debug-CRT dialog
@@ -848,10 +1133,34 @@ if(NOT ISOLINE_SANITIZE STREQUAL "thread")
     isoline_add_capped_test(NAME isoline_memory_test TARGET isoline_memory_test LABELS unit
         ARGS "$<IF:$<AND:$<BOOL:${MSVC}>,$<CONFIG:Debug>>,~[host-memory]~[branch-cost]~[lowering-bounds],~[branch-cost]~[lowering-bounds]>")
     # The [lowering-bounds] case lowers the interpreter's hostile shapes, bodies of up to 7 MB, each twice where
-    # it passes the default compile budget: about three minutes under ASan, so a test of its own beside the
-    # rest of the suite, under the same caps.
-    isoline_add_capped_test(NAME isoline_lowering_bounds_test TARGET isoline_memory_test LABELS unit
-        ARGS "[lowering-bounds]")
+    # it passes the default compile budget: about three minutes under ASan, so tests of their own beside the
+    # rest of the suite, under the same caps. One test per SECTION of MemoryBounds.fastLoweringIsLinear, read
+    # from the source, so that a new section is a test without an edit here (#202): run as one, its seven
+    # sections took 133 s on an M1 Max Debug build and 604 s on a fully loaded runner, past the 600 s timeout;
+    # apart, ctest spreads them over the cores and caps and times each alone (the longest, the branches to
+    # labels of 1'000 values, is 40 % of the whole).
+    file(READ memory/MemoryBounds_test.cpp isolineMemoryBoundsSource)
+    string(FIND "${isolineMemoryBoundsSource}" "TEST_CASE(\"MemoryBounds.fastLoweringIsLinear\"" loweringBegin)
+    if(loweringBegin EQUAL -1)
+        message(FATAL_ERROR "[isoline] tests/memory/MemoryBounds_test.cpp has no MemoryBounds.fastLoweringIsLinear")
+    endif()
+    string(SUBSTRING "${isolineMemoryBoundsSource}" ${loweringBegin} -1 loweringCase)
+    string(FIND "${loweringCase}" "\nTEST_CASE(" loweringEnd)
+    if(NOT loweringEnd EQUAL -1)
+        string(SUBSTRING "${loweringCase}" 0 ${loweringEnd} loweringCase)
+    endif()
+    string(REGEX MATCHALL "SECTION\\(\"[^\"]+\"\\)" loweringSections "${loweringCase}")
+    if(NOT loweringSections)
+        message(FATAL_ERROR "[isoline] MemoryBounds.fastLoweringIsLinear has no SECTION to run")
+    endif()
+    foreach(section IN LISTS loweringSections)
+        string(REGEX REPLACE "^SECTION\\(\"([^\"]+)\"\\)$" "\\1" sectionName "${section}")
+        string(REGEX REPLACE "[^A-Za-z0-9]+" "-" sectionSlug "${sectionName}")
+        string(REGEX REPLACE "^-|-$" "" sectionSlug "${sectionSlug}")
+        isoline_add_capped_test(NAME "isoline_lowering_bounds_test.${sectionSlug}" TARGET isoline_memory_test
+            LABELS unit ARGS "MemoryBounds.fastLoweringIsLinear" "-c" "${sectionName}")
+    endforeach()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS memory/MemoryBounds_test.cpp)
     # The [branch-cost] cases bound validation time: branches whose labels carry a thousand operands,
     # which typed per operand per branch take about 18 s on clang-release, and far longer under a sanitizer
     # or an emulator. Checked in place, as the validator does, they take seconds, which the timeout holds
@@ -861,9 +1170,11 @@ if(NOT ISOLINE_SANITIZE STREQUAL "thread")
 
     # What a component may make the host hold, measured the same way: decoding, validating, planning,
     # instantiating and calling, under hostile inputs (deep and doubling types, deep nesting, exponential
-    # instantiation, lying lengths, handles to the store's cap, reverse drops). A binary of its own, since
-    # only it links the component model, which the core memory test must not.
-    add_executable(isoline_component_memory_test memory/AllocationCounter.cpp memory/ComponentMemory_test.cpp)
+    # instantiation, lying lengths, handles to the store's cap, reverse drops), and the async runtime's task
+    # and thread tables as they grow. A binary of its own, since only it links the component model, which the
+    # core memory test must not.
+    add_executable(isoline_component_memory_test memory/AllocationCounter.cpp memory/ComponentMemory_test.cpp
+                   memory/ComponentThreadsMemory_test.cpp)
     # The recursion runs on a thread of a measured stack size (runtime/testing/StackThread.hpp).
     if(WIN32)
         target_sources(isoline_component_memory_test PRIVATE
@@ -925,13 +1236,145 @@ add_test(NAME cli-disassemble
          COMMAND isoline disassemble "${CMAKE_CURRENT_SOURCE_DIR}/cli/hello.wasm" -o -)
 set_tests_properties(cli-disassemble PROPERTIES LABELS unit
                      PASS_REGULAR_EXPRESSION "\\(export \"hello\" \\(func 0\\)\\)")
+# `run` calls an export of a text module on every engine and prints its result; the default engine too; a trap
+# fails the run. The compiled engine only where it loads: a backend generates code for the host and its float
+# row pins the control register (src/isoline/CMakeLists.txt; not MSVC on arm64, which refuses it).
+get_property(isolineHostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE)
+set(isolineRunEngines reference interpreter)
+if(isolineHostRunsCompiledCode)
+    list(APPEND isolineRunEngines compiled)
+endif()
+foreach(isolineRunEngine IN LISTS isolineRunEngines)
+    add_test(NAME cli-run-${isolineRunEngine}
+             COMMAND isoline run "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat" --engine ${isolineRunEngine}
+                     --no-cache --invoke fib 10)
+    set_tests_properties(cli-run-${isolineRunEngine} PROPERTIES LABELS unit PASS_REGULAR_EXPRESSION "^55\n$")
+endforeach()
+add_test(NAME cli-run-default COMMAND isoline run "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat" --no-cache --invoke fib 90)
+set_tests_properties(cli-run-default PROPERTIES LABELS unit PASS_REGULAR_EXPRESSION "^2880067194370816120\n$")
+# A run's exit status and streams, by examples/hello's ExpectRun.cmake: PASS_REGULAR_EXPRESSION ignores the
+# status and joins the streams. Under a cross build's emulator, which CTest puts before isoline itself but not
+# before the script's isoline.
+function(isoline_cli_expect_run name)
+    cmake_parse_arguments(PARSE_ARGV 1 arg "" "EXIT;STDOUT;STDERR" "COMMAND")
+    set(checks "-DEXIT=${arg_EXIT}")
+    foreach(stream IN ITEMS STDOUT STDERR)
+        if(DEFINED arg_${stream})
+            list(APPEND checks "-D${stream}=${arg_${stream}}")
+        endif()
+    endforeach()
+    list(JOIN arg_COMMAND ";" command)
+    add_test(NAME ${name}
+             COMMAND "${CMAKE_COMMAND}" "-DCOMMAND=${command}" ${checks}
+                     "-DEMULATOR=$<JOIN:$<TARGET_PROPERTY:isoline,CROSSCOMPILING_EMULATOR>,|>"
+                     -P "${PROJECT_SOURCE_DIR}/examples/hello/ExpectRun.cmake")
+    set_tests_properties(${name} PROPERTIES LABELS unit)
+endfunction()
+# Where the compiled engine does not load, `run` refuses it with the reason (exit 126, EngineRefused), each
+# reason's text as api/Module.hpp's EngineUnavailableTable words it.
+get_property(isolineHostCompiledUnavailable GLOBAL PROPERTY ISOLINE_HOST_COMPILED_UNAVAILABLE)
+set(isolineUnavailableText_FloatEnvironmentUnpinned "this build cannot pin the floating-point control register")
+set(isolineUnavailableText_NoBackendForHost "no compiled backend generates code for this host")
+if(isolineHostCompiledUnavailable)
+    set(isolineUnavailableText "${isolineUnavailableText_${isolineHostCompiledUnavailable}}")
+    isoline_cli_expect_run(cli-run-compiled EXIT 126 STDOUT "^$"
+                           STDERR "fib\\.wat: error: the engine cannot run here: ${isolineUnavailableText}\n$"
+                           COMMAND $<TARGET_FILE:isoline> run "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat" --engine compiled
+                                   --no-cache --invoke fib 10)
+endif()
+# A trap exits 3 (ExitCode::Trapped), its message on standard error.
+isoline_cli_expect_run(cli-run-trap EXIT 3 STDOUT "^$" STDERR "fib\\.wat: trap: unreachable\n$"
+                       COMMAND $<TARGET_FILE:isoline> run "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat" --no-cache --invoke crash)
+# Results that cannot be written fail the run: /dev/full refuses every write (Linux and FreeBSD have it). The
+# shell redirects standard output, so the host's alone, not a cross build's.
+if(EXISTS /dev/full AND NOT CMAKE_CROSSCOMPILING)
+    isoline_cli_expect_run(cli-run-full EXIT 125
+                           STDERR "fib\\.wat: error: cannot write its results to standard output\n$"
+                           COMMAND sh -c "\"$1\" run \"$2\" --no-cache --invoke fib 10 >/dev/full" sh $<TARGET_FILE:isoline>
+                                   "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat")
+endif()
+# A relative `--cache-dir` is taken below the process's working directory: the first run makes the cache
+# there, the second run finds it usable. A process test, as main.cpp's reading of the working directory is reached
+# through the executable alone; the compiled engine only where the host runs it and no emulator stands between.
+if(isolineHostRunsCompiledCode AND NOT CMAKE_CROSSCOMPILING)
+    add_test(NAME cli-run-relative-cache-dir
+             COMMAND "${CMAKE_COMMAND}" "-DISOLINE=$<TARGET_FILE:isoline>"
+                     "-DMODULE=${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat"
+                     "-DSCRATCH=${CMAKE_CURRENT_BINARY_DIR}/cli-run-relative-cache-dir"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/cli/ExpectRelativeCache.cmake")
+    set_tests_properties(cli-run-relative-cache-dir PROPERTIES LABELS unit)
+endif()
+# Spec section 14's cache invariants, end to end in real processes (cli/cache_invariants.py): each case runs
+# the real tool in a home of its own. The guests are compiled by `isoline compile` at build time. The cache
+# is the compiled engine's, so only where the host runs compiled code; the cases that need mode bits or FIFOs
+# skip themselves (exit 77) on Windows and as root.
+if(isolineHostRunsCompiledCode AND Python3_Interpreter_FOUND)
+    set(isolineCacheGuests "")
+    foreach(isolineCacheGuest IN ITEMS add start)
+        set(isolineCacheGuestOutput "${CMAKE_CURRENT_BINARY_DIR}/cli-cache/${isolineCacheGuest}.wasm")
+        add_custom_command(OUTPUT "${isolineCacheGuestOutput}"
+                           COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/cli-cache"
+                           COMMAND isoline compile "${CMAKE_CURRENT_SOURCE_DIR}/cli/${isolineCacheGuest}.wat"
+                                   -o "${isolineCacheGuestOutput}"
+                           DEPENDS isoline "${CMAKE_CURRENT_SOURCE_DIR}/cli/${isolineCacheGuest}.wat"
+                           COMMENT "isoline compile ${isolineCacheGuest}.wat" VERBATIM)
+        list(APPEND isolineCacheGuests "${isolineCacheGuestOutput}")
+    endforeach()
+    add_custom_target(isoline_cache_guests ALL DEPENDS ${isolineCacheGuests})
+    add_test(NAME cache.helpers
+             COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/cli/cache_invariants_test.py")
+    set_tests_properties(cache.helpers PROPERTIES LABELS "cli;cache" TIMEOUT 60)
+    # The script is the one list of cases: configure asks it, and re-runs when it changes.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cli/cache_invariants.py")
+    execute_process(COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/cli/cache_invariants.py"
+                            --list-cases
+                    OUTPUT_VARIABLE isolineCacheCaseNames RESULT_VARIABLE isolineCacheCasesStatus)
+    if(NOT isolineCacheCasesStatus EQUAL 0)
+        message(FATAL_ERROR "cache_invariants.py --list-cases failed (${isolineCacheCasesStatus})")
+    endif()
+    string(REGEX REPLACE "\n+$" "" isolineCacheCaseNames "${isolineCacheCaseNames}")
+    string(REPLACE "\n" ";" isolineCacheCases "${isolineCacheCaseNames}")
+    # A Windows tool under an emulator on a host that is not Windows is given Windows-spelled paths (Z:\...).
+    set(isolineCacheWindowsPaths "")
+    if(WIN32 AND NOT CMAKE_HOST_WIN32)
+        set(isolineCacheWindowsPaths "--windows-paths")
+    endif()
+    foreach(isolineCacheCase IN LISTS isolineCacheCases)
+        add_test(NAME cache.${isolineCacheCase}
+                 COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/cli/cache_invariants.py"
+                         "--isoline" "$<TARGET_FILE:isoline>"
+                         "--emulator" "$<JOIN:$<TARGET_PROPERTY:isoline,CROSSCOMPILING_EMULATOR>,|>"
+                         ${isolineCacheWindowsPaths}
+                         "--add" "${CMAKE_CURRENT_BINARY_DIR}/cli-cache/add.wasm"
+                         "--start" "${CMAKE_CURRENT_BINARY_DIR}/cli-cache/start.wasm"
+                         "--scratch" "${CMAKE_CURRENT_BINARY_DIR}/cli-cache/${isolineCacheCase}"
+                         ${isolineCacheCase})
+        # TIMEOUT: each case is one CTest; a process is bounded by 60 s inside the script, and eviction runs twenty.
+        set_tests_properties(cache.${isolineCacheCase} PROPERTIES LABELS "cli;cache" TIMEOUT 600
+                             SKIP_RETURN_CODE 77)
+    endforeach()
+endif()
 add_test(NAME cli-usage COMMAND isoline)
 set_tests_properties(cli-usage PROPERTIES LABELS unit
                      PASS_REGULAR_EXPRESSION "isoline: no verb given.*compile.*disassemble")
 # PASS_REGULAR_EXPRESSION ignores the exit status: this checks that it is a failure (IsolineApp_test pins
-# its value, UsageOrIo).
+# its value, ToolFailure).
 add_test(NAME cli-usage-exit COMMAND isoline)
 set_tests_properties(cli-usage-exit PROPERTIES LABELS unit WILL_FAIL TRUE)
+# `isoline --help` ends with the exit statuses: README.md's table, row for row and in its order, which
+# Verbs.readmeListsEveryRefusal holds to the Refusals table.
+file(STRINGS "${PROJECT_SOURCE_DIR}/README.md" isolineExitRows REGEX "^\\| [0-9]+ \\| .* \\|$")
+set(isolineExitPattern "Exit status:")
+foreach(isolineExitRow IN LISTS isolineExitRows)
+    string(REGEX REPLACE "^\\| ([0-9]+) \\| (.*) \\|$" "\\1" isolineExitCode "${isolineExitRow}")
+    string(REGEX REPLACE "^\\| ([0-9]+) \\| (.*) \\|$" "\\2" isolineExitMeaning "${isolineExitRow}")
+    string(REGEX REPLACE "([][.*+?^$()|\\\\])" "\\\\\\1" isolineExitMeaning "${isolineExitMeaning}")
+    string(APPEND isolineExitPattern ".*\n +${isolineExitCode}  ${isolineExitMeaning}")
+endforeach()
+string(APPEND isolineExitPattern "\n")
+add_test(NAME isoline-help-lists-exit-codes COMMAND isoline --help)
+set_tests_properties(isoline-help-lists-exit-codes PROPERTIES LABELS unit
+                     PASS_REGULAR_EXPRESSION "${isolineExitPattern}")
 # compile refuses to write a binary to a terminal: run under a pseudo-terminal by Python's pty module,
 # on a POSIX host that runs what it builds.
 if(UNIX AND NOT CMAKE_CROSSCOMPILING AND Python3_Interpreter_FOUND)
@@ -957,60 +1400,75 @@ set(isolineContractRows
     "Contract.Instantiate.referenceCodeIsNull|code == nullptr \\|\\| code->engine\\(\\) != ExecutionEngine::Reference"
     "Contract.PollGate.observedPollNeedsTheStoresCountdown|stepsLeft == reload\\(\\)"
     "Contract.PollGate.commitWithinTheBudget|stepsLeft <= _maxSteps"
-    "Contract.PollGate.lendOnlyWhenSettled|_store->_budgetState == BudgetState::Settled"
-    "Contract.PollGate.settleOnlyALease|_store->_budgetState == BudgetState::Lent"
+    "Contract.PollGate.lendOnlyWhenSettled|_store->_frameAdmission\\.budget == BudgetState::Settled"
+    "Contract.PollGate.settleOnlyALease|_store->_frameAdmission\\.budget == BudgetState::Lent"
     "Contract.PollGate.settleNoMoreStepsThanLent|left\\.steps <= lent\\.steps"
-    "Contract.PollGate.settleWithinTheStackBudget|left\\.stackValues <= _maxStackValues"
+    "Contract.PollGate.settleWithinTheStackBudget|left\\.stackValues <= maxStackValues"
     "Contract.SlotCodec.storeIntoItsWidth|slots\\.size\\(\\) == width"
     "Contract.SlotCodec.loadFromItsWidth|slots\\.size\\(\\) == width"
     "Contract.ValueWords.decodeRefusesATypedNull|isStoredForm\\(reference\\)"
-    "Contract.Code.everyContainerUsesTheArena|allocateFrom\\(_arena\\.get\\(\\), _functions\\)"
+    "Contract.Code.everyContainerUsesTheArena|allocateFrom\\(_arena\\.get\\(\\), _bodies\\)"
     "Contract.CountingArena.releaseOnlyWhatIsReserved|bytes <= _reserved"
+    "Contract.Translator.constructOutrunsItsReservation|covers\\(pools\\)"
     "Contract.HostCall.onlyHostFunctions|function\\.host != nullptr"
+    "Contract.Wait.oneParkerPerSeam|!anotherParks"
+    "Contract.AtomicExecution.accessOfATableRow|std::less<> \\{\\}\\(&row, table\\) !="
+    "Contract.AtomicExecution.readSharedBytesOfAnAccessWidth|bytes\\.size\\(\\) == 16"
+    "Contract.AtomicExecution.writeSharedBytesOfAnAccessWidth|bytes\\.size\\(\\) == 16"
+    "Contract.Validator.unrunnableWithinTheDefault|UnrunnableProposals\\.includes\\(unrunnable\\)"
     "Contract.HostCall.argumentsAsWideAsTheParams|args\\.size\\(\\) == type\\.params\\.size\\(\\)"
     "Contract.HostCall.resultsAsWideAsTheResults|results\\.size\\(\\) == type\\.results\\.size\\(\\)"
     "Contract.RawValue.globalAssignsItsOwnKind|kindOf\\(value\\) == type\\.type\\.kind"
     "Contract.Store.gcHeapWithinTheOffsetRange|_limits\\.maxGcHeapBytes <= garbagecollection::MaxHeapBytes"
     "Contract.Store.hostRootsWithinTheSlotBits|_limits\\.maxHostRoots <= MaxHostRoots"
+    "Contract.Store.sharedMemoryHasNoSpan|_memory != nullptr"
     "Contract.Store.addGlobalOfItsOwnKind|kindOf\\(value\\) == type\\.type\\.kind"
     "Contract.Store.internRecursionGroupInGroupForm|std::ranges::all_of\\(group, inGroupForm\\)"
     "Contract.Store.supertypeBeforeItsSubtype|position < depths\\.size\\(\\)"
     "Contract.Store.grownMemoryKeepsItsTail|keepsItsTail\\(memory\\)"
-    "Contract.Store.destroyedMidCall|_invocationDepth == 0"
+    "Contract.Store.guardPageLayoutIsWellFormed|!services\\.guardPageLayout\\.has_value\\(\\) .. isWellFormed\\(\\*services\\.guardPageLayout\\)"
+    "Contract.Store.destroyedMidCall|_threadContext._invocationDepth == 0"
     "Contract.Lowering.dispatchMustBeAvailable|isAvailable\\(config\\.dispatch\\)"
     # IPollObserver: one row per row of runtime::ObserverRefusedEntryPoints.
-    "Contract.Observer.growMemory|_pollObservation == PollObservation::Idle"
-    "Contract.Observer.growTable|_pollObservation == PollObservation::Idle"
-    "Contract.Observer.internType|_pollObservation == PollObservation::Idle"
-    "Contract.Observer.addHostFunction|_pollObservation == PollObservation::Idle"
-    "Contract.Observer.addModuleFunction|_pollObservation == PollObservation::Idle"
-    "Contract.Observer.addTable|_pollObservation == PollObservation::Idle"
-    "Contract.Observer.addMemory|_pollObservation == PollObservation::Idle"
-    "Contract.Observer.addGlobal|_pollObservation == PollObservation::Idle"
-    "Contract.Observer.addTag|_pollObservation == PollObservation::Idle"
-    "Contract.Observer.addException|_pollObservation == PollObservation::Idle"
-    "Contract.Observer.addModuleInstance|_pollObservation == PollObservation::Idle"
-    "Contract.Observer.releaseTrailing|_pollObservation == PollObservation::Idle"
-    "Contract.Observer.poll|_pollObservation == PollObservation::Idle"
-    "Contract.Observer.chargeFrame|_pollObservation == PollObservation::Idle"
-    "Contract.Observer.releaseFrame|_pollObservation == PollObservation::Idle"
-    "Contract.Observer.bindDispatch|_pollObservation == PollObservation::Idle"
-    "Contract.Observer.invocation|_pollObservation == PollObservation::Idle"
-    "Contract.Observer.setGlobal|_pollObservation == PollObservation::Idle"
-    "Contract.Observer.tableSet|_pollObservation == PollObservation::Idle"
-    "Contract.Observer.memoryRange|_pollObservation == PollObservation::Idle"
-    "Contract.Observer.instanceCall|_pollObservation == PollObservation::Idle"
-    "Contract.Observer.instanceMemoryRange|_pollObservation == PollObservation::Idle"
-    "Contract.Store.lentBudgetForbidsStorePolls|_budgetState == BudgetState::Settled"
-    "Contract.Store.lentBudgetForbidsChargingFrames|_budgetState == BudgetState::Settled"
-    "Contract.Store.lentBudgetForbidsReleasingFrames|_budgetState == BudgetState::Settled"
-    "Contract.Store.invocationEndsSettled|_store->_budgetState == BudgetState::Settled"
+    "Contract.Observer.growMemory|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.growTable|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.internType|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.addHostFunction|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.addModuleFunction|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.addTable|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.addMemory|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.importSharedMemory|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.addGlobal|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.addTag|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.addException|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.addModuleInstance|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.releaseTrailing|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.poll|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.chargeFrame|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.releaseFrame|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.bindDispatch|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.invocation|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.setGlobal|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.tableSet|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.memoryRange|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.instanceCall|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.instanceMemoryRange|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Store.lentBudgetForbidsStorePolls|_frameAdmission\\.budget == BudgetState::Settled"
+    "Contract.Store.lentBudgetForbidsChargingFrames|_frameAdmission\\.budget == BudgetState::Settled"
+    "Contract.Store.lentBudgetForbidsReleasingFrames|_frameAdmission\\.budget == BudgetState::Settled"
+    # A frame's own check, not ~InvocationScope's (whose text reads "_store->"): through an interpreter's
+    # frame, and with both of the states a frame Requires violated at once.
+    "Contract.Interpreter.lentBudgetEndsAtTheEntryFrame|_frameAdmission\\.budget == BudgetState::Settled"
+    "Contract.Interpreter.lentBudgetEndsAtAReentryFrame|_frameAdmission\\.budget == BudgetState::Settled"
+    "Contract.Observer.chargeFrameWithTheBudgetLent|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.releaseFrameWithTheBudgetLent|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Store.invocationEndsSettled|_store->_frameAdmission\\.budget == BudgetState::Settled"
     "Contract.Store.bindOnlyModuleFunctions|!functions\\[address\\]\\.isHost\\(\\)"
-    "Contract.Store.bindOnlyExistingFunctions|address < _dispatchView\\.rows"
+    "Contract.Store.bindOnlyExistingFunctions|address < _functions\\.size\\(\\)"
     # GCC 16 with modules prints this expression elaborated: "...FunctionInstance::moduleInstance) ==
     # ((unsigned int)((const uint32_t)moduleInstance))".
     "Contract.Store.bindOnlyTheInstancesOwnFunctions|.*functions.*moduleInstance\\)? == .*moduleInstance"
-    "Contract.Store.bindOnlyWhereRowsAreKept|_dispatchRows == DispatchRows::Kept"
+    "Contract.Store.bindOnlyWhereRowsAreKept|_dispatchRows\\.has_value\\(\\)"
     "Contract.Store.refusedGrowLeavesTheMemory|_view\\.bytes == before\\.bytes && \\(before\\.bytes == 0 \\|\\| _view\\.base == before\\.base\\)"
     "Contract.Store.grantedGrowReachesItsSize|_view\\.bytes == newBytes"
     "Contract.ObjectLayout.functionTypeHasNoObjects|array != nullptr"
@@ -1034,20 +1492,85 @@ set(isolineContractRows
     "Contract.Interpreter.dispatchMustBeAvailable|isAvailable\\(dispatch\\)"
     # Engine's constructor checks each engine's own precondition through its row (EngineRow::admits).
     "Contract.Engine.interpreterDispatchMustBeAvailable|engines::rowOf\\(_config\\.engine\\)->admits\\(_config\\)"
-    "Contract.Engine.compiledRefusesDeferredFeatureSets|engines::rowOf\\(_config\\.engine\\)->admits\\(_config\\)"
     "Contract.Engine.deterministicCompiledNeedsAFittingGrant|engines::rowOf\\(_config\\.engine\\)->admits\\(_config\\)"
     "Contract.Store.constructorRefusesAStackFit|options\\.stackFit == StackFit::AsGiven"
     "Contract.Store.constructorNeedsAnExecutor|executor\\.has_value\\(\\)"
     "Contract.Engine.knownEngine|engines::rowOf\\(_config\\.engine\\) != nullptr"
     "Contract.Engine.executionEngineNameOfAnEngine|row != nullptr"
+    "Contract.Engine.waitInterruptSliceIsPositive|_config\\.waitInterruptSlice\\.count\\(\\) > 0"
     "Contract.Function.moveAssignmentStaysInItsArena|_memory == other\\._memory"
     "Contract.Registers.registerRowOfARegister|reg\\.number < RegistersPerFile"
+    "Contract.Arm64Conventions.conventionRowOfAnotherArchitecture|found != ConventionRows\\.end\\(\\)"
+    "Contract.Immediates.synthesisOfAValuePastTheWidth|\\(value & ~maskOf\\(width\\)\\) == 0"
+    "Contract.Arm64Encoder.faultingAccessWithAVirtualCountdown|address->countdown\\.kind != RegisterKind::Virtual"
+    "Contract.Arm64Atomics.operationFormsOfACompareExchange|operation >= binary::AtomicOperation::Add && index < AtomicOperationTable\\.size\\(\\)"
+    "Contract.BranchLayout.branchToABlockLeftOut|order\\.position\\(site\\.target\\)\\.has_value\\(\\)"
+    "Contract.BranchLayout.conditionIsAnImmediate|condition != nullptr"
+    "Contract.BranchLayout.farBranchToALabelNeverBound|index < labelOffsets\\.size\\(\\) && labelOffsets\\[index\\] != Unbound"
+    "Contract.BranchLayout.farBranchesCountTheSameEveryPass|farForms\\.empty\\(\\) \\|\\| farForms\\.size\\(\\) == observer\\.farBranches\\.size\\(\\)"
+    "Contract.BranchLayout.farBranchWithoutAForm|_observer != nullptr \\|\\| site < _forms\\.size\\(\\)"
+    "Contract.BranchLayout.farFormWithoutABranch|observer != nullptr \\|\\| far\\.farBranches\\(\\) == farForms\\.size\\(\\)"
+    "Contract.Builder.reserveParametersOnce|capacity == 0"
     "Contract.Function.removeBlocksKeepsTheEntry|index != 0 && index < _blocks\\.size\\(\\) && \\(!previous \\|\\| \\*previous < index\\)"
     "Contract.Function.removeBlocksLeavesNoEdgeIntoThem|target != Unnumbered"
     "Contract.Rewrite.substitutionRefusesACycle|resolve\\(to\\) != from"
     "Contract.Rewrite.substitutionReplacesOnce|index < _next\\.size\\(\\) && _next\\[index\\] == from"
     "Contract.Rewrite.dropsNoParameterOfTheEntry|!isDropped\\(value\\)"
-    "Contract.ValidationError.subtypeDeclarationNamesItsSupertype|error\\.supertype\\.has_value\\(\\)")
+    "Contract.ValidationError.subtypeDeclarationNamesItsSupertype|error\\.supertype\\.has_value\\(\\)"
+    "Contract.Lowering.foldedOffsetFitsADisplacement|check\\.offset <= Int32Maximum"
+    "Contract.CodeBuffer.oneFaultSitePerInstruction|faultSiteAdmissionOf\\(offset\\(\\), _faultSites\\) == FaultSiteAdmission::Admitted"
+    "Contract.CodeBuffer.unwindRecordNeedsAnOpenFrame|_openFrame\\.has_value\\(\\)"
+    "Contract.CodeBuffer.unwindRecordWithinItsPrologueRange|prologueOffset <= std::numeric_limits<uint8_t>::max\\(\\)"
+    "Contract.CodeBuffer.closeFrameNeedsAnOpenFrame|_openFrame\\.has_value\\(\\)"
+    "Contract.PlatformCodeMemory.callTargetsMustBeAligned|std::ranges::all_of\\(request\\.callTargets, isAlignedCallTarget\\)"
+    "Contract.PlatformCodeMemory.callTargetsLieWithinTheCode|std::ranges::all_of\\(request\\.callTargets, withinTheCode\\)"
+    "Contract.PlatformCodeMemory.unwindTableLiesWithinTheCode|liesWithin\\(request\\.unwindTable, request\\.code\\)"
+    "Contract.CompiledModuleCode.callTargetsAreTheHostsEntries|code\\.empty\\(\\) \\|\\| compiled\\.callTargets == compiler::hostCallTargetsOf"
+    "Contract.CompiledModuleCode.trampolineFollowsZeros|code->codeBytes == 0 \\|\\| compiler::hasZeroEntryPrefix\\(sealed->code\\(\\), code->trampolineOffset\\)"
+    "Contract.CompiledModuleCode.unwindTableLiesWithinTheCode|uint64_t \\{ compiled\\.unwindTableOffset \\} \\+ compiled\\.unwindTableBytes <= code\\.size\\(\\)"
+    "Contract.WindowsUnwind.framePointerOffsetAtMost240|record\\.size <= MaximumFramePointerOffset"
+    "Contract.WindowsUnwind.framePointerOffsetIsAMultipleOf16|record\\.size % 16 == 0"
+    "Contract.WindowsUnwind.arm64PairOffsetPastItsForm|value\\.has_value\\(\\)"
+    "Contract.WindowsUnwind.arm64RegisterBelowItsBase|value\\.has_value\\(\\)"
+    "Contract.WindowsUnwind.arm64AllocationInWholeSlots|value\\.has_value\\(\\)"
+    "Contract.WindowsUnwind.arm64LengthInWholeInstructions|frame\\.functionBytes % Arm64InstructionBytes == 0"
+    "Contract.WindowsUnwind.arm64OperationHasItsCode|code\\.has_value\\(\\)"
+    "Contract.WindowsUnwind.signedFrameWithoutItsSigningRecord|signingAgrees\\(frame, own\\)"
+    "Contract.WindowsUnwind.signingRecordInAnUnsignedFrame|signingAgrees\\(frame, own\\)"
+    "Contract.CodeRegistry.capacityIsNotZero|capacity != 0"
+    "Contract.CodeRegistry.sitesAreSorted|isWellFormed\\(region\\)"
+    "Contract.CodeRegistry.removesOnlyAnOccupiedSlot|index < states\\.size\\(\\) && states\\[index\\] == SlotState::Occupied"
+    "Contract.AlternateSignalStack.destroyedOnItsOwnThread|_stacks->currentThread\\(\\) == _owner"
+    "Contract.AlternateSignalStack.pageSizeIsAPowerOfTwo|std::has_single_bit\\(memory->pageSize\\(\\)\\) && std::has_single_bit\\(memory->allocationGranularity\\(\\)\\)"
+    "Contract.Engine.guardPagesNeedTheCompiledEngine|_config\\.engine == ExecutionEngine::Compiled"
+    "Contract.Engine.guardPagesNeedAFaultHandler|mode\\.faultHandler != nullptr"
+    "Contract.Engine.guardMustBeAPageMultipleOfTheInjectedPageSize|mode\\.layout\\.guardBytes != 0 && mode\\.layout\\.guardBytes % pageSize == 0"
+    "Contract.Engine.guardMustNotBeEmpty|mode\\.layout\\.guardBytes != 0 && mode\\.layout\\.guardBytes % pageSize == 0"
+    "Contract.CompiledExecutor.storeHasTheExecutorsLayout|store\\.guardPageLayout\\(\\) == _config\\.guardPageLayout"
+    "Contract.CompiledExecutor.guardCodeReliesOnTheStoresLayout|compiled\\.boundsMode != compiler::BoundsMode::GuardPages \\|\\| std::optional \\{ compiled\\.layout \\} == _config\\.guardPageLayout"
+    "Contract.Engine.guardIsAtMostTwoGiB|mode\\.layout\\.guardBytes <= runtime::MaximumGuardBytes"
+    "Contract.Engine.reservationIsWholePages|mode\\.layout\\.reservationBytes % pageSize == 0"
+    "Contract.CompileConfig.explicitModeHasNoLayout|boundsMode == BoundsMode::GuardPages \\? runtime::isWellFormed\\(layout\\)"
+    "Contract.Engine.faultHandlerReadsTheHostTargetsRegisters|target == nullptr \\|\\| mode\\.faultHandler->roles\\(\\) == target->registerRoles"
+    "Contract.CompiledModuleCode.guardCodeNeedsAHandler|!guarded \\|\\| handler != nullptr"
+    "Contract.CompiledModuleCode.registeredExactlyWhenItNeedsIt|_registration\\.has_value\\(\\) == needsRegistration\\(\\*_code\\)"
+    "Contract.Compiler.trampolineBindsTheTrapExit|trapExitOffset\\.has_value\\(\\)"
+    "Contract.CompiledRoots.appendedOnlyWhileInnermost|parked\\.has_value\\(\\) \\|\\| _stack->entries == _depth"
+    "Contract.Fiber.resumeOfAFinishedFiber|_phase != Phase::Running && _phase != Phase::Finished"
+    "Contract.Fiber.destroyingASuspendedFiber|hasNoLiveFrames\\(\\)"
+    "Contract.Fiber.suspendOfAnotherFiber|_switcher->runsTheCaller\\(\\)"
+    "Contract.BudgetedFiberStackAllocator.releaseOnlyWhatItHandedOut|_charged >= _chargePerStack"
+    "Contract.ExecutionContext.fiberInvocationNeedsARunningBudget|_store->isStepBudgetRunning\\(\\)"
+    "Contract.ExecutionContext.switchRequiresASettledBudget|_frameAdmission\\.budget == BudgetState::Settled"
+    "Contract.ExecutionContext.hostReturningOnAnotherContext|&returnedOn == &calledOn"
+    "Contract.ExecutionContext.interpretedHostReturningOnAnotherContext|&returnedOn == &calledOn"
+    "Contract.ExecutionContext.referenceHostReturningOnAnotherContext|&returnedOn == &calledOn"
+    "Contract.ExecutionContext.resumeMidInvocationNeedsARunningBudget|&next == &_threadContext \\|\\| next\\._invocationDepth == 0 \\|\\| isStepBudgetRunning\\(\\)"
+    "Contract.ExecutionContext.switchIntoAnotherStore|next\\._store == this"
+    "Contract.ExecutionContext.storeDestroyedWithAnInvocationOnAnotherStack|_contextsAway == 0"
+    "Contract.ExecutionContext.compiledResumeNeedsAPreparedThread|_preparedThreads == nullptr \\|\\| _preparedThreads->currentThread\\(\\) == _thread"
+    "Contract.Unwind.contextSlotOnlyWhereTheCodeKeepsIt|frame\\.code\\.code->contextReload == compiler::machine::ContextReload::AfterEveryCall"
+    "Contract.Unwind.landingPadWithinItsSite|landingPad >= site\\.firstLandingPad && landingPad - site\\.firstLandingPad < site\\.landingPadCount")
 set(isolineContractCases)
 foreach(contract IN LISTS isolineContractRows)
     string(FIND "${contract}" "|" separator)
@@ -1061,7 +1584,10 @@ foreach(contract IN LISTS isolineContractRows)
     set_tests_properties(${contractCase} PROPERTIES
                          LABELS unit
                          PASS_REGULAR_EXPRESSION "Precondition failed\\. ${contractText}"
-                         FAIL_REGULAR_EXPRESSION "SURVIVED")
+                         FAIL_REGULAR_EXPRESSION "SURVIVED"
+                         # A case whose subject this host lacks (no backend generates code for it) skips,
+                         # and Catch2 exits 4 when every case it ran skipped.
+                         SKIP_RETURN_CODE 4)
 endforeach()
 # A stale read of a from-space the stress collector poisoned and released: only ASan sees it, as a use after
 # free (StressCollector.poisonsFromSpace sees the poison itself, through a memory that keeps what it releases).
@@ -1075,8 +1601,6 @@ endif()
 # Every [.contract] case of isoline_test has a row above, and every row a case: a case without a row
 # would never run.
 string(REPLACE ";" "," isolineContractCaseList "${isolineContractCases}")
-# A cross build's emulator runs the binary there too; a list, passed with | between its items.
-string(REPLACE ";" "|" isolineTestEmulator "${CMAKE_CROSSCOMPILING_EMULATOR}")
 add_test(NAME contract-rows-complete
          COMMAND ${CMAKE_COMMAND} -DTEST_BINARY=$<TARGET_FILE:isoline_test> "-DTEST_EMULATOR=${isolineTestEmulator}"
                  "-DEXPECTED=${isolineContractCaseList}" -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckContractRows.cmake")
@@ -1102,7 +1626,9 @@ function(isolineAddHostileTest name spec seconds)
         add_test(NAME ${name} COMMAND isoline_test "${spec}")
     endif()
     math(EXPR timeout "${seconds} * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
-    set_tests_properties(${name} PROPERTIES LABELS unit TIMEOUT ${timeout})
+    # A case whose subject this host lacks (a SIMD shape where no target the host runs lowers SIMD) skips, and
+    # Catch2 exits 4 when every case it ran skipped.
+    set_tests_properties(${name} PROPERTIES LABELS unit TIMEOUT ${timeout} SKIP_RETURN_CODE 4)
 endfunction()
 # The hostile cases, each a compile or translation of millions of body units, run an entry each, side by side:
 # one row per case, its name and its seconds; the entry is named after the case, less a "Hostile." prefix.
@@ -1116,12 +1642,42 @@ set(isolineHostileCases
     "Hostile.refusesPastTheMemoryBudget|300"
     "Hostile.refusesTheLargestBodyPastTheDefaultBudget|300"
     "Hostile.specFunctionsStayWithinTheirReservation|900"
+    # The weights CompileWeightsWithFeature holds, each measured as its column's weight is, with its feature.
+    "Hostile.eachFeatureWeightStaysWithinItsWeight|1200"
+    # Hostile.everyVectorOpcodeStaysWithinItsWeight, one case per x86-64 SIMD tier above the baseline
+    # (x86_64::SimdTierTable): every SIMD opcode's probe within its class's weight at the tier.
+    "Hostile.everyVectorOpcodeStaysWithinItsWeight.SSSE3|1200"
+    "Hostile.everyVectorOpcodeStaysWithinItsWeight.SSE4.1|1200"
+    "Hostile.everyVectorOpcodeStaysWithinItsWeight.SSE4.2|1200"
+    "Hostile.everyVectorOpcodeStaysWithinItsWeight.AVX2|1200"
+    "Hostile.everyVectorOpcodeStaysWithinItsWeight.AVX-512|1200"
+    "Hostile.everyVectorOpcodeStaysWithinItsWeight.AVX-512_full|1200"
+    # P5b-a's (P5b Task 8): compiled on every host, run where the host runs compiled code.
+    "Hostile.tailCallChainsWithThousandArguments|600"
+    "Hostile.fiftyThousandReferenceLocals|600"
+    # P5b-b's (P5b Task 16): compiled on every host, run where the host runs compiled code.
+    "Hostile.tenThousandCallsInDeepHandlers|600"
+    "Hostile.fiftyThousandExnrefLocalsAcrossCalls|600"
+    # P5b-c's (P5b Task 27): compiled for every target that lowers SIMD, on every host, run where the host runs
+    # compiled SIMD code.
+    "Hostile.fiftyThousandVectorsLiveAcrossALoop|600"
+    # 317 s in gcc-debug on a Ryzen 9 9950X3D under load (2026-12-19), past 600 on the nightly's GCC debug
+    # shard: the budget of everyVectorOpcodeStaysWithinItsWeight, its sibling of like weight.
+    "Hostile.manyDistinctShufflesWithinTheArtifactCap|1200"
     "LoopAssignments.refusesPastTheTotalCap|300"
     "MemoryTranslation.wideIndirectCallsRefuseAtThePoolCap|300"
-    "Translator.branchArgumentsAreCharged|300")
-# Hostile.eachWeightClassStaysWithinItsWeight, one case per weight class (Hostile_test.cpp registers one per
-# row of CompileWeights), named after the row's name, read from the table itself: from its opening line to the
-# first line that closes a table, since the header holds other tables with names of their own.
+    "Translator.branchArgumentsAreCharged|300"
+    # arm64's (P6 Task 15): compiled on every host; its executed large functions run where the host runs
+    # arm64 code.
+    "Arm64Hostile.threeMebibyteFunctionCompiles.Apple|300"
+    "Arm64Hostile.threeMebibyteFunctionCompiles.Windows|300"
+    "Arm64Hostile.threeMebibyteFunctionRuns|600"
+    "Arm64Hostile.largestBrTable|600"
+    "Arm64Hostile.specFunctionsStayWithinTheirReservation|900")
+# Hostile.eachWeightClassStaysWithinItsWeight, one case per weight class and column (Hostile_test.cpp registers
+# one per row of CompileWeights for x86-64 and, as Arm64Hostile.…, for arm64), named after the row's name, read
+# from the table itself: from its opening line to the first line that closes a table, since the header holds
+# other tables with names of their own.
 set(isolineWeightTable "${PROJECT_SOURCE_DIR}/src/isoline/compiler/Compiler.hpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${isolineWeightTable}")
 file(READ "${isolineWeightTable}" isolineWeightText)
@@ -1136,16 +1692,29 @@ string(REGEX MATCHALL "\n *\\.name = \"[^\"]+\",\n" isolineWeightRows "${isoline
 foreach(row IN LISTS isolineWeightRows)
     string(REGEX REPLACE "^\n *\\.name = \"([^\"]+)\",\n$" "\\1" weightClass "${row}")
     string(REPLACE " " "_" weightClass "${weightClass}")
-    list(APPEND isolineHostileCases "Hostile.eachWeightClassStaysWithinItsWeight.${weightClass}|1200")
+    list(APPEND isolineHostileCases "Hostile.eachWeightClassStaysWithinItsWeight.${weightClass}|1200"
+                                    "Arm64Hostile.eachWeightClassStaysWithinItsWeight.${weightClass}|1200")
 endforeach()
-# Hostile.hostileShapesStayWithinTheBudget, one case per hostile shape (Hostile_test.cpp registers one per row
-# of HostileShapes), named after the row's entry, read from the table itself.
+# Hostile.hostileShapesStayWithinTheBudget, one case per suite, hostile shape and mode (Hostile_test.cpp
+# registers one per row of HostileShapes and of ShapeModes in each of its shapeSuites(): x86-64's, and arm64's
+# with and without pads), named after the shape's entry and the mode's suffix, read from the tables themselves.
 set(isolineHostileShapeTable "${PROJECT_SOURCE_DIR}/src/isoline/compiler/Hostile_test.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${isolineHostileShapeTable}")
 file(STRINGS "${isolineHostileShapeTable}" isolineHostileShapeRows REGEX "\\.entry = \"[a-z_]+\"")
+file(STRINGS "${isolineHostileShapeTable}" isolineHostileModeRows REGEX "\\.suffix = \"[A-Za-z]+\"")
+if(NOT isolineHostileModeRows)
+    message(FATAL_ERROR "ShapeModes not found in ${isolineHostileShapeTable}")
+endif()
 foreach(row IN LISTS isolineHostileShapeRows)
     string(REGEX MATCH "\\.entry = \"([a-z_]+)\"" match "${row}")
-    list(APPEND isolineHostileCases "Hostile.hostileShapesStayWithinTheBudget.${CMAKE_MATCH_1}|900")
+    set(shape "${CMAKE_MATCH_1}")
+    foreach(modeRow IN LISTS isolineHostileModeRows)
+        string(REGEX MATCH "\\.suffix = \"([A-Za-z]+)\"" match "${modeRow}")
+        list(APPEND isolineHostileCases
+             "Hostile.hostileShapesStayWithinTheBudget.${shape}.${CMAKE_MATCH_1}|900"
+             "Arm64Hostile.hostileShapesStayWithinTheBudget.${shape}.${CMAKE_MATCH_1}|900"
+             "Arm64Hostile.hostileShapesStayWithinTheBudgetUnpadded.${shape}.${CMAKE_MATCH_1}|900")
+    endforeach()
 endforeach()
 set(isolineHostileNames "")
 foreach(row IN LISTS isolineHostileCases)
@@ -1154,6 +1723,7 @@ foreach(row IN LISTS isolineHostileCases)
     list(GET fields 1 seconds)
     list(APPEND isolineHostileNames "${case}")
     string(REGEX REPLACE "^Hostile\\." "" entry "${case}")
+    string(REGEX REPLACE "^Arm64Hostile\\." "arm64." entry "${entry}")
     isolineAddHostileTest(isoline_hostile.${entry} "${case}" ${seconds})
 endforeach()
 # Every [.hostile] case has its entry, and every entry a case: a case without one would never run.

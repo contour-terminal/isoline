@@ -34,6 +34,7 @@
 #include <isoline/component/Limits.hpp>
 #include <isoline/component/api/Component.hpp>
 #include <isoline/component/api/ComponentStore.hpp>
+#include <isoline/component/api/HostStreams.hpp>
 #include <isoline/component/api/Linker.hpp>
 #include <isoline/component/api/Typed.hpp>
 #include <isoline/component/api/testing/ApiFixtures.hpp>
@@ -1288,4 +1289,64 @@ TEST_CASE("ComponentMemory.reverseDrops")
     auto const twice = madeAndDropped(Count);
     INFO(std::format("peak {} bytes at n, {} at 2n", single, twice));
     CHECK(linear(single, twice));
+}
+
+namespace
+{
+
+/// A stream<u8> producer that is never asked.
+class IdleProducer final: public isoline::component::api::IStreamProducer<uint8_t>
+{
+  public:
+    [[nodiscard]] std::expected<isoline::component::api::Progress, isoline::api::HostFailure> produce(
+        isoline::component::api::HostComponentContext&,
+        isoline::component::api::Destination<uint8_t>&,
+        isoline::component::api::Finish,
+        isoline::component::api::Waker const&) noexcept override
+    {
+        return isoline::component::api::Progress::Pending;
+    }
+};
+
+} // namespace
+
+TEST_CASE("HostStreams.createOutOfHeapMakesNothing", "[host-memory]")
+{
+    // HostStream::create refused at each allocation in turn, under a budget growing a byte at a time: each
+    // refusal leaves the store's ends as they were, until one budget lets it through.
+    using Stream = isoline::component::api::HostStream<uint8_t>;
+    auto harness = isoline::component::api::testing::ApiHarness {};
+    auto store = harness.store({});
+    auto producer = std::make_shared<IdleProducer>();
+    // One stream made and closed first: the end table and the completion queue have grown, as they keep.
+    {
+        auto warm = Stream::create(store, producer);
+        REQUIRE(warm.has_value());
+        REQUIRE(warm->close().has_value());
+    }
+    auto const& ends = store.runtime().ends();
+    auto const live = ends.live();
+    auto refusals = 0U;
+    auto made = false;
+    for (auto const budget: std::views::iota(std::size_t { 0 }, std::size_t { 16384 }))
+    {
+        try
+        {
+            auto stream = [&] {
+                auto const limit = AllocationLimit { budget };
+                return Stream::create(store, producer);
+            }();
+            REQUIRE(stream.has_value());
+            made = true;
+            break;
+        }
+        catch (std::bad_alloc const&)
+        {
+            ++refusals;
+            REQUIRE(ends.live() == live);
+            REQUIRE(ends.hostHeld() == 0);
+        }
+    }
+    CHECK(made);
+    CHECK(refusals > 0U);
 }

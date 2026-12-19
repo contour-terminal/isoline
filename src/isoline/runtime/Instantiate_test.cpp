@@ -21,6 +21,7 @@
 #include <vector>
 
 #include <isoline/Features.hpp>
+#include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/binary/Decoder.hpp>
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Types.hpp>
@@ -36,6 +37,7 @@
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -44,7 +46,9 @@
 #include <isoline/runtime/testing/ContractViolation.hpp>
 #include <isoline/runtime/testing/PollCounter.hpp>
 #include <isoline/runtime/testing/ProvidedMemory.hpp>
+#include <isoline/runtime/testing/TableElements.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
+#include <isoline/validate/Validator.hpp>
 
 using isoline::FeatureSet;
 using isoline::binary::AddressType;
@@ -193,7 +197,7 @@ class PreparingExecutor final: public isoline::runtime::ICodeExecutor
         auto tables = std::vector<std::vector<Ref>> {};
         for (auto const table: instance.tables)
         {
-            auto const elements = store.table(table).elements();
+            auto const elements = isoline::runtime::testing::elementsOf(store.table(table));
             tables.emplace_back(elements.begin(), elements.end());
         }
         preparations.push_back(Preparation { .moduleInstance = moduleInstance,
@@ -379,10 +383,11 @@ TEST_CASE("Instantiate.preparesBeforeAnyElementIsWritten")
         // Nothing was written when it prepared; the first segment was written after.
         CHECK(prepared.tables
               == std::vector { std::vector { nullFunc, nullFunc }, std::vector { nullFunc } });
-        auto const elements = store.table(*imported).elements();
+        auto const elements = isoline::runtime::testing::elementsOf(store.table(*imported));
         CHECK(elements[1]
               == Ref { .kind = RefKind::Func, .heap = FuncRef.heap, .address = instance.functions[1] });
-        CHECK(store.table(instance.tables[1]).elements()[0].kind == RefKind::Func);
+        CHECK(isoline::runtime::testing::elementsOf(store.table(instance.tables[1]))[0].kind
+              == RefKind::Func);
     }
 
     SECTION("before the start function")
@@ -507,6 +512,25 @@ TEST_CASE("Instantiate.memoryLimitsSubtyping")
         REQUIRE(store.growMemory(imports.front().address, 1) == 1U);
         CHECK(instantiate(store, executor, importing(atLeast(2)), imports).has_value());
     }
+}
+
+TEST_CASE("Instantiate.unsharedImportRefusesASharedMemory")
+{
+    // A module importing an unshared memory, given a shared one of the same store: refused by the link, which
+    // reads the shared memory's size without its bytes (a shared memory has no span; bytes() would end the
+    // process).
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    auto executor = StubExecutor {};
+    auto builder = ModuleBuilder {};
+    builder.importMemory("m", "mem", atLeast(1));
+    auto const module = moduleOf(builder);
+    auto const shared =
+        store.addMemory(MemoryType { .limits = between(1, 2), .sharing = isoline::binary::Sharing::Shared });
+    REQUIRE(shared.has_value());
+    auto const imports = std::vector { ExternValue { .kind = ExternKind::Memory, .address = *shared } };
+    CHECK(errorOf(instantiate(store, executor, module, imports))
+          == InstantiationError { LinkError { LinkErrorCode::IncompatibleImportType, 0 } });
 }
 
 TEST_CASE("Instantiate.tableAndGlobalImports")
@@ -658,7 +682,7 @@ TEST_CASE("Instantiate.tableSegmentOutOfBounds")
     auto executor = StubExecutor {};
     auto const result = instantiate(store, executor, moduleOf(builder), {});
     CHECK(errorOf(result) == InstantiationError { Trap { TrapCode::OutOfBoundsTableAccess } });
-    auto const elements = store.table(0).elements();
+    auto const elements = isoline::runtime::testing::elementsOf(store.table(0));
     REQUIRE(elements.size() == 2);
     CHECK(elements[0].kind == RefKind::Null);
     CHECK(elements[1] == Ref { .kind = RefKind::Func, .heap = FuncRef.heap, .address = 0 });
@@ -693,7 +717,7 @@ TEST_CASE("Instantiate.segmentsDropped")
     REQUIRE(instance.data[1].has_value());
     CHECK(instance.data[1]->size() == 2);
     CHECK(store.memory(instance.memories[0]).bytes()[3] == std::byte { 0x11 });
-    CHECK(store.table(instance.tables[0]).elements()[0].kind == RefKind::Func);
+    CHECK(isoline::runtime::testing::elementsOf(store.table(instance.tables[0]))[0].kind == RefKind::Func);
 }
 
 TEST_CASE("Instantiate.constantExpressionsReadEarlierGlobals")
@@ -718,7 +742,7 @@ TEST_CASE("Instantiate.constantExpressionsReadEarlierGlobals")
     REQUIRE(result.has_value());
     auto const& instance = store.moduleInstance(*result);
     CHECK(store.global(instance.globals[1]).value() == Value { I32 { .bits = 3 } });
-    auto const& elements = store.table(instance.tables[0]).elements();
+    auto const elements = isoline::runtime::testing::elementsOf(store.table(instance.tables[0]));
     CHECK(elements[2].kind == RefKind::Null);
     CHECK(elements[3]
           == Ref { .kind = RefKind::Func, .heap = FuncRef.heap, .address = instance.functions[0] });
@@ -762,6 +786,37 @@ TEST_CASE("Instantiate.memoryAllocationRefused")
           == InstantiationError {
               AllocationFailure { .kind = ExternKind::Memory, .reason = Refusal::Embedder } });
     CHECK(store.memoryCount() == 0);
+}
+
+TEST_CASE("Instantiate.sharedMaximumLeavesTheLaterMemories")
+{
+    // A shared memory's maximum is clamped to the budget the instance's later memories leave it (D4), so an
+    // instance whose demand fits is not refused at a later memory, whatever the order of its memories.
+    auto const shared =
+        MemoryType { .limits = between(1, 65'536), .sharing = isoline::binary::Sharing::Shared };
+    auto const unshared = MemoryType { .limits = atLeast(2) };
+    auto limits = StoreLimits {};
+    limits.maxMemoryBytes = 16 * PageSize;
+    auto executor = StubExecutor {};
+    for (auto const sharedFirst: { true, false })
+    {
+        auto allocator = HeapMemoryAllocator {};
+        auto store = Store { limits, StoreServices { .allocator = allocator } };
+        auto builder = ModuleBuilder {};
+        builder.memory(sharedFirst ? shared : unshared).memory(sharedFirst ? unshared : shared);
+        // Loaded as an engine that runs threads loads it: UnrunnableProposals would refuse its shared memory.
+        auto const module = ValidatedModule::load(builder.build(),
+                                                  FeatureSet::all(),
+                                                  isoline::binary::DecodeLimits {},
+                                                  isoline::validate::BodyOrder::InSectionOrder,
+                                                  FeatureSet::none());
+        REQUIRE(module.has_value());
+        auto const instance = instantiate(store, executor, *module, {});
+        REQUIRE(instance.has_value());
+        CHECK(store.used(Limit::MemoryBytes) == 16 * PageSize);
+        auto const sharedAddress = store.moduleInstance(*instance).memories[sharedFirst ? 0 : 1];
+        CHECK(store.memory(sharedAddress).shared()->effectiveMaximumPages() == 14);
+    }
 }
 
 TEST_CASE("Instantiate.tableAllocationRefused", "[memory]")
@@ -858,7 +913,7 @@ TEST_CASE("Instantiate.tableGrow")
     auto const init = Ref { .kind = RefKind::Func, .heap = FuncRef.heap, .address = 7 };
     CHECK(store.growTable(*table, 3, init) == std::unexpected { Refusal::TypeMaximum });
     CHECK(store.growTable(*table, 2, init) == 1U);
-    auto const elements = store.table(*table).elements();
+    auto const elements = isoline::runtime::testing::elementsOf(store.table(*table));
     REQUIRE(elements.size() == 3);
     CHECK(elements[0].kind == RefKind::Null);
     CHECK(elements[2] == init);
@@ -1151,6 +1206,175 @@ isoline::binary::ValueType refNullTo(uint32_t index)
 
 } // namespace
 
+TEST_CASE("Store.memory64NeedsNoGuardUnderGuardMode", "[memory]")
+{
+    /// Allocates on the heap, declares a guard behind every memory of i32 addresses and none behind
+    /// the others, and records every request.
+    class GuardedMemory32Allocator final: public isoline::runtime::IMemoryAllocator
+    {
+      public:
+        explicit GuardedMemory32Allocator(uint64_t guardBytes): _guardBytes { guardBytes } {}
+
+        [[nodiscard]] std::expected<std::unique_ptr<isoline::runtime::ILinearMemory>, Refusal> allocate(
+            isoline::runtime::MemoryRequest const& request) noexcept override
+        {
+            requests.push_back(request);
+            auto const guard = request.type.limits.addressType == AddressType::I32 ? _guardBytes : 0;
+            return _heap.allocate(request).transform(
+                [&](std::unique_ptr<isoline::runtime::ILinearMemory> memory)
+                    -> std::unique_ptr<isoline::runtime::ILinearMemory> {
+                    return std::make_unique<Guarded>(std::move(memory), guard);
+                });
+        }
+
+        std::vector<isoline::runtime::MemoryRequest> requests {}; ///< Every request, in order.
+
+      private:
+        /// A heap memory that declares @p guard.
+        class Guarded final: public isoline::runtime::ILinearMemory
+        {
+          public:
+            Guarded(std::unique_ptr<isoline::runtime::ILinearMemory> memory, uint64_t guard):
+                _memory { std::move(memory) }, _guard { guard }
+            {
+            }
+
+            [[nodiscard]] std::span<std::byte> bytes() noexcept override { return _memory->bytes(); }
+
+            [[nodiscard]] std::span<std::byte const> bytes() const noexcept override
+            {
+                return std::as_const(*_memory).bytes();
+            }
+
+            [[nodiscard]] uint64_t guardBytes() const noexcept override { return _guard; }
+
+            [[nodiscard]] uint64_t tailBytes() const noexcept override { return _memory->tailBytes(); }
+
+            [[nodiscard]] std::expected<void, Refusal> grow(
+                isoline::runtime::GrowRequest const& request) noexcept override
+            {
+                return _memory->grow(request);
+            }
+
+          private:
+            std::unique_ptr<isoline::runtime::ILinearMemory> _memory;
+            uint64_t _guard;
+        };
+
+        HeapMemoryAllocator _heap;
+        uint64_t _guardBytes;
+    };
+
+    // Contour's layout: the memory32 needs its guard; the memory64 is checked explicitly, so it needs
+    // none, and its memory has none.
+    auto const capped = isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 32 } << 20,
+                                                         .guardBytes = uint64_t { 32 } << 20 };
+    auto allocator = GuardedMemory32Allocator { capped.guardBytes };
+    auto store =
+        Store { StoreLimits {}, StoreServices { .allocator = allocator, .guardPageLayout = capped } };
+    auto executor = StubExecutor {};
+    auto builder = ModuleBuilder {};
+    builder.memory(between(1, 2)).memory(Limits { .min = 1, .max = 2, .addressType = AddressType::I64 });
+    auto const result = instantiate(store, executor, moduleOf(builder, FeatureSet::wasm3()), {});
+    REQUIRE(result.has_value());
+    CHECK(store.moduleInstance(*result).memories.size() == 2);
+    REQUIRE(allocator.requests.size() == 2);
+    CHECK(allocator.requests[0].requiredGuardBytes == capped.guardBytes);
+    CHECK(allocator.requests[0].requiredReachBytes == 0);
+    CHECK(allocator.requests[1].requiredGuardBytes == 0);
+    CHECK(allocator.requests[1].requiredReachBytes == 0);
+
+    // A memory32 without its guard is still refused in the same module.
+    auto unguarded = GuardedMemory32Allocator { capped.guardBytes - 1 };
+    auto strict =
+        Store { StoreLimits {}, StoreServices { .allocator = unguarded, .guardPageLayout = capped } };
+    CHECK(
+        errorOf(instantiate(strict, executor, moduleOf(builder, FeatureSet::wasm3()), {}))
+        == InstantiationError { AllocationFailure { .kind = ExternKind::Memory, .reason = Refusal::Guard } });
+}
+
+TEST_CASE("Instantiate.importedMemoryMeetsTheGuardLayout")
+{
+    // A memory handed in to guard-page code must provide the guard its importer's code relies on, as one the
+    // instance allocates must: a memory that declared the layout's guard when the store allocated it and one
+    // page less since is refused at the import (IncompatibleImportType), and the full guard links.
+    class DeclaredGuardAllocator final: public isoline::runtime::IMemoryAllocator
+    {
+      public:
+        explicit DeclaredGuardAllocator(std::shared_ptr<uint64_t const> guard): _guard { std::move(guard) } {}
+
+        [[nodiscard]] std::expected<std::unique_ptr<isoline::runtime::ILinearMemory>, Refusal> allocate(
+            isoline::runtime::MemoryRequest const& request) noexcept override
+        {
+            return _heap.allocate(request).transform(
+                [&](std::unique_ptr<isoline::runtime::ILinearMemory> memory)
+                    -> std::unique_ptr<isoline::runtime::ILinearMemory> {
+                    return std::make_unique<Declared>(std::move(memory), _guard);
+                });
+        }
+
+      private:
+        /// A heap memory declaring whatever guard the test holds now.
+        class Declared final: public isoline::runtime::ILinearMemory
+        {
+          public:
+            Declared(std::unique_ptr<isoline::runtime::ILinearMemory> memory,
+                     std::shared_ptr<uint64_t const> guard):
+                _memory { std::move(memory) }, _guard { std::move(guard) }
+            {
+            }
+
+            [[nodiscard]] std::span<std::byte> bytes() noexcept override { return _memory->bytes(); }
+
+            [[nodiscard]] std::span<std::byte const> bytes() const noexcept override
+            {
+                return std::as_const(*_memory).bytes();
+            }
+
+            [[nodiscard]] uint64_t guardBytes() const noexcept override { return *_guard; }
+
+            [[nodiscard]] uint64_t tailBytes() const noexcept override { return _memory->tailBytes(); }
+
+            [[nodiscard]] std::expected<void, Refusal> grow(
+                isoline::runtime::GrowRequest const& request) noexcept override
+            {
+                return _memory->grow(request);
+            }
+
+          private:
+            std::unique_ptr<isoline::runtime::ILinearMemory> _memory;
+            std::shared_ptr<uint64_t const> _guard;
+        };
+
+        HeapMemoryAllocator _heap;
+        std::shared_ptr<uint64_t const> _guard;
+    };
+
+    auto const layout = isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 1 } << 20,
+                                                         .guardBytes = uint64_t { 1 } << 16 };
+    auto const guard = std::make_shared<uint64_t>(layout.guardBytes);
+    auto allocator = DeclaredGuardAllocator { guard };
+    auto store =
+        Store { StoreLimits {}, StoreServices { .allocator = allocator, .guardPageLayout = layout } };
+    auto executor = StubExecutor {};
+    auto builder = ModuleBuilder {};
+    builder.importMemory("m", "mem", atLeast(1));
+    auto const module = moduleOf(builder);
+    auto const memory = store.addMemory(MemoryType { .limits = atLeast(1) });
+    REQUIRE(memory.has_value());
+    auto const imports = std::vector { ExternValue { .kind = ExternKind::Memory, .address = *memory } };
+    CHECK(store.providesGuardPageLayout(*memory, MemoryType { .limits = atLeast(1) }));
+    CHECK(instantiate(store, executor, module, imports).has_value());
+    *guard = layout.guardBytes - 4'096;
+    CHECK_FALSE(store.providesGuardPageLayout(*memory, MemoryType { .limits = atLeast(1) }));
+    CHECK(errorOf(instantiate(store, executor, module, imports))
+          == InstantiationError { LinkError { LinkErrorCode::IncompatibleImportType, 0 } });
+    // A memory64 import relies on nothing: any guard links.
+    CHECK(store.providesGuardPageLayout(
+        *memory,
+        MemoryType { .limits = Limits { .min = 1, .max = std::nullopt, .addressType = AddressType::I64 } }));
+}
+
 TEST_CASE("Instantiate.typeIdentityAcrossModules")
 {
     auto allocator = HeapMemoryAllocator {};
@@ -1242,7 +1466,7 @@ TEST_CASE("Instantiate.tableInitializer")
     auto const address = instantiate(store, interpreter, moduleOf(builder, FeatureSet::wasm3()), {});
     REQUIRE(address.has_value());
     auto const& instance = store.moduleInstance(*address);
-    auto const elements = store.table(instance.tables.at(0)).elements();
+    auto const elements = isoline::runtime::testing::elementsOf(store.table(instance.tables.at(0)));
     REQUIRE(elements.size() == 3);
     for (auto const& element: elements)
     {

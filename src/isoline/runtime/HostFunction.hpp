@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -15,6 +16,7 @@
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/SharedLinearMemory.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Value.hpp>
 
@@ -83,10 +85,20 @@ class HostContext
     void markEscaped(Value const& value) noexcept;
 
     /// The bytes of the caller's memory @p index, valid until the next grow or invoke: the host
-    /// re-fetches them after either.
+    /// re-fetches them after either. A shared memory has no span, which would invite a data race with its
+    /// other agents (D5): api::callerSharedMemory() hands it out.
     /// @param index The memory's index in the caller instance's memory index space.
-    /// @return Its bytes; nullopt without a caller instance, or when it has no memory @p index.
+    /// @return Its bytes; nullopt without a caller instance, when it has no memory @p index, or when that
+    ///         memory is shared.
     [[nodiscard]] std::optional<std::span<std::byte>> callerMemory(uint32_t index) noexcept;
+
+    /// The caller's shared memory @p index, the runtime's own: what api::callerSharedMemory() hands an
+    /// embedder's host as an api::SharedMemory, whose accesses keep to the shared primitives (D5). It may
+    /// keep it: the memory lives as long as its last holder.
+    /// @param index The memory's index in the caller instance's memory index space.
+    /// @return The memory; null without a caller instance, when it has no memory @p index, or when that
+    ///         memory is unshared (callerMemory()).
+    [[nodiscard]] std::shared_ptr<SharedLinearMemory> callerSharedLinearMemory(uint32_t index) const noexcept;
 
   private:
     Store* _store;
@@ -128,6 +140,14 @@ struct InvocationResult
                                              std::span<Value const> const& args,
                                              std::span<Value> const& results) noexcept;
 
+/// Checks how a host function ended abruptly: a Thrown must be of an exception the store holds
+/// (Store::isLiveException()), or a handler would read a forged one.
+/// @param store The store it was called in.
+/// @param abrupt How it ended.
+/// @return @p abrupt; or HostFailure{ResultMismatch}, without a mismatch, for a Thrown of an exception the
+///         store does not hold.
+[[nodiscard]] Abrupt checkHostAbrupt(Store const& store, Abrupt abrupt) noexcept;
+
 /// Checks what a host function of @p type ended with: results of its result types (checkValues(),
 /// their count included), or a Thrown of an exception the store holds (Store::isLiveException()).
 /// @param store The store it was called in.
@@ -142,11 +162,35 @@ struct InvocationResult
                                                            std::expected<void, Abrupt> outcome,
                                                            std::span<Value const> results) noexcept;
 
+namespace testing
+{
+    struct ComponentOriginAccess;
+} // namespace testing
+
+/// The key to a host function of HostOrigin::Component (makeHostFunction(), IHostFunction's constructor), a
+/// passkey: an embedder's host function so labelled would let an exception sweep run while its locals hold
+/// exnrefs the store's roots do not reach. Only the component runtime makes one; until its first host
+/// function lands (P12 Task 4), the tests do, through testing::ComponentOriginAccess, in a header no
+/// installation ships (runtime/testing/ComponentOrigin.hpp).
+class ComponentOriginKey
+{
+  private:
+    friend struct testing::ComponentOriginAccess;
+
+    ComponentOriginKey() noexcept = default;
+};
+
+struct TypedHostRecord;
+
 /// A host function's implementation.
 class IHostFunction
 {
   public:
     virtual ~IHostFunction() = default;
+
+    /// Who defined it: fixed at construction.
+    /// @return Its origin; HostOrigin::Embedder for every host function an embedder makes.
+    [[nodiscard]] HostOrigin origin() const noexcept { return _origin; }
 
     /// Runs the host function: reads @p args, writes @p results, or ends abruptly. It must not throw,
     /// and may be re-entered through @p context.
@@ -163,6 +207,35 @@ class IHostFunction
     [[nodiscard]] virtual std::expected<void, Abrupt> call(HostContext& context,
                                                            std::span<Value const> args,
                                                            std::span<Value> results) noexcept = 0;
+
+    /// What compiled code calls natively for this function when it is added under @p type
+    /// (docs/design/typed-host-functions.md): a typed host function's record, for its own type alone.
+    /// @param type The type it is added under.
+    /// @return Its record; null for every other host function, and for another type.
+    [[nodiscard]] virtual TypedHostRecord const* typedRecord(binary::FuncType const& type) const noexcept
+    {
+        std::ignore = type;
+        return nullptr;
+    }
+
+  protected:
+    /// An embedder's host function.
+    IHostFunction() noexcept = default;
+
+    /// The component runtime's own host function (HostOrigin::Component).
+    /// @param key The passkey only the component runtime makes.
+    explicit IHostFunction([[maybe_unused]] ComponentOriginKey key) noexcept:
+        _origin { HostOrigin::Component }
+    {
+    }
+
+    IHostFunction(IHostFunction const&) = default;
+    IHostFunction(IHostFunction&&) = default;
+    IHostFunction& operator=(IHostFunction const&) = default;
+    IHostFunction& operator=(IHostFunction&&) = default;
+
+  private:
+    HostOrigin _origin = HostOrigin::Embedder; ///< Who defined it.
 };
 
 /// A callable that may implement a host function: invoked as IHostFunction::call is, and noexcept.
@@ -178,8 +251,17 @@ template <HostCallable F>
 class CallableHostFunction final: public IHostFunction
 {
   public:
+    /// An embedder's host function.
     /// @param function The callable.
     explicit CallableHostFunction(F function): _function { std::move(function) } {}
+
+    /// The component runtime's own host function (HostOrigin::Component).
+    /// @param function The callable.
+    /// @param key The passkey only the component runtime makes.
+    CallableHostFunction(F function, ComponentOriginKey key):
+        IHostFunction { key }, _function { std::move(function) }
+    {
+    }
 
     /// Calls the callable.
     [[nodiscard]] std::expected<void, Abrupt> call(HostContext& context,
@@ -201,6 +283,17 @@ template <HostCallable F>
 [[nodiscard]] std::shared_ptr<IHostFunction> makeHostFunction(F function)
 {
     return std::make_shared<CallableHostFunction<F>>(std::move(function));
+}
+
+/// Makes the component runtime's own host function (HostOrigin::Component) of a noexcept callable.
+/// @param function The callable.
+/// @param key The passkey only the component runtime makes.
+/// @return The host function, to add to a store (Store::addHostFunction()).
+/// @throws std::bad_alloc When the host has no memory for it; and whatever moving @p function throws.
+template <HostCallable F>
+[[nodiscard]] std::shared_ptr<IHostFunction> makeHostFunction(F function, ComponentOriginKey key)
+{
+    return std::make_shared<CallableHostFunction<F>>(std::move(function), key);
 }
 
 } // namespace isoline::runtime

@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <limits>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -118,7 +119,9 @@ namespace
         {
         }
 
-        using Result = std::expected<std::pair<uint32_t, uint32_t>, Trap>;
+        /// The block's address and the string's tagged code units, as the destination's pointer type holds
+        /// them.
+        using Result = std::expected<std::pair<uint64_t, uint64_t>, Trap>;
 
         [[nodiscard]] Result run(TranscodeFunction function)
         {
@@ -158,6 +161,12 @@ namespace
 
         [[nodiscard]] IGuestMemoryAccess& memory() const noexcept { return *_context->memory; }
 
+        /// definitions.py's utf16_tag of the destination's pointer type.
+        [[nodiscard]] uint64_t utf16Tag() const noexcept
+        {
+            return pointerTypeRow(_context->pointer).utf16Tag;
+        }
+
         [[nodiscard]] CodePointReader reader() const noexcept
         {
             return CodePointReader { _value.bytes, _simple };
@@ -168,13 +177,14 @@ namespace
         /// each widened to a code unit.
         [[nodiscard]] Result stringCopy(uint32_t unitSize, uint32_t alignment)
         {
-            auto const size = unitSize * _units;
+            auto const size = uint64_t { unitSize } * _units;
             auto block = reallocate(memory(), 0, 0, alignment, size);
             if (!block)
                 return std::unexpected { std::move(block.error()) };
             // Text known valid and copied as it is goes straight from its bytes, a granule at a time.
             if (_source == SourceText::Valid && (_simple != SimpleEncoding::Latin1 || unitSize != 2))
-                return copyDirectly(*block).transform([&] { return std::pair { *block, _units }; });
+                return copyDirectly(*block).transform(
+                    [&] { return std::pair { *block, uint64_t { _units } }; });
             auto writer = BlockWriter { *_context, *block, size };
             auto written = std::expected<void, Trap> {};
             if (_simple != SimpleEncoding::Latin1)
@@ -189,7 +199,7 @@ namespace
                         break;
                 }
             return written.and_then([&] { return writer.flush(); }).transform([&] {
-                return std::pair { *block, _units };
+                return std::pair { *block, uint64_t { _units } };
             });
         }
 
@@ -216,7 +226,7 @@ namespace
                         return std::unexpected { std::move(put.error()) };
                     continue;
                 }
-                auto const worst = static_cast<uint32_t>(worstCaseSize);
+                auto const worst = worstCaseSize;
                 auto grown =
                     writer.flush().and_then([&] { return reallocate(memory(), *block, _units, 1, worst); });
                 if (!grown)
@@ -228,19 +238,19 @@ namespace
                     encoded = encodeRest(source, writer, encodeUtf8);
                 if (!encoded)
                     return std::unexpected { std::move(encoded.error()) };
-                auto const length = static_cast<uint32_t>(writer.offset());
+                auto const length = writer.offset();
                 if (worst > length)
                     block = reallocate(memory(), *block, worst, 1, length);
-                return block.transform([length](uint32_t shrunk) { return std::pair { shrunk, length }; });
+                return block.transform([length](uint64_t shrunk) { return std::pair { shrunk, length }; });
             }
-            return writer.flush().transform([&] { return std::pair { *block, _units }; });
+            return writer.flush().transform([&] { return std::pair { *block, uint64_t { _units } }; });
         }
 
         /// definitions.py's store_utf8_to_utf16: the source in UTF-16, in a block of twice its bytes,
         /// shrunk to the bytes written.
         [[nodiscard]] Result utf8ToUtf16()
         {
-            auto const worst = 2 * _units;
+            auto const worst = uint64_t { 2 } * _units;
             auto block = reallocate(memory(), 0, 0, 2, worst);
             if (!block)
                 return std::unexpected { std::move(block.error()) };
@@ -248,10 +258,10 @@ namespace
             auto source = reader();
             if (auto encoded = encodeRest(source, writer, encodeUtf16); !encoded)
                 return std::unexpected { std::move(encoded.error()) };
-            auto const length = static_cast<uint32_t>(writer.offset());
+            auto const length = writer.offset();
             if (length < worst)
                 block = reallocate(memory(), *block, worst, 2, length);
-            return block.transform([length](uint32_t shrunk) { return std::pair { shrunk, length / 2 }; });
+            return block.transform([length](uint64_t shrunk) { return std::pair { shrunk, length / 2 }; });
         }
 
         /// definitions.py's store_string_to_latin1_or_utf16: Latin-1 into a block of the source's code
@@ -278,7 +288,7 @@ namespace
                         return std::unexpected { std::move(put.error()) };
                     continue;
                 }
-                auto const worst = 2 * _units;
+                auto const worst = uint64_t { 2 } * _units;
                 auto const latin1 = writer.offset();
                 auto grown =
                     writer.flush().and_then([&] { return reallocate(memory(), *block, _units, 2, worst); });
@@ -294,18 +304,19 @@ namespace
                     encoded = encodeRest(source, writer, encodeUtf16);
                 if (!encoded)
                     return std::unexpected { std::move(encoded.error()) };
-                auto const length = static_cast<uint32_t>(writer.offset());
+                auto const length = writer.offset();
                 if (worst > length)
                     block = reallocate(memory(), *block, worst, 2, length);
-                return block.transform(
-                    [length](uint32_t shrunk) { return std::pair { shrunk, (length / 2) | Utf16Tag }; });
+                return block.transform([length, tag = utf16Tag()](uint64_t shrunk) {
+                    return std::pair { shrunk, (length / 2) | tag };
+                });
             }
             if (auto flushed = writer.flush(); !flushed)
                 return std::unexpected { std::move(flushed.error()) };
-            auto const latin1 = static_cast<uint32_t>(writer.offset());
+            auto const latin1 = writer.offset();
             if (latin1 < _units)
                 block = reallocate(memory(), *block, _units, 2, latin1);
-            return block.transform([latin1](uint32_t shrunk) { return std::pair { shrunk, latin1 }; });
+            return block.transform([latin1](uint64_t shrunk) { return std::pair { shrunk, latin1 }; });
         }
 
         /// definitions.py's store_probably_utf16_to_latin1_or_utf16: the UTF-16 copied; when Latin-1
@@ -313,7 +324,7 @@ namespace
         /// block shrinks to.
         [[nodiscard]] Result probablyUtf16ToLatin1OrUtf16()
         {
-            auto const size = 2 * _units;
+            auto const size = uint64_t { 2 } * _units;
             auto block = reallocate(memory(), 0, 0, 2, size);
             if (!block)
                 return std::unexpected { std::move(block.error()) };
@@ -326,7 +337,7 @@ namespace
                 return std::unexpected { std::move(flushed.error()) };
             auto const units = std::span { _value.bytes };
             if (!latin1)
-                return std::pair { *block, _units | Utf16Tag };
+                return std::pair { *block, _units | utf16Tag() };
             writer.seek(0);
             for (auto const index: std::views::iota(std::size_t { 0 }, std::size_t { _units }))
             {
@@ -335,8 +346,8 @@ namespace
             }
             if (auto flushed = writer.flush(); !flushed)
                 return std::unexpected { std::move(flushed.error()) };
-            return reallocate(memory(), *block, size, 2, _units).transform([this](uint32_t shrunk) {
-                return std::pair { shrunk, _units };
+            return reallocate(memory(), *block, size, 2, _units).transform([this](uint64_t shrunk) {
+                return std::pair { shrunk, uint64_t { _units } };
             });
         }
 
@@ -365,15 +376,14 @@ namespace
         /// Writes the source's bytes into @p block as they are, in api::BulkPollBytes granules, each
         /// polled: for text known valid, which needs no decoding. Precondition (checked): @p block is one a
         /// checked `realloc` returned, which a memory that only grows keeps in bounds; so only a poll fails.
-        [[nodiscard]] std::expected<void, Trap> copyDirectly(uint32_t block)
+        [[nodiscard]] std::expected<void, Trap> copyDirectly(uint64_t block)
         {
             auto const bytes = _value.bytes;
             auto copied = std::size_t { 0 };
             while (copied < bytes.size())
             {
                 auto const count = std::min<std::size_t>(bytes.size() - copied, isoline::api::BulkPollBytes);
-                auto const written =
-                    memory().write(static_cast<uint32_t>(block + copied), bytes.subspan(copied, count));
+                auto const written = memory().write(block + copied, bytes.subspan(copied, count));
                 Require(written.has_value());
                 if (auto polled = polls(count); !polled)
                     return polled;
@@ -403,7 +413,7 @@ namespace
         /// Widens the @p latin1 bytes at @p block to UTF-16 code units, in place: read back from guest
         /// memory as definitions.py reads them, last chunk first, so that no byte is overwritten before
         /// it is read.
-        [[nodiscard]] std::expected<void, Trap> widenInPlace(uint32_t block, uint64_t latin1)
+        [[nodiscard]] std::expected<void, Trap> widenInPlace(uint64_t block, uint64_t latin1)
         {
             constexpr auto Chunk = BlockWriter::BufferBytes / 2;
             auto narrow = std::array<std::byte, Chunk> {};
@@ -413,7 +423,7 @@ namespace
             {
                 auto const begin = end - std::min<uint64_t>(end, Chunk);
                 auto const count = static_cast<std::size_t>(end - begin);
-                auto const at = static_cast<uint32_t>(block + begin);
+                auto const at = block + begin;
                 if (auto read = memory().read(at, std::span { narrow }.first(count)); !read)
                     return read;
                 for (auto const index: std::views::iota(std::size_t { 0 }, count))
@@ -421,7 +431,7 @@ namespace
                     wide[2 * index] = narrow[index];
                     wide[(2 * index) + 1] = std::byte {};
                 }
-                auto const target = static_cast<uint32_t>(block + (2 * begin));
+                auto const target = block + (2 * begin);
                 if (auto written = memory().write(target, std::span { wide }.first(2 * count)); !written)
                     return written;
                 if (auto polled = polls(3 * count); !polled)
@@ -449,7 +459,7 @@ TranscodeRow const& transcodeRow(StringEncoding from, SimpleEncoding fromSimple,
     return *row;
 }
 
-std::expected<uint64_t, Trap> checkString(LiftContext& context, uint32_t address, uint32_t taggedCodeUnits)
+std::expected<uint64_t, Trap> checkString(LiftContext& context, uint64_t address, uint32_t taggedCodeUnits)
 {
     Require(context.memory != nullptr);
     auto const byteLength = stringByteLength(context.encoding, taggedCodeUnits);
@@ -462,7 +472,7 @@ std::expected<uint64_t, Trap> checkString(LiftContext& context, uint32_t address
 }
 
 std::expected<void, Trap> copyString(LiftContext& context,
-                                     uint32_t address,
+                                     uint64_t address,
                                      uint32_t taggedCodeUnits,
                                      std::span<std::byte> bytes)
 {
@@ -476,8 +486,7 @@ std::expected<void, Trap> copyString(LiftContext& context,
     while (copied < bytes.size())
     {
         auto const count = std::min<std::size_t>(bytes.size() - copied, isoline::api::BulkPollBytes);
-        if (auto read = memory.read(static_cast<uint32_t>(address + copied), bytes.subspan(copied, count));
-            !read)
+        if (auto read = memory.read(address + copied, bytes.subspan(copied, count)); !read)
             return read;
         copied += count;
         // ASCII, the common case, needs no decoding, only a look at each byte's high bit.
@@ -519,11 +528,33 @@ std::expected<void, Trap> appendValidUtf8(StringValue const& value,
     return {};
 }
 
+std::expected<uint32_t, Trap> valuesCodeUnits(LiftContext const& context, uint64_t guestCodeUnits)
+{
+    // load_string_from_range's tag and byte length, of the context's pointer type: the length is refused past
+    // MaxStringByteLength before anything else, so what is left fits Values' 31 bits of code units.
+    auto const tag = pointerTypeRow(context.pointer).utf16Tag;
+    auto const tagged = context.encoding == StringEncoding::Latin1Utf16 && (guestCodeUnits & tag) != 0;
+    auto const units = tagged ? guestCodeUnits ^ tag : guestCodeUnits;
+    auto const wide = context.encoding == StringEncoding::Utf16 || tagged;
+    // Saturated rather than wrapped: a 64-bit count of UTF-16 code units may pass what twice it holds.
+    auto byteLength = units;
+    if (wide)
+        byteLength = units <= std::numeric_limits<uint64_t>::max() / 2 ? 2 * units
+                                                                       : std::numeric_limits<uint64_t>::max();
+    if (byteLength > MaxStringByteLength)
+        return std::unexpected { tooLong(byteLength) };
+    return static_cast<uint32_t>(units) | (tagged ? Utf16Tag : 0U);
+}
+
 std::expected<void, Trap> liftString(LiftContext& context,
                                      ValueBuilder& builder,
-                                     uint32_t address,
-                                     uint32_t taggedCodeUnits)
+                                     uint64_t address,
+                                     uint64_t guestCodeUnits)
 {
+    auto valuesUnits = valuesCodeUnits(context, guestCodeUnits);
+    if (!valuesUnits)
+        return std::unexpected { std::move(valuesUnits.error()) };
+    auto const taggedCodeUnits = *valuesUnits;
     if (auto checked = checkString(context, address, taggedCodeUnits); !checked)
         return std::unexpected { std::move(checked.error()) };
     // Straight into the values' storage.
@@ -533,7 +564,7 @@ std::expected<void, Trap> liftString(LiftContext& context,
     return copyString(context, address, taggedCodeUnits, bytes);
 }
 
-std::expected<std::pair<uint32_t, uint32_t>, Trap> storeString(LiftContext& context, StringValue const& value)
+std::expected<std::pair<uint64_t, uint64_t>, Trap> storeString(LiftContext& context, StringValue const& value)
 {
     Require(context.memory != nullptr);
     if (value.bytes.size() > MaxStringByteLength)
@@ -542,7 +573,7 @@ std::expected<std::pair<uint32_t, uint32_t>, Trap> storeString(LiftContext& cont
     return StringStore { context, value, SourceText::Unchecked }.run(row.function);
 }
 
-std::expected<std::pair<uint32_t, uint32_t>, Trap> storeValidString(LiftContext& context,
+std::expected<std::pair<uint64_t, uint64_t>, Trap> storeValidString(LiftContext& context,
                                                                     StringValue const& value)
 {
     Require(context.memory != nullptr);

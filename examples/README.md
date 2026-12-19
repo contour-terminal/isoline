@@ -3,6 +3,11 @@
 Programs that embed Isoline the way a project outside its tree does. Each is built inside Isoline's tree
 by every developer build, and on its own against an installed Isoline.
 
+## website
+
+[`website/`](website) holds the programs, guests and terminal transcripts that Isoline's website shows. Its pages
+include them, so a change here changes the website ([docs/ci.md](../docs/ci.md#the-website)).
+
 ## hello
 
 [`hello/hello.wat`](hello/hello.wat) is a guest in WebAssembly's text format. It imports one host
@@ -32,6 +37,9 @@ it with an `isoline::api::Engine`, defines `env.log`, instantiates the module, a
 - **A host function reading guest memory.** `env.log` is a plain function given to
   `api::makeHostFunction()`; it reads the caller's memory through `HostContext::callerMemory()` and fails
   the call, rather than reading out of bounds, when the range is outside it.
+- **Guest functions as C++ functions.** `instance->typed<int64_t(uint32_t)>("fib")` looks `fib` up and checks its
+  signature once; `fib->call(store, 10)` then takes and returns C++ numbers, and on the compiled engine runs straight
+  into the guest's code.
 - **Errors as values.** Making the store (`Store::create()`), loading, instantiating and calling each
   return `std::expected`; a trap is a value, never an exception. `api::describe()` words a load failure,
   an exceeded store limit and an allocation refusal; the example words the rest by visiting every

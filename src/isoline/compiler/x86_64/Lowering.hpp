@@ -6,11 +6,11 @@
 // Two kinds, by when they run:
 //  - Selection-time sequences append machine instructions over virtual registers to a block (a Writer): the
 //    exact float lowerings (min, max, the truncations and unsigned conversions, canonicalization), the bit
-//    counts' baselines, division, and every guard (checkMemory32/64, guardAddress, checkTable,
-//    checkDispatch). A trap is a TrapIf pseudo-instruction: a branch to a trap site the encoder places out of
-//    line, so no sequence adds a block. Where a sequence's flags must reach a later instruction (a compare
-//    and its cmov), only moves may come between, and every move the register allocator inserts (mov, movsd,
-//    push and pop) leaves the flags as they are.
+//    counts' baselines, division, and every guard (checkMemory32/64, guardAddress, checkTable, loadTableRow,
+//    checkFunctionReference). A trap is a TrapIf pseudo-instruction: a branch to a trap site the encoder
+//    places out of line, so no sequence adds a block. Where a sequence's flags must reach a later instruction
+//    (a compare and its cmov), only moves may come between, and every move the register allocator inserts
+//    (mov, movsd, push and pop) leaves the flags as they are.
 //  - Encode-time sequences expand a pseudo-instruction once its registers and the frame are known (an
 //    Assembler): the prologue (enterFrame) and epilogue (leaveFrame), the poll fast path and its slow path,
 //    trap sites, calls with their host-call path, and the jump table.
@@ -27,10 +27,12 @@
 #include <initializer_list>
 #include <memory_resource>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <utility>
 #include <vector>
 
+#include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
@@ -42,11 +44,13 @@
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/ConstantDivision.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
+#include <isoline/compiler/machine/HostAdapterTable.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/Target.hpp>
 #include <isoline/compiler/x86_64/Encoder.hpp>
 #include <isoline/compiler/x86_64/Instructions.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
+#include <isoline/compiler/x86_64/VectorSequences.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Trap.hpp>
 
@@ -231,6 +235,7 @@ inline constexpr auto ValueFormTable = std::to_array<ValueFormRow>({
     { .type = intermediate::Type::F64, .load = Mnemonic::MovsdRM, .store = Mnemonic::MovsdMR },
     { .type = intermediate::Type::Ref, .load = Mnemonic::Mov64RM, .store = Mnemonic::Mov64MR },
     { .type = intermediate::Type::Pointer, .load = Mnemonic::Mov64RM, .store = Mnemonic::Mov64MR },
+    { .type = intermediate::Type::V128, .load = Mnemonic::MovdquRM, .store = Mnemonic::MovdquMR },
 });
 
 static_assert(
@@ -411,7 +416,7 @@ class Writer
   public:
     /// A writer appending to @p block of @p function.
     Writer(machine::MachineFunction& function, machine::BlockId block) noexcept:
-        _function { &function }, _block { block }
+        _function { &function }, _block { block }, _zeroThroughout { &function.memory() }
     {
     }
 
@@ -435,8 +440,11 @@ class Writer
     /// A new Float virtual register.
     [[nodiscard]] machine::VirtualRegister vector() const;
 
-    /// A new virtual register of @p registerClass.
-    [[nodiscard]] machine::VirtualRegister create(machine::RegisterClass registerClass) const;
+    /// A new Float virtual register of a V128's width: its 16 bytes kept whole wherever it moves (P5b D4).
+    [[nodiscard]] machine::VirtualRegister wide() const;
+
+    /// A new virtual register for a value of @p type: its class and its width (a V128's 16 bytes).
+    [[nodiscard]] machine::VirtualRegister create(intermediate::Type type) const;
 
     /// @p reg, read.
     [[nodiscard]] machine::MachineOperand use(machine::VirtualRegister reg) const;
@@ -453,6 +461,9 @@ class Writer
     /// A memory operand [@p base + @p displacement] on a virtual register.
     [[nodiscard]] machine::MachineOperand at(machine::VirtualRegister base, int64_t displacement = 0) const;
 
+    /// A memory operand [@p index × @p scale] on a virtual register, without a base (a lea's product).
+    [[nodiscard]] machine::MachineOperand scaled(machine::VirtualRegister index, uint8_t scale) const;
+
     /// A memory operand [@p base + @p index × @p scale + @p displacement] on virtual registers.
     [[nodiscard]] machine::MachineOperand indexed(machine::VirtualRegister base,
                                                   machine::VirtualRegister index,
@@ -462,6 +473,18 @@ class Writer
     /// Appends an instruction of @p mnemonic: its explicit operands, then its implicit ones
     /// (Instructions.hpp).
     void emit(Mnemonic mnemonic, std::initializer_list<machine::MachineOperand> operands) const;
+
+    /// @copydoc emit(Mnemonic, std::initializer_list<machine::MachineOperand>) const
+    void emit(Mnemonic mnemonic, std::span<machine::MachineOperand const> operands) const;
+
+    /// Appends an instruction of @p mnemonic that asks @p options of EVEX (a write mask, {z}, a broadcast of
+    /// its memory operand), which the encoder honours (encode()); EvexOptions {} asks nothing.
+    /// @param mnemonic The form; a row whose EVEX form admits @p options (admitsEvexOptions()).
+    /// @param operands Its explicit operands, then its implicit ones.
+    /// @param options What the instance asks of EVEX.
+    void emit(Mnemonic mnemonic,
+              std::span<machine::MachineOperand const> operands,
+              EvexOptions const& options) const;
 
     /// Appends a pseudo-instruction with @p operands.
     void emit(Pseudo pseudo, std::span<machine::MachineOperand const> operands) const;
@@ -490,15 +513,44 @@ class Writer
         _trapCountdown = countdown;
     }
 
+    /// The step countdown trapsStore() named, as a memory operand that may fault names it
+    /// (machine::MemoryOperand::countdown); kind None where none is named and the execution state holds it.
+    [[nodiscard]] machine::RegisterName trapCountdownName() const
+    {
+        return _trapCountdown ? _function->name(*_trapCountdown) : machine::RegisterName {};
+    }
+
     /// Appends a trap site, Trap, TrapIf or TrapIfSubject, with @p operands, then the countdown its trap path
     /// stores (trapsStore()), if one is named.
     void emitTrap(Pseudo pseudo, std::initializer_list<machine::MachineOperand> operands) const;
 
+    /// Names what the calls written from now on clobber (emitCall()): every register where the call being
+    /// selected is a safepoint with exception edges (P5b Decision D15), whose landing pads find every value
+    /// in a slot; the convention's unpreserved ones otherwise, as P5's calls do.
+    void callsClobber(machine::ClobberScope scope) noexcept { _callClobbers = scope; }
+
+    /// What the calls written now clobber (callsClobber()).
+    [[nodiscard]] machine::ClobberScope callClobbers() const noexcept { return _callClobbers; }
+
     /// What @p reg's high half holds after the instructions written to the block so far: Zero when the last
-    /// of them that wrote it was a 32-bit form (RecentZeroExtensions).
+    /// of them that wrote it was a 32-bit form (RecentZeroExtensions), or when it is a value's register its
+    /// defining row wrote with 32-bit forms alone, in whatever block (zeroThroughout()).
     [[nodiscard]] HighHalf highHalfOf(machine::VirtualRegister reg) const noexcept
     {
+        auto const index = std::to_underlying(reg);
+        if (index < _zeroThroughout.size() && _zeroThroughout[index] == HighHalf::Zero)
+            return HighHalf::Zero;
         return _highHalves.highHalfOf(reg);
+    }
+
+    /// Records that @p reg, the register of an I32 value its defining row wrote with 32-bit forms alone,
+    /// holds its high half zero in every block: no other row writes a value's register (#42).
+    void zeroThroughout(machine::VirtualRegister reg) const
+    {
+        auto const index = std::to_underlying(reg);
+        if (index >= _zeroThroughout.size())
+            _zeroThroughout.resize(index + 1, HighHalf::Unknown);
+        _zeroThroughout[index] = HighHalf::Zero;
     }
 
     /// The block's zero-extending copy of @p reg, while neither was written since (RecentZeroExtensions).
@@ -522,7 +574,8 @@ class Writer
 
     machine::MachineFunction* _function;
     machine::BlockId _block;
-    std::optional<machine::VirtualRegister> _trapCountdown {}; ///< What trapsStore() named.
+    std::optional<machine::VirtualRegister> _trapCountdown {};                ///< What trapsStore() named.
+    machine::ClobberScope _callClobbers = machine::ClobberScope::Unpreserved; ///< What callsClobber() named.
     /// clampZero()'s constant, once added: a cache, hence mutable.
     mutable std::optional<machine::ConstantOperand> _clampZero {};
 
@@ -542,13 +595,20 @@ class Writer
     mutable std::size_t _nextBoundLess = 0; ///< That ring's next slot.
     /// What the block's writes so far left in each register's high half: a record, hence mutable.
     mutable RecentZeroExtensions _highHalves {};
+    /// Per virtual register, Zero where zeroThroughout() recorded it (the block's own knowledge aside).
+    mutable std::pmr::vector<HighHalf> _zeroThroughout;
 };
 
-/// What the call and poll sequences need of the target beyond the function: its conventions.
+/// What the call and poll sequences need of the target beyond the function: its conventions, and the Float
+/// registers they clobber or keep of (the target's allocatable ones).
 struct CallConventions
 {
     machine::ConventionRow const& internal; ///< Between compiled functions.
     machine::ConventionRow const& host;     ///< The runtime stubs'.
+    /// The Float registers the allocator assigns (allocatableFloat() of the target's features): what a
+    /// poll's slow path keeps of those its host call clobbers, xmm16 to xmm31 among them where they are
+    /// allocated (P5b D26).
+    std::span<machine::PhysicalRegister const> floats;
 };
 
 // --- Selection-time sequences -----------------------------------------------------------------------------
@@ -692,6 +752,57 @@ enum class DivisionResult : uint8_t
                                                       machine::VirtualRegister a,
                                                       machine::VirtualRegister b);
 
+/// A 128-bit value in two General registers: its low half and its high half.
+struct RegisterPair
+{
+    machine::VirtualRegister low {};  ///< The low 64 bits.
+    machine::VirtualRegister high {}; ///< The high 64 bits.
+};
+
+/// i64.add128 or i64.sub128 (P5b Decision D9): one flags chain. Both of @p lhs's halves are copied first,
+/// then @p low (add, sub) of the low halves sets the carry and @p high (adc, sbb) of the high halves reads
+/// it, the two adjacent: nothing between them writes the flags, and the register allocator places only
+/// moves there (spills, reloads and copies, none of which writes them).
+/// @param writer Where the instructions go.
+/// @param low The low halves' form: Add64RR or Sub64RR.
+/// @param high The high halves' form: Adc64RR or Sbb64RR of a register, Adc64RI8 or Sbb64RI8 of an imm8.
+/// @param lhs The left value, the halves the chain writes into copies of.
+/// @param rhsLow The right value's low half, read.
+/// @param rhsHigh The right value's high half: a register read (Writer::use()) or an immediate(), as
+///        @p high takes it.
+/// @return The result's halves.
+[[nodiscard]] RegisterPair carryChain(Writer const& writer,
+                                      Mnemonic low,
+                                      Mnemonic high,
+                                      RegisterPair const& lhs,
+                                      machine::VirtualRegister rhsLow,
+                                      machine::MachineOperand const& rhsHigh);
+
+/// i64.mul_wide_s or i64.mul_wide_u (D9): @p a copied into rax, then the one-operand @p form (imul, mul) of
+/// @p b, which leaves the full product's low half in rax and its high half in rdx.
+/// @param writer Where the instructions go.
+/// @param form Imul64R or Mul64R.
+/// @param a The multiplicand, copied into rax.
+/// @param b The multiplier, the form's operand.
+/// @return The product's halves.
+[[nodiscard]] RegisterPair wideProduct(Writer const& writer,
+                                       Mnemonic form,
+                                       machine::VirtualRegister a,
+                                       machine::VirtualRegister b);
+
+/// i64.mul_wide_u with BMI2 (D9): mulx, which reads @p a in rdx and writes the full product's halves into
+/// two registers of its own. Neither operand is copied first, rax is not touched and no flag is written, so
+/// only the multiplicand's move into rdx is left of wideProduct()'s fixed registers.
+/// @param writer Where the instructions go.
+/// @param form Mulx64RRR.
+/// @param a The multiplicand, read in rdx.
+/// @param b The multiplier, the form's operand.
+/// @return The product's halves.
+[[nodiscard]] RegisterPair wideProductInRegisters(Writer const& writer,
+                                                  Mnemonic form,
+                                                  machine::VirtualRegister a,
+                                                  machine::VirtualRegister b);
+
 /// div_u or rem_u of a 32-bit @p a by a constant, as @p plan computes it (machine/ConstantDivision.hpp): in
 /// 64-bit registers from a's zero-extension (a itself when the block last wrote it with a 32-bit form,
 /// Writer::highHalfOf()), with no divide, no fixed register and no trap (the divisor is
@@ -761,6 +872,31 @@ struct GuardedAddress
 /// @return The guarded address.
 [[nodiscard]] GuardedAddress checkMemory64(Writer const& writer, MemoryCheck const& check);
 
+/// checkMemoryIndex of a 32-bit memory (BoundsStrategy::IndexOnly): the index zero-extended, `cmp index,
+/// bound; jae trap`, and the access reads [base + index + offset]. Under SpectreGuard::Enabled the index is a
+/// copy of its own, which `cmovae` replaces by 0 (a constant's) after the compare: a misspeculated access
+/// reads base + offset, which the guard holds (StrategyRule::BeyondTheGuard), so it never leaves the
+/// reservation and its guard, as explicit mode's MemoryClamp::Index never leaves the minimum. The offset and
+/// size are not compared: they lie within the guard. Precondition (checked): the offset fits a signed 32-bit
+/// displacement (runtime::MaximumGuardBytes).
+/// @return The guarded address.
+[[nodiscard]] GuardedAddress checkMemoryIndex32(Writer const& writer, MemoryCheck const& check);
+
+/// clampAddress of a 32-bit memory: [@p base + the dominating guard's index + @p offset], the index that
+/// guard's select left (checkMemoryIndex32() or clampAddress32()), so no instruction of its own.
+/// Precondition (checked): @p dominating folds an index, and @p offset fits a signed 32-bit displacement.
+/// @return The guarded address.
+[[nodiscard]] GuardedAddress clampAddress32(GuardedAddress const& dominating,
+                                            machine::VirtualRegister base,
+                                            uint64_t offset);
+
+/// unguardedAddress of a 32-bit memory (BoundsStrategy::Elided): [base + index + offset], the index
+/// zero-extended and folded into the access with the offset as its displacement, compared with nothing
+/// (MemoryCheck::bound and spectre are not read).
+/// Precondition (checked): the offset fits a signed 32-bit displacement.
+/// @return The address.
+[[nodiscard]] GuardedAddress unguardedAddress32(Writer const& writer, MemoryCheck const& check);
+
 /// guardAddress: @p address + @p offset, kept 0 when @p address is 0 (test, cmove) under
 /// SpectreGuard::Enabled.
 [[nodiscard]] machine::VirtualRegister guardAddress(Writer const& writer,
@@ -768,68 +904,108 @@ struct GuardedAddress
                                                     uint64_t offset,
                                                     SpectreGuard spectre);
 
-/// inBoundsAddress: @p base + @p offset: lea when the offset fits a signed 32-bit displacement, else mov
-/// imm64 and add.
+/// inBoundsAddress: @p base + @p offset: @p base itself for an offset of 0 (an access takes [base], with no
+/// copy), lea when the offset fits a signed 32-bit displacement, else mov imm64 and add.
 [[nodiscard]] machine::VirtualRegister inBoundsAddress(Writer const& writer,
                                                        machine::VirtualRegister base,
                                                        uint64_t offset);
 
-/// One checkTable's operands: the index and the table's view, loaded.
+/// One checkTable's operands: the index and the table's view.
 struct TableCheck
 {
     machine::VirtualRegister index {};                      ///< The index.
     intermediate::Type indexType = intermediate::Type::I32; ///< I32 for a 32-bit table, I64 for a 64-bit one.
-    machine::VirtualRegister data {};                       ///< TableView::data.
-    machine::VirtualRegister size {};                       ///< TableView::size.
+    machine::VirtualRegister view {};                       ///< The table's runtime::TableView.
     runtime::TrapCode code =
         runtime::TrapCode::Unreachable; ///< The trap: UndefinedElement names the index as its subject.
     SpectreGuard spectre = SpectreGuard::Enabled; ///< Whether the pointer is clamped.
 };
 
-/// checkTable: `cmp index, size; jae trap`, the element's address data + index × sizeof(Ref), and under
-/// SpectreGuard::Enabled `cmovae` replacing it by 0.
+/// checkTable: `cmp index, [view.size]; jae trap`, the element's address view.data + index × sizeof(Ref),
+/// and under SpectreGuard::Enabled `cmovae` replacing it by 0. The size is read by the cmp itself: nothing
+/// else reads it.
 [[nodiscard]] machine::VirtualRegister checkTable(Writer const& writer, TableCheck const& check);
 
-/// One checkDispatch's operands.
-struct DispatchCheck
+/// One loadTableRow's operands.
+struct TableRowLoad
 {
-    machine::VirtualRegister reference {}; ///< The non-null Ref's word.
-    machine::VirtualRegister index {};     ///< The element index it came from: the trap's subject.
-    intermediate::Type indexType = intermediate::Type::I32;  ///< The index's type.
-    machine::VirtualRegister view {};                        ///< The store's DispatchView.
-    runtime::TrapCode code = runtime::TrapCode::Unreachable; ///< The trap.
-    SpectreGuard spectre = SpectreGuard::Enabled; ///< Whether the address and the pointer are clamped.
+    machine::VirtualRegister slot {};  ///< The slot: checkTable's guarded address.
+    machine::VirtualRegister index {}; ///< The slot's index, which the trap names.
+    int64_t rowOffset = 0;             ///< Where the slot's row lies (runtime::RefSlotLayout::rowOffset).
+    runtime::TrapCode code =
+        runtime::TrapCode::Unreachable; ///< The trap of a null row: UninitializedElement.
 };
 
-/// checkDispatch: the reference's address against the view's rows (`jae trap`, naming the element index),
-/// then its row's address through its chunk. Under SpectreGuard::Enabled the address is clamped to 0 before
-/// the chunk is loaded, and the row's address replaced by 0 where it traps.
-[[nodiscard]] machine::VirtualRegister checkDispatch(Writer const& writer, DispatchCheck const& check);
+/// loadTableRow: the dispatch row a table slot holds, in one load, then `test row, row` and a trap naming the
+/// index where it is null. Nothing selects the row: the store formed it within its rows where it made the
+/// slot (runtime::Store::slotOf(), storeRef's clamp), and the slot's pointer is checkTable's, 0 under
+/// SpectreGuard::Enabled ahead of a mispredicted check. A misspeculated null row reaches only the first page.
+[[nodiscard]] machine::VirtualRegister loadTableRow(Writer const& writer, TableRowLoad const& load);
 
-/// The dispatch row of function address @p address (a valid one) in @p view: its chunk, then the row in it.
+/// One checkFunctionReference's operands.
+struct FunctionReferenceCheck
+{
+    machine::VirtualRegister reference {};                   ///< The Ref's word, null or not.
+    machine::VirtualRegister rows {};                        ///< The store's dispatch rows.
+    runtime::TrapCode code = runtime::TrapCode::Unreachable; ///< The trap of a null reference.
+    SpectreGuard spectre = SpectreGuard::Enabled;            ///< Whether the row is clamped.
+    /// What translation proved of the reference: NonNull omits the test, whose trap could never fire.
+    intermediate::Nullness nullness = intermediate::Nullness::MaybeNull;
+};
+
+/// checkFunctionReference: a null reference's kind byte traps (`test; je trap`) unless the
+/// reference is proved not null (Nullness::NonNull), then the row of the
+/// reference's address (word >> 32), rows + address × 24 (P5b Decision D8). The address is never compared to
+/// trap, as the store issued it; under SpectreGuard::Enabled it is compared against the rows' capacity
+/// (ExecutionState::dispatchCapacity), and at or past it `cmovae` replaces the row's address by 0.
+[[nodiscard]] machine::VirtualRegister checkFunctionReference(Writer const& writer,
+                                                              FunctionReferenceCheck const& check);
+
+/// The dispatch row of function address @p address (a valid one, zero-extended) in @p rows: rows + address ×
+/// sizeof(FunctionDispatch), as `lea t, [a*4]; lea row, [rows + t*8]`.
 [[nodiscard]] machine::VirtualRegister dispatchRowOf(Writer const& writer,
-                                                     machine::VirtualRegister view,
+                                                     machine::VirtualRegister rows,
                                                      machine::VirtualRegister address);
 
-/// Where a table element's fields lie: the immediates of loadTableElement and storeTableElement.
-struct RefOffsets
+/// Where a table slot's fields lie (runtime::RefSlot): the immediates of loadTableElement and
+/// storeTableElement.
+struct RefSlotOffsets
 {
-    int64_t kind = 0;          ///< Ref::kind.
-    int64_t heapKind = 0;      ///< Ref::heap's kind.
-    int64_t heapTypeIndex = 0; ///< Ref::heap's type index.
-    int64_t address = 0;       ///< Ref::address.
+    int64_t word = 0; ///< The reference's word.
+    int64_t row = 0;  ///< Its function's dispatch row.
 };
 
-/// A table element read field by field into a Ref's word: kind | heap.kind << 8 | address << 32.
+/// loadTableElement: a table slot's word, in one load: the Ref's word as it is.
 [[nodiscard]] machine::VirtualRegister loadRef(Writer const& writer,
                                                machine::VirtualRegister pointer,
-                                               RefOffsets const& offsets);
+                                               RefSlotOffsets const& offsets);
 
-/// A Ref's word written into a table element field by field, its heap type index 0.
-void storeRef(Writer const& writer,
-              machine::VirtualRegister pointer,
-              machine::VirtualRegister word,
-              RefOffsets const& offsets);
+/// One storeTableElement's operands.
+struct RefStore
+{
+    machine::VirtualRegister pointer {}; ///< The slot, checkTable's guarded address.
+    machine::VirtualRegister word {};    ///< The Ref's word.
+    machine::VirtualRegister rows {};    ///< The store's dispatch rows (ExecutionState::dispatchRows).
+    RefSlotOffsets offsets {};           ///< Where the slot's fields lie.
+    SpectreGuard spectre = SpectreGuard::Enabled; ///< Whether the row is clamped.
+};
+
+/// The row a table slot holding @p word has, as the store makes it (runtime::Store::slotOf()):
+/// checkFunctionReference's row of the word's address, clamped as it clamps it, replaced by 0 (`movzx k, w;
+/// cmp k, Func; cmovne`) unless the word's kind is a function's. The address comes from a register a guest
+/// chose, so the row, which a later call_indirect jumps through, is formed only within the rows.
+/// @param writer Where the instructions go.
+/// @param word The Ref's word.
+/// @param rows The store's dispatch rows.
+/// @param spectre Whether the address is clamped against the rows' capacity.
+/// @return The row, or 0.
+[[nodiscard]] machine::VirtualRegister slotRowOf(Writer const& writer,
+                                                 machine::VirtualRegister word,
+                                                 machine::VirtualRegister rows,
+                                                 SpectreGuard spectre);
+
+/// storeTableElement: the word written in one store, then the slot's row (slotRowOf()).
+void storeRef(Writer const& writer, RefStore const& store);
 
 /// Which way an execution-state counter moves.
 enum class CounterAdjustment : uint8_t
@@ -865,6 +1041,14 @@ void chargeFrame(Writer const& writer, uint64_t frameCost);
 
 /// The IR's leaveFrame: the depth and the stack values given back, each in place.
 void releaseFrame(Writer const& writer, uint64_t frameCost);
+
+/// The bytes of stack arguments a callee of @p row with @p arguments and @p results takes off the stack as
+/// it returns (P5b Decision D7): its stack-argument area under a callee-pop row (StackArgumentCleanup), none
+/// under a caller-pop one. A caller re-subtracts them after the call.
+[[nodiscard]] uint32_t poppedBytesOf(machine::ConventionRow const& row,
+                                     std::span<intermediate::Type const> arguments,
+                                     std::span<intermediate::Type const> results,
+                                     std::pmr::memory_resource& memory);
 
 /// A value passed to or returned from a call.
 struct CallValue
@@ -902,19 +1086,27 @@ struct CallShape
 /// @return The results' registers, in order.
 std::pmr::vector<machine::VirtualRegister> emitCall(Writer const& writer, CallShape const& shape);
 
-/// callDirect: a call of the module's function with code index @p codeIndex.
+/// A direct call's callee: a function of the module.
+struct DirectCallee
+{
+    uint32_t codeIndex = 0; ///< Its code index.
+    /// Whether it returns with the caller's InstanceContext (translation::contextOnReturnOf()): Kept spares
+    /// the call its reload in an AfterEveryCall module.
+    machine::ContextOnReturn onReturn = machine::ContextOnReturn::MayDiffer;
+};
+
+/// callDirect: a call of the module's function @p callee.
 std::pmr::vector<machine::VirtualRegister> callDirect(Writer const& writer,
                                                       CallConventions const& conventions,
-                                                      uint32_t codeIndex,
+                                                      DirectCallee const& callee,
                                                       std::span<CallValue const> arguments,
                                                       std::span<intermediate::Type const> results);
 
-/// callIndirect: a call through the dispatch row @p row (checkDispatch's), of function address
-/// @p reference >> 32; then r14 restored.
+/// callIndirect: a call through the dispatch row @p row (loadTableRow's or checkFunctionReference's), whose
+/// host-call path reads the function address from the row; then r14 restored.
 std::pmr::vector<machine::VirtualRegister> callIndirect(Writer const& writer,
                                                         CallConventions const& conventions,
                                                         machine::VirtualRegister row,
-                                                        machine::VirtualRegister reference,
                                                         std::span<CallValue const> arguments,
                                                         std::span<intermediate::Type const> results);
 
@@ -926,6 +1118,53 @@ std::pmr::vector<machine::VirtualRegister> callImport(Writer const& writer,
                                                       std::span<CallValue const> arguments,
                                                       std::span<intermediate::Type const> results);
 
+/// How the prologue accounts for the frame (Pseudo::Entry's second Immediate): not at all, charged and given
+/// back at every exit, or only checked, which stores nothing (intermediate::FrameAccounting::CheckedOnly).
+enum class EntryFrame : uint8_t
+{
+    None,   ///< The entry accounts for no frame.
+    Charge, ///< The depth and the stack values charged.
+    Check,  ///< Both tested as the charge would test them, neither stored.
+};
+
+/// What a tail call passes on of its own function (P5b Decision D7).
+struct TailFrame
+{
+    uint32_t incomingBytes = 0; ///< The function's own stack-argument bytes, which its caller gave it.
+    /// The caller's result area's pointer, which the function was passed and passes on unchanged: the
+    /// callee's results are the function's; none where the results fit the registers.
+    std::optional<machine::VirtualRegister> resultPointer {};
+};
+
+/// A tail call of the module's function of code index @p codeIndex, reached by @p jump (TailCallDirect):
+/// its stack arguments stored to the outgoing area, its register arguments and the forwarded result pointer
+/// at their positions; it ends the block.
+void tailCallDirect(Writer const& writer,
+                    CallConventions const& conventions,
+                    uint32_t codeIndex,
+                    TailJump jump,
+                    TailFrame const& frame,
+                    std::span<CallValue const> arguments,
+                    std::span<intermediate::Type const> results);
+
+/// A tail call through the dispatch row @p row (loadTableRow's or checkFunctionReference's)
+/// (TailCallDispatched), whose host-call path reads the function address from the row.
+void tailCallIndirect(Writer const& writer,
+                      CallConventions const& conventions,
+                      machine::VirtualRegister row,
+                      TailFrame const& frame,
+                      std::span<CallValue const> arguments,
+                      std::span<intermediate::Type const> results);
+
+/// A tail call of imported function @p function, through its dispatch row (TailCallDispatched): compiled
+/// code is jumped to with the row's context, a host function called and its results returned.
+void tailCallImport(Writer const& writer,
+                    CallConventions const& conventions,
+                    uint32_t function,
+                    TailFrame const& frame,
+                    std::span<CallValue const> arguments,
+                    std::span<intermediate::Type const> results);
+
 /// callStub: runtime stub @p stub with the execution state, the instance context and @p operands (each a
 /// 64-bit word), under the host convention; a status other than StubSucceeded leaves through the trap exit.
 /// @return The stub's value.
@@ -933,6 +1172,15 @@ machine::VirtualRegister callStub(Writer const& writer,
                                   CallConventions const& conventions,
                                   RuntimeStub stub,
                                   std::span<machine::VirtualRegister const> operands);
+
+/// A throw's stub call (P5b Decision D15), a terminator: runtime stub @p stub (Throw or ThrowReference) with
+/// the execution state, the instance context and @p operands (each a 64-bit word), under the host convention,
+/// then Pseudo::ThrowExit on its status: the resume sequence for Resume, the trap exit for anything else. The
+/// stub's call is the throw's safepoint; its exception edges are its block's, which the caller sets.
+void throwStub(Writer const& writer,
+               CallConventions const& conventions,
+               RuntimeStub stub,
+               std::span<machine::VirtualRegister const> operands);
 
 /// The outgoing bytes a stub call under @p host with @p operands operands needs: its stack arguments and,
 /// for a convention that returns StubResult through memory, the result area.
@@ -947,6 +1195,7 @@ struct TraceEntry
 {
     Mnemonic mnemonic = Mnemonic::Ud2;         ///< The form.
     std::optional<ConditionCode> condition {}; ///< A jcc's, cmovcc's or setcc's condition.
+    uint64_t offset = 0;                       ///< Where its first byte is in the buffer.
 };
 
 /// Emits encoding rows into a code buffer, recording the first refusal (a compiler bug) and, when given a
@@ -961,22 +1210,42 @@ class Assembler
     /// @param constants Per constant of the function (MachineFunction::addConstant()), its label; none
     /// outside
     ///        a function.
+    /// @param encoding How it encodes an XMM instruction: Vex emits every legacy SSE form with a VEX form of
+    ///        the same operands as that form (sameShapeVexFormOf(): the moves, spills and reloads among
+    ///        them), so that code for AVX holds no legacy SSE (P5b D10).
+    /// @param vectorConstants Per V128 constant of the function (MachineFunction::addVectorConstant()), its
+    ///        entry's label in the module's VectorConstantPool; none outside a function.
     Assembler(machine::CodeBuffer& buffer,
               std::span<machine::CodeLabel const> blockLabels,
               std::pmr::vector<TraceEntry>* trace,
-              std::span<machine::CodeLabel const> constants = {}) noexcept:
-        _buffer { &buffer }, _blockLabels { blockLabels }, _constants { constants }, _trace { trace }
+              std::span<machine::CodeLabel const> constants = {},
+              VectorEncoding encoding = VectorEncoding::Legacy,
+              std::span<machine::CodeLabel const> vectorConstants = {}) noexcept:
+        _buffer { &buffer },
+        _blockLabels { blockLabels },
+        _constants { constants },
+        _vectorConstants { vectorConstants },
+        _trace { trace },
+        _encoding { encoding }
     {
     }
 
     /// Emits @p mnemonic with its explicit @p operands; a ConstantOperand names its constant's label.
     void emit(Mnemonic mnemonic, std::span<machine::MachineOperand const> operands);
 
-    /// Emits @p mnemonic with its explicit @p operands; a ConstantOperand names @p constants' labels in place
-    /// of the function's (a jump table's own label).
-    void emit(Mnemonic mnemonic,
+    /// Emits @p legacy (its VEX form of the same operands under VEX and EVEX encodings) with its explicit
+    /// @p operands; a ConstantOperand names @p constants' labels in place of the function's (a jump table's
+    /// own label).
+    /// A memory operand that may fault (FaultMode::MayFault) records a fault site at the instruction's first
+    /// byte, the step countdown in the execution state (translation stores it before every such access).
+    void emit(Mnemonic legacy,
               std::span<machine::MachineOperand const> operands,
               std::span<machine::CodeLabel const> constants);
+
+    /// Emits @p legacy (its VEX form of the same operands under VEX and EVEX encodings) with its explicit
+    /// @p operands and what the instance asks of EVEX, @p options (a write mask, {z}, a broadcast): an
+    /// allocated instruction's MachineInstruction::options.
+    void emit(Mnemonic legacy, std::span<machine::MachineOperand const> operands, EvexOptions const& options);
 
     /// @copydoc emit(Mnemonic, std::span<machine::MachineOperand const>)
     void emit(Mnemonic mnemonic, std::initializer_list<machine::MachineOperand> operands);
@@ -1002,15 +1271,28 @@ class Assembler
     /// The first refusal; none while every row encoded.
     [[nodiscard]] std::optional<EncodeError> failure() const noexcept { return _failure; }
 
+    /// How it encodes an XMM instruction (D10).
+    [[nodiscard]] VectorEncoding encoding() const noexcept { return _encoding; }
+
   private:
+    /// Emits @p legacy (as the public emit() does) with its explicit @p operands, @p constants' labels for
+    /// its ConstantOperands and @p options asked of EVEX.
+    void emit(Mnemonic legacy,
+              std::span<machine::MachineOperand const> operands,
+              std::span<machine::CodeLabel const> constants,
+              EvexOptions const& options);
+
     void record(Mnemonic mnemonic,
                 std::expected<void, EncodeError> const& encoded,
+                uint64_t offset,
                 std::optional<ConditionCode> condition = std::nullopt);
 
     machine::CodeBuffer* _buffer;
     std::span<machine::CodeLabel const> _blockLabels;
-    std::span<machine::CodeLabel const> _constants; ///< Per constant of the function, its label.
+    std::span<machine::CodeLabel const> _constants;       ///< Per constant of the function, its label.
+    std::span<machine::CodeLabel const> _vectorConstants; ///< Per V128 constant of the function, its label.
     std::pmr::vector<TraceEntry>* _trace;
+    VectorEncoding _encoding; ///< How it encodes an XMM instruction (D10).
     std::optional<EncodeError> _failure {};
 };
 
@@ -1020,28 +1302,69 @@ struct OutOfLinePath
     /// What kind of path.
     enum class Kind : uint8_t
     {
-        TrapSubject, ///< A trap site that also stores a subject register.
-        PollSlow,    ///< A poll's slow path.
-        CopyMemory,  ///< memory.copy's out-of-line path: the stub on the stored operands.
-        HostCall,    ///< A dispatched call's host-call path.
-        JumpTable,   ///< A switch's jump table.
-        EntryPoll,   ///< The FunctionEntry poll's slow path, before the frame.
+        TrapSubject,  ///< A trap site that also stores a subject register.
+        PollSlow,     ///< A poll's slow path.
+        CopyMemory,   ///< memory.copy's out-of-line path: the stub on the stored operands.
+        FillMemory,   ///< memory.fill's out-of-line path: the stub on the stored operands.
+        HostCall,     ///< A dispatched call's host-call path.
+        TailHostCall, ///< A dispatched tail call's host-call path, which returns the host's results.
+        TailShuffle,  ///< A tail call's move of the frame link and its arguments, in a link-only range.
+        JumpTable,    ///< A switch's jump table.
+        EntryPoll,    ///< The FunctionEntry poll's slow path, before the frame.
     };
 
     Kind kind = Kind::TrapSubject; ///< Which.
     machine::CodeLabel label {};   ///< Where it starts.
     machine::CodeLabel resume {};  ///< Where it returns to (PollSlow, HostCall).
+    /// HostCall, where the function records exception sites: the dispatched call's in-line return address,
+    /// its site, which the host path's CallHost records as its exit (P5b Decision D15).
+    std::optional<machine::CodeLabel> site {};
     /// PollSlow and EntryPoll: where an exhausted countdown enters, its borrow undone, before label.
     machine::CodeLabel exhausted {};
-    /// CopyMemory: where a range past its offset span (copyOffsetSpanOf()) enters to be checked against the
-    /// memories' bytes (copyMemorySlowPath()), and where it then returns to; none where the copy checks them
-    /// inline.
+    /// CopyMemory and FillMemory: where a range past its offset span (copyOffsetSpanOf()) enters to be
+    /// checked against the memories' bytes (copyMemorySlowPath(), fillMemorySlowPath()), and where it then
+    /// returns to; none where it checks them inline.
     std::optional<std::pair<machine::CodeLabel, machine::CodeLabel>> pastSpan {};
     uint32_t instruction = 0;                        ///< The instruction it belongs to.
     runtime::TrapCode code {};                       ///< TrapSubject: its trap.
+    runtime::PollSite pollSite {};                   ///< PollSlow: the poll's site.
     std::optional<machine::PhysicalRegister> reg {}; ///< TrapSubject: the subject; PollSlow: the countdown.
     std::optional<machine::PhysicalRegister> countdown {}; ///< TrapSubject: the countdown it stores first.
 };
+
+/// How much of a function's frame is built where code runs, which decides the frame description, and so the
+/// code range, its out-of-line paths belong to.
+enum class FramePhase : uint8_t
+{
+    /// Before the callee-saved registers are pushed: only rbp is pushed and established. The prologue's
+    /// checks, and the FunctionEntry poll's slow path and every exit from them, which finish() places in a
+    /// range of their own that says so (an exit there described by the function's frame would pop registers
+    /// never pushed).
+    PreFrame,
+    Body, ///< Once the frame is built: the body and its out-of-line paths, in the function's range.
+};
+
+/// How many FramePhase enumerators there are.
+inline constexpr auto FramePhaseCount = std::size_t { std::to_underlying(FramePhase::Body) } + 1;
+
+/// What the condition flags hold where the encoder expands a pseudo-instruction.
+enum class ConditionFlags : uint8_t
+{
+    Unknown,         ///< Nothing the expansion may use: a Branch tests its condition (test r32, r32).
+    ZeroOfCondition, ///< ZF is set iff the low 32 bits of the Branch's condition are zero: the instruction
+                     ///< just before, in the same block and without a move between, wrote that register
+                     ///< and set ZF by it (ZeroFlagWriters).
+};
+
+/// The instructions whose ZF tells whether the 32-bit result they write to their first operand, a register,
+/// is zero (Intel SDM Vol. 2: add, sub, and, or and xor set ZF by their result). A Branch on that register
+/// right after one needs no test of its own: a loop's counter (`sub esi, 1; jne`) is the case.
+inline constexpr auto ZeroFlagWriters = std::to_array<Mnemonic>({
+    Mnemonic::Add32RR, Mnemonic::Add32RM,  Mnemonic::Add32RI,  Mnemonic::Add32RI8, Mnemonic::Sub32RR,
+    Mnemonic::Sub32RM, Mnemonic::Sub32RI,  Mnemonic::Sub32RI8, Mnemonic::And32RR,  Mnemonic::And32RM,
+    Mnemonic::And32RI, Mnemonic::And32RI8, Mnemonic::Or32RR,   Mnemonic::Or32RM,   Mnemonic::Or32RI,
+    Mnemonic::Or32RI8, Mnemonic::Xor32RR,  Mnemonic::Xor32RM,  Mnemonic::Xor32RI,  Mnemonic::Xor32RI8,
+});
 
 /// What the encode-time sequences of one function share.
 class FunctionEmitter
@@ -1061,25 +1384,52 @@ class FunctionEmitter
     /// The frame.
     [[nodiscard]] machine::FrameLayout const& frame() const noexcept { return *_frame; }
 
-    /// The label of a trap site of @p code without a subject, shared within the function.
+    /// The label of a trap site of @p code without a subject, shared within the function's @p phase.
     /// @param countdown The register of the step countdown the site stores first; none when the execution
     ///        state holds it.
     [[nodiscard]] machine::CodeLabel trapSiteOf(runtime::TrapCode code,
+                                                FramePhase phase,
                                                 std::optional<machine::PhysicalRegister> countdown);
 
-    /// The label every failed stub branches to: straight to the trap exit.
-    [[nodiscard]] machine::CodeLabel pendingExit() const noexcept { return _pendingExit; }
+    /// The label every failed stub of @p phase branches to: straight to the trap exit.
+    [[nodiscard]] machine::CodeLabel pendingExit(FramePhase phase) const noexcept
+    {
+        return _pendingExits[std::to_underlying(phase)];
+    }
 
     /// Defers @p path until after the body.
     void defer(OutOfLinePath const& path) { _deferred.push_back(path); }
+
+    /// Whether the function records exception sites, so that its stub calls that may unwind record the exit
+    /// frame and take Resume (P5b Decisions D15, D17): where it has safepoints at all.
+    [[nodiscard]] bool recordsExits() const noexcept { return !_function->safepoints().empty(); }
+
+    /// The label a stub's status that may be Resume (P5b Decision D15) takes when it is not StubSucceeded, in
+    /// rax: on to the resume sequence for Resume, else to the pending exit (finish() emits it, once named).
+    [[nodiscard]] machine::CodeLabel unwoundExit();
+
+    /// Enters landing pad @p block, whose label was just bound: endbr64, then r14 from the context slot
+    /// (P5b Decision D15). Nothing for a block that is no landing pad.
+    void enterBlock(machine::BlockId block);
+
+    /// Whether @p block is a landing pad: the target of an exception edge, which the resume sequence enters
+    /// by an indirect jump.
+    [[nodiscard]] bool isLandingPad(machine::BlockId block) const noexcept
+    {
+        return _landingPads[std::to_underlying(block)] == BlockEntry::LandingPad;
+    }
 
     /// The prologue (enterFrame()).
     void prologue();
 
     /// Expands the pseudo-instruction at @p instruction, whose next block in the layout is @p next.
-    void expand(uint32_t instruction, std::optional<machine::BlockId> next);
+    /// @param flags What the condition flags hold as it starts: a Branch whose condition's zero flag they
+    ///              already hold branches on them without a test.
+    void expand(uint32_t instruction, std::optional<machine::BlockId> next, ConditionFlags flags);
 
-    /// Emits every deferred path and trap site, after the body, counting each path and jump table entry on
+    /// Emits every deferred path and trap site, after the body: the body's in the function's range, then the
+    /// pre-frame range (FramePhase::PreFrame) with the entry poll's slow path and the pre-frame exits, left
+    /// open so that what follows before the next frame lies in it. Counts each path and jump table entry on
     /// @p poll.
     /// @return Nothing; or Cancelled.
     [[nodiscard]] std::expected<void, CompileError> finish(CancellationPoll& poll);
@@ -1097,22 +1447,46 @@ class FunctionEmitter
     [[nodiscard]] std::pmr::memory_resource& memory() const noexcept { return *_memory; }
 
   private:
+    /// One shared trap site: its phase, its trap, the countdown it stores and its label.
+    struct TrapSite
+    {
+        FramePhase phase = FramePhase::Body;
+        runtime::TrapCode code {};
+        std::optional<machine::PhysicalRegister> countdown {}; ///< The countdown it stores first.
+        machine::CodeLabel label {};
+    };
+
+    /// Whether a phase's pending exit is emitted.
+    enum class PendingExit : uint8_t
+    {
+        Omitted, ///< No: nothing of the phase branches to it (a function without an entry poll's slow path).
+        Emitted, ///< Yes.
+    };
+
+    /// How control enters a block.
+    enum class BlockEntry : uint8_t
+    {
+        Direct,     ///< By branches and fall-through alone.
+        LandingPad, ///< An exception's landing pad (P5b Decision D15): by the resume sequence's jmp.
+    };
+
+    /// Emits the trap sites of @p phase and, unless @p pending omits it, its pending exit.
+    void emitExits(FramePhase phase, PendingExit pending);
+
+    /// The resume sequence, at unwoundExit() (P5b Decision D15).
+    void resumeSequence();
+
     Assembler* _assembler;
     machine::MachineFunction const* _function;
     machine::FrameLayout const* _frame;
     CallConventions _conventions;
     machine::ModuleLabels const* _labels;
     std::pmr::memory_resource* _memory;
-    /// A shared trap site: its code, the countdown it stores, its label.
-    struct SharedTrapSite
-    {
-        runtime::TrapCode code {};
-        std::optional<machine::PhysicalRegister> countdown {};
-        machine::CodeLabel label {};
-    };
-    std::pmr::vector<SharedTrapSite> _trapSites;
+    std::pmr::vector<TrapSite> _trapSites;
     std::pmr::vector<OutOfLinePath> _deferred;
-    machine::CodeLabel _pendingExit;
+    std::array<machine::CodeLabel, FramePhaseCount> _pendingExits; ///< Per FramePhase.
+    std::optional<machine::CodeLabel> _unwoundExit {};             ///< unwoundExit(), once named.
+    std::pmr::vector<BlockEntry> _landingPads;                     ///< Per block, how it is entered.
 };
 
 /// A stack allocation: the bytes taken, and the bytes the code under it touches below the new rsp before it
@@ -1123,19 +1497,34 @@ struct StackAllocation
     uint64_t below = 0; ///< The bytes touched below the allocation first, at most.
 };
 
-/// Allocates @p allocation's bytes of stack below rsp: one sub, or past ProbePageBytes a loop that moves rsp
-/// a page at a time and touches each page, top down, as Windows' guard pages require of every OS row; then
-/// the rest. When the rest and the area below it together pass a page, it touches the new rsp too, so that
-/// what is touched below the allocation first never lies past the guard page.
-/// @param counter The loop's count: a register free here, which it clobbers.
-void allocateStack(Assembler& assembler, StackAllocation allocation, Gpr counter);
+/// Allocates @p allocation's bytes of stack below rsp in one instruction that moves rsp: one sub (through
+/// @p counter past INT32_MAX), after, past ProbePageBytes, a loop that walks @p cursor down from rsp a page
+/// at a time and touches each page, top down, as Windows' guard pages require of every OS row. rsp moves
+/// once, so an unwinder stopped anywhere in the loop finds it where the instructions before left it (one
+/// record describes the whole allocation). When the rest past the loop's pages and the area below it together
+/// pass a page, it touches the new rsp too, so that what is touched below the allocation first never lies
+/// past the guard page.
+/// @param counter The loop's count, and the size past INT32_MAX: a register free here, which it clobbers.
+/// @param cursor The page the loop touches: another register free here, which it clobbers.
+void allocateStack(Assembler& assembler, StackAllocation allocation, Gpr counter, Gpr cursor);
 
-/// The prologue: push rbp and mov rbp, rsp; the entry's steps the Entry pseudo-instruction asks for, in the
-/// reference's order (the FunctionEntry poll, the call depth, the stack values); the native stack check
-/// `rsp − (frameBytes + StubReserveBytes)` against ExecutionState::nativeStackLimit, trapping
-/// CallStackExhausted, before the frame is allocated; then
-/// the frame (one sub, or a probe loop a page at a time when it exceeds ProbePageBytes); then the
-/// callee-saved registers saved at the top of it.
+/// Releases the @p allocated bytes a frame's prologue allocated below its pushes, rsp at the bottom of the
+/// frame's body: `add rsp, allocated`, nothing where it allocated none; the first instruction of the
+/// canonical epilogue, the pops after it. rsp goes back from itself, not from the frame pointer: an rsp
+/// written from rbp just before the pops and the ret that read through it cost a call-bound guest up to 15 %
+/// on Zen 5 (#248). Only an allocation no imm32 holds goes back from the frame pointer, by `lea rsp, [rbp −
+/// framePointerAbove]`.
+/// @param framePointerAbove The bytes from the pushes' bottom up to the frame pointer.
+void releaseStack(Assembler& assembler, uint64_t allocated, int64_t framePointerAbove);
+
+/// The prologue, one shape for every host ABI (P7 Task 4: one Windows' unwind codes can describe): push rbp
+/// and mov rbp, rsp; the entry's steps the Entry pseudo-instruction asks for, in the reference's order (the
+/// FunctionEntry poll, the call depth, the stack values); the native stack check
+/// `rsp − frameBytes` against ExecutionState::nativeStackFloor (the limit with StubReserveBytes folded in),
+/// trapping CallStackExhausted from the pre-frame range (FramePhase::PreFrame), before anything else is
+/// pushed; then the callee-saved registers pushed below the frame pointer (the slots the top of the frame
+/// body); then the rest of the frame (allocateStack()). Every instruction that builds the frame is recorded
+/// (CodeBuffer::recordUnwind()).
 void enterFrame(FunctionEmitter& emitter);
 
 /// The stack a function's entry takes before its frame is allocated, at most: what its caller pushed (the
@@ -1145,7 +1534,8 @@ void enterFrame(FunctionEmitter& emitter);
 [[nodiscard]] uint64_t entryPathBytes(CallConventions const& conventions, std::pmr::memory_resource& memory);
 
 /// The registers a poll's slow path keeps around its host call: every allocatable register the host
-/// convention clobbers that the Safepoint convention preserves (all but PollScratch), General then Float.
+/// convention clobbers that the Safepoint convention preserves (all but PollScratch), General then Float
+/// (the Float ones of @p conventions' floats).
 /// @param conventions The function's conventions.
 /// @param memory What the list allocates from.
 /// @return The registers.
@@ -1164,41 +1554,333 @@ void enterFrame(FunctionEmitter& emitter);
 /// stack painting.
 inline constexpr auto StubStackBudgetBytes = machine::stubStackBudgetBytes(machine::Architecture::X64);
 
-/// The FunctionEntry poll's slow path, before the frame: every argument register of the internal convention
-/// kept on the reserve, callStubNow(PollSlow), a failed status to the trap exit, the arguments restored, back
-/// to the prologue.
+/// The FunctionEntry poll's slow path, before the frame, in the pre-frame range: every argument register of
+/// the internal convention kept on the reserve, callStubNow(PollSlow), a failed status to the trap exit
+/// through the pre-frame pending exit, the arguments restored, back to the prologue.
 void entrySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path);
 
-/// The epilogue: the callee-saved registers restored, mov rsp, rbp, pop rbp, ret.
-void leaveFrame(FunctionEmitter& emitter);
+/// The epilogue, the canonical one an unwinder recognizes and the only way out of a body: add rsp, k back to
+/// the n pushes over the k bytes the prologue allocated below them (nothing where it allocated none; lea rsp,
+/// [rbp − 8n] where k needs more than an imm32), the pops in reverse, pop rbp, ret.
+/// @param popped The function's own stack-argument bytes, which `ret imm16` pops (P5b Decision D7).
+void leaveFrame(FunctionEmitter& emitter, uint32_t popped);
 
-/// The poll fast path (P5 Decision "Poll fast path"): load the interrupt flag's address, cmp byte [flag], 0,
-/// jne slow, test steps, steps, je slow, dec steps; the slow path (pollSlowPath()) out of line.
-/// @param steps The countdown's register; none for pollStored, whose countdown is in the execution state.
-void poll(FunctionEmitter& emitter, uint32_t instruction, std::optional<machine::PhysicalRegister> steps);
+/// A tail call (TailCallDirect or TailCallDispatched at @p instruction; P5b Decision D7): through a row, the
+/// host check first (a host row's path out of line, which calls it and returns its results) and r14 from the
+/// row; then the callee-saved registers restored from their slots (mov, never pop). A call that keeps its
+/// stack-argument area moves its stack arguments above the frame link and leaves by the canonical epilogue's
+/// jumping form, `lea rsp, [rbp]; pop rbp`, then `jmp rel32` or `rex.w jmp r11`. One that resizes the area
+/// jumps to its shuffle out of line (tailShufflePath()). Nothing is written below rsp.
+void tailCall(FunctionEmitter& emitter, uint32_t instruction);
+
+/// A resizing tail call's shuffle, in its function's link-only range: the frame link (the saved rbp and the
+/// return address) copied up or down by the areas' difference, a multiple of 16, and rbp switched to it; the
+/// stack arguments moved above it; the canonical epilogue's jumping form. The outgoing area the selection
+/// reserved (twice the callee's area) keeps the moved link clear of the arguments still to move.
+void tailShufflePath(FunctionEmitter& emitter, OutOfLinePath const& path);
+
+/// A Pseudo::Poll's registers: its countdown, decremented in place, and the interrupt flag's address; a
+/// Pseudo::PollCountdown's countdown alone, which tests no flag.
+struct PollRegisters
+{
+    machine::PhysicalRegister steps; ///< The countdown.
+    /// The interrupt flag's address (intermediate::Operation::InterruptFlagAddress); none for a
+    /// PollCountdown.
+    std::optional<machine::PhysicalRegister> flag;
+};
+
+/// The poll fast path (P5 Decision "Poll fast path"): cmp byte [flag], 0, jne slow, then the countdown
+/// decremented and tested; the slow path (pollSlowPath()) out of line. pollStored loads the flag's address
+/// into rax first, and charges the countdown the execution state holds.
+/// @param registers The countdown's and the flag address's registers; none for pollStored.
+void poll(FunctionEmitter& emitter, uint32_t instruction, std::optional<PollRegisters> registers);
 
 /// A poll's slow path: the countdown stored, callStub(PollSlow) with the poll site, a failed status to the
 /// trap exit, the countdown reloaded, back to the fast path's end.
 void pollSlowPath(FunctionEmitter& emitter, OutOfLinePath const& path);
 
-/// memory.copy of operands below 2^32 (Pseudo::CopyMemory): its count of 1 to BulkPollBytes bytes, no
-/// interrupt raised, both ranges within their memories, then its granule's step taken from the stored
-/// countdown, and the copy through ExecutionState::copyBytes; the same checks in the same order as the
-/// MemoryCopy stub's one-granule path, which every copy that fails one of them takes out of line
-/// (copyMemorySlowPath()). Under SpectreGuard::Enabled a mispredicted range check copies no bytes: the count
-/// is clamped to 0. Where the memories' declared minimum has an offset span (copyOffsetSpanOf()), both ends
-/// are first tested against it through their bitwise or: a copy within it reads no bound and, under the
-/// guard, masks its offsets and count instead of clamping (no mask changes them, and a mispredicted test
-/// copies within the minimum), so neither its branch nor the count the copy reads waits on its ends or a
-/// load; a copy past the span is checked against the memories' bytes out of line.
+/// memory.copy of operands below 2^32 (Pseudo::CopyMemory, Pseudo::SharedCopyMemory): its count of 1 to
+/// BulkPollBytes bytes, no interrupt raised, both ranges within their memories, then its granule's step taken
+/// from the stored countdown, and the copy through ExecutionState::copyBytes, or a shared one's by rep movsb
+/// (through ExecutionState::sharedCopyBytes, the vector kernel, where the destination starts within the
+/// source, which must copy from the end down); the same checks in
+/// the same order as the MemoryCopy stub's one-granule path, which every copy that fails one of them takes
+/// out of line (copyMemorySlowPath()). Under SpectreGuard::Enabled a mispredicted range check copies no
+/// bytes: the count is clamped to 0. Where the memories' declared minimum has an offset span
+/// (copyOffsetSpanOf()), both ends are first tested against it through their bitwise or: a copy within it
+/// reads no bound and, under the guard, masks its offsets and count instead of clamping (no mask changes
+/// them, and a mispredicted test copies within the minimum), so neither its branch nor the count the copy
+/// reads waits on its ends or a load; a copy past the span is checked against the memories' bytes out of
+/// line.
 void copyMemory(FunctionEmitter& emitter, uint32_t instruction);
 
 /// memory.copy's out-of-line paths: the ranges of a copy past its offset span checked against
 /// their bytes and back to the fast path (where it has that tier); then the borrow of an exhausted countdown
 /// undone, the stub's operands stored
-/// in ExecutionState::stubOperands, ExecutionState::copyStored called, a failed status to the trap exit,
-/// back to the fast path's end.
+/// in ExecutionState::stubOperands, ExecutionState::copyStored (sharedCopyStored for a shared copy) called, a
+/// failed status to the trap exit, back to the fast path's end.
 void copyMemorySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path);
+
+/// memory.fill of operands below 2^32 (Pseudo::FillMemory, Pseudo::SharedFillMemory), as copyMemory(): its
+/// count of 1 to BulkPollBytes bytes, no interrupt raised, its range within its memory (or both its ends
+/// below its offset span, masked under the guard), then its granule's step taken from the stored countdown,
+/// and the fill through ExecutionState::fillBytes (sharedFillBytes for a shared memory: the fill kernel),
+/// the byte zero-extended; the same checks in the same order as the MemoryFill stub's one-granule path,
+/// which every fill that fails one of them takes out of line (fillMemorySlowPath()). Under
+/// SpectreGuard::Enabled a mispredicted range check fills no bytes: the count is clamped to 0.
+void fillMemory(FunctionEmitter& emitter, uint32_t instruction);
+
+/// memory.fill's out-of-line paths, as copyMemorySlowPath(): the range of a fill past its offset span checked
+/// against the memory's bytes and back to the fast path; then the borrow of an exhausted countdown undone,
+/// the stub's operands stored in ExecutionState::stubOperands, ExecutionState::fillStored (sharedFillStored
+/// for a shared memory) called, a failed status to the trap exit, back to the fast path's end.
+void fillMemorySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path);
+
+// Atomics of a shared memory (the threads proposal, D3: the C++11 sequentially consistent mapping;
+// LoweringAtomics.cpp). A load is a plain mov or movzx (selection's Load emitter), a store an xchg, an add a
+// lock xadd, a sub a lock xadd of the negated operand, an exchange an xchg, a compare-exchange a lock cmpxchg
+// with the expected value in rax, and an and, or or xor a lock cmpxchg loop (Pseudo::AtomicLoop). Where
+// nothing reads its result, an add, sub, and, or or xor is that one instruction under lock in memory, of a
+// register or of a constant that fits a sign-extended imm8. atomic.fence is mfence. An unshared memory's
+// read-modify-write is a plain load, operation and store (translation's binary::UnsharedLowering::Plain),
+// which selection folds into the same instruction without the lock (StoredReadModifyWrite).
+
+/// Whether a read-modify-write in memory takes the lock prefix.
+enum class Locking : uint8_t
+{
+    Plain,  ///< No lock: an unshared memory's, which no other agent observes.
+    Locked, ///< lock: a shared memory's atomic.
+};
+
+/// What a read-modify-write in memory reads besides the memory.
+enum class InMemoryOperand : uint8_t
+{
+    Register,  ///< A register of the access's width.
+    Immediate, ///< A sign-extended imm8 (inMemoryImmediateOf()).
+};
+
+/// How an atomic read-modify-write lowers.
+enum class AtomicLowering : uint8_t
+{
+    ExchangeAdd,         ///< lock xadd of a copy of the operand.
+    NegatedExchangeAdd,  ///< neg of a copy of the operand, then lock xadd: a sub.
+    Exchange,            ///< xchg of a copy of the operand.
+    CompareExchangeLoop, ///< The operation in a lock cmpxchg loop (Pseudo::AtomicLoop).
+};
+
+/// One atomic read-modify-write's lowering.
+struct AtomicReadModifyWriteRow
+{
+    binary::AtomicOperation operation; ///< The read-modify-write.
+    AtomicLowering lowering;           ///< How it lowers.
+    Mnemonic loop32 = Mnemonic::Ud2;   ///< A loop's operation on a 1-, 2- or 4-byte access; Ud2 for none.
+    Mnemonic loop64 = Mnemonic::Ud2;   ///< A loop's operation on an 8-byte access; Ud2 for none.
+    /// Its lock form in memory by access width (AtomicWidthTable's order), for when nothing reads its result;
+    /// Ud2 for none.
+    std::array<Mnemonic, 4> unused { Mnemonic::Ud2, Mnemonic::Ud2, Mnemonic::Ud2, Mnemonic::Ud2 };
+    /// The same of a constant, its imm8 sign-extended to the width (inMemoryImmediateOf()); Ud2 for none.
+    std::array<Mnemonic, 4> unusedImmediate { Mnemonic::Ud2, Mnemonic::Ud2, Mnemonic::Ud2, Mnemonic::Ud2 };
+    /// The unused column's forms without the lock, for an unshared memory (Locking::Plain); Ud2 for none.
+    std::array<Mnemonic, 4> plain { Mnemonic::Ud2, Mnemonic::Ud2, Mnemonic::Ud2, Mnemonic::Ud2 };
+    /// The unusedImmediate column's forms without the lock; Ud2 for none.
+    std::array<Mnemonic, 4> plainImmediate { Mnemonic::Ud2, Mnemonic::Ud2, Mnemonic::Ud2, Mnemonic::Ud2 };
+};
+
+/// Every read-modify-write, in binary::AtomicOperation order from Add.
+inline constexpr auto AtomicReadModifyWriteTable = std::to_array<AtomicReadModifyWriteRow>({
+    { .operation = binary::AtomicOperation::Add,
+      .lowering = AtomicLowering::ExchangeAdd,
+      .unused = { Mnemonic::LockAdd8MR, Mnemonic::LockAdd16MR, Mnemonic::LockAdd32MR, Mnemonic::LockAdd64MR },
+      .unusedImmediate = { Mnemonic::LockAdd8MI,
+                           Mnemonic::LockAdd16MI8,
+                           Mnemonic::LockAdd32MI8,
+                           Mnemonic::LockAdd64MI8 },
+      .plain = { Mnemonic::Add8MR, Mnemonic::Add16MR, Mnemonic::Add32MR, Mnemonic::Add64MR },
+      .plainImmediate = { Mnemonic::Add8MI, Mnemonic::Add16MI8, Mnemonic::Add32MI8, Mnemonic::Add64MI8 } },
+    { .operation = binary::AtomicOperation::Sub,
+      .lowering = AtomicLowering::NegatedExchangeAdd,
+      .unused = { Mnemonic::LockSub8MR, Mnemonic::LockSub16MR, Mnemonic::LockSub32MR, Mnemonic::LockSub64MR },
+      .unusedImmediate = { Mnemonic::LockSub8MI,
+                           Mnemonic::LockSub16MI8,
+                           Mnemonic::LockSub32MI8,
+                           Mnemonic::LockSub64MI8 },
+      .plain = { Mnemonic::Sub8MR, Mnemonic::Sub16MR, Mnemonic::Sub32MR, Mnemonic::Sub64MR },
+      .plainImmediate = { Mnemonic::Sub8MI, Mnemonic::Sub16MI8, Mnemonic::Sub32MI8, Mnemonic::Sub64MI8 } },
+    { .operation = binary::AtomicOperation::And,
+      .lowering = AtomicLowering::CompareExchangeLoop,
+      .loop32 = Mnemonic::And32RR,
+      .loop64 = Mnemonic::And64RR,
+      .unused = { Mnemonic::LockAnd8MR, Mnemonic::LockAnd16MR, Mnemonic::LockAnd32MR, Mnemonic::LockAnd64MR },
+      .unusedImmediate = { Mnemonic::LockAnd8MI,
+                           Mnemonic::LockAnd16MI8,
+                           Mnemonic::LockAnd32MI8,
+                           Mnemonic::LockAnd64MI8 },
+      .plain = { Mnemonic::And8MR, Mnemonic::And16MR, Mnemonic::And32MR, Mnemonic::And64MR },
+      .plainImmediate = { Mnemonic::And8MI, Mnemonic::And16MI8, Mnemonic::And32MI8, Mnemonic::And64MI8 } },
+    { .operation = binary::AtomicOperation::Or,
+      .lowering = AtomicLowering::CompareExchangeLoop,
+      .loop32 = Mnemonic::Or32RR,
+      .loop64 = Mnemonic::Or64RR,
+      .unused = { Mnemonic::LockOr8MR, Mnemonic::LockOr16MR, Mnemonic::LockOr32MR, Mnemonic::LockOr64MR },
+      .unusedImmediate = { Mnemonic::LockOr8MI,
+                           Mnemonic::LockOr16MI8,
+                           Mnemonic::LockOr32MI8,
+                           Mnemonic::LockOr64MI8 },
+      .plain = { Mnemonic::Or8MR, Mnemonic::Or16MR, Mnemonic::Or32MR, Mnemonic::Or64MR },
+      .plainImmediate = { Mnemonic::Or8MI, Mnemonic::Or16MI8, Mnemonic::Or32MI8, Mnemonic::Or64MI8 } },
+    { .operation = binary::AtomicOperation::Xor,
+      .lowering = AtomicLowering::CompareExchangeLoop,
+      .loop32 = Mnemonic::Xor32RR,
+      .loop64 = Mnemonic::Xor64RR,
+      .unused = { Mnemonic::LockXor8MR, Mnemonic::LockXor16MR, Mnemonic::LockXor32MR, Mnemonic::LockXor64MR },
+      .unusedImmediate = { Mnemonic::LockXor8MI,
+                           Mnemonic::LockXor16MI8,
+                           Mnemonic::LockXor32MI8,
+                           Mnemonic::LockXor64MI8 },
+      .plain = { Mnemonic::Xor8MR, Mnemonic::Xor16MR, Mnemonic::Xor32MR, Mnemonic::Xor64MR },
+      .plainImmediate = { Mnemonic::Xor8MI, Mnemonic::Xor16MI8, Mnemonic::Xor32MI8, Mnemonic::Xor64MI8 } },
+    { .operation = binary::AtomicOperation::Exchange, .lowering = AtomicLowering::Exchange },
+});
+
+static_assert(
+    [] {
+        auto expected = std::to_underlying(binary::AtomicOperation::Add);
+        for (auto const& row: AtomicReadModifyWriteTable)
+            if (std::to_underlying(row.operation) != expected++)
+                return false;
+        return expected == std::to_underlying(binary::AtomicOperation::Exchange) + 1;
+    }(),
+    "AtomicReadModifyWriteTable must hold one row per read-modify-write, in AtomicOperation order from Add");
+
+/// The row of read-modify-write @p operation (Require: one of Add to Exchange).
+[[nodiscard]] AtomicReadModifyWriteRow const& atomicReadModifyWriteRowOf(
+    binary::AtomicOperation operation) noexcept;
+
+/// The forms of an atomic access of one width.
+struct AtomicWidthRow
+{
+    uint8_t size;             ///< The bytes it accesses.
+    Mnemonic load;            ///< The zero-extending load: a loop's first read.
+    Mnemonic exchange;        ///< xchg.
+    Mnemonic exchangeAdd;     ///< lock xadd.
+    Mnemonic compareExchange; ///< lock cmpxchg.
+    /// What wraps a value to the width, zero-extended: movzx of a narrow one, mov r32 or mov r64. What a
+    /// compare-exchange's expected value goes through, and what a narrow xadd's or xchg's result does, whose
+    /// write left the register's upper bytes as the operand had them.
+    Mnemonic wrap;
+};
+
+/// Every atomic access width, narrowest first: index std::countr_zero(size).
+inline constexpr auto AtomicWidthTable = std::to_array<AtomicWidthRow>({
+    { 1,
+      Mnemonic::Movzx32M8,
+      Mnemonic::Xchg8MR,
+      Mnemonic::Xadd8MR,
+      Mnemonic::Cmpxchg8MR,
+      Mnemonic::Movzx32R8 },
+    { 2,
+      Mnemonic::Movzx32M16,
+      Mnemonic::Xchg16MR,
+      Mnemonic::Xadd16MR,
+      Mnemonic::Cmpxchg16MR,
+      Mnemonic::Movzx32R16 },
+    { 4,
+      Mnemonic::Mov32RM,
+      Mnemonic::Xchg32MR,
+      Mnemonic::Xadd32MR,
+      Mnemonic::Cmpxchg32MR,
+      Mnemonic::Mov32RR },
+    { 8,
+      Mnemonic::Mov64RM,
+      Mnemonic::Xchg64MR,
+      Mnemonic::Xadd64MR,
+      Mnemonic::Cmpxchg64MR,
+      Mnemonic::Mov64RR },
+});
+
+static_assert(std::ranges::all_of(std::views::iota(std::size_t { 0 }, AtomicWidthTable.size()),
+                                  [](std::size_t index) {
+                                      return AtomicWidthTable[index].size == std::size_t { 1 } << index;
+                                  }),
+              "AtomicWidthTable must hold the widths 1, 2, 4 and 8, at index log2(size)");
+
+/// The forms of an access of @p size bytes (Require: 1, 2, 4 or 8).
+[[nodiscard]] AtomicWidthRow const& atomicWidthOf(uint64_t size) noexcept;
+
+/// checkAlignment: a trap of UnalignedAtomic unless @p index + @p offset is a multiple of @p span, the
+/// access's width; test of the index's low bits, or of a lea of them and the offset's, then TrapIf. A span
+/// of 1 checks nothing.
+/// @param index The access's index, I32 or I64: only its low bits are read.
+void checkAlignment(Writer const& writer, machine::VirtualRegister index, uint64_t offset, uint64_t span);
+
+/// An atomic store (D3): xchg of a copy of @p value into @p access, whose implicit lock orders it.
+/// @param access The access's memory operand.
+/// @param size The bytes it writes.
+void atomicStore(Writer const& writer,
+                 machine::MachineOperand const& access,
+                 machine::VirtualRegister value,
+                 uint64_t size);
+
+/// An atomic read-modify-write @p operation of @p size bytes at @p access with @p value, by its
+/// AtomicReadModifyWriteTable row: what the bytes held, zero-extended, in a new register.
+[[nodiscard]] machine::VirtualRegister atomicReadModifyWrite(Writer const& writer,
+                                                             machine::MachineOperand const& access,
+                                                             machine::VirtualRegister value,
+                                                             binary::AtomicOperation operation,
+                                                             uint64_t size);
+
+/// The form in memory of read-modify-write @p operation (AtomicReadModifyWriteRow's unused, unusedImmediate,
+/// plain or plainImmediate column).
+/// @param operation The read-modify-write: one of Add to Exchange.
+/// @param locking Whether it takes the lock prefix.
+/// @param operand What it reads besides the memory.
+/// @param size The access's bytes: 1, 2, 4 or 8.
+/// @return The form; Ud2 where there is none.
+[[nodiscard]] Mnemonic inMemoryFormOf(binary::AtomicOperation operation,
+                                      Locking locking,
+                                      InMemoryOperand operand,
+                                      uint64_t size) noexcept;
+
+/// An add, sub, and, or or xor in memory whose result nothing reads, of a register (inMemoryFormOf(),
+/// Require: it has one): an atomic's lock form, or an unshared memory's load, operation and store folded.
+void readModifyWriteInMemory(Writer const& writer,
+                             machine::MachineOperand const& access,
+                             machine::VirtualRegister value,
+                             binary::AtomicOperation operation,
+                             uint64_t size,
+                             Locking locking);
+
+/// The imm8 that stands for the constant @p value in an access of @p size bytes: its low byte for a byte
+/// access, whose imm8 is the whole operand; for a wider one the value wrapped to the width, where
+/// sign-extending a byte gives it back.
+/// @param value The operand's bits, as its IR constant holds them.
+/// @param size The access's bytes: 1, 2, 4 or 8.
+/// @return The imm8, sign-extended; none where the value needs more.
+[[nodiscard]] std::optional<int64_t> inMemoryImmediateOf(uint64_t value, uint64_t size) noexcept;
+
+/// readModifyWriteInMemory() of a constant, as an imm8.
+/// @param operand The imm8, inMemoryImmediateOf()'s.
+void readModifyWriteInMemoryImmediate(Writer const& writer,
+                                      machine::MachineOperand const& access,
+                                      int64_t operand,
+                                      binary::AtomicOperation operation,
+                                      uint64_t size,
+                                      Locking locking);
+
+/// An atomic compare-exchange of @p size bytes at @p access: lock cmpxchg of @p replacement with @p expected
+/// wrapped to the width into rax (Review Focus 4), which then holds what the bytes held, zero-extended: the
+/// result, moved out of rax into a new register.
+[[nodiscard]] machine::VirtualRegister atomicCompareExchange(Writer const& writer,
+                                                             machine::MachineOperand const& access,
+                                                             machine::VirtualRegister expected,
+                                                             machine::VirtualRegister replacement,
+                                                             uint64_t size);
+
+/// Pseudo::AtomicLoop: the operation of its AtomicReadModifyWriteRow on a copy of what rax holds and the
+/// operand, then lock cmpxchg of the copy, again while another agent wrote the bytes since rax was read (the
+/// cmpxchg reloaded rax then). One pseudo-instruction, so that nothing is spilled or reloaded within the
+/// loop.
+void atomicLoop(FunctionEmitter& emitter, uint32_t instruction);
 
 /// A trap site: the step countdown stored when the site names it, PendingAbrupt's kind, code and subject
 /// presence written in one store, the subject's bits when it has one, then a jump to the trap exit. A site
@@ -1222,6 +1904,30 @@ enum class SwitchGuard : uint8_t
 /// table (one TableEntry32 per entry) deferred after the body.
 void switchTable(FunctionEmitter& emitter, uint32_t instruction);
 
+/// Records the return address of the Wasm call just emitted, instruction @p instruction's, where the function
+/// has safepoints (machine::CodeBuffer::recordReturnAddress(), P5b Decision D16).
+void recordReturnAddress(FunctionEmitter& emitter, uint32_t instruction);
+
+/// The register a host-call path passes a typed leaf host adapter the row's runtime::TypedHostRecord in, and
+/// gets its machine::HostAdapterStatus back in: no argument's of the internal convention.
+inline constexpr auto HostAdapterRecord = Gpr::R11;
+
+using machine::HostAdapterStatus;
+
+/// Emits the typed leaf host adapter of @p parameters to @p results at @p entry
+/// (docs/design/typed-host-functions.md): called from a host-call path, the row in r10 and its record in
+/// HostAdapterRecord, it checks the host frame's stack values and polls at FunctionEntry, calls the record's
+/// thunk with the arguments as its words under the host convention of @p conventions, polls at HostReturn,
+/// and places a single result in its register (several, or a V128, the thunk left in the host scratch),
+/// returning its HostAdapterStatus in HostAdapterRecord.
+void emitHostAdapter(Assembler& assembler,
+                     machine::CodeBuffer& buffer,
+                     CallConventions const& conventions,
+                     std::span<intermediate::Type const> parameters,
+                     std::span<intermediate::Type const> results,
+                     machine::CodeLabel entry,
+                     std::pmr::memory_resource& memory);
+
 /// A dispatched call: the row's code null takes the host-call path (hostCallPath()) out of line; else r14
 /// from the row's context and a call of its code.
 void callDispatched(FunctionEmitter& emitter, uint32_t instruction);
@@ -1231,16 +1937,25 @@ void callDispatched(FunctionEmitter& emitter, uint32_t instruction);
 /// read back into their registers or the result area, back to after the call.
 void hostCallPath(FunctionEmitter& emitter, OutOfLinePath const& path);
 
+/// A dispatched tail call's host-call path (a host row): hostCallPath()'s marshalling and CallHost, the
+/// forwarded result pointer kept in the outgoing area across it, the results to the internal result
+/// registers and through that pointer, then the function's epilogue: the frame was released before the
+/// call, as the reference's tailCall releases it (P5b Decision D7).
+void tailHostCallPath(FunctionEmitter& emitter, OutOfLinePath const& path);
+
 /// Encodes @p function, allocated, with @p frame into @p buffer: what X64Target::encode() runs. The blocks
 /// in linearize()'s layout, a jump to the next block left out; before each instruction the moves the
 /// allocator inserted (a slot-to-slot one as push and pop of the memory operands); each pseudo-instruction
 /// expanded; the out-of-line paths after the body.
+/// @param encoding How its XMM instructions are encoded: VEX for a target with AVX (vectorEncodingFor()),
+///        the allocator's moves, spills and reloads among them (D10).
 /// @param trace Where each emitted row is recorded, for the shape tests; null for none.
 /// @return Nothing; or InternalVerificationFailed (pass "encoder") for an instruction no row encodes.
 [[nodiscard]] std::expected<void, CompileError> encodeFunction(
     machine::MachineFunction const& function,
     machine::FrameLayout const& frame,
     CallConventions const& conventions,
+    VectorEncoding encoding,
     machine::ModuleLabels const& labels,
     machine::CodeBuffer& buffer,
     intermediate::IInterruption const& interruption,

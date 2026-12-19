@@ -1,20 +1,39 @@
 # Conformance
 
-Isoline implements the WebAssembly core language of the 3.0 release, plus three proposals beyond 3.0;
-of garbage collection it decodes, validates and reads the text of everything, while executing it is
-pending (below). This page pins, for each feature, the proposal and specification revision it follows
-and the spec test suite that proves it. The suites are imported by `scripts/import-spec-tests.py` into
+Isoline implements the WebAssembly core language of the 3.0 release, plus four proposals beyond 3.0: wide
+arithmetic, custom page sizes, the compact import section and threads, which every engine runs, the compiled one
+included; of garbage collection it decodes, validates and reads the text of everything, while executing it is
+pending (below). This page pins, for each feature, the proposal and specification revision it follows and the
+spec test suite that proves it. The suites are imported by `scripts/import-spec-tests.py` into
 `tests/spec/<source>/<path>/` and run by CTest (label `spec`), one test per file and engine;
 `tests/spec/files.txt` names every imported file and pins its skip and pending counts.
 
 ## The runner
 
-Every file is imported natively: the `.wast` script verbatim, and an oracle manifest beside it.
+Every file is imported natively: the `.wast` script verbatim (or the commands
+`tests/spec/selections.txt` selects of it, below), and an oracle manifest beside it.
 `isoline_spec_runner` reads the script itself with Isoline's text format (`tests/spec/WastReader.cpp`,
 on the reader's S-expression tree), compiles every module given as text, `quote` included, with
-`text::compileText`, and runs each command against the decoder, the validator and the reference
-interpreter, as the spec interpreter runs a `.wast` file. Nothing in the run needs `wasm-tools` or the
-network.
+`text::compileText`, and runs each command against the decoder, the validator and an engine
+(`tests/spec/ScriptRunner.cpp`), as the spec interpreter runs a `.wast` file. Nothing in the run needs
+`wasm-tools` or the network.
+
+The threads proposal's script commands run as its interpreter runs them. `(thread $T (shared (module
+$M))… <command>…)` runs its commands as another agent, on a thread and a store of its own: it sees the
+`spectest` module and the modules it shares, by name, and no other module, definition or registration of
+the script, nor the script any of its own. A shared module's exports must all be shared memories ("module
+M is not sharable" otherwise). `(wait $T)` joins the thread within a deadline (30 s): one still running then
+is interrupted, so that its guest code traps, and fails the wait, so a script never hangs. A script is read
+as one sequence, a thread's commands right after it, nested threads' included, so that a command's
+ordinal is its index in `wasm-tools json-from-wast`'s commands flattened in pre-order.
+
+A script that starts threads then runs again under 64 seeds (`isoline_spec_runner --seeds 64`, the threads
+suite's count), its threads interleaved by the deterministic scheduler (`tests/threads/InterleavingScheduler.hpp`):
+each run of consecutive `thread` commands is one batch of agents, serialized through one baton and switched
+only at Wasm-level schedule points (function entries, loop back-edges, atomics, waits) by a PRNG of the seed,
+with a virtual clock for wait timeouts. Every command must pass under every seed, so each litmus `either` set
+holds under those schedules too; a batch whose agents all wait where nobody notifies is a deadlock, reported
+with its seed rather than waited out.
 
 The manifest, `<name>.oracle`, is keyed by command ordinal, the index of the command in
 `wasm-tools json-from-wast`'s output, not by line: its first line counts the script's commands,
@@ -25,9 +44,13 @@ command runs, rather than checking one command against another's binary. The kin
 
 - `wasm`: the oracle's binary, `<name>.<ordinal>.wasm`, of a command whose module is given as text. A
   module given as bytes (`module binary`) has none: the runner takes its bytes from the script.
-- `skip`: a command that is never compiled nor run, with its reason. The core suites have none: the
-  importer checks the module of every command against the oracle (below) and fails on a disagreement.
-  Each file pins its count, 0, in `tests/spec/files.txt`, which CTest passes the runner.
+- `skip`: a command that is never compiled nor run, with its reason. Only the unrunnable proposals (below)
+  write them, and none is today: the importer checks the module of every command against the oracle (below)
+  and fails on a disagreement, so nothing is cut. Each file pins its count, 0 today, in `tests/spec/files.txt`,
+  which CTest passes the runner.
+- `unrunnable`: a module of an unrunnable proposal (below), loaded only, with its reason: its parity is
+  checked, it is decoded and typed, and validation must refuse it as an unsupported proposal after typing.
+  It is never instantiated.
 - `message` and `parity`: the divergences `tests/spec/divergences.txt` records (below).
 
 ### Parity
@@ -104,6 +127,25 @@ The suites are pinned in `scripts/tools.lock` as `source.<name>.repository` and
 | `wide-arithmetic` | [WebAssembly/wide-arithmetic](https://github.com/WebAssembly/wide-arithmetic) | `024d4ce1b28cee7fd006d9c5175e3b7ece52b429` |
 | `custom-page-sizes` | [WebAssembly/custom-page-sizes](https://github.com/WebAssembly/custom-page-sizes) | `61c873a1860acad2772539164f284cc5110f1b1b` |
 | `compact-imports` | [WebAssembly/compact-import-section](https://github.com/WebAssembly/compact-import-section) | `0624de829e2663da799e708444dec80337a3fe54` |
+| `threads` | [WebAssembly/threads](https://github.com/WebAssembly/threads), `main` | `cc535ada1aa21cfaa3cabf3ac73b89acef78a0a0` |
+
+The `threads` fork predates multi-memory and the rest of 3.0, so only its own files (`core/threads/*.wast`)
+are imported whole. Of the core files it forks, `binary`, `memory` and `exports` are imported in part, their
+threads cases only (`tests/spec/selections.txt`, listed below), and every other is an `exclude` row naming
+the `wasm3` file that supersedes it.
+
+**The threads suite** is 17 files: the 13 of `core/threads` (`atomic`, `wait_notify`, `thread`, `simple`,
+`nested`, `deeply_nested`, `unlinkable`, and the litmus files `LB`, `MP`, `SB` and their `_atomic` variants)
+and the threads cases of `core/binary`, `core/exports`, `core/memory` and `core/ref_null`. Every command of
+every file runs: each pins 0 skips in `tests/spec/files.txt`. CTest registers each file on the reference
+interpreter (`spec.threads.<path>`) and on the fast interpreter under each dispatch
+(`spec.interpreter.<switch|threaded|tailcall>.threads.<path>`), 68 tests, and on the compiled engine as every
+other suite is (`spec.compiled.<production|deterministic>.threads.<path>`, on guard pages of each layout and
+through sealed objects besides), 153 more; every one of them passes `--seeds 64`, so a script that starts
+threads runs on real threads and then under the scheduler (above), whose seeded runs compile the observer's
+poll sites in (P21 D10). A thread runs compiled code on a stack that holds its executor's native grant too:
+in the deterministic mode, what the default limits' deepest call needs. [threads.md](threads.md) says what the
+suite holds the engines to.
 
 Every `.wast` file of the pinned `wasm3` `test/core` and `test/custom` trees has a row in
 `tests/spec/files.txt`: a row that imports it, or an `exclude` row with its reason. Checked against a
@@ -121,7 +163,7 @@ comm -3 pinned.txt listed.txt
 ### WASI
 
 Isoline's WASI host interfaces target WASI 0.3, pinned to one tag of its WIT definitions. The core-cpp
-services that will serve them (`core::fs`, `core::net`, `core::http`, vendored from core-cpp v0.24.0)
+services that will serve them (`core::fs`, `core::net`, `core::http`, vendored from core-cpp, v0.25.1 and later)
 were mapped function by function against that tag.
 
 | Interface | Repository | Tag | Commit |
@@ -149,9 +191,9 @@ anything, as its `wast` does: a component is validated, never instantiated, and 
 The oracle is wasm-tools 1.263.0, whose component model submodule is at `1a743de6`. A command is skipped
 only for a reason of `SkipReasons` (`tests/spec/SpecCheck.hpp`), which the runner refuses any other of:
 
-- a rule of the importer's `FILE_SKIPS` skips a whole file: `async (P12)` for the async tests, `gated
-  <emoji>` for a gate Isoline refuses (🧵②, 🐘, 📝, 🔧, 🪙), `core feature cut <name>` for GC and custom
-  descriptors, `legacy text indices` for the legacy text syntax;
+- a rule of the importer's `FILE_SKIPS` skips a whole file: `gated <emoji>` for a gate Isoline refuses
+  (🧵②, 📝, 🪙), `core feature cut <name>` for GC and custom descriptors, `legacy text indices` for the
+  legacy text syntax;
 - the component cut (`component.cut.features` in `scripts/tools.lock`: the oracle's features less GC and
   the shared memories of threads, with the component model and the gates Isoline implements) changes a
   command's verdict: it is skipped for the gate or core feature that gives the suite's verdict back, as
@@ -167,8 +209,19 @@ only for a reason of `SkipReasons` (`tests/spec/SpecCheck.hpp`), which the runne
   canonical ABI does otherwise at that line;
 - and every command that uses a skipped module, for its root's reason.
 
+`task.return`'s options match its task's when the string encodings are equal and, where `task.return` names
+a memory, the memory is the lift's; one that names none matches a lift with a memory. The pin's
+`LiftOptions.equal` (definitions.py:599-601, which `canon_task_return` checks at 2296) compares the memory
+too, so it traps there; Wasmtime 51 rules as Isoline does (`concurrent.rs`, `task_return`), which its
+`cross-abi-calls` test needs: a lift with a memory returns a scalar result through a `task.return` without
+one.
+
 Two Wasmtime tests are not imported: `same-instance-call.wast` expects an entry check the pin's
 `definitions.py` does not make, and `big-strings.wast` strings past its `MAX_STRING_BYTE_LENGTH`.
+
+`waitable-set.drop` traps on a set that still has members ("cannot drop waitable set with members"), as
+the pin's `WaitableSet.drop` does (`trap_if(len(self.elems) > 0)`, definitions.py:813); Wasmtime 51
+checks only the set's waiters and drops a set with members. No suite asserts either way.
 
 <!-- component-exclusions:begin -->
 ```text
@@ -181,80 +234,14 @@ Skips by file and reason:
 
 <!-- component-skips:begin -->
 ```text
-component-model async/async-calls-sync: 3 × async (P12)
-component-model async/big-interleaving-test: 57 × async (P12)
-component-model async/builtin-trap-poisons-instance: 8 × async (P12)
-component-model async/cancel-and-exclusive-lock: 2 × async (P12)
-component-model async/cancel-delivery: 4 × async (P12)
-component-model async/cancel-not-delivered: 2 × async (P12)
-component-model async/cancel-resumed-callback-switch: 4 × async (P12)
-component-model async/cancel-stream: 15 × async (P12)
-component-model async/cancel-subtask: 4 × async (P12)
-component-model async/cancel-targeted-resume: 10 × async (P12)
-component-model async/closed-stream: 3 × async (P12)
-component-model async/cross-abi-calls: 49 × async (P12)
-component-model async/cross-task-future: 2 × async (P12)
-component-model async/deadlock: 2 × async (P12)
-component-model async/dont-block-start: 2 × async (P12)
-component-model async/drop-cross-task-borrow: 7 × async (P12)
-component-model async/drop-stream: 5 × async (P12)
-component-model async/drop-subtask: 3 × async (P12)
-component-model async/drop-waitable-set: 2 × async (P12)
-component-model async/during-sync-call-exclusive-resume: 6 × async (P12)
-component-model async/during-sync-call-may-block-if-other-ready-threads: 9 × async (P12)
-component-model async/during-sync-call-no-sibling-resume: 6 × async (P12)
-component-model async/during-sync-scheduling-candidates: 31 × async (P12)
-component-model async/empty-wait: 2 × async (P12)
-component-model async/forward: 95 × async (P12)
-component-model async/future-completion-order: 5 × async (P12)
-component-model async/futures-must-write: 14 × async (P12)
-component-model async/idle-drop: 38 × async (P12)
-component-model async/partial-stream-copies: 9 × async (P12)
-component-model async/passing-resources: 3 × async (P12)
-component-model async/reentrance: 25 × async (P12)
-component-model async/same-component-stream-future: 9 × async (P12)
-component-model async/self-switch-traps: 9 × async (P12)
-component-model async/switch-to-ready-callback: 17 × async (P12)
-component-model async/sync-barges-in: 3 × async (P12)
-component-model async/sync-streams: 2 × async (P12)
-component-model async/trap-if-block-and-sync: 48 × async (P12)
-component-model async/trap-if-done: 31 × async (P12)
-component-model async/trap-if-sync-and-waitable-set: 29 × async (P12)
-component-model async/trap-if-transfer-in-waitable-set: 5 × async (P12)
-component-model async/validate-no-async-abi-for-sync-type: 3 × async (P12)
-component-model async/validate-no-stream-char: 1 × async (P12)
-component-model async/validate-task-return: 3 × async (P12)
-component-model async/wait-during-callback: 2 × async (P12)
-component-model async/zero-length: 27 × async (P12)
-component-model binary/binary: 4 × async (P12)
 component-model binary/binary: 3 × core feature cut gc
-component-model binary/binary: 1 × gated 🔧
 component-model binary/binary: 11 × upstream nyi.txt
-component-model validation/indicies: 2 × async (P12)
-component-model validation/indicies: 1 × gated 🧵
 component-model validation/instantiation: 1 × core feature cut threads
 component-model validation/kebab: 1 × upstream nyi.txt
-component-model validation/max-value-size: 1 × async (P12)
-component-model validation/max-value-size: 7 × gated 🔧
-component-model values/post-return: 5 × async (P12)
-component-model values/post-return: 61 × upstream nyi.txt
-component-model values/variants: 5 × async (P12)
-component-wasm-tools async/abi: 2 × async (P12)
-component-wasm-tools async/async-builtins: 19 × async (P12)
-component-wasm-tools async/futures: 24 × async (P12)
-component-wasm-tools async/lift: 11 × async (P12)
-component-wasm-tools async/lower: 6 × async (P12)
-component-wasm-tools async/names: 4 × async (P12)
-component-wasm-tools async/stackful: 8 × async (P12)
-component-wasm-tools async/streams: 23 × async (P12)
-component-wasm-tools async/task-builtins: 49 × async (P12)
-component-wasm-tools async/threading: 29 × async (P12)
-component-wasm-tools async/threading-and-memory64: 7 × async (P12)
 component-wasm-tools attribute-order: 5 × gated 🔗
 component-wasm-tools canon-names: 21 × gated 🔗
 component-wasm-tools custom-descriptors: 7 × core feature cut custom-descriptors
 component-wasm-tools error-context/error-context: 9 × gated 📝
-component-wasm-tools fixed-length-lists: 7 × gated 🔧
 component-wasm-tools gc/enum-types: 2 × core feature cut gc
 component-wasm-tools gc/error-context: 2 × core feature cut gc
 component-wasm-tools gc/flag-types: 2 × core feature cut gc
@@ -271,25 +258,12 @@ component-wasm-tools gc/result-types: 6 × core feature cut gc
 component-wasm-tools gc/tuple-types: 4 × core feature cut gc
 component-wasm-tools gc/variant-types: 6 × core feature cut gc
 component-wasm-tools implements-version-suffix: 7 × gated 🔗
-component-wasm-tools indices: 2 × async (P12)
-component-wasm-tools indices: 1 × gated 🧵
 component-wasm-tools instance-type: 2 × core feature cut threads
 component-wasm-tools instantiate: 1 × core feature cut threads
 component-wasm-tools legacy-indices: 8 × legacy text indices
-component-wasm-tools map: 3 × async (P12)
 component-wasm-tools map: 1 × gated 📝
-component-wasm-tools max-value-size: 1 × async (P12)
-component-wasm-tools max-value-size: 8 × gated 🔧
-component-wasm-tools memory64/async: 8 × gated 🐘
-component-wasm-tools memory64/context: 9 × gated 🐘
-component-wasm-tools memory64/list: 1 × gated 🐘
-component-wasm-tools memory64/memory64: 1 × gated 🐘
-component-wasm-tools memory64/realloc: 3 × gated 🐘
-component-wasm-tools memory64/resources: 7 × gated 🐘
-component-wasm-tools memory64/string: 1 × gated 🐘
-component-wasm-tools memory64/waitable-set: 6 × gated 🐘
-component-wasm-tools naming: 2 × async (P12)
-component-wasm-tools naming: 22 × gated 📡
+component-wasm-tools memory64/async: 2 × gated 📝
+component-wasm-tools naming: 24 × gated 📡
 component-wasm-tools nested-names: 1 × gated 🪺
 component-wasm-tools options: 1 × core feature cut threads
 component-wasm-tools shared-everything-threads/globals: 3 × gated 🧵②
@@ -300,7 +274,6 @@ component-wasm-tools values/values: 18 × gated 🪙
 component-wasmtime core-import-func-subtype: 2 × core feature cut gc
 component-wasmtime core-type-out-of-group-deps: 3 × core feature cut gc
 component-wasmtime empty-rec-groups: 3 × core feature cut gc
-component-wasmtime resources: 4 × async (P12)
 ```
 <!-- component-skips:end -->
 
@@ -352,7 +325,7 @@ the test sets, never as bytes per input:
 | `handleCap` | 500 000 and 1 000 000 handles (the default `maxHandles`), then one more | held linearly; the one more traps `Handles` and locks the store down |
 | `reverseDrops` | 50 000 and 100 000 resources made, then dropped from the last down | held linearly; making them again reuses every slot |
 
-Three fuzz targets (`tests/fuzz/ComponentFuzzers.cmake`) check oracles on arbitrary inputs, built with
+Four fuzz targets (`tests/fuzz/ComponentFuzzers.cmake`) check oracles on arbitrary inputs, built with
 libFuzzer by the `clang-fuzz` and `clang-fuzz-asan` presets, and in every other build replaying their seeds
 and committed findings (`tests/fuzz/regressions/<target>/`) as unit tests:
 
@@ -361,13 +334,15 @@ and committed findings (`tests/fuzz/regressions/<target>/`) as unit tests:
 | `isoline_component_decode_fuzzer` | bytes, decoded under the WASI 0.3 features | the encoding of a decoded component decodes to itself (the canonical form is a fixed point); a valid one plans into one plan per component |
 | `isoline_component_lift_fuzzer` | one of eight fixed signatures, a string encoding, 16 core values and a memory | a lift charges exactly what its values hold, lowers again into a fresh memory and lifts back to equal values, and gives its charge back |
 | `isoline_component_text_fuzzer` | text, compiled with the component forms | a component it reads from text decodes under every feature and encodes back to the same bytes (a binary form compiles to its bytes as they are, as wasm-tools compiles it: the decode target covers those) |
+| `isoline_component_async_fuzzer` | one of six async scenarios (stream ping-pong, future relay, cancel race, forward chain, cooperative-thread yield, host stream with a deferred producer), its parameters and a scheduling seed | every engine returns the same values or traps with the same message, and each store gives back every live byte it charged once dropped |
 
 The decode target starts from the imported suites and `tests/component` (each directory read recursively,
 as libFuzzer reads a corpus); the text target from `tests/component` and every component form of the
 suites' scripts, one `.wat` file each, which the build writes to `<build>/tests/fuzz/seeds/component_text`
 (`isoline-component-fuzz-seeds`), since a whole script is no component text; the lift target from
-`tests/fuzz/seeds/component_lift` (`tests/fuzz/make-component-lift-seeds.py`). A campaign runs each for 10
-minutes on a `clang-fuzz-asan` tree:
+`tests/fuzz/seeds/component_lift` (`tests/fuzz/make-component-lift-seeds.py`); the async target from
+`tests/fuzz/seeds/component_async`, two per scenario (its campaign is in `tests/fuzz/README.md`). A campaign
+runs each for 10 minutes on a `clang-fuzz-asan` tree:
 
     out/clang-fuzz-asan/tests/fuzz/isoline_component_decode_fuzzer -max_total_time=600 -rss_limit_mb=2048 \
         -timeout=10 <corpus> tests/component tests/component-model tests/component-wasm-tools tests/component-wasmtime
@@ -400,42 +375,115 @@ Suite paths are relative to the source's `test/` directory.
 | Wide arithmetic | [wide-arithmetic](https://github.com/WebAssembly/wide-arithmetic) (phase 4) | the proposal at the pinned commit | `wide-arithmetic` | `core/wide-arithmetic.wast` |
 | Custom page sizes | [custom-page-sizes](https://github.com/WebAssembly/custom-page-sizes) (phase 3) | the proposal at the pinned commit | `custom-page-sizes` | `core/custom-page-sizes/*.wast` |
 | Compact import section | [compact-import-section](https://github.com/WebAssembly/compact-import-section) (phase 4) | the proposal at the pinned commit | `compact-imports` | `core/compact-import-section/*.wast` |
+| Threads (every engine) | [threads](https://github.com/WebAssembly/threads) (phase 4) | the proposal at the pinned commit | `threads` | `core/threads/*.wast`, the threads cases of `core/binary.wast`, `core/memory.wast`, `core/exports.wast`, and `core/ref_null.wast` (imported beside its 3.0 successor) |
 
 ## The compiled engine
 
-The optimising compiler (`ExecutionEngine::Compiled`, x86-64) runs the whole suite too, in both execution
-modes: CTest registers `spec.compiled.production.<source>.<path>` and `spec.compiled.deterministic.<source>.<path>`
-(labels `spec` and `compiled`) for every imported file, on hosts with a compiled backend (an
-`isolineCompiledArchitectures` row of `src/isoline/CMakeLists.txt`, `compiler::machine::targetRows()`). The
+The optimising compiler (`ExecutionEngine::Compiled`, x86-64 and arm64) runs the whole suite too, in both
+execution modes: CTest registers `spec.compiled.production.<source>.<path>` and
+`spec.compiled.deterministic.<source>.<path>` (labels `spec` and `compiled`) for every imported file, on hosts
+with a compiled backend (an `isolineCompiledArchitectures` row of `src/isoline/CMakeLists.txt`,
+`compiler::machine::targetRows()`) whose build pins the floating-point control register (not MSVC on arm64,
+whose compiled engine refuses every load: `docs/embedding.md`, *Floating point*). The
 runner drives the compiler below the API, so the compiler refuses a module by its use of a feature, not by
 the feature set it was validated with: a module it refuses `UnsupportedFeature`, and every command on it or on
 a module importing from it, is skipped with the reason `compiler: <feature> deferred to <plan>`, the plan
-being the feature's `compiler::CompilerFeatureTable` row's: P5b, or P20b for garbage collection, whose modules the
-validator refuses as pending while a function body holds a GC instruction and the compiled engine skips as
-deferred.
+being the feature's `compiler::CompilerFeatureTable` row's: P5b (none is since P5b-c's gate), or P20b for garbage
+collection, whose modules the validator refuses as pending while a function body holds a GC instruction and the
+compiled engine skips as deferred.
 `tests/spec/compiled-skips.txt` pins those skips per file beside `files.txt`'s; every other refusal, and every
-failed command, fails the file. In Deterministic mode the runner grants each outermost invocation
+failed command, fails the file. A row of it may name an architecture (`X64` or `Arm64`, as
+`compiler::machine::Architecture` spells them), and then counts on that target alone: a feature P5b stages for
+one target while the other's lowering is still open (`CompilerFeatureTable`'s `lowered` column) is skipped only on
+the other. CMake refuses an architecture it does not know at configure time (`spec-compiled-skips-*`, label
+`lint`). In Deterministic mode the runner grants each outermost invocation
 `requiredNativeStack()` of the default store limits and runs the script on a thread that holds it.
 
 **Implementation limits.** The compiled engine compiles the subset `compiler::compiledFeatures()` names: every
-feature of the table above but 128-bit SIMD, relaxed SIMD, tail calls, typed function references, exception
-handling and wide arithmetic, which roadmap row P5b completes. An embedder's `api::Engine` of the compiled
-engine is constructed with features within that subset (checked), so it decodes and validates exactly the
-modules the other engines do with those features. Its own caps are `compiler::CompileLimits`, each refused with
+feature of the table above but garbage collection, as roadmap row P5b completed it (tail calls, typed function
+references and wide arithmetic are compiled since P5b-a's gate, Task 9, exception handling since P5b-b's, Task 17, and
+128-bit SIMD and relaxed SIMD since P5b-c's, Task 28). Every row of `compiler::CompilerFeatureTable` but garbage
+collection's (`Deferred`, P20b) is `Compiled`, so the compiled engine deviates from the interpreters in GC alone:
+`tests/spec/compiled-skips.txt` holds only the rows of the files whose modules use GC, and threads, compiled since
+P21b, runs its suite on compiled code as every other source does. An embedder's `api::Engine` of the compiled
+engine is constructed with features within that subset or a `Deferred` row's (`compiler::admittedFeatures()`,
+checked), so it decodes and validates exactly the modules the other engines do with those features, and refuses a
+module that uses garbage collection by use (`CompileRefused`, `UnsupportedFeature`); its identity names the
+compiled part alone, so the modules that need GC's validation rules only (a constant expression reading a defined
+global, a recursion group) go outside the object route (`tests/spec/object-outside.txt`). Its own caps are `compiler::CompileLimits`, each refused with
 a named `CompileRefused`: `maxFunctionInstructions` of 4'000'000 IR instructions per function, the block
 parameter, branch argument, pool and live-in caps (`maxLiveInEntries`, 2^24 values live into blocks), and the
 per-function code cap, derived from the function's shape (its body units, parameters, results and declared
-locals, by `compiler::ArtifactExpansionTable`'s row for the target), at least 64 KiB and at most 64 MiB.
+locals, by `compiler::ArtifactExpansionTable`'s row for the target), at least 64 KiB and at most 64 MiB, plus 20
+bytes per memory access for the fault sites the code may record (20 bytes each, guard-page mode only), the same in
+either bounds mode.
 A function's compile memory is its units' weights by class plus 187'854 bytes (`docs/compiler.md`), out of
 `LoadLimits::maxCompileBytes`: the default 256 MiB compiles a function of about 270'400 plain units, or of 50'000
 units of calls, and refuses a larger one `BudgetExceeded` before any of its work.
 
-**Pinned totals**, for each mode alike, over the 268 imported files:
+**Pinned totals**, per target and mode, over the 285 imported files (a row naming both targets pins each of
+them):
 
-| Mode | Commands passed | Skipped: pinned in files.txt | Skipped: deferred | Failed |
-|---|---|---|---|---|
-| Production | 39'248 | 0 | 26'238 | 0 |
-| Deterministic | 39'248 | 0 | 26'238 | 0 |
+| Targets | Mode | Commands passed | Skipped: pinned in files.txt | Skipped: deferred | Failed |
+|---|---|---|---|---|---|
+| x86-64 | Production | 65'329 | 0 | 724 | 0 |
+| x86-64 | Deterministic | 65'329 | 0 | 724 | 0 |
+| arm64 | Production | 65'329 | 0 | 724 | 0 |
+| arm64 | Deterministic | 65'329 | 0 | 724 | 0 |
+
+**On guard pages.** The compiled engine runs the whole suite, the derived scripts included, with its bounds
+checks left to guard pages too (spec §7, opt-in): CTest registers
+`spec.compiled-guard.<layout>.<mode>.<source>.<path>` (labels `spec`, `compiled` and `guardpages`) for both
+published layouts and both modes, on the same hosts. The runner (`--bounds guard-parity|guard-capped`) installs
+the process's fault handler, prepares its thread (`Engine::prepareThread()`), compiles every module for the
+layout and reserves every memory with it (`Engine::defaultMemoryAllocator()`). `parity` is Wasmtime's layout
+(4 GiB reservation, 32 MiB guard: index checks elided); `capped` is Contour's present one, a 32 MiB reservation
+and a 32 MiB guard, where the index is checked and only the offset is left to the guard. A memory64 or
+custom-page memory stays explicitly checked in either. Every out-of-bounds access whose check the layout
+leaves to the guard faults, and the handler turns it into the trap the explicit check would have raised, with
+the same steps; the totals are the explicit run's, command for command, with no skip of its own:
+
+| Layout | Targets | Mode | Commands passed | Skipped: pinned in files.txt | Skipped: deferred | Failed | Derived commands |
+|---|---|---|---|---|---|---|---|
+| `parity` | x86-64 | Production | 65'329 | 0 | 724 | 0 | 0 |
+| `parity` | x86-64 | Deterministic | 65'329 | 0 | 724 | 0 | 0 |
+| `parity` | arm64 | Production | 65'329 | 0 | 724 | 0 | 0 |
+| `parity` | arm64 | Deterministic | 65'329 | 0 | 724 | 0 | 0 |
+| `capped` | x86-64 | Production | 65'329 | 0 | 724 | 0 | 0 |
+| `capped` | x86-64 | Deterministic | 65'329 | 0 | 724 | 0 | 0 |
+| `capped` | arm64 | Production | 65'329 | 0 | 724 | 0 | 0 |
+| `capped` | arm64 | Deterministic | 65'329 | 0 | 724 | 0 | 0 |
+
+ThreadSanitizer's run excludes the `guardpages` label (sanitizer jobs do not run guard mode); AddressSanitizer's
+runs them with Isoline's handler allowed over its own. The guard rows run wherever the suite runs compiled code
+through the engine: x86-64 (Linux, Windows, macOS Intel) and, since P6, arm64 (Linux arm64 natively and under
+qemu, macOS on Apple silicon), with the same `spec.compiled-guard.*` rows and totals; Windows on arm64 withholds
+the compiled engine while its float row is portable, so it runs none. FreeBSD's job runs the `[guardpages]`
+unit cases instead, in both of its protection-fault translations.
+
+The totals are the same on both backends while no feature is staged for one target alone: the runner fails a
+file whose skips differ from the pinned ones, so arm64 passes exactly the commands x86-64 does, in each mode,
+under qemu's `max` CPU (PAC, BTI, FEAT_CSSC and FEAT_AFP) and its `cortex-a53` (ARMv8.0, none of them). A
+pull request that stages a feature for one target splits the rows above per target.
+
+**The x86-64/arm64 asymmetry.** One cap differs by target: the code one module may span
+(`ITarget::codeLimit()`), which its call and branch forms must reach from its first byte to its last. x86-64's
+`call` and `jmp rel32` reach 2 GiB − 1; arm64's `b` and `bl` reach ±128 MiB, so `compiler::arm64::Arm64CodeLimit`
+is 128 MiB. A module past its target's cap is refused `ArtifactTooLarge` before it is encoded, and no spec module
+comes near either (checked against the code by `Arm64Hostile.codeLimitIsPublished`):
+
+<!-- code-limits:begin -->
+- x86-64: 2147483647 bytes.
+- arm64: 134217728 bytes.
+<!-- code-limits:end -->
+
+Within a function, arm64's conditional branches reach ±1 MiB (`b.cond`, `cbz`, `cbnz`) and ±32 KiB (`tbz`,
+`tbnz`). A branch past its reach, to a block or to an out-of-line path or trap site after the body, is relaxed
+into the inverted branch over a `b`, selected per branch by its row's fixup range, so a function of any size
+within the code limit compiles (`Arm64Hostile.threeMebibyteFunctionRuns` runs one of more than 3 MiB). Each
+architecture reserves a function's compile memory by its own weight column (`docs/compiler.md`), measured on
+its own backend, so the refusal before a function's peak holds on both. P5's hostile-input suite runs against
+x86-64 (`Hostile.*`) and against arm64 under each of its ABI rows (`Arm64Hostile.*`).
 
 **Derived scripts.** A file whose deferred skips are a few fields of a module that is otherwise in scope runs on
 compiled code as a derivation too: `scripts/derive-spec-tests.py` strips the fields that use typed function
@@ -445,40 +493,55 @@ into `tests/spec/derived/<source>/<path>/`, each with a provenance header naming
 SHA-256. `tests/spec/derived/files.txt` lists them; CTest runs each on the reference interpreter
 (`spec.derived.*`, which shows the stripped script still means what it asserts) and on the compiled engine in
 both modes (`spec.compiled.<mode>.derived.*`), and `spec-derived-current` fails when a derivation is stale or
-this page's totals are not `files.txt`'s and `compiled-skips.txt`'s sums. The ten derived files run 627
-commands in each mode, none skipped:
+this page's totals are not `files.txt`'s and `compiled-skips.txt`'s sums. No derived file is left since P5b's
+flips (Tasks 9 and 17), which compile both features the derivations stripped.
 
-| Derived file | Commands |
-|---|---|
-| `wasm3 core/br_table` (the Spectre clamp of `br_table`) | 174 |
-| `wasm3 core/imports` | 212 |
-| `wasm3 core/instance` | 20 |
-| `wasm3 core/linking` | 131 |
-| `wasm3 core/ref_is_null` | 12 |
-| `wasm3 core/unreached-valid` | 12 |
-| `wasm3 core/table` | 43 |
-| `wasm3 core/bulk-memory/table-sub` | 3 |
-| `wasm3 core/ref` | 13 |
-| `wasm3 custom/name/name_annot` | 7 |
+The derivations of files that stripped typed function references alone (`core/br_table`, `core/linking`,
+`core/ref_is_null`, `core/unreached-valid`, `core/table`, `core/bulk-memory/table-sub` and `core/ref`) were
+deleted when the feature's row flipped (P5b Task 9, Decision D2): those files run whole on compiled code.
 
-**Uncovered in scope.** Every other file with deferred skips is about a deferred proposal as a whole (SIMD,
-relaxed SIMD, tail calls, typed function references' own instructions, exception handling, wide arithmetic),
-except two, which no stripping keeps meaningful: `wasm3 core/type-equivalence` (its modules are typed
-references and recursive types throughout) and `compact-imports core/compact-import-section/imports-compact`
-(a compact import group's items are named by position, so dropping its tags renumbers every later import).
+**Uncovered in scope.** Every other file with deferred skips was about a deferred proposal as a whole (SIMD,
+relaxed SIMD, exception handling), except one, which no stripping keeps meaningful:
+`compact-imports core/compact-import-section/imports-compact` (a compact import group's items are named by
+position, so dropping its tags renumbers every later import). Typed function references, tail calls and wide
+arithmetic are compiled on both targets (P5b Tasks 3, 4, 6 and 7, their rows flipped together by Task 9): their
+files, the `return_call*` ones and `wide-arithmetic core/wide-arithmetic`, run whole. Exception handling compiles on
+both targets (P5b Tasks 14 and 15) and is offered since its row flipped to `Compiled` (Task 17, the P5b-b gate): the
+exception scripts, `imports`, `instance`, `custom/name/name_annot` and
+`compact-imports core/compact-import-section/imports-compact` run whole (P5b Task 16), through the object route too.
+SIMD and relaxed SIMD compile on both targets (P5b Tasks 21 to 23 on x86-64, 25 and 26 on arm64) and are offered
+since their rows flipped to `Compiled` (Task 28, the P5b-c gate): `core/simd/*` and `core/relaxed-simd/*` run whole,
+through the object route too. No derivation is left.
+
+### Through objects
+
+The compiled engine's code also runs through the ahead-of-time cache's object format (`spec.compiled-object.*`
+and, on guard pages, `spec.compiled-object-guard.*`, label `object`): each module is precompiled, sealed into
+an object under a fixed test key, then verified, or accepted from the trusted channel, and loaded back from
+the object's bytes, with the same skips and the same assertions as a fresh compile. The object format is
+version 9 (`cache::ObjectFormatVersion`; [cache.md](cache.md)): a change to the format bumps it, an object of
+another version is a miss, and nothing is migrated. A module of a `Staged` feature would stay outside the route:
+the engine does not offer the feature, so it precompiles no such module, and the runner falls back to its own
+compile, as many times per file as `tests/spec/object-outside.txt` pins, and no object carries a staged feature's
+code (`StagedFeatures.*`). P5b's gates flipped typed function references, tail calls and wide arithmetic (Task 9),
+exception handling (Task 17) and SIMD with relaxed SIMD (Task 28), the last staged rows, so the file pins no module:
+every module of every object-route run goes through the object.
 
 ## The oracle
 
 The language Isoline accepts is exactly what the pinned oracle accepts:
 
 ```sh
-wasm-tools validate --features=wasm3,wide-arithmetic,compact-imports,custom-page-sizes <module.wasm>
+wasm-tools validate --features=wasm3,threads,wide-arithmetic,compact-imports,custom-page-sizes <module.wasm>
 ```
 
 with `wasm-tools` at the version `scripts/tools.lock` pins, and the features its `oracle.features` names:
-the whole 3.0 release, garbage collection included. The importer runs the oracle on the module of every
-command of every suite source, a quote module's included, and any disagreement between the oracle and
-the suite fails the import. Nothing is skipped: every module the suites give as text is read, and every
+the whole 3.0 release, garbage collection included, and threads. wasm-tools' `wasm3` group includes threads,
+and the oracle names `threads` explicitly: the threads suite is imported, and Isoline validates shared
+memories and atomic instructions. The importer runs the oracle on the module of every command of every suite
+source, a quote module's included, and any disagreement between the oracle and the suite fails the import.
+Nothing is cut, and nothing is skipped but the unrunnable proposals' (below): every module the suites give as
+text is read, and every
 assertion about text (`assert_malformed` of a quote module, `assert_malformed_custom`, the annotations
 of `annotations.wast`, `custom_annot.wast`, `name_annot.wast` and `branch_hint.wast`) runs.
 
@@ -519,6 +582,41 @@ wasm3 core/gc/type-subtyping: reference 31, interpreter 31
 ```
 <!-- pending:end -->
 
+## Unrunnable proposals
+
+A proposal the oracle admits that Isoline's engines do not run yet is a row of the importer's `UNRUNNABLE`
+table, with the task that makes it run. A module the suite expects valid that the oracle without the
+proposal's feature rejects is loaded only, an `unrunnable` entry `<feature>: runs from <task>: <oracle
+message>`: its parity against the oracle's binary is checked, it is decoded and typed in full, and validation
+must refuse it as an unsupported proposal, so the encoder, the decoder and the validator are held to every
+such module now. Only its run is skipped, with every command that uses it; the suite's assertions that a
+module is invalid or malformed still run. A module that uses one (in a thread that shares it, or importing from
+its registration) is loaded only too when it needs the proposal itself, with its own reason, so the litmus and
+thread modules are held to the same checks. Lifting the row turns both into commands that run, and the pinned
+counts of its files fall with it. Generated by `scripts/check-conformance.py --update`, one line per file
+and row, `<source> <path>: <n> skipped, <m> loaded only, <feature>: runs from <task>`.
+
+None is unrunnable today: threads, the last row, runs on every engine.
+
+<!-- unrunnable:begin -->
+```text
+```
+<!-- unrunnable:end -->
+
+## Selections
+
+The files imported in part, from `tests/spec/selections.txt`: only the commands that start on the lines
+named are kept, every other one blanked with its newlines, so that each keeps its line. Generated the
+same way, `<source> <path>: lines <line>…`.
+
+<!-- selections:begin -->
+```text
+threads core/binary: lines 776 785 823 833
+threads core/exports: lines 204 205 206 207 208 209
+threads core/memory: lines 9 10 12
+```
+<!-- selections:end -->
+
 ## Exclusions
 
 Generated by `scripts/check-conformance.py --update` from the `exclude` rows of
@@ -528,13 +626,157 @@ file, `<source> <path>: <reason>`.
 
 <!-- exclusions:begin -->
 ```text
+threads core/address: superseded by wasm3 core/address
+threads core/align: superseded by wasm3 core/align
+threads core/binary-leb128: superseded by wasm3 core/binary-leb128
+threads core/block: superseded by wasm3 core/block
+threads core/br: superseded by wasm3 core/br
+threads core/br_if: superseded by wasm3 core/br_if
+threads core/br_table: superseded by wasm3 core/br_table
+threads core/bulk: superseded by wasm3 core/bulk-memory/bulk
+threads core/call: superseded by wasm3 core/call
+threads core/call_indirect: superseded by wasm3 core/call_indirect
+threads core/comments: superseded by wasm3 core/comments
+threads core/const: superseded by wasm3 core/const
+threads core/conversions: superseded by wasm3 core/conversions
+threads core/custom: superseded by wasm3 core/custom
+threads core/data: superseded by wasm3 core/data
+threads core/elem: superseded by wasm3 core/elem
+threads core/endianness: superseded by wasm3 core/endianness
+threads core/f32: superseded by wasm3 core/f32
+threads core/f32_bitwise: superseded by wasm3 core/f32_bitwise
+threads core/f32_cmp: superseded by wasm3 core/f32_cmp
+threads core/f64: superseded by wasm3 core/f64
+threads core/f64_bitwise: superseded by wasm3 core/f64_bitwise
+threads core/f64_cmp: superseded by wasm3 core/f64_cmp
+threads core/fac: superseded by wasm3 core/fac
+threads core/float_exprs: superseded by wasm3 core/float_exprs
+threads core/float_literals: superseded by wasm3 core/float_literals
+threads core/float_memory: superseded by wasm3 core/float_memory
+threads core/float_misc: superseded by wasm3 core/float_misc
+threads core/forward: superseded by wasm3 core/forward
+threads core/func: superseded by wasm3 core/func
+threads core/func_ptrs: superseded by wasm3 core/func_ptrs
+threads core/global: superseded by wasm3 core/global
+threads core/i32: superseded by wasm3 core/i32
+threads core/i64: superseded by wasm3 core/i64
+threads core/if: superseded by wasm3 core/if
+threads core/imports: superseded by wasm3 core/imports
+threads core/inline-module: superseded by wasm3 core/inline-module
+threads core/int_exprs: superseded by wasm3 core/int_exprs
+threads core/int_literals: superseded by wasm3 core/int_literals
+threads core/labels: superseded by wasm3 core/labels
+threads core/left-to-right: superseded by wasm3 core/left-to-right
+threads core/linking: superseded by wasm3 core/linking
+threads core/load: superseded by wasm3 core/load
+threads core/local_get: superseded by wasm3 core/local_get
+threads core/local_set: superseded by wasm3 core/local_set
+threads core/local_tee: superseded by wasm3 core/local_tee
+threads core/loop: superseded by wasm3 core/loop
+threads core/memory_copy: superseded by wasm3 core/bulk-memory/memory_copy
+threads core/memory_fill: superseded by wasm3 core/bulk-memory/memory_fill
+threads core/memory_grow: superseded by wasm3 core/memory_grow
+threads core/memory_init: superseded by wasm3 core/bulk-memory/memory_init
+threads core/memory_redundancy: superseded by wasm3 core/memory_redundancy
+threads core/memory_size: superseded by wasm3 core/memory_size
+threads core/memory_trap: superseded by wasm3 core/memory_trap
+threads core/names: superseded by wasm3 core/names
+threads core/nop: superseded by wasm3 core/nop
+threads core/ref_func: superseded by wasm3 core/ref_func
+threads core/ref_is_null: superseded by wasm3 core/ref_is_null
+threads core/return: superseded by wasm3 core/return
+threads core/select: superseded by wasm3 core/select
+threads core/simd/simd_address: superseded by wasm3 core/simd/simd_address
+threads core/simd/simd_align: superseded by wasm3 core/simd/simd_align
+threads core/simd/simd_bit_shift: superseded by wasm3 core/simd/simd_bit_shift
+threads core/simd/simd_bitwise: superseded by wasm3 core/simd/simd_bitwise
+threads core/simd/simd_boolean: superseded by wasm3 core/simd/simd_boolean
+threads core/simd/simd_const: superseded by wasm3 core/simd/simd_const
+threads core/simd/simd_conversions: superseded by wasm3 core/simd/simd_conversions
+threads core/simd/simd_f32x4: superseded by wasm3 core/simd/simd_f32x4
+threads core/simd/simd_f32x4_arith: superseded by wasm3 core/simd/simd_f32x4_arith
+threads core/simd/simd_f32x4_cmp: superseded by wasm3 core/simd/simd_f32x4_cmp
+threads core/simd/simd_f32x4_pmin_pmax: superseded by wasm3 core/simd/simd_f32x4_pmin_pmax
+threads core/simd/simd_f32x4_rounding: superseded by wasm3 core/simd/simd_f32x4_rounding
+threads core/simd/simd_f64x2: superseded by wasm3 core/simd/simd_f64x2
+threads core/simd/simd_f64x2_arith: superseded by wasm3 core/simd/simd_f64x2_arith
+threads core/simd/simd_f64x2_cmp: superseded by wasm3 core/simd/simd_f64x2_cmp
+threads core/simd/simd_f64x2_pmin_pmax: superseded by wasm3 core/simd/simd_f64x2_pmin_pmax
+threads core/simd/simd_f64x2_rounding: superseded by wasm3 core/simd/simd_f64x2_rounding
+threads core/simd/simd_i16x8_arith: superseded by wasm3 core/simd/simd_i16x8_arith
+threads core/simd/simd_i16x8_arith2: superseded by wasm3 core/simd/simd_i16x8_arith2
+threads core/simd/simd_i16x8_cmp: superseded by wasm3 core/simd/simd_i16x8_cmp
+threads core/simd/simd_i16x8_extadd_pairwise_i8x16: superseded by wasm3 core/simd/simd_i16x8_extadd_pairwise_i8x16
+threads core/simd/simd_i16x8_extmul_i8x16: superseded by wasm3 core/simd/simd_i16x8_extmul_i8x16
+threads core/simd/simd_i16x8_q15mulr_sat_s: superseded by wasm3 core/simd/simd_i16x8_q15mulr_sat_s
+threads core/simd/simd_i16x8_sat_arith: superseded by wasm3 core/simd/simd_i16x8_sat_arith
+threads core/simd/simd_i32x4_arith: superseded by wasm3 core/simd/simd_i32x4_arith
+threads core/simd/simd_i32x4_arith2: superseded by wasm3 core/simd/simd_i32x4_arith2
+threads core/simd/simd_i32x4_cmp: superseded by wasm3 core/simd/simd_i32x4_cmp
+threads core/simd/simd_i32x4_dot_i16x8: superseded by wasm3 core/simd/simd_i32x4_dot_i16x8
+threads core/simd/simd_i32x4_extadd_pairwise_i16x8: superseded by wasm3 core/simd/simd_i32x4_extadd_pairwise_i16x8
+threads core/simd/simd_i32x4_extmul_i16x8: superseded by wasm3 core/simd/simd_i32x4_extmul_i16x8
+threads core/simd/simd_i32x4_trunc_sat_f32x4: superseded by wasm3 core/simd/simd_i32x4_trunc_sat_f32x4
+threads core/simd/simd_i32x4_trunc_sat_f64x2: superseded by wasm3 core/simd/simd_i32x4_trunc_sat_f64x2
+threads core/simd/simd_i64x2_arith: superseded by wasm3 core/simd/simd_i64x2_arith
+threads core/simd/simd_i64x2_arith2: superseded by wasm3 core/simd/simd_i64x2_arith2
+threads core/simd/simd_i64x2_cmp: superseded by wasm3 core/simd/simd_i64x2_cmp
+threads core/simd/simd_i64x2_extmul_i32x4: superseded by wasm3 core/simd/simd_i64x2_extmul_i32x4
+threads core/simd/simd_i8x16_arith: superseded by wasm3 core/simd/simd_i8x16_arith
+threads core/simd/simd_i8x16_arith2: superseded by wasm3 core/simd/simd_i8x16_arith2
+threads core/simd/simd_i8x16_cmp: superseded by wasm3 core/simd/simd_i8x16_cmp
+threads core/simd/simd_i8x16_sat_arith: superseded by wasm3 core/simd/simd_i8x16_sat_arith
+threads core/simd/simd_int_to_int_extend: superseded by wasm3 core/simd/simd_int_to_int_extend
+threads core/simd/simd_lane: superseded by wasm3 core/simd/simd_lane
+threads core/simd/simd_linking: superseded by wasm3 core/simd/simd_linking
+threads core/simd/simd_load: superseded by wasm3 core/simd/simd_load
+threads core/simd/simd_load16_lane: superseded by wasm3 core/simd/simd_load16_lane
+threads core/simd/simd_load32_lane: superseded by wasm3 core/simd/simd_load32_lane
+threads core/simd/simd_load64_lane: superseded by wasm3 core/simd/simd_load64_lane
+threads core/simd/simd_load8_lane: superseded by wasm3 core/simd/simd_load8_lane
+threads core/simd/simd_load_extend: superseded by wasm3 core/simd/simd_load_extend
+threads core/simd/simd_load_splat: superseded by wasm3 core/simd/simd_load_splat
+threads core/simd/simd_load_zero: superseded by wasm3 core/simd/simd_load_zero
+threads core/simd/simd_splat: superseded by wasm3 core/simd/simd_splat
+threads core/simd/simd_store: superseded by wasm3 core/simd/simd_store
+threads core/simd/simd_store16_lane: superseded by wasm3 core/simd/simd_store16_lane
+threads core/simd/simd_store32_lane: superseded by wasm3 core/simd/simd_store32_lane
+threads core/simd/simd_store64_lane: superseded by wasm3 core/simd/simd_store64_lane
+threads core/simd/simd_store8_lane: superseded by wasm3 core/simd/simd_store8_lane
+threads core/skip-stack-guard-page: superseded by wasm3 core/skip-stack-guard-page
+threads core/stack: superseded by wasm3 core/stack
+threads core/start: superseded by wasm3 core/start
+threads core/store: superseded by wasm3 core/store
+threads core/switch: superseded by wasm3 core/switch
+threads core/table: superseded by wasm3 core/table
+threads core/table-sub: superseded by wasm3 core/bulk-memory/table-sub
+threads core/table_copy: superseded by wasm3 core/bulk-memory/table_copy
+threads core/table_fill: superseded by wasm3 core/bulk-memory/table_fill
+threads core/table_get: superseded by wasm3 core/table_get
+threads core/table_grow: superseded by wasm3 core/table_grow
+threads core/table_init: superseded by wasm3 core/bulk-memory/table_init
+threads core/table_set: superseded by wasm3 core/table_set
+threads core/table_size: superseded by wasm3 core/table_size
+threads core/token: superseded by wasm3 core/token
+threads core/tokens: superseded by wasm3 core/token
+threads core/traps: superseded by wasm3 core/traps
+threads core/type: superseded by wasm3 core/type
+threads core/unreachable: superseded by wasm3 core/unreachable
+threads core/unreached-invalid: superseded by wasm3 core/unreached-invalid
+threads core/unreached-valid: superseded by wasm3 core/unreached-valid
+threads core/unwind: superseded by wasm3 core/unwind
+threads core/utf8-custom-section-id: superseded by wasm3 core/utf8-custom-section-id
+threads core/utf8-import-field: superseded by wasm3 core/utf8-import-field
+threads core/utf8-import-module: superseded by wasm3 core/utf8-import-module
+threads core/utf8-invalid-encoding: superseded by wasm3 core/utf8-invalid-encoding
 ```
 <!-- exclusions:end -->
 
 ## Expected divergences
 
 Where Isoline reports another error of a malformed text module first than the reference interpreter
-does, `tests/spec/divergences.txt` records Isoline's message for that `assert_malformed` or
+does, or its decoder names a malformed binary module's error otherwise than the suite's interpreter does,
+`tests/spec/divergences.txt` records Isoline's message for that `assert_malformed` or
 `assert_malformed_custom`, the file's oracle carries it as a `message` entry, and the runner requires exactly that message instead of the suite's: the
 assertion still runs, and the divergence is listed here rather than hidden as a skip. Generated and
 checked the same way, from the `message` entries of the `.oracle` manifests,
@@ -542,6 +784,8 @@ checked the same way, from the `message` entries of the `.oracle` manifests,
 
 <!-- divergences:begin -->
 ```text
+threads core/binary:777: malformed limits flags
+threads core/binary:786: malformed limits flags
 ```
 <!-- divergences:end -->
 
@@ -583,6 +827,17 @@ assertion of the suites:
   an assertion about a module instance (`assert_trap`, `assert_unlinkable` of `(module instance …)`:
   "an assertion on a module instance is not supported"); it accepts `(module definition …)` there. The
   suites use none of these forms.
+
+### Stream copies in chunks
+
+A stream copy between a reader and a writer moves its elements in chunks (`copyElements()`,
+`src/isoline/component/runtime/Streams.cpp`): 4 KiB of bytes for integers, or `CopyChunkElements` through
+the lift and the lower, so that what it holds lifted is bounded by a chunk rather than by the copy's count.
+The pinned definitions.py (`End.copy`) and Wasmtime 51 lift every element before they lower any. Each
+chunk is lifted wholly before it is lowered, so a copy that completes writes what theirs writes. One that
+traps partway differs: the chunks before the trap are already written, and their owns are already in the
+reader's table, where the reference has written nothing. The store locks down on the trap, so no guest
+code sees the difference; only an embedder that reads guest memory afterwards could.
 
 ### Annotations beyond the reference
 

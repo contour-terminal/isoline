@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <isoline/api/IdentityOf.hpp>
+
+namespace isoline::api
+{
+
+runtime::LayoutRow hostLayoutRow() noexcept
+{
+    return runtime::LayoutRow::Capped;
+}
+
+} // namespace isoline::api

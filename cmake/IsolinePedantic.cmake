@@ -194,7 +194,22 @@ endif()
 
 set(ISOLINE_CLANG_TIDY_COMMAND "")
 if(ISOLINE_CLANG_TIDY)
-    find_program(ISOLINE_CLANG_TIDY_EXE NAMES clang-tidy REQUIRED)
+    # The compiler's own LLVM's clang-tidy first (cmake/IsolineClangTidy.cmake): clang-tidy-<major>, then the one
+    # beside the compiler's real path (/usr/bin/clang++-22 is /usr/lib/llvm-22/bin/clang++), then the PATH's.
+    include(IsolineClangTidy)
+    isoline_clang_tidy_names(COMPILER_ID "${CMAKE_CXX_COMPILER_ID}" VERSION "${CMAKE_CXX_COMPILER_VERSION}"
+                             OUT isolineClangTidyNames)
+    file(REAL_PATH "${CMAKE_CXX_COMPILER}" isolineCompilerRealPath)
+    cmake_path(GET isolineCompilerRealPath PARENT_PATH isolineCompilerDirectory)
+    find_program(ISOLINE_CLANG_TIDY_EXE NAMES ${isolineClangTidyNames} HINTS "${isolineCompilerDirectory}" REQUIRED)
+    execute_process(COMMAND "${ISOLINE_CLANG_TIDY_EXE}" --version OUTPUT_VARIABLE isolineClangTidyVersion ERROR_QUIET)
+    isoline_clang_tidy_refusal(COMPILER_ID "${CMAKE_CXX_COMPILER_ID}" VERSION "${CMAKE_CXX_COMPILER_VERSION}"
+                               TIDY_VERSION_OUTPUT "${isolineClangTidyVersion}" OUT_REASON isolineClangTidyRefusal)
+    if(isolineClangTidyRefusal)
+        message(FATAL_ERROR "[isoline] ISOLINE_CLANG_TIDY: ${isolineClangTidyRefusal}. Point ISOLINE_CLANG_TIDY_EXE "
+                            "at the compiler's own, or set ISOLINE_CLANG_TIDY=OFF "
+                            "(ISOLINE_CLANG_TIDY_EXE=${ISOLINE_CLANG_TIDY_EXE})")
+    endif()
     set(ISOLINE_CLANG_TIDY_COMMAND "${ISOLINE_CLANG_TIDY_EXE}")
     message(STATUS "[isoline] clang-tidy: ${ISOLINE_CLANG_TIDY_EXE}")
 endif()
@@ -267,17 +282,26 @@ function(isoline_apply_target_policy target)
     get_target_property(sources ${target} SOURCES)
     set(hasC OFF)
     set(hasCxx OFF)
+    set(hasAsm OFF)
     foreach(source IN LISTS sources)
         if(source MATCHES "[.]c$")
             set(hasC ON)
         elseif(source MATCHES "[.](cpp|cxx|cc|cppm|ixx)$")
             set(hasCxx ON)
+        elseif(source MATCHES "[.](S|s|asm)$")
+            set(hasAsm ON)
         endif()
     endforeach()
     set(compileOptions ${ISOLINE_COMPILE_OPTIONS})
     set(languageOptions "")
     if(hasC AND hasCxx)
         set(languageOptions CXX_COMPILE ${cxxWarnings} C_COMPILE ${ISOLINE_C_WARNINGS})
+    elseif(arg_TEST AND hasCxx AND hasAsm)
+        # A test binary's assembly source (a fiber's switch probe) takes no C++ warning: an older
+        # assembler driver refuses a test-only one it does not know (-Wno-c2y-extensions), and -Werror
+        # makes that fatal. Test binaries alone: an installed target's options are read outside any
+        # compile (the install tests), where $<COMPILE_LANGUAGE> has no value.
+        set(languageOptions CXX_COMPILE ${cxxWarnings})
     elseif(hasC)
         list(APPEND compileOptions ${ISOLINE_C_WARNINGS})
     else()

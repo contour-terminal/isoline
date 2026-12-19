@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <core/Assert.hpp>
+
 #include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <isoline/api/Types.hpp>
@@ -22,8 +26,9 @@
 namespace isoline::component::canonical
 {
 
-/// The handle operations lifting and lowering an `own` or a `borrow` takes (definitions.py's
-/// lift_own, lift_borrow, lower_own and lower_borrow), on the handle table of the instance whose side
+/// The handle operations lifting and lowering an `own`, a `borrow`, a `stream` or a `future` takes
+/// (definitions.py's lift_own, lift_borrow, lower_own, lower_borrow, lift_async_value and
+/// lower_async_value), on the handle table of the instance whose side
 /// of the call is lifted or lowered. runtime::ResourceOperations implements them; tests use a fake.
 ///
 /// @p type is always a resource of the LiftContext's arena, the side's own view of it: the
@@ -63,6 +68,28 @@ class HandleOps
     /// @return The core value to pass; or Handles when the store's handles are exhausted.
     [[nodiscard]] virtual std::expected<uint32_t, Trap> lowerBorrow(types::ResourceTypeId type,
                                                                     ResourceValue value) = 0;
+
+    /// lift_async_value: removes the readable end at @p index, which no instance holds then.
+    /// @param arena The side's types.
+    /// @param type The stream or future type of @p arena the value is lifted as.
+    /// @param index The handle index the guest passed.
+    /// @return The end; or UnknownHandle, WrongHandleType for another kind of handle or an end of other
+    ///         elements, RemoveBusyStream or RemoveBusyFuture while it copies, LiftDroppedStream or
+    ///         LiftDoneFuture once it is done, or LiftInWaitableSet.
+    [[nodiscard]] virtual std::expected<EndValue, Trap> liftEnd(types::TypeArena const& arena,
+                                                                types::TypeId type,
+                                                                uint32_t index) = 0;
+
+    /// lower_async_value: adds a handle of the readable end @p value to the table.
+    /// @param arena The side's types.
+    /// @param type The stream or future type of @p arena the value is lowered as.
+    /// @param value The end.
+    /// @return Its new handle index; or LowerWrongEnd when @p value is no idle end of @p type that no
+    ///         instance holds, which only a host can pass, or Handles when the store's handles are
+    ///         exhausted.
+    [[nodiscard]] virtual std::expected<uint32_t, Trap> lowerEnd(types::TypeArena const& arena,
+                                                                 types::TypeId type,
+                                                                 EndValue value) = 0;
 };
 
 /// Counts the bytes one canonical call copies, transcodes or reads back through guest memory, and polls
@@ -181,8 +208,39 @@ struct LiftContext
     std::shared_ptr<LiveBytesBudget> const& budget;
     HandleOps& handles;   ///< The side's handle table.
     ScratchPool& scratch; ///< The buffers its writers lease: the store's.
-    BulkPolls polls {};   ///< The bytes the call copied since its last poll.
+    /// The memory's pointer type (definitions.py's ptr_type): of its pointers and lengths in memory and
+    /// flat, and of the layouts of its strings and lists. I32 without a memory.
+    PointerType pointer = PointerType::I32;
+    BulkPolls polls {}; ///< The bytes the call copied since its last poll.
 };
+
+/// A pointer or a length as the core value of @p pointer that carries it (definitions.py's flat `ptr_type`
+/// value).
+/// @param pointer The memory's pointer type.
+/// @param bits The value: for I32, below 2^32 (checked), as every address and length of a 32-bit memory is.
+/// @return An I32 or an I64.
+[[nodiscard]] inline isoline::api::Value pointerValue(PointerType pointer, uint64_t bits) noexcept
+{
+    if (pointer == PointerType::I64)
+        return isoline::api::I64 { bits };
+    Require(bits <= std::numeric_limits<uint32_t>::max());
+    return isoline::api::I32 { static_cast<uint32_t>(bits) };
+}
+
+/// The bits of a pointer or a length passed as the core value of @p pointer.
+/// @param pointer The memory's pointer type.
+/// @param value An I32 for I32, an I64 for I64 (checked).
+/// @return Its bits, zero-extended.
+[[nodiscard]] inline uint64_t pointerBits(PointerType pointer, isoline::api::Value const& value) noexcept
+{
+    if (pointer == PointerType::I64)
+    {
+        Require(std::holds_alternative<isoline::api::I64>(value));
+        return std::get<isoline::api::I64>(value).bits;
+    }
+    Require(std::holds_alternative<isoline::api::I32>(value));
+    return std::get<isoline::api::I32>(value).bits;
+}
 
 /// The trap of a ValueBuilder's refusal during a lift: LiveValueBytes when the budget refused; any other
 /// refusal means the lift built a value its type does not admit (checked).
@@ -199,10 +257,11 @@ inline constexpr auto MaxListByteLength = (uint32_t { 1 } << 28U) - 1;
 /// @return As checkList().
 /// @throws std::bad_alloc When the trap's message cannot be stored.
 [[nodiscard]] std::expected<void, Trap> listTrap(
-    LiftContext& context, uint32_t address, uint32_t length, uint64_t elementSize, uint32_t alignment);
+    LiftContext& context, uint64_t address, uint64_t length, uint64_t elementSize, uint32_t alignment);
 
 /// definitions.py's load_list_from_range's checks, in order and in 64-bit arithmetic: the list's bytes at
-/// most MaxListByteLength, its block aligned and in the context's memory. The common case inline.
+/// most MaxListByteLength, its block aligned and in the context's memory. The common case inline; no
+/// product or sum wraps, whatever 64-bit length a guest passes.
 /// @param context The lifting side; it has a memory (checked).
 /// @param address The list's first element.
 /// @param length Its elements.
@@ -211,9 +270,11 @@ inline constexpr auto MaxListByteLength = (uint32_t { 1 } << 28U) - 1;
 /// @return Nothing, or OutOfBounds or UnalignedPointer.
 /// @throws std::bad_alloc When the trap's message cannot be stored.
 [[nodiscard]] inline std::expected<void, Trap> checkList(
-    LiftContext& context, uint32_t address, uint32_t length, uint64_t elementSize, uint32_t alignment)
+    LiftContext& context, uint64_t address, uint64_t length, uint64_t elementSize, uint32_t alignment)
 {
-    auto const bytes = uint64_t { length } * elementSize;
+    // An element is below MaxValueByteSize, so a length within MaxListByteLength keeps the product in range.
+    auto const bytes =
+        length <= MaxListByteLength ? length * elementSize : uint64_t { MaxListByteLength } + 1;
     if (context.memory != nullptr && bytes <= MaxListByteLength && std::has_single_bit(alignment)
         && address % alignment == 0 && address <= context.memory->size()
         && bytes <= context.memory->size() - address)
@@ -238,7 +299,7 @@ class BlockWriter
     /// @param context The lowering side; it has a memory (checked).
     /// @param block The block's address, which a checked reallocate() returned.
     /// @param size Its size: no byte is written past it (checked).
-    BlockWriter(LiftContext& context, uint32_t block, uint32_t size) noexcept;
+    BlockWriter(LiftContext& context, uint64_t block, uint64_t size) noexcept;
 
     /// Appends @p bytes.
     /// @param bytes The bytes.
@@ -252,7 +313,7 @@ class BlockWriter
     /// Continues at the same offset in the block a `realloc` resized this one to (checked: flushed).
     /// @param block The block's address.
     /// @param size Its size.
-    void moveTo(uint32_t block, uint32_t size) noexcept;
+    void moveTo(uint64_t block, uint64_t size) noexcept;
 
     /// Continues at @p offset of the block (checked: flushed, and inside it).
     /// @param offset The offset.
@@ -264,8 +325,8 @@ class BlockWriter
 
   private:
     LiftContext* _context;
-    uint32_t _block;
-    uint32_t _size;
+    uint64_t _block;
+    uint64_t _size;
     uint64_t _flushed = 0;                       ///< The offset the buffer's first byte goes to.
     std::size_t _filled = 0;                     ///< The bytes buffered.
     std::optional<ScratchPool::Lease> _lease {}; ///< BufferBytes, unzeroed; leased at the first put().
@@ -282,7 +343,8 @@ class BlockWriter
 /// before it is built, and every api::BulkPollBytes copied polls the store.
 /// @param context The lifting side.
 /// @param types The values' types, of the context's arena.
-/// @param flat The core values: the flattening of @p types, or one i32 pointer (checked).
+/// @param flat The core values: the flattening of @p types, or one pointer of the context's pointer type
+///        (checked).
 /// @param maxFlat MaxFlatParams, MaxFlatResults or MaxFlatAsyncParams (checked: at most MaxFlatParams).
 /// @return The values, one root per type; or the first trap.
 /// @throws std::bad_alloc When the host cannot allocate what the budget allowed.
@@ -300,7 +362,33 @@ class BlockWriter
 /// @throws std::bad_alloc When the host cannot allocate what the budget allowed.
 [[nodiscard]] std::expected<Values, Trap> load(LiftContext& context,
                                                std::span<types::TypeId const> types,
-                                               uint32_t address);
+                                               uint64_t address);
+
+/// Lifts @p count values of @p element laid out as a list's elements from @p address (definitions.py's
+/// load_list_from_valid_range): a range the caller checked aligned and in memory (GuestBuffer's checks).
+/// @param context The lifting side; it has a memory (checked).
+/// @param element The elements' type, of the context's arena.
+/// @param address The first element.
+/// @param count The elements.
+/// @return The values, one root per element; or the first trap, LiveValueBytes among them.
+/// @throws std::bad_alloc When the host cannot allocate what the budget allowed.
+[[nodiscard]] std::expected<Values, Trap> loadElements(LiftContext& context,
+                                                       types::TypeId element,
+                                                       uint64_t address,
+                                                       uint32_t count);
+
+/// Stores each root of @p values as @p element, one after another from @p address, as a list's elements
+/// (definitions.py's store_list_into_valid_range): a range the caller checked aligned and in memory.
+/// @param context The lowering side; it has a memory (checked).
+/// @param element The destination type, of the context's arena.
+/// @param values One root per element, each of the same structure (checked).
+/// @param address Where the first goes.
+/// @return Nothing, or the first trap: a `realloc`'s, a block's, a poll's, or a handle's.
+/// @throws std::bad_alloc When a trap's message cannot be stored.
+[[nodiscard]] std::expected<void, Trap> storeElements(LiftContext& context,
+                                                      types::TypeId element,
+                                                      Values const& values,
+                                                      uint64_t address);
 
 /// Lowers @p values as @p types into core values (definitions.py's lower_flat_values): flat when the
 /// flattening has at most @p maxFlat core values, else into a tuple in memory, at @p resultPointer
@@ -324,7 +412,7 @@ class BlockWriter
     std::span<types::TypeId const> types,
     std::span<ValueView const> values,
     uint32_t maxFlat,
-    std::optional<uint32_t> resultPointer);
+    std::optional<uint64_t> resultPointer);
 
 /// Stores @p value as @p type at @p address (definitions.py's store): the address must be aligned to
 /// the type and the value lie in memory.
@@ -337,6 +425,6 @@ class BlockWriter
 [[nodiscard]] std::expected<void, Trap> store(LiftContext& context,
                                               types::TypeId type,
                                               ValueView value,
-                                              uint32_t address);
+                                              uint64_t address);
 
 } // namespace isoline::component::canonical

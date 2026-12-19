@@ -5,16 +5,20 @@
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <optional>
 #include <ranges>
 #include <string_view>
 
 #include <isoline/runtime/Limits.hpp>
 
 using isoline::runtime::describe;
+using isoline::runtime::GrowthRecord;
 using isoline::runtime::Limit;
 using isoline::runtime::LimitExceeded;
 using isoline::runtime::LimitTable;
 using isoline::runtime::limitValue;
+using isoline::runtime::MaximumClamp;
+using isoline::runtime::MaximumClampTable;
 using isoline::runtime::Refusal;
 using isoline::runtime::RefusalTable;
 using isoline::runtime::StoreLimits;
@@ -70,8 +74,9 @@ TEST_CASE("Limits.limitValueReadsEveryField")
                                       .maxTypes = 11,
                                       .maxTags = 12,
                                       .maxSteps = 13,
-                                      .maxGcHeapBytes = 14,
-                                      .maxHostRoots = 15 };
+                                      .maxFunctionInstances = 14,
+                                      .maxGcHeapBytes = 15,
+                                      .maxHostRoots = 16 };
     for (auto const& row: LimitTable)
         CHECK(limitValue(limits, row.limit) == static_cast<uint64_t>(row.limit) + 1);
 }
@@ -93,6 +98,8 @@ TEST_CASE("Limits.defaults")
     CHECK(limits.maxTags == 1'000'000);
     // No step limit: the budget is the whole range, and the docs say "unlimited".
     CHECK(limits.maxSteps == std::numeric_limits<uint64_t>::max());
+    // 96 MiB of rows reserved per compiled store (runtime::DispatchRowTable), committed as functions come.
+    CHECK(limits.maxFunctionInstances == 4'194'304);
     CHECK(limits.maxGcHeapBytes == uint64_t { 1 } << 30);
     CHECK(limits.maxHostRoots == 65'536);
 }
@@ -113,14 +120,26 @@ TEST_CASE("Limits.eachRowNamesTheFieldItReads")
                                         .maxTypes = 11,
                                         .maxTags = 12,
                                         .maxSteps = 13,
-                                        .maxGcHeapBytes = 14,
-                                        .maxHostRoots = 15 };
+                                        .maxFunctionInstances = 14,
+                                        .maxGcHeapBytes = 15,
+                                        .maxHostRoots = 16 };
     auto const fields = std::map<std::string_view, uint64_t> {
-        { "maxCallDepth", 1 },        { "maxStackValues", 2 },   { "maxNestedInvocations", 3 },
-        { "maxMemoryBytes", 4 },      { "maxTableElements", 5 }, { "maxMemories", 6 },
-        { "maxTables", 7 },           { "maxInstances", 8 },     { "maxExceptions", 9 },
-        { "maxExceptionValues", 10 }, { "maxTypes", 11 },        { "maxTags", 12 },
-        { "maxSteps", 13 },           { "maxGcHeapBytes", 14 },  { "maxHostRoots", 15 },
+        { "maxCallDepth", 1 },
+        { "maxStackValues", 2 },
+        { "maxNestedInvocations", 3 },
+        { "maxMemoryBytes", 4 },
+        { "maxTableElements", 5 },
+        { "maxMemories", 6 },
+        { "maxTables", 7 },
+        { "maxInstances", 8 },
+        { "maxExceptions", 9 },
+        { "maxExceptionValues", 10 },
+        { "maxTypes", 11 },
+        { "maxTags", 12 },
+        { "maxSteps", 13 },
+        { "maxFunctionInstances", 14 },
+        { "maxGcHeapBytes", 15 },
+        { "maxHostRoots", 16 },
     };
     CHECK(fields.size() == LimitTable.size());
     for (auto const& row: LimitTable)
@@ -128,5 +147,47 @@ TEST_CASE("Limits.eachRowNamesTheFieldItReads")
         INFO(row.field);
         REQUIRE(fields.contains(row.field));
         CHECK(row.value(distinct) == fields.at(row.field));
+    }
+}
+
+TEST_CASE("Limits.growthRecordKeepsEachKindsFirst")
+{
+    // One word, a byte per field: every refusal and clamp reads back as written, the first of each kind
+    // stands, and the kinds never mask each other.
+    STATIC_CHECK(GrowthRecord {} == GrowthRecord { { .memory = {}, .table = {}, .sharedMaximum = {} } });
+    STATIC_CHECK(GrowthRecord { { .memory = {}, .table = {}, .sharedMaximum = MaximumClamp::None } }
+                 == GrowthRecord {});
+    auto const empty = GrowthRecord {};
+    CHECK_FALSE(empty.memory().has_value());
+    CHECK_FALSE(empty.table().has_value());
+    CHECK_FALSE(empty.sharedMaximum().has_value());
+    for (auto const& row: RefusalTable)
+    {
+        auto record = GrowthRecord {};
+        record.recordMemory(row.refusal);
+        CHECK(record.memory() == row.refusal);
+        CHECK_FALSE(record.table().has_value());
+        record.recordTable(row.refusal);
+        CHECK(record.table() == row.refusal);
+        CHECK(record
+              == GrowthRecord { { .memory = row.refusal, .table = row.refusal, .sharedMaximum = {} } });
+        for (auto const& later: RefusalTable)
+        {
+            auto again = record;
+            again.recordMemory(later.refusal);
+            again.recordTable(later.refusal);
+            CHECK(again == record);
+        }
+    }
+    for (auto const& row: MaximumClampTable)
+    {
+        auto record = GrowthRecord {};
+        record.recordSharedMaximum(row.clamp);
+        CHECK(record.sharedMaximum()
+              == (row.clamp == MaximumClamp::None ? std::nullopt : std::optional { row.clamp }));
+        record.recordSharedMaximum(MaximumClamp::Reservable);
+        CHECK(record.sharedMaximum()
+              == (row.clamp == MaximumClamp::None ? MaximumClamp::Reservable : row.clamp));
+        CHECK_FALSE(record.memory().has_value());
     }
 }

@@ -1,0 +1,5 @@
+commands 17
+0 1 wasm nested.0.wasm
+4 9 wasm nested.4.wasm
+7 23 wasm nested.7.wasm
+13 38 wasm nested.13.wasm

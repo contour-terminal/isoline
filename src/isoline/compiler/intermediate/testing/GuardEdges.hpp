@@ -21,6 +21,9 @@ enum class EdgeOutcome : uint8_t
 {
     Traps, ///< It traps, and its select leaves 0.
     Fits,  ///< It passes, and its pointer addresses the row's `fits`.
+    /// It does not trap, as only a misspeculated path forms it: under SpectreGuard::Enabled its select
+    /// leaves 0 (checkFunctionReference's address at or past the capacity, and slotRowOf()'s).
+    Clamps,
 };
 
 namespace detail
@@ -76,6 +79,32 @@ inline constexpr auto MemoryGuardEdges = std::to_array<MemoryGuardEdge>({
     { Type::I64, 1, 0, 8, 8, EdgeOutcome::Traps, 0 },
 });
 
+/// One input of checkMemoryIndex and clampAddress: a 32-bit memory's index against its bound, the offset
+/// added after the compare (the guard holds it).
+struct MemoryIndexGuardEdge
+{
+    uint64_t index;      ///< The index register's bits, high half included.
+    uint64_t offset;     ///< The static offset, within the guard.
+    uint64_t bound;      ///< The memory's bytes.
+    EdgeOutcome outcome; ///< Whether the index is below the bound.
+    uint64_t fits;       ///< index + offset when it fits; 0 otherwise.
+};
+
+/// checkMemoryIndex's edges: the last index in bounds and the first past it, whatever the offset; an index
+/// whose register carries high bits; an empty memory; the largest offset a guard holds (2^31 - 8).
+inline constexpr auto MemoryIndexGuardEdges = std::to_array<MemoryIndexGuardEdge>({
+    { 0, 0, detail::Page, EdgeOutcome::Fits, 0 },
+    { detail::Page - 1, 0, detail::Page, EdgeOutcome::Fits, detail::Page - 1 },
+    { detail::Page - 1, 4'096, detail::Page, EdgeOutcome::Fits, detail::Page - 1 + 4'096 },
+    { detail::Page, 0, detail::Page, EdgeOutcome::Traps, 0 },
+    { detail::Page, 8, detail::Page, EdgeOutcome::Traps, 0 },
+    { 0xFFFF'FFFF'0000'0004, 8, detail::Page, EdgeOutcome::Fits, 12 },
+    { 0xFFFF'FFFF'FFFF'FFFE, 0, detail::Page, EdgeOutcome::Traps, 0 },
+    { 0, 0, 0, EdgeOutcome::Traps, 0 },
+    { 0xFFFF'FFFF, 0, detail::All, EdgeOutcome::Fits, 0xFFFF'FFFF },
+    { 0, 0x7FFF'FFF8, detail::Page, EdgeOutcome::Fits, 0x7FFF'FFF8 },
+});
+
 /// One input of checkTable.
 struct TableGuardEdge
 {
@@ -100,12 +129,12 @@ inline constexpr auto TableGuardEdges = std::to_array<TableGuardEdge>({
     { Type::I64, detail::All - 1, detail::All, EdgeOutcome::Fits, detail::All - 1 },
 });
 
-/// One input of checkDispatch.
+/// One input of checkFunctionReference's row, and of slotRowOf()'s.
 struct DispatchGuardEdge
 {
     uint64_t reference;  ///< The non-null Ref's word: its address in bits 32 to 63.
-    uint64_t rows;       ///< The store's dispatch rows.
-    EdgeOutcome outcome; ///< Whether it fits.
+    uint64_t capacity;   ///< The capacity of the store's dispatch rows.
+    EdgeOutcome outcome; ///< Whether it fits, or is clamped.
     uint64_t fits;       ///< The function address when it fits; 0 otherwise.
 };
 
@@ -115,14 +144,16 @@ struct DispatchGuardEdge
     return (address << RefWordAddressShift) | low;
 }
 
-/// checkDispatch's edges: the last row of a chunk, the rows themselves, an address past 2^31, no rows; the
-/// word's low bits never move the row.
+/// The dispatch row's edges: the last row of the default capacity (StoreLimits::maxFunctionInstances), the
+/// capacity itself, 2^32 - 1, an address whose row lies past 2^32 * 8 bytes (address * 3 overflows 32 bits),
+/// no rows; the word's low bits never move the row.
 inline constexpr auto DispatchGuardEdges = std::to_array<DispatchGuardEdge>({
     { refWordOf(0, 1), 1, EdgeOutcome::Fits, 0 },
-    { refWordOf(4'095, 0xFFFF), 4'096, EdgeOutcome::Fits, 4'095 },
-    { refWordOf(4'096, 0), 4'096, EdgeOutcome::Traps, 0 },
-    { refWordOf(0xFFFF'FFFF, 1), 4'096, EdgeOutcome::Traps, 0 },
-    { refWordOf(7, 1), 0, EdgeOutcome::Traps, 0 },
+    { refWordOf(4'194'303, 0xFFFF), 4'194'304, EdgeOutcome::Fits, 4'194'303 },
+    { refWordOf(4'194'304, 0), 4'194'304, EdgeOutcome::Clamps, 0 },
+    { refWordOf(0xFFFF'FFFF, 1), 4'194'304, EdgeOutcome::Clamps, 0 },
+    { refWordOf(0xFFFF'FFFE, 1), 0xFFFF'FFFF, EdgeOutcome::Fits, 0xFFFF'FFFE },
+    { refWordOf(7, 1), 0, EdgeOutcome::Clamps, 0 },
 });
 
 } // namespace isoline::compiler::intermediate::testing

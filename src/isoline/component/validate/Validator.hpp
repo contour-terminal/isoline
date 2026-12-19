@@ -117,11 +117,33 @@ enum class ValidationErrorCode : uint8_t
     PostReturnSignature,
     LiftParamsMismatch,
     LiftResultsMismatch,
+    AsyncOptionNeedsAsyncType,
+    PostReturnInAsync,
+    CallbackSignature,
+    CallbackInLower,
+    AsyncConstructor,
+    AsyncGetter,
+    AsyncSetter,
+    TaskReturnBorrow,
+    TaskReturnRealloc,
+    TaskReturnPostReturn,
+    TaskReturnAsync,
+    ContextImmediate,
+    ContextType,
+    ContextTypeMismatch,
+    NotCoreFunctionType,
+    ThreadStartParams,
+    ThreadStartResults,
+    ThreadTable,
     CoreFeatureDisabled,
+    BorrowInPayload,
+    StreamOfChar,
+    StreamTypeRequired,
+    FutureTypeRequired,
 };
 
 /// The last ValidationErrorCode enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastValidationErrorCode = ValidationErrorCode::CoreFeatureDisabled;
+inline constexpr auto LastValidationErrorCode = ValidationErrorCode::FutureTypeRequired;
 
 /// How a validation error's message is built from its row's text and the error's fields.
 enum class ValidationErrorDetail : uint8_t
@@ -382,10 +404,73 @@ inline constexpr auto ValidationErrorMessages = std::to_array<ValidationErrorRow
     { .code = ValidationErrorCode::LiftResultsMismatch,
       .text = "lowered result types `{1}` do not match result types `{2}` of core function {0}",
       .detail = ValidationErrorDetail::IndexNamed },
+    // The async canonical rules (component.rs:284-424, 1452-1500, 2830-2833).
+    { .code = ValidationErrorCode::AsyncOptionNeedsAsyncType,
+      .text = "the `async` canonical option requires an async function type" },
+    { .code = ValidationErrorCode::PostReturnInAsync,
+      .text = "cannot specify post-return function in async" },
+    { .code = ValidationErrorCode::CallbackSignature,
+      .text = "canonical option `callback` uses a core function with an incorrect signature" },
+    { .code = ValidationErrorCode::CallbackInLower,
+      .text = "canonical option `callback` cannot be specified for lowerings" },
+    // A resource function or accessor name whose function is async (component.rs:4916-4918, 4996-5003),
+    // reported as an Extern row's name, as InvalidExternNameUse is. The accessor rows wait for 📡.
+    { .code = ValidationErrorCode::AsyncConstructor,
+      .text = "{0} name `{1}` is not valid\nconstructor function cannot be async",
+      .detail = ValidationErrorDetail::Extern },
+    { .code = ValidationErrorCode::AsyncGetter,
+      .text = "{0} name `{1}` is not valid\ngetter function cannot be async",
+      .detail = ValidationErrorDetail::Extern },
+    { .code = ValidationErrorCode::AsyncSetter,
+      .text = "{0} name `{1}` is not valid\nsetter function cannot be async",
+      .detail = ValidationErrorDetail::Extern },
+    { .code = ValidationErrorCode::TaskReturnBorrow,
+      .text = "`task.return` result cannot contain a `borrow` type" },
+    { .code = ValidationErrorCode::TaskReturnRealloc,
+      .text = "cannot specify `realloc` option on `task.return`" },
+    { .code = ValidationErrorCode::TaskReturnPostReturn,
+      .text = "cannot specify `post-return` option on `task.return`" },
+    // CanonicalOptions::require_sync's text (component.rs:284-289).
+    { .code = ValidationErrorCode::TaskReturnAsync,
+      .text = "cannot specify `async` option on `task.return`" },
+    // The task and thread built-ins (component.rs:1520-1608, 2210-2276): the name is the built-in's.
+    { .code = ValidationErrorCode::ContextImmediate,
+      .text = "`{1}` immediate must be zero or one: {0}",
+      .detail = ValidationErrorDetail::IndexNamed },
+    { .code = ValidationErrorCode::ContextType,
+      .text = "`{0}` only supports `i32` or `i64`",
+      .detail = ValidationErrorDetail::Named },
+    { .code = ValidationErrorCode::ContextTypeMismatch,
+      .text = "`{0}` type must match previous context type",
+      .detail = ValidationErrorDetail::Named },
+    { .code = ValidationErrorCode::NotCoreFunctionType, .text = "expected a core function type" },
+    { .code = ValidationErrorCode::ThreadStartParams,
+      .text = "start function must take a single `i32` argument (currently)" },
+    { .code = ValidationErrorCode::ThreadStartResults, .text = "start function must not return any values" },
+    // SubtypeCx::table_type's refusal under its context; the name is the table's element type.
+    { .code = ValidationErrorCode::ThreadTable,
+      .text =
+          "table is not a 32-bit table of (ref null (func))\nexpected table element type funcref, found {0}",
+      .detail = ValidationErrorDetail::Named },
     // A declared core type needs a core feature the engine lacks: the CoreFeatureGate in subject words it.
     { .code = ValidationErrorCode::CoreFeatureDisabled,
       .text = "core feature not enabled",
       .detail = ValidationErrorDetail::CoreGate },
+    // A stream's and a future's payload (create_defined_type, component.rs:4120-4178); the name is the
+    // type's keyword.
+    { .code = ValidationErrorCode::BorrowInPayload,
+      .text = "`{0}` payload cannot contain a `borrow` type",
+      .detail = ValidationErrorDetail::Named },
+    { .code = ValidationErrorCode::StreamOfChar,
+      .text = "`stream<char>` is not valid at this time, use `stream<u8>` with a defined by encoding instead "
+              "for now" },
+    // The stream and future built-ins (component.rs:1641-2070): the name is the built-in's.
+    { .code = ValidationErrorCode::StreamTypeRequired,
+      .text = "`{0}` requires a stream type",
+      .detail = ValidationErrorDetail::Named },
+    { .code = ValidationErrorCode::FutureTypeRequired,
+      .text = "`{0}` requires a future type",
+      .detail = ValidationErrorDetail::Named },
 });
 
 static_assert(
@@ -507,6 +592,14 @@ enum class GatedForm : uint8_t
     ExternalId,
     AsyncOption,
     Memory64CanonicalMemory,
+    StackfulLift,
+    ContextSlot,
+    Context64,
+    AsyncSubtaskCancel,
+    Table64,
+    AsyncCancelOption,
+    SyncCopyOption,
+    ForwardBuiltin,
 };
 
 /// One row of GatedFormTable: a gated form, its feature, and wasm-tools' refusal of it at that site.
@@ -556,6 +649,37 @@ inline constexpr auto GatedFormTable = std::to_array<GatedFormRow>({
     { .form = GatedForm::Memory64CanonicalMemory, // 4542
       .feature = ComponentFeature::Memory64,
       .text = "64-bit memories require the `cm64` feature to be enabled" },
+    // An async lift without a callback (check_lift).
+    { .form = GatedForm::StackfulLift, // 384
+      .feature = ComponentFeature::StackfulAsync,
+      .text = "requires the component model async stackful feature" },
+    // context.get/set's slot 1 (validate_context_immediate); the text is formatted with the built-in's name
+    // and the slot.
+    { .form = GatedForm::ContextSlot, // 1525
+      .feature = ComponentFeature::Threading,
+      .text = "`{}` immediate must be zero: {}" },
+    // An i64 context.get/set (validate_context_type); formatted with the built-in's name.
+    { .form = GatedForm::Context64, // 1582
+      .feature = ComponentFeature::Memory64,
+      .text = "64-bit `{}` requires the component model 64-bit feature" },
+    { .form = GatedForm::AsyncSubtaskCancel, // 1629
+      .feature = ComponentFeature::MoreAsyncBuiltins,
+      .text = "async `subtask.cancel` requires the component model more async builtins feature" },
+    { .form = GatedForm::Table64, // 2243
+      .feature = ComponentFeature::Memory64,
+      .text = "64-bit tables require the component model 64-bit feature" },
+    // The `async` of stream.cancel-* and future.cancel-*; formatted with the built-in's name.
+    { .form = GatedForm::AsyncCancelOption, // 1775
+      .feature = ComponentFeature::MoreAsyncBuiltins,
+      .text = "async `{}` requires the component model more async builtins feature" },
+    // A stream.read, stream.write, future.read or future.write without `async`; formatted likewise.
+    { .form = GatedForm::SyncCopyOption, // 1678
+      .feature = ComponentFeature::MoreAsyncBuiltins,
+      .text = "synchronous `{}` requires the component model more async builtins feature" },
+    // stream.forward and future.forward without async, which their types need; with the built-in's name.
+    { .form = GatedForm::ForwardBuiltin,
+      .feature = ComponentFeature::Async,
+      .text = "`{}` requires the component model async feature" },
 });
 
 static_assert(
@@ -567,7 +691,7 @@ static_assert(
                 return false;
             ++index;
         }
-        return index == static_cast<std::size_t>(GatedForm::Memory64CanonicalMemory) + 1;
+        return index == static_cast<std::size_t>(GatedForm::ForwardBuiltin) + 1;
     }(),
     "GatedFormTable must hold one row per GatedForm, at the index of its enumerator");
 

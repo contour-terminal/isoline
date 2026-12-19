@@ -15,13 +15,17 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <ranges>
 #include <span>
 #include <string_view>
 
 #include <isoline/compiler/machine/CallingConvention.hpp>
+#include <isoline/compiler/machine/CodeBuffer.hpp>
+#include <isoline/compiler/machine/ContextReload.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
+#include <isoline/compiler/machine/RegisterRoles.hpp>
 #include <isoline/compiler/machine/Registers.hpp>
 
 namespace isoline::compiler::x86_64
@@ -67,10 +71,74 @@ enum class Xmm : uint8_t
     Xmm13,
     Xmm14,
     Xmm15,
+    Xmm16, ///< xmm16 to xmm31: EVEX's alone (AVX-512 VL, P5b D24), allocatable under UpperVectorFeatures
+           ///< (D26).
+    Xmm17,
+    Xmm18,
+    Xmm19,
+    Xmm20,
+    Xmm21,
+    Xmm22,
+    Xmm23,
+    Xmm24,
+    Xmm25,
+    Xmm26,
+    Xmm27,
+    Xmm28,
+    Xmm29,
+    Xmm30,
+    Xmm31,
 };
 
 /// How many registers each of x86-64's files has (without APX).
 inline constexpr auto RegistersPerFile = std::size_t { 16 };
+
+/// How many XMM registers EVEX names: xmm0 to xmm31 (P5b D24). VEX and legacy SSE name the first
+/// RegistersPerFile of them.
+inline constexpr auto EvexVectorRegisters = std::size_t { 32 };
+
+/// The names of xmm16 to xmm31, which RegisterTable does not hold: the encoder names them under EVEX, and the
+/// allocator assigns them where the features have UpperVectorFeatures (AllocatableFloatWithUpper, D26).
+inline constexpr auto UpperVectorRegisterNames = std::to_array<std::string_view>({ "xmm16",
+                                                                                   "xmm17",
+                                                                                   "xmm18",
+                                                                                   "xmm19",
+                                                                                   "xmm20",
+                                                                                   "xmm21",
+                                                                                   "xmm22",
+                                                                                   "xmm23",
+                                                                                   "xmm24",
+                                                                                   "xmm25",
+                                                                                   "xmm26",
+                                                                                   "xmm27",
+                                                                                   "xmm28",
+                                                                                   "xmm29",
+                                                                                   "xmm30",
+                                                                                   "xmm31" });
+
+/// An AVX-512 opmask register, by its hardware number. None is allocatable (D26): a row that needs one names
+/// it, and an operand of one is an Immediate holding its number, as a condition code's is. As an
+/// instruction's write mask, k0 means none (D24).
+enum class Opmask : uint8_t
+{
+    K0,
+    K1,
+    K2,
+    K3,
+    K4,
+    K5,
+    K6,
+    K7,
+};
+
+/// How many opmask registers there are.
+inline constexpr auto OpmaskCount = std::size_t { 8 };
+
+/// The opmask registers' names, by number.
+inline constexpr auto OpmaskNames =
+    std::to_array<std::string_view>({ "k0", "k1", "k2", "k3", "k4", "k5", "k6", "k7" });
+static_assert(OpmaskNames.size() == OpmaskCount
+              && UpperVectorRegisterNames.size() == EvexVectorRegisters - RegistersPerFile);
 
 /// @p reg as the machine layer's register: General, its hardware number.
 [[nodiscard]] constexpr machine::PhysicalRegister physical(Gpr reg) noexcept
@@ -162,6 +230,39 @@ static_assert(
     return RegisterTable[offset + reg.number];
 }
 
+/// The number of the one General register of RegisterTable whose role is @p role.
+/// @param role A pinned role (Require: exactly one General register has it).
+[[nodiscard]] consteval uint8_t generalRegisterOf(RegisterRole role) noexcept
+{
+    auto found = std::optional<uint8_t> {};
+    for (auto const& row: std::span { RegisterTable }.first(RegistersPerFile))
+        if (row.role == role)
+        {
+            Require(!found.has_value());
+            found = row.reg.number;
+        }
+    Require(found.has_value());
+    return *found;
+}
+
+/// The registers x86-64's generated code pins, as the fault handler reads them (TargetRow::registerRoles):
+/// RegisterTable's ExecutionState, InstanceContext and FramePointer rows (r15, r14, rbp).
+inline constexpr auto X64RegisterRoles =
+    machine::RegisterRoles { .executionState = generalRegisterOf(RegisterRole::ExecutionState),
+                             .instanceContext = generalRegisterOf(RegisterRole::InstanceContext),
+                             .framePointer = generalRegisterOf(RegisterRole::FramePointer) };
+
+/// The allocatable general registers a loop keeps free of hoisted constants (machine::TargetRow's
+/// loopRegisterMargin): the temporaries selection adds beyond the values the optimizer counts (an address and
+/// its bounds check, a lock cmpxchg's rax, a division's rdx).
+inline constexpr auto LoopRegisterMargin = uint8_t { 4 };
+
+static_assert(X64RegisterRoles
+                  == machine::RegisterRoles { .executionState = 15,
+                                              .instanceContext = 14,
+                                              .framePointer = 5 },
+              "x86-64 pins r15 (ExecutionState*), r14 (InstanceContext*) and rbp (the frame pointer)");
+
 /// The General registers the allocator assigns, in its order of preference: the ones every convention lets
 /// a call clobber first, so that a short-lived value costs no prologue save, then the ones the internal
 /// convention preserves. Exactly the Allocatable rows of RegisterTable.
@@ -199,6 +300,97 @@ inline constexpr auto AllocatableFloat = std::to_array<machine::PhysicalRegister
     physical(Xmm::Xmm14),
     physical(Xmm::Xmm15),
 });
+
+/// xmm16 to xmm31, by number: the XMM registers EVEX alone names (P5b D24), which RegisterTable does not
+/// hold.
+inline constexpr auto UpperVectorRegisters = [] {
+    auto registers = std::array<machine::PhysicalRegister, EvexVectorRegisters - RegistersPerFile> {};
+    for (auto const index: std::views::iota(std::size_t { 0 }, registers.size()))
+        registers[index] = physical(static_cast<Xmm>(RegistersPerFile + index));
+    return registers;
+}();
+
+/// The features under which the allocator assigns xmm16 to xmm31 (P5b D26, as amended by Task 23d): AVX-512
+/// F and VL, under which EVEX names them at 128 bits, and BW and DQ, because a value in one makes the encoder
+/// take the EVEX form of every VEX row that reads it, and those forms of the shared rows need them (vpaddb's
+/// is BW's, vxorps's DQ's): F and VL alone could emit an instruction the CPU lacks. The AVX-512 tier's set
+/// (D25), which every CPU with VL has. FloatFileTable's row names it; nothing else decides the file.
+inline constexpr auto UpperVectorFeatures = machine::CpuFeatures {}
+                                                .with(machine::CpuFeature::Avx512F)
+                                                .with(machine::CpuFeature::Avx512Vl)
+                                                .with(machine::CpuFeature::Avx512Bw)
+                                                .with(machine::CpuFeature::Avx512Dq);
+
+/// The Float registers the allocator assigns under UpperVectorFeatures, in its order of preference:
+/// AllocatableFloat's sixteen, then xmm16 to xmm31 by number (P5b D26). Every convention but a poll's lets a
+/// call clobber the upper ones, as System V and Microsoft x64 do and WasmInternal preserves no vector, so no
+/// prologue saves one and Windows' unwind codes, which cannot name one, need not; they come last, so that a
+/// function of few live vectors keeps to the sixteen every encoding names and copies none for a row
+/// without an EVEX form (RegisterSubset::Low16).
+inline constexpr auto AllocatableFloatWithUpper = [] {
+    auto registers =
+        std::array<machine::PhysicalRegister, AllocatableFloat.size() + UpperVectorRegisters.size()> {};
+    std::ranges::copy(UpperVectorRegisters, std::ranges::copy(AllocatableFloat, registers.begin()).out);
+    return registers;
+}();
+
+/// One size of x86-64's Float file: the registers the allocator assigns where the features have the row's.
+struct FloatFileRow
+{
+    machine::CpuFeatures requirement;                     ///< The features the file needs.
+    std::span<machine::PhysicalRegister const> registers; ///< Its allocatable registers, in preference order.
+};
+
+/// x86-64's Float file by features, smallest first (P5b D26): a compile's is the last row whose requirement
+/// its features have (allocatableFloat()). Each row's file extends the one before it.
+inline constexpr auto FloatFileTable = std::to_array<FloatFileRow>({
+    { .requirement = machine::CpuFeatures {}, .registers = AllocatableFloat },
+    { .requirement = UpperVectorFeatures, .registers = AllocatableFloatWithUpper },
+});
+
+static_assert(
+    [] {
+        if (FloatFileTable.front().requirement != machine::CpuFeatures {}
+            || FloatFileTable.front().registers.size() != AllocatableFloat.size())
+            return false;
+        for (auto const index: std::views::iota(std::size_t { 1 }, FloatFileTable.size()))
+        {
+            auto const& smaller = FloatFileTable[index - 1];
+            auto const& larger = FloatFileTable[index];
+            if (!larger.requirement.containsAll(smaller.requirement)
+                || larger.requirement == smaller.requirement
+                || larger.registers.size() <= smaller.registers.size()
+                || !std::ranges::equal(smaller.registers, larger.registers.first(smaller.registers.size())))
+                return false;
+        }
+        // The largest file is xmm0 to xmm31, each once.
+        auto listed = machine::RegisterSet {};
+        for (auto const reg: FloatFileTable.back().registers)
+        {
+            if (reg.registerClass != machine::RegisterClass::Float || reg.number >= EvexVectorRegisters
+                || listed.contains(reg))
+                return false;
+            listed = listed.with(reg);
+        }
+        return FloatFileTable.back().registers.size() == EvexVectorRegisters;
+    }(),
+    "FloatFileTable must grow row by row from AllocatableFloat, each file extending the one before, to xmm0 "
+    "to "
+    "xmm31");
+
+/// The Float registers the allocator assigns in code for @p features, in its order of preference: the last
+/// FloatFileTable row whose requirement they have (P5b D26).
+/// @param features The compile's CPU features.
+/// @return AllocatableFloat; or, under UpperVectorFeatures, AllocatableFloatWithUpper.
+[[nodiscard]] constexpr std::span<machine::PhysicalRegister const> allocatableFloat(
+    machine::CpuFeatures features) noexcept
+{
+    auto registers = FloatFileTable.front().registers;
+    for (auto const& row: FloatFileTable)
+        if (features.containsAll(row.requirement))
+            registers = row.registers;
+    return registers;
+}
 
 /// Whether @p order lists exactly the Allocatable registers of @p registerClass in RegisterTable, each once.
 [[nodiscard]] constexpr bool isAllocationOrderOf(std::span<machine::PhysicalRegister const> order,
@@ -306,9 +498,11 @@ inline constexpr auto WasmInternalConvention = machine::ConventionRow {
     .integerResults = SystemVIntegerResults,
     .floatResults = SystemVFloatResults,
     .calleeSaved = SystemVCalleeSaved,
+    .preservedWidth = machine::PreservedWidth::None,
     .slots = machine::ArgumentSlots::Independent,
     .shadowSpaceBytes = 0,
     .stackSlotBytes = 8,
+    .stackArgumentCleanup = machine::StackArgumentCleanup::Callee,
     .stackAlignment = 16,
     .aggregateResults = machine::AggregateResults::SplitAcrossRegisters,
     .aggregateRegisterBytes = 0,
@@ -325,9 +519,11 @@ inline constexpr auto SystemVConvention = machine::ConventionRow {
     .integerResults = SystemVIntegerResults,
     .floatResults = SystemVFloatResults,
     .calleeSaved = SystemVCalleeSaved,
+    .preservedWidth = machine::PreservedWidth::None,
     .slots = machine::ArgumentSlots::Independent,
     .shadowSpaceBytes = 0,
     .stackSlotBytes = 8,
+    .stackArgumentCleanup = machine::StackArgumentCleanup::Caller,
     .stackAlignment = 16,
     .aggregateResults = machine::AggregateResults::HiddenPointerBeyond,
     .aggregateRegisterBytes = 16,
@@ -364,9 +560,11 @@ inline constexpr auto Windows64Convention = machine::ConventionRow {
         physical(Xmm::Xmm14),
         physical(Xmm::Xmm15),
     }),
+    .preservedWidth = machine::PreservedWidth::Full,
     .slots = machine::ArgumentSlots::Shared,
     .shadowSpaceBytes = 32,
     .stackSlotBytes = 8,
+    .stackArgumentCleanup = machine::StackArgumentCleanup::Caller,
     .stackAlignment = 16,
     .aggregateResults = machine::AggregateResults::HiddenPointerBeyond,
     .aggregateRegisterBytes = 8,
@@ -379,8 +577,8 @@ inline constexpr auto Windows64Convention = machine::ConventionRow {
 /// clobber (pollSlowPath()). Every register more is one a loop cannot keep across its poll.
 inline constexpr auto PollScratch = std::to_array({ physical(Gpr::Rax) });
 
-/// A poll's convention (machine::Convention::Safepoint): it preserves every register but PollScratch, on
-/// either host, and passes nothing.
+/// A poll's convention (machine::Convention::Safepoint): it preserves every register but PollScratch, xmm16
+/// to xmm31 among them, on either host, and passes nothing.
 inline constexpr auto SafepointConvention = machine::ConventionRow {
     .convention = machine::Convention::Safepoint,
     .integerArguments = {},
@@ -393,11 +591,17 @@ inline constexpr auto SafepointConvention = machine::ConventionRow {
             for (auto const& row: RegisterTable)
                 if (!std::ranges::contains(PollScratch, row.reg))
                     saved = saved.with(row.reg);
+            // xmm16 to xmm31 too, where they are allocated (P5b D26): a loop keeps its vectors in them across
+            // its polls, and the slow path saves what its host call would clobber of them.
+            for (auto const reg: UpperVectorRegisters)
+                saved = saved.with(reg);
             return saved;
         }(),
+    .preservedWidth = machine::PreservedWidth::Full,
     .slots = machine::ArgumentSlots::Independent,
     .shadowSpaceBytes = 0,
     .stackSlotBytes = 8,
+    .stackArgumentCleanup = machine::StackArgumentCleanup::Caller,
     .stackAlignment = 16,
     .aggregateResults = machine::AggregateResults::SplitAcrossRegisters,
     .aggregateRegisterBytes = 0,
@@ -413,6 +617,9 @@ inline constexpr auto ConventionTable = std::to_array<machine::ConventionRow con
     &SafepointConvention,
 });
 
+/// x86-64's last convention: ConventionTable holds WasmInternal through it (the ones after it are arm64's).
+inline constexpr auto X64LastConvention = machine::Convention::Safepoint;
+
 static_assert(
     [] {
         auto index = std::size_t { 0 };
@@ -427,27 +634,100 @@ static_assert(
                     return false;
             ++index;
         }
-        return index == static_cast<std::size_t>(machine::LastConvention) + 1;
+        return index == static_cast<std::size_t>(X64LastConvention) + 1;
     }(),
-    "ConventionTable must hold one row per Convention, at the index of its enumerator, each preserving the "
-    "pinned registers");
+    "ConventionTable must hold one row per x86-64 Convention, at the index of its enumerator, each "
+    "preserving "
+    "the pinned registers");
+
+/// The internal convention of a module whose functions reload the InstanceContext register after every call
+/// (machine::ContextReload::AfterEveryCall, P5b Decision D7): WasmInternal's, but for r14, which it does not
+/// preserve. A cross-instance tail call returns to its tail caller's caller with the callee's context in r14,
+/// so each function of such a module keeps its own in its frame's context slot (contextSlot()) and reloads it
+/// after every call instead.
+inline constexpr auto WasmInternalContextReloadConvention = [] {
+    auto row = WasmInternalConvention;
+    row.calleeSaved = row.calleeSaved.without(physical(Gpr::R14));
+    return row;
+}();
+
+/// x86-64's internal conventions, one row per machine::ContextReload, in enumerator order: what a call
+/// between compiled functions of a module of that ContextReload is made under.
+inline constexpr auto InternalConventionTable = std::to_array<machine::ConventionRow const*>({
+    &WasmInternalConvention,
+    &WasmInternalContextReloadConvention,
+});
+
+static_assert(
+    [] {
+        if (InternalConventionTable.size() != static_cast<std::size_t>(machine::LastContextReload) + 1)
+            return false;
+        for (auto const index: std::views::iota(std::size_t { 0 }, InternalConventionTable.size()))
+        {
+            auto const* row = InternalConventionTable[index];
+            if (row->convention != machine::Convention::WasmInternal)
+                return false;
+            // Each preserves the pinned registers, but the context-reload row the InstanceContext one, which
+            // it must not: its functions reload it, and a callee may leave another instance's there.
+            auto const reloads =
+                static_cast<machine::ContextReload>(index) == machine::ContextReload::AfterEveryCall;
+            for (auto const& reg: RegisterTable)
+            {
+                auto const exempt = reloads && reg.role == RegisterRole::InstanceContext;
+                if (reg.role != RegisterRole::Allocatable && reg.role != RegisterRole::StackPointer
+                    && row->calleeSaved.contains(reg.reg) == exempt)
+                    return false;
+            }
+        }
+        return true;
+    }(),
+    "InternalConventionTable must hold one WasmInternal row per ContextReload, at the index of its "
+    "enumerator, "
+    "each preserving the pinned registers but the context-reload row r14");
+
+/// x86-64's internal convention for a module of @p reload.
+/// @param reload Whether the module's functions reload the InstanceContext register after every call.
+/// @return Its row of InternalConventionTable.
+[[nodiscard]] constexpr machine::ConventionRow const& internalConventionRow(
+    machine::ContextReload reload) noexcept
+{
+    return *InternalConventionTable[static_cast<std::size_t>(reload)];
+}
 
 /// x86-64's row of @p convention.
+/// @param convention One of x86-64's conventions, WasmInternal through X64LastConvention (Require: another
+///                   architecture's, such as Aapcs64, has no row here).
 [[nodiscard]] constexpr machine::ConventionRow const& conventionRow(machine::Convention convention) noexcept
 {
+    Require(static_cast<std::size_t>(convention) < ConventionTable.size());
     return *ConventionTable[static_cast<std::size_t>(convention)];
 }
 
 /// x86-64's frame rule (P5 Decision "Native frames are bounded by a published per-target rule"): per Wasm
-/// stack value at most 8 B of spill, 8 B of outgoing argument, 8 B of result area and 8 B of slack; 256 B for
-/// the saved registers, alignment, the return address, rbp and the three context values.
-inline constexpr auto X64FrameRule = machine::FrameRule { .bytesPerStackValue = 32, .frameOverhead = 256 };
+/// stack value at most 8 B of spill, 8 B of outgoing argument, 8 B of result area and 8 B of slack, 16 B of
+/// each in a function that involves a v128 (P5b Decision D5); 256 B for the saved registers, alignment, the
+/// return address, rbp and the three context values.
+inline constexpr auto X64FrameRule =
+    machine::FrameRule { .bytesPerStackValue = 32, .bytesPerWideStackValue = 64, .frameOverhead = 256 };
 
 /// x86-64's stack rule: 16-byte alignment at every call, an 8-byte return address, a General register saved
 /// in 8 bytes and a Float one in 16 (Microsoft x64 preserves xmm6–xmm15 whole), and the prologue's
 /// `push rbp`.
 inline constexpr auto X64StackRule = machine::StackRule {
-    .alignment = 16, .returnAddressBytes = 8, .savedRegisterBytes = { 8, 16 }, .framePointerBytes = 8
+    .alignment = 16,
+    .returnAddressBytes = 8,
+    .savedRegisterBytes = { 8, 16 },
+    .framePointerBytes = 8,
+    .saveAreaAlignment = 1,
 };
+
+/// The most bytes of stack arguments an x86-64 function pops as it returns (callee-pop, P5b Decision D7):
+/// what `ret imm16`'s immediate holds. A signature past it (some 8'190 parameters, beyond the default
+/// DecodeLimits) is refused FrameTooLarge, a limit of this target alone (arm64 pops any size).
+inline constexpr auto X64PoppedBytesLimit = uint32_t { std::numeric_limits<uint16_t>::max() };
+
+/// x86-64's code limit (ITarget::codeLimit()): what its call and jmp rel32 reach, 2 GiB − 1.
+inline constexpr auto X64CodeLimit =
+    static_cast<uint64_t>(machine::maximumDisplacement(machine::fixupKindRow(machine::FixupKind::Rel32)));
 
 } // namespace isoline::compiler::x86_64

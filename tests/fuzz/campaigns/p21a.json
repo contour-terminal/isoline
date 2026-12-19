@@ -1,0 +1,215 @@
+{
+    "campaign": "p21a",
+    "plan": "P21 D16: the fuzz campaign is a merge gate of P21a",
+    "commit": "5c4255db7",
+    "gates": [
+        {
+            "run": "threads-t1",
+            "lane": "t1",
+            "budgetCpuHours": 100,
+            "what": "reference x fast interpreter, both dispatches, under the interleaving scheduler"
+        },
+        {
+            "run": "threads-t2s",
+            "lane": "t2s",
+            "budgetCpuHours": 100,
+            "what": "reference x Wasmtime, one agent (the wasmtime CLI)"
+        },
+        {
+            "run": "threads-t2",
+            "lane": "t2",
+            "budgetCpuHours": 100,
+            "what": "reference x Wasmtime, race-free agents on real threads (wasmtime-threads-runner)"
+        },
+        {
+            "run": "threads-t2-tsan",
+            "lane": "t2",
+            "budgetCpuHours": 25,
+            "what": "lane t2 under ThreadSanitizer (clang-fuzz-tsan)"
+        }
+    ],
+    "runs": [
+        {
+            "name": "threads-t1.01",
+            "workflow": "fuzz.yml",
+            "runId": 47677266237,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/47677266237",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t1.02",
+            "workflow": "fuzz.yml",
+            "runId": 47680351660,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/47680351660",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t1.03",
+            "workflow": "fuzz.yml",
+            "runId": 47680355627,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/47680355627",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t1.04",
+            "workflow": "fuzz.yml",
+            "runId": 47680359362,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/47680359362",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t1.05",
+            "workflow": "fuzz.yml",
+            "runId": 47680364272,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/47680364272",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t1.06",
+            "workflow": "fuzz.yml",
+            "runId": 47680367372,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/47680367372",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t1.07",
+            "workflow": "fuzz.yml",
+            "runId": 47680373429,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/47680373429",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t1.08",
+            "workflow": "fuzz.yml",
+            "runId": 47680375852,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/47680375852",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t1.09",
+            "workflow": "fuzz.yml",
+            "runId": 47680379775,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/47680379775",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t1.10",
+            "workflow": "fuzz.yml",
+            "runId": 47680383640,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/47680383640",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t1.11",
+            "workflow": "fuzz.yml",
+            "runId": 47680386843,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/47680386843",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t1.12",
+            "workflow": "fuzz.yml",
+            "runId": 47680391090,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/47680391090",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t1.13",
+            "workflow": "fuzz.yml",
+            "runId": 47680394628,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/47680394628",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t2s.01",
+            "workflow": "fuzz.yml",
+            "runId": 47680398611,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/47680398611",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t2s.02",
+            "workflow": "fuzz.yml",
+            "runId": 47680402759,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/47680402759",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t2s.03",
+            "workflow": "fuzz.yml",
+            "runId": 47680407831,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/47680407831",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t2s.04",
+            "workflow": "fuzz.yml",
+            "runId": 47680412581,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/47680412581",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t2s.05",
+            "workflow": "fuzz.yml",
+            "runId": 47680416696,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/47680416696",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t2s.06",
+            "workflow": "fuzz.yml",
+            "runId": 47680421358,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/47680421358",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        }
+    ],
+    "pending": [
+        {
+            "run": "threads-t2",
+            "reason": "needs wasmtime-threads-runner, which fuzz.yml builds from P21 Task 14a on; dispatched after quiet mode lifts, following a local smoke"
+        },
+        {
+            "run": "threads-t2-tsan",
+            "reason": "fuzz.yml row threads-t2-tsan (preset clang-fuzz-tsan) from P21 Task 14a on; dispatched after quiet mode lifts. If libFuzzer with -fsanitize=thread does not build on CI, it runs locally instead, its hours recorded here"
+        }
+    ],
+    "notes": "cpuHours and findings are filled from each run's final stats when it ends; a run counts toward its gate's budget only once it ended green."
+}

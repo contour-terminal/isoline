@@ -5,6 +5,7 @@
 // the checked-in expected output. An engine joins by its row in EngineRowTable, a script by its row here.
 #include <core/Sha256.hpp>
 #include <core/Utils.hpp>
+#include <core/platform/NativeFileSystem.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -16,7 +17,6 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
-#include <fstream>
 #include <memory>
 #include <optional>
 #include <span>
@@ -87,14 +87,7 @@ std::filesystem::path guestDirectory()
 /// The contents of the file at @p path; empty when it cannot be read.
 std::string readText(std::filesystem::path const& path)
 {
-    auto file = std::ifstream { path, std::ios::binary | std::ios::ate };
-    auto const size = file ? static_cast<std::streamoff>(file.tellg()) : std::streamoff { -1 };
-    if (size <= 0)
-        return {};
-    auto text = std::string(static_cast<std::size_t>(size), '\0');
-    if (!file.seekg(0).read(text.data(), size))
-        return {};
-    return text;
+    return core::platform::NativeFileSystem::instance().readFile(path).value_or(std::string {});
 }
 
 /// The committed guest's bytes.

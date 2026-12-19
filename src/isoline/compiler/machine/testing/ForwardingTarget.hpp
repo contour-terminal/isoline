@@ -8,6 +8,7 @@
 #include <expected>
 #include <span>
 
+#include <isoline/Features.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
@@ -32,14 +33,32 @@ class ForwardingTarget: public ITarget
     }
     [[nodiscard]] FrameRule frameRule() const noexcept override { return _target->frameRule(); }
     [[nodiscard]] StackRule stackRule() const noexcept override { return _target->stackRule(); }
+    [[nodiscard]] uint64_t codeLimit() const noexcept override { return _target->codeLimit(); }
+    [[nodiscard]] BranchTargetEnforcement branchTargets() const noexcept override
+    {
+        return _target->branchTargets();
+    }
+    [[nodiscard]] FeatureSet loweredFeatures() const noexcept override { return _target->loweredFeatures(); }
     [[nodiscard]] ConventionRow const& conventionRow(Convention convention) const override
     {
         return _target->conventionRow(convention);
+    }
+    [[nodiscard]] ConventionRow const& internalConventionRow(ContextReload reload) const noexcept override
+    {
+        return _target->internalConventionRow(reload);
     }
     [[nodiscard]] std::span<PhysicalRegister const> allocatable(
         RegisterClass registerClass) const noexcept override
     {
         return _target->allocatable(registerClass);
+    }
+    [[nodiscard]] RegisterSet discardedRegisters() const noexcept override
+    {
+        return _target->discardedRegisters();
+    }
+    [[nodiscard]] RegisterSet unallocatedClobbers() const noexcept override
+    {
+        return _target->unallocatedClobbers();
     }
     [[nodiscard]] std::span<OperandConstraint const> constraints(uint16_t machineOpcode) const override
     {
@@ -63,9 +82,10 @@ class ForwardingTarget: public ITarget
     {
         return _target->encode(function, frame, labels, buffer, interruption);
     }
-    void emitEntryAdapter(binary::FuncType const& type, CodeBuffer& buffer) const override
+    [[nodiscard]] std::expected<void, CompileError> emitEntryAdapter(binary::FuncType const& type,
+                                                                     CodeBuffer& buffer) const override
     {
-        _target->emitEntryAdapter(type, buffer);
+        return _target->emitEntryAdapter(type, buffer);
     }
     [[nodiscard]] uint64_t entryAdapterAreaBytes(binary::FuncType const& type) const override
     {
@@ -74,6 +94,24 @@ class ForwardingTarget: public ITarget
     void emitEntryTrampoline(CodeBuffer& buffer, CodeLabel trapExit) const override
     {
         _target->emitEntryTrampoline(buffer, trapExit);
+    }
+
+    void emitTypedEntry(binary::FuncType const& type, CodeBuffer& buffer, CodeLabel trapExit) const override
+    {
+        _target->emitTypedEntry(type, buffer, trapExit);
+    }
+
+    void emitHostAdapter(std::span<intermediate::Type const> parameters,
+                         std::span<intermediate::Type const> results,
+                         CodeBuffer& buffer,
+                         CodeLabel label) const override
+    {
+        _target->emitHostAdapter(parameters, results, buffer, label);
+    }
+
+    [[nodiscard]] bool hasTypedEntry(binary::FuncType const& type) const override
+    {
+        return _target->hasTypedEntry(type);
     }
 
   private:

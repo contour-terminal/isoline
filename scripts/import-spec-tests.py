@@ -9,7 +9,7 @@ The output is committed, so neither a build nor ctest needs wasm-tools. A row
 `<source> <path> exclude <reason…>` names a file that is deliberately not imported.
 
 A row is imported into tests/spec/<source>/<path>/:
-- `<name>.wast`, the file verbatim, which the runner reads itself;
+- `<name>.wast`, the file verbatim (or as selected, below), which the runner reads itself;
 - `<name>.oracle`, the manifest keyed by command ordinal, the index of the JSON's command: `commands
   <n>`, then `<ordinal> <line> <kind> <value>` lines, the line the JSON's;
 - `<name>.<ordinal>.wasm`, the oracle's binary of every module-bearing command (MODULE_BEARING) whose
@@ -17,12 +17,31 @@ A row is imported into tests/spec/<source>/<path>/:
   (`module binary`) gets none: the runner reads its bytes from the script. The JSON alone cannot tell
   the two apart, so scanScript() reads each command's form from the script, and the two must agree
   command for command.
-- no `skip` entries: the pinned oracle, `wasm-tools validate --features=<oracle.features>`, validates the
-  module of every command in SUITE_EXPECTATIONS, a quote module's included, and any disagreement with what
-  the suite expects of it fails the import (checkOracle()). With GC among the features, the oracle accepts
-  the whole of the 3.0 release, so nothing is skipped.
+- no `skip` entries but those of UNRUNNABLE: the pinned oracle, `wasm-tools validate
+  --features=<oracle.features>`, validates the module of every command in SUITE_EXPECTATIONS, a quote
+  module's included, and any disagreement with what the suite expects of it fails the import
+  (checkOracle()). With GC and threads among the features, the oracle accepts the whole of the 3.0
+  release and the threads proposal, so nothing is cut. What is skipped is data, not a code path:
+  - every command that uses a module the suite expects valid that needs a proposal the oracle admits but
+    Isoline's engines do not run yet (UNRUNNABLE): the oracle without the proposal's feature rejects it. The
+    module itself is no skip but an `unrunnable` entry, `<feature>: runs from <task>: <message>`: it is loaded
+    only (its parity checked, decoded, typed, and refused as an unsupported proposal), never instantiated, and
+    it poisons its uses: an action or a `register` naming it, or naming no module while it is the current
+    one; a `module_instance` of a poisoned definition; a module that imports from a name a poisoned module
+    was registered under. A poisoned module, instance or registration poisons in turn, and a module command
+    that is not poisoned makes its name (and, as the current module, the unnamed actions) clean again. A
+    module such a chain poisons (in a thread that shares the root, or importing from its registration) is
+    loaded only as well when it is itself unrunnable, with its own reason; every other use is a skip.
+  A skipped command's reason names its root, `<root's reason> (root wast line N; wast line M)`.
+  A thread (the threads proposal's `thread`) is read with its own commands after it, in pre-order
+  (flattenCommands), and they see only the modules it shares, as the spec interpreter runs them; a skipped
+  thread skips its own commands and its `wait`, all but its `unrunnable` modules, which the runner loads only
+  there too, as loading needs no agent.
 - `message` and `parity` entries, the divergences tests/spec/divergences.txt records for the file,
   each checked against the command it names (DIVERGENCE_KINDS); a stale one fails the import.
+- A file tests/spec/selections.txt names is imported in part: only its commands that start on the lines
+  selected, the others blanked with their newlines kept (selectCommands), so that a proposal's file that
+  forks an older core file contributes its own cases only.
 Each row pins how many skips its file has; the import fails when a file's count differs, and so does
 the spec runner, which CTest passes the pinned count. A row may go on `pending reference:<n>
 interpreter:<n>`: how many of its commands each engine's runner reports pending, refused by the engine for
@@ -77,6 +96,10 @@ class Unsupported(Exception):
 # The module commands that name a module: a skipped one poisons the name, and every command using it.
 MODULE_COMMANDS = {"module", "module_definition"}
 
+# The commands that link a module against the registered ones: a module among them that imports
+# from a poisoned registration is skipped too.
+LINKING_COMMANDS = {"module", "module_definition", "assert_unlinkable", "assert_uninstantiable"}
+
 # The commands whose action uses a module, by name or as the current one.
 ACTION_COMMANDS = {"action", "assert_return", "assert_trap", "assert_exhaustion", "assert_exception"}
 
@@ -96,12 +119,115 @@ SUITE_EXPECTATIONS = {
     "assert_malformed": REJECTED,
 }
 
+
 def definitionOf(command):
     """The definition a module_instance instantiates. Whether it is poisoned is known only by its name, so
     it must be named."""
     if "module" not in command:
         raise Unsupported("module_instance of the latest definition, without its name")
     return command["module"]
+
+
+def readLeb(data, position):
+    """Reads an unsigned LEB128 number at position; returns it and the position after it."""
+    value = 0
+    shift = 0
+    while True:
+        if position >= len(data):
+            raise Unsupported("a truncated LEB128 number in an import section")
+        byte = data[position]
+        position += 1
+        value |= (byte & 0x7F) << shift
+        shift += 7
+        if not byte & 0x80:
+            return value, position
+
+
+def skipReferenceOrValueType(data, position):
+    """Skips a value type or a reference type: one byte, or 0x63/0x64 and a heap type."""
+    kind = data[position]
+    if kind in (0x63, 0x64):
+        return readLeb(data, position + 1)[1]
+    return position + 1
+
+
+def skipLimits(data, position):
+    flags = data[position]
+    position = readLeb(data, position + 1)[1]
+    if flags & 0x01:  # a maximum
+        position = readLeb(data, position)[1]
+    if flags & 0x08:  # a custom page size
+        position = readLeb(data, position)[1]
+    return position
+
+
+# An import's kind byte -> how its descriptor is skipped to reach the next import.
+IMPORT_DESCRIPTORS = {
+    0x00: lambda data, position: readLeb(data, position)[1],  # func: a type index
+    0x01: lambda data, position: skipLimits(data, skipReferenceOrValueType(data, position)),  # table
+    0x02: skipLimits,  # memory
+    0x03: lambda data, position: skipReferenceOrValueType(data, position) + 1,  # global: type, mutability
+    0x04: lambda data, position: readLeb(data, position + 1)[1],  # tag: attribute, type index
+}
+
+# The byte after an empty field name that introduces a compact import group.
+COMPACT_NAMES_THEN_TYPES = 0x7F  # a list of (name, type)
+COMPACT_TYPE_THEN_NAMES = 0x7E  # one type, then a list of names
+
+
+def readName(data, position):
+    length, position = readLeb(data, position)
+    return data[position:position + length].decode("utf-8"), position + length
+
+
+def skipDescriptor(data, position):
+    kind = data[position]
+    if kind not in IMPORT_DESCRIPTORS:
+        raise Unsupported(f"import kind 0x{kind:02x}")
+    return IMPORT_DESCRIPTORS[kind](data, position + 1)
+
+
+def importModuleNames(data):
+    """The module names a binary module's import section imports from, in order."""
+    try:
+        return readImportModuleNames(data)
+    except (IndexError, UnicodeDecodeError) as error:
+        raise Unsupported(f"an import section that does not decode ({error})") from None
+
+
+def readImportModuleNames(data):
+    if data[:4] != b"\0asm":
+        raise Unsupported("a module without the wasm magic")
+    position = 8
+    while position < len(data):
+        section = data[position]
+        size, position = readLeb(data, position + 1)
+        end = position + size
+        if section != 2:
+            position = end
+            continue
+        names = []
+        count, position = readLeb(data, position)
+        for _ in range(count):
+            module, position = readName(data, position)
+            field, position = readName(data, position)
+            group = data[position] if position < end else None
+            if field == "" and group == COMPACT_NAMES_THEN_TYPES:
+                entries, position = readLeb(data, position + 1)
+                for _ in range(entries):
+                    position = skipDescriptor(data, readName(data, position)[1])
+            elif field == "" and group == COMPACT_TYPE_THEN_NAMES:
+                position = skipDescriptor(data, position + 1)
+                entries, position = readLeb(data, position)
+                for _ in range(entries):
+                    position = readName(data, position)[1]
+            else:
+                position = skipDescriptor(data, position)
+            names.append(module)
+        return names
+    return []
+
+
 
 
 def binaryModuleOf(command):
@@ -117,11 +243,15 @@ def encodedModuleOf(command):
 
 
 class Poison:
-    """Why a module is skipped: the reason of the command it was rooted at, and that command's line."""
+    """Why a module is skipped: the reason of the command it was rooted at, that command's line, and the kind
+    of the root's own entry: `skip` for a module ComponentPoisoning removes, `unrunnable` for one that is
+    loaded only because no engine runs its proposal yet. The commands it poisons are skips either way, except a
+    module an `unrunnable` chain poisons that is unrunnable itself, which is loaded only with its own reason."""
 
-    def __init__(self, reason, line):
+    def __init__(self, reason, line, rootKind="skip"):
         self.reason = reason
         self.line = line
+        self.rootKind = rootKind
 
     def rootReason(self):
         return f"{self.reason} (wast line {self.line})"
@@ -130,34 +260,114 @@ class Poison:
         return f"{self.reason} (root wast line {self.line}; wast line {line})"
 
 
-class Poisoning:
-    """Which modules of one file are skipped, command by command in order: the roots a subclass's skipOf()
-    finds, and those that use a skipped module: an action or a `register` naming it, or naming no module while
-    it is the current one, and a `module_instance` of a skipped definition."""
+class Context:
+    """What the commands of one agent see, as the spec interpreter keeps it per thread: the current module,
+    the module names, the registrations and the threads, each with its Poison or None. A thread starts
+    from the modules it shares, and sees nothing else of its parent's."""
 
-    def __init__(self, source):
-        self.source = source
+    def __init__(self, names=None, poison=None):
         self.current = None  # the Poison of the current module, or None while it is usable
-        self.names = {}  # module, definition and instance name -> its Poison, or None
+        self.names = names or {}  # module, definition and instance name -> its Poison, or None
+        self.registered = {}  # registered name -> the Poison of the module registered under it, or None
+        self.threads = {}  # thread name ("" the latest) -> the Poison of the thread, or None
+        self.poison = poison  # the Poison of the thread whose commands these are, which poisons every one
+
+
+class Poisoning:
+    """Which modules of one .wast file are skipped, command by command in order: those that need a proposal
+    Isoline cannot run yet (UNRUNNABLE), which are loaded only, and those that use a skipped one. A subclass
+    finds roots of its own (ComponentPoisoning.skipOf()) and records them with update().
+
+    readImports(filename) returns the module names a binary module file imports from, and unrunnable(filename)
+    the reason a binary module file the oracle accepts cannot run yet, or None; None for no such check. The
+    commands are a script's flattened ones (flattenCommands), and ends maps each thread's ordinal to the ordinal
+    after its own."""
+
+    def __init__(self, source, readImports, unrunnable=None, ends=None):
+        self.source = source
+        self.readImports = readImports
+        self.unrunnable = unrunnable
+        self.ends = ends or {}
+        self.contexts = [Context()]  # the agents whose commands are being read, innermost last
+        self.closing = []  # the ordinal after each open thread's own commands, innermost last
+        self.ordinal = 0
+
+    @property
+    def context(self):
+        return self.contexts[-1]
+
+    def entryOf(self, command):
+        """The (kind, reason) of the next command's entry, `skip` or `unrunnable` (a module loaded only), or
+        None when it runs; records what it defines. Fails the import on what the importer cannot read."""
+        while self.closing and self.closing[-1] == self.ordinal:
+            self.closing.pop()
+            self.contexts.pop()
+        where = command["line"]
+        try:
+            poison = self.context.poison or self.poisonOf(command)
+            entry = ("skip", poison.dependentReason(where)) if poison else None
+            if poison is not None and poison.rootKind == "unrunnable":
+                own = self.rootOf(command)
+                if own is not None and own.rootKind == "unrunnable":
+                    entry = (own.rootKind, own.rootReason())
+            if poison is None:
+                poison = self.rootOf(command)
+                entry = (poison.rootKind, poison.rootReason()) if poison else None
+        except Unsupported as unsupported:
+            raise SystemExit(f"{self.source}:{where}: {unsupported}") from None
+        self.update(command, poison)
+        self.ordinal += 1
+        return entry
 
     def poisonOf(self, command):
         """The poison of the module command uses, or None when it uses none that is poisoned."""
         kind = command["type"]
+        context = self.context
         if kind in ACTION_COMMANDS or kind == "register":
             name = command["action"].get("module") if kind in ACTION_COMMANDS else command.get("name")
-            return self.current if name is None else self.names.get(name)
+            return context.current if name is None else context.names.get(name)
         if kind == "module_instance":
-            return self.names.get(definitionOf(command))
+            return context.names.get(definitionOf(command))
+        if kind == THREAD:
+            return next(filter(None, (context.names.get(name) for name in sharedModulesOf(command))), None)
+        if kind == "wait":
+            return context.threads.get(command.get("thread", ""))
+        filename = encodedModuleOf(command)
+        if kind in LINKING_COMMANDS and filename is not None and any(context.registered.values()):
+            for module in self.readImports(filename):
+                if context.registered.get(module):
+                    return context.registered[module]
         return None
 
     def update(self, command, poison):
-        """Records what command defines: poisoned with poison, or usable when it is None."""
+        """Records what command defines: poisoned with poison, or usable when it is None. A thread opens the
+        context its own commands are read in."""
         kind = command["type"]
+        context = self.context
         if kind in ("module", "module_instance"):
-            self.current = poison
+            context.current = poison
         name = command.get("instance" if kind == "module_instance" else "name")
         if kind in MODULE_COMMANDS | {"module_instance"} and name is not None:
-            self.names[name] = poison
+            context.names[name] = poison
+        if kind == "register":
+            context.registered[command["as"]] = poison
+        if kind == THREAD:
+            context.threads[""] = poison
+            if name is not None:
+                context.threads[name] = poison
+            shared = {module: context.names.get(module) for module in sharedModulesOf(command)}
+            self.contexts.append(Context(shared, poison))
+            self.closing.append(self.ends[self.ordinal])
+
+    def rootOf(self, command):
+        """The Poison of a module the suite expects valid that cannot run yet (an `unrunnable` root), or None
+        when it runs. The oracle has checked it already (checkOracle())."""
+        kind = command["type"]
+        filename = encodedModuleOf(command)
+        if self.unrunnable is None or SUITE_EXPECTATIONS.get(kind) != VALID or filename is None:
+            return None
+        reason = self.unrunnable(filename)
+        return Poison(reason, command["line"], "unrunnable") if reason is not None else None
 
 
 def checkOracle(source, command, validate):
@@ -176,6 +386,44 @@ def checkOracle(source, command, validate):
                          f"{message}")
     if SUITE_EXPECTATIONS[kind] == REJECTED and message is None:
         raise SystemExit(f"{source}:{where}: {kind}: the oracle accepts a module the suite expects rejected")
+
+
+def sharedModulesOf(command):
+    """The modules a thread command shares: wasm-tools gives one optional `shared_module`, which the grammar
+    allows to be several."""
+    shared = command.get("shared_module")
+    if shared is None:
+        return []
+    return [shared] if isinstance(shared, str) else list(shared)
+
+
+class Unrunnable:
+    """A proposal Isoline validates but cannot run yet: a module the suite expects valid that needs it is
+    skipped, with the commands that use it, until the task named lifts the row."""
+
+    def __init__(self, feature, until):
+        self.feature = feature  # the wasm-tools feature that the module needs when the oracle without it rejects it
+        self.until = until  # the task that makes it run, and removes the row
+
+    def prefix(self):
+        """How each of its skip reasons starts, as docs/conformance.md counts them."""
+        return f"{self.feature}: runs from {self.until}"
+
+
+# The proposals the oracle admits that Isoline's engines do not run yet, each with the task that makes them run. Empty
+# since P21 Task 9: the reference interpreter runs threads, the only engine the threads suite runs on until Task 12.
+# Lifting a row turns its skips into commands that run, and its files' pinned skip counts drop with it.
+UNRUNNABLE = ()
+
+
+def unrunnableReason(wasmTools, oracleFeatures, path):
+    """Why a binary module file the oracle accepts cannot run yet: the reason of the first UNRUNNABLE row whose
+    feature the oracle without it rejects the module for, or None."""
+    for row in UNRUNNABLE:
+        message = oracleMessage(wasmTools, f"{oracleFeatures},-{row.feature}", path)
+        if message is not None:
+            return f"{row.prefix()}: {message}"
+    return None
 
 
 class Row:
@@ -294,7 +542,12 @@ SCRIPT_TYPES = {"invoke": "action", "get": "action"}
 # bare module fields, one `module` command of the whole text.
 SCRIPT_KEYWORDS = {"module", "component", "register", "invoke", "get", "assert_return", "assert_trap", "assert_exhaustion",
                    "assert_exception", "assert_invalid", "assert_malformed", "assert_unlinkable",
-                   "assert_uninstantiable", "assert_invalid_custom", "assert_malformed_custom"}
+                   "assert_uninstantiable", "assert_invalid_custom", "assert_malformed_custom", "thread", "wait"}
+
+# The command whose list holds commands of its own (the threads proposal's), and the list inside it that
+# names a module it shares, which is no command.
+THREAD = "thread"
+SHARED = "shared"
 
 # The JSON types of the commands that carry a module of their own: one given as text gets the oracle's
 # binary of it as a `wasm` entry. assert_trap of a module is the JSON's assert_uninstantiable.
@@ -306,9 +559,12 @@ class ScriptCommand:
     """One top-level command of a .wast script as scanScript() reads it: its keyword, the line of its
     `(`, and the module it carries, if any."""
 
-    def __init__(self, line):
+    def __init__(self, line, depth=1, start=0):
         self.keyword = None
         self.line = line
+        self.depth = depth  # the depth of its list: 1 at the top level, more inside a thread
+        self.start = start  # the offset of its `(`
+        self.end = None  # the offset after its `)`
         self.variant = None  # `definition` or `instance` after a `module` command's keyword
         self.hasModule = False  # whether it is, or holds, a `(module …)`
         self.form = None  # its module's form, TEXT, BINARY or QUOTE; None without one
@@ -394,8 +650,9 @@ def readToken(text, position, line):
 
 
 def scanScript(text):
-    """The top-level commands of a .wast script, in order, with the form of each one's module: one per
-    directive, as wasm-tools json-from-wast counts them. A loop over the text, whatever its nesting."""
+    """The commands of a .wast script, in order, with the form of each one's module: one per directive, as
+    wasm-tools json-from-wast counts them once flattenCommands() lists a thread's own commands after it. A
+    loop over the text, whatever its nesting."""
     commands = []
     depth = 0
     line = 1
@@ -403,6 +660,7 @@ def scanScript(text):
     awaitingKeyword = False  # whether the next token is a list's keyword
     moduleDepth = None  # the depth of the `(module` whose form is not yet known
     current = None
+    threads = []  # the open thread commands, innermost last: their lists hold commands of their own
     while position < len(text):
         character = text[position]
         if character == "\n":
@@ -424,12 +682,17 @@ def scanScript(text):
             if character == "(":
                 depth += 1
                 awaitingKeyword = True
-                if depth == 1:
-                    current = ScriptCommand(line)
+                if depth == 1 or (threads and depth == threads[-1].depth + 1):
+                    current = ScriptCommand(line, depth, position)
                     commands.append(current)
             elif depth == 0:
                 raise Unsupported(f"line {line}: an unbalanced ')'")
             else:
+                if current is not None and depth == current.depth:
+                    current.end = position + 1
+                if threads and depth == threads[-1].depth:
+                    threads[-1].end = position + 1
+                    threads.pop()
                 depth -= 1
                 awaitingKeyword = False
             position += 1
@@ -439,9 +702,16 @@ def scanScript(text):
                 raise Unsupported(f"line {line}: '{token}' outside a command")
             if awaitingKeyword:
                 awaitingKeyword = False
-                if depth == 1:
+                if depth == current.depth and current.keyword is None:
+                    if token == SHARED and threads and depth == threads[-1].depth + 1:
+                        # A thread's `(shared (module $M))`: no command, but part of the thread's.
+                        commands.pop()
+                        current = threads[-1]
+                        continue
                     current.keyword = token
-                if token in LAYER_KEYWORDS and depth <= 2 and not current.hasModule:
+                    if token == THREAD:
+                        threads.append(current)
+                if token in LAYER_KEYWORDS and depth <= current.depth + 1 and not current.hasModule:
                     current.hasModule = True
                     moduleDepth = depth
             elif depth == moduleDepth:
@@ -464,6 +734,27 @@ def scanScript(text):
     return commands
 
 
+def flattenCommands(commands):
+    """The JSON commands of a script in pre-order: a thread's own commands (its `commands`) right after it,
+    nested threads' included, as the runner reads a script and keys its ordinals."""
+    flat = []
+    pending = list(reversed(commands))
+    while pending:
+        command = pending.pop()
+        flat.append(command)
+        pending.extend(reversed(command.get("commands", [])))
+    return flat
+
+
+def threadEnds(commands):
+    """For each flattened thread command, by ordinal, the ordinal after its last own command."""
+    ends = {}
+    for ordinal, command in enumerate(commands):
+        if command["type"] == THREAD:
+            ends[ordinal] = ordinal + 1 + len(flattenCommands(command.get("commands", [])))
+    return ends
+
+
 def moduleForms(source, script, commands):
     """The form of each JSON command's module, or None, from the script's own commands, which must be
     the JSON's one for one: the JSON alone cannot tell a module given as text from one given as bytes."""
@@ -478,8 +769,9 @@ def moduleForms(source, script, commands):
 
 
 def listCommands(commands):
-    """The `<ordinal> <type>` lines of JSON commands, as tests/spec/ordinals/ordinals.commands lists them."""
-    return "".join(f"{ordinal} {command['type']}\n" for ordinal, command in enumerate(commands))
+    """The `<ordinal> <type>` lines of JSON commands, flattened (flattenCommands), as
+    tests/spec/ordinals/ordinals.commands lists them."""
+    return "".join(f"{ordinal} {command['type']}\n" for ordinal, command in enumerate(flattenCommands(commands)))
 
 
 class Divergence:
@@ -504,12 +796,18 @@ class Divergence:
 PARITY_VALUE = re.compile(r"^0x(0|[1-9a-f][0-9a-f]*) sha256:[0-9a-f]{64} \S.*$")
 
 
+# The module forms whose malformed modules a `message` divergence may name, by assertion: Isoline's text
+# error for malformed text, or its decode error for a malformed binary module.
+MESSAGE_FORMS = {"assert_malformed": (TEXT, QUOTE, BINARY), "assert_malformed_custom": (TEXT, QUOTE)}
+
+
 def fitsMessage(divergence, command, form, entries):
     """Why a `message` divergence does not fit a command, or None: it is Isoline's message for an
-    assert_malformed or assert_malformed_custom of a module given as text, and not the script's own."""
-    if command["type"] not in ("assert_malformed", "assert_malformed_custom") or form not in (TEXT, QUOTE):
+    assert_malformed of a module of any form or an assert_malformed_custom of a module given as text, and
+    not the script's own."""
+    if form not in MESSAGE_FORMS.get(command["type"], ()):
         module = f" of a {form} module" if form else ""
-        return f"is no assert_malformed of a module given as text, but {command['type']}{module}"
+        return f"is no assert_malformed of a module Isoline refuses with its own message, but {command['type']}{module}"
     if divergence.value == command.get("text"):
         return "expects that very message: it is the script's own, so no divergence"
     return None
@@ -550,7 +848,7 @@ def readDivergences(path):
 
 
 # The order of a command's entries in the manifest.
-ENTRY_ORDER = ("wasm", "skip", "message", "parity")
+ENTRY_ORDER = ("wasm", "skip", "unrunnable", "message", "parity")
 
 
 def applyDivergences(source, commands, forms, entries, divergences):
@@ -574,13 +872,15 @@ def applyDivergences(source, commands, forms, entries, divergences):
         entries[ordinal][divergence.kind] = hexOf(divergence.value)
 
 
-def oracleManifest(name, source, commands, forms, validate, divergences=()):
+def oracleManifest(name, source, commands, forms, readImports, validate, divergences=(), unrunnable=None):
     """The .oracle manifest of an imported file, and the binaries it names.
 
-    commands are its JSON commands, forms the form of each one's module (moduleForms), validate as for
-    checkOracle(), and divergences the file's recorded ones. Returns the manifest's text, the binaries to
-    copy as {its file name: the JSON's file}, and how many commands it skips: none, as the oracle accepts
-    or fails the import, but files.txt pins the count every runner checks."""
+    commands are its JSON commands, flattened (flattenCommands), forms the form of each one's module
+    (moduleForms), validate as for checkOracle(), readImports and unrunnable as for Poisoning, and divergences
+    the file's recorded ones. Returns the manifest's text, the binaries to copy as {its file name: the JSON's
+    file}, and how many commands it skips: only those an UNRUNNABLE module poisons, as the oracle accepts
+    every module or fails the import; files.txt pins the count every runner checks."""
+    poisoning = Poisoning(source, readImports, unrunnable, threadEnds(commands))
     entries = [{} for _ in commands]
     binaries = {}
     for ordinal, (command, form) in enumerate(zip(commands, forms)):
@@ -595,6 +895,9 @@ def oracleManifest(name, source, commands, forms, validate, divergences=()):
             raise SystemExit(f"{source}:{where}: {kind}: wasm-tools gives no binary of a module the suite "
                              "expects valid, so the oracle cannot check it")
         checkOracle(source, command, validate)
+        entry = poisoning.entryOf(command)
+        if entry is not None:
+            entries[ordinal][entry[0]] = hexOf(entry[1])
     applyDivergences(source, commands, forms, entries, divergences)
     lines = [f"commands {len(commands)}"]
     for ordinal, (command, entry) in enumerate(zip(commands, entries)):
@@ -620,20 +923,53 @@ def jsonFromWast(wasmTools, wast, work, cwd=None):
     return json.loads(jsonPath.read_text(encoding="utf-8"))["commands"]
 
 
-def convert(wasmTools, oracleFeatures, wast, outDir, work, divergences):
-    """Imports one .wast file into outDir: the verbatim <name>.wast, its <name>.oracle manifest
-    and the oracle's binaries of its modules given as text, as <name>.<ordinal>.wasm; using work as
-    scratch, and checking every module against the oracle run with oracleFeatures."""
+def selectCommands(text, lines):
+    """The script text with only its top-level commands that start on one of lines: every other one is
+    blanked, its newlines kept, so that each selected command keeps its line. Fails unless every line
+    starts a command."""
+    commands = scanScript(text)
+    starts = {command.line for command in commands if command.depth == 1}
+    missing = sorted(set(lines) - starts)
+    if missing:
+        raise SystemExit(f"no command starts on the selected lines {missing}")
+    pieces = []
+    position = 0
+    for command in commands:
+        if command.depth != 1 or command.line in lines:
+            continue
+        pieces.append(text[position:command.start])
+        pieces.append("\n" * text.count("\n", command.start, command.end))
+        position = command.end
+    pieces.append(text[position:])
+    return "".join(pieces)
+
+
+def convert(wasmTools, oracleFeatures, wast, outDir, work, divergences, selection=None):
+    """Imports one .wast file into outDir: the verbatim <name>.wast (only the commands of selection's lines
+    when it names some, selectCommands), its <name>.oracle manifest and the oracle's binaries of its modules
+    given as text, as <name>.<ordinal>.wasm; using work as scratch, checking every module against the oracle
+    run with oracleFeatures, and skipping what needs a proposal Isoline cannot run yet (UNRUNNABLE)."""
     name = wast.stem
-    commands = jsonFromWast(wasmTools, wast, work)
     script = wast.read_text(encoding="utf-8")
+    if selection is not None:
+        try:
+            script = selectCommands(script, selection)
+        except Unsupported as unsupported:
+            raise SystemExit(f"{wast.name}: {unsupported}") from None
+        work.mkdir(parents=True)
+        selected = work / wast.name
+        selected.write_text(script, encoding="utf-8", newline="\n")
+        wast = selected
+        work = work / "json"
+    commands = flattenCommands(jsonFromWast(wasmTools, wast, work))
     try:
         forms = moduleForms(wast.name, scanScript(script), commands)
     except Unsupported as unsupported:
         raise SystemExit(f"{wast.name}: {unsupported}") from None
     manifest, binaries, skipped = oracleManifest(
-        name, wast.name, commands, forms, lambda filename: oracleMessage(wasmTools, oracleFeatures, work / filename),
-        divergences)
+        name, wast.name, commands, forms, lambda filename: importModuleNames((work / filename).read_bytes()),
+        lambda filename: oracleMessage(wasmTools, oracleFeatures, work / filename), divergences,
+        lambda filename: unrunnableReason(wasmTools, oracleFeatures, work / filename))
 
     if outDir.exists():
         shutil.rmtree(outDir)
@@ -687,6 +1023,34 @@ def checkDivergenceRows(divergences, rows):
         if (source, path) not in imported:
             raise SystemExit(f"{DIVERGENCES}: {source} {path} is not imported, so its divergences "
                              "are never checked")
+
+
+# The selected commands of the imported files that are imported in part, beside files.txt.
+SELECTIONS = "selections.txt"
+
+
+def readSelections(path):
+    """The selected commands of tests/spec/selections.txt, by (source, path): the lines their commands start
+    on. A row is `<source> <path> <line>…`."""
+    selections = {}
+    if not path.exists():
+        return selections
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        fields = line.split()
+        if len(fields) < 3 or not all(field.isdigit() for field in fields[2:]) or (fields[0], fields[1]) in selections:
+            raise SystemExit(f"{path}:{number}: expected '<source> <path> <line>…', once per file, got '{line}'")
+        selections[(fields[0], fields[1])] = {int(field) for field in fields[2:]}
+    return selections
+
+
+def checkSelectionRows(selections, rows):
+    """Fails unless every selection names an imported row: an excluded or unlisted one is never imported."""
+    imported = {(row.source, row.path) for row in rows if row.exclude is None}
+    for source, path in selections:
+        if (source, path) not in imported:
+            raise SystemExit(f"{SELECTIONS}: {source} {path} is not imported, so its selection is never used")
 
 
 def fetchSpec(repository, commit, target):
@@ -768,7 +1132,7 @@ class Gate:
 
     def reason(self):
         """The skip reason of a command that needs the gate while Isoline refuses it."""
-        return "async (P12)" if self.name == "cm-async" else f"gated {self.gate}"
+        return f"gated {self.gate}"
 
 
 def readGates(text):
@@ -880,7 +1244,7 @@ FEATURE_SOURCES = {
 
 # The component features wasmparser 0.263.0 enables by default (src/features.rs), of those Isoline implements:
 # what a file runs with unless its features switch one off.
-DEFAULT_COMPONENT_FEATURES = ("cm-map", "cm-implements")
+DEFAULT_COMPONENT_FEATURES = ("cm-async", "cm-map", "cm-implements")
 
 # Isoline's names of the core features a file may switch off, by wasm-tools' name.
 CORE_FEATURE_NAMES = {"exceptions": "exception-handling"}
@@ -888,12 +1252,8 @@ CORE_FEATURE_NAMES = {"exceptions": "exception-handling"}
 # The files a rule skips whole, every command for one reason: (source, a path or a directory ending in `/`,
 # the reason). A file's own commands are not looked at.
 FILE_SKIPS = (
-    ("component-model", "async/", "async (P12)"),
-    ("component-wasm-tools", "async/", "async (P12)"),
     ("component-wasm-tools", "shared-everything-threads/", "gated 🧵②"),
-    ("component-wasm-tools", "memory64/", "gated 🐘"),
     ("component-wasm-tools", "error-context/", "gated 📝"),
-    ("component-wasm-tools", "fixed-length-lists", "gated 🔧"),
     ("component-wasm-tools", "gc/", "core feature cut gc"),
     ("component-wasm-tools", "custom-descriptors", "core feature cut custom-descriptors"),
     ("component-wasm-tools", "values/", "gated 🪙"),
@@ -1046,7 +1406,7 @@ class ComponentPoisoning(Poisoning):
     skipped module, which give their root's reason, a SkipReasons form with no line."""
 
     def __init__(self, source, oracle, fileFeatures, cutFeatures, candidates, nyi):
-        super().__init__(source)
+        super().__init__(source, lambda filename: [])
         self.oracle = oracle
         self.fileFeatures = fileFeatures  # the file's features, wasm-tools' `--features` value
         self.cutFeatures = cutFeatures  # Isoline's, the cut with the file's own disabled features
@@ -1112,30 +1472,45 @@ class ComponentPoisoning(Poisoning):
         return None
 
 
-def componentFeaturesOf(features, gates):
-    """What a file runs with: the runner's `--features` (all, less the core features the file switches off) and
-    `--component-features` (the gates Isoline implements that are on, `none` when none is), from the file's
-    wasm-tools features."""
+def componentFeaturesOn(features):
+    """The component features a file runs with in wasm-tools, from its features: the defaults, as it switches
+    them, and the ones it switches on (core features among them); and the core features it switches off."""
     on = set(DEFAULT_COMPONENT_FEATURES)
     off = []
     for feature in features:
         name = feature.removeprefix("-")
         if feature.startswith("-"):
             on.discard(name)
-            if not any(gate.name == name for gate in gates):
-                if name not in CORE_FEATURE_NAMES:
-                    raise SystemExit(f"the core feature `{name}` is switched off, which CORE_FEATURE_NAMES does not map")
-                off.append(f"-{CORE_FEATURE_NAMES[name]}")
+            off.append(name)
         else:
             on.add(name)
-    implemented = [gate.name for gate in gates if gate.implemented() and gate.name in on]
-    return ",".join(["all", *off]), ",".join(implemented) or "none"
+    return on, off
+
+
+def componentFeaturesOf(features, gates):
+    """What a file runs with: the runner's `--features` (all, less the core features the file switches off) and
+    `--component-features` (the gates Isoline implements that are on, `none` when none is), from the file's
+    wasm-tools features."""
+    on, switchedOff = componentFeaturesOn(features)
+    off = []
+    for name in switchedOff:
+        if not any(gate.name == name for gate in gates):
+            if name not in CORE_FEATURE_NAMES:
+                raise SystemExit(f"the core feature `{name}` is switched off, which CORE_FEATURE_NAMES does not map")
+            off.append(f"-{CORE_FEATURE_NAMES[name]}")
+    admitted = [gate.name for gate in gates if gate.implemented() and gate.name in on]
+    return ",".join(["all", *off]), ",".join(admitted) or "none"
+
+
+def cutFeaturesOf(cut, features):
+    """Isoline's wasm-tools features for a file: the cut, and the core features the file switches off."""
+    return ",".join([cut, *[feature for feature in features if feature.startswith("-")]])
 
 
 def cutCandidates(features, gates, cut):
     """What the cut takes away from a file's features, (wasm-tools feature, reason) in order: each gate Isoline
-    refuses, then every core feature the cut switches off (GC's component half, cm-gc, with GC), then every
-    core feature the file switches on beyond the cut."""
+    refuses, then every core feature the cut switches off (GC's
+    component half, cm-gc, with GC), then every core feature the file switches on beyond the cut."""
     candidates = [(gate.name, gate.reason()) for gate in gates if not gate.implemented()]
     for feature in cut.split(","):
         if feature.startswith("-"):
@@ -1264,7 +1639,7 @@ def convertComponent(wasmTools, lock, row, checkout, outDir, work, recorded, rea
             checkRestriction(f"{row.source} {row.path}", row.source, skip.reason, commands[skip.ordinal],
                              restrictions.read_text(encoding="utf-8").splitlines() if restrictions.exists() else [])
     fileFeatures = ",".join(features)
-    cutFeatures = ",".join([lock["component.cut.features"], *[feature for feature in features if feature.startswith("-")]])
+    cutFeatures = cutFeaturesOf(lock["component.cut.features"], features)
     failures = set() if fileSkip else wastFailures(wasmTools, wast, features, environment, scanned)
     oracle = ComponentOracle(validatorOf(wasmTools, work), failures)
     poisoning = ComponentPoisoning(f"{row.source} {row.path}", oracle, fileFeatures, cutFeatures,
@@ -1375,6 +1750,8 @@ def main():
     rows = [row for row in readFiles(arguments.out / "files.txt") if row.exclude is None]
     divergences = readDivergences(arguments.out / DIVERGENCES)
     checkDivergenceRows(divergences, rows)
+    selections = readSelections(arguments.out / SELECTIONS)
+    checkSelectionRows(selections, rows)
     given = dict(arguments.source)
 
     with tempfile.TemporaryDirectory(prefix="isoline-spec-") as temporary:
@@ -1387,7 +1764,8 @@ def main():
             work = temporary / "json" / row.source / row.path
             wast = checkouts[row.source] / "test" / f"{row.path}.wast"
             commands, skipped = convert(wasmTools, oracleFeatures, wast, row.directory(arguments.out), work,
-                                        divergences.get((row.source, row.path), []))
+                                        divergences.get((row.source, row.path), []),
+                                        selections.get((row.source, row.path)))
             print(f"{row.source} {row.path}: {commands} commands, {skipped} skipped")
             if skipped != row.skips:
                 mismatches.append(f"{row.source} {row.path}: {skipped} skipped, files.txt pins {row.skips}")

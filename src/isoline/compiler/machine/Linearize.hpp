@@ -118,4 +118,24 @@ class BlockOrder
                                                           intermediate::LoopNesting const& loops,
                                                           std::pmr::memory_resource& memory);
 
+/// @p order with loop latches rotated, the layout the encoder emits once allocation is done. A latch (a block
+/// that ends in an unconditional jump back to an earlier block, its header) whose layout predecessor ends in
+/// a two-way branch to it and to the block after it moves to just before its header. It then falls through
+/// into the header, and its predecessor's branch becomes the loop's back edge, falling through to the block
+/// after it: the exit test sits at the bottom of the loop, and a loop pays one jump per entry instead of one
+/// per iteration. The entry stays first. A moved latch takes part in no other rotation, and a header takes
+/// one latch; the other roles may be shared, so that a nested loop's exit is its outer loop's exit test and
+/// both rotate. Target-independent: the target names its jump, and the edges say where it goes.
+/// @param function The machine function, allocated: every move an instruction's, so that blocks may be
+///                 reordered freely.
+/// @param graph Its control-flow graph (controlFlowGraphOf()).
+/// @param order Its layout (linearize()).
+/// @param jumpOpcode The target's unconditional jump, the instruction a latch ends in.
+/// @return The blocks in the order the encoder emits them. Loops no longer start at their headers: an order
+///         for the encoder, never for liveness.
+[[nodiscard]] BlockOrder latchesBeforeHeaders(MachineFunction const& function,
+                                              intermediate::ControlFlowGraph const& graph,
+                                              BlockOrder const& order,
+                                              uint16_t jumpOpcode);
+
 } // namespace isoline::compiler::machine

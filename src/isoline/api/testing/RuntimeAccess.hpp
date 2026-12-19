@@ -2,8 +2,11 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 
+#include <isoline/api/SharedMemory.hpp>
 #include <isoline/api/Store.hpp>
+#include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Store.hpp>
 
 namespace isoline::api::testing
@@ -18,6 +21,23 @@ struct RuntimeAccess
     /// @return Its runtime store.
     [[nodiscard]] static runtime::Store& runtimeOf(Store& store) noexcept { return store._runtime; }
 
+    /// The executor that runs @p store's code.
+    /// @param store The store.
+    /// @return Its executor.
+    [[nodiscard]] static runtime::ICodeExecutor& executorOf(Store& store) noexcept
+    {
+        return *store._executor;
+    }
+
+    /// How a typed call of @p function reaches its code (Store::typedTarget()).
+    /// @param store The store.
+    /// @param function A function of it.
+    /// @return The target; null where the checked path alone does.
+    [[nodiscard]] static execution::TypedTarget const* typedTargetOf(Store& store, Function const& function)
+    {
+        return store.typedTarget(function);
+    }
+
     /// The module instance address @p instance is a handle of.
     /// @param instance The instance.
     /// @return Its address in its store.
@@ -30,6 +50,22 @@ struct RuntimeAccess
     /// A key to Store::bindForwarder(), which only the component runtime makes otherwise.
     /// @return The key.
     [[nodiscard]] static ForwarderKey forwarderKey() noexcept { return {}; }
+    /// The futex wait environment @p store made for itself.
+    /// @param store The store.
+    /// @return It; null where the store made none.
+    [[nodiscard]] static runtime::SystemWaitEnvironment const* futexWaitEnvironmentOf(
+        Store const& store) noexcept
+    {
+        return store._futexWaitEnvironment.get();
+    }
+    /// The runtime memory @p memory is a handle of.
+    /// @param memory The handle.
+    /// @return Its memory; never null.
+    [[nodiscard]] static std::shared_ptr<runtime::SharedLinearMemory> const& linearMemoryOf(
+        SharedMemory const& memory) noexcept
+    {
+        return memory.linearMemory();
+    }
 };
 
 /// The runtime store @p store wraps (RuntimeAccess::runtimeOf()).

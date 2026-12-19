@@ -17,6 +17,8 @@
 
 include_guard(GLOBAL)
 
+include("${CMAKE_CURRENT_LIST_DIR}/IsolineLinkedTargets.cmake")
+
 # An empty keyword value (no row's minimum, no diagnostic) is an empty string, not an unset variable.
 # CMake before 3.31 has no such policy and unsets it: every comparison below quotes its expansion, so
 # both read the same.
@@ -37,6 +39,15 @@ set(ISOLINE_LANGUAGE_FEATURE_ROWS
     "reflection|GNU|16.2|26|-freflection|||cmake/probes/reflection.cpp|for Isoline's table checks"
     "annotations|GNU|16.2|26|-freflection||reflection|cmake/probes/annotations.cpp|for table rows derived from enumerator annotations"
     "contracts|GNU|16.2|26|-freflection -fcontracts -fcontract-evaluation-semantic=enforce|stdc++exp|reflection|cmake/probes/contracts.cpp|for preconditions in noexcept functions")
+
+## Library-feature rows: feature|standard|probe|fallback|purpose. A C++23 standard library facility Isoline uses
+## where the compiler's library has it, and replaces with what `fallback` names where it does not. Unlike a
+## language feature it needs no measured minimum, flag or option: the probe alone decides, at the project's own
+## standard, and ISOLINE_<FEATURE>_PATH (native or fallback) is a generated header's to read
+## (isoline_select_library_features()). ISOLINE_EXPECT_LANGUAGE_FEATURES does not cover them: a lane that expects
+## the C++26 fallback has std::atomic_ref all the same.
+set(ISOLINE_LIBRARY_FEATURE_ROWS
+    "atomic_ref|23|cmake/probes/atomic_ref.cpp|the GNU __atomic builtins, or MSVC's _Interlocked intrinsics|for every access to a shared memory's bytes (runtime/AtomicAccess.hpp)")
 
 ## The values an ISOLINE_<FEATURE> option takes: spelling|value, the spelling compared case-insensitively.
 ## CMake's boolean constants count as ON and OFF; any other spelling, the empty one included, is refused.
@@ -669,6 +680,32 @@ function(isoline_select_language_features)
     set(ISOLINE_CONTRACT_SEMANTIC_FLAG "${semanticFlag}" PARENT_SCOPE)
 endfunction()
 
+## @brief Selects every library feature's path for the C++ compiler of this build, by its probe
+## (ISOLINE_LIBRARY_FEATURE_ROWS), and reports one status line per feature. Sets ISOLINE_<FEATURE>_PATH, native
+## or fallback, as an INTERNAL cache entry.
+function(isoline_select_library_features)
+    foreach(row IN LISTS ISOLINE_LIBRARY_FEATURE_ROWS)
+        if(NOT row MATCHES "^([^|]+)[|]([0-9]+)[|]([^|]+)[|]([^|]+)[|]([^|]+)$")
+            message(FATAL_ERROR "[isoline] a library-feature row has five columns: ${row}")
+        endif()
+        set(feature "${CMAKE_MATCH_1}")
+        set(standard "${CMAKE_MATCH_2}")
+        set(probe "${CMAKE_MATCH_3}")
+        set(fallback "${CMAKE_MATCH_4}")
+        string(TOUPPER "${feature}" upper)
+        _isoline_run_language_feature_probe("${probe}" "${standard}" "" "" probed)
+        if(probed_RESULT STREQUAL "passed")
+            set(path native)
+            set(reason "${probe} compiles")
+        else()
+            set(path fallback)
+            set(reason "${probe} does not compile: ${probed_DIAGNOSTIC}; using ${fallback}")
+        endif()
+        message(STATUS "[isoline] C++${standard} ${feature}: ${path} (${reason})")
+        set(ISOLINE_${upper}_PATH ${path} CACHE INTERNAL "The path the ${feature} probe selected: native or fallback")
+    endforeach()
+endfunction()
+
 ## @brief Generates the contracts seam's forwarder, `isoline/meta/Check.hpp` under @p directory: one
 ## #include of the native header (meta/contracts/Check.hpp) where contracts are native, else of the
 ## fallback (meta/fallback/contracts/Check.hpp). The directory is a PRIVATE include directory of every
@@ -772,6 +809,7 @@ function(_isoline_apply_target_language_features target)
         set_target_properties(${target} PROPERTIES CXX_STANDARD ${standard} CXX_STANDARD_REQUIRED ON)
     endif()
     target_include_directories(${target} PRIVATE "${ISOLINE_PRIVATE_INCLUDE_DIR}")
+    target_sources(${target} PRIVATE ${ISOLINE_CONTRACTS_SEAM_FILES})
     if(NOT ISOLINE_CONTRACTS_PATH STREQUAL "native")
         return()
     endif()
@@ -876,33 +914,6 @@ function(isoline_apply_language_features target)
     target_compile_features(${target} INTERFACE
         "$<BUILD_INTERFACE:$<$<NOT:$<BOOL:$<TARGET_PROPERTY:ISOLINE_HEADERS_AS_CXX23>>>:cxx_std_${consumerStandard}>>"
         "$<INSTALL_INTERFACE:cxx_std_${consumerStandard}>")
-endfunction()
-
-## @brief Appends to @p outVar the targets @p item names: an item of LINK_LIBRARIES,
-## INTERFACE_LINK_LIBRARIES or INTERFACE_LINK_LIBRARIES_DIRECT. Its generator expressions, nested to any
-## depth, are read as text, conservatively: every word of it that names a target counts, under any
-## condition. Aliases resolve to the target they alias.
-function(_isoline_linked_targets item outVar)
-    set(targets "${${outVar}}")
-    # Every `$<NAME:`, every other `$<`, `>` and `,` separates words; a `:` that ends a condition
-    # (`$<$<CONFIG:Debug>:name>`) is left at the front of the next one, and `::` inside a name is kept.
-    string(REGEX REPLACE "\\$<[A-Za-z_]+:" ";" names "${item}")
-    string(REPLACE "$<" ";" names "${names}")
-    string(REGEX REPLACE "[>,]" ";" names "${names}")
-    foreach(name IN LISTS names)
-        string(REGEX REPLACE "^:" "" name "${name}")
-        if(name STREQUAL "" OR NOT TARGET "${name}")
-            continue()
-        endif()
-        get_target_property(aliased "${name}" ALIASED_TARGET)
-        if(aliased)
-            set(name "${aliased}")
-        endif()
-        if(NOT name IN_LIST targets)
-            list(APPEND targets "${name}")
-        endif()
-    endforeach()
-    set(${outVar} "${targets}" PARENT_SCOPE)
 endfunction()
 
 ## @brief The configure scan (D6 of the plan; docs/language-features.md): refuses any flag that would
@@ -1285,9 +1296,16 @@ endfunction()
 if(NOT CMAKE_SCRIPT_MODE_FILE)
     _isoline_define_language_feature_options()
     isoline_select_language_features()
+    isoline_select_library_features()
     ## The PRIVATE include directory of the generated contracts seam (_isoline_write_check_forwarder()).
     set(ISOLINE_PRIVATE_INCLUDE_DIR "${PROJECT_BINARY_DIR}/private")
     _isoline_write_check_forwarder("${ISOLINE_PRIVATE_INCLUDE_DIR}")
+    ## The seam's headers, which every target compiled through it lists as sources: the forwarder and both
+    ## paths' headers, so that the build identity (cmake/IsolineBuildIdentity.cmake) hashes what the
+    ## engine includes through it, although none of them is in a header set.
+    set(ISOLINE_CONTRACTS_SEAM_FILES "${ISOLINE_PRIVATE_INCLUDE_DIR}/isoline/meta/Check.hpp"
+        "${ISOLINE_LANGUAGE_FEATURES_ROOT}/src/isoline/meta/contracts/Check.hpp"
+        "${ISOLINE_LANGUAGE_FEATURES_ROOT}/src/isoline/meta/fallback/contracts/Check.hpp")
     ## Where a native build writes the proving expansion of isoline/Contracts.hpp, for the reflection
     ## check of the noexcept rule, and its fallback copy, for the export lint
     ## (_isoline_write_declaration_contracts()).

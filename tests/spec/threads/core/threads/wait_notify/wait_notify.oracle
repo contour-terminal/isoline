@@ -1,0 +1,4 @@
+commands 12
+0 2 wasm wait_notify.0.wasm
+3 8 wasm wait_notify.3.wasm
+7 20 wasm wait_notify.7.wasm

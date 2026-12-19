@@ -33,7 +33,8 @@ namespace
                                        PassContext const& context,
                                        std::string_view pass)
     {
-        auto const checked = intermediate::verify(function, context.memoryMinimumBytes, context.interruption);
+        auto const checked = intermediate::verify(
+            function, context.memoryMinimumBytes, context.memoryPageSizeLog2s, context.interruption);
         if (!checked)
             return std::unexpected { CompileError { .code = CompileErrorCode::InternalVerificationFailed,
                                                     .function = context.codeIndex,
@@ -79,6 +80,19 @@ std::pmr::vector<uint64_t> memoryMinimumBytesOf(validate::ValidatedModule const&
     for (auto const& type: binary.memories)
         add(type);
     return minimums;
+}
+
+std::pmr::vector<uint8_t> memoryPageSizeLog2sOf(validate::ValidatedModule const& module,
+                                                std::pmr::memory_resource& memory)
+{
+    auto const& binary = module.module();
+    auto sizes = std::pmr::vector<uint8_t> { &memory };
+    for (auto const& import: binary.imports)
+        if (import.kind == binary::ExternKind::Memory)
+            sizes.push_back(import.memory.pageSizeLog2);
+    for (auto const& type: binary.memories)
+        sizes.push_back(type.pageSizeLog2);
+    return sizes;
 }
 
 PassOutcome runPasses(intermediate::Function& function, PassContext& context)

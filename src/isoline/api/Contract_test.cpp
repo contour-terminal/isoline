@@ -10,6 +10,7 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -31,6 +32,7 @@
 
 #include <isoline/api/CallError.hpp>
 #include <isoline/api/Engine.hpp>
+#include <isoline/api/ExecutionEngines.hpp>
 #include <isoline/api/Imports.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/api/Store.hpp>
@@ -38,6 +40,8 @@
 #include <isoline/api/testing/Contract.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/execution/CompiledExecutor.hpp>
+#include <isoline/execution/testing/RequireGuardPages.hpp>
 #include <isoline/runtime/testing/ProvidedMemory.hpp>
 
 using isoline::api::Abrupt;
@@ -70,7 +74,7 @@ using isoline::api::Trap;
 using isoline::api::TrapCode;
 using isoline::api::Value;
 using isoline::api::testing::EngineRow;
-using isoline::api::testing::engineRows;
+using isoline::api::testing::engineRowsWithGuardPages;
 using isoline::api::testing::contract::addModule;
 using isoline::api::testing::contract::atLeast;
 using isoline::api::testing::contract::bytesOf;
@@ -94,6 +98,7 @@ using isoline::api::testing::contract::JoiningThread;
 using isoline::api::testing::contract::memoryOf;
 using isoline::api::testing::contract::onPreparedThread;
 using isoline::api::testing::contract::PageBytes;
+using isoline::api::testing::contract::providedMemoryAllocator;
 using isoline::api::testing::contract::Runtime;
 using isoline::api::testing::contract::SpinBackstopSteps;
 using isoline::api::testing::contract::StartGate;
@@ -112,8 +117,6 @@ using isoline::binary::testing::memoryGrow;
 using isoline::binary::testing::ModuleBuilder;
 using isoline::binary::testing::tableGrow;
 using isoline::binary::testing::unreachable;
-using isoline::runtime::testing::GrowDecision;
-using isoline::runtime::testing::ProvidedMemoryAllocator;
 
 namespace
 {
@@ -489,11 +492,11 @@ enum class FirstToGo : uint8_t
 void survivorKeepsHostImports(EngineRow const& row, FirstToGo firstToGo)
 {
     auto const engine = Engine { configOf(ContractLimits {}, row) };
-    auto allocator = isoline::api::HeapMemoryAllocator {};
+    auto const allocator = engine.defaultMemoryAllocator();
     auto const log = std::make_shared<HostLog>();
     auto const imports = hostImports(log);
-    auto older = std::make_unique<Store>(engine, allocator);
-    auto newer = std::make_unique<Store>(engine, allocator);
+    auto older = std::make_unique<Store>(engine, *allocator);
+    auto newer = std::make_unique<Store>(engine, *allocator);
     auto& gone = firstToGo == FirstToGo::Older ? older : newer;
     auto const& survivor = firstToGo == FirstToGo::Older ? newer : older;
 
@@ -519,7 +522,7 @@ void survivorKeepsHostImports(EngineRow const& row, FirstToGo firstToGo)
 
 TEST_CASE("Contract.loadRejectsNonModule", "[contract]")
 {
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     auto const engine = Engine { configOf(ContractLimits {}, row) };
     auto const bytes = std::array { std::byte { 1 }, std::byte { 2 } };
     auto const loaded = engine.load(bytes);
@@ -528,7 +531,7 @@ TEST_CASE("Contract.loadRejectsNonModule", "[contract]")
 
 TEST_CASE("Contract.describesImportsAndExports", "[contract]")
 {
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     auto runtime = Runtime { configOf(ContractLimits {}, row) };
     auto const module = runtime.load(describedModule());
     CHECK(module.imports().size() == 2);
@@ -550,7 +553,7 @@ TEST_CASE("Contract.describesImportsAndExports", "[contract]")
 
 TEST_CASE("Contract.unknownImportIsUnsatisfied", "[contract]")
 {
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     auto runtime = Runtime { configOf(ContractLimits {}, row) };
     auto const module = runtime.load(unknownImportModule());
     CHECK(linkageOf(runtime.imports(), module, "nowhere", "f") == Linkage::Unsatisfied);
@@ -561,7 +564,7 @@ TEST_CASE("Contract.unknownImportIsUnsatisfied", "[contract]")
 
 TEST_CASE("Contract.wrongSignatureImportIsUnsatisfied", "[contract]")
 {
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     auto runtime = Runtime { configOf(ContractLimits {}, row) };
     auto const module = runtime.load(wrongSignatureModule());
     CHECK(importedSignature(module, HostModule, "ping")
@@ -574,7 +577,7 @@ TEST_CASE("Contract.wrongSignatureImportIsUnsatisfied", "[contract]")
 
 TEST_CASE("Contract.moduleCrossesThreads", "[contract][threading]")
 {
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     auto runtime = Runtime { configOf(ContractLimits {}, row) };
     auto const bytes = describedModule().build();
     auto const loaded = onPreparedThread(runtime.engine(), [&] { return runtime.engine().load(bytes); });
@@ -589,7 +592,7 @@ TEST_CASE("Contract.moduleCrossesThreads", "[contract][threading]")
 
 TEST_CASE("Contract.instantiateLeavesReactorToCaller", "[contract]")
 {
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     auto runtime = Runtime { configOf(ContractLimits {}, row) };
     auto const builder = reactorModule();
     auto bytes = builder.build();
@@ -617,7 +620,7 @@ TEST_CASE("Contract.instantiateLeavesReactorToCaller", "[contract]")
 
 TEST_CASE("Contract.callsExport", "[contract]")
 {
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     auto runtime = Runtime { configOf(ContractLimits {}, row) };
     auto const instance = runtime.instantiate(runtime.load(instanceModule()));
     CHECK_FALSE(instance.function("nothing").has_value());
@@ -628,7 +631,7 @@ TEST_CASE("Contract.callsExport", "[contract]")
 
 TEST_CASE("Contract.memoryViewIsBoundsChecked", "[contract]")
 {
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     auto runtime = Runtime { configOf(ContractLimits {}, row) };
     auto const instance = runtime.instantiate(runtime.load(instanceModule()));
     auto const memory = memoryOf(instance);
@@ -651,7 +654,7 @@ TEST_CASE("Contract.memoryViewIsBoundsChecked", "[contract]")
 
 TEST_CASE("Contract.hostCallbackReceivesArguments", "[contract]")
 {
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     auto runtime = Runtime { configOf(ContractLimits {}, row) };
     auto const instance = runtime.instantiate(runtime.load(instanceModule()));
     CHECK(callI32(instance, "ping-then-store").has_value());
@@ -661,7 +664,7 @@ TEST_CASE("Contract.hostCallbackReceivesArguments", "[contract]")
 
 TEST_CASE("Contract.hostCallbackReceivesArgumentsInOrder", "[contract]")
 {
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     auto runtime = Runtime { configOf(ContractLimits {}, row) };
     auto const module = runtime.load(pairModule());
     CHECK(linkageOf(runtime.imports(), module, HostModule, "pair") == Linkage::Satisfied);
@@ -674,7 +677,7 @@ TEST_CASE("Contract.hostCallbackReceivesArgumentsInOrder", "[contract]")
 
 TEST_CASE("Contract.hostCallbackErrorFails", "[contract]")
 {
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     auto runtime = Runtime { configOf(ContractLimits {}, row), nullptr, HostAnswer::Fail };
     auto const instance = runtime.instantiate(runtime.load(instanceModule()));
     auto const error = errorOf(callI32(instance, "ping-then-store"));
@@ -687,7 +690,7 @@ TEST_CASE("Contract.hostCallbackErrorFails", "[contract]")
 
 TEST_CASE("Contract.nestedHostFailureStaysNested", "[contract]")
 {
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     auto runtime = Runtime { configOf(ContractLimits {}, row) };
     auto host = AbsorbingHost {};
     auto const instance = runtime.store().instantiate(runtime.load(nestedCallModule()), host.imports());
@@ -705,7 +708,7 @@ TEST_CASE("Contract.nestedHostFailureStaysNested", "[contract]")
 
 TEST_CASE("Contract.nestedCallKeepsTheOuterRecord", "[contract]")
 {
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     auto runtime = Runtime { configOf(withMemoryBytes(2 * PageBytes), row) };
     auto host = AbsorbingHost {};
     auto const instance = runtime.store().instantiate(runtime.load(nestedCallModule()), host.imports());
@@ -716,43 +719,45 @@ TEST_CASE("Contract.nestedCallKeepsTheOuterRecord", "[contract]")
     auto const error = errorOf(callI32(*instance, "grow-absorb-then-trap"));
     CHECK(host.nested() == nestedHostFailure());
     CHECK(error.failure() == CallFailure::Trap);
-    CHECK(error.refusedGrowth == GrowthRecord { .memory = Refusal::Limit, .table = {} });
+    CHECK(error.refusedGrowth
+          == GrowthRecord { { .memory = Refusal::Limit, .table = {}, .sharedMaximum = {} } });
 }
 
 TEST_CASE("Contract.twoRuntimesShareHostImports", "[contract]")
 {
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     survivorKeepsHostImports(row, FirstToGo::Older);
 }
 
 TEST_CASE("Contract.olderRuntimeOutlivesNewer", "[contract]")
 {
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     survivorKeepsHostImports(row, FirstToGo::Newer);
 }
 
 TEST_CASE("Contract.memoryCapRefusesGrowth", "[contract]")
 {
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     SECTION("the store's cap")
     {
         auto runtime = Runtime { configOf(withMemoryBytes(2 * PageBytes), row) };
         auto const instance = runtime.instantiate(runtime.load(instanceModule()));
         auto const error = errorOf(callI32(instance, "grow"));
         CHECK(error.failure() == CallFailure::Trap);
-        CHECK(error.refusedGrowth == GrowthRecord { .memory = Refusal::Limit, .table = {} });
+        CHECK(error.refusedGrowth
+              == GrowthRecord { { .memory = Refusal::Limit, .table = {}, .sharedMaximum = {} } });
         CHECK(errorOf(instance.memoryRange(memoryOf(instance), 0, 2 * PageBytes))
               == MemoryAccessError::OutOfBounds);
     }
     SECTION("the embedder's own allocator, as Contour provides its mapping")
     {
-        auto runtime = Runtime { configOf(ContractLimits {}, row),
-                                 std::make_unique<ProvidedMemoryAllocator>(
-                                     2 * PageBytes, 0, [](uint64_t) { return GrowDecision::Grant; }) };
+        auto const config = configOf(ContractLimits {}, row);
+        auto runtime = Runtime { config, providedMemoryAllocator(config, 2 * PageBytes) };
         auto const instance = runtime.instantiate(runtime.load(instanceModule()));
         auto const error = errorOf(callI32(instance, "grow"));
         CHECK(error.failure() == CallFailure::Trap);
-        CHECK(error.refusedGrowth == GrowthRecord { .memory = Refusal::Embedder, .table = {} });
+        CHECK(error.refusedGrowth
+              == GrowthRecord { { .memory = Refusal::Embedder, .table = {}, .sharedMaximum = {} } });
         CHECK(errorOf(instance.memoryRange(memoryOf(instance), 0, 2 * PageBytes))
               == MemoryAccessError::OutOfBounds);
     }
@@ -760,29 +765,36 @@ TEST_CASE("Contract.memoryCapRefusesGrowth", "[contract]")
 
 TEST_CASE("Contract.grownMemoryIsVisible", "[contract]")
 {
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     constexpr auto Address = uint32_t { 65'540 };
     constexpr auto Word = uint32_t { 0xC0DE };
+    auto const config = configOf(ContractLimits {}, row);
     auto allocator = std::unique_ptr<isoline::api::IMemoryAllocator> {};
-    SECTION("over the heap")
+    SECTION("over the engine's default allocator")
     {
     }
     SECTION("over the embedder's own allocator")
     {
-        allocator = std::make_unique<ProvidedMemoryAllocator>(
-            2 * PageBytes, 0, [](uint64_t) { return GrowDecision::Grant; });
+        allocator = providedMemoryAllocator(config, 2 * PageBytes);
     }
-    auto runtime = Runtime { configOf(ContractLimits {}, row), std::move(allocator) };
+    auto runtime = Runtime { config, std::move(allocator) };
     auto const instance = runtime.instantiate(runtime.load(instanceModule()));
     CHECK(errorOf(instance.memoryRange(memoryOf(instance), Address, 4)) == MemoryAccessError::OutOfBounds);
     CHECK(callI32(instance, "grow-by", std::array { 1U }) == std::vector { 1U });
     REQUIRE(callI32(instance, "store", std::array { Address, Word }).has_value());
     CHECK(wordAt(instance, Address) == Word);
+    // A store straddling the grown end traps (on a guard-page row by a fault in the memory's guard), writing
+    // nothing.
+    auto const edge = static_cast<uint32_t>((2 * PageBytes) - 2);
+    auto const straddling = callI32(instance, "store", std::array { edge, Word });
+    REQUIRE_FALSE(straddling.has_value());
+    CHECK(straddling.error().failure() == CallFailure::Trap);
+    CHECK(wordAt(instance, (2 * PageBytes) - 4) == 0);
 }
 
 TEST_CASE("Contract.callAfterTrapRuns", "[contract]")
 {
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     auto runtime = Runtime { configOf(withMemoryBytes(2 * PageBytes), row) };
     auto const instance = runtime.instantiate(runtime.load(instanceModule()));
     CHECK(errorOf(callI32(instance, "grow")).failure() == CallFailure::Trap);
@@ -791,7 +803,7 @@ TEST_CASE("Contract.callAfterTrapRuns", "[contract]")
 
 TEST_CASE("Contract.memoryCapRefusesInitialSize", "[contract]")
 {
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     auto runtime = Runtime { configOf(withMemoryBytes(PageBytes / 2), row) };
     auto const error =
         errorOf(runtime.store().instantiate(runtime.load(instanceModule()), runtime.imports()));
@@ -800,7 +812,7 @@ TEST_CASE("Contract.memoryCapRefusesInitialSize", "[contract]")
 
 TEST_CASE("Contract.memoryCapRefusesUnexportedInitialSize", "[contract]")
 {
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     auto runtime = Runtime { configOf(withMemoryBytes(PageBytes / 2), row) };
     auto const error =
         errorOf(runtime.store().instantiate(runtime.load(unexportedMemoryModule()), runtime.imports()));
@@ -809,7 +821,7 @@ TEST_CASE("Contract.memoryCapRefusesUnexportedInitialSize", "[contract]")
 
 TEST_CASE("Contract.tableGrowthIsCapped", "[contract][memory]")
 {
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     constexpr auto Refused = std::numeric_limits<uint32_t>::max();
     auto const cap = static_cast<uint32_t>(ContractLimits {}.tableElements);
     auto runtime = Runtime { configOf(ContractLimits {}, row) };
@@ -822,7 +834,7 @@ TEST_CASE("Contract.tableGrowthIsCapped", "[contract][memory]")
 
 TEST_CASE("Contract.tableInitialSizeIsCapped", "[contract][memory]")
 {
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     auto runtime = Runtime { configOf(ContractLimits {}, row) };
     auto const error =
         errorOf(runtime.store().instantiate(runtime.load(oversizedTableModule()), runtime.imports()));
@@ -831,7 +843,7 @@ TEST_CASE("Contract.tableInitialSizeIsCapped", "[contract][memory]")
 
 TEST_CASE("Contract.tableSectionWithTrailingBytesIsRefused", "[contract]")
 {
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     auto const engine = Engine { configOf(ContractLimits {}, row) };
     auto const loaded = engine.load(bytesOf(TrailingBytesTableModule));
     CHECK(std::holds_alternative<DecodeError>(errorOf(loaded)));
@@ -839,7 +851,7 @@ TEST_CASE("Contract.tableSectionWithTrailingBytesIsRefused", "[contract]")
 
 TEST_CASE("Contract.unboundedRecursionTraps", "[contract]")
 {
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     auto runtime = Runtime { configOf(ContractLimits {}, row) };
     auto const instance = runtime.instantiate(runtime.load(instanceModule()));
     auto const error = errorOf(callI32(instance, "recurse"));
@@ -849,7 +861,7 @@ TEST_CASE("Contract.unboundedRecursionTraps", "[contract]")
 
 TEST_CASE("Contract.interruptStopsLoop", "[contract][threading]")
 {
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     using namespace std::chrono_literals;
     SECTION("at a fixed back-edge")
     {
@@ -892,7 +904,7 @@ TEST_CASE("Contract.interruptStopsLoop", "[contract][threading]")
 
 TEST_CASE("Contract.interruptIsFinal", "[contract]")
 {
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     auto runtime = Runtime { configOf(ContractLimits {}, row) };
     auto const instance = runtime.instantiate(runtime.load(instanceModule()));
     runtime.store().interrupter()->interrupt();
@@ -907,7 +919,7 @@ TEST_CASE("Contract.interruptIsFinal", "[contract]")
 
 TEST_CASE("Contract.instanceCrossesThreads", "[contract][threading]")
 {
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     auto runtime = Runtime { configOf(ContractLimits {}, row) };
     auto const bytes = describedModule().build();
     auto const loaded = onPreparedThread(runtime.engine(), [&] { return runtime.engine().load(bytes); });
@@ -927,7 +939,7 @@ TEST_CASE("Contract.instanceCrossesThreads", "[contract][threading]")
 
 TEST_CASE("Contract.instantiatesConcurrently", "[contract][threading]")
 {
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     // One module is instantiated on two threads at once, each into a store of its own, sharing the
     // module and the host functions' Imports: every instance is whole and runs. So too for a module
     // whose import is unsatisfied: each thread meets the outcome one instantiation alone has.
@@ -944,15 +956,15 @@ TEST_CASE("Contract.instantiatesConcurrently", "[contract][threading]")
     auto const log = std::make_shared<HostLog>();
     auto const imports = hostImports(log);
     auto const onTwoThreads = [&](Module const& module) {
-        auto referenceAllocator = isoline::api::HeapMemoryAllocator {};
-        auto referenceStore = Store { engine, referenceAllocator };
+        auto const referenceAllocator = engine.defaultMemoryAllocator();
+        auto referenceStore = Store { engine, *referenceAllocator };
         auto const reference = referenceStore.instantiate(module, imports);
         auto gate = StartGate { 2 };
         auto const instantiateMany = [&] {
             auto tally = Tally {};
             auto const preparation = engine.prepareThread();
-            auto allocator = isoline::api::HeapMemoryAllocator {};
-            auto store = Store { engine, allocator };
+            auto const allocator = engine.defaultMemoryAllocator();
+            auto store = Store { engine, *allocator };
             tally.gate = gate.arriveAndWait();
             if (!preparation.has_value())
                 return tally;
@@ -998,7 +1010,7 @@ TEST_CASE("Contract.instantiatesConcurrently", "[contract][threading]")
 
 TEST_CASE("Contract.threadPreparationNests", "[contract][threading]")
 {
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     // Tokens nest: two of one engine and one of a second on one thread; dropping the inner one of the
     // first leaves the thread prepared for both, and guest calls of both engines' stores still run.
     auto first = Runtime { configOf(ContractLimits {}, row) };
@@ -1037,7 +1049,7 @@ TEST_CASE("Contract.threadPreparationNests", "[contract][threading]")
 
 TEST_CASE("Contract.tableCountIsCapped", "[contract]")
 {
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     // Contour's MaxTables, expressed as Isoline's decode limit: a module defining more tables than the
     // engine's LoadLimits allow is not loaded, and the refusal is an implementation limit.
     auto config = configOf(ContractLimits {}, row);
@@ -1224,8 +1236,8 @@ std::vector<FeatureCase> const& featureCases()
         // (module (memory 1 1 shared))
         { "threads",
           ExtensionUse::Refused,
-          Implementation::Missing,
-          std::nullopt,
+          Implementation::Implemented,
+          Feature::Threads,
           [] { return rawModule({ 0x05, 0x04, 0x01, 0x03, 0x01, 0x01 }); } },
         // (module (memory i64 1))
         { "memory64",
@@ -1366,8 +1378,11 @@ void checkFeatureCases(EngineRow const& engineRow, ExtensionUse use)
             CHECK(*named == row.named.value_or(*row.feature));
             // Refused because it is off: the engine does not enable what the refusal names.
             CHECK_FALSE(extensionFeatures().has(*named));
-            // An engine whose widest features lack it (the compiled engine's deferred ones) refuses it still.
-            CHECK(everything.load(bytes).has_value() == engineRow.widest.has(*named));
+            // An engine whose widest features lack it (the compiled engine's deferred ones), or that
+            // validates it but does not run it yet (EngineRow::unrunnable), refuses it still.
+            auto const runs = engineRow.widest.has(*named)
+                              && !isoline::api::engines::rowOf(engineRow.engine)->unrunnable.has(*named);
+            CHECK(everything.load(bytes).has_value() == runs);
         }
     }
 }
@@ -1376,13 +1391,13 @@ void checkFeatureCases(EngineRow const& engineRow, ExtensionUse use)
 
 TEST_CASE("Contract.refusesDisabledFeatures", "[contract]")
 {
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     checkFeatureCases(row, ExtensionUse::Refused);
 }
 
 TEST_CASE("Contract.acceptsEnabledFeatures", "[contract]")
 {
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     CHECK(extensionFeatures().checkPrerequisites().has_value());
     checkFeatureCases(row, ExtensionUse::Accepted);
 }
@@ -1448,7 +1463,7 @@ enum class DeletedUse : uint8_t
 
 TEST_CASE("Contract.foreignHandlesAreValues", "[contract]")
 {
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     // A handle of another store is refused with ForeignHandle wherever it is given, reading nothing of
     // either store: never a contract check that ends the process.
     auto const use = GENERATE(ForeignUse::InstanceCall,
@@ -1491,7 +1506,7 @@ TEST_CASE("Contract.foreignHandlesAreValues", "[contract]")
 
 TEST_CASE("Contract.storeDeletedHandlesAreValues", "[contract]")
 {
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     // An instance whose store is gone reports it (StoreDeleted), or finds nothing, reading nothing of
     // the store: never a contract check that ends the process.
     auto const use = GENERATE(DeletedUse::Call,
@@ -1527,4 +1542,22 @@ TEST_CASE("Contract.storeDeletedHandlesAreValues", "[contract]")
     }
     CHECK(checks.count() == 0);
     CHECK(results[0] == Value {});
+}
+
+TEST_CASE("Contract.guardPageRowRunsWhereGuardPageCodeRuns", "[contract]")
+{
+    // The contract runs on guard pages wherever the host's backend offers guard-page code
+    // (execution::hostRunsGuardPageCode()) and the build may fault (every build but ThreadSanitizer's), and
+    // the engine rows other suites run never include it. Where the row is left out, every contract case runs
+    // without it: this case says why, as a skip.
+    auto const isGuard = [](EngineRow const& row) {
+        return row.guardPages.has_value();
+    };
+    CHECK(std::ranges::any_of(engineRowsWithGuardPages(), isGuard)
+          == (isoline::execution::hostRunsGuardPageCode() && isoline::api::testing::BuildRunsGuardPages));
+    CHECK(std::ranges::none_of(isoline::api::testing::engineRows(), isGuard));
+    if (!isoline::api::testing::BuildRunsGuardPages)
+        SKIP(
+            "this build runs no guard pages (ThreadSanitizer): the contract runs without its guard-page row");
+    isoline::execution::testing::requireGuardPageCode();
 }

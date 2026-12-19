@@ -29,6 +29,22 @@ inline constexpr auto LastRegisterClass = RegisterClass::Float;
 /// How many RegisterClass enumerators there are.
 inline constexpr auto RegisterClassCount = static_cast<std::size_t>(LastRegisterClass) + 1;
 
+/// How wide a value in a register of its class is: what its spill slot takes, and what its moves move (P5b
+/// Decision D4). A V128 is a Float-class value of its own width, not a class of its own.
+enum class ValueWidth : uint8_t
+{
+    Word,   ///< 64 bits at the most: an integer, a pointer, a Ref, a float's bits; an 8-byte slot.
+    Vector, ///< 128 bits: a V128; a 16-byte slot, at a 16-byte offset.
+};
+
+/// The bytes a value of @p width takes in a spill slot or a move.
+/// @param width The width.
+/// @return 8 for a word, 16 for a vector.
+[[nodiscard]] constexpr uint32_t bytesOf(ValueWidth width) noexcept
+{
+    return width == ValueWidth::Vector ? 16 : 8;
+}
+
 /// The most registers one class of a target may have: what a RegisterSet holds per class.
 inline constexpr auto MaximumRegistersPerClass = uint8_t { 64 };
 
@@ -72,6 +88,16 @@ class RegisterSet
         return copy;
     }
 
+    /// This set but @p reg.
+    /// @param reg The register to remove; its number below MaximumRegistersPerClass.
+    /// @return The new set.
+    [[nodiscard]] constexpr RegisterSet without(PhysicalRegister reg) const noexcept
+    {
+        auto copy = *this;
+        copy._bits[classIndex(reg.registerClass)] &= ~bitOf(reg.number);
+        return copy;
+    }
+
     /// Whether @p reg is in the set.
     /// @param reg The register.
     /// @return Whether it is.
@@ -86,6 +112,16 @@ class RegisterSet
     [[nodiscard]] constexpr uint32_t countIn(RegisterClass registerClass) const noexcept
     {
         return static_cast<uint32_t>(std::popcount(_bits[classIndex(registerClass)]));
+    }
+
+    /// The registers of @p registerClass the set holds, and none of another class.
+    /// @param registerClass The class.
+    /// @return The new set.
+    [[nodiscard]] constexpr RegisterSet onlyIn(RegisterClass registerClass) const noexcept
+    {
+        auto kept = RegisterSet {};
+        kept._bits[classIndex(registerClass)] = _bits[classIndex(registerClass)];
+        return kept;
     }
 
     /// Whether both hold the same registers.
@@ -124,9 +160,67 @@ enum class OperandRole : uint8_t
 /// Whether an operand position may take a memory operand (a spill slot) in place of a register.
 enum class AllowsMemory : uint8_t
 {
-    No,  ///< It must be a register.
-    Yes, ///< A register or a memory operand.
+    No,        ///< It must be a register.
+    Yes,       ///< A register or a memory operand.
+    Aligned16, ///< A register or a memory operand proven 16-byte aligned: x86-64's legacy SSE packed operand
+               ///< and VEX's aligned moves, which raise #GP at any other address (Intel SDM vol. 1, 14.9).
 };
+
+/// Which registers of its class an operand position may take (P5b D26): a register file part an
+/// instruction's encoding cannot name is not the position's.
+enum class RegisterSubset : uint8_t
+{
+    All,   ///< Every register of the class.
+    Low16, ///< The first sixteen only: an x86-64 XMM operand of a row without an EVEX form (no xmm16-31).
+};
+
+/// The last RegisterSubset enumerator.
+inline constexpr auto LastRegisterSubset = RegisterSubset::Low16;
+
+/// One RegisterSubset: how many registers, from number 0, it holds.
+struct RegisterSubsetRow
+{
+    RegisterSubset subset; ///< The subset; equal to the row's index.
+    uint8_t count;         ///< It holds the registers numbered below this.
+};
+
+/// Every RegisterSubset, in enumerator order.
+inline constexpr auto RegisterSubsetTable = std::to_array<RegisterSubsetRow>({
+    { .subset = RegisterSubset::All, .count = MaximumRegistersPerClass },
+    { .subset = RegisterSubset::Low16, .count = 16 },
+});
+
+static_assert(
+    [] {
+        auto index = std::size_t { 0 };
+        for (auto const& row: RegisterSubsetTable)
+            if (static_cast<std::size_t>(row.subset) != index++)
+                return false;
+        return index == static_cast<std::size_t>(LastRegisterSubset) + 1;
+    }(),
+    "RegisterSubsetTable must hold one row per RegisterSubset, at the index of its enumerator");
+
+/// Whether a register numbered @p number lies in @p subset.
+/// @param subset The subset.
+/// @param number The register's number within its class.
+/// @return Whether the subset holds it.
+[[nodiscard]] constexpr bool holds(RegisterSubset subset, uint32_t number) noexcept
+{
+    return number < RegisterSubsetTable[static_cast<std::size_t>(subset)].count;
+}
+
+/// The narrower of @p a and @p b: the one of fewer registers. Each subset is the registers below its count,
+/// so the narrower is both's intersection, what a value read twice by one instruction must lie in.
+/// @param a A subset.
+/// @param b Another.
+/// @return The narrower; @p a when both hold as many.
+[[nodiscard]] constexpr RegisterSubset narrowerOf(RegisterSubset a, RegisterSubset b) noexcept
+{
+    return RegisterSubsetTable[static_cast<std::size_t>(b)].count
+                   < RegisterSubsetTable[static_cast<std::size_t>(a)].count
+               ? b
+               : a;
+}
 
 /// What an instruction asks of one operand: its role, its register class, a fixed register if the
 /// encoding demands one (x86-64's div in rdx:rax, a shift count in rcx), and whether a memory operand
@@ -137,6 +231,7 @@ struct OperandConstraint
     RegisterClass registerClass = RegisterClass::General; ///< The class of its register.
     std::optional<uint8_t> fixed {};        ///< The register's number within the class, when it is fixed.
     AllowsMemory memory = AllowsMemory::No; ///< Whether a memory operand will do.
+    RegisterSubset subset = RegisterSubset::All; ///< The registers of the class it may take.
 
     /// Whether both ask the same.
     [[nodiscard]] constexpr bool operator==(OperandConstraint const&) const noexcept = default;

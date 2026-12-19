@@ -75,11 +75,11 @@ class ILinearMemory
     /// How many inaccessible bytes follow bytes().end(): the guard region an access past the end
     /// faults in rather than reaching other memory. 0 when there is none.
     ///
-    /// The store checks it against StoreServices::requiredGuardBytes once, at allocation, and relies
-    /// on it from then on: the guard must hold after every grow(), behind the grown bytes, as long as
-    /// the memory lives. Memories that executors bounds-check explicitly, memory64 and custom page
-    /// sizes (spec §7), need no guard and are to be exempt from requiredGuardBytes; the store does not
-    /// exempt them yet, which the compiling executors that rely on the guard enforce (P7).
+    /// The store checks it once, at allocation, against what the memory's code relies on
+    /// (memoryRequirementsFor(): MemoryRequest::requiredGuardBytes and requiredReachBytes), and relies on
+    /// it from then on: the guard must hold after every grow(), behind the grown bytes, as long as the
+    /// memory lives. Memories bounds-checked explicitly need none: every memory in explicit mode, and
+    /// memory64 and custom page sizes in guard mode too (spec §7), whose requirements are {0, 0}.
     /// @return The guard's size in bytes.
     [[nodiscard]] virtual uint64_t guardBytes() const noexcept = 0;
 
@@ -118,14 +118,19 @@ struct MemoryRequest
     /// StoreLimits::maxMemoryBytes, rounded down to whole pages. An allocator reserving address space
     /// needs no more.
     uint64_t maximumBytes = 0;
-    /// The guard the store requires after the accessible bytes (StoreServices::requiredGuardBytes); a
-    /// memory whose guardBytes() is smaller is refused with Guard.
+    /// The guard the memory's code relies on after the accessible bytes (MemoryRequirements::guardBytes,
+    /// under StoreServices::guardPageLayout); a memory whose guardBytes() is smaller is refused with Guard.
     uint64_t requiredGuardBytes = 0;
     /// The bytes past the end a memory of initialBytes must keep, readable (ILinearMemory::tailBytes()) or as
     /// a guard (ILinearMemory::guardBytes()), together: requiredTailBytesOf(initialBytes), what a speculative
     /// access at its base reads past its end (MaxAccessWidth). A memory whose tail and guard together are
     /// smaller is refused with Guard.
     uint64_t requiredTailBytes = 0;
+    /// How far from its base the memory's code relies on every address past the accessible bytes being
+    /// inaccessible (MemoryRequirements::reachBytes): a memory whose bytes().size() + guardBytes() is
+    /// smaller is refused with Guard. 0 requires none; where checks are elided it is the layout's
+    /// reservation plus its guard, which an allocator reserving address space reserves.
+    uint64_t requiredReachBytes = 0;
 };
 
 /// Whether @p memory keeps the tail its size needs (requiredTailBytesOf()), readable or guarded.
@@ -152,8 +157,8 @@ class IMemoryAllocator
     /// @param request What the memory is and may become.
     /// @return The memory; or why it was refused: Embedder when the embedder declines it, HostMemory
     ///         when the host has no memory for it, Guard when it cannot provide the request's
-    ///         requiredGuardBytes or requiredTailBytes. Any other refusal is the store's alone to decide, so
-    ///         the store reports it as Embedder. A memory must not be null (checked).
+    ///         requiredGuardBytes, requiredReachBytes or requiredTailBytes. Any other refusal is the store's
+    ///         alone to decide, so the store reports it as Embedder. A memory must not be null (checked).
     [[nodiscard]] virtual std::expected<std::unique_ptr<ILinearMemory>, Refusal> allocate(
         MemoryRequest const& request) noexcept = 0;
 };
@@ -170,6 +175,78 @@ class HeapMemoryAllocator final: public IMemoryAllocator
     /// @copydoc IMemoryAllocator::allocate
     [[nodiscard]] std::expected<std::unique_ptr<ILinearMemory>, Refusal> allocate(
         MemoryRequest const& request) noexcept override;
+};
+
+/// The alignment of a shared memory reservation's base (ISharedMemoryReservation::base()): 4 KiB, the
+/// smallest page of every host the engine runs on, so that a base at the start of one of the host's pages
+/// meets it. The engine relies on far less, the natural alignment of the widest atomic access (8 bytes): a
+/// guest's aligned atomic is then aligned on the host as well, where arm64's exclusive loads and stores fault
+/// on a misaligned address and x86's locked accesses split across cache lines. SharedLinearMemory::create()
+/// refuses a reservation whose base misses it, with Embedder.
+inline constexpr auto SharedReservationAlignment = uint64_t { 4096 };
+
+/// A shared memory's address space (SharedLinearMemory): reserved once, at its largest, and committed from
+/// its start as the memory grows. Its base never moves, so every agent of every store may keep it.
+///
+/// The fault contract: committed bytes stay readable and writable for the reservation's whole life, and a
+/// fault at a guest access site anywhere in the reservation (reservedBytes() from base()) is the guest's
+/// trap (OutOfBoundsMemoryAccess), never passed on to another handler. The engine relies on it: another
+/// agent may grow the memory between an access and the fault handler's look, so the handler cannot tell a
+/// committed page from one past the length (execution/FaultClassification.cpp). An embedder's reservation
+/// must therefore not protect, truncate or unmap committed pages to observe accesses (dirty tracking, a
+/// shared file that another process shrinks): such a fault would trap the guest instead of reaching the
+/// embedder's handler.
+class ISharedMemoryReservation
+{
+  public:
+    virtual ~ISharedMemoryReservation() = default;
+
+    /// The first byte of the reservation; the same for its whole life, and aligned to
+    /// SharedReservationAlignment (a reservation that is not is refused, with Embedder).
+    /// @return The base.
+    [[nodiscard]] virtual std::byte* base() const noexcept = 0;
+
+    /// How many bytes it reserves from base(): what it was reserved with, or more. Past what is committed,
+    /// they are inaccessible: an access there faults rather than reaching other memory.
+    /// @return The reserved bytes.
+    [[nodiscard]] virtual uint64_t reservedBytes() const noexcept = 0;
+
+    /// Makes the first @p bytes readable and writable, those not committed before zeroed; the committed
+    /// bytes before them keep their contents, and the base stays where it is. Called with a growing count,
+    /// under its memory's lock, before the memory publishes its new length.
+    ///
+    /// The zeros must be the host's, not stores of the caller's thread: an agent reads the length relaxed
+    /// (D4), so nothing orders its reads of the new bytes after this call but the host's own page tables. The
+    /// fresh pages of a mapping never touched read zero (POSIX mprotect() of PROT_NONE anonymous pages,
+    /// Windows MEM_COMMIT), and the commit returns only once every thread may reach them. A reservation must
+    /// not recycle pages and zero them with stores: no agent's relaxed load would order its reads after them.
+    /// @param bytes How many bytes from base() are to be committed, at most reservedBytes() (checked by
+    ///              the caller).
+    /// @return Nothing; or, nothing committed past what was, HostMemory when the host has no memory for it,
+    ///         or Embedder when the embedder declines it.
+    [[nodiscard]] virtual std::expected<void, Refusal> commit(uint64_t bytes) noexcept = 0;
+};
+
+/// Reserves the address space of shared memories: the seam an embedder provides it through, and a test a
+/// host's limits (a FreeBSD-like address-space cap, a reservation that fails, a commit held on a latch).
+/// Unlike an IMemoryAllocator's memory, a reservation never moves: shared memories are reached by several
+/// agents at once, so none could follow a move.
+class ISharedMemoryAllocator
+{
+  public:
+    virtual ~ISharedMemoryAllocator() = default;
+
+    /// The most address space one reservation may take: the host's cap (RLIMIT_AS, a 32-bit address space),
+    /// which clamps a shared memory's maximum (D4, MaximumClamp::Reservable).
+    /// @return The reservable bytes; the largest uint64_t where the host sets no cap.
+    [[nodiscard]] virtual uint64_t reservableBytes() const noexcept = 0;
+
+    /// Reserves @p bytes of address space, nothing of it committed.
+    /// @param bytes How many bytes, at most reservableBytes().
+    /// @return The reservation, of at least @p bytes and never null (checked); or HostMemory when the host
+    ///         cannot reserve them, or Embedder when the embedder declines.
+    [[nodiscard]] virtual std::expected<std::unique_ptr<ISharedMemoryReservation>, Refusal> reserve(
+        uint64_t bytes) noexcept = 0;
 };
 
 } // namespace isoline::runtime

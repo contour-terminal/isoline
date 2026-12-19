@@ -66,6 +66,8 @@ namespace
         {
             case ValueKind::Own: return HandleContent::Own;
             case ValueKind::Borrow: return HandleContent::Borrow;
+            case ValueKind::Stream:
+            case ValueKind::Future: return HandleContent::End;
             default: return HandleContent::None;
         }
     }
@@ -80,6 +82,12 @@ namespace
         return labels;
     }
 } // namespace
+
+std::optional<TypeId> payloadOf(DefinedType const& type) noexcept
+{
+    ISOLINE_PRECONDITION(type.kind == ValueKind::Stream || type.kind == ValueKind::Future);
+    return type.children.empty() ? std::nullopt : type.children.front();
+}
 
 TypeArena::TypeArena(ComponentLimits const& limits):
     _id { TypeArenaId { .value = freshArenaId() } },
@@ -144,6 +152,9 @@ std::expected<TypeId, TypeLimitError> TypeArena::intern(DefinedType type)
 {
     Require(!type.resource || type.resource->value < _resources.size());
     Require((type.kind == ValueKind::Own || type.kind == ValueKind::Borrow) == type.resource.has_value());
+    // A stream or a future without a payload has no child: an absent one would be a second form of one type.
+    Require((type.kind != ValueKind::Stream && type.kind != ValueKind::Future) || type.children.empty()
+            || (type.children.size() == 1 && type.children.front()));
     auto const measure = measureChildren(type.children);
     if (!measure)
         return std::unexpected { measure.error() };
@@ -530,7 +541,7 @@ bool TypeArena::namesResource(AnyTypeId type) const
         [&](auto const id) -> bool {
             using Id = std::remove_cvref_t<decltype(id)>;
             if constexpr (std::is_same_v<Id, TypeId> || std::is_same_v<Id, FunctionTypeId>)
-                return (*this)[id].handles != HandleContent::None;
+                return holds((*this)[id].handles, HandleContent::Own | HandleContent::Borrow);
             else if constexpr (std::is_same_v<Id, ResourceTypeId>)
             {
                 std::ignore = (*this)[id];

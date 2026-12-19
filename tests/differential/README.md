@@ -45,8 +45,10 @@ Wasmtime is the oracle of results and traps for import-free modules whose export
 |---|---|---|
 | Every committed spec binary | `tests/spec/**/*.wasm` | `Differential.agreesOnTheSpecSelftests` (unit) |
 | The hard edges, by hand | `edges/*.wat` | `Differential.agreesOnTheEdges`, `Differential.reachesTheEdges` (unit) |
+| P5b-a's features, by hand: tail calls, typed function references, wide arithmetic; and a pair of instances a tail call crosses | `tail-and-reference/*.wat`, the pair in the test | `Differential.tailAndReferenceCorpusAgrees` (unit) |
+| P5b-c's SIMD, by hand: integer, float, lanes and memory, shuffles, relaxed SIMD on any operands; at every tier of the host's target, lane 2 at each tier's recorded relaxed choices | `simd/*.wat` | `Differential.simdCorpusAgrees` (unit) |
 | Divergences once found | `regressions/<seed>.wasm` | `CorpusReplay.everyRegressionAgrees` (unit) |
-| 10'000 `wasm-tools smith` modules | `out/corpus/differential/` (never committed) | `ctest -L differential` |
+| 10'000 `wasm-tools smith` modules, each with its canonical twin | `out/corpus/differential/` (never committed) | `ctest -L differential` |
 | Modules of the fuzz generator | `tests/fuzz/` (`ModuleGenerator.hpp`) | `isoline_differential_fuzzer` (`docs/fuzzing.md`) |
 
 The unit run (`isoline_differential_test`, label `unit`) compares every spec binary on every engine, both
@@ -59,8 +61,22 @@ compares them all; the corpus replay is never run under ThreadSanitizer.
 
 The replay is `ISOLINE_DIFFERENTIAL_SHARDS` ctest entries (24 by default), one per contiguous run of seeds,
 for `ctest -j`. Lane 1 replays every module. Lane 2 and Wasmtime replay the seeds divisible by
-`ISOLINE_DIFFERENTIAL_SAMPLE`: 8 on a pull request, 1 in the nightly run (`differential-nightly.yml`). The
-reference is observed once per module and reused by lane 2. Each shard prints what it counted: modules by
+`ISOLINE_DIFFERENTIAL_SAMPLE`: 8 on a pull request, 1 in the nightly run (`differential-nightly.yml`).
+
+Each seed is two modules: `<seed>.wasm`, its NaNs left as they are, and its canonical twin
+`<seed>.canonical.wasm`, the same module with each instruction that may make a NaN followed by `x == x ? x :
+canonical NaN` (lane by lane for a vector), so that NaN results alone change and every other value is the
+module's (`make-differential-corpus.py`'s `canonicalTwinText()`; smith's `--canonicalize-nans` would read its
+entropy differently and make another module for about half of the seeds). Lane 1 and Wasmtime replay the first,
+exactly, its signalling and non-canonical NaNs included. Lane 2 replays the twin, exactly (`ModuleNans::Canonical`, its own
+reference observed), and a shard fails on a module without one. Lane 2 cannot compare the module itself: the
+compiled engine leaves a NaN as the CPU made it, which the text lets be any arithmetic NaN, and once its bits
+reach an integer (`i32.reinterpret_f32`, `extract_lane`, `bitmask`) no NaN rule can tell that right difference
+from a wrong integer, which [the 2026-12-09 ruling](../../docs/design/rulings/p5b/2026-12-09-lane-2-vector-nan-lanes-need-a-canonical-reference.md)
+compares exactly. Seeds 1456 and 2328 were such false findings, on arm64 and x86-64 alike, once compiled code
+ran SIMD (`f32x4.nearest` and `f64x2.floor` of a non-canonical NaN, reaching an `extract_lane_u` and a
+`bitmask`). The twin keeps lane 2 sound and still exact: the CPU's NaNs are made, and their uses lowered, in
+Production, but each is canonicalized before anything can read its bits, so any difference left is a finding. Each shard prints what it counted: modules by
 whether they are compared, calls, the oracle's verdicts and why it had no answer, and what was reached. It
 fails on a divergence, a module Isoline refuses (wasm-tools validated each), fewer compared modules, calls
 or oracle agreements than measured, and any fault of the harness (the oracle's process, module file,
@@ -69,7 +85,7 @@ unmapped trap, unparsed output, or an error of Wasmtime's that is neither a trap
 counted and printed.
 
 ```sh
-python3 -I scripts/make-differential-corpus.py            # out/corpus/differential/<seed>.wasm
+python3 -I scripts/make-differential-corpus.py            # out/corpus/differential/<seed>.wasm and <seed>.canonical.wasm
 ISOLINE_WASMTIME=$(python3 -I scripts/fetch-tools.py --tool wasmtime) \
     ctest --test-dir out/clang-release -L differential -j4 --output-on-failure
 ```
@@ -84,7 +100,9 @@ out/clang-release/tests/differential/isoline-differential-replay out/corpus/diff
     --nans arbitrary
 ```
 
-A module's NaN policy picks lane 2's rule and has no default: a corpus module's is `arbitrary`, and a
+A module's NaN policy picks lane 2's rule and has no default: a corpus module's is `arbitrary` in lane 1, and
+its twin's `canonical` in lane 2 (`<seed>.canonical.wasm <seed> --lane production --nans canonical`, as a lane-2
+divergence's reproducer prints it); a
 regression's is recorded beside it, in `<seed>.policy` (`lane <deterministic|production>`, `nans
 <arbitrary|canonical>`), which the replay reads, so a module lane 2 found canonicalized is compared exactly
 again. `isoline-fuzz-module` writes both files.

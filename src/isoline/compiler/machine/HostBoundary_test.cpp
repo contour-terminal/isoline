@@ -4,7 +4,11 @@
 #include <cstdint>
 #include <utility>
 
+#include <isoline/binary/Types.hpp>
+#include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/HostBoundary.hpp>
+#include <isoline/runtime/RawValue.hpp>
+#include <isoline/runtime/Value.hpp>
 
 using isoline::compiler::machine::HostBoundaryFunction;
 
@@ -56,4 +60,32 @@ TEST_CASE("HostBoundary.wordAggregatesAtRunTime")
     using isoline::compiler::machine::detail::isMadeOfWords;
     CHECK(isMadeOfWords<TwoWords>(std::make_index_sequence<2> {}));
     CHECK_FALSE(isMadeOfWords<OneDouble>(std::make_index_sequence<1> {}));
+}
+
+TEST_CASE("HostBoundary.vectorCrossesAsTwoWords")
+{
+    // A v128 crosses the host boundary as a RawValue cell's two words, its low 64 bits in the first (P5b
+    // Decision D4), where every other number is its bits in the first word and 0 in the second, and a Ref its
+    // word split in two: what generated code writes into the host scratch and the entry trampoline's cells,
+    // and what the runtime reads from them (runtime::decodeValue()).
+    using isoline::compiler::intermediate::Type;
+    using isoline::compiler::machine::HostCellForm;
+    using isoline::compiler::machine::hostCellFormOf;
+    CHECK(hostCellFormOf(Type::V128) == HostCellForm::TwoWords);
+    for (auto const type: { Type::I32, Type::I64, Type::F32, Type::F64 })
+        CHECK(hostCellFormOf(type) == HostCellForm::LowWord);
+    CHECK(hostCellFormOf(Type::Ref) == HostCellForm::ReferenceWords);
+    auto const vector = isoline::runtime::V128 { .lanes = { 0x0706'0504'0302'0100, 0x0F0E'0D0C'0B0A'0908 } };
+    auto const cell = isoline::runtime::encodeValue(isoline::runtime::Value { vector });
+    CHECK(cell.words == std::array<uint64_t, 2> { 0x0706'0504'0302'0100, 0x0F0E'0D0C'0B0A'0908 });
+    CHECK(isoline::runtime::decodeValue(cell, isoline::binary::V128) == isoline::runtime::Value { vector });
+    auto const number =
+        isoline::runtime::encodeValue(isoline::runtime::Value { isoline::runtime::F64 { .bits = ~0ULL } });
+    CHECK(number.words[1] == 0);
+    // A stub keeps word-only signatures: a v128 is passed as two uint64_t words and returned as a struct of
+    // two, never as a 16-byte value of its own, which no convention row describes.
+    using VectorStub = TwoWords (*)(void*, uint64_t, uint64_t) noexcept;
+    using ByValueStub = uint32_t (*)(void*, isoline::runtime::V128) noexcept;
+    STATIC_CHECK(HostBoundaryFunction<VectorStub>);
+    STATIC_CHECK_FALSE(HostBoundaryFunction<ByValueStub>);
 }

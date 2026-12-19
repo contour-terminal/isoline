@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <expected>
@@ -13,18 +14,26 @@
 #include "ProcessRunner.hpp"
 #include "WasmtimeOracle.hpp"
 
-/// Test doubles of the oracle's seams: a process runner that replays a recorded run, and module files that
+/// Test doubles of the oracle's seams: a process runner that replays recorded runs, and module files that
 /// are never written.
 namespace isoline::differential::testing
 {
 
-/// Replays a recorded run of Wasmtime for every call, and keeps the arguments of the last.
+/// Replays recorded runs of Wasmtime, in order, the last for every run past them, and keeps the arguments of
+/// the last run and the deadline of each.
 class RecordedRunner final: public IProcessRunner
 {
   public:
     /// A runner answering every run with @p recorded.
     /// @param recorded The run's result, or its error.
     explicit RecordedRunner(std::expected<ProcessResult, ProcessError> recorded):
+        _recorded { std::move(recorded) }
+    {
+    }
+
+    /// A runner answering its runs with @p recorded in order, and every run past them with the last.
+    /// @param recorded Each run's result, or its error: at least one.
+    explicit RecordedRunner(std::vector<std::expected<ProcessResult, ProcessError>> recorded):
         _recorded { std::move(recorded) }
     {
     }
@@ -36,8 +45,8 @@ class RecordedRunner final: public IProcessRunner
     {
         _program = program;
         _arguments.assign(arguments.begin(), arguments.end());
-        _timeout = timeout;
-        return _recorded;
+        _timeouts.push_back(timeout);
+        return _recorded[std::min(_timeouts.size(), _recorded.size()) - 1];
     }
 
     /// The program of the last run.
@@ -45,11 +54,19 @@ class RecordedRunner final: public IProcessRunner
     /// The arguments of the last run.
     [[nodiscard]] std::vector<std::string> const& arguments() const noexcept { return _arguments; }
     /// The deadline of the last run.
-    [[nodiscard]] std::chrono::milliseconds timeout() const noexcept { return _timeout; }
+    [[nodiscard]] std::chrono::milliseconds timeout() const noexcept
+    {
+        return _timeouts.empty() ? std::chrono::milliseconds {} : _timeouts.back();
+    }
+    /// The deadline of every run, in order.
+    [[nodiscard]] std::vector<std::chrono::milliseconds> const& timeouts() const noexcept
+    {
+        return _timeouts;
+    }
 
   private:
-    std::expected<ProcessResult, ProcessError> _recorded;
-    std::chrono::milliseconds _timeout {};
+    std::vector<std::expected<ProcessResult, ProcessError>> _recorded;
+    std::vector<std::chrono::milliseconds> _timeouts;
     std::filesystem::path _program;
     std::vector<std::string> _arguments;
 };

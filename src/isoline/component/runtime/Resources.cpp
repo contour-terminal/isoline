@@ -8,7 +8,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <functional>
+#include <limits>
 #include <ranges>
 #include <string>
 #include <string_view>
@@ -19,6 +21,9 @@
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/HandleTable.hpp>
+#include <isoline/component/runtime/Streams.hpp>
+#include <isoline/component/runtime/Waitables.hpp>
+#include <isoline/component/types/TypeArena.hpp>
 #include <isoline/meta/Check.hpp>
 
 namespace isoline::component::runtime
@@ -57,7 +62,13 @@ ResourceImplementor const& ResourceTypeTable::operator[](ResourceTypeIndex type)
 
 uint32_t InstanceTables::add()
 {
-    _instances.emplace_back(*_budget, _maxIndex);
+    return add(CanBlock::No, ThreadUse::None);
+}
+
+uint32_t InstanceTables::add(CanBlock canBlock, ThreadUse threadUse)
+{
+    _instances.emplace_back(
+        static_cast<uint32_t>(_instances.size()), *_budget, _maxIndex, _maxThreads, canBlock, threadUse);
     return static_cast<uint32_t>(_instances.size() - 1);
 }
 
@@ -67,74 +78,23 @@ ComponentInstanceState& InstanceTables::operator[](uint32_t instance) noexcept
     return _instances[instance];
 }
 
-TaskId TaskStack::begin()
-{
-    auto const id = TaskId { _next };
-    _tasks.emplace_back(id, Task {});
-    ++_next;
-    return id;
-}
-
-Task* TaskStack::find(TaskId id) noexcept
-{
-    auto const found = std::ranges::lower_bound(_tasks, id, {}, &std::pair<TaskId, Task>::first);
-    if (found == _tasks.end() || found->first != id)
-        return nullptr;
-    return &found->second;
-}
-
-std::expected<void, Trap> TaskStack::resolve(TaskId id)
-{
-    Require(!_tasks.empty() && _tasks.back().first == id);
-    auto& task = _tasks.back().second;
-    Require(task.state == Task::State::Initial);
-    if (task.borrowCount > 0)
-        return std::unexpected { trapOf(TrapCode::BorrowOutstanding) };
-    task.state = Task::State::Resolved;
-    return {};
-}
-
-void TaskStack::end(TaskId id) noexcept
-{
-    auto const& tasks = _tasks;
-    ISOLINE_PRECONDITION(!tasks.empty() && tasks.back().first == id);
-    _tasks.pop_back();
-}
-
-std::expected<void, Trap> Subtask::addLender(InstanceTables& instances, Lender lender)
-{
-    auto handle = instances[lender.componentInstance].handles.get(lender.handleIndex);
-    Require(handle.has_value() && std::holds_alternative<ResourceHandle>(handle->get()));
-    lenders.push_back(lender);
-    if (auto charged = instances.budget().charge(); !charged)
-    {
-        lenders.pop_back();
-        return std::unexpected { std::move(charged.error()) };
-    }
-    ++std::get<ResourceHandle>(handle->get()).lendCount;
-    return {};
-}
-
-void Subtask::deliverResolve(InstanceTables& instances) noexcept
-{
-    for (auto const& lender: lenders)
-    {
-        // A lent handle cannot be removed, so its place still holds it, however its table grew.
-        auto handle = instances[lender.componentInstance].handles.get(lender.handleIndex);
-        ISOLINE_PRECONDITION(handle.has_value());
-        auto& lent = std::get<ResourceHandle>(handle->get());
-        ISOLINE_PRECONDITION(lent.lendCount > 0);
-        --lent.lendCount;
-    }
-    instances.budget().release(static_cast<uint32_t>(lenders.size()));
-    lenders.clear();
-    state = State::Returned;
-}
-
 ResourceTypeIndex ResourceBindings::operator[](types::ResourceTypeId resource) const noexcept
 {
     auto const found = _types.find(resource);
     ISOLINE_PRECONDITION(found != _types.end());
+    return found->second;
+}
+
+void ResourceBindings::bindElementType(types::TypeId type, ElementTypeId id)
+{
+    auto const bound = _elementTypes.emplace(type, id);
+    Require(bound.second);
+}
+
+ElementTypeId ResourceBindings::elementTypeOf(types::TypeId type) const noexcept
+{
+    auto const found = _elementTypes.find(type);
+    ISOLINE_PRECONDITION(found != _elementTypes.end());
     return found->second;
 }
 
@@ -160,14 +120,24 @@ void ResourceStore::destroyHostResources() noexcept
             // second teardown finds nothing.
             entry = FreeSlot {};
             if (host->destructor)
-                host->destructor->destroy(rep);
+                host->destructor->destroy(hostRepresentation(rep));
         });
     }
     auto orphans = std::exchange(_orphans, {});
     for (auto const& orphan: orphans)
         if (auto const* const host = std::get_if<HostImplementor>(&_types[orphan.type]);
             host && host->destructor)
-            host->destructor->destroy(orphan.rep);
+            host->destructor->destroy(hostRepresentation(orphan.rep));
+}
+
+void ResourceStore::releaseHandles() noexcept
+{
+    // First the lends: a handle freed with its host resource takes its count with it.
+    for (auto const instance: std::views::iota(std::size_t { 0 }, _instances.size()))
+        _instances[static_cast<uint32_t>(instance)].handles.endLends();
+    destroyHostResources();
+    for (auto const instance: std::views::iota(std::size_t { 0 }, _instances.size()))
+        _instances[static_cast<uint32_t>(instance)].handles.clear();
 }
 
 void ResourceStore::adoptOrphans(std::span<ResourceValue const> owns)
@@ -196,14 +166,56 @@ std::expected<std::reference_wrapper<ResourceHandle>, Trap> resourceHandleAt(Res
     auto entry = resources.instances()[instance].handles.get(index);
     if (!entry)
         return std::unexpected { std::move(entry.error()) };
-    // Every entry get() returns is a resource handle while FreeSlot is the only other kind. P12 adds
-    // Waitable, WaitableSet, Subtask, stream and future ends and ErrorContext: an entry of those kinds
-    // must trap WrongHandleType here, never reach this std::get.
-    static_assert(std::variant_size_v<HandleEntry> == 2, "P12: trap on the other handle kinds here");
-    auto& handle = std::get<ResourceHandle>(entry->get());
-    if (handle.type != type)
-        return std::unexpected { wrongHandleType(resources.types(), index, type, handle.type) };
-    return std::ref(handle);
+    auto* const handle = std::get_if<ResourceHandle>(&entry->get());
+    if (handle == nullptr)
+        return std::unexpected { wrongHandleKind(
+            index, ImplementorWords[resources.types()[type].index()], entry->get()) };
+    if (handle->type != type)
+        return std::unexpected { wrongHandleType(resources.types(), index, type, handle->type) };
+    return std::ref(*handle);
+}
+
+std::expected<Waitable*, Trap> waitableAt(InstanceTables& instances,
+                                          uint32_t instance,
+                                          uint32_t index,
+                                          WaitableKind kind)
+{
+    auto entry = instances[instance].handles.get(index);
+    if (!entry)
+        return std::unexpected { std::move(entry.error()) };
+    auto const* const waitable = std::get_if<WaitableEntry>(&entry->get());
+    if (waitable == nullptr || waitable->kind != kind)
+        return std::unexpected { wrongHandleKind(
+            index, WaitableKindWords[static_cast<std::size_t>(kind)], entry->get()) };
+    return waitable->waitable;
+}
+
+std::expected<End*, Trap> endAt(
+    InstanceTables& instances, uint32_t instance, uint32_t index, WaitableKind kind, ElementTypeId elements)
+{
+    auto const found = waitableAt(instances, instance, index, kind);
+    if (!found)
+        return std::unexpected { found.error() };
+    auto* const end = static_cast<End*>(*found);
+    if (end->elementType().identity != elements)
+    {
+        auto const word = WaitableKindWords[static_cast<std::size_t>(kind)];
+        return std::unexpected { trapOf(
+            TrapCode::WrongHandleType, index, word, std::format("a {} of other elements", word)) };
+    }
+    return end;
+}
+
+std::expected<WaitableSet*, Trap> waitableSetAt(InstanceTables& instances, uint32_t instance, uint32_t index)
+{
+    auto entry = instances[instance].handles.get(index);
+    if (!entry)
+        return std::unexpected { std::move(entry.error()) };
+    auto const* const set = std::get_if<WaitableSetEntry>(&entry->get());
+    if (set == nullptr)
+        return std::unexpected { wrongHandleKind(
+            index, handleKindWords(HandleEntry { WaitableSetEntry {} }), entry->get()) };
+    return set->set;
 }
 
 HandleTable& ResourceOperations::table() noexcept
@@ -266,11 +278,89 @@ std::expected<uint32_t, Trap> ResourceOperations::lowerOwn(types::ResourceTypeId
     return added;
 }
 
+namespace
+{
+    /// What a stream's or a future's value is in the canonical ABI: a readable end, and its elements.
+    struct ReadableEndType
+    {
+        WaitableKind kind = WaitableKind::ReadableStream; ///< That, or ReadableFuture.
+        ElementType elements {};                          ///< What it reads.
+    };
+
+    /// What a value of the stream or future type @p type of @p arena is, in the instance of @p bindings.
+    [[nodiscard]] ReadableEndType readableEndOf(types::TypeArena const& arena,
+                                                types::TypeId type,
+                                                ResourceBindings const& bindings) noexcept
+    {
+        return ReadableEndType { .kind = arena[type].kind == types::ValueKind::Stream
+                                             ? WaitableKind::ReadableStream
+                                             : WaitableKind::ReadableFuture,
+                                 .elements = elementsOf(arena, type, bindings) };
+    }
+} // namespace
+
+std::expected<canonical::EndValue, Trap> ResourceOperations::liftEnd(types::TypeArena const& arena,
+                                                                     types::TypeId type,
+                                                                     uint32_t index)
+{
+    auto const wanted = readableEndOf(arena, type, *_bindings);
+    auto const found =
+        endAt(_resources->instances(), _instance, index, wanted.kind, wanted.elements.identity);
+    if (!found)
+        return std::unexpected { found.error() };
+    auto& end = **found;
+    if (auto const admitted = end.admitLift(); !admitted)
+        return std::unexpected { admitted.error() };
+    auto const removed = table().remove(index);
+    Require(removed.has_value());
+    // A guest hands the end on: a hold the host had before a guest took it is over, whoever holds it next.
+    end.endHostHold();
+    end.release();
+    return end.ref();
+}
+
+std::expected<uint32_t, Trap> ResourceOperations::lowerEnd(types::TypeArena const& arena,
+                                                           types::TypeId type,
+                                                           canonical::EndValue value)
+{
+    auto const wanted = readableEndOf(arena, type, *_bindings);
+    auto* const end = _ends->find(value);
+    // An end the host made carries no identity: its host side says whether it takes the guest's elements,
+    // which the end adopts (rekey()).
+    auto const* const host = end != nullptr ? end->otherHostPeer() : nullptr;
+    auto const identified =
+        end != nullptr
+        && (end->elementType().identity == UnidentifiedElement
+                ? host != nullptr && host->endpoint().accepts(arena, wanted.elements.element)
+                : end->elementType().identity == wanted.elements.identity);
+    // definitions.py asserts all of it: between two guests validation and the lift made it so.
+    if (end == nullptr || end->kind() != wanted.kind || end->owner().has_value()
+        || end->state() != EndState::Idle || !identified)
+        return std::unexpected { trapOf(TrapCode::LowerWrongEnd, endKindRow(wanted.kind).familyWord) };
+    // Recorded first, so that nothing can fail once the table holds it.
+    _loweredEnds.push_back(LoweredEnd { .index = 0, .end = end });
+    auto added = table().add(WaitableEntry { .kind = wanted.kind, .waitable = end });
+    if (!added)
+    {
+        _loweredEnds.pop_back();
+        return added;
+    }
+    _loweredEnds.back().index = *added;
+    end->rekey(_instance, *added, wanted.elements);
+    return added;
+}
+
 void ResourceOperations::rollBackLoweredOwns() noexcept
 {
     for (auto const index: _loweredOwns)
         std::ignore = table().remove(index);
     _loweredOwns.clear();
+    for (auto const& lowered: _loweredEnds)
+    {
+        std::ignore = table().remove(lowered.index);
+        lowered.end->release();
+    }
+    _loweredEnds.clear();
 }
 
 std::expected<uint32_t, Trap> ResourceOperations::lowerBorrow(types::ResourceTypeId type, ResourceValue value)
@@ -283,9 +373,16 @@ std::expected<uint32_t, Trap> ResourceOperations::lowerBorrow(types::ResourceTyp
     if (!expected)
         return std::unexpected { expected.error() };
     // Into the instance that implements the resource, a borrow is its representation: no handle.
+    // definitions.py's flatten_borrow gives it the rep's own core type there; the validator, as
+    // wasmparser 0.262's push_wasm_types does, flattens every borrow to i32, so a `(rep i64)`
+    // representation past 32 bits traps rather than reaching the core function truncated.
     if (auto const* guest = std::get_if<GuestImplementor>(&_resources->types()[*expected]);
         guest != nullptr && guest->componentInstance == _instance)
-        return value.rep;
+    {
+        if (value.rep > std::numeric_limits<uint32_t>::max())
+            return std::unexpected { trapOf(TrapCode::RepresentationTooWide, value.rep) };
+        return static_cast<uint32_t>(value.rep);
+    }
     auto const index = table().add(ResourceHandle {
         .type = *expected, .rep = value.rep, .ownership = Ownership::Borrow, .borrowScope = *taskId });
     if (index)

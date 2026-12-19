@@ -43,9 +43,50 @@ if(NOT TARGET core::base)
     # IsolinePedantic.cmake instruments the vendored copy's targets with Isoline's sanitizers. A
     # parent project's core-cpp is the parent's to instrument.
     set(ISOLINE_VENDORED_CORE_CPP ON)
+    set(ISOLINE_CORE_CPP_MANIFEST "${PROJECT_SOURCE_DIR}/vendor/core-cpp/MANIFEST")
 else()
     set(ISOLINE_VENDORED_CORE_CPP OFF)
     message(STATUS "[isoline] core-cpp: from the parent project")
+    # A parent's copy is vendored verbatim too (Contour's is): its MANIFEST is beside src/, two directories
+    # above core::base's.
+    get_target_property(_isolineCoreBaseDirectory core::base SOURCE_DIR)
+    cmake_path(SET ISOLINE_CORE_CPP_MANIFEST NORMALIZE "${_isolineCoreBaseDirectory}/../../MANIFEST")
+endif()
+# What the build identity (cmake/IsolineBuildIdentity.cmake) hashes of core-cpp, as name=file rows: its
+# MANIFEST, which lists every one of its files with its digest, so that a re-vendored core-cpp is a new
+# identity (spec §14 rule 4), and the core/Config.hpp its configure generated, which holds its options
+# (CORE_CPP_WITH_*), so that a parent that configures it differently gets another identity too. Only
+# ISOLINE_BUILD_IDENTITY_WITHOUT_CORE_CPP leaves them out, for a parent whose core-cpp has neither.
+set(ISOLINE_CORE_CPP_IDENTITY_INPUTS "")
+if(NOT ISOLINE_BUILD_IDENTITY_WITHOUT_CORE_CPP)
+    get_target_property(_isolineCoreBase core::base ALIASED_TARGET)
+    if(NOT _isolineCoreBase)
+        set(_isolineCoreBase core::base)
+    endif()
+    get_target_property(_isolineCoreCppHeaders ${_isolineCoreBase} HEADER_SET)
+    set(_isolineCoreCppConfig "")
+    foreach(_isolineHeader IN LISTS _isolineCoreCppHeaders)
+        if(_isolineHeader MATCHES "(^|/)core/Config[.]hpp$")
+            set(_isolineCoreCppConfig "${_isolineHeader}")
+        endif()
+    endforeach()
+    foreach(_isolineInput IN ITEMS "MANIFEST|${ISOLINE_CORE_CPP_MANIFEST}" "Config.hpp|${_isolineCoreCppConfig}")
+        string(REPLACE "|" ";" _isolineInput "${_isolineInput}")
+        list(GET _isolineInput 0 _isolineName)
+        list(LENGTH _isolineInput _isolineFields)
+        set(_isolineFile "")
+        if(_isolineFields GREATER 1)
+            list(GET _isolineInput 1 _isolineFile)
+        endif()
+        if(_isolineFile STREQUAL "" OR NOT EXISTS "${_isolineFile}")
+            message(FATAL_ERROR "[isoline] core-cpp has no ${_isolineName} (${_isolineFile}), which the build identity "
+                                "hashes: vendor core-cpp with it (vendor/README.md), or set "
+                                "ISOLINE_BUILD_IDENTITY_WITHOUT_CORE_CPP=ON to leave core-cpp out of the identity")
+        endif()
+        list(APPEND ISOLINE_CORE_CPP_IDENTITY_INPUTS "core-cpp:${_isolineName}=${_isolineFile}")
+    endforeach()
+else()
+    message(STATUS "[isoline] build identity: without core-cpp (ISOLINE_BUILD_IDENTITY_WITHOUT_CORE_CPP)")
 endif()
 
 if(ISOLINE_TESTING AND NOT TARGET Catch2::Catch2WithMain)

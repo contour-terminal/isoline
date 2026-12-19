@@ -206,7 +206,7 @@ std::expected<LoopAssignments, CompileError> assignedLocalsPerLoop(std::span<bin
                 break;
             case binary::Opcode::Block:
             case binary::Opcode::If:
-            case binary::Opcode::TryTable: // refused by translation, but its end closes it
+            case binary::Opcode::TryTable: // a label like a block: its end closes it
                 open.push_back(Construct::Other);
                 break;
             case binary::Opcode::LocalSet:

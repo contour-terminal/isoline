@@ -1,0 +1,4 @@
+commands 9
+0 1 wasm simple.0.wasm
+4 8 wasm simple.4.wasm
+7 20 wasm simple.7.wasm

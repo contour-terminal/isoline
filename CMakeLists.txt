@@ -18,6 +18,13 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+# Isoline has no module units. From C++20 on, CMake scans every try_compile() probe for modules
+# (check_cxx_compiler_flag(), FindThreads), and where the compiler ships no clang-scan-deps
+# (FreeBSD's base clang) every probe fails, the configure stopping at core-cpp's Threads. core-cpp
+# turns scanning off only when it is the top-level project, so Isoline does it for itself.
+if(NOT DEFINED CMAKE_CXX_SCAN_FOR_MODULES)
+    set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
+endif()
 
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 
@@ -50,6 +57,7 @@ include(IsolineShardedTest)
 include(IsolineModules)
 include(IsolineModuleSurface)
 include(IsolineCExports)
+include(IsolineBuildIdentity)
 
 if(ISOLINE_TESTING)
     enable_testing()
@@ -62,6 +70,11 @@ add_subdirectory(src/isoline)
 # consumers compile it (C++26, the installed contracts): one check, after all of them are defined.
 if(ISOLINE_TESTING)
     isoline_add_public_header_check(isoline_public_headers_cxx23 CONSUMER_CHECK isoline_public_headers_cxx26)
+endif()
+
+# Wasmtime's threads runner, where the build can link it: before tests/ and benchmarks/, which drive it.
+if(ISOLINE_TESTING OR ISOLINE_BENCHMARKS)
+    include(IsolineWasmtimeThreadsRunner)
 endif()
 
 if(ISOLINE_TESTING)

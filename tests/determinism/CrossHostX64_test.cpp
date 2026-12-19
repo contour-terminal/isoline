@@ -10,6 +10,7 @@
 
 #include <core/Environment.hpp>
 #include <core/Sha256.hpp>
+#include <core/platform/NativeFileSystem.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -35,6 +36,7 @@
 #include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/Compiler.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/testing/CodeDigest.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
@@ -67,14 +69,7 @@ constexpr auto Modes = std::to_array({ ExecutionMode::Production, ExecutionMode:
 /// The text of @p path, read whole; empty where it cannot be read.
 [[nodiscard]] std::string readText(std::filesystem::path const& path)
 {
-    auto error = std::error_code {};
-    auto const size = std::filesystem::file_size(path, error);
-    if (error)
-        return {};
-    auto text = std::string(static_cast<std::size_t>(size), '\0');
-    auto file = std::ifstream { path, std::ios::binary };
-    file.read(text.data(), static_cast<std::streamsize>(text.size()));
-    return file ? text : std::string {};
+    return core::platform::NativeFileSystem::instance().readFile(path).value_or(std::string {});
 }
 
 /// One spec binary: where it is, relative to tests/spec with '/' separators, and what it holds.
@@ -104,10 +99,13 @@ struct SpecBinary
 }
 
 /// The digest line of @p bytes compiled for x86-64 under @p abi: the SHA-256 of its CompiledCode digests in
-/// Modes' order, or `refused <code>` where the compiler refuses it (a deferred feature); none for a binary
-/// that does not validate, which no row compiles.
-[[nodiscard]] std::optional<std::string> digestLineOf(std::span<std::byte const> bytes,
-                                                      OperatingSystemAbi abi)
+/// Modes' order, compiled for @p features, or `refused <code>` where the compiler refuses it (a deferred
+/// feature); none for a binary that does not validate, which no row compiles.
+[[nodiscard]] std::optional<std::string> digestLineOf(
+    std::span<std::byte const> bytes,
+    OperatingSystemAbi abi,
+    isoline::FeatureSet features = isoline::compiler::compiledFeatures(),
+    isoline::compiler::testing::ExceptionRecords records = isoline::compiler::testing::ExceptionRecords::Kept)
 {
     auto const module = isoline::validate::ValidatedModule::load(
         bytes, isoline::FeatureSet::all(), isoline::binary::DecodeLimits {});
@@ -119,7 +117,13 @@ struct SpecBinary
         auto const config = isoline::compiler::CompileConfig {
             isoline::compiler::machine::TargetDescription {
                 .architecture = isoline::compiler::machine::Architecture::X64, .abi = abi, .features = {} },
-            mode
+            mode,
+            isoline::compiler::SpectreGuard::Enabled,
+            isoline::compiler::CompileLimits {},
+            isoline::compiler::BoundsMode::Explicit,
+            isoline::runtime::MemoryLayout {},
+            isoline::compiler::ObserverPolls::Omitted,
+            features
         };
         auto const target = isoline::compiler::x86_64::X64Target::create(config.target);
         REQUIRE(target.has_value());
@@ -130,17 +134,25 @@ struct SpecBinary
             isoline::compiler::Compiler { config, *target, arena, cancellation }.compile(**module);
         if (!compiled)
             return std::format("refused {}", std::to_underlying(compiled.error().code));
-        hasher.update(isoline::compiler::testing::digestOf(*compiled));
+        hasher.update(isoline::compiler::testing::digestOf(
+            records == isoline::compiler::testing::ExceptionRecords::Stripped
+                ? isoline::compiler::testing::withoutExceptionRecords(*compiled)
+                : *compiled));
     }
     return isoline::compiler::testing::hexOf(hasher.finish());
 }
 
 /// The golden text of @p binaries under @p abi: one `<digest line>  <name>` line per binary that validates.
-[[nodiscard]] std::string goldenTextOf(std::span<SpecBinary const> binaries, OperatingSystemAbi abi)
+/// Each binary is compiled for @p features: compiledFeatures() for the goldens (the default).
+[[nodiscard]] std::string goldenTextOf(
+    std::span<SpecBinary const> binaries,
+    OperatingSystemAbi abi,
+    isoline::FeatureSet features = isoline::compiler::compiledFeatures(),
+    isoline::compiler::testing::ExceptionRecords records = isoline::compiler::testing::ExceptionRecords::Kept)
 {
     auto text = std::string {};
     for (auto const& binary: binaries)
-        if (auto const line = digestLineOf(binary.bytes, abi))
+        if (auto const line = digestLineOf(binary.bytes, abi, features, records))
             std::format_to(std::back_inserter(text), "{}  {}\n", *line, binary.name);
     return text;
 }
@@ -184,4 +196,30 @@ TEST_CASE("CrossHost.x64CodeIsIdenticalOnEveryHost")
         INFO(firstDifference(text, golden));
         CHECK(text == golden);
     }
+}
+
+TEST_CASE("Compiler.p5CorpusIsByteIdenticalAtAll")
+{
+    // P5b Task 5: the whole codegen corpus, every spec binary, compiled for x86-64 with every feature the
+    // compiler's plans compile (plannedFeatures(): FeatureSet::all(), threads compiled since P21b, GC being
+    // no Feature before P20), produces today's exact bytes, the golden x64-systemv.sha256 that
+    // compiledFeatures() produces. What a feature adds to code (the context slot of a cross-instance tail
+    // call) is added only where a module uses it, never because the configuration names it. Exception
+    // handling is the one feature whose configuration changes every module's code (P5b Decisions D6, D15,
+    // D17), and it is compiled since P5b-b, so the golden holds it too: its site tables come with every call
+    // of compiled code, and its exits with every stub call that may unwind, CallHost among them. Its site
+    // tables are records only, which StackMaps.noTablesWithoutExceptionHandling pins; its exits are code,
+    // which X86_64Exceptions.stubExitRecordsFrameAndReturn pins.
+    auto const binaries = specBinaries();
+    REQUIRE(binaries.size() > 1'000);
+    STATIC_REQUIRE(isoline::compiler::plannedFeatures() == isoline::FeatureSet::all());
+    auto const text = goldenTextOf(binaries,
+                                   OperatingSystemAbi::SystemV,
+                                   isoline::compiler::plannedFeatures(),
+                                   isoline::compiler::testing::ExceptionRecords::Kept);
+    auto const golden = readText(std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "determinism"
+                                 / "x64-systemv.sha256");
+    REQUIRE_FALSE(golden.empty());
+    INFO(firstDifference(text, golden));
+    CHECK(text == golden);
 }

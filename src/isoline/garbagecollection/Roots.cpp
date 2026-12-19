@@ -183,8 +183,19 @@ RootSourceRegistration::RootSourceRegistration(RootSourceList& list, IRootSource
     list._last = this;
 }
 
+std::size_t RootSourceList::size() const noexcept
+{
+    auto count = std::size_t { 0 };
+    for (auto const* registration = _first; registration != nullptr; registration = registration->_next)
+        ++count;
+    return count;
+}
+
 RootSourceRegistration::~RootSourceRegistration()
 {
+    // A detached registration, never linked or unlinked again (RootSourceList::linkAlone()), is in no list.
+    if (_previous == nullptr && _list->_first != this)
+        return;
     if (_previous != nullptr)
         _previous->_next = _next;
     else

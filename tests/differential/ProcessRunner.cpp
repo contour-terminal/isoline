@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "ProcessRunner.hpp"
 
+#include <core/platform/NativeFileSystem.hpp>
+
+#include <chrono>
 #include <expected>
 #include <filesystem>
 #include <format>
-#include <fstream>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -13,16 +15,47 @@ namespace isoline::differential
 {
 
 ProcessRunner::ProcessRunner(std::filesystem::path scratchDirectory):
-    _scratchDirectory { std::move(scratchDirectory) }
+    ProcessRunner { std::move(scratchDirectory), KillPolicy {} }
 {
+}
+
+ProcessRunner::ProcessRunner(std::filesystem::path scratchDirectory, KillPolicy policy):
+    ProcessRunner { std::move(scratchDirectory),
+                    ProcessClocks { .cpu = systemChildCpuClock(), .wall = core::defaultSteadyClock() },
+                    policy }
+{
+}
+
+ProcessRunner::ProcessRunner(std::filesystem::path scratchDirectory, ProcessClocks clocks, KillPolicy policy):
+    _scratchDirectory { std::move(scratchDirectory) },
+    _cpuClock { &clocks.cpu },
+    _wallClock { &clocks.wall },
+    _killPolicy { policy }
+{
+}
+
+std::string killDetail(std::filesystem::path const& program, KillVerdict verdict, ChildJudge const& judged)
+{
+    using std::chrono::duration_cast;
+    using std::chrono::milliseconds;
+    auto const wall = duration_cast<milliseconds>(judged.lastWall());
+    // The readings, not a guess at why: a child past its backstop may have been blocked or starved.
+    if (auto const cpu = judged.lastCpu())
+        return std::format("{} {} ({} of CPU in {} of wall time) and was killed",
+                           program.string(),
+                           killReasonOf(verdict),
+                           duration_cast<milliseconds>(*cpu),
+                           wall);
+    return std::format(
+        "{} {} ({} of wall time) and was killed", program.string(), killReasonOf(verdict), wall);
 }
 
 std::expected<ProcessResult, ProcessError> readOutputs(std::filesystem::path const& outputPath,
                                                        std::filesystem::path const& errorPath,
                                                        int exitCode)
 {
-    auto standardOutput = readWholeFile(outputPath);
-    auto standardError = readWholeFile(errorPath);
+    auto standardOutput = core::platform::NativeFileSystem::instance().readFile(outputPath);
+    auto standardError = core::platform::NativeFileSystem::instance().readFile(errorPath);
     removeOutputs(outputPath, errorPath);
     if (!standardOutput)
         return std::unexpected { ProcessError { .kind = ProcessErrorKind::Output,
@@ -40,23 +73,6 @@ void removeOutputs(std::filesystem::path const& outputPath, std::filesystem::pat
     auto ignored = std::error_code {};
     std::filesystem::remove(outputPath, ignored);
     std::filesystem::remove(errorPath, ignored);
-}
-
-std::expected<std::string, std::string> readWholeFile(std::filesystem::path const& path)
-{
-    // Sized from the file, then read in one go: GCC 14 reports a potential null dereference of the stream
-    // buffer inside an istreambuf_iterator slurp.
-    auto error = std::error_code {};
-    auto const size = std::filesystem::file_size(path, error);
-    auto stream = std::ifstream { path, std::ios::binary };
-    if (error || !stream)
-        return std::unexpected { std::format("cannot open {}", path.string()) };
-    auto text = std::string(static_cast<std::size_t>(size), '\0');
-    stream.read(text.data(), static_cast<std::streamsize>(size));
-    if (stream.bad())
-        return std::unexpected { std::format("cannot read {}", path.string()) };
-    text.resize(static_cast<std::size_t>(stream.gcount()));
-    return text;
 }
 
 } // namespace isoline::differential

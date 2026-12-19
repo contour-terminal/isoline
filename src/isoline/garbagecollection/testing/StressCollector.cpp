@@ -25,9 +25,10 @@ bool StressCollector::isPaused() const noexcept
     return _inner->isPaused();
 }
 
-std::expected<void, CollectionStop> StressCollector::resume(CollectionContext& context, PollMode mode)
+std::expected<void, CollectionStop> StressCollector::resumeCollection(CollectionContext& context,
+                                                                      PollMode mode)
 {
-    return _inner->resume(context, mode);
+    return _inner->resumeCollection(context, mode);
 }
 
 std::unique_ptr<ICollector> makeStressCollector()

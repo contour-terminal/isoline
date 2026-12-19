@@ -124,7 +124,8 @@ std::expected<void, CollectionStop> CopyingCollector::collect(CollectionCause /*
     return runSlice(context, PollMode::Polls);
 }
 
-std::expected<void, CollectionStop> CopyingCollector::resume(CollectionContext& context, PollMode mode)
+std::expected<void, CollectionStop> CopyingCollector::resumeCollection(CollectionContext& context,
+                                                                       PollMode mode)
 {
     if (_phase == CollectionPhase::Idle)
         return {};

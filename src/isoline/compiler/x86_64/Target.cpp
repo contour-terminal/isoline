@@ -16,6 +16,8 @@
 #include <utility>
 #include <variant>
 
+#include <isoline/Features.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
 #include <isoline/compiler/x86_64/Instructions.hpp>
@@ -47,14 +49,24 @@ namespace
         { Pseudo::TrapIfPending, "trap-if-pending" },
         { Pseudo::LoadIncomingGeneral, "load-incoming-general" },
         { Pseudo::LoadIncomingFloat, "load-incoming-float" },
+        { Pseudo::LoadIncomingVector, "load-incoming-vector" },
         { Pseudo::Poll, "poll" },
+        { Pseudo::PollCountdown, "poll-countdown" },
         { Pseudo::PollStored, "poll-stored" },
         { Pseudo::CallDirect, "call-direct" },
         { Pseudo::CallDispatched, "call-dispatched" },
         { Pseudo::CallStub, "call-stub" },
         { Pseudo::RestoreInstanceContext, "restore-instance-context" },
         { Pseudo::CopyMemory, "copy-memory" },
+        { Pseudo::SharedCopyMemory, "shared-copy-memory" },
+        { Pseudo::FillMemory, "fill-memory" },
+        { Pseudo::SharedFillMemory, "shared-fill-memory" },
+        { Pseudo::AtomicLoop, "atomic-loop" },
+        { Pseudo::TailCallDirect, "tail-call-direct" },
+        { Pseudo::TailCallDispatched, "tail-call-dispatched" },
         { Pseudo::Entry, "entry" },
+        { Pseudo::ThrowExit, "throw-exit" },
+        { Pseudo::LoadVectorConstant, "load-vector-constant" },
     });
 
     static_assert(
@@ -75,6 +87,37 @@ namespace
             return PseudoConstraints<Windows64Convention>::Table;
         return PseudoConstraints<SystemVConvention>::Table;
     }
+
+    /// Every encoding row's constraints in code of VectorEncoding::Evex (P5b D26): an Assembler of it emits a
+    /// legacy form as its VEX form of the same operands (D10), so that form's EVEX column, not the legacy
+    /// row's, decides whether an XMM operand may be one of xmm16 to xmm31 (movaps's may, as vmovaps has an
+    /// EVEX form; addsd's, two-address, may not).
+    constexpr auto EvexMnemonicConstraintTable = [] {
+        auto table = MnemonicConstraintTable;
+        for (auto const& row: VexFormTable)
+            if (auto const vex = sameShapeVexFormOf(row.legacy))
+                table[static_cast<std::size_t>(row.legacy)] =
+                    constraintsOf(encodingRow(row.legacy), encodingRow(*vex));
+        return table;
+    }();
+
+    /// The encoding rows' constraints in code of each VectorEncoding, in enumerator order. Legacy and Vex
+    /// code names no register past xmm15 (the Float file is AllocatableFloat below UpperVectorFeatures), so a
+    /// row's own constraints serve it.
+    constexpr auto MnemonicConstraintTables =
+        std::to_array<std::array<MnemonicConstraints, MnemonicCount> const*>({
+            &MnemonicConstraintTable,
+            &MnemonicConstraintTable,
+            &EvexMnemonicConstraintTable,
+        });
+
+    static_assert(MnemonicConstraintTables.size() == static_cast<std::size_t>(LastVectorEncoding) + 1,
+                  "MnemonicConstraintTables must hold one table per VectorEncoding");
+
+    // xmm16 to xmm31 are allocated only where an Assembler emits EVEX (D26).
+    static_assert(UpperVectorFeatures.containsAll(
+                      VectorEncodingTable[static_cast<std::size_t>(VectorEncoding::Evex)].requirement),
+                  "UpperVectorFeatures must imply the Evex encoding's features");
 } // namespace
 
 std::string_view nameOf(Pseudo pseudo) noexcept
@@ -84,7 +127,8 @@ std::string_view nameOf(Pseudo pseudo) noexcept
 
 std::expected<X64Target, CompileError> X64Target::create(machine::TargetDescription description)
 {
-    if (description.architecture != machine::Architecture::X64 || !machine::hasHostConvention(description))
+    if (description.architecture != machine::Architecture::X64 || !machine::hasHostConvention(description)
+        || !machine::extendsOnly(description.features, machine::Architecture::X64))
         return std::unexpected { CompileError { .code = CompileErrorCode::UnsupportedTarget } };
     return X64Target { description, machine::hostConvention(description) };
 }
@@ -99,6 +143,26 @@ machine::StackRule X64Target::stackRule() const noexcept
     return X64StackRule;
 }
 
+uint64_t X64Target::codeLimit() const noexcept
+{
+    return X64CodeLimit;
+}
+
+BranchTargetEnforcement X64Target::branchTargets() const noexcept
+{
+    return BranchTargetEnforcement::None;
+}
+
+FeatureSet X64Target::loweredFeatures() const noexcept
+{
+    return moduleFeatures(machine::Architecture::X64);
+}
+
+machine::ConventionRow const& X64Target::internalConventionRow(machine::ContextReload reload) const noexcept
+{
+    return x86_64::internalConventionRow(reload);
+}
+
 machine::ConventionRow const& X64Target::conventionRow(machine::Convention convention) const
 {
     Require(convention == machine::Convention::WasmInternal || convention == machine::Convention::Safepoint
@@ -111,7 +175,7 @@ std::span<machine::PhysicalRegister const> X64Target::allocatable(
 {
     if (registerClass == machine::RegisterClass::General)
         return AllocatableGeneral;
-    return AllocatableFloat;
+    return _floats;
 }
 
 namespace
@@ -125,11 +189,24 @@ namespace
     /// encoded. Mov32RR is not one: it clears the upper half, which a 32-bit value may rely on.
     constexpr auto WholeRegisterCopies = std::to_array<Mnemonic>({ Mnemonic::Mov64RR, Mnemonic::MovapsRR });
 } // namespace
+machine::RegisterSet X64Target::discardedRegisters() const noexcept
+{
+    return {};
+}
+
+machine::RegisterSet X64Target::unallocatedClobbers() const noexcept
+{
+    return {};
+}
 
 std::span<machine::OperandConstraint const> X64Target::constraints(uint16_t machineOpcode) const
 {
     if (auto const mnemonic = mnemonicOf(machineOpcode))
-        return constraintsOf(*mnemonic);
+    {
+        auto const& table = *MnemonicConstraintTables[static_cast<std::size_t>(_encoding)];
+        auto const& rows = table[static_cast<std::size_t>(*mnemonic)];
+        return std::span { rows.rows }.first(rows.count);
+    }
     auto const pseudo = pseudoOf(machineOpcode);
     Require(pseudo.has_value());
     return pseudoRowsOf(_host)[static_cast<std::size_t>(*pseudo)];
@@ -143,7 +220,9 @@ bool X64Target::copiesRegister(uint16_t machineOpcode) const noexcept
 
 CallConventions X64Target::conventions() const noexcept
 {
-    return CallConventions { .internal = WasmInternalConvention, .host = x86_64::conventionRow(_host) };
+    return CallConventions { .internal = WasmInternalConvention,
+                             .host = x86_64::conventionRow(_host),
+                             .floats = _floats };
 }
 
 std::expected<machine::MachineFunction, CompileError> X64Target::select(
@@ -161,7 +240,15 @@ std::expected<void, CompileError> X64Target::encode(machine::MachineFunction con
                                                     intermediate::IInterruption const& interruption) const
 {
     auto memory = std::pmr::unsynchronized_pool_resource { &function.memory() };
-    return encodeFunction(function, frame, conventions(), labels, buffer, interruption, nullptr, memory);
+    return encodeFunction(function,
+                          frame,
+                          conventions(),
+                          vectorEncodingFor(_description.features),
+                          labels,
+                          buffer,
+                          interruption,
+                          nullptr,
+                          memory);
 }
 
 namespace
@@ -169,6 +256,11 @@ namespace
     /// Emits @p move: between registers, between a register and a slot, or between slots by push and pop.
     void emitMove(Assembler& assembler, machine::Move const& move)
     {
+        // A V128 moves its 16 bytes (P5b D4): movaps between registers, movups to and from its slot, and two
+        // words' push and pop between slots. One of xmm16 to xmm31 takes the slot forms with an EVEX one
+        // (D26); movaps between registers is vmovaps, which has one, in the only code that allocates them.
+        Require(move.from.width == move.to.width);
+        auto const slotClass = slotClassOf(move.from.width, move.from.registerClass);
         auto const isFloat = move.from.registerClass == machine::RegisterClass::Float;
         auto const registerOperand = [](machine::Location const& location) {
             return machine::MachineOperand { machine::RegisterOperand {
@@ -187,17 +279,23 @@ namespace
                            { registerOperand(move.to), registerOperand(move.from) });
         }
         else if (toRegister)
-            assembler.emit(isFloat ? Mnemonic::MovsdRM : Mnemonic::Mov64RM,
+            assembler.emit(slotLoadOf(slotClass, move.to.physicalRegister()),
                            { registerOperand(move.to), slotOperand(move.from) });
         else if (fromRegister)
-            assembler.emit(isFloat ? Mnemonic::MovsdMR : Mnemonic::Mov64MR,
+            assembler.emit(slotStoreOf(slotClass, move.from.physicalRegister()),
                            { slotOperand(move.to), registerOperand(move.from) });
         else
         {
             // Without a register of the function's: push reads its operand before rsp moves, pop writes its
-            // operand after rsp moved back, so both name their slots as they are.
-            assembler.emit(Mnemonic::Push64M, { slotOperand(move.from) });
-            assembler.emit(Mnemonic::Pop64M, { slotOperand(move.to) });
+            // operand after rsp moved back, so both name their slots as they are; a word at a time.
+            for (auto const word: std::views::iota(uint32_t { 0 }, machine::bytesOf(move.from.width) / 8))
+            {
+                auto const offset = static_cast<int64_t>(word) * 8;
+                assembler.emit(Mnemonic::Push64M,
+                               { at(Gpr::Rsp, static_cast<int64_t>(move.from.index) + offset) });
+                assembler.emit(Mnemonic::Pop64M,
+                               { at(Gpr::Rsp, static_cast<int64_t>(move.to.index) + offset) });
+            }
         }
     }
 
@@ -222,7 +320,7 @@ namespace
                        std::span<uint64_t const> constants,
                        std::span<machine::CodeLabel const> labels)
     {
-        constexpr auto ConstantBytes = uint32_t { 8 };
+        constexpr auto ConstantBytes = machine::ConstantSlotBytes;
         if (constants.empty())
             return;
         constexpr auto Ret = uint64_t { 0xC3 };
@@ -241,89 +339,31 @@ namespace
         return std::get<machine::LabelOperand>(operands[0]).block;
     }
 
-    /// What a latch rotation (latchesBeforeHeaders()) does with a block.
-    enum class Rotation : uint8_t
+    /// The register @p operand names.
+    [[nodiscard]] machine::RegisterName registerNameOf(machine::MachineOperand const& operand) noexcept
     {
-        None,     ///< It keeps its place, and takes part in no rotation.
-        Involved, ///< It keeps its place, as the header, or the block before or after the latch of one.
-        Moved,    ///< It is a latch, moved to just before its header.
-    };
-
-    /// @p layout with loop latches rotated: a latch (a block that ends in a jump back to an earlier block,
-    /// its header) whose layout predecessor ends in a two-way branch to it and to the block after it moves to
-    /// just before its header. It then falls through into the header, and its predecessor branches back to it
-    /// and falls through to the block after it: a loop pays one jump per entry instead of one per iteration.
-    /// The allocation is done and every move is an instruction's, so the encoder may order blocks as it
-    /// likes; the entry stays first. A block takes part in one rotation at most.
-    /// @param function The machine function, allocated.
-    /// @param graph Its control-flow graph.
-    /// @param layout Its blocks in their linearized order.
-    /// @param memory What the result allocates from.
-    /// @return The blocks in the order the encoder emits them.
-    [[nodiscard]] std::pmr::vector<machine::BlockId> latchesBeforeHeaders(
-        machine::MachineFunction const& function,
-        intermediate::ControlFlowGraph const& graph,
-        std::span<machine::BlockId const> layout,
-        std::pmr::memory_resource& memory)
-    {
-        auto const blockCount = function.blockCount();
-        auto positions = std::pmr::vector<std::size_t>(blockCount, layout.size(), &memory);
-        for (auto const [position, block]: core::views::enumerate(layout))
-            positions[std::to_underlying(block)] = static_cast<std::size_t>(position);
-        auto rotations = std::pmr::vector<Rotation>(blockCount, Rotation::None, &memory);
-        auto latchOf = std::pmr::vector<std::optional<machine::BlockId>>(blockCount, std::nullopt, &memory);
-        auto const isFree = [&](machine::BlockId block) {
-            return rotations[std::to_underlying(block)] == Rotation::None;
-        };
-        for (auto const position: std::views::iota(std::size_t { 1 }, layout.size()))
-        {
-            auto const latch = layout[position];
-            auto const instructions = function.instructions(latch);
-            if (instructions.empty() || position + 1 >= layout.size()
-                || mnemonicOf(function.instruction(instructions.back()).opcode) != Mnemonic::Jmp)
-                continue;
-            auto const header = jumpTargetOf(function.operands(instructions.back()));
-            auto const headerPosition = positions[std::to_underlying(header)];
-            auto const before = layout[position - 1];
-            auto const after = layout[position + 1];
-            auto const branches = graph.successors(before);
-            if (headerPosition == 0 || headerPosition >= position || branches.size() != 2
-                || !std::ranges::contains(branches, latch) || !std::ranges::contains(branches, after)
-                || !std::ranges::all_of(std::array { latch, header, before, after }, isFree))
-                continue;
-            latchOf[std::to_underlying(header)] = latch;
-            for (auto const block: { header, before, after })
-                rotations[std::to_underlying(block)] = Rotation::Involved;
-            rotations[std::to_underlying(latch)] = Rotation::Moved;
-        }
-        auto order = std::pmr::vector<machine::BlockId> { &memory };
-        order.reserve(layout.size());
-        for (auto const block: layout)
-        {
-            if (rotations[std::to_underlying(block)] == Rotation::Moved)
-                continue;
-            if (auto const latch = latchOf[std::to_underlying(block)])
-                order.push_back(*latch);
-            order.push_back(block);
-        }
-        return order;
+        return std::get<machine::RegisterOperand>(operand).name;
     }
 
     /// Per block, where its code starts in @p layout: at the block itself, or, for one that emits nothing
     /// (a jump to the block after it in the layout, no move before it), where that block's does. A jump to a
     /// block that starts where the next block's code starts falls through, however many such blocks lie
     /// between: a block that only passes an edge on, its moves resolved to none.
+    /// A landing pad always emits its entry (FunctionEmitter::enterBlock()).
     /// @param function The machine function, allocated.
     /// @param layout Its blocks in their order.
+    /// @param emitter Its emitter, which knows its landing pads.
     /// @param memory What the result allocates from.
     /// @return Per block, the layout position its code starts at; layout.size() past its end.
     [[nodiscard]] std::pmr::vector<std::size_t> codeStartsOf(machine::MachineFunction const& function,
                                                              std::span<machine::BlockId const> layout,
+                                                             FunctionEmitter const& emitter,
                                                              std::pmr::memory_resource& memory)
     {
         auto const emitsNothing = [&](std::size_t position) {
             auto const instructions = function.instructions(layout[position]);
             if (instructions.size() != 1 || position + 1 >= layout.size()
+                || emitter.isLandingPad(layout[position])
                 || !function.movesBefore(instructions.front()).empty()
                 || mnemonicOf(function.instruction(instructions.front()).opcode) != Mnemonic::Jmp)
                 return false;
@@ -341,9 +381,33 @@ namespace
     }
 } // namespace
 
+namespace
+{
+    /// Records each safepoint's landing pads of @p function, encoded into @p buffer with @p blockLabels, in
+    /// its exception edges' order (P5b Decision D15): the safepoint is its block's call or throw's stub call
+    /// (machine::exceptionSourceOf()).
+    void recordLandingPads(machine::MachineFunction const& function,
+                           std::span<machine::CodeLabel const> blockLabels,
+                           machine::CodeBuffer& buffer)
+    {
+        for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
+            for (auto const& edge: function.edges(machine::BlockId { block }))
+                if (edge.kind == machine::EdgeKind::Exceptional)
+                {
+                    auto const source = machine::exceptionSourceOf(function, machine::BlockId { block });
+                    Require(source.has_value());
+                    auto const offset = buffer.labelOffset(blockLabels[std::to_underlying(edge.target)]);
+                    Require(offset.has_value());
+                    buffer.recordLandingPad(function.instructions(machine::BlockId { block })[*source],
+                                            *offset);
+                }
+    }
+} // namespace
+
 std::expected<void, CompileError> encodeFunction(machine::MachineFunction const& function,
                                                  machine::FrameLayout const& frame,
                                                  CallConventions const& conventions,
+                                                 VectorEncoding encoding,
                                                  machine::ModuleLabels const& labels,
                                                  machine::CodeBuffer& buffer,
                                                  intermediate::IInterruption const& interruption,
@@ -372,11 +436,21 @@ std::expected<void, CompileError> encodeFunction(machine::MachineFunction const&
     constantLabels.reserve(function.constants().size());
     for ([[maybe_unused]] auto const constant: function.constants())
         constantLabels.push_back(buffer.createLabel());
-    auto assembler = Assembler { buffer, blockLabels, trace, constantLabels };
+    // The function's V128 constants (MachineFunction::addVectorConstant()), each its entry's label in the
+    // module's pool (P5b D11), which emits them once per module.
+    auto vectorConstantLabels = std::pmr::vector<machine::CodeLabel> { &memory };
+    vectorConstantLabels.reserve(function.vectorConstants().size());
+    for (auto const& constant: function.vectorConstants())
+    {
+        Require(labels.vectorConstants != nullptr);
+        vectorConstantLabels.push_back(labels.vectorConstants->labelOf(constant.low, constant.high));
+    }
+    auto assembler = Assembler { buffer, blockLabels, trace, constantLabels, encoding, vectorConstantLabels };
     auto emitter = FunctionEmitter { assembler, function, frame, conventions, labels, memory };
     emitter.prologue();
-    auto const blocks = latchesBeforeHeaders(function, graph, order->blocks(), memory);
-    auto const codeStarts = codeStartsOf(function, blocks, memory);
+    auto const rotated = machine::latchesBeforeHeaders(function, graph, *order, opcodeOf(Mnemonic::Jmp));
+    auto const blocks = rotated.blocks();
+    auto const codeStarts = codeStartsOf(function, blocks, emitter, memory);
     auto copies = SlotCopies {};
     for (auto const [position, block]: core::views::enumerate(blocks))
     {
@@ -384,13 +458,18 @@ std::expected<void, CompileError> encodeFunction(machine::MachineFunction const&
                               ? std::optional { blocks[static_cast<std::size_t>(position) + 1] }
                               : std::nullopt;
         assembler.bind(blockLabels[std::to_underlying(block)]);
+        emitter.enterBlock(block);
         copies.forget();
+        // The register whose 32-bit zero ZF holds, set by the instruction just emitted (ZeroFlagWriters).
+        auto zeroFlagOf = std::optional<machine::RegisterName> {};
         for (auto const index: function.instructions(block))
         {
             if (auto polled =
                     poll.step(1 + function.movesBefore(index).size() + function.operands(index).size());
                 !polled)
                 return polled;
+            if (!function.movesBefore(index).empty())
+                zeroFlagOf.reset();
             for (auto const& move: function.movesBefore(index))
             {
                 if (copies.isRedundant(move))
@@ -402,7 +481,13 @@ std::expected<void, CompileError> encodeFunction(machine::MachineFunction const&
             auto const mnemonic = mnemonicOf(opcode);
             if (!mnemonic)
             {
-                emitter.expand(index, next);
+                auto const operands = function.operands(index);
+                auto const flags = pseudoOf(opcode) == Pseudo::Branch && zeroFlagOf
+                                           && registerNameOf(operands[0]) == *zeroFlagOf
+                                       ? ConditionFlags::ZeroOfCondition
+                                       : ConditionFlags::Unknown;
+                emitter.expand(index, next, flags);
+                zeroFlagOf.reset();
                 if (!std::ranges::contains(BranchOnlyPseudos, pseudoOf(function.instruction(index).opcode)))
                     copies.forget();
                 continue;
@@ -416,11 +501,17 @@ std::expected<void, CompileError> encodeFunction(machine::MachineFunction const&
             if (isSelfCopy(*mnemonic, operands))
                 continue;
             copies.observe(*mnemonic, operands);
-            assembler.emit(*mnemonic, operands.first(formRow(encodingRow(*mnemonic).form).count));
+            assembler.emit(*mnemonic,
+                           operands.first(formRow(encodingRow(*mnemonic).form).count),
+                           evexOptionsOf(function.instruction(index).options));
+            zeroFlagOf = std::ranges::contains(ZeroFlagWriters, *mnemonic)
+                             ? std::optional { registerNameOf(operands[0]) }
+                             : std::nullopt;
         }
     }
     if (auto finished = emitter.finish(poll); !finished)
         return finished;
+    recordLandingPads(function, blockLabels, buffer);
     emitConstants(buffer, function.constants(), constantLabels);
     if (assembler.failure())
         return std::unexpected { CompileError { .code = CompileErrorCode::InternalVerificationFailed,

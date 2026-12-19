@@ -1,25 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <core/Assert.hpp>
+
 #include <atomic>
 #include <cstdint>
 
+#include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/FeatureSupport.hpp>
+#include <isoline/compiler/ObserverPolls.hpp>
+#include <isoline/compiler/RowContextEntry.hpp>
+#include <isoline/compiler/SpectreGuard.hpp>
+#include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 
 namespace isoline::compiler
 {
-
-/// Whether generated code clamps a checked address under misspeculation (spec §10): a memory access's
-/// effective pointer becomes 0 once its bounds check fails, a table index its bound, a br_table index
-/// its default entry, each with a conditional move, so that a mispredicted check reads nothing it
-/// must not. Enabled by default, as Wasmtime's dynamic heaps are.
-enum class SpectreGuard : uint8_t
-{
-    Disabled, ///< Bounds checks branch only.
-    Enabled,  ///< Every checked address is also clamped.
-};
 
 /// Whether a compile was cancelled (CompileCancellation).
 enum class CancellationState : uint8_t
@@ -69,10 +68,12 @@ class CompileCancellation
     mutable std::atomic<bool> _isStopped { false };
 };
 
-/// How a module is compiled: for which target, in which execution mode, with which guard and within
-/// which caps. Fixed at the Compiler's construction; equal configurations give byte-identical code,
-/// and every field is part of an artifact's key (P8). The target and the mode have no default: every
-/// caller names both, so no compile silently targets a default host or picks a mode by omission.
+/// How a module is compiled: for which target, in which execution mode, with which guard, bounds mode and
+/// layout, within which caps, and for which features (P5b Decision D6: what the code must support, such as
+/// the site tables exception handling needs). Fixed at the Compiler's construction; equal configurations give
+/// byte-identical code, and every field is part of an artifact's key (P8). The target and the mode have no
+/// default: every caller names both, so no compile silently targets a default host or picks a mode by
+/// omission.
 struct CompileConfig
 {
     /// A configuration for @p target in @p mode.
@@ -80,20 +81,62 @@ struct CompileConfig
     /// @param mode Production or Deterministic.
     /// @param spectre Whether checked addresses are also clamped; Enabled unless the caller opts out.
     /// @param limits The caps on the module's input; the published defaults unless the caller narrows them.
+    /// @param boundsMode Explicit checks unless the caller opts into guard pages.
+    /// @param layout The engine's memory layout in GuardPages mode, which the code relies on; {} in Explicit
+    ///               mode (checked), and well-formed in GuardPages mode (checked: runtime::isWellFormed()).
+    /// @param observerPolls Whether the observer-only poll sites are emitted; omitted unless the caller asks.
+    /// @param features The features the modules it compiles were validated with, and the engine enables:
+    ///                 every one the compiler compiles unless the caller names others; the Compiler requires
+    ///                 them within plannedFeatures().
+    /// @param speculationBarrier Whether a Spectre clamp is followed by a speculation barrier; None unless
+    ///                           the caller opts in.
+    /// @param rowContextEntry How a call through a dispatch row enters the row's context;
+    ///                        SameInstanceKept unless the caller asks for AlwaysLoaded.
     CompileConfig(machine::TargetDescription target,
                   runtime::ExecutionMode mode,
                   SpectreGuard spectre = SpectreGuard::Enabled,
-                  CompileLimits limits = {}) noexcept:
-        target { target }, mode { mode }, spectre { spectre }, limits { limits }
+                  CompileLimits limits = {},
+                  BoundsMode boundsMode = BoundsMode::Explicit,
+                  runtime::MemoryLayout layout = {},
+                  ObserverPolls observerPolls = ObserverPolls::Omitted,
+                  FeatureSet features = compiledFeatures(),
+                  SpeculationBarrier speculationBarrier = SpeculationBarrier::None,
+                  RowContextEntry rowContextEntry = RowContextEntry::SameInstanceKept) noexcept:
+        target { target },
+        mode { mode },
+        spectre { spectre },
+        limits { limits },
+        boundsMode { boundsMode },
+        layout { layout },
+        observerPolls { observerPolls },
+        features { features },
+        speculationBarrier { speculationBarrier },
+        rowContextEntry { rowContextEntry }
     {
+        Require(boundsMode == BoundsMode::GuardPages ? runtime::isWellFormed(layout)
+                                                     : layout == runtime::MemoryLayout {});
     }
 
     machine::TargetDescription target; ///< What code is generated for.
     /// Production or Deterministic: whether NaN results are canonicalized after every operation that
     /// may produce one.
     runtime::ExecutionMode mode;
-    SpectreGuard spectre; ///< Whether checked addresses are also clamped.
-    CompileLimits limits; ///< The caps on the module's input.
+    SpectreGuard spectre;         ///< Whether checked addresses are also clamped.
+    CompileLimits limits;         ///< The caps on the module's input.
+    BoundsMode boundsMode;        ///< Whether accesses rely on guard pages where the layout covers them.
+    runtime::MemoryLayout layout; ///< The memory layout the code relies on; {} in Explicit mode.
+    ObserverPolls observerPolls;  ///< Whether the observer-only poll sites are emitted.
+    /// The features the engine enables (P5b Decision D6), part of the compile's identity: what decides the
+    /// code that only some features need (exception handling's site tables, among others).
+    FeatureSet features;
+    /// Whether a Spectre clamp is followed by a speculation barrier (arm64's csdb), and every call
+    /// through a dispatch row loads the row's context (RowContextEntryTable); ignored under
+    /// SpectreGuard::Disabled.
+    SpeculationBarrier speculationBarrier;
+    /// How a call through a dispatch row enters the row's context (arm64's x27, x86-64's r14;
+    /// ruling docs/design/rulings/p5b/2026-12-17-same-instance-context-kept-by-default.md); the strict
+    /// speculation policy loads unconditionally whatever it says (RowContextEntryTable).
+    RowContextEntry rowContextEntry;
 
     /// Whether both configure the same compile.
     [[nodiscard]] bool operator==(CompileConfig const&) const = default;

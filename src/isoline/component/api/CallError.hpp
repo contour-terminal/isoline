@@ -32,12 +32,22 @@ enum class ComponentCallFailure : uint8_t
     StoreDeleted,     ///< The store the instance or function belongs to is gone: nothing ran.
     Instantiating,    ///< The store is instantiating (a drop from a start function's host call): nothing ran.
     /// The owns the host holds would pass a cap (detail: the HostOwns or LiveValueBytes trap); the owns
-    /// that could not be held are destroyed at the store's end.
+    /// that could not be held are destroyed as the store locks down.
     ResourceExhausted,
+    /// The store's loop was asked to run from inside it (a host function, a completion's work): only the
+    /// outermost caller runs it (P12 D12). Nothing ran.
+    LoopReentered,
+    /// The call has not resolved, or its results were taken (PendingCall::takeResults()). Nothing ran.
+    NotResolved,
+    /// The call resolved cancelled, as its caller asked (PendingCall::cancel()): it has no results.
+    Cancelled,
+    /// The store's budget has no room for the copy of the arguments ComponentStore::callAsync() keeps
+    /// (detail: the LiveValueBytes trap), where ComponentInstance::call() lends them. Nothing ran.
+    NoRoomForArguments,
 };
 
 /// The last ComponentCallFailure enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastComponentCallFailure = ComponentCallFailure::ResourceExhausted;
+inline constexpr auto LastComponentCallFailure = ComponentCallFailure::NoRoomForArguments;
 
 /// What a failure did to the store.
 ///
@@ -139,6 +149,30 @@ inline constexpr auto ComponentCallFailureTable = std::to_array<ComponentCallFai
       .alternative = "canonical::Trap",
       .effect = StoreEffect::LocksDown,
       .text = "component store resources exhausted" },
+    { .failure = ComponentCallFailure::LoopReentered,
+      .name = "LoopReentered",
+      .detail = detailIndexOf<std::monostate>(),
+      .alternative = "std::monostate",
+      .effect = StoreEffect::Unchanged,
+      .text = "component store loop entered from inside the store" },
+    { .failure = ComponentCallFailure::NotResolved,
+      .name = "NotResolved",
+      .detail = detailIndexOf<std::monostate>(),
+      .alternative = "std::monostate",
+      .effect = StoreEffect::Unchanged,
+      .text = "component call has no results to take" },
+    { .failure = ComponentCallFailure::Cancelled,
+      .name = "Cancelled",
+      .detail = detailIndexOf<std::monostate>(),
+      .alternative = "std::monostate",
+      .effect = StoreEffect::Unchanged,
+      .text = "component call cancelled" },
+    { .failure = ComponentCallFailure::NoRoomForArguments,
+      .name = "NoRoomForArguments",
+      .detail = detailIndexOf<canonical::Trap>(),
+      .alternative = "canonical::Trap",
+      .effect = StoreEffect::Unchanged,
+      .text = "no room in the component store for the call's arguments" },
 });
 
 static_assert(

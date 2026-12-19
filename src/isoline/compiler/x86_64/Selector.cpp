@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -18,9 +19,16 @@
 #include <vector>
 
 #include <isoline/binary/Module.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
+#include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
+#include <isoline/compiler/intermediate/FrameAccounting.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
+#include <isoline/compiler/intermediate/KnownBits.hpp>
+#include <isoline/compiler/machine/FoldRules.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
+#include <isoline/compiler/x86_64/LoweringVector.hpp>
+#include <isoline/compiler/x86_64/ShufflePatterns.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
@@ -28,7 +36,6 @@ namespace isoline::compiler::x86_64
 {
 
 using intermediate::BlockId;
-using intermediate::Effect;
 using intermediate::Operation;
 using intermediate::Type;
 using intermediate::ValueId;
@@ -40,25 +47,45 @@ using machine::VirtualRegister;
 
 namespace
 {
-    /// How an operation's result is bounded above by a constant operand: the rows of UpperBoundTable.
-    enum class UpperBound : uint8_t
-    {
-        Mask,      ///< x & c is at most c, either operand the constant.
-        Remainder, ///< x rem_u c is below c, the right operand a nonzero constant.
-        Shift,     ///< x >> c (unsigned) is at most 2^32 - 1 >> (c mod 32), the right operand the constant.
-    };
-
-    /// Each I32 operation whose result a constant operand bounds above, the bound its computation keeps
-    /// whatever its other operand, speculated or not: what lets a switch on it go without a guard.
-    constexpr auto UpperBoundTable = std::to_array<std::pair<Operation, UpperBound>>({
-        { Operation::I32And, UpperBound::Mask },
-        { Operation::I32RemU, UpperBound::Remainder },
-        { Operation::I32ShrU, UpperBound::Shift },
-    });
-
     /// How many units of work selection does between polls of its cancellation: each instruction it handles,
     /// and each of its operands and immediates (a switch's targets among them) one more.
     constexpr auto CancellationInterval = uint64_t { 65'536 };
+
+    /// What a vector sequence's steps reach beyond the instruction's operands: the access Mem names, and the
+    /// lane its lane() immediates are made of.
+    struct SequenceContext
+    {
+        std::optional<MachineOperand> access {}; ///< The access's memory operand; none for no access.
+        uint8_t lane = 0;                        ///< The instruction's lane.
+        /// A fusion row's Op0–Op2, its pattern's operands (D23); none for the instruction's own.
+        std::optional<std::array<ValueId, MaxBitwiseLeaves>> operands {};
+        uint8_t fused = 0; ///< A fusion row's Fused immediate.
+    };
+
+    /// The V128 constant each register slot of a sequence holds, where one does (P5b D11).
+    using SequenceConstants = std::array<std::optional<machine::VectorConstant>, SequenceRegisterSlots>;
+
+    /// The memory form @p step is emitted in, in @p encoding, where the operand its memory form reads as
+    /// memory (memoryStepFormOf()) holds one of @p constants: that constant then its rip-relative memory
+    /// operand.
+    [[nodiscard]] std::optional<MemoryForm> constantMemoryFormOf(SequenceStep const& step,
+                                                                 VectorEncoding encoding,
+                                                                 SequenceConstants const& constants) noexcept
+    {
+        auto const memory = memoryStepFormOf(step, encoding);
+        if (!memory || !constants[std::to_underlying(step.operands[memory->position].slot)])
+            return std::nullopt;
+        return memory;
+    }
+
+    /// The pseudo-instruction a poll's emitter appends: Poll, PollCountdown, or PollStored for the stored
+    /// form.
+    [[nodiscard]] constexpr Pseudo pollPseudoOf(EmitterKind kind) noexcept
+    {
+        if (kind == EmitterKind::Poll)
+            return Pseudo::Poll;
+        return kind == EmitterKind::PollCountdown ? Pseudo::PollCountdown : Pseudo::PollStored;
+    }
 
     /// An operand that an operation reads only as an access's address: a guard's address may fold into it,
     /// [base + index + displacement], without a register of its own (GuardedAddress).
@@ -69,11 +96,20 @@ namespace
     };
 
     /// Every operand read only as an address. guardAddress's moves an index-clamped address on by its delta
-    /// (intermediate::MemoryClamp::Index), emitting nothing.
+    /// (intermediate::MemoryClamp::Index), emitting nothing; clampAddress's dominating guard gives it only
+    /// its selected index (clampAddress32()).
     constexpr auto AddressOperandTable = std::to_array<AddressOperand>({
         { .operation = Operation::Load, .operand = 0 },
         { .operation = Operation::Store, .operand = 0 },
+        { .operation = Operation::AtomicLoad, .operand = 0 },
+        { .operation = Operation::AtomicStore, .operand = 0 },
+        { .operation = Operation::AtomicReadModifyWrite, .operand = 0 },
+        { .operation = Operation::AtomicCompareExchange, .operand = 0 },
+        { .operation = Operation::LoadVector, .operand = 0 },
+        { .operation = Operation::LoadLane, .operand = 0 },
+        { .operation = Operation::StoreLane, .operand = 0 },
         { .operation = Operation::GuardAddress, .operand = 0 },
+        { .operation = Operation::ClampAddress, .operand = intermediate::DominatingGuardOperand },
     });
 
     /// Whether @p operation reads its operand at @p position only as an address (AddressOperandTable).
@@ -169,7 +205,7 @@ namespace
     };
 
     /// Every store the IR has, by value type and width. A 2-byte store has no immediate form (the encoder
-    /// has no 16-bit immediate field), nor has a float.
+    /// has no 16-bit immediate field), nor has a float or a vector (v128.store, movdqu: any address).
     constexpr auto StoreFormTable = std::to_array<StoreForm>({
         { Type::I32, 1, Mnemonic::Mov8MR, Mnemonic::Mov8MI, StoredImmediate::LowBits },
         { Type::I32, 2, Mnemonic::Mov16MR, Mnemonic::Mov16MR },
@@ -180,6 +216,7 @@ namespace
         { Type::I64, 8, Mnemonic::Mov64MR, Mnemonic::Mov64MI32, StoredImmediate::Signed32 },
         { Type::F32, 4, Mnemonic::MovssMR, Mnemonic::MovssMR },
         { Type::F64, 8, Mnemonic::MovsdMR, Mnemonic::MovsdMR },
+        { Type::V128, 16, Mnemonic::MovdquMR, Mnemonic::MovdquMR },
     });
 
     /// The StoreFormTable row of a store of @p type and @p size.
@@ -191,6 +228,28 @@ namespace
         ISOLINE_INVARIANT(form != StoreFormTable.end()); // every store the IR has is a row
         return *form;
     }
+
+    /// An operation a store of its result folds into an instruction in memory with the load of its first
+    /// operand (StoredReadModifyWrite): the read-modify-write whose in-memory forms it takes.
+    struct StoredOperation
+    {
+        Operation operation;                     ///< The add, sub, and, or or xor.
+        binary::AtomicOperation readModifyWrite; ///< Its AtomicReadModifyWriteTable row.
+    };
+
+    /// Every operation a StoredReadModifyWrite folds.
+    inline constexpr auto StoredOperationTable = std::to_array<StoredOperation>({
+        { Operation::I32Add, binary::AtomicOperation::Add },
+        { Operation::I64Add, binary::AtomicOperation::Add },
+        { Operation::I32Sub, binary::AtomicOperation::Sub },
+        { Operation::I64Sub, binary::AtomicOperation::Sub },
+        { Operation::I32And, binary::AtomicOperation::And },
+        { Operation::I64And, binary::AtomicOperation::And },
+        { Operation::I32Or, binary::AtomicOperation::Or },
+        { Operation::I64Or, binary::AtomicOperation::Or },
+        { Operation::I32Xor, binary::AtomicOperation::Xor },
+        { Operation::I64Xor, binary::AtomicOperation::Xor },
+    });
 
     /// The immediate @p form's immediate form stores of the constant @p value; none when it holds none.
     [[nodiscard]] constexpr std::optional<int64_t> storedImmediateOf(StoreForm const& form,
@@ -215,22 +274,34 @@ namespace
     }
 
     /// Whether @p operation's baseline row in @p table emits a comparison whose result is one condition,
-    /// which CompareIntoBranch and CompareIntoSelect fold: an integer compare or zero test, or a float
-    /// ordering (not eq or ne, whose results combine two flags).
+    /// which CompareIntoBranch, CompareIntoSelect and CompareIntoTrap fold: an integer compare or zero test,
+    /// a float ordering (not eq or ne, whose results combine two flags), or ref.is_null's test of the kind
+    /// byte.
     [[nodiscard]] constexpr bool isFoldableComparison(std::span<SelectionRow const> table,
                                                       Operation operation) noexcept
     {
         auto const& range = RowsByOperation[static_cast<std::size_t>(operation)];
         auto const kind = table[range.end - 1].emitter.kind;
         return kind == EmitterKind::Compare || kind == EmitterKind::TestZero
-               || kind == EmitterKind::FloatCompare;
+               || kind == EmitterKind::FloatCompare || kind == EmitterKind::RefIsNull;
     }
 
-    /// Whether an instruction of @p effect is one a load may be moved across: one that writes nothing and
-    /// moves no memory.
-    [[nodiscard]] constexpr bool letsALoadPass(Effect effect) noexcept
+    /// Whether @p operation's baseline row in @p table is a zero test (i32.eqz, i64.eqz).
+    [[nodiscard]] constexpr bool isZeroTest(std::span<SelectionRow const> table, Operation operation) noexcept
     {
-        return effect == Effect::Pure || effect == Effect::MayTrap;
+        auto const& range = RowsByOperation[static_cast<std::size_t>(operation)];
+        return table[range.end - 1].emitter.kind == EmitterKind::TestZero;
+    }
+
+    /// Per row of machine::FoldRuleTable, a barrier column of @p instructions entries, each -1 (none yet).
+    /// @param instructions The function's instructions.
+    /// @param memory What the columns allocate from.
+    [[nodiscard]] std::array<std::pmr::vector<int64_t>, machine::FoldRuleTable.size()> barrierColumnsOf(
+        uint32_t instructions, std::pmr::memory_resource& memory)
+    {
+        return [&]<std::size_t... Rows>(std::index_sequence<Rows...>) {
+            return std::array { ((void) Rows, std::pmr::vector<int64_t>(instructions, -1, &memory))... };
+        }(std::make_index_sequence<machine::FoldRuleTable.size()> {});
     }
 
     /// What selection decided an instruction is.
@@ -238,6 +309,21 @@ namespace
     {
         Emitted, ///< Selected by its own row.
         Folded,  ///< Folded into a later instruction's row: emitted by it.
+    };
+
+    /// Whether an IR value is a root of a safepoint (P5b Decision D16), whose register must have one
+    /// definition.
+    enum class RootValue : uint8_t
+    {
+        No,  ///< It is no root.
+        Yes, ///< Some safepoint's roots name it.
+    };
+
+    /// Which way a value moves between its register and a host-scratch cell (P5b Decision D15).
+    enum class CellTransfer : uint8_t
+    {
+        Load,  ///< A landing pad's caught value, from its cell.
+        Store, ///< A throw's payload value, into its cell.
     };
 
     /// One function's selection.
@@ -253,11 +339,22 @@ namespace
             _function { function },
             _context { context },
             _features { features },
-            _conventions { conventions },
+            // A module that reloads its context calls under the context-reload row (P5b Decision D7).
+            _conventions { CallConventions { .internal = internalConventionRow(context.contextReload),
+                                             .host = conventions.host,
+                                             .floats = conventions.floats } },
             _table { table },
             _statistics { statistics },
             _memory { context.memory },
-            _machine { context.memory },
+            // A function with try_tables keeps the context slot its landing pads reload r14 from, whatever
+            // its module's ContextReload says (MachineFunction::contextSlotBytes()).
+            _machine { context.memory,
+                       context.contextReload,
+                       function.handlers().empty() ? machine::contextSlotOf(context.contextReload)
+                                                   : machine::ContextSlot::Kept,
+                       context.config.spectre == SpectreGuard::Disabled ? SpeculationBarrier::None
+                                                                        : context.config.speculationBarrier,
+                       context.config.rowContextEntry },
             _writer { _machine, machine::BlockId { 0 } },
             _growth { &context.interruption },
             _definition(function.valueCount(), intermediate::Unnumbered, &_memory),
@@ -270,22 +367,31 @@ namespace
             _boundsLess { &_memory },
             _foldedUses(function.valueCount(), 0, &_memory),
             _registers(function.valueCount(), intermediate::Unnumbered, &_memory),
+            _roots(function.valueCount(), RootValue::No, &_memory),
             _rows(function.instructionCount(), intermediate::Unnumbered, &_memory),
             _coverage(function.instructionCount(), Coverage::Emitted, &_memory),
             _position(function.instructionCount(), 0, &_memory),
             _blockOf(function.instructionCount(), 0, &_memory),
-            _barrierBefore(function.instructionCount(), -1, &_memory),
+            _barrierBefore { barrierColumnsOf(function.instructionCount(), _memory) },
             _blocks(function.blockCount(), intermediate::Unnumbered, &_memory),
             _predecessors(function.blockCount(), 0, &_memory),
             _leaderStamp(function.blockCount(), intermediate::Unnumbered, &_memory),
             _leader(function.blockCount(), 0, &_memory),
             _resultTypes { &_memory },
-            _parameterTypes { &_memory }
+            _parameterTypes { &_memory },
+            _frameAccounting { intermediate::frameAccountingOf(function) }
         {
         }
 
         std::expected<machine::MachineFunction, CompileError> run()
         {
+            // A value no row of this target lowers is refused before anything reads its type.
+            if (auto lowered =
+                    checkValuesLowered(_function,
+                                       _context.lowered.value_or(moduleFeatures(machine::Architecture::X64)),
+                                       _context.codeIndex);
+                !lowered)
+                return std::unexpected { lowered.error() };
             readSignature();
             return countUses()
                 .and_then([this] { return decide(); })
@@ -332,7 +438,10 @@ namespace
                 _predecessors[0] = 1;
             for (auto const block: std::views::iota(uint32_t { 0 }, _function.blockCount()))
             {
-                auto barrier = int64_t { -1 };
+                // Per FaultMode, the latest instruction so far a load of it may not pass
+                // (machine::FoldRuleTable).
+                auto barrier = std::array<int64_t, machine::FoldRuleTable.size()> {};
+                barrier.fill(-1);
                 for (auto const [position, index]:
                      core::views::enumerate(_function.block(BlockId { block }).instructions))
                 {
@@ -341,9 +450,17 @@ namespace
                     auto const& instruction = _function.instruction(index);
                     _position[index] = static_cast<uint32_t>(position);
                     _blockOf[index] = block;
-                    _barrierBefore[index] = barrier;
-                    if (!letsALoadPass(intermediate::effectOf(instruction.operation)))
-                        barrier = static_cast<int64_t>(position);
+                    if (auto const safepoint = _function.safepointOf(instruction))
+                        for (auto const root: _function.operands(safepoint->roots))
+                            _roots[std::to_underlying(root)] = RootValue::Yes;
+                    for (auto const& rule: machine::FoldRuleTable)
+                    {
+                        auto const mode = std::to_underlying(rule.faultMode);
+                        _barrierBefore[mode][index] = barrier[mode];
+                        if (!machine::canFoldLoadAcross(intermediate::effectOf(instruction.operation),
+                                                        rule.faultMode))
+                            barrier[mode] = static_cast<int64_t>(position);
+                    }
                     for (auto const [operand, value]:
                          core::views::enumerate(_function.operands(instruction.operands)))
                     {
@@ -353,7 +470,8 @@ namespace
                     }
                     for (auto const result: _function.operands(instruction.results))
                         _definition[std::to_underlying(result)] = index;
-                    if (instruction.operation == Operation::CheckMemory)
+                    if (instruction.operation == Operation::CheckMemory
+                        || instruction.operation == Operation::CheckMemoryContained)
                         noteBoundWidth(index);
                     if (intermediate::isTerminator(instruction.operation))
                     {
@@ -388,35 +506,42 @@ namespace
             return _function.immediates(instruction.immediates)[0];
         }
 
-        /// The most @p value can be, by the operation that defines it (UpperBoundTable); none if unknown.
-        [[nodiscard]] std::optional<uint64_t> upperBoundOf(ValueId value) const noexcept
+        /// The float constant @p value is, its bits, if an f32.const or f64.const defines it.
+        [[nodiscard]] std::optional<uint64_t> floatConstantOf(ValueId value) const noexcept
         {
             auto const definition = definitionOf(value);
             if (!definition)
                 return std::nullopt;
             auto const& instruction = _function.instruction(*definition);
-            auto const row = std::ranges::find(
-                UpperBoundTable, instruction.operation, &std::pair<Operation, UpperBound>::first);
-            if (row == UpperBoundTable.end())
+            if (instruction.operation != Operation::F32Const && instruction.operation != Operation::F64Const)
                 return std::nullopt;
-            auto const operands = _function.operands(instruction.operands);
-            auto const right =
-                constantOf(operands[1]).transform([](uint64_t bits) { return bits & 0xFFFF'FFFFU; });
-            switch (row->second)
-            {
-                case UpperBound::Mask:
-                    if (auto const left = constantOf(operands[0]); left)
-                        return *left & 0xFFFF'FFFFU;
-                    return right;
-                case UpperBound::Remainder:
-                    if (!right || *right == 0)
-                        return std::nullopt;
-                    return *right - 1;
-                case UpperBound::Shift:
-                    return right.transform(
-                        [](uint64_t shift) { return uint64_t { 0xFFFF'FFFFU } >> (shift % 32); });
-            }
-            return std::nullopt; // uncovered(upper-bound-without-case)
+            return _function.immediates(instruction.immediates)[0];
+        }
+
+        /// Whether the float constant of bits @p bits, of type @p type, is a NaN.
+        [[nodiscard]] static bool isNaNBits(intermediate::Type type, uint64_t bits) noexcept
+        {
+            return floatWidthOf(type) == FloatWidth::Single
+                       ? std::isnan(std::bit_cast<float>(static_cast<uint32_t>(bits)))
+                       : std::isnan(std::bit_cast<double>(bits));
+        }
+
+        /// The V128 constant @p value is, if a v128.const defines it.
+        [[nodiscard]] std::optional<machine::VectorConstant> vectorConstantOf(ValueId value) const noexcept
+        {
+            auto const definition = definitionOf(value);
+            if (!definition || _function.instruction(*definition).operation != Operation::V128Const)
+                return std::nullopt;
+            auto const immediates = _function.immediates(_function.instruction(*definition).immediates);
+            return machine::VectorConstant { .low = immediates[0], .high = immediates[1] };
+        }
+
+        /// The most @p value can be, by the operations that define it (intermediate::knownBitsOf()): a bound
+        /// their computation keeps whatever their other operands, speculated or not, since every rule reads
+        /// only constants besides the operations themselves.
+        [[nodiscard]] uint64_t upperBoundOf(ValueId value) const noexcept
+        {
+            return intermediate::knownBitsOf(_function, _definition, value).maximum;
         }
 
         /// Whether @p value is a constant that is nonzero in its type's width.
@@ -443,6 +568,13 @@ namespace
                    && signedValue <= std::numeric_limits<int32_t>::max();
         }
 
+        /// Whether @p value is a constant that fits a sign-extended 8-bit immediate of a 64-bit form.
+        [[nodiscard]] bool fitsByteImmediate(ValueId value) const noexcept
+        {
+            auto const constant = constantOf(value);
+            return constant.has_value() && fitsByte(static_cast<int64_t>(*constant));
+        }
+
         /// The load defining @p value, when it may fold into @p user: of one use, earlier in the block, a
         /// full-width read of @p type, and with nothing between them that a load may not pass.
         [[nodiscard]] std::optional<uint32_t> foldableLoad(uint32_t user,
@@ -457,12 +589,75 @@ namespace
                 || _position[*definition] >= _position[user])
                 return std::nullopt;
             auto const immediates = _function.immediates(load.immediates);
-            if (immediates[1] != bytesOf(type) || static_cast<Type>(immediates[3]) != type)
-                return std::nullopt;
-            // The load itself is the latest instruction it may not pass, or one between them is.
-            if (std::cmp_greater(_barrierBefore[user], _position[*definition]))
+            if (immediates[1] != bytesOf(type) || static_cast<Type>(immediates[3]) != type
+                || !movesTo(*definition, user))
                 return std::nullopt;
             return definition;
+        }
+
+        /// Whether the load at @p load may move down to @p user, later in its block: the load itself is the
+        /// latest instruction it may not pass, or one between them is. By the rule of its FaultMode
+        /// (machine::FoldRuleTable), a load that may fault passes Pure instructions only, and no load passes
+        /// a write.
+        [[nodiscard]] bool movesTo(uint32_t load, uint32_t user) const noexcept
+        {
+            auto const mode = faultModeOfAddress(_function.operands(_function.instruction(load).operands)[0]);
+            return !std::cmp_greater(_barrierBefore[std::to_underlying(mode)][user], _position[load]);
+        }
+
+        /// A store's read-modify-write in memory (StoredReadModifyWrite): the operation and the load it
+        /// folds.
+        struct StoredReadModifyWrite
+        {
+            uint32_t operation;                      ///< The add, sub, and, or or xor the store writes.
+            uint32_t load;                           ///< The load of its first operand.
+            binary::AtomicOperation readModifyWrite; ///< Its AtomicReadModifyWriteTable row.
+            ValueId operand;                         ///< Its second operand.
+        };
+
+        /// The read-modify-write the store at @p store folds into one instruction in memory: its value an
+        /// operation of StoredOperationTable of one use, whose first operand is a load of one use of the
+        /// store's address, memory and width, all in the block, the load before the operation, and free to
+        /// move down to the store (movesTo()).
+        [[nodiscard]] std::optional<StoredReadModifyWrite> storedReadModifyWriteOf(
+            uint32_t store) const noexcept
+        {
+            auto const storeOperands = operandsOf(store);
+            auto const storeImmediates = immediatesOf(store);
+            auto const operation = definitionOf(storeOperands[1]);
+            if (!operation || _uses[std::to_underlying(storeOperands[1])] != 1
+                || _blockOf[*operation] != _blockOf[store])
+                return std::nullopt;
+            auto const stored = std::ranges::find(StoredOperationTable,
+                                                  _function.instruction(*operation).operation,
+                                                  &StoredOperation::operation);
+            if (stored == StoredOperationTable.end())
+                return std::nullopt;
+            auto const operands = operandsOf(*operation);
+            auto const load = definitionOf(operands[0]);
+            if (!load || _uses[std::to_underlying(operands[0])] != 1 || _blockOf[*load] != _blockOf[store]
+                || _function.instruction(*load).operation != Operation::Load
+                || _position[*load] >= _position[*operation])
+                return std::nullopt;
+            auto const loadImmediates = immediatesOf(*load);
+            if (operandsOf(*load)[0] != storeOperands[0] || loadImmediates[0] != storeImmediates[0]
+                || loadImmediates[1] != storeImmediates[1] || !movesTo(*load, store))
+                return std::nullopt;
+            return StoredReadModifyWrite { .operation = *operation,
+                                           .load = *load,
+                                           .readModifyWrite = stored->readModifyWrite,
+                                           .operand = operands[1] };
+        }
+
+        /// Whether an access through @p address may fault: its guard's GuardTable FaultMode, CannotFault for
+        /// what no guard defines.
+        [[nodiscard]] FaultMode faultModeOfAddress(ValueId address) const noexcept
+        {
+            auto const definition = definitionOf(address);
+            if (!definition)
+                return FaultMode::CannotFault; // uncovered(address-without-definition)
+            auto const row = intermediate::guardRowOf(_function.instruction(*definition).operation);
+            return row ? row->faultMode : FaultMode::CannotFault;
         }
 
         /// The comparison defining @p value, when it may fold into @p user: an integer comparison of one use,
@@ -476,6 +671,68 @@ namespace
             if (!isFoldableComparison(_table, compare.operation) || _blockOf[*definition] != _blockOf[user])
                 return std::nullopt;
             return definition;
+        }
+
+        /// An and a comparison's user reads as `test x, imm` (testedAndOf()).
+        struct TestedAnd
+        {
+            uint32_t conjunction; ///< The and.
+            ValueId mask;         ///< Its constant operand, read as the test's immediate.
+        };
+
+        /// The and defining @p value, when its user @p user may read it as `test x, imm` instead: an i32.and
+        /// or i64.and of one use, earlier in the block, whose second operand is a constant that fits its
+        /// immediate. An and is Pure: it moves to its user.
+        [[nodiscard]] std::optional<TestedAnd> testedAndOf(uint32_t user, ValueId value) const noexcept
+        {
+            auto const definition = definitionOf(value);
+            if (!definition || _uses[std::to_underlying(value)] != 1
+                || _blockOf[*definition] != _blockOf[user])
+                return std::nullopt;
+            auto const& conjunction = _function.instruction(*definition);
+            if (conjunction.operation != Operation::I32And && conjunction.operation != Operation::I64And)
+                return std::nullopt;
+            auto const operands = operandsOf(*definition);
+            if (operands.size() != 2 || !fitsImmediate(operands[1], conjunction.type))
+                return std::nullopt;
+            return TestedAnd { .conjunction = *definition, .mask = operands[1] };
+        }
+
+        /// The loadDispatchType an equality comparison at @p compare reads, when the cmp of its user at @p
+        /// user may read the TypeId in memory instead: an operand of i32.eq or i32.ne (whose operands may
+        /// swap) that a loadDispatchType of one use defines, earlier in the block, with nothing between it
+        /// and @p user but what writes nothing (readsOnlyBetween()). The row it reads is one the store
+        /// formed, so the read cannot fault, and moving it past the TypeId's read of the instance context
+        /// changes neither read.
+        [[nodiscard]] std::optional<uint32_t> dispatchTypeReadOf(uint32_t user,
+                                                                 uint32_t compare) const noexcept
+        {
+            auto const operation = _function.instruction(compare).operation;
+            if (operation != Operation::I32Eq && operation != Operation::I32Ne)
+                return std::nullopt;
+            for (auto const operand: operandsOf(compare))
+            {
+                auto const definition = definitionOf(operand);
+                if (definition && _uses[std::to_underlying(operand)] == 1
+                    && _function.instruction(*definition).operation == Operation::LoadDispatchType
+                    && _blockOf[*definition] == _blockOf[user] && _position[*definition] < _position[user]
+                    && readsOnlyBetween(*definition, user))
+                    return definition;
+            }
+            return std::nullopt;
+        }
+
+        /// Whether every instruction strictly between @p first and @p last, of one block, is Pure, MayTrap or
+        /// ReadsContext: none writes memory or the context, calls, polls or branches.
+        [[nodiscard]] bool readsOnlyBetween(uint32_t first, uint32_t last) const noexcept
+        {
+            auto const block = std::span { _function.block(BlockId { _blockOf[last] }).instructions };
+            auto const between = block.subspan(_position[first] + 1, _position[last] - _position[first] - 1);
+            return std::ranges::all_of(between, [this](uint32_t index) {
+                auto const effect = intermediate::effectOf(_function.instruction(index).operation);
+                return effect == intermediate::Effect::Pure || effect == intermediate::Effect::MayTrap
+                       || effect == intermediate::Effect::ReadsContext;
+            });
         }
 
         /// A shl an add folds as its lea's scaled index (ScaledIndexAdd).
@@ -525,6 +782,37 @@ namespace
         }
 
         /// A not an and folds as andn's complemented operand (AndOfNot).
+        /// An add of a constant whose first operand an add of the same type defines (AddOfAddConst).
+        struct AddOfAdd
+        {
+            uint32_t inner; ///< The add it folds.
+            ValueId base;   ///< The inner add's first operand: the lea's base.
+            ValueId index;  ///< Its second: the lea's index, unscaled.
+        };
+
+        /// The add the add of a constant at @p user folds into one lea: its first operand, defined by an add
+        /// of the same type with that one use, earlier in the block, the constant fitting a displacement. An
+        /// add is Pure: it moves to its user. ((a + b) + c, micro-memory's index update, was two dependent
+        /// lea on its loop's chain, where Cranelift makes one.)
+        [[nodiscard]] std::optional<AddOfAdd> addOfAddOf(uint32_t user) const noexcept
+        {
+            auto const& add = _function.instruction(user);
+            auto const operands = _function.operands(add.operands);
+            if (operands.size() != 2 || !fitsImmediate(operands[1], add.type))
+                return std::nullopt;
+            auto const definition = definitionOf(operands[0]);
+            if (!definition || _uses[std::to_underlying(operands[0])] != 1
+                || _blockOf[*definition] != _blockOf[user])
+                return std::nullopt;
+            auto const& inner = _function.instruction(*definition);
+            if (inner.operation != add.operation)
+                return std::nullopt;
+            auto const added = _function.operands(inner.operands);
+            if (added.size() != 2)
+                return std::nullopt; // uncovered(binary-operation-of-two-operands)
+            return AddOfAdd { .inner = *definition, .base = added[0], .index = added[1] };
+        }
+
         struct FoldedNot
         {
             std::size_t position; ///< The and's operand the not defines.
@@ -567,16 +855,278 @@ namespace
             return std::nullopt;
         }
 
+        /// What a fusion pattern (isFusionPattern()) makes of its root (P5b Decision D23): the operands its
+        /// row's sequence reads as Op0–Op2, the immediate it reads as Fused, and the instructions and
+        /// constants it folds.
+        struct Fusion
+        {
+            std::array<ValueId, MaxBitwiseLeaves> operands {}; ///< Op0, Op1 and Op2.
+            uint8_t immediate = 0;                             ///< Fused.
+            /// The interior instructions it emits: a tree's interior nodes, a rotate's shifts, the dot.
+            std::array<std::optional<uint32_t>, MaxBitwiseNodes - 1> folded {};
+            std::array<std::optional<ValueId>, 2> counts {}; ///< A rotate's shift counts, read as immediates.
+        };
+
+        /// The instruction defining @p value that a fusion at @p user may fold: one whose value has that one
+        /// use, earlier in @p user's block. Each operation a fusion folds is Pure: it moves to its user.
+        [[nodiscard]] std::optional<uint32_t> foldableDefinitionOf(ValueId value,
+                                                                   uint32_t user) const noexcept
+        {
+            auto const definition = definitionOf(value);
+            if (!definition || _uses[std::to_underlying(value)] != 1
+                || _blockOf[*definition] != _blockOf[user])
+                return std::nullopt;
+            return definition;
+        }
+
+        /// The bitwise tree rooted at @p root (Pattern::BitwiseTree3): grown breadth first from the root,
+        /// iteratively and to at most MaxBitwiseNodes nodes, each operand a foldable bitwise node
+        /// (foldableDefinitionOf()) taken where the tree's distinct leaves stay at most three; leaves
+        /// numbered in first-use order of the nodes in evaluation order. None without an interior node.
+        [[nodiscard]] std::optional<Fusion> bitwiseTreeOf(uint32_t root) const noexcept
+        {
+            auto nodes = std::array<uint32_t, MaxBitwiseNodes> { root };
+            auto count = std::size_t { 1 };
+            auto const members = [&] {
+                return std::span { nodes.data(), count };
+            };
+            // The operands of node @p node its arity reads.
+            auto const operationOf = [this](uint32_t node) noexcept {
+                auto const operation = bitwiseOperationOf(_function.instruction(node).operation);
+                ISOLINE_INVARIANT(operation.has_value()); // only bitwise nodes join the tree
+                return *operation;
+            };
+            auto const operandsOfNode = [&](uint32_t node) {
+                auto const arity = BitwiseOperationTable[static_cast<std::size_t>(operationOf(node))].arity;
+                return _function.operands(_function.instruction(node).operands).first(arity);
+            };
+            // The node of the tree defining @p value, by its position in nodes.
+            auto const memberDefining = [&](ValueId value) -> std::optional<std::size_t> {
+                auto const definition = definitionOf(value);
+                if (!definition)
+                    return std::nullopt;
+                auto const found = std::ranges::find(members(), *definition);
+                if (found == members().end())
+                    return std::nullopt;
+                return static_cast<std::size_t>(std::distance(members().begin(), found));
+            };
+            // The tree's distinct leaves, in first-use order of the nodes in evaluation order (the last
+            // found first: breadth-first order reversed). A node joins a tree of at most MaxBitwiseLeaves
+            // leaves and takes one of them for at most two of its own: one leaf more at most.
+            auto const leavesOf = [&]() noexcept {
+                auto leaves = std::array<ValueId, MaxBitwiseLeaves + 1> {};
+                auto leafCount = std::size_t { 0 };
+                for (auto const node: members() | std::views::reverse)
+                    for (auto const value: operandsOfNode(node))
+                    {
+                        if (memberDefining(value)
+                            || std::ranges::contains(std::span { leaves.data(), leafCount }, value))
+                            continue;
+                        ISOLINE_INVARIANT(leafCount < leaves.size());
+                        leaves[leafCount++] = value;
+                    }
+                return std::pair { leaves, leafCount };
+            };
+            for (auto const position: std::views::iota(std::size_t { 0 }, MaxBitwiseNodes))
+            {
+                if (position >= count)
+                    break;
+                for (auto const value: operandsOfNode(nodes[position]))
+                {
+                    if (count == MaxBitwiseNodes)
+                        break;
+                    auto const definition = foldableDefinitionOf(value, root);
+                    if (!definition || !bitwiseOperationOf(_function.instruction(*definition).operation))
+                        continue;
+                    nodes[count++] = *definition;
+                    if (leavesOf().second > MaxBitwiseLeaves)
+                        --count;
+                }
+            }
+            if (count < 2)
+                return std::nullopt;
+            auto const [leaves, leafCount] = leavesOf();
+            auto fusion = Fusion {};
+            for (auto const index: std::views::iota(std::size_t { 0 }, MaxBitwiseLeaves))
+                fusion.operands[index] = leaves[index < leafCount ? index : 0];
+            auto tree = BitwiseTree { .count = static_cast<uint8_t>(count) };
+            for (auto const [order, node]: core::views::enumerate(members() | std::views::reverse))
+            {
+                auto& treeNode = tree.nodes[static_cast<std::size_t>(order)];
+                treeNode.operation = operationOf(node);
+                for (auto const [side, value]: core::views::enumerate(operandsOfNode(node)))
+                {
+                    auto& input = treeNode.inputs[static_cast<std::size_t>(side)];
+                    if (auto const member = memberDefining(value))
+                    {
+                        input = BitwiseInput { .kind = BitwiseInputKind::Node,
+                                               .index = static_cast<uint8_t>(count - 1 - *member) };
+                        continue;
+                    }
+                    auto const known = std::span { leaves.data(), leafCount };
+                    input = BitwiseInput {
+                        .kind = BitwiseInputKind::Leaf,
+                        .index = static_cast<uint8_t>(std::ranges::find(known, value) - known.begin()),
+                    };
+                }
+            }
+            fusion.immediate = ternaryLogicImmediate(tree);
+            for (auto const [slot, node]: core::views::enumerate(members().subspan(1)))
+                fusion.folded[static_cast<std::size_t>(slot)] = node;
+            return fusion;
+        }
+
+        /// The rotate of @p pattern's VectorRotateTable row the or at @p root is: or(shl(x, c), shr_u(x, d)),
+        /// in either order, each shift foldable (foldableDefinitionOf()) and of one x, its counts constants
+        /// that, each modulo the width, sum to it. Op0 is x, Fused c modulo the width.
+        [[nodiscard]] std::optional<Fusion> rotateOf(Pattern pattern, uint32_t root) const noexcept
+        {
+            auto const found = std::ranges::find(VectorRotateTable, pattern, &VectorRotateRow::pattern);
+            ISOLINE_INVARIANT(found != VectorRotateTable.end()); // a rotate pattern has its row
+            auto const& row = *found;
+            auto const operands = _function.operands(_function.instruction(root).operands);
+            if (operands.size() != 2)
+                return std::nullopt; // uncovered(binary-operation-of-two-operands)
+            auto const mask = uint64_t { row.width } - 1U;
+            for (auto const position: { std::size_t { 0 }, std::size_t { 1 } })
+            {
+                auto const left = foldableDefinitionOf(operands[position], root);
+                auto const right = foldableDefinitionOf(operands[1 - position], root);
+                if (!left || !right || _function.instruction(*left).operation != row.shiftLeft
+                    || _function.instruction(*right).operation != row.shiftRight)
+                    continue;
+                auto const shifted = _function.operands(_function.instruction(*left).operands);
+                auto const other = _function.operands(_function.instruction(*right).operands);
+                auto const leftCount = constantOf(shifted[1]);
+                auto const rightCount = constantOf(other[1]);
+                if (shifted[0] != other[0] || !leftCount || !rightCount
+                    || (*leftCount & mask) + (*rightCount & mask) != row.width)
+                    continue;
+                return Fusion { .operands = { shifted[0], shifted[0], shifted[0] },
+                                .immediate = static_cast<uint8_t>(*leftCount & mask),
+                                .folded = { left, right },
+                                .counts = { shifted[1], other[1] } };
+            }
+            return std::nullopt;
+        }
+
+        /// The dot-accumulate the add at @p root is (Pattern::DotAccumulate): an operand, the first tried
+        /// first, that a foldable i32x4.dot_i16x8_s (foldableDefinitionOf()) defines. Op0 and Op1 are the
+        /// dot's operands, Op2 the add's other.
+        [[nodiscard]] std::optional<Fusion> dotAccumulateOf(uint32_t root) const noexcept
+        {
+            auto const operands = _function.operands(_function.instruction(root).operands);
+            if (operands.size() != 2)
+                return std::nullopt; // uncovered(binary-operation-of-two-operands)
+            for (auto const position: { std::size_t { 0 }, std::size_t { 1 } })
+            {
+                auto const dot = foldableDefinitionOf(operands[position], root);
+                if (!dot || _function.instruction(*dot).operation != Operation::I32x4DotI16x8S)
+                    continue;
+                auto const factors = _function.operands(_function.instruction(*dot).operands);
+                return Fusion { .operands = { factors[0], factors[1], operands[1 - position] },
+                                .folded = { dot } };
+            }
+            return std::nullopt;
+        }
+
+        /// What the fusion pattern @p pattern makes of the instruction at @p index; none where it does not
+        /// match, or @p pattern is no fusion's.
+        [[nodiscard]] std::optional<Fusion> fusionOf(Pattern pattern, uint32_t index) const noexcept
+        {
+            switch (pattern)
+            {
+                case Pattern::BitwiseTree3: return bitwiseTreeOf(index);
+                case Pattern::RotateWordsByConstant:
+                case Pattern::RotateQuadwordsByConstant: return rotateOf(pattern, index);
+                case Pattern::DotAccumulate: return dotAccumulateOf(index);
+                default: return std::nullopt; // uncovered(fusion-of-another-pattern)
+            }
+        }
+
         /// The instruction a pattern folds into @p index, and the constant it reads as an immediate.
         struct Match
         {
-            std::optional<uint32_t> folded {};   ///< A load or comparison emitted by this row.
-            std::optional<ValueId> immediate {}; ///< A constant read as an immediate.
+            std::optional<uint32_t> folded {};     ///< A load or comparison emitted by this row.
+            std::optional<uint32_t> foldedLoad {}; ///< StoredReadModifyWrite's: the load its operation reads.
+            std::optional<ValueId> immediate {};   ///< A constant read as an immediate.
             /// NarrowMemoryCopy's: the zero-extensions it reads the I32s of, those of one use.
             std::array<std::optional<uint32_t>, 3> widenings {};
             /// NarrowMemoryCopy's: its memories, read as immediates.
             std::array<std::optional<ValueId>, 2> memories {};
+            /// A fusion's (Fusion): the interior instructions it emits, and the constants it reads as
+            /// immediates.
+            std::array<std::optional<uint32_t>, MaxBitwiseNodes - 1> fused {};
+            std::array<std::optional<ValueId>, 2> fusedCounts {}; ///< @copydoc fused
         };
+
+        /// What a CompareIntoBranch, CompareIntoSelect or CompareIntoTrap pattern folds into the instruction
+        /// at
+        /// @p index of @p operands: its condition's comparison (foldableCompare()), or the and with a
+        /// constant a test reads (testedAndOf()), its constant read as an immediate where it fits; for a
+        /// trap, the dispatch row's TypeId its cmp reads in memory (dispatchTypeReadOf()). None where the
+        /// condition folds nothing.
+        [[nodiscard]] std::optional<Match> compareMatch(Pattern pattern,
+                                                        uint32_t index,
+                                                        std::span<ValueId const> operands) const noexcept
+        {
+            // A branch's and a trap's condition is their first operand, a select's its third.
+            auto const condition = pattern == Pattern::CompareIntoSelect ? operands[2] : operands[0];
+            auto const compare = foldableCompare(index, condition);
+            if (!compare)
+            {
+                // A condition an and with a constant defines is its test against the constant
+                // (foldedComparisonOf()).
+                if (auto const tested = testedAndOf(index, condition))
+                    return Match { .folded = tested->conjunction, .immediate = tested->mask };
+                return std::nullopt;
+            }
+            auto match = Match { .folded = compare };
+            auto const& compared = _function.instruction(*compare);
+            auto const compareOperands = _function.operands(compared.operands);
+            if (isZeroTest(_table, compared.operation))
+            {
+                // A zero test of an and with a constant is the test against the constant.
+                if (auto const tested = testedAndOf(*compare, compareOperands[0]))
+                {
+                    match.fused[0] = tested->conjunction;
+                    match.immediate = tested->mask;
+                }
+                return match;
+            }
+            if (compareOperands.size() == 2
+                && fitsImmediate(compareOperands[1], _function.typeOf(compareOperands[0])))
+                match.immediate = compareOperands[1];
+            // A trap's comparison of a dispatch row's TypeId reads it in memory (call_indirect's type check).
+            if (pattern == Pattern::CompareIntoTrap && !match.immediate)
+                if (auto const read = dispatchTypeReadOf(index, *compare))
+                    match.fused[0] = read;
+            return match;
+        }
+
+        /// What a Narrow…Copy or Narrow…Fill pattern folds into the call of stub @p stub with @p operands:
+        /// its first @p memories operands constants (the memories), every other narrow (narrowOf()), the
+        /// widenings of one use folded; none for another stub's call or a wider operand.
+        [[nodiscard]] std::optional<Match> narrowBulkMatch(intermediate::Instruction const& instruction,
+                                                           std::span<ValueId const> operands,
+                                                           RuntimeStub stub,
+                                                           std::size_t memories) const
+        {
+            if (static_cast<RuntimeStub>(_function.immediates(instruction.immediates)[0]) != stub
+                || !std::ranges::all_of(operands.first(memories),
+                                        [this](ValueId value) { return constantOf(value).has_value(); })
+                || !std::ranges::all_of(operands.subspan(memories),
+                                        [this](ValueId value) { return narrowOf(value).has_value(); }))
+                return std::nullopt;
+            auto match = Match {};
+            for (auto const [position, memory]: core::views::enumerate(operands.first(memories)))
+                match.memories[static_cast<std::size_t>(position)] = memory;
+            for (auto const [position, value]: core::views::enumerate(operands.subspan(memories)))
+                if (auto const widening = wideningOf(value);
+                    widening && _uses[std::to_underlying(value)] == 1)
+                    match.widenings[static_cast<std::size_t>(position)] = widening;
+            return match;
+        }
 
         /// Whether @p pattern matches the instruction at @p index, and what it folds.
         [[nodiscard]] std::optional<Match> matches(Pattern pattern, uint32_t index) const
@@ -608,6 +1158,14 @@ namespace
                     if (operands.size() >= 2 && isNonZeroConstant(operands[1]))
                         return Match { .immediate = operands[1] };
                     return std::nullopt;
+                case Pattern::HighRhsConst8:
+                    if (operands.size() == 4 && fitsByteImmediate(operands[3]))
+                        return Match { .immediate = operands[3] };
+                    return std::nullopt;
+                case Pattern::AddOfAddConst:
+                    if (auto const folded = addOfAddOf(index))
+                        return Match { .folded = folded->inner, .immediate = operands[1] };
+                    return std::nullopt;
                 case Pattern::ScaledIndexAdd:
                     if (auto const scaled = scaledIndexOf(index))
                         return Match { .folded = scaled->shift, .immediate = scaled->count };
@@ -616,41 +1174,95 @@ namespace
                     if (auto const folded = foldedNotOf(index))
                         return Match { .folded = folded->complement, .immediate = folded->ones };
                     return std::nullopt;
+                case Pattern::BitwiseTree3:
+                case Pattern::RotateWordsByConstant:
+                case Pattern::RotateQuadwordsByConstant:
+                case Pattern::DotAccumulate:
+                    if (auto const fusion = fusionOf(pattern, index))
+                        return Match { .fused = fusion->folded, .fusedCounts = fusion->counts };
+                    return std::nullopt;
                 case Pattern::RhsSingleUseLoad:
                     if (auto const load = foldableLoad(index, operands[1], instruction.type))
                         return Match { .folded = load };
                     return std::nullopt;
+                case Pattern::RhsFloatConst:
+                    if (floatConstantOf(operands[1]))
+                        return Match { .immediate = operands[1] };
+                    return std::nullopt;
+                case Pattern::LhsFloatConst:
+                    if (auto const constant = floatConstantOf(operands[0]);
+                        constant && !isNaNBits(instruction.type, *constant))
+                        return Match { .immediate = operands[0] };
+                    return std::nullopt;
                 case Pattern::CompareIntoBranch:
-                case Pattern::CompareIntoSelect: {
-                    auto const condition = pattern == Pattern::CompareIntoBranch ? operands[0] : operands[2];
-                    auto const compare = foldableCompare(index, condition);
-                    if (!compare)
+                case Pattern::CompareIntoSelect:
+                case Pattern::CompareIntoTrap: return compareMatch(pattern, index, operands);
+                case Pattern::NarrowMemoryCopy:
+                    return narrowBulkMatch(instruction, operands, RuntimeStub::MemoryCopy, 2);
+                case Pattern::NarrowSharedMemoryCopy:
+                    return narrowBulkMatch(instruction, operands, RuntimeStub::SharedMemoryCopy, 2);
+                case Pattern::NarrowMemoryFill:
+                    return narrowBulkMatch(instruction, operands, RuntimeStub::MemoryFill, 1);
+                case Pattern::NarrowSharedMemoryFill:
+                    return narrowBulkMatch(instruction, operands, RuntimeStub::SharedMemoryFill, 1);
+                case Pattern::UnusedResultConst: {
+                    auto const immediates = _function.immediates(instruction.immediates);
+                    auto const operation = static_cast<binary::AtomicOperation>(immediates[2]);
+                    auto const result = _function.operands(instruction.results)[0];
+                    auto const constant = constantOf(operands[1]);
+                    if (_uses[std::to_underlying(result)] != 0 || !constant
+                        || inMemoryFormOf(
+                               operation, Locking::Locked, InMemoryOperand::Immediate, immediates[1])
+                               == Mnemonic::Ud2
+                        || !inMemoryImmediateOf(*constant, immediates[1]))
                         return std::nullopt;
-                    auto match = Match { .folded = compare };
-                    auto const compareOperands = _function.operands(_function.instruction(*compare).operands);
-                    if (compareOperands.size() == 2
-                        && fitsImmediate(compareOperands[1], _function.typeOf(compareOperands[0])))
-                        match.immediate = compareOperands[1];
-                    return match;
+                    return Match { .immediate = operands[1] };
                 }
-                case Pattern::NarrowMemoryCopy: {
-                    if (static_cast<RuntimeStub>(_function.immediates(instruction.immediates)[0])
-                            != RuntimeStub::MemoryCopy
-                        || !copiesThirtyTwoBit(operands))
+                case Pattern::UnusedResult: {
+                    auto const immediates = _function.immediates(instruction.immediates);
+                    auto const operation = static_cast<binary::AtomicOperation>(immediates[2]);
+                    auto const result = _function.operands(instruction.results)[0];
+                    if (_uses[std::to_underlying(result)] != 0
+                        || inMemoryFormOf(
+                               operation, Locking::Locked, InMemoryOperand::Register, immediates[1])
+                               == Mnemonic::Ud2)
                         return std::nullopt;
-                    auto match = Match { .memories = { operands[0], operands[1] } };
-                    for (auto const [position, value]: core::views::enumerate(operands.subspan(2)))
-                        if (auto const widening = wideningOf(value);
-                            widening && _uses[std::to_underlying(value)] == 1)
-                            match.widenings[static_cast<std::size_t>(position)] = widening;
-                    return match;
+                    return Match {};
                 }
+                case Pattern::StoredReadModifyWriteConst:
+                case Pattern::StoredReadModifyWrite: return storedReadModifyWriteMatch(index, pattern);
+                case Pattern::CheckedOnlyFrame:
+                    if (_frameAccounting != intermediate::FrameAccounting::CheckedOnly)
+                        return std::nullopt;
+                    return Match {};
                 case Pattern::FunctionEntry:
                     if (isAtFunctionEntry(index))
                         return Match {};
                     return std::nullopt;
             }
             return std::nullopt; // uncovered(pattern-without-case)
+        }
+
+        /// What StoredReadModifyWrite or StoredReadModifyWriteConst (@p pattern) folds into the store at @p
+        /// index: the operation and its load, and the constant read as an imm8 for the latter.
+        [[nodiscard]] std::optional<Match> storedReadModifyWriteMatch(uint32_t index, Pattern pattern) const
+        {
+            auto const stored = storedReadModifyWriteOf(index);
+            if (!stored)
+                return std::nullopt;
+            auto const size = immediatesOf(index)[1];
+            auto match = Match { .folded = stored->operation, .foldedLoad = stored->load };
+            auto const operand = pattern == Pattern::StoredReadModifyWrite ? InMemoryOperand::Register
+                                                                           : InMemoryOperand::Immediate;
+            if (inMemoryFormOf(stored->readModifyWrite, Locking::Plain, operand, size) == Mnemonic::Ud2)
+                return std::nullopt; // uncovered(stored-operation-without-form)
+            if (operand == InMemoryOperand::Register)
+                return match;
+            auto const constant = constantOf(stored->operand);
+            if (!constant || !inMemoryImmediateOf(*constant, size))
+                return std::nullopt;
+            match.immediate = stored->operand;
+            return match;
         }
 
         /// Whether the instruction at @p index is the function's entry poll or frame charge where the
@@ -673,10 +1285,51 @@ namespace
             return position == 0 || (position == 1 && isEntryPoll(instructions[0]));
         }
 
-        /// Whether the target has what @p row requires.
+        /// Whether the target has every feature @p row requires: its Requires set is a subset of the
+        /// target's.
         [[nodiscard]] bool hasRequirement(SelectionRow const& row) const noexcept
         {
-            return !row.requirement || _features.contains(*row.requirement);
+            return _features.containsAll(row.requirement);
+        }
+
+        /// Notes what @p match folds: its instructions emitted by its row, its constants read as immediates.
+        void fold(Match const& match)
+        {
+            auto const foldInstruction = [this](std::optional<uint32_t> instruction) {
+                if (instruction)
+                    _coverage[*instruction] = Coverage::Folded;
+            };
+            auto const foldConstant = [this](std::optional<ValueId> value) {
+                if (value)
+                    ++_foldedUses[std::to_underlying(*value)];
+            };
+            foldInstruction(match.folded);
+            foldInstruction(match.foldedLoad);
+            foldConstant(match.immediate);
+            std::ranges::for_each(match.widenings, foldInstruction);
+            std::ranges::for_each(match.memories, foldConstant);
+            std::ranges::for_each(match.fused, foldInstruction);
+            std::ranges::for_each(match.fusedCounts, foldConstant);
+        }
+
+        /// Notes each v128.const operand of the instruction at @p index that @p row's sequence reads only as
+        /// a memory operand (isOnlyMemoryRead()), from the module's pool (P5b D11), so that no register is
+        /// loaded with it for this use: a VectorSequence row's, not a fusion's, whose operands are its
+        /// pattern's.
+        void foldVectorConstants(SelectionRow const& row, uint32_t index)
+        {
+            if (row.emitter.kind != EmitterKind::VectorSequence || isFusionPattern(row.pattern))
+                return;
+            auto const& sequence = vectorSequenceRow(static_cast<VectorSequence>(row.emitter.parameter));
+            auto const steps = std::span { sequence.steps.data(), sequence.count };
+            auto const operands = operandsOf(index);
+            for (auto const [position, value]: core::views::enumerate(
+                     operands.first(std::min(operands.size(), SequenceOperandSlots.size()))))
+                if (vectorConstantOf(value)
+                    && isOnlyMemoryRead(steps,
+                                        SequenceOperandSlots[static_cast<std::size_t>(position)],
+                                        row.emitter.encoding))
+                    ++_foldedUses[std::to_underlying(value)];
         }
 
         /// Bottom-up, per block: each instruction's row, and what it folds.
@@ -702,16 +1355,8 @@ namespace
                         if (!match)
                             continue;
                         _rows[index] = rowIndex;
-                        if (match->folded)
-                            _coverage[*match->folded] = Coverage::Folded;
-                        if (match->immediate)
-                            ++_foldedUses[std::to_underlying(*match->immediate)];
-                        for (auto const widening: match->widenings)
-                            if (widening)
-                                _coverage[*widening] = Coverage::Folded;
-                        for (auto const memory: match->memories)
-                            if (memory)
-                                ++_foldedUses[std::to_underlying(*memory)];
+                        fold(*match);
+                        foldVectorConstants(row, index);
                         break;
                     }
                     Require(_rows[index] != intermediate::Unnumbered); // every operation has a baseline row
@@ -727,8 +1372,7 @@ namespace
         {
             auto& reg = _registers[std::to_underlying(value)];
             if (reg == intermediate::Unnumbered)
-                reg = std::to_underlying(
-                    _machine.createVirtualRegister(machine::registerClassOf(_function.typeOf(value))));
+                reg = std::to_underlying(_writer.create(_function.typeOf(value)));
             return VirtualRegister { reg };
         }
 
@@ -828,6 +1472,15 @@ namespace
             // Blocks are emitted in reverse postorder, reachable ones only, so a definition, which dominates
             // its uses, is emitted before every one of them reads it.
             Require(existing == intermediate::Unnumbered);
+            // A root's register has one definition, whose store writes its root cell (P5b Decision D16,
+            // machine::verifyRootCells()): a copy where its sequence wrote it more than once (a two-address
+            // form's, a Ref read from a cell).
+            if (_roots[std::to_underlying(value)] == RootValue::Yes)
+            {
+                auto const copy = _writer.general();
+                _writer.emit(Mnemonic::Mov64RR, { _writer.def(copy), _writer.use(reg) });
+                reg = copy;
+            }
             existing = std::to_underlying(reg);
             makeBoundsLess(value, reg);
         }
@@ -849,6 +1502,13 @@ namespace
             auto const entry = _machine.createBlock(intermediate::Hotness::Normal);
             _writer.moveTo(entry);
             emitEntry();
+            // ret imm16 pops at most 65'535 bytes of stack arguments: a signature past them (some 8'000
+            // parameters, beyond the default DecodeLimits) is refused, never popped short.
+            if (_incomingBytes > X64PoppedBytesLimit)
+                return std::unexpected { CompileError { .code = CompileErrorCode::FrameTooLarge,
+                                                        .function = _context.codeIndex,
+                                                        .requested = _incomingBytes,
+                                                        .limit = X64PoppedBytesLimit } };
             auto const graph = intermediate::controlFlowGraphOf(_function, _memory);
             auto const order = machine::reversePostorderOf(graph, _memory);
             for (auto const block: order)
@@ -871,10 +1531,107 @@ namespace
                         return std::unexpected { CompileError { .code = CompileErrorCode::Cancelled } };
                     auto const& row = _table[_rows[index]];
                     ++_statistics.hits[static_cast<std::size_t>(row.row)];
+                    if (row.emitter.kind == EmitterKind::Unlowered)
+                        return std::unexpected { CompileError {
+                            .code = CompileErrorCode::UnsupportedFeature,
+                            .feature = static_cast<Feature>(row.emitter.parameter),
+                            .function = _context.codeIndex } };
+                    // A call or throw that is a safepoint (P5b Decisions D15, D16): its site recorded for the
+                    // stack maps, with its roots; one with exception edges clobbers every register, so that
+                    // every value its landing pads read waits in a slot (machine::EdgeKind::Exceptional).
+                    auto const safepoint = _function.safepointOf(_function.instruction(index));
+                    _writer.callsClobber(safepoint && safepoint->edgeCount != 0
+                                             ? machine::ClobberScope::Everything
+                                             : machine::ClobberScope::Unpreserved);
+                    auto const before = _machine.instructionCount();
                     emitRow(row, index);
+                    noteZeroExtended(index, before);
+                    _writer.callsClobber(machine::ClobberScope::Unpreserved);
+                    if (safepoint)
+                        recordSafepoint(index, *safepoint, before);
                 }
             }
             return {};
+        }
+
+        /// Records the safepoint @p safepoint of instruction @p index, just selected, whose machine
+        /// instructions start at @p first: the one call of compiled code among them (CallDirect,
+        /// CallDispatched) is a call's site, the stub call (CallStub) a throw's; its roots are its exnrefs'
+        /// registers, which the allocator keeps in root cells.
+        void recordSafepoint(uint32_t index, intermediate::Safepoint const& safepoint, uint32_t first)
+        {
+            auto const throws = isThrow(_function.instruction(index).operation);
+            auto calls = std::views::iota(first, _machine.instructionCount())
+                         | std::views::filter([this, throws](uint32_t instruction) {
+                               auto const pseudo = pseudoOf(_machine.instruction(instruction).opcode);
+                               return throws
+                                          ? pseudo == Pseudo::CallStub
+                                          : pseudo == Pseudo::CallDirect || pseudo == Pseudo::CallDispatched;
+                           });
+            auto const call = std::ranges::begin(calls);
+            Require(call != std::ranges::end(calls));
+            auto roots = std::pmr::vector<VirtualRegister> { &_memory };
+            for (auto const root: _function.operands(safepoint.roots))
+                roots.push_back(registerOf(root));
+            _machine.addSafepoint(
+                machine::MachineSafepoint { .instruction = *call,
+                                            .kind = throws ? SiteKind::Throw : SiteKind::Call,
+                                            .opaqueCount = safepoint.site.opaqueCount,
+                                            .labelDepth = safepoint.site.labelDepth,
+                                            .handler = safepoint.site.handler },
+                roots);
+        }
+
+        /// Where the module's calls are sites, records the host path of the tail call through a dispatch row
+        /// just selected as one: its out-of-line call of CallHost is Discarded, a native frame only, whose
+        /// Wasm frame the tail call already left (P5b Decision D7).
+        void recordDiscardedSite()
+        {
+            if (_context.siteTables != machine::SiteTables::Present)
+                return;
+            auto const tail = _machine.instructionCount() - 1;
+            Require(pseudoOf(_machine.instruction(tail).opcode) == Pseudo::TailCallDispatched);
+            _machine.addSafepoint(
+                machine::MachineSafepoint { .instruction = tail, .kind = SiteKind::Discarded }, {});
+        }
+
+        /// Whether @p operation is a throw: its safepoint is its stub call's.
+        [[nodiscard]] static constexpr bool isThrow(Operation operation) noexcept
+        {
+            return operation == Operation::Throw || operation == Operation::ThrowReference;
+        }
+
+        /// The operands of the instruction at @p index before its safepoint's (P5b Decision D16): a call's
+        /// arguments, a throw's payload; all of them for an instruction that is no safepoint.
+        [[nodiscard]] std::span<ValueId const> ownOperandsOf(uint32_t index) const
+        {
+            auto const& instruction = _function.instruction(index);
+            auto const operands = operandsOf(index);
+            auto const safepoint = _function.safepointOf(instruction);
+            if (!safepoint)
+                return operands;
+            return operands.first(safepoint->roots.begin - instruction.operands.begin);
+        }
+
+        /// The exception edges of the safepoint at @p index, each to its landing pad with the values it
+        /// passes, as setEdges() takes them (machine::EdgeKind::Exceptional); @p arguments keeps the values
+        /// alive until then.
+        void appendExceptionEdges(uint32_t index,
+                                  std::pmr::vector<machine::EdgeTo>& edges,
+                                  std::pmr::vector<std::pmr::vector<VirtualRegister>>& arguments)
+        {
+            for (auto const& target: _function.targets(_function.instruction(index)))
+            {
+                auto& passed = arguments.emplace_back();
+                for (auto const value: _function.operands(target.arguments))
+                    passed.push_back(registerOf(value));
+                // A landing pad is its edge's alone (D15): the verifier lets no other edge enter one.
+                auto const predecessors = _predecessors[std::to_underlying(target.block)];
+                Require(predecessors <= 1);
+                edges.push_back(machine::EdgeTo { .target = blockOf(target.block),
+                                                  .arguments = passed,
+                                                  .kind = machine::EdgeKind::Exceptional });
+            }
         }
 
         /// The entry block: each argument copied out of its register, or loaded from its stack slot, then a
@@ -887,8 +1644,10 @@ namespace
             auto const assignment =
                 machine::assignCall(_conventions.internal, _parameterTypes, _resultTypes, _memory);
             auto const hidden = assignment.resultPointer.has_value() ? std::size_t { 1 } : 0;
-            auto const copyIn = [&](machine::ValueLocation const& location, RegisterClass registerClass) {
-                auto const reg = _machine.createVirtualRegister(registerClass);
+            // A V128 is copied out of its register whole (movaps) or loaded as its 16 bytes.
+            auto const copyIn = [&](machine::ValueLocation const& location, Type type) {
+                auto const reg = _writer.create(type);
+                auto const registerClass = machine::registerClassOf(type);
                 if (auto const* physicalRegister = std::get_if<PhysicalRegister>(&location))
                     _writer.emit(
                         registerClass == RegisterClass::Float ? Mnemonic::MovapsRR : Mnemonic::Mov64RR,
@@ -897,18 +1656,22 @@ namespace
                                                      .role = OperandRole::Use } });
                 else
                     _writer.emit(
-                        registerClass == RegisterClass::Float ? Pseudo::LoadIncomingFloat
-                                                              : Pseudo::LoadIncomingGeneral,
+                        slotMoveOf(slotClassOf(type == Type::V128 ? machine::ValueWidth::Vector
+                                                                  : machine::ValueWidth::Word,
+                                               registerClass))
+                            .loadIncoming,
                         { _writer.def(reg), immediate(std::get<machine::StackOffset>(location).bytes) });
                 return reg;
             };
+            // What ret pops of the caller's stack arguments (callee-pop, P5b Decision D7), and what a tail
+            // call passes on.
+            _incomingBytes = poppedBytesOf(_conventions.internal, _parameterTypes, _resultTypes, _memory);
             if (hidden != 0)
-                _resultArea = copyIn(*assignment.resultPointer, RegisterClass::General);
+                _resultArea = copyIn(*assignment.resultPointer, Type::Pointer);
             auto arguments = std::pmr::vector<VirtualRegister> { &_memory };
             for (auto const [index, type]: core::views::enumerate(_parameterTypes))
                 arguments.push_back(
-                    copyIn(assignment.arguments.locations[hidden + static_cast<std::size_t>(index)],
-                           machine::registerClassOf(type)));
+                    copyIn(assignment.arguments.locations[hidden + static_cast<std::size_t>(index)], type));
             auto const first = blockOf(BlockId { 0 });
             // The function's first block's parameters are its arguments.
             auto const parameters = _function.operands(_function.block(BlockId { 0 }).parameters);
@@ -919,11 +1682,18 @@ namespace
             _writer.emit(Mnemonic::Jmp, { machine::LabelOperand { .block = first } });
         }
 
-        /// Whether the instruction at @p index is a constant every use of which reads it as an immediate.
+        /// Whether the instruction at @p index is a constant every use of which reads it as an immediate, or
+        /// a v128.const or a float constant every use of which reads it from its pool (foldVectorConstants(),
+        /// Pattern::RhsFloatConst).
         [[nodiscard]] bool isFoldedConstant(uint32_t index) const noexcept
         {
             auto const& instruction = _function.instruction(index);
-            if (instruction.operation != Operation::I32Const && instruction.operation != Operation::I64Const)
+            auto const isConstant = instruction.operation == Operation::I32Const
+                                    || instruction.operation == Operation::I64Const
+                                    || instruction.operation == Operation::F32Const
+                                    || instruction.operation == Operation::F64Const
+                                    || instruction.operation == Operation::V128Const;
+            if (!isConstant)
                 return false;
             auto const value = std::to_underlying(_function.operands(instruction.results)[0]);
             return _foldedUses[value] == _uses[value];
@@ -949,7 +1719,23 @@ namespace
         {
             auto const load = definitionOf(operandsOf(index)[position]);
             Require(load.has_value());
-            return addressOf(operandsOf(*load)[0]);
+            return accessAt(operandsOf(*load)[0], immediatesOf(*load)[0]);
+        }
+
+        /// The memory operand of an access of @p memory through @p address (addressOf()): it may fault
+        /// exactly where the address's guard relies on the guard pages, and the encoder records a fault site
+        /// there, with the step countdown named to the block's trap sites (Writer::trapsStore()) as the
+        /// register the handler reads it from, or the execution state where none is named. A load folded into
+        /// its user is placed with that user, but nothing that names or changes the countdown lies between
+        /// them: a faulting load folds across Pure instructions only (machine::FoldRuleTable).
+        [[nodiscard]] MachineOperand accessAt(ValueId address, uint64_t memory)
+        {
+            auto operand = std::get<machine::MemoryOperand>(addressOf(address));
+            operand.faultMode = faultModeOfAddress(address);
+            operand.memory = static_cast<uint32_t>(memory);
+            if (operand.faultMode == FaultMode::MayFault)
+                operand.countdown = _writer.trapCountdownName();
+            return operand;
         }
 
         /// The immediate of a constant operand, as the 32-bit field of an operation on @p type takes it.
@@ -988,6 +1774,82 @@ namespace
             return copy;
         }
 
+        /// select(a, b, c) of two V128s, at the Select or CompareSelect row @p kind: no cmov moves 16 bytes,
+        /// so the condition's mask (setcc, then neg: every bit of it) in every lane takes a's bits where it
+        /// is set and b's where not (pand, pandn, por).
+        [[nodiscard]] VirtualRegister vectorSelect(EmitterKind kind, std::span<ValueId const> operands)
+        {
+            auto condition = ConditionCode::NotEqual;
+            if (kind == EmitterKind::CompareSelect)
+            {
+                auto const compare = definitionOf(operands[2]);
+                Require(compare.has_value());
+                condition = compareFolded(*compare);
+            }
+            else
+            {
+                auto const reg = registerOf(operands[2]);
+                _writer.emit(Mnemonic::Test32RR, { _writer.use(reg), _writer.use(reg) });
+            }
+            auto const flag = flagOf(condition);
+            _writer.emit(Mnemonic::Neg32R, { _writer.useDef(flag) });
+            auto const word = _writer.wide();
+            _writer.emit(Mnemonic::MovdXR, { _writer.def(word), _writer.use(flag) });
+            auto const mask = _writer.wide();
+            _writer.emit(Mnemonic::PshufdRRI, { _writer.def(mask), _writer.use(word), immediate(0) });
+            // Each a three-address step: a copy and the legacy two-address form, or its VEX form (D10).
+            auto const encoding = vectorEncodingFor(_features);
+            auto const step = [&](Mnemonic legacy, VirtualRegister left, VirtualRegister right) {
+                auto const result = _writer.wide();
+                if (encoding != VectorEncoding::Legacy)
+                {
+                    auto const vex = vexFormOf(legacy);
+                    Require(vex.has_value()); // VexFormTable has every form below
+                    _writer.emit(*vex, { _writer.def(result), _writer.use(left), _writer.use(right) });
+                    return result;
+                }
+                _writer.emit(Mnemonic::MovapsRR, { _writer.def(result), _writer.use(left) });
+                _writer.emit(legacy, { _writer.useDef(result), _writer.use(right) });
+                return result;
+            };
+            auto const chosen = step(Mnemonic::PandRR, mask, registerOf(operands[0]));
+            auto const kept = step(Mnemonic::PandnRR, mask, registerOf(operands[1]));
+            return step(Mnemonic::PorRR, chosen, kept);
+        }
+
+        /// The float constant of bits @p bits and type @p type in a register of its own: zero by a register's
+        /// xor with itself, any other loaded from the function's pool.
+        [[nodiscard]] VirtualRegister floatConstant(intermediate::Type type, uint64_t bits)
+        {
+            auto const result = _writer.vector();
+            if (bits == 0)
+                _writer.emit(Pseudo::LoadVectorConstant, { _writer.def(result), immediate(0), immediate(0) });
+            else
+                _writer.emit(floatWidthOf(type) == FloatWidth::Single ? Mnemonic::MovssRM : Mnemonic::MovsdRM,
+                             { _writer.def(result), _machine.addConstant(bits) });
+            return result;
+        }
+
+        /// The scalar float operation @p form, a legacy two-address one, of @p left and @p right, a register
+        /// or a memory operand, into a register of its own: under AVX by its VEX form of three operands,
+        /// which leaves @p left as it is (D10); else of a copy of @p left.
+        [[nodiscard]] VirtualRegister floatArithmetic(Mnemonic form,
+                                                      ValueId left,
+                                                      MachineOperand const& right)
+        {
+            if (vectorEncodingFor(_features) == VectorEncoding::Legacy)
+            {
+                auto const result = floatCopyOf(left);
+                _writer.emit(form, { _writer.useDef(result), right });
+                return result;
+            }
+            auto const vex = vexFormOf(form);
+            Require(vex.has_value()); // VexFormTable has every scalar float operation's
+            auto const result = _writer.vector();
+            _writer.emit(*vex, { _writer.def(result), _writer.use(registerOf(left)), right });
+            return result;
+        }
+
         [[nodiscard]] VirtualRegister floatCopyOf(ValueId value)
         {
             auto const copy = _writer.vector();
@@ -1017,12 +1879,30 @@ namespace
         };
 
         /// The comparison at @p compare, as its user emits it (isFoldableComparison()): a zero test of its
-        /// register, a float ordering in its row's operand order, or an integer compare with an immediate
-        /// where the right one fits.
+        /// register, a test of a Ref's kind byte, a float ordering in its row's operand order, or an integer
+        /// compare with an immediate where the right one fits.
         [[nodiscard]] FoldedComparison foldedComparisonOf(uint32_t compare)
         {
             auto const& instruction = _function.instruction(compare);
             auto const operands = operandsOf(compare);
+            // An and with a constant (testedAndOf()) folded into its user: its test against the constant,
+            // true where any bit tested is set; or, under a zero test, where none is.
+            auto const testedOf = [&](uint32_t conjunction, ConditionCode condition) {
+                auto const masked = operandsOf(conjunction);
+                auto const type = _function.instruction(conjunction).type;
+                return FoldedComparison { .form = type == Type::I32 ? Mnemonic::Test32RI : Mnemonic::Test64RI,
+                                          .condition = condition,
+                                          .left = _writer.use(registerOf(masked[0])),
+                                          .right = immediate(immediateOperand(masked[1], type)),
+                                          .operands = RegisterClass::General };
+            };
+            if (instruction.operation == Operation::I32And || instruction.operation == Operation::I64And)
+                return testedOf(compare, ConditionCode::NotEqual);
+            if (auto const conjunction = definitionOf(operands[0]);
+                conjunction && _coverage[*conjunction] == Coverage::Folded
+                && (_function.instruction(*conjunction).operation == Operation::I32And
+                    || _function.instruction(*conjunction).operation == Operation::I64And))
+                return testedOf(*conjunction, ConditionCode::Equal);
             auto const& range = RowsByOperation[static_cast<std::size_t>(instruction.operation)];
             auto const& baseline = _table[range.end - 1].emitter;
             auto const type = _function.typeOf(operands[0]);
@@ -1041,6 +1921,12 @@ namespace
             switch (baseline.kind)
             {
                 case EmitterKind::TestZero: folded.right = folded.left; return folded;
+                case EmitterKind::RefIsNull:
+                    // A null Ref's kind byte is 0 (RefIsNull's row): test of the low byte, true on Equal.
+                    folded.form = Mnemonic::Test8RR;
+                    folded.condition = ConditionCode::Equal;
+                    folded.right = folded.left;
+                    return folded;
                 case EmitterKind::FloatCompare:
                     folded.left = operandOf(operands[swapped ? 1 : 0]);
                     folded.right = operandOf(operands[swapped ? 0 : 1]);
@@ -1048,6 +1934,21 @@ namespace
                 default: break;
             }
             Require(baseline.kind == EmitterKind::Compare);
+            // A dispatch row's TypeId its trap reads in memory (dispatchTypeReadOf()): the other operand
+            // against it, an equality's operands swapped where it is the first.
+            for (auto const [position, operand]: core::views::enumerate(operands))
+            {
+                auto const read = definitionOf(operand);
+                if (!read || _coverage[*read] != Coverage::Folded
+                    || _function.instruction(*read).operation != Operation::LoadDispatchType)
+                    continue;
+                folded.form = Mnemonic::Cmp32RM;
+                folded.left = operandOf(operands[1 - position]);
+                folded.right =
+                    _writer.at(registerOf(operandsOf(*read)[0]),
+                               static_cast<int64_t>(layoutOf(FunctionDispatchField::TypeId).offset));
+                return folded;
+            }
             if (!fitsImmediate(operands[1], type))
             {
                 folded.right = operandOf(operands[1]);
@@ -1070,9 +1971,18 @@ namespace
             return folded.condition;
         }
 
-        /// The register views of table @p table of the instance.
+        /// The register views of table @p table of the instance: table 0's straight from the context
+        /// (InstanceContextField::Table0), any other's through the context's tables.
         [[nodiscard]] VirtualRegister tableViewOf(uint64_t table)
         {
+            if (table == 0)
+            {
+                auto const view = _writer.general();
+                _writer.emit(
+                    Mnemonic::Mov64RM,
+                    { _writer.def(view), at(Gpr::R14, layoutOf(InstanceContextField::Table0).offset) });
+                return view;
+            }
             auto const tables = _writer.general();
             _writer.emit(
                 Mnemonic::Mov64RM,
@@ -1107,16 +2017,6 @@ namespace
             return definition;
         }
 
-        /// Whether a MemoryCopy stub call of @p operands (destination memory, source memory, destination,
-        /// source, count) has operands below 2^32: its memories constants, its offsets and count narrow
-        /// (narrowOf()), whatever its memories' address type.
-        [[nodiscard]] bool copiesThirtyTwoBit(std::span<ValueId const> operands) const noexcept
-        {
-            return constantOf(operands[0]).has_value() && constantOf(operands[1]).has_value()
-                   && std::ranges::all_of(operands.subspan(2),
-                                          [this](ValueId value) { return narrowOf(value).has_value(); });
-        }
-
         /// The offset span of a copy from memory @p source to memory @p destination (copyOffsetSpanOf()), of
         /// the smaller of their declared minimums; 0 where either minimum is unknown, read as a minimum of 0,
         /// whose span is 0.
@@ -1126,12 +2026,13 @@ namespace
                 std::min(memoryMinimumOf(destination).value_or(0), memoryMinimumOf(source).value_or(0))));
         }
 
-        /// memory.copy of operands below 2^32, as Pseudo::CopyMemory: the destination, source and count
-        /// zero-extended into the registers its constraints fix, its fast path's call and its out-of-line
-        /// stub call a call site of the host convention.
-        void copyMemory(std::span<ValueId const> operands)
+        /// memory.copy of operands below 2^32, as @p pseudo (Pseudo::CopyMemory, or Pseudo::SharedCopyMemory,
+        /// whose rep movsb defines rdi and rsi besides): the destination, source and count zero-extended into
+        /// the registers its constraints fix, its fast path's call and its out-of-line stub call a call site
+        /// of the host convention.
+        void copyMemory(std::span<ValueId const> operands, Pseudo pseudo)
         {
-            auto const copy = std::array {
+            auto copy = std::vector<MachineOperand> {
                 immediate(static_cast<int64_t>(*constantOf(operands[0]))),
                 immediate(static_cast<int64_t>(*constantOf(operands[1]))),
                 _context.config.spectre == SpectreGuard::Enabled ? MachineOperand { _writer.clampZero() }
@@ -1142,7 +2043,34 @@ namespace
                 _writer.use(copyOf(*narrowOf(operands[4]), Type::I32)),
                 MachineOperand { machine::ClobberOperand { .convention = _conventions.host.convention } },
             };
-            auto const call = _writer.append(Pseudo::CopyMemory, copy);
+            if (pseudo == Pseudo::SharedCopyMemory)
+            {
+                // rep movsb's destination and source, which its constraints fix to rdi and rsi.
+                copy.emplace_back(_writer.def(_writer.general()));
+                copy.emplace_back(_writer.def(_writer.general()));
+            }
+            auto const call = _writer.append(pseudo, copy);
+            _machine.addCallSite(call, stubOutgoingBytes(_conventions.host, 1, _memory));
+        }
+
+        /// memory.fill of operands below 2^32, as @p pseudo (Pseudo::FillMemory, or
+        /// Pseudo::SharedFillMemory): the destination, value and count zero-extended into the registers its
+        /// constraints fix, its fast path's call and its out-of-line stub call a call site of the host
+        /// convention.
+        void fillMemory(std::span<ValueId const> operands, Pseudo pseudo)
+        {
+            auto const memory = *constantOf(operands[0]);
+            auto const fill = std::vector<MachineOperand> {
+                immediate(static_cast<int64_t>(memory)),
+                _context.config.spectre == SpectreGuard::Enabled ? MachineOperand { _writer.clampZero() }
+                                                                 : immediate(0),
+                immediate(copySpanOf(memory, memory)),
+                _writer.use(copyOf(*narrowOf(operands[1]), Type::I32)),
+                _writer.use(copyOf(*narrowOf(operands[2]), Type::I32)),
+                _writer.use(copyOf(*narrowOf(operands[3]), Type::I32)),
+                MachineOperand { machine::ClobberOperand { .convention = _conventions.host.convention } },
+            };
+            auto const call = _writer.append(pseudo, fill);
             _machine.addCallSite(call, stubOutgoingBytes(_conventions.host, 1, _memory));
         }
 
@@ -1158,6 +2086,16 @@ namespace
                 Mnemonic::Mov64RM,
                 { _writer.def(view), _writer.at(memories, static_cast<int64_t>(memory * sizeof(void*))) });
             return view;
+        }
+
+        /// The store's dispatch rows, through the execution state: fixed for the store's life.
+        [[nodiscard]] VirtualRegister dispatchRows()
+        {
+            auto const rows = _writer.general();
+            _writer.emit(
+                Mnemonic::Mov64RM,
+                { _writer.def(rows), at(Gpr::R15, layoutOf(ExecutionStateField::DispatchRows).offset) });
+            return rows;
         }
 
         /// The field @p field of a record @p record points at, at 64 or 32 bits.
@@ -1183,7 +2121,7 @@ namespace
         [[nodiscard]] std::pmr::vector<CallValue> callArguments(uint32_t index, std::size_t first)
         {
             auto values = std::pmr::vector<CallValue> { &_memory };
-            for (auto const value: operandsOf(index).subspan(first))
+            for (auto const value: ownOperandsOf(index).subspan(first))
                 values.push_back(CallValue { .reg = registerOf(value), .type = _function.typeOf(value) });
             return values;
         }
@@ -1244,15 +2182,20 @@ namespace
         {
             auto const targets = _function.targets(_function.instruction(index));
             auto const leaders = edgeLeadersOf(index, targets);
-            auto const critical = targets.size() > 1;
+            // A block whose call has exception edges has its landing pads for successors too (P5b Decision
+            // D15): its jump's edge is then critical where its target has other predecessors.
+            auto const edgeCall = _function.edgeCall(BlockId { _blockOf[index] });
+            auto const critical = targets.size() > 1 || edgeCall.has_value();
             auto edges = std::pmr::vector<machine::EdgeTo> { &_memory };
             auto labels = std::pmr::vector<machine::BlockId> { &_memory };
             labels.reserve(targets.size());
-            // Each edge's arguments, alive until setEdges() has taken them: one per leader.
+            // Each edge's arguments, alive until setEdges() has taken them: one per leader, and one per
+            // exception edge.
             auto arguments = std::pmr::vector<std::pmr::vector<VirtualRegister>> { &_memory };
-            arguments.reserve(static_cast<std::size_t>(
-                std::ranges::count_if(std::views::iota(std::size_t { 0 }, leaders.size()),
-                                      [&](std::size_t position) { return leaders[position] == position; })));
+            arguments.reserve(static_cast<std::size_t>(std::ranges::count_if(
+                                  std::views::iota(std::size_t { 0 }, leaders.size()),
+                                  [&](std::size_t position) { return leaders[position] == position; }))
+                              + (edgeCall ? _function.targets(_function.instruction(*edgeCall)).size() : 0));
             auto const here = _writer.block();
             for (auto const [position, target]: core::views::enumerate(targets))
             {
@@ -1284,6 +2227,8 @@ namespace
                     labels.push_back(destination);
                 }
             }
+            if (edgeCall)
+                appendExceptionEdges(*edgeCall, edges, arguments);
             _machine.setEdges(here, edges);
             return labels;
         }
@@ -1301,6 +2246,7 @@ namespace
             switch (intermediate::countdownRuleOf(instruction.operation))
             {
                 case intermediate::CountdownRule::Changes:
+                case intermediate::CountdownRule::FollowsStored:
                 case intermediate::CountdownRule::Call: return true;
                 case intermediate::CountdownRule::Stores:
                 case intermediate::CountdownRule::Reloads: return isCountdown();
@@ -1312,12 +2258,327 @@ namespace
             return false; // uncovered(countdown-rule-without-case)
         }
 
+        /// The value @p value of @p type moved between its register and the host-scratch cell at
+        /// [@p cells + @p offset]: as the stubs encode values (runtime::encodeValue()), its bits
+        /// zero-extended in word 0 and 0 in word 1; a Ref in both words (refWordFromCell(), refWordToCell()).
+        void transferCell(
+            VirtualRegister value, Type type, VirtualRegister cells, int64_t offset, CellTransfer transfer)
+        {
+            if (type == Type::Ref)
+            {
+                auto const first = _writer.general();
+                auto const second = _writer.general();
+                auto const reg = [&](RefRegister which, OperandRole role) {
+                    auto name = which == RefRegister::First ? first : second;
+                    if (which == RefRegister::Word)
+                        name = value;
+                    return MachineOperand { machine::RegisterOperand { .name = _machine.name(name),
+                                                                       .role = role } };
+                };
+                auto const emit = [&](Mnemonic mnemonic, std::initializer_list<MachineOperand> list) {
+                    _writer.emit(mnemonic, list);
+                };
+                if (transfer == CellTransfer::Load)
+                    refWordFromCell(emit, reg, _writer.at(cells, offset), _writer.at(cells, offset + 8));
+                else
+                    refWordToCell(emit, reg, _writer.at(cells, offset), _writer.at(cells, offset + 8));
+                return;
+            }
+            if (transfer == CellTransfer::Load)
+            {
+                _writer.emit(valueFormOf(type).load, { _writer.def(value), _writer.at(cells, offset) });
+                return;
+            }
+            _writer.emit(Mnemonic::Mov64MI32, { _writer.at(cells, offset), immediate(0) });
+            _writer.emit(Mnemonic::Mov64MI32, { _writer.at(cells, offset + 8), immediate(0) });
+            _writer.emit(valueFormOf(type).store, { _writer.at(cells, offset), _writer.use(value) });
+        }
+
+        /// ExecutionState::hostScratch's address, in a register of its own.
+        [[nodiscard]] VirtualRegister hostScratchCells()
+        {
+            auto const cells = _writer.general();
+            _writer.emit(
+                Mnemonic::Mov64RM,
+                { _writer.def(cells), at(Gpr::R15, layoutOf(ExecutionStateField::HostScratch).offset) });
+            return cells;
+        }
+
+        /// caughtValue (P5b Decision D15): a landing pad's caught value, from the host-scratch cell its
+        /// immediate names, where the unwinder wrote it.
+        void emitCaughtValue(uint32_t index)
+        {
+            auto const immediates = immediatesOf(index);
+            auto const type = static_cast<Type>(immediates[1]);
+            auto const value = _writer.create(type);
+            transferCell(value,
+                         type,
+                         hostScratchCells(),
+                         static_cast<int64_t>(immediates[0] * sizeof(runtime::RawValue)),
+                         CellTransfer::Load);
+            define(index, value);
+        }
+
+        /// throw or throw_ref (P5b Decision D15), a terminator: a throw's payload to the host scratch, one
+        /// value a cell, where the Throw stub reads it; then the stub (Throw of the tag, or ThrowReference of
+        /// the exnref), its call the safepoint, and Pseudo::ThrowExit on its status. Its exception edges, to
+        /// landing pads of this frame, are its block's only edges.
+        void emitThrow(EmitterKind kind, uint32_t index)
+        {
+            auto const operands = ownOperandsOf(index);
+            if (kind == EmitterKind::Throw)
+            {
+                if (!operands.empty())
+                {
+                    auto const cells = hostScratchCells();
+                    for (auto const [cell, value]: core::views::enumerate(operands))
+                        transferCell(registerOf(value),
+                                     _function.typeOf(value),
+                                     cells,
+                                     static_cast<int64_t>(cell)
+                                         * static_cast<int64_t>(sizeof(runtime::RawValue)),
+                                     CellTransfer::Store);
+                }
+                auto const tag = materializeInteger(_writer, IntegerWidth::Bits64, immediatesOf(index)[0]);
+                throwStub(_writer, _conventions, RuntimeStub::Throw, std::array { tag });
+            }
+            else
+                throwStub(_writer,
+                          _conventions,
+                          RuntimeStub::ThrowReference,
+                          std::array { registerOf(operands[0]) });
+            auto edges = std::pmr::vector<machine::EdgeTo> { &_memory };
+            auto passed = std::pmr::vector<std::pmr::vector<VirtualRegister>> { &_memory };
+            passed.reserve(_function.targets(_function.instruction(index)).size());
+            appendExceptionEdges(index, edges, passed);
+            _machine.setEdges(_writer.block(), edges);
+        }
+
         void emitRow(SelectionRow const& row, uint32_t index);
+
+        /// Records, for every I32 result of the instruction at @p index, whether the row just emitted (the
+        /// instructions from the @p before-th on) wrote its register only with 32-bit forms, which zero the
+        /// high half (Writer::zeroThroughout()): what a guard of it as an index then needs not copy again, in
+        /// any block (#42). A result the row binds to another value's register, or writes by a
+        /// pseudo-instruction or a 64-bit form, stays unknown.
+        void noteZeroExtended(uint32_t index, uint32_t before)
+        {
+            for (auto const result: _function.operands(_function.instruction(index).results))
+            {
+                if (_function.typeOf(result) != Type::I32
+                    || _registers[std::to_underlying(result)] == intermediate::Unnumbered)
+                    continue;
+                auto const reg = registerOf(result);
+                if (writesOnly32(_machine.name(reg), before))
+                    _writer.zeroThroughout(reg);
+            }
+        }
+
+        /// Whether an instruction appended since the @p before-th writes @p reg, and every one that does
+        /// writes it through a 32-bit slot of its encoding row.
+        [[nodiscard]] bool writesOnly32(machine::RegisterName reg, uint32_t before) const noexcept
+        {
+            auto writes = 0U;
+            for (auto const position: std::views::iota(before, _machine.instructionCount()))
+                for (auto const [slot, operand]: core::views::enumerate(_machine.operands(position)))
+                {
+                    auto const* const written = std::get_if<machine::RegisterOperand>(&operand);
+                    if (written == nullptr || written->name != reg
+                        || written->role == machine::OperandRole::Use)
+                        continue;
+                    auto const mnemonic = mnemonicOf(_machine.instruction(position).opcode);
+                    if (!mnemonic)
+                        return false;
+                    auto const slots = encodingRow(*mnemonic).slots;
+                    if (static_cast<std::size_t>(slot) >= slots.size()
+                        || slots[static_cast<std::size_t>(slot)].kind != OperandKind::General32)
+                        return false;
+                    ++writes;
+                }
+            return writes != 0;
+        }
         void emitArithmetic(SelectionRow const& row, uint32_t index);
         void emitMemory(SelectionRow const& row, uint32_t index);
         void emitState(SelectionRow const& row, uint32_t index);
         void emitControl(SelectionRow const& row, uint32_t index);
         void emitSequence(Sequence sequence, uint32_t index);
+        void emitVectorSequence(VectorSequence sequence,
+                                VectorEncoding encoding,
+                                uint32_t index,
+                                SequenceContext const& context = {})
+        {
+            emitVectorSequence(vectorSequenceRow(sequence), encoding, index, context);
+        }
+
+        void emitVectorSequence(VectorSequenceRow const& row,
+                                VectorEncoding encoding,
+                                uint32_t index,
+                                SequenceContext const& context);
+        void emitConstantStep(machine::VectorConstant constant, VirtualRegister destination);
+
+        /// What a sequence's instruction step is emitted with: the sequence's encoding, the instruction's
+        /// operands, its context, and the constant each register slot holds.
+        struct SequenceStepContext
+        {
+            VectorEncoding encoding;            ///< The sequence's encoding.
+            std::span<ValueId const> operands;  ///< The instruction's operands.
+            SequenceContext const& context;     ///< Its access, lane and fusion.
+            SequenceConstants const& constants; ///< Each register slot's constant, where one is.
+        };
+
+        /// The instruction step @p step of a vector sequence (emitVectorSequence()): its form of its
+        /// operands, a two-address one after a copy of its first source, its memory form where it reads a
+        /// constant there (constantMemoryFormOf()), each register read by @p registerFor and each written by
+        /// @p defined.
+        template <typename RegisterFor, typename Defined>
+        void emitSequenceStep(SequenceStep const& step,
+                              SequenceStepContext const& sequence,
+                              RegisterFor const& registerFor,
+                              Defined const& defined)
+        {
+            auto const encoding = sequence.encoding;
+            auto const& context = sequence.context;
+            auto const operands = sequence.operands;
+            auto const& constants = sequence.constants;
+            auto options = EvexOptions { .mask = step.mask };
+            auto const operandOf = [&](SequenceOperand const& operand) -> MachineOperand {
+                if (SequenceDefinitions::isRegister(operand.slot))
+                    return _writer.use(registerFor(operand.slot));
+                return sequenceOperandOf(operand, context, operands, options);
+            };
+            auto const memory = constantMemoryFormOf(step, encoding, constants);
+            // Step operand @p index: its constant's entry in the module's pool where the memory form reads
+            // it.
+            auto const sourceAt = [&](std::size_t index) -> MachineOperand {
+                if (memory && memory->position == index)
+                    return _machine.addVectorConstant(
+                        *constants[std::to_underlying(step.operands[index].slot)]);
+                return operandOf(step.operands[index]);
+            };
+            auto const registerForm = stepFormOf(step, encoding);
+            Require(
+                registerForm.has_value()); // isWellFormed(): every step's form has its VEX form, or is one
+            auto const form = memory ? memory->form : *registerForm;
+            auto const& encoded = encodingRow(*registerForm);
+            auto stepOperands = std::array<MachineOperand, MaximumSequenceOperands> {};
+            auto count = std::size_t { 0 };
+            auto const sources = std::views::iota(std::size_t { 1 }, std::size_t { step.count });
+            if (step.operands[0].slot == SequenceSlot::Mask1 || isStoreStep(step))
+            {
+                // k1 written (vcmpps k1): an Immediate, as every opmask operand is; or the access a store
+                // writes, a memory operand the form reads.
+                stepOperands[count++] = operandOf(step.operands[0]);
+                for (auto const index: sources)
+                    stepOperands[count++] = sourceAt(index);
+            }
+            else if (isTwoAddress(encoded))
+            {
+                // The destination is the first source, read and written: a copy of it first.
+                auto const kind = encoded.slots.front().kind;
+                auto const destination = defined(step.operands[0].slot, kind);
+                auto const copy = [&] {
+                    if (isGeneralKind(kind))
+                        return Mnemonic::Mov64RR;
+                    return encoding == VectorEncoding::Legacy ? Mnemonic::MovapsRR : Mnemonic::VmovapsRR;
+                }();
+                _writer.emit(copy, { _writer.def(destination), operandOf(step.operands[1]) });
+                stepOperands[count++] = _writer.useDef(destination);
+                for (auto const index: sources | std::views::drop(1))
+                    stepOperands[count++] = sourceAt(index);
+            }
+            else
+            {
+                stepOperands[count++] =
+                    _writer.def(defined(step.operands[0].slot, encoded.slots.front().kind));
+                for (auto const index: sources)
+                    stepOperands[count++] = sourceAt(index);
+            }
+            auto const written = std::span<MachineOperand const> { stepOperands.data(), count };
+            if (options == EvexOptions {})
+                _writer.emit(form, written);
+            else
+                _writer.emit(form, written, options);
+        }
+
+        /// The immediate the Count operand @p operand makes of the constant count @p count
+        /// (countImmediateOf()).
+        [[nodiscard]] MachineOperand countOperandOf(SequenceOperand const& operand,
+                                                    ValueId count) const noexcept
+        {
+            auto const constant = constantOf(count);
+            ISOLINE_PRECONDITION(constant.has_value()); // a sequence of a count is a RhsConst32 row's
+            return immediate(static_cast<int64_t>(countImmediateOf(operand.value, *constant)));
+        }
+
+        /// The operand a sequence step's @p operand, no register slot, names: an immediate (a lane's, a
+        /// count's of the second of @p operands, a fusion's, k1's), a broadcast constant of the function's
+        /// pool (which @p options then asks of EVEX), or @p context's access.
+        [[nodiscard]] MachineOperand sequenceOperandOf(SequenceOperand const& operand,
+                                                       SequenceContext const& context,
+                                                       std::span<ValueId const> operands,
+                                                       EvexOptions& options)
+        {
+            switch (operand.slot)
+            {
+                case SequenceSlot::Lane:
+                    return immediate(LaneImmediate::unpacked(operand.value).of(context.lane));
+                case SequenceSlot::Count: return countOperandOf(operand, operands[1]);
+                case SequenceSlot::Fused: return immediate(context.fused);
+                case SequenceSlot::Mask1: return immediate(std::to_underlying(Opmask::K1));
+                case SequenceSlot::Constant:
+                    options.broadcast = EmbeddedBroadcast::Element;
+                    return _machine.addConstant(static_cast<uint64_t>(operand.value));
+                case SequenceSlot::Memory:
+                    Require(context.access.has_value()); // a sequence of Mem is an access's
+                    return *context.access;
+                case SequenceSlot::Immediate:
+                default: return immediate(operand.value);
+            }
+        }
+
+        /// The v128.const each of @p operands is, by its operand slot (P5b D11): a sequence's constant, read
+        /// from the module's pool where a step's memory form reads it. None for a fusion's (@p context's
+        /// operands), which are its pattern's.
+        [[nodiscard]] SequenceConstants operandConstantsOf(std::span<ValueId const> operands,
+                                                           SequenceContext const& context) const noexcept
+        {
+            auto constants = SequenceConstants {};
+            if (context.operands)
+                return constants;
+            for (auto const [position, value]: core::views::enumerate(
+                     operands.first(std::min(operands.size(), SequenceOperandSlots.size()))))
+                constants[std::to_underlying(SequenceOperandSlots[static_cast<std::size_t>(position)])] =
+                    vectorConstantOf(value);
+            return constants;
+        }
+
+        /// The V128 constant the Pool, ShiftMatrix or ShiftMask step @p step defines: a ShiftMatrix's or a
+        /// ShiftMask's of the operation's constant count, the second of @p operands.
+        [[nodiscard]] machine::VectorConstant constantOfStep(SequenceStep const& step,
+                                                             std::span<ValueId const> operands) const
+        {
+            auto const count = [&] {
+                auto const constant = constantOf(operands[1]);
+                Require(constant.has_value()); // a sequence of a count is a RhsConst32 row's
+                return *constant;
+            };
+            auto const quadword = [&]() -> std::optional<uint64_t> {
+                switch (step.kind)
+                {
+                    case SequenceStepKind::ShiftMatrix:
+                        return byteShiftMatrixOf(static_cast<ByteShift>(step.constant), count());
+                    case SequenceStepKind::ShiftMask:
+                        return shiftMaskOf(static_cast<ShiftMask>(step.constant), count());
+                    default: return std::nullopt;
+                }
+            }();
+            if (!quadword)
+                return machine::VectorConstant { .low = step.constant, .high = step.high };
+            return machine::VectorConstant { .low = *quadword, .high = *quadword };
+        }
+        void emitVectorChoice(SelectionRow const& row, uint32_t index);
+        void emitShuffle(uint32_t index);
+        void emitVectorStub(SelectionRow const& row, uint32_t index);
         void emitReturn(uint32_t index);
 
         intermediate::Function const& _function;
@@ -1342,22 +2603,27 @@ namespace
         std::pmr::vector<uint32_t> _boundLessSlot; ///< Per value, its bound-less registers in _boundsLess.
         /// The bound-less registers bounds' definitions made, per width (makeBoundsLess()).
         std::pmr::vector<std::array<uint32_t, BoundLessWidths>> _boundsLess;
-        std::pmr::vector<uint32_t> _foldedUses;   ///< Per value, its uses read as immediates.
-        std::pmr::vector<uint32_t> _registers;    ///< Per value, its virtual register, or Unnumbered.
-        std::pmr::vector<uint32_t> _rows;         ///< Per instruction, its row.
-        std::pmr::vector<Coverage> _coverage;     ///< Per instruction, whether a later row emits it.
-        std::pmr::vector<uint32_t> _position;     ///< Per instruction, its position in its block.
-        std::pmr::vector<uint32_t> _blockOf;      ///< Per instruction, its block.
-        std::pmr::vector<int64_t> _barrierBefore; ///< Per instruction, the last position before it a load may
-                                                  ///< not pass; -1 for none.
+        std::pmr::vector<uint32_t> _foldedUses; ///< Per value, its uses read as immediates.
+        std::pmr::vector<uint32_t> _registers;  ///< Per value, its virtual register, or Unnumbered.
+        std::pmr::vector<RootValue> _roots;     ///< Per value, whether a safepoint's roots name it.
+        std::pmr::vector<uint32_t> _rows;       ///< Per instruction, its row.
+        std::pmr::vector<Coverage> _coverage;   ///< Per instruction, whether a later row emits it.
+        std::pmr::vector<uint32_t> _position;   ///< Per instruction, its position in its block.
+        std::pmr::vector<uint32_t> _blockOf;    ///< Per instruction, its block.
+        /// Per FaultMode, per instruction, the last position before it a load of that mode may not pass; -1
+        /// for none.
+        std::array<std::pmr::vector<int64_t>, machine::FoldRuleTable.size()> _barrierBefore;
         std::pmr::vector<uint32_t> _blocks;       ///< Per IR block, its machine block, or Unnumbered.
         std::pmr::vector<uint32_t> _predecessors; ///< Per IR block, its incoming edges.
         std::pmr::vector<uint32_t>
             _leaderStamp; ///< Per IR block, the terminator edgeLeadersOf() last saw it in.
-        std::pmr::vector<std::size_t> _leader;         ///< Per IR block, its first target's position there.
-        std::pmr::vector<Type> _resultTypes;           ///< The function's results.
-        std::pmr::vector<Type> _parameterTypes;        ///< The function's parameters.
+        std::pmr::vector<std::size_t> _leader;  ///< Per IR block, its first target's position there.
+        std::pmr::vector<Type> _resultTypes;    ///< The function's results.
+        std::pmr::vector<Type> _parameterTypes; ///< The function's parameters.
+        /// How the function's frame is accounted for: charged, or only checked.
+        intermediate::FrameAccounting _frameAccounting;
         std::optional<VirtualRegister> _resultArea {}; ///< The caller's result area, when it passes one.
+        uint32_t _incomingBytes = 0; ///< The function's own stack-argument bytes, which its ret pops.
         /// Memory 0's view, loaded by the context load just emitted: the loads of one loadContext run (the
         /// IR's loadContext() emits memory 0's base and bound in a row) share it. Kept only from one
         /// LoadContext row to the next: any other row forgets it, a block's terminator among them, so that
@@ -1377,7 +2643,7 @@ namespace
             _memory0View.reset();
         if (endsTrapCountdown(index))
             _writer.trapsStore(std::nullopt);
-        if (kind <= EmitterKind::Sequence)
+        if (kind <= EmitterKind::CanonicalizeNanVector)
             emitArithmetic(row, index);
         else if (kind <= EmitterKind::TableSize)
             emitMemory(row, index);
@@ -1400,9 +2666,7 @@ namespace
             case EmitterKind::Constant:
                 define(index, materializeInteger(_writer, integerWidthOf(type), immediates[0]));
                 return;
-            case EmitterKind::FloatConstant:
-                define(index, materializeFloat(_writer, floatWidthOf(type), immediates[0]));
-                return;
+            case EmitterKind::FloatConstant: define(index, floatConstant(type, immediates[0])); return;
             case EmitterKind::Binary: {
                 auto const result = twoAddressCopyOf(operands[0]);
                 _writer.emit(emitter.form, { _writer.useDef(result), _writer.use(registerOf(operands[1])) });
@@ -1428,6 +2692,20 @@ namespace
                 _writer.emit(leaOf(type),
                              { _writer.def(result),
                                _writer.at(registerOf(operands[0]), immediateOperand(operands[1], type)) });
+                define(index, result);
+            }
+                return;
+            case EmitterKind::AddOfAddImmediate: {
+                // lea dst, [a + b + c]: the folded add's two registers and the constant, one hop.
+                auto const folded = addOfAddOf(index);
+                Require(folded.has_value()); // AddOfAddConst matched it
+                auto const result = _writer.general();
+                _writer.emit(leaOf(type),
+                             { _writer.def(result),
+                               _writer.indexed(registerOf(folded->base),
+                                               registerOf(folded->index),
+                                               1,
+                                               immediateOperand(operands[1], type)) });
                 define(index, result);
             }
                 return;
@@ -1548,21 +2826,25 @@ namespace
             }
                 return;
             case EmitterKind::Unary: {
-                auto const result = _writer.create(machine::registerClassOf(type));
+                auto const result = _writer.create(type);
                 _writer.emit(emitter.form, { _writer.def(result), _writer.use(registerOf(operands[0])) });
                 define(index, result);
             }
                 return;
-            case EmitterKind::FloatBinary: {
-                auto const result = floatCopyOf(operands[0]);
-                _writer.emit(emitter.form, { _writer.useDef(result), _writer.use(registerOf(operands[1])) });
-                define(index, result);
-            }
+            case EmitterKind::FloatBinary:
+                define(index,
+                       floatArithmetic(emitter.form, operands[0], _writer.use(registerOf(operands[1]))));
                 return;
-            case EmitterKind::FloatBinaryMemory: {
-                auto const result = floatCopyOf(operands[0]);
-                _writer.emit(emitter.form, { _writer.useDef(result), foldedLoadAt(index, 1) });
-                define(index, result);
+            case EmitterKind::FloatBinaryMemory:
+                define(index, floatArithmetic(emitter.form, operands[0], foldedLoadAt(index, 1)));
+                return;
+            case EmitterKind::FloatBinaryConstant: {
+                auto const [left, right] = row.pattern == Pattern::LhsFloatConst
+                                               ? std::pair { operands[1], operands[0] }
+                                               : std::pair { operands[0], operands[1] };
+                auto const constant = floatConstantOf(right);
+                Require(constant.has_value()); // its pattern matched it
+                define(index, floatArithmetic(emitter.form, left, _machine.addConstant(*constant)));
             }
                 return;
             case EmitterKind::Rounding:
@@ -1580,7 +2862,52 @@ namespace
                                        static_cast<FloatRoundOperation>(emitter.parameter),
                                        registerOf(operands[0])));
                 return;
+            case EmitterKind::CarryChain:
+            case EmitterKind::CarryChainImmediate: {
+                auto const lhs =
+                    RegisterPair { .low = registerOf(operands[0]), .high = registerOf(operands[1]) };
+                auto const rhsLow = registerOf(operands[2]);
+                // HighRhsConst8 matched the right high half a constant of an imm8: read as one, in no
+                // register.
+                auto const rhsHigh = emitter.kind == EmitterKind::CarryChainImmediate
+                                         ? immediate(immediateOperand(operands[3], Type::I64))
+                                         : _writer.use(registerOf(operands[3]));
+                auto const halves =
+                    carryChain(_writer, emitter.form, emitter.alternate, lhs, rhsLow, rhsHigh);
+                defineAll(index, std::array { halves.low, halves.high });
+            }
+                return;
+            case EmitterKind::WideProduct:
+            case EmitterKind::WideProductInRegisters: {
+                auto const lower =
+                    emitter.kind == EmitterKind::WideProduct ? &wideProduct : &wideProductInRegisters;
+                auto const halves =
+                    lower(_writer, emitter.form, registerOf(operands[0]), registerOf(operands[1]));
+                defineAll(index, std::array { halves.low, halves.high });
+            }
+                return;
             case EmitterKind::Sequence: emitSequence(static_cast<Sequence>(emitter.parameter), index); return;
+            case EmitterKind::VectorSequence: {
+                // A fusion row's sequence reads its pattern's operands and immediate (D23).
+                auto context = SequenceContext {};
+                if (isFusionPattern(row.pattern))
+                {
+                    auto const fusion = fusionOf(row.pattern, index);
+                    Require(fusion.has_value()); // the pattern matched it
+                    context.operands = fusion->operands;
+                    context.fused = fusion->immediate;
+                }
+                emitVectorSequence(
+                    static_cast<VectorSequence>(emitter.parameter), emitter.encoding, index, context);
+            }
+                return;
+            case EmitterKind::CanonicalizeNanVector:
+                emitVectorSequence(static_cast<Type>(immediates[0]) == Type::F32
+                                       ? VectorSequence::CanonicalizeNanSingles
+                                       : VectorSequence::CanonicalizeNanDoubles,
+                                   emitter.encoding,
+                                   index);
+                return;
             default: Require(false); // uncovered(kind-of-another-group)
         }
     }
@@ -1597,6 +2924,11 @@ namespace
         {
             case EmitterKind::Select:
             case EmitterKind::CompareSelect: {
+                if (type == Type::V128)
+                {
+                    define(index, vectorSelect(emitter.kind, operands));
+                    return;
+                }
                 // select(a, b, c) is c ? a : b: b's bits, replaced by a's on the condition.
                 auto const isFloat = machine::registerClassOf(type) == RegisterClass::Float;
                 auto const bitsOf = [&](ValueId value) {
@@ -1630,19 +2962,38 @@ namespace
                 }
                 else
                     define(index, result);
+                return;
+            }
+            case EmitterKind::VectorConstant: {
+                // Zero, all ones or a pool entry, by the pseudo-instruction's expansion (P5b Decision D11).
+                auto const result = _writer.wide();
+                _writer.emit(Pseudo::LoadVectorConstant,
+                             { _writer.def(result),
+                               immediate(static_cast<int64_t>(immediates[0])),
+                               immediate(static_cast<int64_t>(immediates[1])) });
+                define(index, result);
             }
                 return;
+            case EmitterKind::VectorChoice: emitVectorChoice(row, index); return;
+            case EmitterKind::Shuffle: emitShuffle(index); return;
+            case EmitterKind::SwizzleStub:
+            case EmitterKind::FusedMultiplyAddStub: emitVectorStub(row, index); return;
             case EmitterKind::CheckMemory: {
-                auto const check =
-                    MemoryCheck { .index = registerOf(operands[0]),
-                                  .base = registerOf(operands[1]),
-                                  .bound = registerOf(operands[2]),
-                                  .offset = immediates[1],
-                                  .size = immediates[2],
-                                  .spectre = spectre,
-                                  .clamp = intermediate::memoryClampOf(
-                                      immediates[1], immediates[2], memoryMinimumOf(immediates[0])),
-                                  .limit = boundLessOf(operands[2], immediates[2]) };
+                auto const check = MemoryCheck {
+                    .index = registerOf(operands[0]),
+                    .base = registerOf(operands[1]),
+                    .bound = registerOf(operands[2]),
+                    .offset = immediates[1],
+                    .size = immediates[2],
+                    // None where the check needs no select (checkMemoryContained), as on arm64;
+                    // x86-64's stores never tear, so translation emits none for it today.
+                    .spectre = intermediate::needsNoSelect(*intermediate::guardRowOf(instruction.operation))
+                                   ? SpectreGuard::Disabled
+                                   : spectre,
+                    .clamp = intermediate::memoryClampOf(
+                        immediates[1], immediates[2], memoryMinimumOf(immediates[0])),
+                    .limit = boundLessOf(operands[2], immediates[2])
+                };
                 defineAddress(index,
                               _function.typeOf(operands[0]) == Type::I32 ? checkMemory32(_writer, check)
                                                                          : checkMemory64(_writer, check));
@@ -1659,6 +3010,31 @@ namespace
             case EmitterKind::InBoundsAddress:
                 define(index, inBoundsAddress(_writer, registerOf(operands[0]), immediates[1]));
                 return;
+            case EmitterKind::ClampAddress: {
+                // The dominating guard's selected index (the verifier holds it to one of this memory and
+                // index), which an index guard always folds into its accesses.
+                auto const dominating = guardedAddressOf(operands[intermediate::DominatingGuardOperand]);
+                Require(dominating.has_value());
+                defineAddress(index, clampAddress32(*dominating, registerOf(operands[1]), immediates[1]));
+            }
+                return;
+            case EmitterKind::CheckMemoryIndex:
+            case EmitterKind::UnguardedAddress: {
+                // Guard pages serve 32-bit memories only (runtime::boundsStrategyFor(); the verifier).
+                Require(_function.typeOf(operands[0]) == Type::I32);
+                auto const check = MemoryCheck { .index = registerOf(operands[0]),
+                                                 .base = registerOf(operands[1]),
+                                                 .bound = operands.size() > 2 ? registerOf(operands[2])
+                                                                              : machine::VirtualRegister {},
+                                                 .offset = immediates[1],
+                                                 .size = immediates[2],
+                                                 .spectre = spectre };
+                defineAddress(index,
+                              row.emitter.kind == EmitterKind::CheckMemoryIndex
+                                  ? checkMemoryIndex32(_writer, check)
+                                  : unguardedAddress32(_writer, check));
+            }
+                return;
             case EmitterKind::Load: {
                 auto const size = static_cast<uint8_t>(immediates[1]);
                 auto const extension = static_cast<intermediate::Extension>(immediates[2]);
@@ -1669,15 +3045,16 @@ namespace
                                || candidate.type == Type::F64);
                 });
                 Require(form != LoadFormTable.end());
-                auto const result = _writer.create(machine::registerClassOf(loaded));
-                _writer.emit(form->form, { _writer.def(result), addressOf(operands[0]) });
+                auto const result = _writer.create(loaded);
+                _writer.emit(form->form, { _writer.def(result), accessAt(operands[0], immediates[0]) });
                 define(index, result);
             }
                 return;
             case EmitterKind::Store: {
                 auto const& form =
                     storeFormOf(_function.typeOf(operands[1]), static_cast<uint8_t>(immediates[1]));
-                _writer.emit(form.form, { addressOf(operands[0]), _writer.use(registerOf(operands[1])) });
+                _writer.emit(form.form,
+                             { accessAt(operands[0], immediates[0]), _writer.use(registerOf(operands[1])) });
             }
                 return;
             case EmitterKind::StoreImmediate: {
@@ -1685,9 +3062,73 @@ namespace
                     storeFormOf(_function.typeOf(operands[1]), static_cast<uint8_t>(immediates[1]));
                 auto const value = storedImmediateOf(form, *constantOf(operands[1]));
                 Require(value.has_value()); // StoredConst matched it
-                _writer.emit(form.immediateForm, { addressOf(operands[0]), immediate(*value) });
+                _writer.emit(form.immediateForm, { accessAt(operands[0], immediates[0]), immediate(*value) });
             }
                 return;
+            case EmitterKind::CheckAlignment:
+                checkAlignment(_writer, registerOf(operands[0]), immediates[1], immediates[2]);
+                return;
+            case EmitterKind::AtomicStore:
+                atomicStore(
+                    _writer, accessAt(operands[0], immediates[0]), registerOf(operands[1]), immediates[1]);
+                return;
+            case EmitterKind::AtomicReadModifyWrite:
+                define(index,
+                       atomicReadModifyWrite(_writer,
+                                             accessAt(operands[0], immediates[0]),
+                                             registerOf(operands[1]),
+                                             static_cast<binary::AtomicOperation>(immediates[2]),
+                                             immediates[1]));
+                return;
+            case EmitterKind::AtomicUnusedReadModifyWrite:
+                readModifyWriteInMemory(_writer,
+                                        accessAt(operands[0], immediates[0]),
+                                        registerOf(operands[1]),
+                                        static_cast<binary::AtomicOperation>(immediates[2]),
+                                        immediates[1],
+                                        Locking::Locked);
+                return;
+            case EmitterKind::AtomicUnusedReadModifyWriteImmediate: {
+                auto const operand = inMemoryImmediateOf(*constantOf(operands[1]), immediates[1]);
+                Require(operand.has_value()); // UnusedResultConst matched it
+                readModifyWriteInMemoryImmediate(_writer,
+                                                 accessAt(operands[0], immediates[0]),
+                                                 *operand,
+                                                 static_cast<binary::AtomicOperation>(immediates[2]),
+                                                 immediates[1],
+                                                 Locking::Locked);
+            }
+                return;
+            case EmitterKind::StoredReadModifyWrite:
+            case EmitterKind::StoredReadModifyWriteImmediate: {
+                auto const stored = storedReadModifyWriteOf(index);
+                Require(stored.has_value()); // StoredReadModifyWrite matched it
+                auto const access = accessAt(operands[0], immediates[0]);
+                if (emitter.kind == EmitterKind::StoredReadModifyWrite)
+                    readModifyWriteInMemory(_writer,
+                                            access,
+                                            registerOf(stored->operand),
+                                            stored->readModifyWrite,
+                                            immediates[1],
+                                            Locking::Plain);
+                else
+                {
+                    auto const operand = inMemoryImmediateOf(*constantOf(stored->operand), immediates[1]);
+                    Require(operand.has_value()); // StoredReadModifyWriteConst matched it
+                    readModifyWriteInMemoryImmediate(
+                        _writer, access, *operand, stored->readModifyWrite, immediates[1], Locking::Plain);
+                }
+            }
+                return;
+            case EmitterKind::AtomicCompareExchange:
+                define(index,
+                       atomicCompareExchange(_writer,
+                                             accessAt(operands[0], immediates[0]),
+                                             registerOf(operands[1]),
+                                             registerOf(operands[2]),
+                                             immediates[1]));
+                return;
+            case EmitterKind::Fence: _writer.emit(emitter.form, {}); return;
             case EmitterKind::MemoryBase:
             case EmitterKind::MemoryBound: {
                 auto const view = memoryViewOf(immediates[0]);
@@ -1697,28 +3138,27 @@ namespace
             }
                 return;
             case EmitterKind::CheckTable: {
-                auto const view = tableViewOf(immediates[0]);
-                auto const check = TableCheck {
-                    .index = registerOf(operands[0]),
-                    .indexType = _function.typeOf(operands[0]),
-                    .data = fieldOf(view, layoutOf(TableViewField::Data).offset, IntegerWidth::Bits64),
-                    .size = fieldOf(view, layoutOf(TableViewField::Size).offset, IntegerWidth::Bits64),
-                    .code = static_cast<runtime::TrapCode>(immediates[1]),
-                    .spectre = spectre
-                };
+                auto const check = TableCheck { .index = registerOf(operands[0]),
+                                                .indexType = _function.typeOf(operands[0]),
+                                                .view = tableViewOf(immediates[0]),
+                                                .code = static_cast<runtime::TrapCode>(immediates[1]),
+                                                .spectre = spectre };
                 define(index, checkTable(_writer, check));
             }
                 return;
             case EmitterKind::LoadTableElement:
             case EmitterKind::StoreTableElement: {
-                auto const offsets = RefOffsets { .kind = static_cast<int64_t>(immediates[1]),
-                                                  .heapKind = static_cast<int64_t>(immediates[2]),
-                                                  .heapTypeIndex = static_cast<int64_t>(immediates[3]),
-                                                  .address = static_cast<int64_t>(immediates[4]) };
+                auto const offsets = RefSlotOffsets { .word = static_cast<int64_t>(immediates[1]),
+                                                      .row = static_cast<int64_t>(immediates[2]) };
                 if (emitter.kind == EmitterKind::LoadTableElement)
                     define(index, loadRef(_writer, registerOf(operands[0]), offsets));
                 else
-                    storeRef(_writer, registerOf(operands[0]), registerOf(operands[1]), offsets);
+                    storeRef(_writer,
+                             RefStore { .pointer = registerOf(operands[0]),
+                                        .word = registerOf(operands[1]),
+                                        .rows = dispatchRows(),
+                                        .offsets = offsets,
+                                        .spectre = _context.config.spectre });
             }
                 return;
             case EmitterKind::TableSize:
@@ -1738,19 +3178,27 @@ namespace
         auto const spectre = _context.config.spectre;
         switch (row.emitter.kind)
         {
-            case EmitterKind::CheckDispatch: {
-                auto const view = _writer.general();
-                _writer.emit(
-                    Mnemonic::Mov64RM,
-                    { _writer.def(view), at(Gpr::R15, layoutOf(ExecutionStateField::Dispatch).offset) });
-                auto const check = DispatchCheck { .reference = registerOf(operands[0]),
-                                                   .index = registerOf(operands[1]),
-                                                   .indexType = _function.typeOf(operands[1]),
-                                                   .view = view,
-                                                   .code = static_cast<runtime::TrapCode>(immediates[0]),
-                                                   .spectre = spectre };
-                define(index, checkDispatch(_writer, check));
-            }
+            case EmitterKind::LoadTableRow:
+                // The subject zero-extended: an I32's register may hold anything above bit 31.
+                define(index,
+                       loadTableRow(_writer,
+                                    TableRowLoad { .slot = registerOf(operands[0]),
+                                                   .index = _function.typeOf(operands[1]) == Type::I32
+                                                                ? copyOf(operands[1], Type::I32)
+                                                                : registerOf(operands[1]),
+                                                   .rowOffset = static_cast<int64_t>(immediates[1]),
+                                                   .code = static_cast<runtime::TrapCode>(immediates[2]) }));
+                return;
+            case EmitterKind::CheckFunctionReference:
+                define(index,
+                       checkFunctionReference(
+                           _writer,
+                           FunctionReferenceCheck {
+                               .reference = registerOf(operands[0]),
+                               .rows = dispatchRows(),
+                               .code = static_cast<runtime::TrapCode>(immediates[0]),
+                               .spectre = spectre,
+                               .nullness = static_cast<intermediate::Nullness>(immediates[1]) }));
                 return;
             case EmitterKind::LoadDispatchType:
                 define(index,
@@ -1792,11 +3240,9 @@ namespace
             }
                 return;
             case EmitterKind::RefIsNull: {
-                auto const kind = _writer.general();
-                _writer.emit(Mnemonic::Movzx32R8,
-                             { _writer.def(kind), _writer.use(registerOf(operands[0])) });
+                auto const reference = registerOf(operands[0]);
                 static_assert(std::to_underlying(runtime::RefKind::Null) == 0, "a null Ref's kind byte is 0");
-                _writer.emit(Mnemonic::Test32RR, { _writer.use(kind), _writer.use(kind) });
+                _writer.emit(Mnemonic::Test8RR, { _writer.use(reference), _writer.use(reference) });
                 define(index, flagOf(ConditionCode::Equal));
             }
                 return;
@@ -1807,8 +3253,7 @@ namespace
                 auto const isLoad = row.emitter.kind == EmitterKind::LoadGlobal;
                 auto const valueType =
                     isLoad ? static_cast<Type>(immediates[1]) : _function.typeOf(operands[0]);
-                auto const value =
-                    isLoad ? _writer.create(machine::registerClassOf(valueType)) : registerOf(operands[0]);
+                auto const value = isLoad ? _writer.create(valueType) : registerOf(operands[0]);
                 if (valueType == Type::Ref)
                 {
                     auto const first = _writer.general();
@@ -1870,6 +3315,25 @@ namespace
             }
                 return;
             case EmitterKind::TrapCountdown: _writer.trapsStore(registerOf(operands[0])); return;
+            case EmitterKind::CountdownPastEntry: {
+                // sub borrows only from a countdown of 0, which cmovb then puts back.
+                auto const result = copyOf(operands[0], Type::I64);
+                _writer.emit(Mnemonic::Sub64RI8, { _writer.useDef(result), immediate(1) });
+                _writer.emit(Mnemonic::Cmovcc64RR,
+                             { conditionOperand(ConditionCode::Below),
+                               _writer.useDef(result),
+                               _writer.use(registerOf(operands[0])) });
+                define(index, result);
+                return;
+            }
+            case EmitterKind::InterruptFlagAddress: {
+                auto const flag = _writer.general();
+                _writer.emit(
+                    Mnemonic::Mov64RM,
+                    { _writer.def(flag), at(Gpr::R15, layoutOf(ExecutionStateField::InterruptFlag).offset) });
+                define(index, flag);
+            }
+                return;
             case EmitterKind::StoreContext:
                 Require(static_cast<intermediate::ContextValue>(immediates[0])
                         == intermediate::ContextValue::StepCountdown);
@@ -1891,49 +3355,60 @@ namespace
         switch (row.emitter.kind)
         {
             case EmitterKind::Poll:
+            case EmitterKind::PollCountdown:
             case EmitterKind::PollStored: {
                 auto pollOperands = std::pmr::vector<MachineOperand> { &_memory };
                 auto steps = std::optional<VirtualRegister> {};
-                if (emitter.kind == EmitterKind::Poll)
+                if (emitter.kind != EmitterKind::PollStored)
                 {
                     steps = copyOf(operands[0], Type::I64);
                     pollOperands.push_back(_writer.useDef(*steps));
+                    if (emitter.kind == EmitterKind::Poll)
+                        pollOperands.push_back(_writer.use(registerOf(operands[1])));
                 }
                 pollOperands.push_back(immediate(static_cast<int64_t>(immediates[0])));
                 // Its slow path keeps what the host call would clobber (pollSlowPath()): a loop's values
                 // stay in their registers across the poll.
                 pollOperands.emplace_back(
                     machine::ClobberOperand { .convention = machine::Convention::Safepoint });
-                auto const poll = _writer.append(
-                    emitter.kind == EmitterKind::Poll ? Pseudo::Poll : Pseudo::PollStored, pollOperands);
+                auto const poll = _writer.append(pollPseudoOf(emitter.kind), pollOperands);
                 _machine.addCallSite(poll, stubOutgoingBytes(_conventions.host, 1, _memory));
                 if (steps)
                     define(index, *steps);
             }
                 return;
-            case EmitterKind::EnterFrame: chargeFrame(_writer, immediates[0]); return;
+            case EmitterKind::EnterFrame:
+                chargeFrame(_writer, immediates[0]);
+                // Its leaveFrame gives nothing back (LeaveCheckedFrame): the charge's traps alone were asked
+                // for.
+                if (_frameAccounting == intermediate::FrameAccounting::CheckedOnly)
+                    releaseFrame(_writer, immediates[0]);
+                return;
             case EmitterKind::LeaveFrame: releaseFrame(_writer, immediates[0]); return;
             case EmitterKind::Call: {
                 Require(immediates[0] >= _context.importedFunctions);
                 auto const codeIndex = static_cast<uint32_t>(immediates[0] - _context.importedFunctions);
-                defineAll(
-                    index,
-                    callDirect(
-                        _writer, _conventions, codeIndex, callArguments(index, 0), resultTypesOf(index)));
+                // Unknown (no per-function table) is MayDiffer: the call reloads.
+                auto const onReturn = codeIndex < _context.contextOnReturn.size()
+                                          ? _context.contextOnReturn[codeIndex]
+                                          : machine::ContextOnReturn::MayDiffer;
+                defineAll(index,
+                          callDirect(_writer,
+                                     _conventions,
+                                     DirectCallee { .codeIndex = codeIndex, .onReturn = onReturn },
+                                     callArguments(index, 0),
+                                     resultTypesOf(index)));
             }
                 return;
-            case EmitterKind::CallIndirect: {
-                auto const check = definitionOf(operands[0]);
-                Require(check.has_value()); // its first operand is checkDispatch's row (GuardedUseTable)
-                auto const reference = registerOf(operandsOf(*check)[0]);
+            case EmitterKind::CallIndirect:
+                // loadTableRow's or checkFunctionReference's row (GuardedUseTable).
+                Require(definitionOf(operands[0]).has_value());
                 defineAll(index,
                           callIndirect(_writer,
                                        _conventions,
                                        registerOf(operands[0]),
-                                       reference,
                                        callArguments(index, 1),
                                        resultTypesOf(index)));
-            }
                 return;
             case EmitterKind::CallImport:
                 defineAll(index,
@@ -1943,7 +3418,44 @@ namespace
                                      callArguments(index, 0),
                                      resultTypesOf(index)));
                 return;
-            case EmitterKind::CopyMemory: copyMemory(operands); return;
+            case EmitterKind::TailCall: {
+                auto const function = static_cast<uint32_t>(immediates[0]);
+                auto const frame =
+                    TailFrame { .incomingBytes = _incomingBytes, .resultPointer = _resultArea };
+                if (function < _context.importedFunctions)
+                {
+                    tailCallImport(
+                        _writer, _conventions, function, frame, callArguments(index, 0), _resultTypes);
+                    recordDiscardedSite();
+                    return;
+                }
+                // A call of the function itself jumps to its entry through r11: a jmp rel32 inside its own
+                // range would not read as an epilogue (P5b Decision D7).
+                auto const codeIndex = function - _context.importedFunctions;
+                tailCallDirect(_writer,
+                               _conventions,
+                               codeIndex,
+                               codeIndex == _context.codeIndex ? TailJump::Register : TailJump::Relative,
+                               frame,
+                               callArguments(index, 0),
+                               _resultTypes);
+                return;
+            }
+            case EmitterKind::TailCallIndirect:
+                // loadTableRow's or checkFunctionReference's row (GuardedUseTable).
+                Require(definitionOf(operands[0]).has_value());
+                tailCallIndirect(_writer,
+                                 _conventions,
+                                 registerOf(operands[0]),
+                                 TailFrame { .incomingBytes = _incomingBytes, .resultPointer = _resultArea },
+                                 callArguments(index, 1),
+                                 _resultTypes);
+                recordDiscardedSite();
+                return;
+            case EmitterKind::CopyMemory: copyMemory(operands, Pseudo::CopyMemory); return;
+            case EmitterKind::SharedCopyMemory: copyMemory(operands, Pseudo::SharedCopyMemory); return;
+            case EmitterKind::FillMemory: fillMemory(operands, Pseudo::FillMemory); return;
+            case EmitterKind::SharedFillMemory: fillMemory(operands, Pseudo::SharedFillMemory); return;
             case EmitterKind::CallStub: {
                 auto stubOperands = std::pmr::vector<VirtualRegister> { &_memory };
                 for (auto const value: operands)
@@ -1960,23 +3472,23 @@ namespace
             }
                 return;
             case EmitterKind::TrapIf:
-            case EmitterKind::TrapIfSubject: {
-                auto const condition = registerOf(operands[0]);
-                _writer.emit(Mnemonic::Test32RR, { _writer.use(condition), _writer.use(condition) });
-                auto const code = immediate(static_cast<int64_t>(immediates[0]));
-                if (emitter.kind == EmitterKind::TrapIf)
-                    _writer.emitTrap(Pseudo::TrapIf, { conditionOperand(ConditionCode::NotEqual), code });
-                else
-                {
-                    auto const subjectValue = operands[1];
-                    auto const subject = _function.typeOf(subjectValue) == Type::I32
-                                             ? copyOf(subjectValue, Type::I32)
-                                             : registerOf(subjectValue);
-                    // The zero-extension's mov keeps the flags: test's condition reaches the branch.
-                    _writer.emitTrap(
-                        Pseudo::TrapIfSubject,
-                        { conditionOperand(ConditionCode::NotEqual), code, _writer.use(subject) });
-                }
+            case EmitterKind::CompareTrapIf: {
+                // A folded comparison sets the flags its condition is; any other condition is tested for
+                // non-zero.
+                auto const trapsOn = [&] {
+                    if (emitter.kind == EmitterKind::CompareTrapIf)
+                    {
+                        auto const compare = definitionOf(operands[0]);
+                        Require(compare.has_value());
+                        return compareFolded(*compare);
+                    }
+                    auto const condition = registerOf(operands[0]);
+                    _writer.emit(Mnemonic::Test32RR, { _writer.use(condition), _writer.use(condition) });
+                    return ConditionCode::NotEqual;
+                }();
+                _writer.emitTrap(
+                    Pseudo::TrapIf,
+                    { conditionOperand(trapsOn), immediate(static_cast<int64_t>(immediates[0])) });
             }
                 return;
             case EmitterKind::Jump: {
@@ -2018,7 +3530,7 @@ namespace
                 auto const count = static_cast<uint64_t>(labels.size() - 1);
                 switchOperands.push_back(immediate(static_cast<int64_t>(count)));
                 auto const guard = [&] {
-                    if (auto const bound = upperBoundOf(operands[0]); bound && *bound <= count)
+                    if (upperBoundOf(operands[0]) <= count)
                         return SwitchGuard::Bounded;
                     return spectre == SpectreGuard::Enabled ? SwitchGuard::Clamp : SwitchGuard::Branch;
                 }();
@@ -2032,7 +3544,9 @@ namespace
             case EmitterKind::EntryPoll: _machine.operands(_entryInstruction)[0] = immediate(1); return;
             case EmitterKind::EntryCharge: {
                 auto entry = _machine.operands(_entryInstruction);
-                entry[1] = immediate(1);
+                entry[1] = immediate(std::to_underlying(
+                    _frameAccounting == intermediate::FrameAccounting::Charged ? EntryFrame::Charge
+                                                                               : EntryFrame::Check));
                 entry[2] = immediate(static_cast<int64_t>(immediates[0]));
             }
                 return;
@@ -2040,6 +3554,9 @@ namespace
                 _machine.setEdges(_writer.block(), {});
                 _writer.emitTrap(Pseudo::Trap, { immediate(static_cast<int64_t>(immediates[0])) });
                 return;
+            case EmitterKind::CaughtValue: emitCaughtValue(index); return;
+            case EmitterKind::Throw:
+            case EmitterKind::ThrowReference: emitThrow(emitter.kind, index); return;
             default: Require(false); // uncovered(kind-of-another-group)
         }
     }
@@ -2114,7 +3631,8 @@ namespace
         auto const assignment = machine::assignResults(_conventions.internal, types, _memory);
         // The Return pseudo-instruction reads the internal result registers by position: rax, rdx, xmm0,
         // xmm1.
-        auto operands = std::array { immediate(0), immediate(0), immediate(0), immediate(0) };
+        auto operands =
+            std::array { immediate(0), immediate(0), immediate(0), immediate(0), immediate(_incomingBytes) };
         auto const positionOf = [&](PhysicalRegister reg) -> std::size_t {
             auto const& row = _conventions.internal;
             for (auto const [position, candidate]: core::views::enumerate(row.integerResults))
@@ -2136,14 +3654,173 @@ namespace
             }
             Require(_resultArea.has_value()); // the caller passed its area
             auto const offset = static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes);
-            auto const isFloat = _machine.registerClass(value) == RegisterClass::Float;
-            _writer.emit(isFloat ? Mnemonic::MovsdMR : Mnemonic::Mov64MR,
-                         { _writer.at(*_resultArea, offset), _writer.use(value) });
+            // A stack result takes its slot whole: a word, or a V128's 16 bytes.
+            auto const form =
+                slotMoveOf(slotClassOf(_machine.width(value), _machine.registerClass(value))).store;
+            _writer.emit(form, { _writer.at(*_resultArea, offset), _writer.use(value) });
         }
         // The internal convention splits its results (SplitAcrossRegisters): no pointer to them comes back.
         Require(assignment.area != machine::ResultArea::HiddenPointer);
         _machine.setEdges(_writer.block(), {});
         _writer.emit(Pseudo::Return, operands);
+    }
+
+    /// The vector sequence @p row of the instruction at @p index, in @p encoding (VectorSequences.hpp):
+    /// each step's form of its operands, the result and each temporary a register of its own, created as a
+    /// step first names it: a temporary vector V128-wide, a General temporary a word, the result of the
+    /// instruction's type. A two-address form (a legacy one, a General one, or a VEX or EVEX row's whose
+    /// destination is read) copies its first source into its destination first (movaps, or mov of a General
+    /// register); a VEX one names all three. A pool constant (P5b D11) is the module pool's: the memory
+    /// operand of each step whose form has a memory form reading it from ModRM.rm (memoryFormOf()), and
+    /// loaded by Pseudo::LoadVectorConstant only where another step reads it in a register. The access (Mem)
+    /// is @p context's, and a lane() immediate is made of its lane; a store step names the access first and
+    /// defines nothing; a step of General registers alone is emitted as it is in every encoding. A Count
+    /// operand is the immediate of the operation's constant second operand, which a RhsConst32 row folds,
+    /// masked and offset (countImmediateOf()); a ShiftMatrix step the pool constant of byteShiftMatrixOf() by
+    /// that constant, a ShiftMask step that of shiftMaskOf(). In Evex
+    /// (D23), k1 is the Immediate 1, a broadcast constant a slot of the function's pool, and a step's
+    /// instance asks its write mask and the broadcast of EVEX.
+    void FunctionSelection::emitVectorSequence(VectorSequenceRow const& row,
+                                               VectorEncoding encoding,
+                                               uint32_t index,
+                                               SequenceContext const& context)
+    {
+        auto const operands = operandsOf(index);
+        auto created = std::array<std::optional<VirtualRegister>, SequenceRegisterSlots> {};
+        // Operand @p position: the instruction's, or a fusion's (SequenceContext::operands).
+        auto const operandAt = [&](std::size_t position) {
+            return context.operands ? (*context.operands)[position] : operands[position];
+        };
+        // The register of a slot read: an operand's own, or the one its definition created.
+        auto const registerFor = [&](SequenceSlot slot) {
+            switch (slot)
+            {
+                case SequenceSlot::Operand0: return registerOf(operandAt(0));
+                case SequenceSlot::Operand1: return registerOf(operandAt(1));
+                case SequenceSlot::Operand2: return registerOf(operandAt(2));
+                default: break;
+            }
+            auto const& reg = created[std::to_underlying(slot)];
+            Require(reg.has_value()); // isWellFormed(): a slot is defined before it is read
+            return *reg;
+        };
+        // The register a step defining @p slot writes, of the kind @p kind its form writes.
+        auto const defined = [&](SequenceSlot slot, OperandKind kind) {
+            auto& reg = created[std::to_underlying(slot)];
+            Require(!reg.has_value()); // isWellFormed(): each slot is defined once
+            if (slot == SequenceSlot::Result)
+            {
+                auto const type = _function.instruction(index).type;
+                // The result's class is its instruction's type's, which the form's written kind must be.
+                Require((kind == OperandKind::Vector)
+                        == (machine::registerClassOf(type) == RegisterClass::Float));
+                reg = type == Type::V128 ? _writer.wide() : _writer.create(type);
+            }
+            else
+                reg = isGeneralKind(kind) ? _writer.general() : _writer.wide();
+            return *reg;
+        };
+        auto const steps = std::span { row.steps.data(), row.count };
+        auto constants = operandConstantsOf(operands, context);
+        for (auto const& step: steps)
+        {
+            if (step.kind != SequenceStepKind::Instruction)
+            {
+                auto const slot = step.operands[0].slot;
+                auto const constant = constantOfStep(step, operands);
+                constants[std::to_underlying(slot)] = constant;
+                if (!isOnlyMemoryRead(steps, slot, encoding))
+                    emitConstantStep(constant, defined(slot, OperandKind::Vector));
+                continue;
+            }
+            emitSequenceStep(
+                step,
+                SequenceStepContext {
+                    .encoding = encoding, .operands = operands, .context = context, .constants = constants },
+                registerFor,
+                defined);
+        }
+        if (created[std::to_underlying(SequenceSlot::Result)])
+            define(index, *created[std::to_underlying(SequenceSlot::Result)]);
+    }
+
+    /// The constant @p constant of a vector sequence's Pool or ShiftMatrix step, loaded into @p destination
+    /// (Pseudo::LoadVectorConstant): an idiom's, or its entry's in the module's pool.
+    void FunctionSelection::emitConstantStep(machine::VectorConstant constant, VirtualRegister destination)
+    {
+        _writer.emit(Pseudo::LoadVectorConstant,
+                     { _writer.def(destination),
+                       immediate(static_cast<int64_t>(constant.low)),
+                       immediate(static_cast<int64_t>(constant.high)) });
+    }
+
+    /// The instruction at @p index of a VectorChoices.def operation at @p row's tier: VectorChoiceTable's row
+    /// of its shape and lane at that tier or below, its sequence in the function's encoding, the access its
+    /// address and memory make (accessAt(): a fault site where its guard relies on the guard pages) for a
+    /// load's or a lane's load and store.
+    void FunctionSelection::emitVectorChoice(SelectionRow const& row, uint32_t index)
+    {
+        auto const& instruction = _function.instruction(index);
+        auto const operands = operandsOf(index);
+        auto const immediates = immediatesOf(index);
+        auto const scalar = operands.size() > 1 ? _function.typeOf(operands[1]) : Type::V128;
+        auto const shape = vectorShapeOf(instruction.operation, immediates, scalar);
+        auto const lane = vectorLaneOf(instruction.operation, immediates);
+        auto const* choice = vectorChoiceOf(
+            instruction.operation, shape, lane, static_cast<VectorTier>(row.emitter.parameter));
+        Require(choice != nullptr); // isVectorChoiceTableComplete(): every shape has an SSE2 row
+        auto context = SequenceContext { .lane = lane };
+        if (instruction.operation != Operation::ExtractLane
+            && instruction.operation != Operation::ReplaceLane)
+            context.access = accessAt(operands[0], immediates[0]);
+        emitVectorSequence(choice->sequence, vectorEncodingFor(_features), index, context);
+    }
+    /// i8x16.shuffle at @p index (EmitterKind::Shuffle): ShufflePatternTable's cheapest row the target's
+    /// features run, in the function's encoding: its sequence (shuffleSequenceOf()), or SSE2's fallback
+    /// (shuffleWords()).
+    void FunctionSelection::emitShuffle(uint32_t index)
+    {
+        // Index the lanes by their own extent, not the immediates': GCC's release optimizer cannot bound
+        // the immediates' count and reports the store as a stringop-overflow (-Werror=stringop-overflow=).
+        auto const immediates = immediatesOf(index);
+        Require(immediates.size()
+                == std::tuple_size_v<ShuffleLanes>); // i8x16.shuffle has sixteen lane immediates
+        auto lanes = ShuffleLanes {};
+        for (auto const position: std::views::iota(std::size_t { 0 }, lanes.size()))
+            lanes[position] = static_cast<uint8_t>(immediates[position]);
+        auto const encoding = vectorEncodingFor(_features);
+        auto const match = selectShuffle(lanes, _features);
+        if (auto const sequence = shuffleSequenceOf(lanes, match))
+        {
+            Require(isWellFormed(*sequence));
+            emitVectorSequence(*sequence, encoding, index, {});
+            return;
+        }
+        auto const operands = operandsOf(index);
+        define(index,
+               shuffleWords(_writer, encoding, lanes, { registerOf(operands[0]), registerOf(operands[1]) }));
+    }
+
+    /// A vector operation through a stub per 64-bit half (EmitterKind::FusedMultiplyAddStub, SwizzleStub):
+    /// fusedMultiplyAddStub() of the row's operation, or swizzleStub().
+    void FunctionSelection::emitVectorStub(SelectionRow const& row, uint32_t index)
+    {
+        auto const operands = operandsOf(index);
+        auto const encoding = vectorEncodingFor(_features);
+        if (row.emitter.kind == EmitterKind::FusedMultiplyAddStub)
+        {
+            define(index,
+                   fusedMultiplyAddStub(
+                       _writer,
+                       _conventions,
+                       encoding,
+                       static_cast<FusedMultiplyAddOperation>(row.emitter.parameter),
+                       { registerOf(operands[0]), registerOf(operands[1]), registerOf(operands[2]) }));
+            return;
+        }
+        define(
+            index,
+            swizzleStub(_writer, _conventions, encoding, registerOf(operands[0]), registerOf(operands[1])));
     }
 } // namespace
 

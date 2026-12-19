@@ -9,6 +9,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
+#include <utility>
 #include <variant>
 
 #include <isoline/binary/Types.hpp>
@@ -35,9 +37,12 @@ enum class Limit : uint8_t
     ExceptionValues,   ///< The payload values of those exceptions together.
     Types,             ///< The interned function types, weighted 1 + params + results each.
     Tags,              ///< The tags of the store.
-    Steps,             ///< The steps of the outermost invocation; past it, StepLimitExceeded.
-    GcHeapBytes,       ///< The bytes the GC heap reserves, both halves; past it, AllocationLimitExceeded.
-    HostRoots,         ///< The GC references the host owns at once (D9).
+    /// The steps of the outermost invocation on the thread's own stack (a fiber's invocations charge the host
+    /// entry that resumed them); past it, StepLimitExceeded.
+    Steps,
+    Functions,   ///< The functions of the store, host functions and module instances' alike.
+    GcHeapBytes, ///< The bytes the GC heap reserves, both halves; past it, AllocationLimitExceeded.
+    HostRoots,   ///< The GC references the host owns at once (D9).
 };
 
 /// The last Limit enumerator; it must name whichever enumerator is listed last above.
@@ -51,18 +56,18 @@ struct StoreLimits
     /// How many Wasm frames may be live at once before a call traps with CallStackExhausted.
     ///
     /// The scope is part of the cross-engine contract: the depth counts the Wasm frames of every
-    /// invocation of the store in progress, not of one. A host function that invokes Wasm again
-    /// (HostContext::invoke(), or an instantiation's start function) nests within the depth of the call
-    /// that reached it, so Wasm → host → Wasm recursion is cut at the same call in every engine. Host
-    /// frames take no depth (maxNestedInvocations bounds them).
+    /// invocation of the store in progress, on every stack, suspended fibers' included, not of one. A host
+    /// function that invokes Wasm again (HostContext::invoke(), or an instantiation's start function) nests
+    /// within the depth of the call that reached it, so Wasm → host → Wasm recursion is cut at the same call
+    /// in every engine. Host frames take no depth (maxNestedInvocations bounds them).
     uint32_t maxCallDepth = 10'000;
 
-    /// The stack values the frames in progress may cost together, host-nested invocations' included,
-    /// before a call traps with CallStackExhausted. The charge is counted in values, the same in every
-    /// engine; what a value takes in bytes is each engine's own: reference::ValueBytes on the
-    /// reference interpreter's stacks (a runtime::Value, its size the standard library's variant's), and on
-    /// the interpreter's slot chunks at most interpreter::SlotBytesPerValue, which
-    /// docs/interpreter.md's chunk bound ("Calls, frames and the slot stack") scales by a constant
+    /// The stack values the frames in progress may cost together, host-nested invocations' included, on every
+    /// stack, suspended fibers' too, before a call traps with CallStackExhausted. The charge is counted in
+    /// values, the same in every engine; what a value takes in bytes is each engine's own:
+    /// reference::ValueBytes on the reference interpreter's stacks (a runtime::Value, its size the standard
+    /// library's variant's), and on the interpreter's slot chunks at most interpreter::SlotBytesPerValue,
+    /// which docs/interpreter.md's chunk bound ("Calls, frames and the slot stack") scales by a constant
     /// factor. The default, 4 Mi values, is tens of MiB on the reference engine.
     ///
     /// A Wasm frame costs validate::ValidatedModule::frameCost(), params + locals + its most operands +
@@ -77,15 +82,18 @@ struct StoreLimits
     /// before it charges the callee's.
     uint64_t maxStackValues = uint64_t { 1 } << 22;
 
-    /// How many invocations may be in progress at once: the outermost and those host functions nest
-    /// within it. Each nesting takes host stack (a few frames, kilobytes under sanitizers), so this
-    /// keeps Wasm → host → Wasm recursion from overflowing it; one more traps with CallStackExhausted.
-    /// 100 leaves a wide margin: under ASan an 8 MiB stack overflowed at about 240 nestings, and a
-    /// release build's nesting takes 1–2 KB. Every HostContext::invoke() is one more, so a
-    /// component-model call crossing N core instances through host adapters nests N + 1.
+    /// How many invocations may be in progress at once per stack (ExecutionContext): the outermost on one
+    /// stack and those host functions nest within it; a fiber's are its own count. Each nesting takes host
+    /// stack (a few frames, kilobytes under sanitizers), so this keeps Wasm → host → Wasm recursion from
+    /// overflowing it; one more traps with CallStackExhausted. 100 leaves a wide margin: under ASan an 8 MiB
+    /// stack overflowed at about 240 nestings, and a release build's nesting takes 1–2 KB. Every
+    /// HostContext::invoke() is one more, so a component-model call crossing N core instances through host
+    /// adapters nests N + 1.
     uint32_t maxNestedInvocations = 100;
 
-    /// The bytes all memories of the store may hold together.
+    /// The bytes all memories of the store may hold together. A shared memory counts its effective maximum,
+    /// charged once: its declared maximum clamped to what is left, less the minimum bytes of the memories its
+    /// instance defines after it (D4), so that an instance whose demand fits never fails on a later memory.
     uint64_t maxMemoryBytes = uint64_t { 1 } << 32;
 
     /// The elements all tables of the store may hold together.
@@ -137,6 +145,12 @@ struct StoreLimits
     /// of its calls takes one step fewer than the same call through the forwarder. The default is no limit.
     uint64_t maxSteps = std::numeric_limits<uint64_t>::max();
 
+    /// How many functions the store may hold: the host functions defined in it and every instance's own.
+    /// Instantiation checks an instance's against what is left before it changes the store, as it checks
+    /// the types. A store whose code calls through dispatch rows (the compiled engine's) reserves address
+    /// space for this many at its creation (runtime::DispatchRowTable): 24 bytes each, 96 MiB by default,
+    /// committed only as functions are added, a page per 170 of them.
+    uint32_t maxFunctionInstances = 4'194'304;
     /// How many bytes the GC heap may reserve at once, both semispaces included (D4): a collection's peak
     /// never exceeds it, so a guest holds at most half of it live. Past it, an allocation traps with
     /// AllocationLimitExceeded, and an instantiation's is refused. At most
@@ -159,6 +173,69 @@ inline constexpr auto MaxHostRoots = uint32_t { 1 } << 20;
 [[nodiscard]] constexpr uint64_t hostFrameCost(binary::FuncType const& type) noexcept
 {
     return uint64_t { type.params.size() } + type.results.size() + 1;
+}
+
+/// What one shared memory is made with (runtime::SharedLinearMemory), fixed at its creation: the limits that
+/// belong to the memory rather than to any one store, since several stores on several threads use it. Each
+/// field is a row of SharedMemoryLimitTable.
+struct SharedMemoryOptions
+{
+    /// The most bytes a shared memory the embedder creates may reach (D4's clamp of its maximum). It does not
+    /// cap a store's own, which only what is left of the store's StoreLimits::maxMemoryBytes caps, so that a
+    /// memory64 maximum past 4 GiB stands under a budget that holds it. 4 GiB by default.
+    uint64_t maxBytes = uint64_t { 1 } << 32;
+    /// The most agents that may wait on one shared memory at once; past it, a wait traps with
+    /// WaiterLimitExceeded. It bounds notify's critical section.
+    uint32_t maxWaiters = 65'536;
+};
+
+/// The limits of a shared memory (SharedMemoryOptions), each refused by name.
+///
+/// The enumerators are the rows of SharedMemoryLimitTable, in the same order; adding one is adding an
+/// enumerator here, a field to SharedMemoryOptions and a row there.
+enum class SharedMemoryLimit : uint8_t
+{
+    Waiters, ///< The agents waiting on the memory at once; past it, WaiterLimitExceeded.
+    Bytes,   ///< The most bytes the memory may reach, which clamps its maximum.
+};
+
+/// The last SharedMemoryLimit enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastSharedMemoryLimit = SharedMemoryLimit::Bytes;
+
+/// One row of SharedMemoryLimitTable: a limit, its name and the option that sets it.
+struct SharedMemoryLimitRow
+{
+    SharedMemoryLimit limit; ///< The limit; equal to the row's index.
+    std::string_view name;   ///< Its name in a refusal's message: "waiters".
+    std::string_view field; ///< The SharedMemoryOptions member that sets it, which value reads: "maxWaiters".
+    uint64_t (*value)(SharedMemoryOptions const& options) noexcept; ///< Reads its value from the options.
+};
+
+/// Every shared memory limit, one row each, in SharedMemoryLimit order.
+inline constexpr auto SharedMemoryLimitTable = std::to_array<SharedMemoryLimitRow>({
+    { .limit = SharedMemoryLimit::Waiters,
+      .name = "waiters",
+      .field = "maxWaiters",
+      .value = [](SharedMemoryOptions const& options) noexcept -> uint64_t { return options.maxWaiters; } },
+    { .limit = SharedMemoryLimit::Bytes,
+      .name = "shared memory bytes",
+      .field = "maxBytes",
+      .value = [](SharedMemoryOptions const& options) noexcept -> uint64_t { return options.maxBytes; } },
+});
+
+static_assert(
+    meta::firstMisplacedRow<LastSharedMemoryLimit>(SharedMemoryLimitTable, &SharedMemoryLimitRow::limit)
+        == meta::NoMisplacedRow,
+    "SharedMemoryLimitTable must hold one row per SharedMemoryLimit, at the index of its enumerator");
+
+/// The value @p options gives @p limit.
+/// @param options The options.
+/// @param limit The limit to read.
+/// @return Its value, widened to 64 bits.
+[[nodiscard]] constexpr uint64_t limitValue(SharedMemoryOptions const& options,
+                                            SharedMemoryLimit limit) noexcept
+{
+    return SharedMemoryLimitTable[static_cast<std::size_t>(limit)].value(options);
 }
 
 /// One row of LimitTable: a limit, its name and what it counts.
@@ -238,6 +315,11 @@ inline constexpr auto LimitTable = std::to_array<LimitRow>({
       .unit = "steps",
       .field = "maxSteps",
       .value = [](StoreLimits const& limits) noexcept -> uint64_t { return limits.maxSteps; } },
+    { .limit = Limit::Functions,
+      .name = "functions",
+      .unit = "functions",
+      .field = "maxFunctionInstances",
+      .value = [](StoreLimits const& limits) noexcept -> uint64_t { return limits.maxFunctionInstances; } },
     { .limit = Limit::GcHeapBytes,
       .name = "GC heap bytes",
       .unit = "bytes",
@@ -322,30 +404,187 @@ struct LimitExceeded
     return std::format("{} limit exceeded", LimitTable[static_cast<std::size_t>(exceeded.limit)].name);
 }
 
-/// Why the store could not allocate a memory or a table, beyond a limit it caps.
+/// Why the store could not allocate a memory, a table or a function's dispatch row, beyond a limit it caps.
 struct AllocationFailure
 {
-    binary::ExternKind kind; ///< Memory or Table.
+    binary::ExternKind kind; ///< Memory, Table or Func.
     Refusal reason;          ///< Why.
 
     /// Equal when both name the same kind and reason.
     bool operator==(AllocationFailure const&) const = default;
 };
 
-/// The first refused grow of a scope, per kind, for the embedder: a refused table.grow never masks a
-/// later memory refusal.
-struct GrowthRecord
+/// What lowered a shared memory's maximum below the one its type declares (D4): a shared memory reserves
+/// its maximum once, so a maximum the host cannot hold is clamped at creation rather than refused, and a
+/// grow past the clamp fails as memory.grow may.
+///
+/// The enumerators are the rows of MaximumClampTable, in the same order.
+enum class MaximumClamp : uint8_t
 {
-    std::optional<Refusal> memory; ///< The first refused memory.grow's reason, if any.
-    std::optional<Refusal> table;  ///< The first refused table.grow's reason, if any.
-
-    /// Equal when both name the same refusals.
-    bool operator==(GrowthRecord const&) const = default;
+    None,       ///< The declared maximum, or what its address type reaches, stands.
+    Budget,     ///< The bytes left to its creator: the store's StoreLimits::maxMemoryBytes, or
+                ///< SharedMemoryOptions::maxBytes.
+    Reservable, ///< The address space the host can reserve (ISharedMemoryAllocator::reservableBytes()).
 };
 
+/// The last MaximumClamp enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastMaximumClamp = MaximumClamp::Reservable;
+
+/// One row of MaximumClampTable: a clamp, the refusal of a grow past it, and how it reads.
+struct MaximumClampRow
+{
+    MaximumClamp clamp;    ///< The clamp; equal to the row's index.
+    Refusal growRefusal;   ///< Why a grow past the clamped maximum is refused.
+    std::string_view text; ///< How it reads: "clamped to the bytes left".
+};
+
+/// Every clamp, one row each, in MaximumClamp order.
+inline constexpr auto MaximumClampTable = std::to_array<MaximumClampRow>({
+    { .clamp = MaximumClamp::None, .growRefusal = Refusal::TypeMaximum, .text = "not clamped" },
+    { .clamp = MaximumClamp::Budget, .growRefusal = Refusal::Limit, .text = "clamped to the bytes left" },
+    { .clamp = MaximumClamp::Reservable,
+      .growRefusal = Refusal::HostMemory,
+      .text = "clamped to the reservable address space" },
+});
+
+static_assert(meta::firstMisplacedRow<LastMaximumClamp>(MaximumClampTable, &MaximumClampRow::clamp)
+                  == meta::NoMisplacedRow,
+              "MaximumClampTable must hold one row per MaximumClamp, at the index of its enumerator");
+
+/// The first refused grow of a scope, per kind, for the embedder: a refused table.grow never masks a
+/// later memory refusal.
+///
+/// One trivially copyable word, a byte per field: every checked invocation saves, clears and restores its
+/// store's record (RefusalScope) and reports a copy of it (InvocationResult), so that each of those copies is
+/// one load and one store rather than one per field (issue #44). A field's byte is its enumerator plus one,
+/// and 0 when it holds none, so that a zeroed record is an empty one.
+class GrowthRecord
+{
+  private:
+    // The helpers first: a constant expression may construct a record (GrowthRecord(Fields const&)) only
+    // where they are defined before the constructor that calls them.
+    /// The fields, by the byte of the word each takes.
+    enum class Field : uint8_t
+    {
+        Memory,
+        Table,
+        SharedMaximum,
+    };
+
+    /// The bits of @p field's byte within the word.
+    [[nodiscard]] static constexpr unsigned shiftOf(Field field) noexcept
+    {
+        return std::to_underlying(field) * 8U;
+    }
+
+    /// The byte @p value takes as @p field, in its place: its enumerator plus one, or 0 for none (a clamp of
+    /// MaximumClamp::None included).
+    template <typename Enum>
+    [[nodiscard]] static constexpr uint32_t byteOf(Field field, std::optional<Enum> value) noexcept
+    {
+        if constexpr (std::is_same_v<Enum, MaximumClamp>)
+            if (value == MaximumClamp::None)
+                value.reset();
+        return value ? uint32_t { std::to_underlying(*value) + 1U } << shiftOf(field) : 0U;
+    }
+
+    /// @p field's value.
+    template <typename Enum>
+    [[nodiscard]] constexpr std::optional<Enum> read(Field field) const noexcept
+    {
+        auto const byte = static_cast<uint8_t>(_word >> shiftOf(field));
+        if (byte == 0)
+            return std::nullopt;
+        return static_cast<Enum>(byte - 1);
+    }
+
+    /// Sets @p field's byte to @p byte (byteOf()) unless it holds one already.
+    constexpr void recordFirst(Field field, uint32_t byte) noexcept
+    {
+        if (static_cast<uint8_t>(_word >> shiftOf(field)) == 0)
+            _word |= byte;
+    }
+
+  public:
+    /// A record's fields, written whole: what GrowthRecord(Fields const&) makes a record of.
+    struct Fields
+    {
+        std::optional<Refusal> memory; ///< The first refused memory.grow's reason, if any.
+        std::optional<Refusal> table;  ///< The first refused table.grow's reason, if any.
+        /// The first shared memory of the scope created with a maximum below its declared one: the clamp
+        /// note (D4), Budget or Reservable, if any. MaximumClamp::None is none.
+        std::optional<MaximumClamp> sharedMaximum;
+    };
+
+    /// An empty record: no refusal, no clamp.
+    constexpr GrowthRecord() noexcept = default;
+
+    /// A record of @p fields.
+    /// @param fields What it holds.
+    explicit constexpr GrowthRecord(Fields const& fields) noexcept:
+        _word { byteOf<Refusal>(Field::Memory, fields.memory) | byteOf<Refusal>(Field::Table, fields.table)
+                | byteOf<MaximumClamp>(Field::SharedMaximum, fields.sharedMaximum) }
+    {
+    }
+
+    /// The first refused memory.grow's reason.
+    /// @return It; nullopt when none was refused.
+    [[nodiscard]] constexpr std::optional<Refusal> memory() const noexcept
+    {
+        return read<Refusal>(Field::Memory);
+    }
+
+    /// The first refused table.grow's reason.
+    /// @return It; nullopt when none was refused.
+    [[nodiscard]] constexpr std::optional<Refusal> table() const noexcept
+    {
+        return read<Refusal>(Field::Table);
+    }
+
+    /// The clamp of the scope's first shared memory created with a maximum below its declared one (D4).
+    /// @return Budget or Reservable; nullopt when none was clamped.
+    [[nodiscard]] constexpr std::optional<MaximumClamp> sharedMaximum() const noexcept
+    {
+        return read<MaximumClamp>(Field::SharedMaximum);
+    }
+
+    /// Records a refused memory.grow, unless one is recorded already: the first refusal stands.
+    /// @param refusal Why it was refused.
+    constexpr void recordMemory(Refusal refusal) noexcept
+    {
+        recordFirst(Field::Memory, byteOf<Refusal>(Field::Memory, refusal));
+    }
+
+    /// Records a refused table.grow, unless one is recorded already: the first refusal stands.
+    /// @param refusal Why it was refused.
+    constexpr void recordTable(Refusal refusal) noexcept
+    {
+        recordFirst(Field::Table, byteOf<Refusal>(Field::Table, refusal));
+    }
+
+    /// Records a shared memory's clamped maximum, unless one is recorded already: the first clamp stands.
+    /// @param clamp What clamped it; MaximumClamp::None records nothing.
+    constexpr void recordSharedMaximum(MaximumClamp clamp) noexcept
+    {
+        recordFirst(Field::SharedMaximum, byteOf<MaximumClamp>(Field::SharedMaximum, clamp));
+    }
+
+    /// Equal when both name the same refusals and clamp.
+    bool operator==(GrowthRecord const&) const = default;
+
+  private:
+    uint32_t _word = 0; ///< The fields, a byte each, at shiftOf() their Field.
+};
+
+static_assert(std::is_trivially_copyable_v<GrowthRecord> && sizeof(GrowthRecord) == sizeof(uint32_t),
+              "a GrowthRecord is copied as one word");
+static_assert(std::to_underlying(LastRefusal) < std::numeric_limits<uint8_t>::max()
+                  && std::to_underlying(LastMaximumClamp) < std::numeric_limits<uint8_t>::max(),
+              "every Refusal and MaximumClamp, plus one, fits a GrowthRecord's byte");
+
 /// What one instantiation will claim of the store's limits beyond the instance itself: its defined
-/// (not imported) memories and tables, their declared minimum sizes, the types it interns anew and
-/// its tags.
+/// (not imported) memories and tables, their declared minimum sizes, the types it interns anew, its tags
+/// and its functions.
 struct InstanceDemand
 {
     std::size_t memories = 0;   ///< The memories it defines.
@@ -354,9 +593,10 @@ struct InstanceDemand
     uint64_t tableElements = 0; ///< Their minimum elements together, saturated at 2^64 - 1.
     uint64_t typeUnits = 0;     ///< The type units of the types the store does not hold yet.
     std::size_t tags = 0;       ///< The tags it defines.
+    std::size_t functions = 0;  ///< The functions it defines.
 };
 
-/// Why the store did not allocate a memory or a table: a limit it caps, or another refusal.
+/// Why the store did not allocate a memory, a table or a function: a limit it caps, or another refusal.
 using AllocationError = std::variant<LimitExceeded, AllocationFailure>;
 
 } // namespace isoline::runtime
