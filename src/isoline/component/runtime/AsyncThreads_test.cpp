@@ -608,3 +608,78 @@ TEST_CASE("AsyncThreads.suspendedWaitKeepsItsExceptionRoots")
     REQUIRE(held->has_value());
     CHECK(**held == 312);
 }
+
+namespace
+{
+
+/// A component whose core module has an unshared memory 0 and a shared memory 1 (C2): `waitThenRead` waits on
+/// memory 1's word 0, then answers memory 0's words at 0 and at 70000 added; `growAndNotify` grows memory 0
+/// from one page to 64, which moves a heap memory, writes 1 and 41 there, and wakes one waiter on memory 1.
+[[nodiscard]] std::vector<std::byte> growingMemoryComponent()
+{
+    auto builder = ComponentBuilder {};
+    auto const module = builder.coreModule(isoline::component::runtime::testing::coreModule(R"((module
+      (memory $plain 1 100)
+      (memory $shared 1 1 shared)
+      (func (export "waitThenRead") (result i32)
+        (drop (memory.atomic.wait32 $shared (i32.const 0) (i32.const 0) (i64.const -1)))
+        (i32.add (i32.load $plain (i32.const 0)) (i32.load $plain (i32.const 70000))))
+      (func (export "growAndNotify") (result i32)
+        (drop (memory.grow $plain (i32.const 63)))
+        (i32.store $plain (i32.const 0) (i32.const 1))
+        (i32.store $plain (i32.const 70000) (i32.const 41))
+        (memory.atomic.notify $shared (i32.const 0) (i32.const 1)))))"));
+    auto const instance = builder.coreInstantiate(module, {});
+    auto const resultType =
+        isoline::component::runtime::testing::functionType(builder, {}, PrimitiveValueType::U32);
+    std::ignore = builder.exportItem(
+        "wait-then-read",
+        Sort::Func,
+        builder.canonLift(builder.aliasCoreExport(instance, "waitThenRead", CoreSort::Func), {}, resultType));
+    std::ignore = builder.exportItem(
+        "grow-and-notify",
+        Sort::Func,
+        builder.canonLift(
+            builder.aliasCoreExport(instance, "growAndNotify", CoreSort::Func), {}, resultType));
+    return builder.build();
+}
+
+} // namespace
+
+TEST_CASE("AsyncThreads.suspendedWaitSeesMemoryZeroGrown")
+{
+    // Another component thread of the store grows memory 0 while a wait on memory 1 is suspended, which moves
+    // a heap memory: the waiting thread reads memory 0 where it is now, with its new length, in every engine.
+    auto const engine = GENERATE(from_range(isoline::component::runtime::testing::enginesWithCompiled()));
+    CAPTURE(engine);
+    auto harness =
+        Harness { growingMemoryComponent(), HarnessOptions { .engine = engine, .threads = CoreThreads::On } };
+    auto& store = *harness.store;
+    auto const instance = harness.instance();
+    auto const& wait =
+        isoline::component::runtime::testing::liftedExport(store, instance, "wait-then-read").core;
+    auto const& grow =
+        isoline::component::runtime::testing::liftedExport(store, instance, "grow-and-notify").core;
+    auto& task = store.resources().tasks().begin(0, TaskExclusivity::Exclusive);
+    auto read = CoreResult {};
+    auto notified = CoreResult {};
+    auto waiting = store.scheduler().createThread(task, coreCaller(store, wait, {}, read));
+    auto growing = store.scheduler().createThread(task, coreCaller(store, grow, {}, notified));
+    REQUIRE(waiting.has_value());
+    REQUIRE(growing.has_value());
+    {
+        auto const active = ActiveCall { store };
+        auto const scope = store.coreStore().openInvocation();
+        REQUIRE(store.scheduler().resume(waiting->get()));
+        CHECK_FALSE(read.has_value());
+        REQUIRE(store.scheduler().resume(growing->get()));
+        CHECK(store.scheduler().tick() == TickOutcome::Ran);
+    }
+    store.resources().tasks().end(task.id());
+    REQUIRE(notified.has_value());
+    REQUIRE(notified->has_value());
+    CHECK(**notified == 1);
+    REQUIRE(read.has_value());
+    REQUIRE(read->has_value());
+    CHECK(**read == 42);
+}

@@ -217,7 +217,7 @@ call: the compiled engine's wait stubs settle and keep their stack's state only 
 (`Settles::WhenObservedOrSuspends`, `StackSwitch::WhenSuspends`), so every other store's wait keeps its fast
 path. A wait is also a safepoint, as a call is: another fiber's exception sweep meanwhile reads the waiting
 frames' exnrefs at the wait (the interpreter's site there, the compiled wait's stack map and recorded exit
-frame).
+frame), and the interpreter reads memory 0 again after it, which another fiber's `memory.grow` may have moved.
 
 **The wait environment** (`StoreOptions::waitEnvironment`) is what a store parks through and the clock its
 deadlines are measured on, injected as one so the two cannot be mismatched. By default the store makes its

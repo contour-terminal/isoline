@@ -209,7 +209,7 @@ struct AtomicWaitRequest
 /// Runs a checked and polled wait (@p request) through the store, out of line, from the current frame, whose
 /// wait operation is at the pc: its frame stands at the wait's site meanwhile, so that a sweep another fiber
 /// of the store runs while the wait suspends this one reads it there, as across a host call; the countdown is
-/// the store's again meanwhile.
+/// the store's again meanwhile; and memory 0 is read into the registers again where a memory grew meanwhile.
 /// Writes the wait's result code to slot @p resultSlot; the pc stays at the operation.
 /// @param state The registers.
 /// @param resultSlot The slot of the result.

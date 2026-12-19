@@ -757,8 +757,9 @@ class Invocation final: public runtime::IExceptionRoots
     [[nodiscard]] Flow waitFrom(State& state, uint32_t resultSlot, AtomicWaitRequest const& request) noexcept
     {
         // A wait under WaitPolicy::Suspend may suspend this fiber while other fibers of the store run guest
-        // code: they count the store's steps, so the countdown is the store's again meanwhile; and a sweep one
-        // of them runs reads this frame at the wait's site, as across a host call (callHostFrom()).
+        // code: they count the store's steps, so the countdown is the store's again meanwhile; a sweep one of
+        // them runs reads this frame at the wait's site; and a memory.grow of theirs may move memory 0. As
+        // across a host call (callHostFrom()).
         _newestSite = NewestFrameSite { .at = NewestFrameAt::Site,
                                         .offset = static_cast<std::size_t>(state.pc - _context.code) };
         _context.gate.commit(state.stepsLeft);
@@ -767,6 +768,7 @@ class Invocation final: public runtime::IExceptionRoots
         state.stepsLeft = _context.gate.reload();
         if (!outcome) [[unlikely]]
             return leaveTrapped(_context, state.stepsLeft, outcome.error());
+        refreshMemory0(state);
         state.fp[resultSlot] = runtime::WaitOutcomeTable[std::to_underlying(*outcome)].resultCode;
         return Flow::Continue;
     }
