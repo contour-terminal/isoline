@@ -65,8 +65,8 @@ struct ParticipantNameRow
     std::optional<ParticipantName> peer;
     /// Its participants in a lane.
     std::vector<differential::Participant> (*make)(differential::Lane);
-    /// Whether it runs GC bodies, which a row of feature set gc needs of every participant: the fast
-    /// interpreter's row flips with P20 Task 17, the compiled engine's with P20b.
+    /// Whether it runs GC bodies, which a row of feature set gc needs of every participant: the reference's
+    /// and the fast interpreter's (P20 Task 17) do; the compiled engine's rows flip with P20b.
     GarbageCollectionSupport garbageCollection = GarbageCollectionSupport::Defers;
 };
 
@@ -112,7 +112,7 @@ inline constexpr auto ParticipantNames = std::to_array<ParticipantNameRow>({
       .need = ParticipantNeed::Nothing,
       .peer = std::nullopt,
       .make = &interpreterParticipants,
-      .garbageCollection = GarbageCollectionSupport::Defers },
+      .garbageCollection = GarbageCollectionSupport::Runs },
     { .name = ParticipantName::CompiledExplicit,
       .spelling = "compiled-explicit",
       .need = ParticipantNeed::CompiledCode,

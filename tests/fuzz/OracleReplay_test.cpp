@@ -9,15 +9,20 @@
 #include <cstdint>
 #include <filesystem>
 #include <format>
+#include <iterator>
 #include <print>
 #include <random>
 #include <ranges>
 #include <utility>
 #include <vector>
 
+#include "FuzzRowOptions.hpp"
+#include "FuzzTargets.hpp"
 #include "ModuleGenerator.hpp"
 #include "Seeds.hpp"
 #include <Corpus.hpp>
+#include <DifferentialRunner.hpp>
+#include <Observation.hpp>
 #include <ProcessRunner.hpp>
 #include <WasmtimeOracle.hpp>
 #include <isoline/execution/testing/EnvironmentNumber.hpp>
@@ -80,9 +85,37 @@ TEST_CASE("GeneratedOracle.agreesWithWasmtime", "[differential]")
     CHECK(verdicts[std::to_underlying(OracleVerdict::Agrees)] >= modules.size() / 2);
 }
 
-// The reference × Wasmtime lane of GC modules (P20 Task 14): the generator's GeneratorMode::GarbageCollection
-// modules, each eligible export called once on a fresh reference instance and on Wasmtime, results (an i32
+namespace
+{
+
+/// A GC fuzz lane's selection: every participant whose row runs GC and runs here (fuzz::ParticipantNames),
+/// in every active lane, with @p collector (Stress: the stress lane).
+isoline::fuzz::DifferentialSelection gcLaneSelection(ParticipantCollector collector)
+{
+    using namespace isoline::fuzz;
+    auto const host = thisParticipantHost(EngineSet::Explicit);
+    auto options = FuzzRowOptions { .participants = {},
+                                    .lanes = LaneSelection::Active,
+                                    .features = FeatureSetName::GarbageCollection,
+                                    .collector = collector };
+    for (auto const& row: ParticipantNames)
+    {
+        auto alone = options;
+        alone.participants = { row.name };
+        if (checkParticipants(alone, host))
+            options.participants.push_back(row.name);
+    }
+    return selectionFor(options, EngineSet::Explicit);
+}
+
+} // namespace
+
+// The GC lanes (P20 Tasks 14 and 17) over the generator's GeneratorMode::GarbageCollection modules. Against
+// Wasmtime: each eligible export called once on a fresh reference instance and on Wasmtime, results (an i32
 // that folds every value the GC statements read, or a reference's hierarchy and nullness) and traps compared.
+// Against the reference: the fuzz lane of every participant that runs GC (the fast interpreter on every
+// dispatch), on the copying collector and on the stress lane, in every active lane, from the same entropy and
+// seed.
 // Label oracle-nightly, as GeneratedOracle.agreesWithWasmtime. ISOLINE_FUZZ_ORACLE_MODULES modules (200 by
 // default), or with ISOLINE_FUZZ_ORACLE_SECONDS a smoke run of that long from seed ISOLINE_FUZZ_ORACLE_FIRST.
 TEST_CASE("GeneratedOracle.gcAgreesWithWasmtime", "[differential]")
@@ -108,6 +141,9 @@ TEST_CASE("GeneratedOracle.gcAgreesWithWasmtime", "[differential]")
     auto verdicts = std::array<uint64_t, OracleVerdictCount> {};
     auto faults = uint64_t { 0 };
     auto modules = uint64_t { 0 };
+    auto const lanes = std::to_array(
+        { gcLaneSelection(ParticipantCollector::Copying), gcLaneSelection(ParticipantCollector::Stress) });
+    auto laneVerdicts = std::array<uint64_t, std::to_underlying(Verdict::Finding) + 1> {};
     for (auto index = uint64_t { first }; !isDone(index - first); ++index)
     {
         // 2 KiB of entropy per module, from a generator seeded by its index.
@@ -118,6 +154,21 @@ TEST_CASE("GeneratedOracle.gcAgreesWithWasmtime", "[differential]")
         auto const module = isoline::fuzz::generateModule(
             entropy, isoline::fuzz::GeneratorLimits {}, isoline::fuzz::GeneratorMode::GarbageCollection);
         ++modules;
+        auto input = std::vector<std::byte>(isoline::fuzz::ArgumentSeedBytes);
+        std::ranges::copy(seedBytes(index), input.begin());
+        std::ranges::copy(entropy, std::back_inserter(input));
+        for (auto const& lane: lanes)
+        {
+            auto const compared = isoline::fuzz::runDifferential(input, lane);
+            ++laneVerdicts[std::to_underlying(verdictOf(compared))];
+            if (!compared)
+                UNSCOPED_INFO(std::format("seed {}: {} differs in {}: expected {}, actual {}",
+                                          index,
+                                          compared.error().participant,
+                                          compared.error().field,
+                                          compared.error().expected,
+                                          compared.error().actual));
+        }
         for (auto const& comparison: compareWithOracle(oracle, module, seedBytes(index)))
         {
             ++verdicts[std::to_underlying(comparison.verdict)];
@@ -141,6 +192,14 @@ TEST_CASE("GeneratedOracle.gcAgreesWithWasmtime", "[differential]")
                  verdicts[std::to_underlying(OracleVerdict::Disagrees)],
                  verdicts[std::to_underlying(OracleVerdict::NotCompared)],
                  faults);
+    std::println("GC lanes ({} and {} participants): {} runs agree, {} inconclusive, {} findings",
+                 lanes[0].participants(Lane::Deterministic).size(),
+                 lanes[1].participants(Lane::Deterministic).size(),
+                 laneVerdicts[std::to_underlying(Verdict::Agree)],
+                 laneVerdicts[std::to_underlying(Verdict::Inconclusive)],
+                 laneVerdicts[std::to_underlying(Verdict::Finding)]);
+    CHECK(laneVerdicts[std::to_underlying(Verdict::Finding)] == 0);
+    CHECK(laneVerdicts[std::to_underlying(Verdict::Inconclusive)] == 0);
     CHECK(verdicts[std::to_underlying(OracleVerdict::Disagrees)] == 0);
     CHECK(faults == 0);
     CHECK(verdicts[std::to_underlying(OracleVerdict::Agrees)] >= modules / 2);

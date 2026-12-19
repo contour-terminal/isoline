@@ -690,9 +690,9 @@ other function:
   pinned before GC builds the module it did.
 
 A lane opts into GC by feature set `gc` (`-isoline_features=gc`). Only participants whose
-`ParticipantNameRow::garbageCollection` is `Runs` may take part: today only the reference does. The fast
-interpreter's row flips with P20 Task 17, and the compiled engine's with P20b. `every` is refused, and so is a
-participant that defers GC.
+`ParticipantNameRow::garbageCollection` is `Runs` may take part: the reference and the fast interpreter on every
+dispatch (P20 Task 17). The compiled engine's rows flip with P20b. `every` is refused, and so is a participant that
+defers GC.
 
 What a GC reference shows (`tests/differential/ObservedReference.hpp`) is never its offset. Each struct and array
 that a result, a global, a table, or an exception payload refers to is observed once (`Observation::references`):
@@ -706,7 +706,8 @@ is, then every participant again under `StressCollector`, which collects and mov
 traps and steps must be equal (D5). The collector-dependent fields (`CollectorDependence::Dependent`: `gcLiveBytes`,
 `collections`, `collectionPolls`, and the live `exceptions`, whose garbage a collection sweeps) are not compared
 across collectors. Exceptions are named by content (`ExceptionNaming::ByContent`), as the arena reuses its slots at
-other times.
+other times. An interrupted call's planned poll (`InterruptionPlan`) does not count the collection polls, so the
+interrupt lands at the same point on either collector.
 
 **The reference × Wasmtime lane** is `GeneratedOracle.gcAgreesWithWasmtime` (ctest `isoline_fuzz_oracle_gc`, label
 `oracle-nightly`), which needs `ISOLINE_WASMTIME`. It runs `ISOLINE_FUZZ_ORACLE_MODULES` modules (200 by default),
@@ -716,8 +717,11 @@ reference is null (`<anyref>`, `<null externref>`), so the lane compares only th
 through the i32 that a function folds. Traps are mapped by `TrapMappingRows`: `cast failure`,
 `out of bounds array access`, and the null struct and array references. Isoline's own limits are never compared,
 `AllocationLimitExceeded` among them, and neither is Wasmtime's `GC heap out of memory` (a `WasmtimeLimitRows` row),
-because the two heaps differ. `ModuleGenerator.gcModulesValidate` checks 10^4 modules, and with
-`ISOLINE_WASM_TOOLS` set it also runs `wasm-tools validate` on each.
+because the two heaps differ. The same case runs every module's entropy and seed through the fuzz lanes of every
+participant that runs GC (`fuzz::runDifferential()`, the fast interpreter on every dispatch against the reference),
+on the copying collector and on the stress lane, in every active lane; a finding or an inconclusive run fails it
+(`Differential.interpreterJoinsGcLanes` is its unit twin). `ModuleGenerator.gcModulesValidate` checks 10^4
+modules, and with `ISOLINE_WASM_TOOLS` set it also runs `wasm-tools validate` on each.
 
 ## Guard pages
 

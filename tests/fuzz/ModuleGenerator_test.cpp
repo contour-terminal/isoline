@@ -3,6 +3,7 @@
 #include <core/Utils.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <array>
@@ -17,6 +18,7 @@
 #include <memory>
 #include <memory_resource>
 #include <optional>
+#include <random>
 #include <ranges>
 #include <set>
 #include <span>
@@ -1694,6 +1696,31 @@ TEST_CASE("Differential.stressLaneEqualsPlain")
     CHECK(objects > 0);
 }
 
+TEST_CASE("Differential.stressLaneInterruptsAtTheSamePoll")
+{
+    // The P20 Task 17 smoke's findings: the interrupted call of a stress-lane run is interrupted at the same
+    // poll on either collector, as the plan counts the polls a collection takes (PollSite::Collection, which
+    // the stress collector takes more of) apart. Each input is the smoke's: its seed, then 2 KiB of
+    // entropy from a generator seeded by it.
+    auto const options = fuzz::parseFuzzRowOptions(std::to_array<std::string_view>(
+        { "-isoline_participants=reference", "-isoline_features=gc", "-isoline_collector=stress" }));
+    REQUIRE(options.has_value());
+    auto const selection = fuzz::selectionFor(*options, differential::EngineSet::Explicit);
+    auto const seed = GENERATE(uint64_t { 1'164 }, uint64_t { 2'001 }, uint64_t { 2'405 });
+    CAPTURE(seed);
+    auto input = std::vector<std::byte>(fuzz::ArgumentSeedBytes);
+    std::ranges::copy(differential::seedBytes(seed), input.begin());
+    auto bits = std::mt19937_64 { seed };
+    for ([[maybe_unused]] auto const index: std::views::iota(0, 2'048))
+        input.push_back(static_cast<std::byte>(bits() & 0xFFU));
+    auto const verdict = fuzz::runDifferential(input, selection);
+    if (!verdict)
+        UNSCOPED_INFO(verdict.error().participant << " differs in " << verdict.error().field << ": expected "
+                                                  << verdict.error().expected << ", actual "
+                                                  << verdict.error().actual);
+    CHECK(verdict == differential::Verdict::Agree);
+}
+
 TEST_CASE("Differential.stressLaneOfARow")
 {
     // A fuzz-table row's flags select the stress lane: -isoline_collector=stress on feature set gc.
@@ -1708,12 +1735,57 @@ TEST_CASE("Differential.stressLaneOfARow")
     CHECK(participants[0].collector == differential::ParticipantCollector::Copying);
     CHECK(participants[1].collector == differential::ParticipantCollector::Stress);
     CHECK(participants[1].name == "reference.stress");
-    // An engine that defers GC is refused for a gc row, and so is every engine.
-    auto const interpreter = fuzz::parseFuzzRowOptions(std::to_array<std::string_view>(
-        { "-isoline_participants=reference,interpreter", "-isoline_features=gc" }));
-    REQUIRE(interpreter.has_value());
+    // An engine that defers GC (the compiled engine, until P20b) is refused for a gc row, on any host.
+    auto const compiled = fuzz::parseFuzzRowOptions(std::to_array<std::string_view>(
+        { "-isoline_participants=reference,compiled-explicit", "-isoline_features=gc" }));
+    REQUIRE(compiled.has_value());
     auto const refused =
-        fuzz::checkParticipants(*interpreter, fuzz::thisParticipantHost(differential::EngineSet::Explicit));
+        fuzz::checkParticipants(*compiled, fuzz::thisParticipantHost(differential::EngineSet::Explicit));
     REQUIRE_FALSE(refused.has_value());
     CHECK(refused.error().kind == fuzz::FuzzRowOptionsErrorKind::GarbageCollectionDeferred);
+}
+
+TEST_CASE("Differential.interpreterJoinsGcLanes")
+{
+    // P20 Task 17: the fast interpreter runs GC, so a gc row may name it, on either collector; on the stress
+    // lane every dispatch runs under the stress collector. The row's runs over GC modules agree with the
+    // reference in every active lane.
+    auto const collector = GENERATE(std::string_view { "copying" }, std::string_view { "stress" });
+    CAPTURE(collector);
+    auto const collectorFlag = std::format("-isoline_collector={}", collector);
+    auto const options = fuzz::parseFuzzRowOptions(std::to_array<std::string_view>(
+        { "-isoline_participants=reference,interpreter", "-isoline_features=gc", collectorFlag }));
+    REQUIRE(options.has_value());
+    REQUIRE(fuzz::checkParticipants(*options, fuzz::thisParticipantHost(differential::EngineSet::Explicit))
+                .has_value());
+    auto const selection = fuzz::selectionFor(*options, differential::EngineSet::Explicit);
+    auto const participants = selection.participants(differential::Lane::Deterministic);
+    auto const dispatches = interpreter::availableDispatches().size();
+    auto const stressed = options->collector == differential::ParticipantCollector::Stress;
+    // The reference and each dispatch; on the stress lane, the reference first, then each under the stress
+    // collector.
+    CHECK(participants.size() == (stressed ? 2 : 1) + dispatches);
+    auto const stressedInterpreters = std::ranges::count_if(participants, [](auto const& participant) {
+        return participant.collector == differential::ParticipantCollector::Stress
+               && std::string_view { participant.name }.starts_with("interpreter.");
+    });
+    CHECK(static_cast<std::size_t>(stressedInterpreters) == (stressed ? dispatches : 0));
+
+    constexpr auto Seeds = uint32_t { 40 };
+    auto agreed = uint32_t { 0 };
+    for (auto const index: std::views::iota(uint32_t { 3 }, Seeds + 3))
+    {
+        auto input = std::vector<std::byte>(fuzz::ArgumentSeedBytes);
+        std::ranges::copy(differential::seedBytes(index), input.begin());
+        std::ranges::copy(entropyOf(index), std::back_inserter(input));
+        auto const verdict = fuzz::runDifferential(input, selection);
+        if (!verdict)
+            UNSCOPED_INFO("entropy " << index << ": " << verdict.error().participant << " differs in "
+                                     << verdict.error().field << ": expected " << verdict.error().expected
+                                     << ", actual " << verdict.error().actual);
+        CHECK(verdict.has_value());
+        agreed += verdict == differential::Verdict::Agree ? 1 : 0;
+    }
+    // Not vacuous: a run the interpreter refused would be Inconclusive.
+    CHECK(agreed == Seeds);
 }
