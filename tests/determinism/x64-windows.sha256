@@ -10,7 +10,7 @@ be3ae29585dd22f7ab41015fc9303c14d48679d4f00eebb23dad83f77f9698b0  compact-import
 061c2102a64ffbc254883adf5b3067c6b2f448045fb971339e0c9e10dbc1a378  compact-imports/core/compact-import-section/imports-compact/imports-compact.16.wasm
 4038c09a6df1f0c17236ee799cbe09eda4860d521a2d98e45bcfa2e5747a6a4c  compact-imports/core/compact-import-section/imports-compact/imports-compact.17.wasm
 f3ec991c7bf0d792d081294b2e9fc17f19712b5c14fae44f7d0a2d4fe03237bc  compact-imports/core/compact-import-section/imports-compact/imports-compact.19.wasm
-f499fcc41d16c9d684eaefdfc2a986de8544fcef7781551198c094f233ef4b45  compact-imports/core/compact-import-section/imports-compact/imports-compact.2.wasm
+7817ee36017dc54fb842f0b7b25726dad525745ae86e402d82019c3ec08dd66c  compact-imports/core/compact-import-section/imports-compact/imports-compact.2.wasm
 559b62bd04c73f4860f8c97c89113952011dbbbe36a5f9450f41f90e93b452b0  compact-imports/core/compact-import-section/imports-compact/imports-compact.20.wasm
 b019a54d593e8f0866b78a6c0987ee284f68d9af1ce57f7b93eaaaa037e550f5  compact-imports/core/compact-import-section/imports-compact/imports-compact.25.wasm
 1eaf144462f81e916af70ae0ff455aaea0790a2b8e1ceab32d6a6a9a1096af97  compact-imports/core/compact-import-section/imports-compact/imports-compact.27.wasm
@@ -1183,7 +1183,7 @@ c769b2a458e8048672f7e3bb2886e0f46a5448d027241737028553b5a46a2d86  wasm3/core/int
 5a25f2c4e6f6c8f4ffc2f94f24be26b144323338afee3f38305fe6c04ef050b6  wasm3/core/int_exprs/int_exprs.87.wasm
 978982072dd2a44a7fb7b93bc04c3fcf252192f626f8ccb77d6180a3b593b873  wasm3/core/int_exprs/int_exprs.96.wasm
 e61e4ef43ec196377f54274611d378be494d7dfd3ad22d862abee8a91f080545  wasm3/core/int_literals/int_literals.0.wasm
-59f28bd0ac7ec34d2cb76d5b13f54407d0e9810daddc80f381ce98d24db2fea1  wasm3/core/labels/labels.0.wasm
+b2e31566e716b89ced38dc29aab5e016cf3b961e60bfc3370d6cd397fb252a4f  wasm3/core/labels/labels.0.wasm
 e725165b37907b1d186f39923b977f3ac89ee4a51943db265728c3e8166d3b60  wasm3/core/left-to-right/left-to-right.0.wasm
 878b02a65fa3f1b7f8ec4496facb287ffd4f632af8b827bc38315b2abef04f2f  wasm3/core/linking/linking.0.wasm
 0eb96f2fe5efcc1d8d3a445e44eebf00067c579ac4d2a5cce68d148cc01eccc4  wasm3/core/linking/linking.10.wasm

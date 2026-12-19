@@ -501,6 +501,17 @@ std::vector<Example> examples()
             .module =
                 moduleOf(type, type, code({ localGet(0), localGet(1), shift, { shl }, { add }, { 0x1A } })),
             .options = {} });
+    // An add of a constant to an add of one use: one lea of both registers and the constant (AddOfAddConst),
+    // in both widths.
+    for (auto const& [type, constant, add]: std::to_array<std::tuple<ValueType, Bytes, uint8_t>>({
+             { i32, i32Const(12345), 0x6A },
+             { isoline::binary::I64, i64Const(12345), 0x7C },
+         }))
+        result.push_back(Example {
+            .name = "an add of a constant to an add",
+            .module = moduleOf(
+                type, type, code({ localGet(0), localGet(1), { add }, constant, { add }, { 0x1A } })),
+            .options = {} });
     // An and of a not of one use: andn (AndOfNot, BMI1), in both widths.
     for (auto const& [type, ones, xorOpcode, andOpcode]:
          std::to_array<std::tuple<ValueType, Bytes, uint8_t, uint8_t>>({
@@ -1432,6 +1443,65 @@ TEST_CASE("Selector.andsOfANotTakeAndnWithBmi1")
         CHECK(std::ranges::count(baseline, andn) == 0);
         CHECK(std::ranges::count(bmi1, andn) == row.andns);
         CHECK(xors(bmi1) == xors(baseline) - row.andns);
+    }
+}
+
+TEST_CASE("Selector.anAddOfAConstantToAnAddIsOneLea")
+{
+    // (a + b) + c, the inner add of one use, in the block, and c a constant a displacement holds, is one lea
+    // of both registers and c: micro-memory's index update, index × C + sum + 12345, made two dependent lea
+    // on its loop's chain where Cranelift makes one (#42). An inner add of a second use, or a constant past
+    // 32 bits, stays two.
+    auto const i32 = isoline::binary::I32;
+    auto const i64 = isoline::binary::I64;
+    struct Row
+    {
+        std::string_view name;
+        ValueType type;
+        Bytes body;           ///< Its instructions, the result dropped.
+        std::ptrdiff_t fused; ///< How many adds take both registers and the constant in one lea.
+        std::ptrdiff_t leas;  ///< How many lea it makes.
+    };
+    auto const rows = std::to_array<Row>({
+        { "i32: (a + b) + 12345",
+          i32,
+          code({ localGet(0), localGet(1), { 0x6A }, i32Const(12345), { 0x6A }, { 0x1A } }),
+          1,
+          1 },
+        { "i64: (a + b) + 12345",
+          i64,
+          code({ localGet(0), localGet(1), { 0x7C }, i64Const(12345), { 0x7C }, { 0x1A } }),
+          1,
+          1 },
+        { "i32: (a + b) + 12345, the sum used again",
+          i32,
+          code({ localGet(0),
+                 localGet(1),
+                 { 0x6A },
+                 { 0x22, 0x01 },
+                 i32Const(12345),
+                 { 0x6A },
+                 localGet(1),
+                 { 0x6A },
+                 { 0x1A } }),
+          0,
+          3 },
+        { "i64: (a + b) + 2^40, a constant past 32 bits",
+          i64,
+          code({ localGet(0), localGet(1), { 0x7C }, i64Const(int64_t { 1 } << 40), { 0x7C }, { 0x1A } }),
+          0,
+          2 },
+    });
+    for (auto const& row: rows)
+    {
+        INFO(row.name);
+        auto const selected = selectOf(moduleOf(row.type, row.type, row.body));
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        auto const fusedRow = row.type == i32 ? SelectionRowId::I32AddOfAdd : SelectionRowId::I64AddOfAdd;
+        CHECK(std::cmp_equal(selected->statistics.hitsOf(fusedRow), row.fused));
+        auto const lea = row.type == i32 ? std::string_view { "Lea32RM" } : std::string_view { "Lea64RM" };
+        CHECK(std::ranges::count(names, lea) == row.leas);
     }
 }
 
