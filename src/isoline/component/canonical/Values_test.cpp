@@ -1687,6 +1687,72 @@ TEST_CASE("Values.handleNodeStaysTwentyFourBytes")
     CHECK(values.root(0).resource().rep == 0x1'0000'0002);
 }
 
+TEST_CASE("Values.copyWithoutRoomChargesNothing")
+{
+    // A copy charges its nodes, bytes, ranges and roots in turn: whichever the budget has no room for, the
+    // copy is refused and what it charged before is given back.
+    auto types = Types {};
+    auto const string = types.arena().primitive(ValueKind::String);
+    auto const values = build(types, { string, string }, [](ValueBuilder& builder) {
+        builder.string("a string of the pool").string("and one more");
+    });
+    auto const needed = [&] {
+        auto const ample = budgetOf();
+        auto const copy = values.copyTo(ample);
+        REQUIRE(copy.has_value());
+        for (auto const root: { std::size_t { 0 }, std::size_t { 1 } })
+            CHECK(toText(types.arena(), copy->root(root)) == toText(types.arena(), values.root(root)));
+        return ample->live();
+    }();
+    for (auto const limit: std::views::iota(uint64_t { 0 }, needed))
+    {
+        auto const budget = budgetOf(limit);
+        CHECK_FALSE(values.copyTo(budget).has_value());
+        CHECK(budget->live() == 0);
+    }
+    CHECK(values.copyTo(budgetOf(needed)).has_value());
+}
+
+TEST_CASE("Values.textOfBytesThatAreNoTextEndsThere")
+{
+    // A string is quoted up to its first bytes that are no text.
+    auto types = Types {};
+    auto const roots = std::vector { types.arena().primitive(ValueKind::String) };
+    auto builder = ValueBuilder { types.arena(), roots, budgetOf() };
+    auto const bytes = builder.encodedString(isoline::component::canonical::StringEncoding::Utf8, 3);
+    REQUIRE(bytes.size() == 3);
+    bytes[0] = std::byte { 'a' };
+    bytes[1] = std::byte { 0xFF };
+    bytes[2] = std::byte { 'b' };
+    auto const values = builder.finish();
+    REQUIRE(values.has_value());
+    CHECK(toText(types.arena(), values->root(0)) == "(str.const \"a\")");
+}
+
+TEST_CASE("Values.endWithoutRoomIsRefused")
+{
+    auto types = Types {};
+    auto const stream = types.wrap(ValueKind::Stream, { types.arena().primitive(ValueKind::U8) });
+    auto const roots = std::vector { stream };
+    // Refused for the root's index or for the end's node, whichever the budget ends at.
+    auto refusals = 0;
+    for (auto const limit: std::views::iota(uint64_t { 0 }, uint64_t { 4096 }))
+    {
+        auto const budget = budgetOf(limit);
+        auto const built = [&] {
+            auto builder = ValueBuilder { types.arena(), roots, budget };
+            builder.endValue({ .slot = 1, .generation = 1 });
+            return builder.finish();
+        }();
+        if (built)
+            break;
+        ++refusals;
+        CHECK(built.error().code == isoline::component::canonical::ValueErrorCode::Budget);
+        CHECK(budget->live() == 0);
+    }
+    CHECK(refusals > 1);
+}
+
 TEST_CASE("Values.streamAndFutureEnds")
 {
     // A stream's and a future's value is its end's place in the store's table, the generation included: two
