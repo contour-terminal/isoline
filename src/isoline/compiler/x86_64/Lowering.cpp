@@ -371,7 +371,7 @@ void Writer::noteWrites(std::span<MachineOperand const> operands, std::span<Oper
         // A value's register is written by its defining row alone; should another write it whole, it no
         // longer holds what zeroThroughout() recorded.
         if (auto const at = std::to_underlying(written); !zeroExtends && at < _zeroThroughout.size())
-            _zeroThroughout[at] = HighHalf::Unknown;
+            _zeroThroughout[at] = HighHalf::Unknown; // uncovered(value-written-once)
     }
 }
 
@@ -3796,7 +3796,9 @@ namespace
             // In xmm0, as System V returns a vector.
             auto const returned = std::get<PhysicalRegister>(host.results.locations[0]);
             if (target != returned)
+                // uncovered-begin(vector-result-in-xmm0)
                 assembler.emit(Mnemonic::MovapsRR, { operandOf(target), operandOf(returned) });
+            // uncovered-end(vector-result-in-xmm0)
             return;
         }
         assembler.emit(Mnemonic::MovqXR, { operandOf(target), gpr(Gpr::Rax) });

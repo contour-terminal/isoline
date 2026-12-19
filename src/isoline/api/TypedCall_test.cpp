@@ -92,6 +92,7 @@ using Result = std::expected<uint32_t, CallError>;
 
 constexpr auto Guest = std::string_view { R"((module
     (import "host" "f" (func $f (param i32) (result i32)))
+    (export "f" (func $f))
     (memory 1 1)
     (tag $t (export "t") (param i32))
     (func (export "id") (param i32) (result i32) (local.get 0))
@@ -108,6 +109,7 @@ constexpr auto Guest = std::string_view { R"((module
     (func (export "throw") (param i32) (result i32) (throw $t (local.get 0)))
     (func (export "host") (param i32) (result i32) (i32.add (call $f (local.get 0)) (call $f (local.get 0))))
     (func (export "nothing"))
+    (func (export "trap") (unreachable))
     (func (export "hold") (param i32) (result i32) (local $held exnref)
         (local.set $held (block $caught (result exnref)
             (try_table (catch_all_ref $caught) (throw $t (local.get 0))) (unreachable)))
@@ -122,6 +124,10 @@ constexpr auto Guest = std::string_view { R"((module
     (func (export "reference") (param externref) (result externref) (local.get 0)))
 )" };
 
+/// What a case changes of the engine's configuration past its row, limits and mode: its stack bounds, its
+/// native stack grant.
+using EngineAdjustment = std::function<void(isoline::api::EngineConfig&)>;
+
 /// A store of @p row's engine with Guest in it, whose host function runs what the case sets.
 class Subject
 {
@@ -129,7 +135,8 @@ class Subject
     explicit Subject(EngineRow const& row,
                      StoreLimits limits = {},
                      ExecutionMode mode = ExecutionMode::Production,
-                     isoline::api::IPollObserver* observer = nullptr):
+                     isoline::api::IPollObserver* observer = nullptr,
+                     EngineAdjustment const& adjust = {}):
         _engine { [&] {
             auto config = isoline::api::testing::contract::configOf(limits, row);
             config.mode = mode;
@@ -137,6 +144,8 @@ class Subject
                 rule && mode == ExecutionMode::Deterministic && row.engine == ExecutionEngine::Compiled)
                 config.nativeStackBytes =
                     isoline::api::requiredNativeStack(*rule, config.store, isoline::api::WideValues::Yes);
+            if (adjust)
+                adjust(config);
             return config;
         }() },
         _allocator { _engine.defaultMemoryAllocator() },
@@ -231,6 +240,55 @@ void inTheLane(std::function<void(EngineRow const&)> const& body)
     if (!row)
         SKIP("the compiled engine runs no code on this host");
     onSettledStack([&] { body(*row); });
+}
+
+/// What a case's stack bounds tell of the thread's own (execution::ThreadStackBounds): the rest is
+/// IStackBounds' defaults, as an embedder's bounds that override less give them.
+enum class Told : uint8_t
+{
+    LowestOnly,   ///< The lowest usable address alone: no answer is kept, so none settles.
+    AllButTheTop, ///< All but the stack's highest address and the thread key's slot.
+};
+
+/// The calling thread's stack bounds, of which only what @p Told says is told.
+class PartialStackBounds final: public isoline::api::IStackBounds
+{
+  public:
+    explicit PartialStackBounds(Told told) noexcept: _told { told } {}
+
+    [[nodiscard]] std::expected<std::uintptr_t, isoline::execution::StackBoundsError> lowestUsableAddress()
+        const noexcept override
+    {
+        return _thread.lowestUsableAddress();
+    }
+
+    [[nodiscard]] std::optional<uint64_t> threadKey() const noexcept override
+    {
+        return _told == Told::AllButTheTop ? _thread.threadKey() : std::nullopt;
+    }
+
+    [[nodiscard]] std::optional<uint64_t> answerKey() const noexcept override
+    {
+        return _told == Told::AllButTheTop ? _thread.answerKey() : std::nullopt;
+    }
+
+    [[nodiscard]] std::optional<std::uintptr_t> settle(std::uintptr_t address,
+                                                       std::uintptr_t lowest) const noexcept override
+    {
+        return _told == Told::AllButTheTop ? _thread.settle(address, lowest) : std::nullopt;
+    }
+
+  private:
+    isoline::execution::ThreadStackBounds _thread;
+    Told _told;
+};
+
+/// The adjustment that gives the engine PartialStackBounds of @p told.
+[[nodiscard]] EngineAdjustment boundsTelling(Told told)
+{
+    return [told](isoline::api::EngineConfig& config) {
+        config.stackBounds = std::make_shared<PartialStackBounds const>(told);
+    };
 }
 
 /// Calls @p typed once, which readies the lane, and requires it open. Inlined, as TypedCall::call() is, so
@@ -770,3 +828,134 @@ TEST_CASE("TypedCall.aReusedStackIsNotTheFinishedThreads")
     }
 }
 #endif
+
+TEST_CASE("TypedCall.aVoidCallThatTrapsLeavesTheStoreUsable")
+{
+    // A function of no result ends in the lane as one of a result does: a trap is abandoned, its trap the
+    // call's, and the lane stays open for the next call.
+    inTheLane([](EngineRow const& row) {
+        auto subject = Subject { row };
+        auto& store = subject.store();
+        auto const nothing = subject.instance().typed<void()>("nothing");
+        auto const trap = subject.instance().typed<void()>("trap");
+        REQUIRE(nothing.has_value());
+        REQUIRE(trap.has_value());
+        REQUIRE(nothing->call(store).has_value());
+        for ([[maybe_unused]] auto const round: std::views::iota(0, 2))
+        {
+            REQUIRE(subject.isLaneOpen());
+            auto const trapped = trap->call(store);
+            REQUIRE_FALSE(trapped.has_value());
+            auto const* const ended = std::get_if<Trap>(&trapped.error().detail);
+            REQUIRE(ended != nullptr);
+            CHECK(ended->code == TrapCode::Unreachable);
+        }
+        CHECK(nothing->call(store).has_value());
+        CHECK(subject.isLaneOpen());
+    });
+}
+
+TEST_CASE("TypedCall.aHostFunctionTakesTheCheckedPath")
+{
+    // The import, exported again: a host function has no typed entry, so its typed call is Store::call()'s
+    // every time, on every engine.
+    auto const row = GENERATE(from_range(engineRows()));
+    CAPTURE(row.name);
+    onSettledStack([&] {
+        auto subject = Subject { row };
+        auto& store = subject.store();
+        auto const typed = subject.typed("f");
+        CHECK(RuntimeAccess::typedTargetOf(store, *subject.instance().function("f")) == nullptr);
+        for (auto const argument: std::views::iota(uint32_t { 0 }, uint32_t { 3 }))
+            CHECK(typed.call(store, argument) == argument);
+    });
+}
+
+TEST_CASE("TypedCall.boundsThatKeepNoAnswerOpenNoLane")
+{
+    // Bounds that tell the stack's end but no key keep no answer, so the thread's stack never settles: every
+    // call is checked, and each gives what the checked call does.
+    inTheLane([](EngineRow const& row) {
+        auto subject =
+            Subject { row, {}, ExecutionMode::Production, nullptr, boundsTelling(Told::LowestOnly) };
+        auto const typed = subject.typed("sum");
+        for (auto const argument: std::views::iota(uint32_t { 0 }, uint32_t { 3 }))
+        {
+            CHECK(typed.call(subject.store(), argument) == subject.checked("sum", argument));
+            CHECK_FALSE(subject.isLaneOpen());
+        }
+    });
+}
+
+TEST_CASE("TypedCall.boundsWithoutAKeySlotAreAskedForTheKey")
+{
+    // Bounds that keep their answers but neither tell the stack's top nor keep the thread's key in a slot:
+    // the lane reaches up to the highest frame it saw, and asks the bounds for the key at each call. The
+    // POSIX bounds' shape: Windows' keep the key in the thread's own block, and under wine a lane over these
+    // bounds does not stay open across its calls.
+#ifdef _WIN32
+    SKIP("the POSIX stack bounds' shape");
+#endif
+    inTheLane([](EngineRow const& row) {
+        auto subject =
+            Subject { row, {}, ExecutionMode::Production, nullptr, boundsTelling(Told::AllButTheTop) };
+        auto const typed = subject.typed("sum");
+        // The checked results first: a checked call between two through the lane may shut it (under wine it
+        // does), and what this shows is the lane's own calls, each asking the bounds for the key.
+        auto expected = std::vector<Result> {};
+        for (auto const argument: std::views::iota(uint32_t { 1 }, uint32_t { 4 }))
+            expected.push_back(subject.checked("sum", argument));
+        openLane(subject, typed);
+        for (auto const argument: std::views::iota(uint32_t { 1 }, uint32_t { 4 }))
+        {
+            REQUIRE(subject.isLaneOpen());
+            CHECK(typed.call(subject.store(), argument) == expected[argument - 1]);
+        }
+    });
+}
+
+TEST_CASE("TypedCall.aFunctionDefinedDuringTheReadyingCallKeepsTheLaneShut")
+{
+    // The checked call that would ready the lane defines a host function in a host call that then traps: a
+    // host call that returns sizes the host scratch again, one that ends abruptly does not, so the store has
+    // outgrown what the call's entry sized, and the lane stays shut until the next checked call sizes it.
+    inTheLane([](EngineRow const& row) {
+        auto subject = Subject { row };
+        auto& store = subject.store();
+        auto const typed = subject.typed("host");
+        subject.host = [&](HostContext&, uint32_t, std::span<Value>) -> Outcome {
+            auto const wide = FuncType { .params = std::vector(40, TypeI32), .results = {} };
+            auto const none = [](HostContext&, std::span<Value const>, std::span<Value>) noexcept {
+                return Outcome {};
+            };
+            // CHECK, not REQUIRE: the host function is noexcept, and a REQUIRE throws.
+            CHECK(store.define(wide, isoline::api::makeHostFunction(none)).has_value());
+            return std::unexpected { isoline::api::Abrupt { Trap { TrapCode::HostTrap } } };
+        };
+        CHECK(trapOf(typed.call(store, 3)) == TrapCode::HostTrap);
+        CHECK_FALSE(subject.isLaneOpen());
+        subject.host = nullptr;
+        CHECK(typed.call(store, 4) == 8U);
+        CHECK(subject.isLaneOpen());
+        CHECK(typed.call(store, 5) == 10U);
+    });
+}
+
+TEST_CASE("TypedCall.aGrantTheEntryDoesNotFitInOpensNoLane")
+{
+    // A native stack grant below what the typed entry itself takes (its stub reserve, entry overhead and
+    // argument area): the lane has no window, and every call is checked.
+    inTheLane([](EngineRow const& row) {
+        auto const grant = isoline::execution::StubReserve + isoline::execution::EntryOverheadBytes;
+        auto subject =
+            Subject { row, {}, ExecutionMode::Production, nullptr, [&](isoline::api::EngineConfig& config) {
+                         config.nativeStackBytes = grant;
+                     } };
+        auto const typed = subject.typed("id");
+        for (auto const argument: std::views::iota(uint32_t { 0 }, uint32_t { 3 }))
+        {
+            CHECK(typed.call(subject.store(), argument) == argument);
+            CHECK_FALSE(subject.isLaneOpen());
+        }
+    });
+}

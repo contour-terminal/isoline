@@ -63,7 +63,7 @@ std::optional<std::uintptr_t> ThreadStackBounds::highestAddress() const noexcept
 {
     auto const stack = reportedStack();
     if (!stack)
-        return std::nullopt;
+        return std::nullopt; // uncovered(stack-query-refused)
     return stack->lowest + stack->bytes;
 }
 
