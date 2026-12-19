@@ -380,3 +380,79 @@ mull-ir-frontend.url = https://github.com/mull-project/mull/releases/download/{v
 mull-ir-frontend.archive.aarch64-macos = Mull-23-{version}-LLVM-23.1.4-macOS-aarch64-26.7.2.zip
 mull-ir-frontend.executable.aarch64-macos = lib/mull-ir-frontend-23
 mull-ir-frontend.sha256.aarch64-macos = 73521db507f6483b01cb72a263f7c3079164b34c77a771fbc873d87df7ba04bd
+
+# WASI 0.3's WIT (wit/wasi/<release>/, docs/conformance.md): WebAssembly/WASI's proposals/<package>/wit/*.wit at the
+# commit the tag v0.3.2 names, vendored verbatim by scripts/vendor-wasi-wit.py from GitHub's archive of the commit.
+# The SHA-256 is of that archive, fetched on 2026-12-19.
+wasi-wit.release = 0.3.2
+wasi-wit.commit = bdadbbb8cadd287cc5014c4b5a0bf76efc60291c
+wasi-wit.source.url = https://github.com/WebAssembly/WASI/archive/{commit}.tar.gz
+wasi-wit.source.sha256 = 2c574ac360c3694cdf6a1047dcff6295e299dc60f694bfa6c9f0b4614700dd94
+
+# The wasi-testsuite (tests/wasi/, label wasi-suite), fetched by scripts/fetch-wasi-testsuite.py into the build tree,
+# never committed. Its sources (the runner, the tests' .json configurations and fs-tests.dir): the head of main on
+# 2026-11-20 (the repository has no tags). Its prebuilt guests: the commit of the branch prod/testsuite-base that merges
+# it, whose directory below holds the 55 WASI 0.3 guests, "the pinned suite"; the wasip1 suites are never fetched.
+# Each archive SHA-256 is of GitHub's archive of the commit, fetched on 2026-12-19, and each guest's is of the file in it.
+wasi-testsuite.commit = a7b7e2a67db7db64cd012701642c8bcf388be255
+wasi-testsuite.source.url = https://github.com/WebAssembly/wasi-testsuite/archive/{commit}.tar.gz
+wasi-testsuite.source.sha256 = 6524f3ceb91a2f7f7cb5f0c3332e51d24e9085a243e97c954e9a764bd08bd6bc
+wasi-testsuite-prebuilt.commit = de056c60895ff589996da758c91200cda41feebe
+wasi-testsuite-prebuilt.source.url = https://github.com/WebAssembly/wasi-testsuite/archive/{commit}.tar.gz
+wasi-testsuite-prebuilt.source.sha256 = f33de2144f1f0d0beac5a070c19f1708f9b505d6b912a19b20af11a4c74e8ac4
+wasi-testsuite-prebuilt.directory = tests/rust/testsuite/wasm32-wasip3
+wasi-testsuite-prebuilt.guest.cli-env = cbdad38089d53f8869d521f0e0d7f2bf91565d919699d4c74fa94001facfab04
+wasi-testsuite-prebuilt.guest.cli-exit = a716a886bf1c15914ac33c4757f771bc2a0eaebfb1ef32b3eb69390b35da57f8
+wasi-testsuite-prebuilt.guest.cli-stdio-roundtrip = 14429a1f1dfa605ab5baf9d3349782890e7b14ca3c9022cbab779081f17d66f2
+wasi-testsuite-prebuilt.guest.cli-stdio = c6d432aa8abbb82fc8e772451b58f03c2b59ce4f9a2790982778d724e7915856
+wasi-testsuite-prebuilt.guest.cli-stdout-flush = cfde728c830256c4e64898176fe809b01b451c8363e3e5f7ff273876d7d1e0d3
+wasi-testsuite-prebuilt.guest.cli-terminal = f2173f0487994c2c769dc01e7bb285e92fe2a2deca286ac7b127a794b9638d08
+wasi-testsuite-prebuilt.guest.filesystem-advise = 38c0b3f196621eb35ae8fb1e6def07aacf61e1127bf3b1cef9bded0d8767b9eb
+wasi-testsuite-prebuilt.guest.filesystem-dotdot = 2abd065cc7b2654bdc704544bc6bafb4149bd76927d9c5e247ee4108e0a89462
+wasi-testsuite-prebuilt.guest.filesystem-flags-and-type = 830662cc654673ff5ad4bf88dcfbd99d33c45be62b7acfbd0b10b52b0f728564
+wasi-testsuite-prebuilt.guest.filesystem-hard-links = 1a14244cc0ef1b46755ccf804dedad5765f97bcc93bda5ad714aad9f384cac5e
+wasi-testsuite-prebuilt.guest.filesystem-io = 4faa84c194d883580912ddb27bd5353690e0f8fb2dd58e611fd4644df3c12ffb
+wasi-testsuite-prebuilt.guest.filesystem-is-same-object = 52e815dd5550feab5db315708a40deac8f40b87a61894feb3e8af55176b09ba1
+wasi-testsuite-prebuilt.guest.filesystem-metadata-hash = 0be806b38ddeba6c24cc255293e2c383db74c47b16c9b2e219daf1374526a649
+wasi-testsuite-prebuilt.guest.filesystem-mkdir-rmdir = 7032549269fd4838f9a2604278b745061bee3a18305fde903d680a519306a0af
+wasi-testsuite-prebuilt.guest.filesystem-open-errors = 695b3333e3f880c7aa15de03687a3574dfdfc6f1f032b68131689d213538916b
+wasi-testsuite-prebuilt.guest.filesystem-read-directory = 21fef35f493f67f4848793ef455be8d6d9ecd7d32d187ff3cc821398d3f33838
+wasi-testsuite-prebuilt.guest.filesystem-rename = 12237c683a65f61a6ec5dd4b1cbdf10e1f7da53913e2a1e3504e9ddd120c6769
+wasi-testsuite-prebuilt.guest.filesystem-set-size = a579acfde8bf39b9a51bdf5b745a3b448c1e0e8d0e3b0d7ac14afdd159b3e793
+wasi-testsuite-prebuilt.guest.filesystem-stat = b4384e993074f66f3eefe6c0872c38b100ec44b267521ee52c491511749d0f76
+wasi-testsuite-prebuilt.guest.filesystem-unlink-errors = 78205a8965004647cc84315ae7ba165839be738aacc188aeccd7b29ab847e262
+wasi-testsuite-prebuilt.guest.http-client-chunked = da8e537cc820c0c579ad16053420d9211097af6ef830f906da845c39cee65d09
+wasi-testsuite-prebuilt.guest.http-client-headers = 1fd4ac5b7b938c1b71a05b565ae43f4ad89366ba9f5c507fbcab45f91b3bf644
+wasi-testsuite-prebuilt.guest.http-client-method = bc55679416a7e55fbee147cc34fcc47d14f0bb63a6af4afefc9b5166c6b3f73c
+wasi-testsuite-prebuilt.guest.http-client-path-none = 3aee70dfa58b6cff6bb2a7d842c067bb347823507153b29e9c12d269075d0b46
+wasi-testsuite-prebuilt.guest.http-client-path = 497760eed2c4b6e2b5ddc2d72933342514983b76e33e846ce73580584f97e06c
+wasi-testsuite-prebuilt.guest.http-client-send-errors = da72e38a2e524c87acff10f604b22131779915d768df666fa713370131a35162
+wasi-testsuite-prebuilt.guest.http-client-sent = f16b9f2a49ed6e50fc6dd937d027e1bde161d72c302f232a8f781dcf5a65a3ae
+wasi-testsuite-prebuilt.guest.http-client-status = cccf6ce1bb2457b46d839a4961932be9a3aa3bcd55da29cf508395f2c6d53bf8
+wasi-testsuite-prebuilt.guest.http-client-trailer-error = c5f54f31c66ef38db9d777173ef45c788600f25648348291166ebcbb93b15470
+wasi-testsuite-prebuilt.guest.http-client-trailers = 610d32a7af138f80d63f791989d5e48b0ca3c31690409b852c13f3f498d14291
+wasi-testsuite-prebuilt.guest.http-client = a94e02bf57ee96a8f18a450b0dc7989916329f1918994056f271baf66c045916
+wasi-testsuite-prebuilt.guest.http-fields = dc38c0db084eb9745f6b3a8f9d67a9f7571e60cdb9ef0c76bd7056c2a4b086b1
+wasi-testsuite-prebuilt.guest.http-request-options = 6bd611a8d0fc700646989cb42fa1e4b96ea244ea2bcc1237ba6a1ef3fa5cb728
+wasi-testsuite-prebuilt.guest.http-request = 79909ca8274b0789e79d38cb24b3ede890c3d44408448717838393226e733945
+wasi-testsuite-prebuilt.guest.http-response = e9dce3b6ac0443acdbe7890560218d8dc4bc68e6700d80ee66dc2fcb15d4cb87
+wasi-testsuite-prebuilt.guest.http-service-echo = 8d1bab20ab13e8da0eb519987dab59a2c47fee5ceffb2e7d3d7d903425177519
+wasi-testsuite-prebuilt.guest.http-service-uri = 8ddb69c09c2df11f8b39686b40eef1b73934b2aba44c9845c6364c1201fe44ab
+wasi-testsuite-prebuilt.guest.http-service = 786e4638843018c3c39a875dbcc58166093975da7c1d2208d3a32930e138174e
+wasi-testsuite-prebuilt.guest.monotonic-clock = 5ce66c3a8e04a8d17c58a9e97de6a1a1b4e8d6698eaea86d14caaadfcbcdaaaa
+wasi-testsuite-prebuilt.guest.multi-clock-wait = 3c8a433a4d173e6255b7f1a930f3fc41d8bfa95d31e7cd35690e870f41793ed4
+wasi-testsuite-prebuilt.guest.random = 9aa8c4391625a0552efa372bb2463c0c765573264d7fb7b84566d208b8931bbd
+wasi-testsuite-prebuilt.guest.run-with-err = dd86d37c22be6608bf3834f06e3a35b98cecccd4a473416c9340b4db022d95b0
+wasi-testsuite-prebuilt.guest.sockets-echo = 371f732e0a86fd0c541d09dcea923687a2c4a10594b19bfb22eca318826979c4
+wasi-testsuite-prebuilt.guest.sockets-tcp-bind = f68a80525d7422e22d52abfae5a6598b5339e63c3342846be744f11e37b1a660
+wasi-testsuite-prebuilt.guest.sockets-tcp-connect = 0cd747b989d1a94758072357cd5653fcc6350aab96efdbb3a06f87de60840ea3
+wasi-testsuite-prebuilt.guest.sockets-tcp-listen = c82cc588755a263166934f4e1e4f9c6da66ac9cae794f17121418ab5bad4cdc7
+wasi-testsuite-prebuilt.guest.sockets-tcp-properties = 171c2d091aab99373d5bfa42d1c7be10cc2bcbcd47513ffde661120be28d7628
+wasi-testsuite-prebuilt.guest.sockets-tcp-receive = 9f4ee14ad8e2d4ce393920b488dfaf72d08792209c88535f50179b37957bb546
+wasi-testsuite-prebuilt.guest.sockets-tcp-send = be5890e34ea5dc68e044c690660e3487e366377d8a3c93c4232b3e73b046af6d
+wasi-testsuite-prebuilt.guest.sockets-udp-bind = 1655037510968de118820646628a288649407c5ce4cc94d109764fa6dd333b79
+wasi-testsuite-prebuilt.guest.sockets-udp-connect = d25b824493c84056cf48bb7df5881625634c1f77e0cc820ef023c2d66c2fd18b
+wasi-testsuite-prebuilt.guest.sockets-udp-properties = ed1bbabbc42a9c61c76d10405ca5e0efeaf9834caae5dac3cb676bb3ededc3a4
+wasi-testsuite-prebuilt.guest.sockets-udp-receive = af8e8eb69aa9798361354f2fa3866a9c29d2085a630d605d1d5588a8eefefb8a
+wasi-testsuite-prebuilt.guest.sockets-udp-send = a0ff2d2a10df500b25cf7b6f489a72c5c4600335689204d8c0672afcc8fddd2f
+wasi-testsuite-prebuilt.guest.wall-clock = 113ea5cac17e513490684e75e45b770d6149ddd02bd0407fd34b371b80f08b3e

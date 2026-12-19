@@ -169,6 +169,16 @@ were mapped function by function against that tag.
 | Interface | Repository | Tag | Commit |
 |---|---|---|---|
 | WASI 0.3 WIT (`proposals/<package>/wit/*.wit`, every package `@0.3.2`) | [WebAssembly/WASI](https://github.com/WebAssembly/WASI) | `v0.3.2` | `bdadbbb8cadd287cc5014c4b5a0bf76efc60291c` |
+| wasi-testsuite sources (the runner) | [WebAssembly/wasi-testsuite](https://github.com/WebAssembly/wasi-testsuite) | (none; `main`) | `a7b7e2a67db7db64cd012701642c8bcf388be255` |
+| wasi-testsuite prebuilt guests (`tests/rust/testsuite/wasm32-wasip3/`, 55 guests) | [WebAssembly/wasi-testsuite](https://github.com/WebAssembly/wasi-testsuite) | (none; `prod/testsuite-base`) | `de056c60895ff589996da758c91200cda41feebe` |
+
+The WIT is vendored verbatim into `wit/wasi/0.3.2/<package>/` by `scripts/vendor-wasi-wit.py`, which reads GitHub's
+archive of the pinned commit only when its SHA-256 is the one `scripts/tools.lock` records; `wit/wasi/0.3.2/MANIFEST`
+lists every file's SHA-256, and the CTest `wasi-wit-vendored-copy` (label `lint`) holds the tree to it. The
+wasi-testsuite is fetched into the build tree, never committed, by the target `wasi-testsuite-fetch`
+(`scripts/fetch-wasi-testsuite.py`): each archive by its commit and SHA-256, then each guest by its own SHA-256, and
+the runner's Python packages by the hashes of `tests/wasi/requirements.lock`; `wasi-testsuite-lock` (label `lint`)
+checks those pins offline. `tests/wasi/README.md` records what each pinned guest imports.
 
 ## The component suites
 

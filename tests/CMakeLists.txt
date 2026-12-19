@@ -31,6 +31,8 @@ add_subdirectory(faults)
 add_subdirectory(build-identity)
 # The documents' generated tables (docs/cache.md, docs/cli.md) are the ones the code reads.
 add_subdirectory(cache-doc)
+# WASI 0.3: the vendored WIT's and the wasi-testsuite's pins.
+add_subdirectory(wasi)
 
 # The spec runner's self-test: a script with wrong assertions the runner must report and fail on.
 # Two are wrong in their values (1 + 2 is not 4, and dividing by zero is no overflow). The rest pin
