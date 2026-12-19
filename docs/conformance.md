@@ -2,8 +2,8 @@
 
 Isoline implements the WebAssembly core language of the 3.0 release, plus four proposals beyond 3.0: wide
 arithmetic, custom page sizes, the compact import section and threads, which every engine runs, the compiled one
-included; of garbage collection it decodes, validates and reads the text of everything, while executing it is
-pending (below). This page pins, for each feature, the proposal and specification revision it follows and the
+included; garbage collection it decodes, validates, reads the text of and executes on both interpreters, while the
+compiled engine refuses it until P20b (below). This page pins, for each feature, the proposal and specification revision it follows and the
 spec test suite that proves it. The suites are imported by `scripts/import-spec-tests.py` into
 `tests/spec/<source>/<path>/` and run by CTest (label `spec`), one test per file and engine;
 `tests/spec/files.txt` names every imported file and pins its skip and pending counts.
