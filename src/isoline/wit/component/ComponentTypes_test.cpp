@@ -1,0 +1,255 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <catch2/catch_test_macros.hpp>
+
+#include <array>
+#include <cstddef>
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include <isoline/component/Features.hpp>
+#include <isoline/component/Limits.hpp>
+#include <isoline/component/binary/Decoder.hpp>
+#include <isoline/component/types/TypeArena.hpp>
+#include <isoline/component/validate/Subtyping.hpp>
+#include <isoline/component/validate/ValidatedComponent.hpp>
+#include <isoline/component/validate/Validator.hpp>
+#include <isoline/component/validate/testing/CoreModuleValidator.hpp>
+#include <isoline/wit/Resolve.hpp>
+#include <isoline/wit/WitLimits.hpp>
+#include <isoline/wit/component/ComponentTypes.hpp>
+#include <isoline/wit/testing/WitSources.hpp>
+
+namespace types = isoline::component::types;
+using isoline::component::ComponentFeatureSet;
+using isoline::component::ComponentLimits;
+using isoline::wit::Resolve;
+using isoline::wit::TypeKind;
+using isoline::wit::component::ComponentTypeBuilder;
+using isoline::wit::testing::HostWorld;
+using isoline::wit::testing::vendoredWasi;
+
+namespace
+{
+
+/// The vendored packages the oracle encodes, one tests/wit/oracle/<package>.wit.wasm each.
+constexpr auto OraclePackages =
+    std::to_array<std::string_view>({ "cli", "clocks", "filesystem", "http", "random", "sockets" });
+
+Resolve resolveVendored()
+{
+    auto resolved = isoline::wit::resolve(
+        vendoredWasi(ISOLINE_SOURCE_DIR, HostWorld::Excluded), {}, isoline::wit::WitLimits {});
+    if (!resolved)
+        FAIL(isoline::wit::describe(resolved.error()));
+    return std::move(*resolved);
+}
+
+std::shared_ptr<isoline::component::validate::ValidatedComponent const> loadOracle(std::string_view package)
+{
+    auto const text =
+        isoline::wit::testing::readSourceFile(std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "wit"
+                                              / "oracle" / (std::string { package } + ".wit.wasm"));
+    REQUIRE_FALSE(text.empty());
+    auto const bytes = std::as_bytes(std::span { text.data(), text.size() });
+    auto const features = ComponentFeatureSet::wasi03();
+    auto pool = isoline::component::binary::decodeComponent(bytes, features, ComponentLimits {});
+    REQUIRE(pool.has_value());
+    auto coreModules = isoline::component::validate::testing::CoreModuleValidator {};
+    auto validated = isoline::component::validate::validateComponent(
+        std::move(*pool), features, ComponentLimits {}, coreModules);
+    REQUIRE(validated.has_value());
+    return *validated;
+}
+
+/// A function export's name, as the component model spells it, split into its resource and name.
+struct ExportName
+{
+    std::string resource; ///< The resource; empty for a freestanding function.
+    std::string function; ///< The function; `constructor` for a constructor.
+};
+
+ExportName splitExport(std::string const& name)
+{
+    auto const bracket = name.find(']');
+    if (name.starts_with("[constructor]"))
+        return ExportName { .resource = name.substr(bracket + 1), .function = "constructor" };
+    if (name.starts_with("[method]") || name.starts_with("[static]"))
+    {
+        auto const rest = name.substr(bracket + 1);
+        auto const dot = rest.find('.');
+        return ExportName { .resource = rest.substr(0, dot), .function = rest.substr(dot + 1) };
+    }
+    return ExportName { .resource = {}, .function = name };
+}
+
+/// The function of an interface an export names.
+std::optional<isoline::wit::FunctionId> findFunction(Resolve const& graph,
+                                                     isoline::wit::Interface const& interface,
+                                                     ExportName const& name)
+{
+    if (name.resource.empty())
+    {
+        for (auto const id: interface.functions)
+            if (graph.functionAt(id).name == name.function)
+                return id;
+        return std::nullopt;
+    }
+    for (auto const typeId: interface.types)
+    {
+        auto const& type = graph.typeAt(typeId);
+        if (type.kind != TypeKind::Resource || type.name != name.resource)
+            continue;
+        for (auto const id: type.functions)
+            if (graph.functionAt(id).name == name.function)
+                return id;
+    }
+    return std::nullopt;
+}
+
+/// Compares every function of every interface of the oracles with the builder's, both ways, under one
+/// mapping of the oracle's resources to the builder's per interface.
+/// @return The functions compared, by their export paths.
+std::set<std::string> compareWithOracle(Resolve const& graph)
+{
+    auto compared = std::set<std::string> {};
+    for (auto const package: OraclePackages)
+    {
+        INFO(package);
+        auto const oracle = loadOracle(package);
+        auto const& oracleTypes = oracle->types;
+        for (auto const& rootExport: oracle->type.exports)
+        {
+            auto const* wrapper = std::get_if<types::TypeExtern>(&rootExport.type);
+            if (!wrapper || !std::holds_alternative<types::ComponentTypeId>(wrapper->type))
+                continue;
+            auto const& wrapped = oracleTypes[std::get<types::ComponentTypeId>(wrapper->type)];
+            REQUIRE(wrapped.exports.size() == 1);
+            auto const* instance = std::get_if<types::InstanceTypeId>(&wrapped.exports.front().type);
+            if (!instance)
+                continue; // A world.
+            auto const qualified = wrapped.exports.front().name.str();
+            INFO(qualified);
+            auto const interfaceId = graph.findInterface(qualified);
+            REQUIRE(interfaceId.has_value());
+            auto const& interface = graph.interfaceAt(*interfaceId);
+
+            auto ours = types::TypeArena { ComponentLimits {} };
+            auto builder = ComponentTypeBuilder { graph, ours };
+            auto toOurs = isoline::component::validate::ResourceMapping {};
+            auto toOracle = isoline::component::validate::ResourceMapping {};
+            for (auto const& entry: oracleTypes[*instance].exports)
+            {
+                auto const* type = std::get_if<types::TypeExtern>(&entry.type);
+                if (!type || !std::holds_alternative<types::ResourceTypeId>(type->type))
+                    continue;
+                auto const named = std::ranges::find_if(
+                    interface.types, [&](auto id) { return graph.typeAt(id).name == entry.name.str(); });
+                REQUIRE(named != interface.types.end());
+                auto const resource = builder.resource(*named);
+                REQUIRE(resource.has_value());
+                toOurs.bind(std::get<types::ResourceTypeId>(type->type), *resource);
+                toOracle.bind(*resource, std::get<types::ResourceTypeId>(type->type));
+            }
+            for (auto const& entry: oracleTypes[*instance].exports)
+            {
+                auto const* function = std::get_if<types::FunctionTypeId>(&entry.type);
+                if (!function)
+                    continue;
+                INFO(entry.name.str());
+                auto const id = findFunction(graph, interface, splitExport(entry.name.str()));
+                REQUIRE(id.has_value());
+                auto spec = builder.function(*id);
+                REQUIRE(spec.has_value());
+                auto info = types::FunctionTypeInfo {};
+                info.asyncness = spec->asyncness;
+                for (auto const& [label, param]: spec->params)
+                    info.params.emplace_back(label, param);
+                info.result = spec->result;
+                auto const added = ours.add(std::move(info));
+                REQUIRE(added.has_value());
+                auto forwards = isoline::component::validate::TypeRelation {
+                    ours, oracleTypes, toOurs, ComponentLimits {}
+                };
+                CHECK(forwards.isSubtype(types::ExternType { *added }, types::ExternType { *function })
+                          .has_value());
+                auto backwards = isoline::component::validate::TypeRelation {
+                    oracleTypes, ours, toOracle, ComponentLimits {}
+                };
+                CHECK(backwards.isSubtype(types::ExternType { *function }, types::ExternType { *added })
+                          .has_value());
+                compared.insert(qualified + "#" + entry.name.str());
+            }
+        }
+    }
+    return compared;
+}
+
+} // namespace
+
+TEST_CASE("ComponentTypes.matchWasmToolsEncoding")
+{
+    auto const graph = resolveVendored();
+    auto const compared = compareWithOracle(graph);
+    // Every function of the pin but timezone's three, which the oracle leaves out as this build does.
+    CHECK(compared.size() == 127);
+}
+
+TEST_CASE("ComponentTypes.resourceIdentityPerInterface")
+{
+    auto const graph = resolveVendored();
+    auto arena = types::TypeArena { ComponentLimits {} };
+    auto builder = ComponentTypeBuilder { graph, arena };
+    auto const& filesystemTypes = graph.interfaceAt(*graph.findInterface("wasi:filesystem/types@0.3.2"));
+    auto const& preopens = graph.interfaceAt(*graph.findInterface("wasi:filesystem/preopens@0.3.2"));
+    auto const named = [&](isoline::wit::Interface const& interface) {
+        return *std::ranges::find_if(interface.types,
+                                     [&](auto id) { return graph.typeAt(id).name == "descriptor"; });
+    };
+    auto const defined = builder.resource(named(filesystemTypes));
+    auto const used = builder.resource(named(preopens));
+    REQUIRE(defined.has_value());
+    REQUIRE(used.has_value());
+    CHECK(*defined == *used);
+    auto const definedType = builder.type(named(filesystemTypes));
+    auto const usedType = builder.type(named(preopens));
+    REQUIRE(definedType.has_value());
+    REQUIRE(usedType.has_value());
+    CHECK(*definedType == *usedType);
+    auto const notResource = builder.resource(filesystemTypes.types.front());
+    CHECK_FALSE(notResource.has_value());
+}
+
+TEST_CASE("ComponentTypes.asyncFunctionsAreAsync")
+{
+    auto const graph = resolveVendored();
+    auto arena = types::TypeArena { ComponentLimits {} };
+    auto builder = ComponentTypeBuilder { graph, arena };
+    auto const& filesystemTypes = graph.interfaceAt(*graph.findInterface("wasi:filesystem/types@0.3.2"));
+    auto const descriptor = std::ranges::find_if(
+        filesystemTypes.types, [&](auto id) { return graph.typeAt(id).name == "descriptor"; });
+    auto const functionNamed = [&](std::string_view name) {
+        for (auto const id: graph.typeAt(*descriptor).functions)
+            if (graph.functionAt(id).name == name)
+                return id;
+        FAIL(name);
+        return isoline::wit::FunctionId { 0 };
+    };
+    auto const getFlags = builder.function(functionNamed("get-flags"));
+    REQUIRE(getFlags.has_value());
+    CHECK(getFlags->asyncness == isoline::component::binary::Asyncness::Async);
+    REQUIRE_FALSE(getFlags->params.empty());
+    CHECK(getFlags->params.front().first == "self");
+    CHECK(arena[getFlags->params.front().second].kind == types::ValueKind::Borrow);
+    auto const readViaStream = builder.function(functionNamed("read-via-stream"));
+    REQUIRE(readViaStream.has_value());
+    CHECK(readViaStream->asyncness == isoline::component::binary::Asyncness::Sync);
+}

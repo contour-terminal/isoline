@@ -43,5 +43,6 @@ if(ISOLINE_TESTING)
     set_tests_properties(isoline_wit_test PROPERTIES LABELS unit TIMEOUT 300)
 endif()
 
-# The package loader (core::fs), a library of its own beside the reader.
+# The package loader (core::fs) and the component types (P11), each a library of its own beside the reader.
 add_subdirectory(loader)
+add_subdirectory(component)
