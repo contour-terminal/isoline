@@ -13,7 +13,7 @@ In a few minutes you'll have Isoline built and a first WebAssembly program runni
 - A C++23 compiler: GCC 14 or newer, Clang 19 or newer, a recent Apple Clang, or Visual Studio's MSVC
 
 The commands on this page are for Linux and macOS. On Windows, follow
-[the README](https://github.com/contour-terminal/isoline#building) instead.
+[the build guide](https://github.com/contour-terminal/isoline/blob/master/docs/building.md) instead.
 
 !!! tip "Is your default compiler older?"
 

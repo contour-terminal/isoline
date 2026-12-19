@@ -41,7 +41,7 @@ enum class ExitCode : uint8_t
     InputNotFound = 127, ///< The input file does not exist.
 };
 
-/// What README.md's exit status table and the help say of Success, which no refusal ends a run with.
+/// What docs/cli.md's exit status table and the help say of Success, which no refusal ends a run with.
 inline constexpr auto SuccessMeaning = std::string_view { "none: the verb did what was asked" };
 
 /// Why a verb, or the command line naming it, failed: one row of Refusals each.
@@ -82,7 +82,7 @@ struct RefusalRow
     std::string_view meaning; ///< A sentence for the documentation.
 };
 
-/// Every refusal and its exit code. README.md's exit status table lists the same.
+/// Every refusal and its exit code. docs/cli.md's exit status table lists the same.
 inline constexpr auto Refusals = std::to_array<RefusalRow>({
     { .refusal = Refusal::CommandLine,
       .exitCode = ExitCode::ToolFailure,

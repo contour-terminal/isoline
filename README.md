@@ -1,6 +1,6 @@
 # Isoline
 
-**A complete, fast and safe WebAssembly runtime and toolchain, written in modern C++23.**
+**Run WebAssembly from C++: fast, sandboxed, and with nothing but C++ in the build.**
 
 **[Website](https://contour-terminal.github.io/isoline/)** · [Get started](https://contour-terminal.github.io/isoline/get-started/) · [Use it in your app](https://contour-terminal.github.io/isoline/embedding/)
 
@@ -17,83 +17,58 @@
 
 <!-- badges:end -->
 
+Isoline is a WebAssembly runtime written from scratch in C++23. Build it into your application to run
+plugins, extensions and other people's code in a sandbox, or use the `isoline` command to run and inspect
+WebAssembly from your terminal.
+
 > [!WARNING]
-> Isoline is under active development and not ready for production use. We are working at full pace
-> toward the first stable release. Stay tuned!
-
-## Mission
-
-Isoline aims to be the WebAssembly runtime C++ developers reach for first — and to hold its own against
-the best in any language, with Wasmtime's performance as the bar, measured and published at equal safety
-settings. It is standards-complete, safe by construction, and written entirely in C++23: no Rust, no
-foreign toolchain, nothing in the build but a C++ compiler and CMake.
-
-Whether it is a plugin system in a desktop application, sandboxed extensions in a terminal, a serverless
-host, or a command-line tool that runs `.wasm` programs directly, Isoline is meant to be the production-grade
-choice for running WebAssembly from C++.
-
-Isoline's first consumer is [Contour](https://github.com/contour-terminal/contour), the terminal emulator,
-which runs its extensions as WebAssembly. Contour switching its extension host to Isoline — and dropping
-the two runtimes it carries today — is the first milestone that proves the runtime in production.
+> Isoline is under active development and not ready for production use. There is no release yet, and the API
+> may still change. We are working at full pace toward the first stable release. Stay tuned!
 
 ## Why Isoline
 
-- **One language, one toolchain.** Pure C++23 from decoder to code generator. It builds warning-free with
-  GCC, Clang, Apple Clang and MSVC, links as a small set of independent libraries, and drops into an
-  existing C++ project like any other dependency — no second compiler, no 100 MB of vendored runtime.
-- **Fast.** An optimizing ahead-of-time compiler (own SSA IR, linear-scan register allocation,
-  table-driven instruction selection) for **x86-64 and arm64**, with cachable `.isoline` objects. The bar
-  is **at least Wasmtime's performance**, measured and published at equal safety settings. Where there is
-  no code generator, an **interpreter** runs on every other 64-bit architecture, little- and big-endian:
-  register-based code lowered once at load, under guaranteed tail calls, computed goto or a portable switch,
-  held to WAMR's fast interpreter on every guest ([docs/interpreter.md](docs/interpreter.md),
-  [docs/performance.md](docs/performance.md)).
-- **Safe by construction.** Every limit is enforced and deterministic: memory, tables, call depth,
-  execution steps, compile time and memory. A runaway guest can always be interrupted from another
-  thread. Traps never escape as crashes, a guest can never exhaust the host's memory, executable memory is
-  never writable at the same time, and cached compiled code is authenticated before it runs. Untrusted
-  input is decoded without recursion and with published bounds. Bounds are checked explicitly by default;
-  guard pages are opt-in, behind a fault handler the embedder installs. Generated x86-64 code runs under
-  CET shadow stacks and Windows' Control Flow Guard, and macOS code under the hardened runtime
-  ([docs/platform.md](docs/platform.md), [docs/embedding.md](docs/embedding.md#bounds-checks-explicit-or-guard-pages)).
-- **Modern standards, nothing legacy.** WebAssembly 3.0 (minus garbage collection), the **component
-  model** with async, and **100 % WASI 0.3** — and deliberately no WASI preview 1, no WASI 0.2, no
-  superseded proposal drafts.
-- **Built to be embedded.** A small, `std::expected`-based C++ API with no exceptions for recoverable
-  failures, every OS resource reached through an injectable interface, configuration fixed at
-  construction, no hidden threads, and C++ coroutines for async components and WASI I/O.
-- **Engineered for quality.** The official spec suites on every engine, differential fuzzing of every
-  engine against a reference interpreter ([docs/fuzzing.md](docs/fuzzing.md) shows how to run it), 100 %
-  line and branch coverage as a ratchet, mutation testing ([docs/mutation-testing.md](docs/mutation-testing.md)),
-  and ASan/UBSan/TSan builds in CI.
+- **At home in a C++ project.** C++23 from the decoder to the code generator. You need a C++ compiler and
+  CMake, not a Rust toolchain. Errors come back as `std::expected`, not as exceptions.
+- **Fast.** WebAssembly is compiled to native code on x86-64 and arm64, and interpreted on other 64-bit
+  platforms. The bar is Wasmtime's speed, [measured in public](#performance).
+- **Safe for code you don't trust.** A guest sees only what you give it. You cap its memory and how long it
+  runs, and you can stop it from another thread at any time. When it crashes, you get an error value and your
+  application carries on.
+- **Modern standards only.** WebAssembly 3.0 without garbage collection, plus threads and the component model
+  with async. WASI 0.3 is next; the older WASI versions are left out on purpose.
+- **Tested hard.** The official WebAssembly test suites, fuzzing that compares the engines with each other, and
+  sanitizer builds.
 
-## What's in the suite
+## Try it
 
-| Part | What it does |
-|---|---|
-| **Runtime library** | Decoder, validator and the embedding API: engines, modules, stores, instances, host functions, limits, interrupts |
-| **Three engines** | A *reference interpreter* (spec fidelity, the fuzzing oracle), an *interpreter* (portable production engine), and an *optimizing compiler* for x86-64 and arm64 — chosen per engine at construction, never silently swapped |
-| **AOT cache** | Cachable, authenticated `.isoline` objects, with an engine-free verifier a host process can link without the compiler |
-| **Component model** | Component binaries, the canonical ABI, resources, linking — and async streams and futures |
-| **WASI 0.3** | Every 0.3 package (`cli`, `clocks`, `random`, `filesystem`, `sockets`, `http`), capability-based and sandboxed, with a C++ binding generator for WIT |
-| **Text format** | A `.wat` reader and writer for modules and components, and the `.wast` script runner the spec suites need |
-| **`isoline` CLI** | The suite on the command line |
+You need Git, CMake 3.25 or newer, Ninja, and a recent GCC, Clang or Apple Clang. On Windows with MSVC, see
+[docs/building.md](docs/building.md).
 
 ```sh
-isoline compile      app.wat      -o app.wasm      # text → binary
-isoline disassemble  app.wasm     -o app.wat       # binary → text
-isoline aot          app.wasm     -o app.isoline   # binary → cachable native object
-isoline run          app.wasm     [args…]          # run a WASI 0.3 command or a module's export
-isoline serve        app.wasm     --listen <addr>  # host a wasi:http server component
+git clone https://github.com/contour-terminal/isoline.git
+cd isoline
+cmake -S . -B out/try -G Ninja -DCMAKE_BUILD_TYPE=Release -DISOLINE_TESTING=OFF
+cmake --build out/try --target isoline
+out/try/src/isoline/cli/isoline run tests/cli/fib.wat --invoke fib 10   # prints 55
 ```
 
-`run` grants arguments, standard I/O, clocks and randomness by default; directories, environment
-variables and network access are explicit opt-ins, and a granted directory can never be escaped.
+That ran a small [Fibonacci program](tests/cli/fib.wat), compiled to native code on x86-64 and arm64. The tool
+can do more:
+
+| Command | What it does |
+|---|---|
+| `isoline run` | runs a WebAssembly program |
+| `isoline compile` | turns WebAssembly text (`.wat`) into a binary (`.wasm`) |
+| `isoline disassemble` | turns a binary back into readable text |
+| `isoline aot` | compiles ahead of time, so that the program starts without compiling |
+
+`run` can't yet run programs that import anything, such as WASI programs that use files or the clock. In your own
+application, you can already give a guest any function you like. The [command-line reference](docs/cli.md) has
+every option.
 
 ## A taste of the embedding API
 
-The API as it stands (it may still change before 1.0). This is real code: the test suite compiles and
-runs it (`src/isoline/api/ReadmeExample_test.cpp`).
+Load a guest, give it a function to call, and call one of its own. The test suite compiles and runs this code:
 
 ```cpp
 #include <print>
@@ -131,252 +106,64 @@ if (!add)
 auto const sum = add->call(store, 2, 3); // std::expected: 5, or the trap
 ```
 
-On the compiled engine such a call runs straight into the guest's code, its arguments in registers, and the guest's
-call of `log` runs straight into the lambda (docs/design/typed-host-functions.md). `Store::call()` and
-`makeHostFunction()` are the untyped ways, for a host that learns a signature at run time.
+Calls in both directions are typed: once its signature is checked, a guest function is called like a C++
+function. For a complete program to build and run, see [examples/](examples/README.md). The
+[embedding guide](docs/embedding.md) covers limits, threads, errors and components.
 
-[docs/embedding.md](docs/embedding.md) is the embedder's contract as it stands: the life cycle, the thread
-and lifetime rules, every limit with its default, every place a running guest can be interrupted, and
-every way a load, a call or an instantiation fails. Components are hosted through `component::api`: a
-`Linker` for the host's side, `Component::load` once, a `ComponentStore` that holds the instances (one
-store holds many; an extension host gives each extension a store of its own), and typed bindings over C++
-types ([docs/embedding.md, Components](docs/embedding.md#components)).
+## Performance
 
-`isoline::api::bestExecutionEngine()` picks the fastest engine the host runs (compiled where it has a backend,
-else the interpreter), and `parseExecutionEngine()` reads an engine's name from a command line.
+Over 19 benchmark programs on x86-64, Isoline's compiled code took **13 % less time than Wasmtime's** on
+average (geometric mean) and was faster on every one of them (measured 2026-12-01). It is also ahead on all 13
+SIMD benchmarks, on both x86-64 and arm64.
 
-[examples/](examples/README.md) has a complete host to build and run: `hello` compiles a `.wat` guest, picks the
-best engine the host has, defines a host function and calls the guest.
+Where there is no code generator, the interpreter takes over. It beats WAMR's fast interpreter on the same 19
+programs.
+
+[docs/performance.md](docs/performance.md) has every number, the method, and how to repeat the measurements.
 
 ## Platforms
 
-| Tier | Platforms | Engines |
-|---|---|---|
-| 1 (release-gating) | Linux x86-64 and arm64, macOS arm64, Windows x86-64 | compiler + interpreters |
-| 2 (tested in CI) | Windows arm64, macOS x86-64, s390x (emulated) | compiler where available, interpreters everywhere |
-| Deferred (2026-12-10) | FreeBSD x86-64 and arm64 | code kept, not built or tested in CI |
-| Everything else 64-bit | ppc64le, riscv64, s390x, … | interpreter |
+| | Platforms |
+|---|---|
+| **Main targets** | Linux x86-64 and arm64, macOS arm64, Windows x86-64 |
+| **Also tested** | Windows arm64, macOS x86-64, s390x (interpreter only) |
+| **Should work** | other 64-bit platforms, with the interpreter |
 
-FreeBSD is deferred to focus on features first: its platform rows and code stay, but CI builds and tests it only
-when a pull request asks for it ([docs/ci.md](docs/ci.md#job-groups)).
+FreeBSD support is on hold. [docs/platform.md](docs/platform.md) has the details for each platform.
 
-What each platform does for code memory, faults, the instruction cache, unwinding and shadow stacks is one
-row of `platform::PlatformTable` ([docs/platform.md](docs/platform.md)).
+## Where it's going
 
-## Building
+Isoline aims to be the WebAssembly runtime that C++ developers reach for first. Its first user will be
+[Contour](https://github.com/contour-terminal/contour), a terminal emulator that runs its extensions as
+WebAssembly: Isoline is to replace the two runtimes Contour carries today.
 
-Requirements: CMake 3.25 or newer, Ninja, a C++23 compiler (GCC, Clang, Apple Clang or MSVC) and
-Catch2 v3 for the tests (or `-DISOLINE_FETCH_DEPS=ON` to fetch it).
+Next up:
 
-```sh
-cmake --preset clang-asan          # Clang, Debug, ASan + UBSan, clang-tidy
-cmake --build --preset clang-asan
-ctest --preset clang-asan
-```
+- **WASI 0.3**, the next big milestone: guests will be able to use files, clocks and the network, with your
+  permission
+- **Components on the command line**: run them with `isoline run`, and host web services with `isoline serve`
+- **A complete C API**: [its foundation](docs/c-api.md) is in place
+- **The first stable release**
 
-Other presets: `clang-release`, `clang-coverage`, `gcc-debug`, `gcc-release`, `macos-clang` and `msvc-debug`
-(from a Visual Studio Developer Command Prompt); `clang-fuzz` and `clang-fuzz-asan` build the fuzz targets
-with libFuzzer. Every preset builds into `out/<preset>/`.
+## Learn more
 
-A top-level build installs as the CMake package `isoline` (`-DISOLINE_INSTALL=OFF` turns that off), with
-the components `core` (`isoline::core`), `text` (`isoline::text`, the text format) and `cache` (`isoline::cache`,
-the engine-free ahead-of-time cache). The component model
-(`isoline::component`, `isoline::component_text`) is not installed yet: an embedder of components builds
-Isoline as a subproject (`add_subdirectory`) for now. Its one dependency,
-[core-cpp](https://github.com/contour-terminal/core-cpp), is not installed with it: install core-cpp
-first, into the same prefix, built by the same compiler and standard library as the consumer.
+| If you want to… | Read |
+|---|---|
+| build, install or link Isoline, or use it as a C++ module | [Building and installing](docs/building.md) |
+| run guests in your application | [Embedding Isoline](docs/embedding.md) |
+| use the `isoline` tool | [Command-line reference](docs/cli.md) |
+| know which standards and proposals are covered | [Conformance](docs/conformance.md) |
+| know how compiled code is cached and protected | [The ahead-of-time cache](docs/cache.md) |
+| see what changed | [Changelog](CHANGELOG.md) |
 
-```sh
-cmake -S vendor/core-cpp -B out/core-cpp -G Ninja -DCMAKE_BUILD_TYPE=Release \
-      -DCORE_CPP_INSTALL=ON -DCORE_CPP_TESTING=OFF -DCORE_CPP_CATCH2_MAIN=OFF \
-      -DCORE_CPP_BUILD_EXAMPLES=OFF -DCORE_CPP_FETCH_DEPS=OFF \
-      -DCORE_CPP_WITH_TUI=OFF -DCORE_CPP_WITH_TUI_OUTPUT=OFF -DCORE_CPP_WITH_TUI_CORE=OFF \
-      -DCORE_CPP_WITH_TLS=OFF -DCORE_CPP_WITH_SYSTEMD=OFF
-cmake --build out/core-cpp
-cmake --install out/core-cpp --prefix <prefix> --component core-cpp
-cmake --install out/clang-release --prefix <prefix> --component isoline
-```
+## Get involved
 
-A consumer configured with `-DCMAKE_PREFIX_PATH=<prefix>` then finds it:
+Questions, ideas and bug reports are welcome in [GitHub issues](https://github.com/contour-terminal/isoline/issues).
+For a bug, please include the Isoline commit, your platform and compiler, and the smallest `.wasm` or `.wat` file
+that shows it. Report security vulnerabilities privately, as [SECURITY.md](SECURITY.md) describes.
 
-```cmake
-find_package(isoline 0.1 REQUIRED COMPONENTS core)
-target_link_libraries(app PRIVATE isoline::core)
-```
-
-A parent project that adds Isoline as a subdirectory may bring its own core-cpp (Contour does); Isoline then
-uses the `core::base` it finds. The cache's build identity hashes that core-cpp's `MANIFEST` and its generated
-`core/Config.hpp`, so a copy without them is a configure error; `-DISOLINE_BUILD_IDENTITY_WITHOUT_CORE_CPP=ON`
-leaves core-cpp out of the identity instead, and cached objects then survive a change of it.
-
-From a Linux host, Isoline also cross-compiles for Windows (clang-cl, tests under wine) and arm64
-(clang, tests under qemu); see [docs/cross-compiling.md](docs/cross-compiling.md).
-
-With `-DISOLINE_MODULES=ON` (CMake 4.3 or newer, a Ninja generator for the installed package), or one of
-the module presets `clang-modules`, `clang-modules-release`, `gcc-modules`, `msvc-modules` and
-`msvc-wine-modules`, the build also offers the C++ module `isoline`: a consumer writes `import isoline;`
-instead of including the headers, and links `isoline::core_module` instead of `isoline::core`. The module
-re-exports every public name of the headers, which stay the one source of truth, and installs as source,
-built in the consumer with its own flags. [docs/modules.md](docs/modules.md) has the supported
-toolchains, `import std;`, and the recipe by which each later public library adds its own module.
-
-Compiles go through a compiler cache when one is installed (Pace's `pace-cc`, else `ccache`). With a
-local `pace-node`, `cmake --preset clang-asan -DPACE_SCHEDULER=127.0.0.1:6674` also dispatches misses
-through its admission queue; see [docs/compile-cache.md](docs/compile-cache.md).
-
-## Command-line tool
-
-The build makes `isoline` (`out/<preset>/src/isoline/cli/isoline`), a thin client of the library:
-
-```sh
-isoline compile     app.wat  -o app.wasm   # a text module to a binary
-isoline disassemble app.wasm -o app.wat    # a binary module to text
-isoline run         app.wasm               # runs its _start
-isoline run         tests/cli/fib.wat --invoke fib 10   # calls an export, printing 55
-```
-
-`run` takes a module as a binary or as text, compiled first, and calls one of its exported functions:
-`_start`, which takes and returns nothing, unless `--invoke` names another. The arguments after the
-export's name are its parameters, written as the text format writes constants: integers in decimal or
-`0x` hexadecimal, signed or unsigned within their type's range (`-1` and `4294967295` are the same
-i32), floats in decimal or hexadecimal, `inf`, `nan` and `nan:0x…`; a `v128` or reference parameter
-cannot be given. An argument that starts with `-` follows a `--`: `isoline run app.wasm --invoke f --
--1`. The results print one per line: integers in signed decimal, floats in the shortest decimal that
-reads back (`nan:0x…` for a NaN of another payload than the canonical one), a `v128` as `i32x4 a b c d`,
-a reference as `ref.null`, `ref.func`, `ref.extern` or `ref.exn`. A trap ends the run with
-`app.wasm: trap: <message>` and its own exit status.
-
-`--engine` chooses what runs it: `compiled`, the default where the host has a code generator (x86-64
-today), `interpreter`, the default elsewhere, or `reference`, the specification's semantics, slowest. The
-compiled engine compiles the language its compiler covers, a subset of `--features`. A module that imports
-anything is refused before it is compiled: `run` provides no host functions yet. The store is fitted to
-the thread that runs it: where the thread's stack holds fewer nested calls between the guest and the host
-than the store's default limit (a debug build on Windows' 1 MiB main thread), the store takes the lower
-limit rather than being refused.
-
-On the compiled engine `run` keeps the code it compiles in a per-user cache, so that the next run of the same
-module loads it without compiling: the entries lie in the user's cache directory (`--cache-dir` names another;
-a relative one is taken below the working directory), sealed under the per-user key, and the cache holds
-256 MiB (`--cache-max-bytes`, at least 1) before it evicts the least recently used. `--no-cache` neither
-reads nor writes it, and the interpreters never touch it. A cache that cannot be opened or written costs one
-`warning:` line, never the run: the module runs uncached. An entry that fails its checks (damaged, tampered
-with, made by another build) is replaced by a fresh compile. `run` also takes an object: `isoline run
-app.isoline --invoke add 2 3` loads the code `aot` sealed, on the engine the object records, without
-compiling; an object made under another key or by another build of isoline, or damaged, or made for a CPU,
-architecture or page size this host lacks, is refused (exit 126) and names why, and an option that
-disagrees with the object's engine (`--bounds explicit` for an object made with guard pages) is a
-command-line error (exit 125).
-
-`aot` compiles a module, as a binary or as text, to an object a cache can load: `isoline aot app.wasm -o
-app.isoline`. It compiles on the compiled engine, which is its only engine, and `--engine interpreter` or
-`reference` is refused (exit 125): the interpreters have no objects. `--mode deterministic`, `--bounds
-guard-pages` and `--cpu-features baseline` choose the engine the object is made for, which the object
-records, and `run` takes the same three. An object holds the code of that one engine, so `baseline` is the
-object that runs on any CPU of its architecture, and `native`, the default, the one that uses this CPU's
-features. The object is sealed under the per-user key, created owner-only on first use (a key that others
-can read is refused, naming its path), and only a module that compiled leaves a key behind. A component, an
-object, and a module whose object would pass 256 MiB are refused (exit 126). The output is written
-atomically, like `compile`'s, and `aot` refuses a terminal as its output.
-
-`-` names standard input as the input and standard output as the output; `compile` refuses to
-write a binary to a terminal, and both verbs refuse an output that names their input. Options may
-come before or after the input. `--features wasm3` accepts WebAssembly 3.0 alone; the default,
-`--features all`, also accepts every proposal Isoline implements. `compile` decodes and validates what
-it compiles; `disassemble` writes any module that decodes, valid or not. Both take components too:
-`compile` reads component text and validates the component under the WASI 0.3 features, and
-`disassemble` writes a component's text, its core modules nested. Diagnostics go to standard error, one line
-each, as `app.wat:3:7: error: …` for text, `app.wasm: error at offset 0x1f: …` for a binary, and
-`app.wat: error: function 0, instruction 2: …` for a module that does not validate.
-
-An option's name is an option even without its dashes (`o`, `output`, `features`), so an input of
-that name follows `--`: `isoline compile -o out.wasm -- output`. A `--` ends the options, so nothing
-but `run`'s arguments may follow the input after it. On Windows the tool takes its command line in
-UTF-16 and reads it as UTF-8, so a path of any characters can be named, whatever the ANSI code page.
-
-The inputs are bounded by the text format's published limits (`text::TextLimits`, see
-[docs/conformance.md](docs/conformance.md#text-format-limits)): `compile` reads at most 1 GiB of text,
-nested at most 10 000 lists deep, and refuses a module whose binary would pass 64 MiB; `disassemble`
-reads at most 64 MiB of binary and writes at most 1 GiB of text, so that what it writes reads back.
-Past a limit the run is refused, having held about the limit, never the whole input.
-
-The output is written atomically: to a new file beside it, which replaces it only once it is whole
-and on the disk, so a run that fails leaves an existing output as it was. The new file keeps the
-mode of the file it replaces. A device such as `/dev/null` is written in place. A symbolic link is
-replaced itself, by a file of the mode of the file it named, which is left untouched.
-
-An input is opened as you named it, every symbolic link on its path followed, and read only when what
-it opens is a regular file, decided on the opened file itself: a directory, a FIFO or a device named as
-the input is refused at once. Standard input, `-`, may be a pipe.
-
-The exit status says why a run failed. The tool's own failures exit in a band of their own, 125 to
-127, as docker's do, so that the codes below it can be a guest program's once `run` runs WASI
-commands; a trap exits with 3 until then:
-
-| Status | Refusal |
-| --- | --- |
-| 0 | none: the verb did what was asked |
-| 125 | the command line is wrong |
-| 125 | the output names the input |
-| 125 | a binary would be written to a terminal |
-| 125 | the input cannot be read |
-| 125 | the output cannot be written |
-| 125 | the host ran out of memory |
-| 125 | the tool failed unexpectedly |
-| 125 | the export cannot be called as asked |
-| 126 | the input is too large |
-| 126 | the text is malformed |
-| 126 | the binary is malformed |
-| 126 | the module is invalid |
-| 126 | the module's text would be too large |
-| 126 | a page size the text format cannot say |
-| 126 | the engine cannot run the module |
-| 126 | the input is a component, which run and aot do not take yet |
-| 126 | the module imports what run does not provide |
-| 127 | the input does not exist |
-| 3 | the guest trapped |
-| 126 | the input is an object, which aot does not take |
-| 125 | the per-user key cannot be opened or is exposed |
-| 126 | the module compiles to an object larger than an object may be |
-
-`aot` and `run`'s options, their exit statuses and where the key and the cache live are in
-[docs/cli.md](docs/cli.md); what an object is, what an attacker who can write one cannot do, and what the cache
-costs and saves are in [docs/cache.md](docs/cache.md). The cache is also the API: `Engine::precompile()` and
-`Engine::loadPrecompiled()` ([docs/embedding.md](docs/embedding.md#precompiled-code-and-the-cache)).
-
-### Inspecting the generated code
-
-What the compiled engine emits for each function can be read as a code map, as hex and as disassembled
-instructions, and `perf` can attribute its samples to the functions by name through a perf map or a jitdump;
-see [docs/inspecting-generated-code.md](docs/inspecting-generated-code.md).
-
-## Conformance
-
-Isoline implements the WebAssembly 3.0 core language without garbage collection, plus the wide
-arithmetic, custom page sizes and compact import section proposals. It runs the official 3.0 spec
-suite and each proposal's suite, every script read by Isoline's own text format: only the assertions
-about garbage collection are skipped. [docs/conformance.md](docs/conformance.md) pins every suite and
-lists each excluded file and skipped assertion with its reason.
-
-The component model, its asynchronous half included, runs three suites: the component model's own `test/`,
-wasm-tools' and a curated part of Wasmtime's, each pinned there with its skips. Hostile components are held to
-linear memory and their caps by a memory suite and four fuzz targets, of the decoder, the canonical ABI's lift,
-the component text and async scheduling across the engines (docs/conformance.md, Hostile components).
-
-## Contributing
-
-Isoline follows the contour-terminal C++ guidelines in [AGENT.md](AGENT.md): C++23, `std::expected` for
-fallible APIs, `enum class` over `bool`, dependency injection for every external resource, configuration
-at construction, data-driven design, and a zero-warning build. New code lands with tests.
-[CONTRIBUTING.md](CONTRIBUTING.md) says how to propose a change, build and test it, and what the test policy
-requires.
-
-## Getting help and reporting bugs
-
-Ask questions and report bugs in [GitHub issues](https://github.com/contour-terminal/isoline/issues), with
-the Isoline version or commit, the platform and compiler, and the smallest `.wasm` or `.wat` input that shows
-the problem. Report security vulnerabilities privately as [SECURITY.md](SECURITY.md) describes — never in a
-public issue.
+Want to contribute code? Start with [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-Apache License 2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Apache License 2.0: see [LICENSE](LICENSE) and [NOTICE](NOTICE).
