@@ -154,6 +154,16 @@ class IMonotonicClock
 
 class IAtomicWaiter;
 
+/// How a waiter's park() left its wait (WaitRecord::parkEnd): what WaiterTable::wait() decides on besides the
+/// record's state, its interrupt and its deadline.
+enum class ParkEnd : uint8_t
+{
+    Returned,  ///< It parked until its record, its interrupt or its deadline ended it: the wait decides.
+    Refused,   ///< It could not park here at all (a fiber waiter on no fiber): the wait traps WaitNotAllowed.
+    Abandoned, ///< Its fiber unwinds, so the wait ends unfinished: it traps HostTrap, the waiter's own trap
+               ///< carried beside it, and the guest never runs on as if it were woken.
+};
+
 /// One parked wait: intrusive, on the waiting thread's stack, so a wait allocates nothing. It is in its
 /// stripe's list only while state is WaitState::Queued, and only the stripe's lock changes the list.
 struct WaitRecord
@@ -163,6 +173,8 @@ struct WaitRecord
     std::atomic<WaitState> state { WaitState::Queued }; ///< Where it stands.
     WaitRecord* previous = nullptr;                     ///< The record queued before it in its stripe.
     WaitRecord* next = nullptr;                         ///< The record queued after it in its stripe.
+    /// How park() left the wait: set by the waiter, on the waiting thread, before park() returns.
+    ParkEnd parkEnd = ParkEnd::Returned;
 };
 
 /// Parks a waiting thread and wakes it: a store's half of a wait (D7).
@@ -180,7 +192,9 @@ class IAtomicWaiter
     /// Parks the calling thread. Returns once @p record's state is no longer Queued, @p interrupter was
     /// interrupted, or @p deadline has passed on the paired clock; a slice that ends or a spurious wake
     /// re-checks all three and parks again, so it never returns on a slice alone. The clock is read only for
-    /// a finite deadline, and only once the record and the interrupter are checked.
+    /// a finite deadline, and only once the record and the interrupter are checked. A waiter that cannot
+    /// park, or gives the wait up, returns at once and says so in @p record's parkEnd (ParkEnd), which it
+    /// leaves Returned otherwise.
     /// @param record The wait's record, queued.
     /// @param deadline The deadline, on the clock the environment pairs with this waiter, and the reading it
     ///                 was computed from, which the first check may measure against instead of the clock.
@@ -197,12 +211,24 @@ class IAtomicWaiter
     virtual void unpark(WaitRecord& record) noexcept = 0;
 };
 
+/// What a wait environment's waiter parks (IWaitEnvironment::parkTarget()), which a store's wait policy must
+/// match (StoreServices::waitPolicy).
+enum class ParkTarget : uint8_t
+{
+    Thread, ///< The calling OS thread: WaitPolicy::Block's (and Trap's, which never parks).
+    Fiber,  ///< The guest's fiber, the thread running on: WaitPolicy::Suspend's.
+};
+
 /// The waiter a store parks through and the clock it measures deadlines on, injected as one so they cannot
 /// be mismatched (StoreServices::waitEnvironment).
 class IWaitEnvironment
 {
   public:
     virtual ~IWaitEnvironment() = default;
+
+    /// What its waiter parks: the thread, unless it suspends fibers.
+    /// @return ParkTarget::Thread, unless an environment says otherwise.
+    [[nodiscard]] virtual ParkTarget parkTarget() const noexcept { return ParkTarget::Thread; }
 
     /// The waiter every wait of the store parks through.
     /// @return It; as long-lived as the environment.

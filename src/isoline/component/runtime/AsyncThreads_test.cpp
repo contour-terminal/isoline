@@ -1,0 +1,504 @@
+// SPDX-License-Identifier: Apache-2.0
+// WaitPolicy::Suspend (P21 Task 19): a guest's memory.atomic.wait suspends its component thread's fiber, so
+// that the store's thread runs other component threads meanwhile, and a notify from any OS thread, an
+// interrupt, its deadline or the store's unwind ends it on the store's thread.
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/generators/catch_generators_range.hpp>
+
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <limits>
+#include <optional>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include <isoline/api/Store.hpp>
+#include <isoline/api/Types.hpp>
+#include <isoline/component/binary/testing/Builder.hpp>
+#include <isoline/component/canonical/Trap.hpp>
+#include <isoline/component/runtime/Calls.hpp>
+#include <isoline/component/runtime/ComponentStore.hpp>
+#include <isoline/component/runtime/FiberWaiting.hpp>
+#include <isoline/component/runtime/Scheduler.hpp>
+#include <isoline/component/runtime/Threads.hpp>
+#include <isoline/component/runtime/Waitables.hpp>
+#include <isoline/component/runtime/testing/SchedulerFixtures.hpp>
+#include <isoline/component/runtime/testing/StoreFixtures.hpp>
+#include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/WaiterTable.hpp>
+#include <isoline/runtime/Waiting.hpp>
+#include <isoline/runtime/testing/ManualWaitEnvironment.hpp>
+
+using isoline::component::binary::CoreSort;
+using isoline::component::binary::PrimitiveValueType;
+using isoline::component::binary::Sort;
+using isoline::component::binary::testing::ComponentBuilder;
+using isoline::component::canonical::PendingTrap;
+using isoline::component::canonical::TrapCode;
+using isoline::component::runtime::ActiveCall;
+using isoline::component::runtime::CallError;
+using isoline::component::runtime::FiberWaiter;
+using isoline::component::runtime::RunOutcome;
+using isoline::component::runtime::Seatless;
+using isoline::component::runtime::TaskExclusivity;
+using isoline::component::runtime::Thread;
+using isoline::component::runtime::ThreadBody;
+using isoline::component::runtime::ThreadState;
+using isoline::component::runtime::TickOutcome;
+using isoline::component::runtime::Waitable;
+using isoline::component::runtime::WaitableHasEvent;
+using isoline::component::runtime::testing::CoreThreads;
+using isoline::component::runtime::testing::Engines;
+using isoline::component::runtime::testing::Harness;
+using isoline::component::runtime::testing::HarnessOptions;
+using isoline::component::runtime::testing::SchedulerHarness;
+using isoline::runtime::ExpectedValue;
+using isoline::runtime::Interrupter;
+using isoline::runtime::MonotonicForever;
+using isoline::runtime::MonotonicTime;
+using isoline::runtime::ParkTarget;
+using isoline::runtime::WaitContext;
+using isoline::runtime::WaiterTable;
+using isoline::runtime::testing::ManualClock;
+
+namespace
+{
+
+/// A wait's result: its outcome, or the core trap.
+using WaitResult = std::expected<isoline::runtime::WaitOutcome, isoline::runtime::Trap>;
+
+/// One shared word's waiter table, on a virtual clock, whose waits suspend the fibers of a scheduler.
+struct FiberWaits
+{
+    /// @param scheduler The scheduler whose fibers the waits suspend.
+    explicit FiberWaits(isoline::component::runtime::Scheduler& scheduler):
+        waiter { scheduler, clock, pending }
+    {
+    }
+
+    /// What a wait needs: the fiber waiter, the clock, the interrupter.
+    [[nodiscard]] WaitContext context() noexcept
+    {
+        return WaitContext { .waiter = waiter, .clock = clock, .interrupter = interrupter, .maxWaiters = 16 };
+    }
+
+    /// Waits on address 0 for 0, for @p timeout nanoseconds.
+    [[nodiscard]] WaitResult wait(int64_t timeout) noexcept
+    {
+        return table.wait(0, ExpectedValue { .value = 0, .widthBytes = 4 }, timeout, context());
+    }
+
+    alignas(8) std::array<std::byte, 64> bytes {};
+    WaiterTable table { bytes.data() };
+    ManualClock clock {};
+    Interrupter interrupter {};
+    PendingTrap pending {};
+    FiberWaiter waiter;
+};
+
+/// The least a waitable is: what a test's loop runs until.
+struct DoneFlag: Waitable
+{
+    DoneFlag() = default;
+
+    /// Marks it done.
+    void set() noexcept
+    {
+        setPendingEvent([] { return isoline::component::runtime::Event {}; });
+    }
+};
+
+} // namespace
+
+TEST_CASE("AsyncThreads.waitSuspendsTheFiber")
+{
+    auto harness = SchedulerHarness {};
+    auto waits = FiberWaits { harness.scheduler() };
+    auto outcome = std::optional<WaitResult> {};
+    auto& waiting = harness.thread([&](Thread&) -> std::expected<void, CallError> {
+        outcome.emplace(waits.wait(-1));
+        return {};
+    });
+    auto notified = std::optional<uint32_t> {};
+    auto& notifier = harness.thread([&](Thread&) -> std::expected<void, CallError> {
+        notified = waits.table.notify(0, 1);
+        return {};
+    });
+
+    // The wait suspends its fiber: control is back on the store's thread, the record queued.
+    REQUIRE(harness.scheduler().resume(waiting));
+    CHECK(waiting.state() == ThreadState::Waiting);
+    CHECK_FALSE(outcome.has_value());
+    CHECK(waits.table.waiters() == 1);
+    // Nothing ready, and no host completion: the suspended wait keeps the loop awaiting, never Idle.
+    CHECK(harness.scheduler().tick() == TickOutcome::AwaitingHost);
+
+    // Another component thread runs meanwhile, and notifies: that wakes the loop, never the fiber.
+    REQUIRE(harness.scheduler().resume(notifier));
+    CHECK(notified == 1);
+    CHECK(harness.completions().wakes.load() == 1);
+    CHECK_FALSE(outcome.has_value());
+
+    // The loop's tick resumes the woken fiber.
+    CHECK(harness.scheduler().tick() == TickOutcome::Ran);
+    REQUIRE(outcome.has_value());
+    REQUIRE(outcome->has_value());
+    CHECK(**outcome == isoline::runtime::WaitOutcome::Woken);
+    CHECK(waits.table.waiters() == 0);
+    CHECK(harness.scheduler().tick() == TickOutcome::Idle);
+}
+
+TEST_CASE("AsyncThreads.notifyFromOtherThreadResumes")
+{
+    auto harness = SchedulerHarness {};
+    auto waits = FiberWaits { harness.scheduler() };
+    auto done = DoneFlag {};
+    auto outcome = std::optional<WaitResult> {};
+    auto const storeThread = std::this_thread::get_id();
+    auto resumedOn = std::optional<std::thread::id> {};
+    harness
+        .thread([&](Thread&) -> std::expected<void, CallError> {
+            outcome.emplace(waits.wait(-1));
+            resumedOn = std::this_thread::get_id();
+            done.set();
+            return {};
+        })
+        .resumeLater();
+    // The loop parks for the suspended wait until a wake; another OS thread notifies once the loop parks.
+    auto parked = std::atomic<uint32_t> { 0 };
+    harness.completions().onWait = [&]() -> std::expected<void, CallError> {
+        parked.store(1, std::memory_order_release);
+        parked.notify_all();
+        harness.completions().awaitWake(0);
+        return {};
+    };
+    auto notifier = std::thread { [&] {
+        parked.wait(0, std::memory_order_acquire);
+        CHECK(waits.table.notify(0, 1) == 1);
+    } };
+    auto const ran = harness.scheduler().runUntil(WaitableHasEvent { &done });
+    // Should the loop never have parked, the notifier still ends (and its check fails).
+    parked.store(1, std::memory_order_release);
+    parked.notify_all();
+    notifier.join();
+
+    REQUIRE(ran.has_value());
+    CHECK(*ran == RunOutcome::Done);
+    CHECK(harness.completions().waits >= 1);
+    CHECK(harness.completions().lastSuspended.count == 1);
+    CHECK(harness.completions().lastSuspended.earliestDeadline == MonotonicForever);
+    REQUIRE(outcome.has_value());
+    REQUIRE(outcome->has_value());
+    CHECK(**outcome == isoline::runtime::WaitOutcome::Woken);
+    // Resumed by the store's loop, on the store's thread, never inline on the notifier's.
+    CHECK(resumedOn == storeThread);
+    CHECK(waits.table.waiters() == 0);
+}
+
+TEST_CASE("AsyncThreads.interruptEndsSuspendedWait")
+{
+    auto harness = SchedulerHarness {};
+    auto waits = FiberWaits { harness.scheduler() };
+    auto outcome = std::optional<WaitResult> {};
+    auto& waiting = harness.thread([&](Thread&) -> std::expected<void, CallError> {
+        outcome.emplace(waits.wait(-1));
+        return {};
+    });
+    REQUIRE(harness.scheduler().resume(waiting));
+    REQUIRE(waits.table.waiters() == 1);
+
+    waits.interrupter.interrupt();
+    // The interrupt makes the suspended wait ready: the loop resumes it, and the wait traps.
+    CHECK(harness.scheduler().tick() == TickOutcome::Ran);
+    REQUIRE(outcome.has_value());
+    REQUIRE_FALSE(outcome->has_value());
+    CHECK(outcome->error().code == isoline::runtime::TrapCode::Interrupted);
+    CHECK(waits.table.waiters() == 0);
+}
+
+TEST_CASE("AsyncThreads.timeoutEndsSuspendedWait")
+{
+    auto harness = SchedulerHarness {};
+    auto waits = FiberWaits { harness.scheduler() };
+    auto done = DoneFlag {};
+    auto outcome = std::optional<WaitResult> {};
+    harness
+        .thread([&](Thread&) -> std::expected<void, CallError> {
+            outcome.emplace(waits.wait(1'000));
+            done.set();
+            return {};
+        })
+        .resumeLater();
+    // The loop parks until the wait's deadline, not forever: the test's clock moves only there.
+    harness.completions().onWait = [&]() -> std::expected<void, CallError> {
+        CHECK(harness.completions().lastSuspended.count == 1);
+        CHECK(harness.completions().lastSuspended.earliestDeadline == MonotonicTime { 1'000 });
+        waits.clock.advance(1'000);
+        return {};
+    };
+    auto const ran = harness.scheduler().runUntil(WaitableHasEvent { &done });
+
+    REQUIRE(ran.has_value());
+    CHECK(*ran == RunOutcome::Done);
+    CHECK(harness.completions().waits == 1);
+    REQUIRE(outcome.has_value());
+    REQUIRE(outcome->has_value());
+    CHECK(**outcome == isoline::runtime::WaitOutcome::TimedOut);
+    CHECK(waits.table.waiters() == 0);
+}
+
+TEST_CASE("AsyncThreads.unwindEndsSuspendedWait")
+{
+    auto harness = SchedulerHarness {};
+    auto waits = FiberWaits { harness.scheduler() };
+    auto outcome = std::optional<WaitResult> {};
+    auto& waiting = harness.thread([&](Thread&) -> std::expected<void, CallError> {
+        outcome.emplace(waits.wait(-1));
+        return {};
+    });
+    REQUIRE(harness.scheduler().resume(waiting));
+    REQUIRE(waits.table.waiters() == 1);
+
+    // The store's lockdown or end unwinds the fiber: its record leaves the list before its stack goes, and
+    // the guest does not go on as if woken: the wait traps, Unwound carried beside.
+    harness.scheduler().unwindAll();
+    CHECK(waits.table.waiters() == 0);
+    REQUIRE(outcome.has_value());
+    REQUIRE_FALSE(outcome->has_value());
+    CHECK(outcome->error().code == isoline::runtime::TrapCode::HostTrap);
+    auto const carried = waits.pending.take();
+    REQUIRE(carried.has_value());
+    CHECK(carried->code == TrapCode::Unwound);
+    // A notify after it finds nobody to wake.
+    CHECK(waits.table.notify(0, 1) == 0);
+}
+
+TEST_CASE("AsyncThreads.seatlessWaitTraps")
+{
+    auto harness = SchedulerHarness {};
+    auto waits = FiberWaits { harness.scheduler() };
+
+    // On the host's stack, outside any component thread, there is no fiber to suspend.
+    auto const onHost = waits.wait(-1);
+    REQUIRE_FALSE(onHost.has_value());
+    CHECK(onHost.error().code == isoline::runtime::TrapCode::WaitNotAllowed);
+    CHECK(waits.table.waiters() == 0);
+    // A wait that would not park still compares: no trap.
+    auto const unequal =
+        waits.table.wait(0, ExpectedValue { .value = 1, .widthBytes = 4 }, -1, waits.context());
+    REQUIRE(unequal.has_value());
+    CHECK(*unequal == isoline::runtime::WaitOutcome::NotEqual);
+
+    // A call on its caller's stack runs under a seatless thread, which may not block either.
+    auto outcome = std::optional<WaitResult> {};
+    auto& thread = harness.thread([&](Thread&) -> std::expected<void, CallError> {
+        auto seatless = Thread { harness.scheduler(),
+                                 harness.tasks().begin(0, TaskExclusivity::Shared),
+                                 ThreadBody { Seatless {} } };
+        auto* const enclosing = harness.scheduler().exchangeInnermost(&seatless);
+        outcome.emplace(waits.wait(-1));
+        std::ignore = harness.scheduler().exchangeInnermost(enclosing);
+        return {};
+    });
+    REQUIRE(harness.scheduler().resume(thread));
+    REQUIRE(outcome.has_value());
+    REQUIRE_FALSE(outcome->has_value());
+    CHECK(outcome->error().code == isoline::runtime::TrapCode::WaitNotAllowed);
+    CHECK(waits.table.waiters() == 0);
+}
+
+namespace
+{
+
+/// A component whose core module keeps a shared memory to itself: `wait` waits on its word 0 for 0, for its
+/// timeout; `notify` wakes one waiter there.
+[[nodiscard]] std::vector<std::byte> sharedMemoryComponent()
+{
+    auto builder = ComponentBuilder {};
+    auto const module = builder.coreModule(isoline::component::runtime::testing::coreModule(R"((module
+      (memory 1 1 shared)
+      (func (export "wait") (param i64) (result i32)
+        (memory.atomic.wait32 (i32.const 0) (i32.const 0) (local.get 0)))
+      (func (export "notify") (result i32)
+        (memory.atomic.notify (i32.const 0) (i32.const 1)))))"));
+    auto const instance = builder.coreInstantiate(module, {});
+    auto const waitType = isoline::component::runtime::testing::functionType(
+        builder, { PrimitiveValueType::S64 }, PrimitiveValueType::U32);
+    auto const notifyType =
+        isoline::component::runtime::testing::functionType(builder, {}, PrimitiveValueType::U32);
+    std::ignore = builder.exportItem(
+        "wait",
+        Sort::Func,
+        builder.canonLift(builder.aliasCoreExport(instance, "wait", CoreSort::Func), {}, waitType));
+    std::ignore = builder.exportItem(
+        "notify",
+        Sort::Func,
+        builder.canonLift(builder.aliasCoreExport(instance, "notify", CoreSort::Func), {}, notifyType));
+    return builder.build();
+}
+
+/// A core call's i32 result, as a component thread made it.
+using CoreResult = std::optional<std::expected<uint32_t, isoline::api::CallError>>;
+
+/// A thread entry that calls the core export @p core with @p args and keeps its result in @p result. It takes
+/// a trap the call carried (an unwound wait's), as a component call's frames do.
+[[nodiscard]] auto coreCaller(isoline::component::runtime::ComponentStore& store,
+                              isoline::api::Function const& core,
+                              std::vector<isoline::api::Value> args,
+                              CoreResult& result)
+{
+    return [&store, &core, args = std::move(args), &result](Thread&) -> std::expected<void, CallError> {
+        auto out = std::array<isoline::api::Value, 1> {};
+        auto const called = store.coreStore().call(core, args, out);
+        std::ignore = store.pendingTrap().take();
+        if (called)
+            result.emplace(std::get<isoline::api::I32>(out[0]).bits);
+        else
+            result.emplace(std::unexpected { called.error() });
+        return {};
+    };
+}
+
+} // namespace
+
+TEST_CASE("AsyncThreads.executorStoreDefaultsToSuspend")
+{
+    auto harness = Harness { sharedMemoryComponent(), HarnessOptions { .threads = CoreThreads::On } };
+    auto& core = harness.store->coreStore();
+    CHECK(core.waitPolicy() == isoline::api::WaitPolicy::Suspend);
+    CHECK(harness.store->fiberWaitEnvironment().parkTarget() == ParkTarget::Fiber);
+    // Its loop parks through a thread's environment, whose clock and interrupt wake the fibers' share.
+    CHECK(harness.store->loopWaitEnvironment().parkTarget() == ParkTarget::Thread);
+    CHECK(&harness.store->fiberWaitEnvironment().clock() == &harness.store->loopWaitEnvironment().clock());
+}
+
+TEST_CASE("AsyncThreads.guestWaitSuspendsItsFiber")
+{
+    // A core module's own shared memory in a component (P21 Task 0): its guest waits on one component thread
+    // while another of the same store runs and notifies it, in every engine.
+    auto const engine = GENERATE(from_range(Engines));
+    auto harness =
+        Harness { sharedMemoryComponent(), HarnessOptions { .engine = engine, .threads = CoreThreads::On } };
+    auto& store = *harness.store;
+    auto const instance = harness.instance();
+    auto const& wait = isoline::component::runtime::testing::liftedExport(store, instance, "wait").core;
+    auto const& notify = isoline::component::runtime::testing::liftedExport(store, instance, "notify").core;
+    auto& task = store.resources().tasks().begin(0, TaskExclusivity::Exclusive);
+    auto waited = CoreResult {};
+    auto notified = CoreResult {};
+    auto waiting = store.scheduler().createThread(
+        task,
+        coreCaller(store,
+                   wait,
+                   { isoline::api::Value { isoline::api::I64 { std::numeric_limits<uint64_t>::max() } } },
+                   waited));
+    auto notifier = store.scheduler().createThread(task, coreCaller(store, notify, {}, notified));
+    REQUIRE(waiting.has_value());
+    REQUIRE(notifier.has_value());
+    {
+        auto const active = ActiveCall { store };
+        auto const scope = store.coreStore().openInvocation();
+        REQUIRE(store.scheduler().resume(waiting->get()));
+        CHECK_FALSE(waited.has_value());
+        REQUIRE(store.scheduler().resume(notifier->get()));
+        REQUIRE(notified.has_value());
+        REQUIRE(notified->has_value());
+        CHECK(**notified == 1);
+        CHECK(store.scheduler().tick() == TickOutcome::Ran);
+    }
+    store.resources().tasks().end(task.id());
+    REQUIRE(waited.has_value());
+    REQUIRE(waited->has_value());
+    CHECK(**waited == 0);
+}
+
+TEST_CASE("AsyncThreads.guestWaitOnTheHostStackTraps")
+{
+    // A synchronous export called from the host runs on the host's stack, under a seatless thread: no fiber
+    // to suspend, so a wait that would park traps; one that compares unequal or times out at once does not.
+    auto harness = Harness { sharedMemoryComponent(), HarnessOptions { .threads = CoreThreads::On } };
+    auto& store = *harness.store;
+    auto const instance = harness.instance();
+    auto const waitFor = [&](int64_t timeout) {
+        return isoline::component::runtime::testing::call(
+            store, instance, "wait", [&](isoline::component::canonical::ValueBuilder& builder) {
+                builder.scalar(timeout);
+            });
+    };
+    CHECK(isoline::component::runtime::testing::u32Result(waitFor(0)) == 2);
+    auto const parked = waitFor(-1);
+    REQUIRE_FALSE(parked.result.has_value());
+    auto const* trap = std::get_if<isoline::component::canonical::Trap>(&parked.result.error());
+    REQUIRE(trap != nullptr);
+    CHECK(trap->code == TrapCode::Core);
+}
+
+TEST_CASE("AsyncThreads.guestWaitTimesOutOnTheStoresLoop")
+{
+    // A finite timeout with nothing else ready: the store's loop parks on its own environment until the
+    // deadline, the real clock's, and resumes the fiber, which times out.
+    auto harness = Harness { sharedMemoryComponent(), HarnessOptions { .threads = CoreThreads::On } };
+    auto& store = *harness.store;
+    auto const instance = harness.instance();
+    auto const& wait = isoline::component::runtime::testing::liftedExport(store, instance, "wait").core;
+    auto& task = store.resources().tasks().begin(0, TaskExclusivity::Exclusive);
+    auto waited = CoreResult {};
+    auto done = DoneFlag {};
+    auto waiting = store.scheduler().createThread(
+        task,
+        [&,
+         caller =
+             coreCaller(store, wait, { isoline::api::Value { isoline::api::I64 { 2'000'000 } } }, waited)](
+            Thread& self) -> std::expected<void, CallError> {
+            auto const called = caller(self);
+            done.set();
+            return called;
+        });
+    REQUIRE(waiting.has_value());
+    waiting->get().resumeLater();
+    {
+        auto const active = ActiveCall { store };
+        auto const scope = store.coreStore().openInvocation();
+        auto const ran = store.scheduler().runUntil(WaitableHasEvent { &done });
+        REQUIRE(ran.has_value());
+        CHECK(*ran == RunOutcome::Done);
+    }
+    store.resources().tasks().end(task.id());
+    REQUIRE(waited.has_value());
+    REQUIRE(waited->has_value());
+    CHECK(**waited == 2);
+}
+
+TEST_CASE("AsyncThreads.storeEndUnwindsAGuestWait")
+{
+    // The store goes while a guest waits on a fiber: its record leaves the memory's queue as the fiber
+    // unwinds, so no notify finds it.
+    auto harness = Harness { sharedMemoryComponent(), HarnessOptions { .threads = CoreThreads::On } };
+    auto& store = *harness.store;
+    auto const instance = harness.instance();
+    auto const& wait = isoline::component::runtime::testing::liftedExport(store, instance, "wait").core;
+    auto& task = store.resources().tasks().begin(0, TaskExclusivity::Exclusive);
+    auto waited = CoreResult {};
+    auto waiting = store.scheduler().createThread(
+        task,
+        coreCaller(store,
+                   wait,
+                   { isoline::api::Value { isoline::api::I64 { std::numeric_limits<uint64_t>::max() } } },
+                   waited));
+    REQUIRE(waiting.has_value());
+    {
+        auto const active = ActiveCall { store };
+        auto const scope = store.coreStore().openInvocation();
+        REQUIRE(store.scheduler().resume(waiting->get()));
+    }
+    CHECK_FALSE(waited.has_value());
+    CHECK(store.scheduler().liveThreads() == 1);
+    harness.store.reset();
+    REQUIRE(waited.has_value());
+    CHECK_FALSE(waited->has_value());
+}

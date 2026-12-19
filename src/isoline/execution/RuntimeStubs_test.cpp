@@ -218,9 +218,13 @@ TEST_CASE("RuntimeStubs.tableIsComplete")
     CHECK(rowOf(RuntimeStub::FloatRound).settles == Settles::No);
     CHECK(rowOf(RuntimeStub::VectorFusedMultiplyAdd).settles == Settles::No);
     CHECK(rowOf(RuntimeStub::VectorSwizzle).settles == Settles::No);
-    // What only polls settles only where its poll goes through the store.
+    // What only polls settles only where its poll goes through the store, or where it may suspend its fiber
+    // (WaitPolicy::Suspend), and only there may switch the store's stack.
     for (auto const stub: { RuntimeStub::AtomicWait32, RuntimeStub::AtomicWait64 })
-        CHECK(rowOf(stub).settles == Settles::WhenObserved);
+    {
+        CHECK(rowOf(stub).settles == Settles::WhenObservedOrSuspends);
+        CHECK(rowOf(stub).stackSwitch == isoline::execution::StackSwitch::WhenSuspends);
+    }
 }
 
 TEST_CASE("RuntimeStubs.boundaryTypesAreWordSized")

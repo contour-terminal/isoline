@@ -4,6 +4,7 @@
 #include <core/Assert.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <expected>
 #include <memory>
@@ -76,6 +77,14 @@ namespace
             // One that ended resolved, or ended with its thread's error, which that thread's resumer reports.
             auto const* task = p.tasks->find(p.task);
             return task == nullptr || task->state() == Task::State::Resolved;
+        }
+        [[nodiscard]] bool operator()(AtomicWaitEnded const& p) const noexcept
+        {
+            // As a waiter's park checks (IAtomicWaiter::park()): the record and the interrupt first, the
+            // clock only for a finite deadline.
+            return p.record->state.load(std::memory_order_acquire) != isoline::runtime::WaitState::Queued
+                   || p.interrupter->state() == isoline::runtime::InterruptState::Interrupted
+                   || (p.deadline->isFinite() && p.clock->now() >= p.deadline->until);
         }
     };
 

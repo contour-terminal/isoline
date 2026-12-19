@@ -191,10 +191,31 @@ before its timeout.
 **The wait policy** (`StoreOptions::waitPolicy`, fixed when the store is made) decides what a wait does at all:
 
 - `WaitPolicy::Block`, the default, parks the thread;
-- `WaitPolicy::Trap` traps `WaitNotAllowed` before it compares, for a store on a thread that must never park.
+- `WaitPolicy::Trap` traps `WaitNotAllowed` before it compares, for a store on a thread that must never park;
+- `WaitPolicy::Suspend` compares, then suspends the guest's fiber, so that the thread runs the store's other
+  component threads meanwhile, until a notify, its timeout or an interrupt. It is a component store's:
+  `component::api::ComponentStore` makes its core store with it, and with a wait environment whose waiter
+  parks a fiber (`runtime::ParkTarget::Fiber`, `component::runtime::FiberWaiter`). A store asks for it with such
+  an environment only, and such an environment comes with it only (checked when the store is made): a plain
+  `api::Store` has no fiber to suspend.
 
-A store that suspends a fiber instead of parking its thread (`Suspend`) waits for P12's fibers; the policy
-has no such enumerator yet, so it cannot be asked for before it behaves.
+**Suspending a wait.** A component's core module may keep a shared memory to itself (a canonical option's
+memory is never shared: "mismatch in the shared flag for memories", as wasm-tools refuses it), so its guest
+waits on a component thread's fiber. The wait queues its record on the memory's stripe as every wait does, then
+makes the thread wait on the record (`AtomicWaitEnded`): its fiber suspends, and the store's loop runs other
+threads. A notify, from any OS thread, wakes the record as it wakes a parked one, and its `unpark` wakes the
+store's loop through the completion queue (`CompletionQueue::wake()`, under the stripe's lock, then the queue's:
+nothing takes them the other way round); it never resumes the fiber on the notifier's thread. The loop resumes
+the fiber on the store's thread once the record left its queue, the store was interrupted, or the wait's
+deadline passed. While a wait is suspended the loop is not idle (`TickOutcome::AwaitingHost`), and its park
+ends at the earliest finite deadline among the suspended waits. A wait with no fiber of its own (a synchronous
+export called from the host runs on the host's stack) traps `WaitNotAllowed` where it would park; one that
+compares unequal, or times out at once, does not. A fiber unwound while it waits (the store's lockdown or end)
+unlinks its record before its stack goes, and its guest call ends with the unwind (`HostTrap`, carrying
+`Unwound`), never as if woken. Each engine gives the store its budget back around such a wait, as around a host
+call: the compiled engine's wait stubs settle and keep their stack's state only on a store that suspends
+(`Settles::WhenObservedOrSuspends`, `StackSwitch::WhenSuspends`), so every other store's wait keeps its fast
+path.
 
 **The wait environment** (`StoreOptions::waitEnvironment`) is what a store parks through and the clock its
 deadlines are measured on, injected as one so the two cannot be mismatched. By default the store makes its
@@ -361,8 +382,8 @@ outcomes against the set sequential consistency allows.
 
 ## What is left
 
-- **`WaitPolicy::Suspend`**, which suspends a fiber instead of parking its thread, and the executor stores
-  that default to it. It is built on P12's fibers, after P12.
+- A core executor (a plain `api::Store` driven by an executor, P21's `createConcurrent`) whose waits suspend:
+  `WaitPolicy::Suspend` lives on the component store, P12's only fiber-driven store, until one exists.
 - Further performance work on the threads rows, among them the rows at parity with Wasmtime and the
   documented exceptions ([performance.md](performance.md#threads)), is tracked in
   [isoline#65](https://github.com/contour-terminal/isoline/issues/65).

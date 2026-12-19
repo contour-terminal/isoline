@@ -654,8 +654,10 @@ class ComponentStore
     /// the reference ticks only at nesting depth 0. Contour's model, one store per extension driven from its
     /// own event loop, calls it whenever the extension's completions may have arrived.
     /// @return Ran when it resumed a thread; AwaitingHost when none is ready and a host call or deferred work
-    ///         is outstanding; Idle when nothing can change; or LockedDown, LoopReentered, StoreDeleted; or a
-    ///         thread's or a completion's failure, which locks the store down.
+    ///         is outstanding, or a guest's atomic wait is suspended on a fiber (WaitPolicy::Suspend), which
+    ///         a notify from another thread, an interrupt or its timeout ends; Idle when nothing can change;
+    ///         or LockedDown, LoopReentered, StoreDeleted; or a thread's or a completion's failure, which
+    ///         locks the store down.
     [[nodiscard]] std::expected<TickResult, ComponentCallError> tick() noexcept;
 
     /// Runs the store's loop until @p call resolved, waiting for the host's completions while no thread is

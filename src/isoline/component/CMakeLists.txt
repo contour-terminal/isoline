@@ -40,6 +40,7 @@ target_sources(isoline_component
         runtime/StreamBuiltins.cpp
         runtime/Threads.cpp
         runtime/Scheduler.cpp
+        runtime/FiberWaiting.cpp
         validate/Validator.cpp
         api/AsyncHost.cpp
         api/HostStreams.cpp
@@ -85,6 +86,7 @@ target_sources(isoline_component
             runtime/PassedValues.hpp
             runtime/Threads.hpp
             runtime/Scheduler.hpp
+            runtime/FiberWaiting.hpp
             validate/Validator.hpp
             api/AsyncHost.hpp
             api/HostStreams.hpp

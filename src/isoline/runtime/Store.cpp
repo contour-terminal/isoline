@@ -205,6 +205,18 @@ namespace
         return environment;
     }
 
+    /// Whether @p policy and what @p environment's waiter parks go together (D8): WaitPolicy::Suspend parks a
+    /// fiber, and only it does, so a store with no fiber to suspend cannot ask for it, and a fiber-parking
+    /// waiter never parks a thread.
+    /// @param policy The store's wait policy.
+    /// @param environment The store's wait environment.
+    /// @return Whether Suspend comes with ParkTarget::Fiber and every other policy with ParkTarget::Thread.
+    [[nodiscard]] bool policyMatchesParkTarget(WaitPolicy policy,
+                                               IWaitEnvironment const& environment) noexcept
+    {
+        return (policy == WaitPolicy::Suspend) == (environment.parkTarget() == ParkTarget::Fiber);
+    }
+
     /// @p memory's bytes as generated code reads them. Precondition (checked): @p memory is not null.
     [[nodiscard]] MemoryView viewOf(ILinearMemory* memory) noexcept
     {
@@ -312,6 +324,7 @@ Store::Store(StoreLimits limits, StoreServices services):
 {
     Require(_roundingMode != nullptr && _sharedAllocator != nullptr);
     Require(!services.guardPageLayout.has_value() || isWellFormed(*services.guardPageLayout));
+    Require(policyMatchesParkTarget(_waitPolicy, *_waitEnvironment));
     _threadContext._use = ExecutionContext::Use::Current;
     _threadContext._nestingLimit = nestingLimitOf(_limits, _threadContext);
 }

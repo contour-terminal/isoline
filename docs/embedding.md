@@ -1792,7 +1792,8 @@ slices: `Wait.interruptLatencyP99` in [performance.md](performance.md#threads).
 A wake is wait-free, allocates nothing, takes no lock and calls only async-signal-safe functions, so
 `interrupt()` keeps all its guarantees with one. `runtime::StoreServices::waitPolicy` decides what a wait
 does at all: `WaitPolicy::Block` (the default) parks, `WaitPolicy::Trap` traps `WaitNotAllowed` before it
-compares, for a store on a thread that must never park. A memory admits `SharedMemoryOptions::maxWaiters`
+compares, for a store on a thread that must never park, and `WaitPolicy::Suspend` suspends the guest's fiber,
+a component store's core store's, whose wait environment parks fibers ([threads.md](threads.md)). A memory admits `SharedMemoryOptions::maxWaiters`
 waiting agents at once; the next traps `WaiterLimitExceeded`.
 
 Every engine polls at the same Wasm-level places, so a limit cuts off at the same point in each.

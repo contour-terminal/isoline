@@ -79,6 +79,9 @@ enum class Settles : uint8_t
     /// whose polls go through Store::poll(). On any other the poll counts down the lent countdown itself, as
     /// generated code's own polls do (PollGate's Direct path), so the lease stays lent.
     WhenObserved,
+    /// As WhenObserved, and it may suspend its stack's fiber on a store whose waits suspend
+    /// (runtime::WaitPolicy::Suspend), where it settles too: only a settled budget is switched. A wait.
+    WhenObservedOrSuspends,
 };
 
 /// Whether a stub may switch the store's stack (P12 D6): run a host function that suspends the fiber it runs
@@ -89,6 +92,10 @@ enum class StackSwitch : uint8_t
     /// It may: its call keeps the stack's per-stack state of ExecutionState on its own frame and restores it
     /// before it returns (StubCall). Only a stub that Settles::Yes may, as only a settled budget is switched.
     MayYield,
+    /// It may only on a store whose waits suspend (runtime::WaitPolicy::Suspend), as MayYield there, and
+    /// never elsewhere: a wait, which keeps its fast path on every other store. Only a stub that
+    /// Settles::WhenObservedOrSuspends may, which settles on exactly such a store.
+    WhenSuspends,
 };
 
 /// The executor's per-store record, which ExecutionState::executorState points at: what the stubs reach the
@@ -490,13 +497,13 @@ inline constexpr auto RuntimeStubTable = std::to_array<RuntimeStubRow>({
     { compiler::RuntimeStub::FloatRound, "FloatRound", Settles::No, StackSwitch::Never, &floatRound },
     { compiler::RuntimeStub::AtomicWait32,
       "AtomicWait32",
-      Settles::WhenObserved,
-      StackSwitch::Never,
+      Settles::WhenObservedOrSuspends,
+      StackSwitch::WhenSuspends,
       &atomicWait32 },
     { compiler::RuntimeStub::AtomicWait64,
       "AtomicWait64",
-      Settles::WhenObserved,
-      StackSwitch::Never,
+      Settles::WhenObservedOrSuspends,
+      StackSwitch::WhenSuspends,
       &atomicWait64 },
     { compiler::RuntimeStub::AtomicNotify, "AtomicNotify", Settles::No, StackSwitch::Never, &atomicNotify },
     { compiler::RuntimeStub::SharedMemoryFill,
@@ -550,7 +557,9 @@ static_assert(
 static_assert(
     [] {
         for (auto const& row: RuntimeStubTable)
-            if (row.stackSwitch == StackSwitch::MayYield && row.settles != Settles::Yes)
+            if ((row.stackSwitch == StackSwitch::MayYield && row.settles != Settles::Yes)
+                || (row.stackSwitch == StackSwitch::WhenSuspends
+                    && row.settles != Settles::WhenObservedOrSuspends))
                 return false;
         return true;
     }(),

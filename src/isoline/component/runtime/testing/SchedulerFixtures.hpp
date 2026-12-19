@@ -6,6 +6,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <expected>
 #include <optional>
@@ -92,16 +93,34 @@ class FakeCompletions final: public IHostCompletions
         return instance == 0 ? open - foreign : foreign;
     }
 
-    [[nodiscard]] std::expected<void, CallError> wait() override
+    [[nodiscard]] std::expected<void, CallError> wait(SuspendedWaits const& suspended) override
     {
         ++waits;
+        lastSuspended = suspended;
         return onWait ? onWait() : std::expected<void, CallError> {};
+    }
+
+    void wake() noexcept override
+    {
+        wakes.fetch_add(1, std::memory_order_acq_rel);
+        wakes.notify_all();
+    }
+
+    /// Blocks until wake() was called more than @p seen times in all: a loop's park on a real wake.
+    /// @param seen The wakes seen so far.
+    void awaitWake(uint32_t seen) const noexcept
+    {
+        for (auto now = wakes.load(std::memory_order_acquire); now <= seen;
+             now = wakes.load(std::memory_order_acquire))
+            wakes.wait(now, std::memory_order_acquire);
     }
 
     std::vector<std::function<std::expected<void, CallError>()>> posted {}; ///< What the next drain runs.
     uint32_t open = 0;                                                      ///< What is outstanding.
-    uint32_t foreign = 0; ///< Of those, instance 1's host calls; the rest are instance 0's.
-    uint32_t waits = 0;   ///< How often a loop waited.
+    uint32_t foreign = 0;              ///< Of those, instance 1's host calls; the rest are instance 0's.
+    uint32_t waits = 0;                ///< How often a loop waited.
+    SuspendedWaits lastSuspended {};   ///< What the last wait was told of the suspended waits.
+    std::atomic<uint32_t> wakes { 0 }; ///< How often wake() was called, from any thread.
     std::function<std::expected<void, CallError>()> onWait {}; ///< What a wait does; null: nothing.
 };
 
