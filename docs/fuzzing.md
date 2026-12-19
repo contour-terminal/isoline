@@ -7,7 +7,7 @@ the module generator works inside.
 **The rule for local campaigns: no fuzzing on the owner's machines between 22:00 and 08:00.** A smoke run of a
 minute is fine at any hour; a campaign is not. Run campaigns niced (`nice -n 19`), and one at a time.
 
-## The eight tools
+## The nine tools
 
 Every tool prints its own usage with `-h` or `--help`, and exits with status 2 on an option it does not know.
 
@@ -19,6 +19,7 @@ Every tool prints its own usage with `-h` or `--help`, and exits with status 2 o
 | `isoline_compile_fuzzer` | A fuzz target: compiles a generated or raw module for x86-64 or arm64, running nothing |
 | `isoline_disassembler_fuzzer` | A fuzz target: disassembles x86-64 machine code and dumps it as assembly |
 | `isoline_threads_fuzzer` | A fuzz target: runs a generated program of several agents sharing one memory on every engine |
+| `isoline_garbage_collection_oracle_fuzzer` | A fuzz target: calls a generated GC module's exports on the reference interpreter and on Wasmtime |
 | `isoline-fuzz-seeds` | Writes the load and text targets' generated seeds |
 | `isoline-fuzz-module` | Turns a differential input into the module it generates: a regression |
 
@@ -108,7 +109,7 @@ is the target's.
 
 ### The object loader's target
 
-**`isoline_object_fuzzer`** is not among the eight tools: it has the component targets' mains and no row in
+**`isoline_object_fuzzer`** is not among the nine tools: it has the component targets' mains and no row in
 `FuzzTools`. It fuzzes the loader of a precompiled object (spec D5, D7), in modes picked by an input's first
 byte; the rest of the input is that mode's. Each mode is a row of `objectModes()` in
 `tests/fuzz/ObjectFuzzTargets.cpp`, so adding one is adding a row.
@@ -723,6 +724,16 @@ on the copying collector and on the stress lane, in every active lane; a finding
 (`Differential.interpreterJoinsGcLanes` is its unit twin). `ModuleGenerator.gcModulesValidate` checks 10^4
 modules, and with `ISOLINE_WASM_TOOLS` set it also runs `wasm-tools validate` on each.
 
+**The P20a campaign** (P20 D17) runs three rows of the fuzz-target table, milestone `p20a`, feature set `gc`, none
+of them in the smoke run. `gc-interpreter` compares the reference with the fast interpreter, whose participant
+runs every input under each of its dispatches (switch, threaded, tail call), in both lanes: 100 CPU-hours.
+`gc-stress` is the same pair on the stress lane (the row's flag `-isoline_collector=stress`): 25. `gc-wasmtime`
+is `isoline_garbage_collection_oracle_fuzzer` (`GarbageCollectionOracleFuzzer.cpp`), the lane above under
+libFuzzer: each input's GC module, its first 8 bytes the argument seed, called export by export on the reference
+and on the Wasmtime `ISOLINE_WASMTIME` names, which `fuzz.yml` fetches for every run: 100. Without
+`ISOLINE_WASMTIME` it runs the reference alone; its first line and its `stat::wasmtime_oracle_compared` say
+which, and a run that compared nothing counts no hour. `tests/fuzz/campaigns/p20a.json` is the ledger.
+
 ## Guard pages
 
 `isoline_differential_guard_fuzzer` is the differential target built with `ISOLINE_FUZZ_GUARD_PAGES`
@@ -770,4 +781,4 @@ above. The table holds each target's `-max_len` (8192 for the differential targe
 for load and text), the same values as each target's `-h`.
 
 The unit run of every other build replays the committed inputs through each target's replay main, and
-`isoline_fuzz_tools_test` runs the eight tools with `-h`, an unknown option and Ctrl+C.
+`isoline_fuzz_tools_test` runs the nine tools with `-h`, an unknown option and Ctrl+C.
