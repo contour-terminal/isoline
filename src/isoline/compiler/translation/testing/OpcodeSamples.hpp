@@ -108,7 +108,7 @@ inline ModuleBuilder ofParameters(binary::OpcodeInfo const& info)
     for ([[maybe_unused]] auto const result: signature.resultKinds())
         body = code({ body, binary::testing::drop() });
     auto builder = ModuleBuilder {};
-    builder.type(std::move(type)).function(0, {}, std::move(body));
+    builder.type(type).function(0, {}, std::move(body));
     return builder;
 }
 
