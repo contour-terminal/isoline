@@ -1326,6 +1326,8 @@ src/isoline/api/SharedMemory.hpp                          100.00 -
 # create()'s HostMemory refusal of the rows is covered (Store.createRefusesDispatchRowsItCannotReserve).
 src/isoline/api/Store.cpp                                 100.00 95.34
 src/isoline/api/Store.hpp                                 100.00 100.00
+# api/TypedCall.hpp is new with #385's typed calls (#422): entered at what this branch's tests reach.
+src/isoline/api/TypedCall.hpp                             96.11 60.52
 src/isoline/binary/AtomicAccess.hpp                       100.00 100.00
 src/isoline/binary/BodyUnits.hpp                          100.00 -
 src/isoline/binary/BranchHints.cpp                        100.00 100.00
