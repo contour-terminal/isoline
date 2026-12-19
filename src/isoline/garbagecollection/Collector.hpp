@@ -200,8 +200,8 @@ struct CollectionContext
     RootSources roots;                            ///< The root sources, visited in RootOrderTable's order.
     std::reference_wrapper<ICollectionPoll> poll; ///< How the collection polls (D7).
     /// The bytes of the allocation that collects, which must fit once it completes; 0 when no allocation
-    /// does.
-    uint64_t pendingBytes = 0;
+    /// does. Named at every construction, as every other field is: a context has no default.
+    uint64_t pendingBytes;
 };
 
 /// A garbage collector: what reclaims the GC heap's unreachable objects and the arena's exceptions.

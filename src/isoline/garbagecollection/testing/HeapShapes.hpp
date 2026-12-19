@@ -330,6 +330,7 @@ struct World
                 RootSources {
                     .store = store, .registrations = registrations, .host = host, .pending = pending },
             .poll = poll,
+            .pendingBytes = 0,
         };
     }
 
