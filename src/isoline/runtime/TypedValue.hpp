@@ -175,9 +175,40 @@ using NativeVector = uint64x2_t;
 using NativeVector = __m128i;
     #endif
 
-/// What a typed host function's native thunk takes @p T as: a native vector for a V128, else a 64-bit word.
+/// What a typed host function's native thunk takes @p T as: a 64-bit word, and a native vector for a V128
+/// (the specialization below). A member typedef, not std::conditional_t, so that GCC does not drop __m128i's
+/// attributes binding it as a template argument (-Wignored-attributes).
 template <typename T>
-using NativeParameter = std::conditional_t<std::is_same_v<T, V128>, NativeVector, uint64_t>;
+struct NativeParameterOf
+{
+    using Type = uint64_t; ///< A number's 64-bit word.
+};
+
+/// A V128's native vector.
+template <>
+struct NativeParameterOf<V128>
+{
+    using Type = NativeVector; ///< The vector, in a vector register of the host's convention.
+};
+
+/// What a typed host function's native thunk takes @p T as (NativeParameterOf).
+template <typename T>
+using NativeParameter = NativeParameterOf<T>::Type;
+
+/// What a native thunk returns: its status, or for a V128 result the native vector (the specialization
+/// below); a member typedef for the reason NativeParameterOf is one.
+template <bool IsVector, typename Status>
+struct NativeResultOf
+{
+    using Type = Status; ///< The status, in a General register.
+};
+
+/// A V128 result's native vector, its status in the frame.
+template <typename Status>
+struct NativeResultOf<true, Status>
+{
+    using Type = NativeVector; ///< The vector, in a vector register of the host's convention.
+};
 
 /// @p parameter as the @p T it stands for.
 template <typename T>
