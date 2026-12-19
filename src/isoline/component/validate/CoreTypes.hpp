@@ -30,6 +30,7 @@ enum class CoreMismatchCode : uint8_t
     TableElementType,
     TableIndexType,
     TableLimits,
+    MemoryShared,
     MemoryIndexType,
     MemoryPageSize,
     MemoryLimits,
@@ -46,14 +47,15 @@ struct CoreMismatchRow
 
 /// Every core mismatch, in CoreMismatchCode's order: wasm-tools 1.263.0's texts (SubtypeCx::entity_type,
 /// table_type, memory_type, global_type and core_func_type, wasmparser 0.263.0
-/// src/validator/component_types.rs:4069-4207). Isoline has no shared tables, memories or globals, so
-/// their rows are absent.
+/// src/validator/component_types.rs:4069-4207). Isoline has no shared tables or globals, so their rows are
+/// absent; a memory is shared under threads.
 inline constexpr auto CoreMismatchMessages = std::to_array<CoreMismatchRow>({
     { .code = CoreMismatchCode::KindMismatch, .text = "expected {0}, found {1}" },
     { .code = CoreMismatchCode::FunctionType, .text = "expected: {0}\nfound:    {1}" },
     { .code = CoreMismatchCode::TableElementType, .text = "expected table element type {0}, found {1}" },
     { .code = CoreMismatchCode::TableIndexType, .text = "mismatch in index type used for tables" },
     { .code = CoreMismatchCode::TableLimits, .text = "mismatch in table limits" },
+    { .code = CoreMismatchCode::MemoryShared, .text = "mismatch in the shared flag for memories" },
     { .code = CoreMismatchCode::MemoryIndexType, .text = "mismatch in index type used for memories" },
     { .code = CoreMismatchCode::MemoryPageSize, .text = "mismatch in page size for memories" },
     { .code = CoreMismatchCode::MemoryLimits, .text = "mismatch in memory limits" },
@@ -198,6 +200,9 @@ template <typename Equivalent>
                 return std::unexpected { coreMismatch(CoreMismatchCode::TableLimits) };
             return {};
         case ExternKind::Memory:
+            // SubtypeCx::memory_type (component_types.rs:4130-4155): the shared flag first.
+            if (sub.memory.sharing != required.memory.sharing)
+                return std::unexpected { coreMismatch(CoreMismatchCode::MemoryShared) };
             if (sub.memory.limits.addressType != required.memory.limits.addressType)
                 return std::unexpected { coreMismatch(CoreMismatchCode::MemoryIndexType) };
             if (sub.memory.pageSizeLog2 != required.memory.pageSizeLog2)

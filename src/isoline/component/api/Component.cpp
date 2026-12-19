@@ -17,6 +17,7 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/api/ExecutionEngines.hpp>
 #include <isoline/component/runtime/Calls.hpp>
 #include <isoline/component/runtime/Forwarding.hpp>
 #include <isoline/meta/Check.hpp>
@@ -56,7 +57,11 @@ std::expected<validate::CoreModuleShape, isoline::api::LoadError> EngineCoreModu
     if (bytes.size() > config.load.maxModuleBytes)
         return std::unexpected { isoline::api::LoadError {
             isoline::api::ModuleTooLarge { .bytes = bytes.size(), .limit = config.load.maxModuleBytes } } };
-    return validate::loadCoreModule(bytes, config.features, config.load.decode);
+    // The proposals the engine's row runs, threads among them: a shared memory inside a core module is the
+    // module's own, which the component model and wasm-tools admit; one a canonical option names is refused
+    // by the component's validation (CanonicalMemoryShared).
+    return validate::loadCoreModule(
+        bytes, config.features, config.load.decode, isoline::api::engines::rowOf(config.engine)->unrunnable);
 }
 
 FeatureSet EngineCoreModuleValidator::coreFeatures() const noexcept

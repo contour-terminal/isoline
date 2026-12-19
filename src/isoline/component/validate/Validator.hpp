@@ -75,6 +75,7 @@ enum class ValidationErrorCode : uint8_t
     CoreInstanceIndexOutOfBounds,
     TableIndexOutOfBounds,
     MemoryIndexOutOfBounds,
+    CanonicalMemoryShared,
     GlobalIndexOutOfBounds,
     TagIndexOutOfBounds,
     NotModuleType,
@@ -298,6 +299,9 @@ inline constexpr auto ValidationErrorMessages = std::to_array<ValidationErrorRow
     { .code = ValidationErrorCode::MemoryIndexOutOfBounds,
       .text = "unknown memory {0}: memory index out of bounds",
       .detail = ValidationErrorDetail::Index },
+    // cabi_memory_at (component.rs:4529-4551): a canonical option's memory is a plain one, never shared.
+    { .code = ValidationErrorCode::CanonicalMemoryShared,
+      .text = "mismatch in the shared flag for memories" },
     { .code = ValidationErrorCode::GlobalIndexOutOfBounds,
       .text = "unknown global {0}: global index out of bounds",
       .detail = ValidationErrorDetail::Index },
@@ -1080,10 +1084,16 @@ class ICoreModuleValidator
 /// @param bytes The module's bytes, from its preamble on.
 /// @param features The core features it is decoded and validated under.
 /// @param limits The caps decoding it enforces.
+/// @param unrunnable The proposals the engine that runs it does not run yet, refused once it is typed
+///                   (validate::UnrunnableProposals, or an engine row's subset): none of an engine that runs
+///                   threads, whose shared memories a component's core module may then define.
 /// @return Its shape; or why it was refused, a function body's refusal aside.
 /// @throws std::bad_alloc When the module cannot be stored.
 [[nodiscard]] std::expected<CoreModuleShape, isoline::api::LoadError> loadCoreModule(
-    std::span<std::byte const> bytes, FeatureSet features, isoline::binary::DecodeLimits const& limits);
+    std::span<std::byte const> bytes,
+    FeatureSet features,
+    isoline::binary::DecodeLimits const& limits,
+    FeatureSet unrunnable);
 
 /// Validates a decoded component, as wasm-tools 1.263.0 validates one (wasmparser 0.263.0
 /// src/validator/component.rs), refusing at the stage and in the words it does.
