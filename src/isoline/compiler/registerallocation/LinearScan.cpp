@@ -2362,16 +2362,16 @@ namespace
                     result.runs.back().second.push_back(sequential);
                     continue;
                 }
-                auto const through = *carrier;
+                auto const carrierRegister = *carrier;
                 auto const asCarried = [&](Location slot) {
-                    slot.registerClass = through.registerClass;
+                    slot.registerClass = carrierRegister.registerClass;
                     return slot;
                 };
-                result.carriers = result.carriers.with(through);
+                result.carriers = result.carriers.with(carrierRegister);
                 result.runs.back().second.push_back(
-                    Move { .from = asCarried(sequential.from), .to = Location::of(through) });
+                    Move { .from = asCarried(sequential.from), .to = Location::of(carrierRegister) });
                 result.runs.back().second.push_back(
-                    Move { .from = Location::of(through), .to = asCarried(sequential.to) });
+                    Move { .from = Location::of(carrierRegister), .to = asCarried(sequential.to) });
             }
             parallel.clear();
         }
