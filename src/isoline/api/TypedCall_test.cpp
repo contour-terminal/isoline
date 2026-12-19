@@ -485,9 +485,14 @@ TEST_CASE("TypedCall.theGuestRunsUnderTheHostsRoundingMode")
             auto const open = subject.isLaneOpen();
             auto const actual = typed.call(subject.store(), 3);
             auto const checked = subject.checked("third", 3);
+            // The host's quotient under the mode, stored before the mode changes back: without access to the
+            // floating-point environment a compiler may move a division across fesetround() (clang on aarch64
+            // put this one after the FE_TONEAREST below, so the nightly's arm64 lanes compared the guest's
+            // correct quotient with the nearest one). A volatile store keeps it here.
             auto volatile one = 1.0F;
             auto volatile three = 3.0F;
-            auto const host = std::bit_cast<uint32_t>(one / three);
+            auto volatile quotient = one / three;
+            auto const host = std::bit_cast<uint32_t>(static_cast<float>(quotient));
             auto const after = std::fegetround();
             std::fesetround(FE_TONEAREST);
             CHECK(open);
