@@ -442,6 +442,19 @@ class ExecutionContextKey
     ExecutionContextKey() noexcept = default;
 };
 
+/// The key to the Store constructor whose collector is another than its engine's, a passkey made through
+/// ComponentRuntimeAccess: a component store's core store under the collector its tests chose (the stress
+/// collector the fiber-root tests run under), so that an embedder chooses a collector by its engine alone
+/// (EngineConfig::collector).
+class CollectorKey
+{
+  private:
+    friend struct ComponentRuntimeAccess;
+    friend struct testing::RuntimeAccess;
+
+    CollectorKey() noexcept = default;
+};
+
 /// An invocation held open as InvocationScope holds one, by its rules, for a caller the store outlives: one
 /// that opens and closes it within one of its own calls, such as a component call. It keeps no alive-token,
 /// so opening and closing it counts no reference. Neither copied nor moved; only a holder of a
@@ -532,6 +545,25 @@ class Store
     /// @param options The store's own limits, if it overrides its engine's, and its poll observer.
     /// @throws std::bad_alloc When the host has no memory for the empty store.
     Store(Engine const& engine, IMemoryAllocator& allocator, StoreOptions const& options = {});
+
+    /// What builds a store's collector (runtime::StoreServices::collector).
+    using CollectorFactory = std::unique_ptr<garbagecollection::ICollector> (*)();
+
+    /// The constructor's store, its collector built by @p collector rather than its engine's
+    /// (EngineConfig::collector): a component store's core store under the collector its tests chose.
+    /// @param engine The engine, as the constructor's.
+    /// @param allocator Allocates every linear memory of the store; must outlive it.
+    /// @param options As the constructor's.
+    /// @param collector Builds its collector.
+    /// @param key The key only the component runtime and the tests make (CollectorKey).
+    Store(Engine const& engine,
+          IMemoryAllocator& allocator,
+          StoreOptions const& options,
+          CollectorFactory collector,
+          [[maybe_unused]] CollectorKey key):
+        Store { engine, allocator, options, collector }
+    {
+    }
 
     Store(Store const&) = delete;
     Store(Store&&) = delete;
@@ -1179,9 +1211,6 @@ class Store
     /// @param refusedGrowth The call's own first refused grows.
     /// @return The error.
     [[nodiscard]] CallError callError(Abrupt const& abrupt, GrowthRecord const& refusedGrowth) noexcept;
-
-    /// What builds a store's collector (runtime::StoreServices::collector).
-    using CollectorFactory = std::unique_ptr<garbagecollection::ICollector> (*)();
 
     /// The constructor's store, its collector built by @p collector rather than its engine's
     /// (EngineConfig::collector): what a test makes a store under the stress collector with

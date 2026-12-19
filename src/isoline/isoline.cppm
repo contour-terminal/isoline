@@ -75,6 +75,7 @@ using isoline::api::checkIdentityRunnableHere;
 using isoline::api::chooseEngine;
 using isoline::api::CodeMemoryError;
 using isoline::api::CodeMemoryFactory;
+using isoline::api::CollectorKey;
 using isoline::api::CollectorKind;
 using isoline::api::CollectorTable;
 using isoline::api::compileConfigOf;

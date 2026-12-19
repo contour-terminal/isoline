@@ -375,13 +375,19 @@ std::expected<WaitOutcome, Trap> Store::atomicWait(SharedLinearMemory const& mem
 {
     if (_waitPolicy == WaitPolicy::Trap)
         return trap(TrapCode::WaitNotAllowed);
-    return memory.waiters().wait(address,
-                                 expected,
-                                 timeoutNanoseconds,
-                                 WaitContext { .waiter = _waitEnvironment->waiter(),
-                                               .clock = _waitEnvironment->clock(),
-                                               .interrupter = *_interrupt,
-                                               .maxWaiters = memory.options().maxWaiters });
+    auto waited = memory.waiters().wait(address,
+                                        expected,
+                                        timeoutNanoseconds,
+                                        WaitContext { .waiter = _waitEnvironment->waiter(),
+                                                      .clock = _waitEnvironment->clock(),
+                                                      .interrupter = *_interrupt,
+                                                      .maxWaiters = memory.options().maxWaiters });
+    // A suspended wait resumes after other fibers of the store ran, and a collection of theirs may have
+    // paused (D7). A wait that returns rather than traps finds none: a collection pauses only at the store's
+    // interrupt, which stays raised, and the wait reads it after its park (WaiterTable::wait()), so the guest
+    // goes on only where no paused collection waits to be completed (P20 Task 20).
+    ISOLINE_INVARIANT(!waited || !_collector->isPaused());
+    return waited;
 }
 
 uint64_t Store::checkedGcHeapBytes() const noexcept
