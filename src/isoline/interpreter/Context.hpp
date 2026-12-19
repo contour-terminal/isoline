@@ -201,9 +201,13 @@ template <typename Step, typename... Arguments>
 struct AtomicWaitRequest
 {
     runtime::SharedLinearMemory const* memory = nullptr; ///< The shared memory waited on.
-    uint64_t address = 0;                                ///< The effective address, checked and masked.
-    runtime::ExpectedValue expected {};                  ///< The value expected, and how wide.
-    int64_t timeoutNanoseconds = 0;                      ///< The timeout; negative waits forever.
+    /// The effective address, checked against @ref checkedLength but not masked: waitOnStore() masks it
+    /// itself, right where the store's wait reads it (runtime::maskedAtomicAddress()), so that the mask
+    /// feeds the wait's address directly and check-spectre-select sees it do so, rather than through a field.
+    uint64_t effective = 0;
+    uint64_t checkedLength = 0;         ///< The memory's length as the address's check read it.
+    runtime::ExpectedValue expected {}; ///< The value expected, and how wide.
+    int64_t timeoutNanoseconds = 0;     ///< The timeout; negative waits forever.
 };
 
 /// Runs a checked and polled wait (@p request) through the store, out of line, from the current frame, whose
