@@ -973,6 +973,7 @@ if(ISOLINE_TESTING)
         "CompileError"
         "CompiledCodeIndex"
         "CompiledExecutor"
+        "CompiledGc"
         "CompiledModuleCode"
         "CompiledRoots"
         "Compiler|300"

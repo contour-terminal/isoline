@@ -520,12 +520,18 @@ namespace
         /// Fills the landing pads prepareLandings() made, then leaves the state as the safepoint found it.
         [[nodiscard]] Outcome fillLandings();
         [[nodiscard]] Outcome fillLanding(Landing const& landing);
-        void markException(ValueId value, ExceptionReference reference);
-        void markException(ValueId value, binary::ValueType const& type)
+        /// Records whether @p value is a root of the safepoints it is live in the abstract stack at.
+        void markRoot(ValueId value, RootReference reference);
+        /// Records whether @p value, of @p type, is a root (rootTypeOf()).
+        void markRoot(ValueId value, binary::ValueType const& type) { markRoot(value, rootTypeOf(type)); }
+        /// Whether @p value is a root, as markRoot() recorded it; No for one never recorded.
+        [[nodiscard]] RootReference rootOf(ValueId value) const noexcept;
+        /// Whether a value of @p type is a root under the compile's traced references (rootReferenceOf()): an
+        /// exnref always, an object or an externref where the compile has garbage collection (P20 D2, D6).
+        [[nodiscard]] RootReference rootTypeOf(binary::ValueType const& type) const noexcept
         {
-            markException(value, exceptionReferenceOf(type));
+            return rootReferenceOf(type, _input.tracedReferences, _module);
         }
-        [[nodiscard]] ExceptionReference exceptionOf(ValueId value) const noexcept;
         [[nodiscard]] bool isSafepointing() const noexcept { return _sites == ExceptionSites::AtEveryCall; }
         /// call_ref and return_call_ref: checkFunctionReference, then the call through its dispatch row.
         [[nodiscard]] Outcome callReference(binary::Instruction const& instruction, CallFormRow const& form);
@@ -655,7 +661,7 @@ namespace
         void addMergeParameters(Frame const& frame,
                                 BlockId label,
                                 std::span<Type const> resultTypes,
-                                std::span<ExceptionReference const> resultExceptions);
+                                std::span<RootReference const> resultRoots);
         void settleEdges(Frame const& frame, uint64_t parameters);
         void noteModification(uint32_t local, ValueId entry);
         void dropModifications(uint32_t begin);
@@ -727,15 +733,16 @@ namespace
         std::pmr::vector<Type> _localTypes;
         std::pmr::vector<Frame> _frames;
         std::pmr::vector<Type> _frameTypes;
-        std::pmr::vector<ExceptionReference> _frameExceptions; ///< Per _frameTypes entry, whether an exnref.
-        std::pmr::vector<ExceptionReference> _localExceptions; ///< Per local, whether its type is an exnref.
-        std::pmr::vector<ExceptionReference> _valueExceptions; ///< Per value, whether it holds an exnref.
-        std::pmr::vector<ValueId> _roots;                      ///< The current safepoint's roots.
-        std::pmr::vector<Landing> _landings;                   ///< The current safepoint's exception edges.
-        std::pmr::vector<BranchTo> _landingTargets;            ///< Their targets, passing the locals.
-        std::pmr::vector<ValueId> _savedLocals;                ///< The locals at the safepoint.
-        std::pmr::vector<ValueId> _savedStack;                 ///< The operand stack at the safepoint.
-        std::pmr::vector<ValueId> _callResults;                ///< A safepoint call's results.
+        std::pmr::vector<RootReference>
+            _frameRoots; ///< Per _frameTypes entry, whether a root (rootTypeOf()).
+        std::pmr::vector<RootReference> _localRoots; ///< Per local, whether its type is a root's.
+        std::pmr::vector<RootReference> _valueRoots; ///< Per value, whether it is a root.
+        std::pmr::vector<ValueId> _roots;            ///< The current safepoint's roots.
+        std::pmr::vector<Landing> _landings;         ///< The current safepoint's exception edges.
+        std::pmr::vector<BranchTo> _landingTargets;  ///< Their targets, passing the locals.
+        std::pmr::vector<ValueId> _savedLocals;      ///< The locals at the safepoint.
+        std::pmr::vector<ValueId> _savedStack;       ///< The operand stack at the safepoint.
+        std::pmr::vector<ValueId> _callResults;      ///< A safepoint call's results.
         std::pmr::vector<ValueId> _snapshots;
         std::pmr::vector<Edge> _edges;
         std::pmr::vector<ValueId> _arguments;
@@ -809,9 +816,9 @@ namespace
         _localTypes(&memory),
         _frames(&memory),
         _frameTypes(&memory),
-        _frameExceptions(&memory),
-        _localExceptions(&memory),
-        _valueExceptions(&memory),
+        _frameRoots(&memory),
+        _localRoots(&memory),
+        _valueRoots(&memory),
         _roots(&memory),
         _landings(&memory),
         _landingTargets(&memory),
@@ -840,8 +847,13 @@ namespace
         _contextCount { input.index.memoryCount() > 0 ? static_cast<uint32_t>(MemoryContextValues) : 1U },
         _storedCountdown {},
         _fieldOffsets(&memory),
-        _sites { input.exceptionSites == ExceptionSites::AtEveryCall ? ExceptionSites::AtEveryCall
-                                                                     : input.index.exceptionSites() },
+        // Every call is a safepoint where the compile says so, where the module uses exception handling, and
+        // where objects are traced (P20 Decision D5: any callee may collect), as exceptionSitesFor() decides
+        // it from the same features for a compile.
+        _sites { input.exceptionSites == ExceptionSites::AtEveryCall
+                         || input.tracedReferences == TracedReferences::ExceptionsAndObjects
+                     ? ExceptionSites::AtEveryCall
+                     : input.index.exceptionSites() },
         _nonNull(&memory)
     {
         // The hints of this function: a run of the module's, which are ordered by function.
@@ -931,8 +943,8 @@ namespace
                 return std::unexpected { type.error() };
             _locals.push_back(_builder.addParameter(entry, *type));
             _localTypes.push_back(*type);
-            _localExceptions.push_back(exceptionReferenceOf(parameter));
-            markException(_locals.back(), parameter);
+            _localRoots.push_back(rootTypeOf(parameter));
+            markRoot(_locals.back(), parameter);
         }
 
         // The callee's entry, in the reference's order: the poll, then the frame (depth, stack, native).
@@ -947,7 +959,7 @@ namespace
             auto const zero = zeroOf(*type, run.type.heap);
             _locals.insert(_locals.end(), run.count, zero);
             _localTypes.insert(_localTypes.end(), run.count, *type);
-            _localExceptions.insert(_localExceptions.end(), run.count, exceptionReferenceOf(run.type));
+            _localRoots.insert(_localRoots.end(), run.count, rootTypeOf(run.type));
         }
 
         _modifiedAt.assign(_locals.size(), Unnumbered);
@@ -1025,7 +1037,7 @@ namespace
                                            *type,
                                            {},
                                            std::array { uint64_t { instruction.a }, immediateOf(*type) }));
-                markException(_stack.back(), _input.index.globalType(instruction.a).type);
+                markRoot(_stack.back(), _input.index.globalType(instruction.a).type);
                 return {};
             }
             case Opcode::GlobalSet: {
@@ -1418,7 +1430,7 @@ namespace
         Require(_callee != nullptr);
         for (auto const [position, result]: core::views::enumerate(_callResults))
         {
-            markException(result, _callee->results[static_cast<std::size_t>(position)]);
+            markRoot(result, _callee->results[static_cast<std::size_t>(position)]);
             _stack.push_back(result);
         }
         afterCall(charge);
@@ -1473,17 +1485,19 @@ namespace
 
     std::expected<SafepointSite, CompileError> Translation::collectRoots(uint32_t above)
     {
-        // The reference's root set at the site (P3's exception-roots contract): every local, then every
-        // operand below the safepoint's own, each visited; those holding an exnref are read, dead ones
-        // included, the rest only counted.
+        // The reference's root set at the site (P3's exception-roots contract, P20 Decision D6's abstract
+        // stack): every local, then every operand below the safepoint's own, each visited; the traced
+        // references among them (rootTypeOf(): exnrefs, and objects and externrefs under garbage collection)
+        // are read, dead ones included, the rest only counted. The allocator narrows them to the live ones
+        // under RootPolicy::Live (SafepointRoots::MovingLive).
         Require(above <= _stack.size());
         _roots.clear();
         auto const below = std::span { _stack }.first(_stack.size() - above);
         for (auto const value: _locals)
-            if (exceptionOf(value) == ExceptionReference::Yes)
+            if (rootOf(value) == RootReference::Yes)
                 _roots.push_back(value);
         for (auto const value: below)
-            if (exceptionOf(value) == ExceptionReference::Yes)
+            if (rootOf(value) == RootReference::Yes)
                 _roots.push_back(value);
         // Each root is one slot of the safepoint's stack map (P5b Decision D16): the cap holds here, as the
         // roots are listed, rather than once every safepoint's slots are placed after code generation.
@@ -1565,8 +1579,7 @@ namespace
             landing.pad = createBlock(Hotness::Cold);
             _builder.reserveParameters(landing.pad, locals);
             for (auto const local: std::views::iota(std::size_t { 0 }, _locals.size()))
-                markException(_builder.addParameter(landing.pad, _localTypes[local]),
-                              _localExceptions[local]);
+                markRoot(_builder.addParameter(landing.pad, _localTypes[local]), _localRoots[local]);
             _landingTargets.push_back(BranchTo { .block = landing.pad, .arguments = _locals });
         }
         return {};
@@ -1613,7 +1626,7 @@ namespace
             Require(irType.has_value()); // the tag's type was checked where the tag is
             _stack.push_back(emitValue(
                 Operation::CaughtValue, *irType, {}, std::array { uint64_t { cell }, immediateOf(*irType) }));
-            markException(_stack.back(), type);
+            markRoot(_stack.back(), type);
         };
         for (auto const [cell, type]: core::views::enumerate(payload))
             caught(static_cast<uint32_t>(cell), type);
@@ -1626,21 +1639,20 @@ namespace
         return fillEdgeBlock(landing.pad, depth);
     }
 
-    void Translation::markException(ValueId value, ExceptionReference reference)
+    void Translation::markRoot(ValueId value, RootReference reference)
     {
-        if (reference == ExceptionReference::No)
+        if (reference == RootReference::No)
             return;
         auto const index = std::size_t { std::to_underlying(value) };
-        if (_valueExceptions.size() <= index)
-            _valueExceptions.resize(std::max<std::size_t>(index + 1, _function.valueCount()),
-                                    ExceptionReference::No);
-        _valueExceptions[index] = reference;
+        if (_valueRoots.size() <= index)
+            _valueRoots.resize(std::max<std::size_t>(index + 1, _function.valueCount()), RootReference::No);
+        _valueRoots[index] = reference;
     }
 
-    ExceptionReference Translation::exceptionOf(ValueId value) const noexcept
+    RootReference Translation::rootOf(ValueId value) const noexcept
     {
         auto const index = std::size_t { std::to_underlying(value) };
-        return index < _valueExceptions.size() ? _valueExceptions[index] : ExceptionReference::No;
+        return index < _valueRoots.size() ? _valueRoots[index] : RootReference::No;
     }
 
     Translation::Outcome Translation::calleeTypes(binary::FuncType const& type)
@@ -1672,7 +1684,7 @@ namespace
         // only), never one operand's: either may be a constant null that no root reads.
         if (instruction.opcode == binary::Opcode::SelectTyped)
             for (auto const& type: binary::selectTypesOf(_code, instruction))
-                markException(_stack.back(), type);
+                markRoot(_stack.back(), type);
     }
 
     Translation::Outcome Translation::memoryInstruction(binary::Instruction const& instruction)
@@ -1794,7 +1806,7 @@ namespace
         auto const element = checkTable(table, index, runtime::TrapCode::OutOfBoundsTableAccess);
         _stack.push_back(emitValue(
             Operation::LoadTableElement, Type::Ref, std::array { element }, tableElementImmediates(table)));
-        markException(_stack.back(), _input.index.tableType(table).element);
+        markRoot(_stack.back(), _input.index.tableType(table).element);
     }
 
     void Translation::tableSet(uint32_t table)
@@ -1872,7 +1884,7 @@ namespace
                 break;
             case StubResult::Reference:
                 _stack.push_back(value);
-                markException(value, _input.index.tableType(instruction.a).element);
+                markRoot(value, _input.index.tableType(instruction.a).element);
                 break;
         }
     }
@@ -2404,13 +2416,13 @@ namespace
         for (auto const [position, type]: core::views::enumerate(params))
         {
             _stack[frame.height + position] = _builder.addParameter(header, type);
-            markException(_stack[frame.height + position], _frameExceptions[frame.typesBegin + position]);
+            markRoot(_stack[frame.height + position], _frameRoots[frame.typesBegin + position]);
         }
         for (auto const local: setOf(frame))
         {
             noteModification(local, _locals[local]);
             _locals[local] = _builder.addParameter(header, _localTypes[local]);
-            markException(_locals[local], _localExceptions[local]);
+            markRoot(_locals[local], _localRoots[local]);
         }
         for (auto const position: std::views::iota(uint32_t { 0 }, _contextCount))
             _context[position] =
@@ -2508,7 +2520,7 @@ namespace
                 }
                 _frames.pop_back();
                 _frameTypes.resize(done.typesBegin);
-                _frameExceptions.resize(done.typesBegin);
+                _frameRoots.resize(done.typesBegin);
                 return {};
             }
             case ConstructKind::If:
@@ -2611,7 +2623,7 @@ namespace
     void Translation::addMergeParameters(Frame const& frame,
                                          BlockId label,
                                          std::span<Type const> resultTypes,
-                                         std::span<ExceptionReference const> resultExceptions)
+                                         std::span<RootReference const> resultRoots)
     {
         // In merge order: the results, the union's locals, the context values.
         auto const ends = std::size_t { frame.resultCount } + _contextCount;
@@ -2619,13 +2631,13 @@ namespace
             if (_merges[position] == Merge::Differs)
             {
                 _merged[position] = _builder.addParameter(label, resultTypes[position]);
-                markException(_merged[position], resultExceptions[position]);
+                markRoot(_merged[position], resultRoots[position]);
             }
         for (auto& member: _union)
             if (member.merge == Merge::Differs)
             {
                 member.merged = _builder.addParameter(label, _localTypes[member.local]);
-                markException(member.merged, _localExceptions[member.local]);
+                markRoot(member.merged, _localRoots[member.local]);
             }
         for (auto const position: std::views::iota(std::size_t { frame.resultCount }, ends))
             if (_merges[position] == Merge::Differs)
@@ -2682,12 +2694,12 @@ namespace
             _frameTypes.begin() + frame.typesBegin + frame.paramCount,
             _frameTypes.begin() + frame.typesBegin + frame.paramCount + frame.resultCount,
             &_memory);
-        auto const resultExceptions = std::pmr::vector<ExceptionReference>(
-            _frameExceptions.begin() + frame.typesBegin + frame.paramCount,
-            _frameExceptions.begin() + frame.typesBegin + frame.paramCount + frame.resultCount,
+        auto const resultRoots = std::pmr::vector<RootReference>(
+            _frameRoots.begin() + frame.typesBegin + frame.paramCount,
+            _frameRoots.begin() + frame.typesBegin + frame.paramCount + frame.resultCount,
             &_memory);
         _frameTypes.resize(frame.typesBegin);
-        _frameExceptions.resize(frame.typesBegin);
+        _frameRoots.resize(frame.typesBegin);
         _snapshots.resize(frame.kind == ConstructKind::If ? frame.snapshotBegin : _snapshots.size());
         _stack.resize(frame.height);
         if (frame.edges == Unnumbered)
@@ -2717,7 +2729,7 @@ namespace
             return reserved;
         auto const label = BlockId { frame.label };
         _builder.reserveParameters(label, parameters);
-        addMergeParameters(frame, label, resultTypes, resultExceptions);
+        addMergeParameters(frame, label, resultTypes, resultRoots);
         settleEdges(frame, parameters);
 
         // The path after the end. A single edge that is the fallthrough leaves the path as it was: its
@@ -2931,12 +2943,12 @@ namespace
         for (auto const [position, type]: core::views::enumerate(paramTypes(frame)))
         {
             _stack.push_back(_builder.addParameter(block, type));
-            markException(_stack.back(), _frameExceptions[frame.typesBegin + position]);
+            markRoot(_stack.back(), _frameRoots[frame.typesBegin + position]);
         }
         for (auto const local: setOf(frame))
         {
             _locals[local] = _builder.addParameter(block, _localTypes[local]);
-            markException(_locals[local], _localExceptions[local]);
+            markRoot(_locals[local], _localRoots[local]);
         }
         for (auto const position: std::views::iota(uint32_t { 0 }, _contextCount))
             _context[position] = _builder.addParameter(block, intermediate::ContextValueTable[position].type);
@@ -3144,7 +3156,7 @@ namespace
             if (!irType)
                 return std::unexpected { irType.error() };
             _frameTypes.push_back(*irType);
-            _frameExceptions.push_back(exceptionReferenceOf(type));
+            _frameRoots.push_back(rootTypeOf(type));
         }
         return {};
     }
@@ -3345,7 +3357,7 @@ namespace
                                    uint64_t { field.size },
                                    immediateOf(isPacked ? extension : intermediate::Extension::Zero),
                                    immediateOf(field.type) });
-        markException(value, field.value);
+        markRoot(value, field.value);
         _stack.push_back(value);
     }
 

@@ -131,6 +131,10 @@ struct TranslationInput
     /// the module uses it, since an exception may unwind through any frame; a module that uses it is held to
     /// it either way. A call without roots or exception edges is P5's call, with a record of its site.
     ExceptionSites exceptionSites;
+    /// Which references a safepoint's root set reads (P20 Decisions D2, D6): exnrefs alone where the
+    /// compile's features lack garbage collection, objects and externrefs too where they hold it
+    /// (tracedReferencesFor()).
+    TracedReferences tracedReferences;
 };
 
 /// The most entries translate() lets a function's operand pool, or its immediate pool, hold: the

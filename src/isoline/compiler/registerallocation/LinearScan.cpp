@@ -2,6 +2,7 @@
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 
 #include <core/Assert.hpp>
+#include <core/Utils.hpp>
 
 #include <algorithm>
 #include <array>
@@ -357,7 +358,8 @@ namespace
             loopPartnerDepths { &memory },
             edgePartners { &memory },
             edgePartnerDepths { &memory },
-            fixedWhileLive { &memory }
+            fixedWhileLive { &memory },
+            rootSites { memory }
         {
         }
 
@@ -396,6 +398,11 @@ namespace
         /// not walked over the partner's ranges each time.
         std::pmr::vector<RegisterSet> fixedWhileLive;
         RegisterSet written {}; ///< Physical registers fixed and physical operands write.
+        /// Per virtual register, the positions of the safepoints it is a root of, in order, where a
+        /// collection may move what the roots hold (RootMotion::Moving): past each one it is live past, its
+        /// value is its root cell's, so no register holds it across (P20 Decision D6, readRootSites()). Empty
+        /// for every register of a function whose roots never move (SafepointRoots::Fixed).
+        Runs<uint32_t> rootSites;
     };
 
     /// The constraint row of operand @p position among @p rows: the last row for a variadic tail.
@@ -894,6 +901,20 @@ namespace
         Window, ///< The window of one use of an evicted interval, never evicted itself.
     };
 
+    /// Whether a value is live past a position.
+    enum class Across : uint8_t
+    {
+        No,  ///< It is not: dead there, or read there for the last time.
+        Yes, ///< It is.
+    };
+
+    /// What is left of a child to place after a safepoint took the value out of its register.
+    enum class Remains : uint8_t
+    {
+        Nothing, ///< Nothing: the child rests in its slot whole.
+        Part,    ///< Its part before the safepoint, placed as any child is.
+    };
+
     /// A child of a virtual register's interval: its positions [from, to), split at split points.
     struct Child
     {
@@ -1344,9 +1365,81 @@ namespace
             return copyDepth > 0 && std::min(definitionDepth(reg), definitionDepth(partner)) >= copyDepth;
         }
 
+        /// The first safepoint within @p child that its value is a root of and live past, where a collection
+        /// may move it (Facts::rootSites); None if there is none.
+        [[nodiscard]] uint32_t movingCrossing(uint32_t child) const
+        {
+            auto const part = _children[child];
+            auto const sites = _facts.rootSites.of(part.reg);
+            for (auto const site: std::span { std::ranges::lower_bound(sites, part.from), sites.end() })
+            {
+                ++_steps;
+                if (site >= part.to)
+                    break;
+                // Live past it: a range of the child that holds it and goes on after it. One that ends at it
+                // is a read there, the value's last within the child.
+                auto across = Across::No;
+                forEachRange(child, [&](LiveRange range) {
+                    if (range.end <= site)
+                        return true;
+                    across = range.start <= site ? Across::Yes : Across::No;
+                    return false;
+                });
+                if (across == Across::Yes)
+                    return site;
+            }
+            return None;
+        }
+
+        /// Takes @p child out of any register across @p crossing, a safepoint a collection at may move what
+        /// the child's value refers to (movingCrossing()): the child keeps up to the gap before it, the value
+        /// rests in its root cell from there (with a window for a read at the safepoint itself) up to the gap
+        /// before its next use past it, and a new child, placed afresh, takes it from there, reloaded from
+        /// the cell the collection updated. So no register, callee-saved or not, holds a reference across a
+        /// safepoint (P20 Decision D6).
+        /// @return Whether the child itself is still to be placed: Part; or Nothing, now in its slot whole.
+        [[nodiscard]] Remains leaveAcross(uint32_t child, uint32_t crossing)
+        {
+            auto const original = _children[child]; // a copy: newChild() moves the children
+            auto const resume = firstUse(original.reg, crossing + 1, original.to);
+            auto const end = resume == None ? original.to : resume - 1;
+            if (end < original.to)
+                enqueue(newChild(Child { .reg = original.reg, .from = end, .to = original.to }));
+            auto const cut = std::max(_layout.splitBefore(crossing), original.from);
+            if (cut > original.from)
+            {
+                _children[child].to = cut;
+                spillWithWindows(original.reg, cut, end);
+                return Remains::Part;
+            }
+            // The child starts in the safepoint's own gap: it keeps a register up to a read at the safepoint,
+            // if there is one, and the slot from there.
+            auto const read = firstUse(original.reg, original.from, crossing);
+            if (read == None)
+            {
+                _children[child].to = end;
+                spill(child);
+                return Remains::Nothing;
+            }
+            _children[child].to = read;
+            spillWithWindows(original.reg, read, end);
+            return Remains::Part;
+        }
+
         /// Places @p child, first live at @p position.
         [[nodiscard]] std::expected<void, CompileError> place(uint32_t child, uint32_t position)
         {
+            if (auto const crossing = movingCrossing(child); crossing != None)
+            {
+                if (leaveAcross(child, crossing) == Remains::Nothing)
+                    return {};
+                // Live before the safepoint only from its own gap on: what is left holds no live position.
+                if (firstLive(child) == None)
+                {
+                    spill(child);
+                    return {};
+                }
+            }
             auto const reg = _children[child].reg;
             auto const registers = _target.allocatable(_facts.classes[reg]);
             auto const use = firstUse(reg, position, _children[child].to);
@@ -2506,6 +2599,82 @@ namespace
             work->phase = phase;
     }
 
+    /// Whether @p ranges, a register's live ranges in order, hold its value past @p position: a range that
+    /// holds it and goes on after it. One that ends at @p position is a read there, the last.
+    [[nodiscard]] Across livePast(std::span<LiveRange const> ranges, uint32_t position) noexcept
+    {
+        auto const found =
+            std::ranges::partition_point(ranges, [&](LiveRange range) { return range.end <= position; });
+        return found != ranges.end() && found->start <= position ? Across::Yes : Across::No;
+    }
+
+    /// Narrows every safepoint's roots of @p function to those live past it where its SafepointRoots counts
+    /// the dead ones (DeadRoots::Counted: RootPolicy::Live, P20 Decision D6), each dropped one counted as an
+    /// opaque item (MachineFunction::narrowRoots()); leaves them all where it keeps them. A safepoint the
+    /// layout left out, which never runs, keeps none.
+    /// @return Nothing; or Cancelled.
+    [[nodiscard]] std::expected<void, CompileError> narrowToLiveRoots(MachineFunction& function,
+                                                                      Facts const& facts,
+                                                                      LiveIntervals const& live,
+                                                                      CancellationPoll& poll,
+                                                                      std::pmr::memory_resource& memory)
+    {
+        if (safepointRootsRow(function.safepointRoots()).deadRoots == DeadRoots::Kept)
+            return {};
+        auto kept = std::pmr::vector<VirtualRegister> { &memory };
+        for (auto const index: std::views::iota(std::size_t { 0 }, function.safepoints().size()))
+        {
+            auto const& safepoint = function.safepoints()[index];
+            auto const position = live.instructionPositions[safepoint.instruction];
+            kept.clear();
+            for (auto const root: function.roots(safepoint))
+            {
+                if (auto polled = poll.step(1); !polled)
+                    return polled;
+                if (position != intermediate::Unnumbered
+                    && livePast(facts.ranges.of(std::to_underlying(root)), position) == Across::Yes)
+                    kept.push_back(root);
+            }
+            function.narrowRoots(index, kept);
+        }
+        return {};
+    }
+
+    /// Reads Facts::rootSites off @p function: per virtual register, the positions of the safepoints it is a
+    /// root of, in order, where a collection may move what they hold (RootMotion::Moving); none for any
+    /// register otherwise.
+    /// @return Nothing; or Cancelled.
+    [[nodiscard]] std::expected<void, CompileError> readRootSites(Facts& facts,
+                                                                  MachineFunction const& function,
+                                                                  LiveIntervals const& live,
+                                                                  CancellationPoll& poll,
+                                                                  std::pmr::memory_resource& memory)
+    {
+        // The laid-out safepoints by position, so that each register's sites come out in order.
+        auto ordered = std::pmr::vector<std::pair<uint32_t, uint32_t>> { &memory };
+        if (safepointRootsRow(function.safepointRoots()).motion == RootMotion::Moving)
+            for (auto const [index, safepoint]: core::views::enumerate(function.safepoints()))
+                if (auto const position = live.instructionPositions[safepoint.instruction];
+                    position != intermediate::Unnumbered)
+                    ordered.emplace_back(position, static_cast<uint32_t>(index));
+        if (auto polled = poll.step(1 + ordered.size()); !polled)
+            return polled;
+        std::ranges::sort(ordered);
+        return facts.rootSites.buildByCounting(
+            function.virtualRegisterCount(),
+            [&](auto const& sink) -> std::expected<void, CompileError> {
+                for (auto const& [position, index]: ordered)
+                    for (auto const root: function.roots(function.safepoints()[index]))
+                    {
+                        if (auto polled = poll.step(1); !polled)
+                            return polled;
+                        sink(std::to_underlying(root), position);
+                    }
+                return {};
+            },
+            poll);
+    }
+
     /// What the allocation reads from its scan on: the function and what was computed of it.
     struct AfterScan
     {
@@ -2700,9 +2869,15 @@ std::expected<FrameLayout, CompileError> LinearScanAllocator::allocate(
         return std::unexpected { (*liveOrRefusal).error() };
     auto const& live = **liveOrRefusal;
     auto const layout = Layout { *order, live, *loops, memory };
-    auto const facts = FactsReader { function, target, live, layout, interruption, memory }.read();
+    auto facts = FactsReader { function, target, live, layout, interruption, memory }.read();
     if (!facts)
         return std::unexpected { facts.error() };
+    // The roots as the policy keeps them (P20 Decision D6), and where a collection may move what they hold.
+    if (auto rooted = narrowToLiveRoots(function, *facts, live, poll, memory).and_then([&] {
+            return readRootSites(*facts, function, live, poll, memory);
+        });
+        !rooted)
+        return std::unexpected { rooted.error() };
 
     auto scan = Scan { function, target, *facts, layout, interruption, memory };
     // Everything from the scan on, so that one place sees every way it ends: the allocation, from the scan's

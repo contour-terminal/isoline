@@ -970,7 +970,8 @@ std::expected<Function, CompileError> translateOn(ModuleBuilder const& builder,
                            .storeAtomicity = isoline::runtime::StoreFaultAtomicity::AllOrNothing,
                            .features = loweredFeatures,
                            .observerPolls = isoline::compiler::ObserverPolls::Omitted,
-                           .exceptionSites = isoline::compiler::translation::ExceptionSites::None },
+                           .exceptionSites = isoline::compiler::translation::ExceptionSites::None,
+                           .tracedReferences = isoline::compiler::translation::TracedReferences::Exceptions },
         memory);
 }
 
@@ -1253,7 +1254,9 @@ std::vector<double> interleavedTranslationSeconds(std::span<ModuleBuilder const>
                                    .storeAtomicity = isoline::runtime::StoreFaultAtomicity::AllOrNothing,
                                    .features = loweredFeatures,
                                    .observerPolls = isoline::compiler::ObserverPolls::Omitted,
-                                   .exceptionSites = isoline::compiler::translation::ExceptionSites::None },
+                                   .exceptionSites = isoline::compiler::translation::ExceptionSites::None,
+                                   .tracedReferences =
+                                       isoline::compiler::translation::TracedReferences::Exceptions },
                 memory);
             auto const seconds =
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();

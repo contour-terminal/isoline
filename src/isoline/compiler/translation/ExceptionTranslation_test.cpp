@@ -563,7 +563,9 @@ TEST_CASE("Translator.refusesPastTheEdgeCap")
                                .storeAtomicity = isoline::runtime::StoreFaultAtomicity::AllOrNothing,
                                .features = features,
                                .observerPolls = isoline::compiler::ObserverPolls::Omitted,
-                               .exceptionSites = isoline::compiler::translation::ExceptionSites::None },
+                               .exceptionSites = isoline::compiler::translation::ExceptionSites::None,
+                               .tracedReferences =
+                                   isoline::compiler::translation::TracedReferences::Exceptions },
             memory);
         REQUIRE_FALSE(outcome.has_value());
         CHECK(outcome.error().code == CompileErrorCode::TooManyExceptionEdges);

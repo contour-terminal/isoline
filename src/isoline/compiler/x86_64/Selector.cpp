@@ -354,7 +354,8 @@ namespace
                                                    : machine::ContextSlot::Kept,
                        context.config.spectre == SpectreGuard::Disabled ? SpeculationBarrier::None
                                                                         : context.config.speculationBarrier,
-                       context.config.rowContextEntry },
+                       context.config.rowContextEntry,
+                       safepointRootsFor(context.config.features, context.config.rootPolicy) },
             _writer { _machine, machine::BlockId { 0 } },
             _growth { &context.interruption },
             _definition(function.valueCount(), intermediate::Unnumbered, &_memory),

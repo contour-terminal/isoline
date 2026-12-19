@@ -40,12 +40,14 @@ MachineFunction::MachineFunction(std::pmr::memory_resource& memory,
                                  ContextReload contextReload,
                                  ContextSlot contextSlot,
                                  SpeculationBarrier speculationBarrier,
-                                 RowContextEntry rowContextEntry):
+                                 RowContextEntry rowContextEntry,
+                                 SafepointRoots safepointRoots):
     _memory { &memory },
     _contextReload { contextReload },
     _contextSlot { contextSlot },
     _speculationBarrier { speculationBarrier },
     _rowContextEntry { rowContextEntry },
+    _safepointRoots { safepointRoots },
     _safepoints { &memory },
     _rootCells { &memory },
     _registerClasses { &memory },
@@ -78,6 +80,27 @@ void MachineFunction::addSafepoint(MachineSafepoint safepoint, std::span<Virtual
 std::span<VirtualRegister const> MachineFunction::roots(MachineSafepoint const& safepoint) const noexcept
 {
     return std::span { _registers }.subspan(safepoint.roots.begin, safepoint.roots.count);
+}
+
+void MachineFunction::narrowRoots(std::size_t index, std::span<VirtualRegister const> kept)
+{
+    Require(index < _safepoints.size());
+    auto& safepoint = _safepoints[index];
+    auto const roots = std::span { _registers }.subspan(safepoint.roots.begin, safepoint.roots.count);
+    Require(kept.size() <= roots.size());
+    // A subsequence: each kept root found after the one before, so writing it in place never overwrites one
+    // still to be found.
+    auto next = std::size_t { 0 };
+    for (auto const [position, root]: core::views::enumerate(kept))
+    {
+        while (next < roots.size() && roots[next] != root)
+            ++next;
+        Require(next < roots.size());
+        roots[static_cast<std::size_t>(position)] = root;
+        ++next;
+    }
+    safepoint.opaqueCount += static_cast<uint32_t>(roots.size() - kept.size());
+    safepoint.roots.count = static_cast<uint32_t>(kept.size());
 }
 
 void MachineFunction::setRootCell(VirtualRegister reg, uint32_t offset)

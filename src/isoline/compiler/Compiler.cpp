@@ -997,7 +997,8 @@ std::expected<SelectedFunction, CompileError> selectFunction(FunctionInput const
                 machine::platformArchitectureOf(input.config.target.architecture)),
             .features = lowered,
             .observerPolls = input.config.observerPolls,
-            .exceptionSites = translation::exceptionSitesFor(input.config.features) },
+            .exceptionSites = translation::exceptionSitesFor(input.config.features),
+            .tracedReferences = translation::tracedReferencesFor(input.config.features) },
         memory);
     auto const interruption = CancellationInterruption { input.cancellation };
     auto const selection = machine::SelectionContext { .config = input.config,

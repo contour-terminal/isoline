@@ -20,6 +20,7 @@
 #include <vector>
 
 #include <isoline/compiler/BoundsMode.hpp>
+#include <isoline/compiler/RootPolicy.hpp>
 #include <isoline/compiler/RowContextEntry.hpp>
 #include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/compiler/StackMaps.hpp>
@@ -476,11 +477,15 @@ class MachineFunction
     /// @param rowContextEntry How the compile asks a call through a dispatch row to enter the row's context
     ///                        (CompileConfig::rowContextEntry), which the lowering resolves with the
     ///                        speculation policy.
+    /// @param safepointRoots What its safepoints' roots are to the allocator and the stack maps
+    ///                       (safepointRootsFor() of the compile's features and root policy): Fixed, P5b's
+    ///                       exnref roots, unless the compile has garbage collection.
     MachineFunction(std::pmr::memory_resource& memory,
                     ContextReload contextReload,
                     ContextSlot contextSlot,
                     SpeculationBarrier speculationBarrier = SpeculationBarrier::None,
-                    RowContextEntry rowContextEntry = RowContextEntry::SameInstanceKept);
+                    RowContextEntry rowContextEntry = RowContextEntry::SameInstanceKept,
+                    SafepointRoots safepointRoots = SafepointRoots::Fixed);
 
     MachineFunction(MachineFunction&&) noexcept = default;
     MachineFunction(MachineFunction const&) = delete;
@@ -634,6 +639,9 @@ class MachineFunction
     /// How the compile asks a call through a dispatch row to enter the row's context (fixed at construction).
     [[nodiscard]] RowContextEntry rowContextEntry() const noexcept { return _rowContextEntry; }
 
+    /// What its safepoints' roots are to the allocator and the stack maps (fixed at construction).
+    [[nodiscard]] SafepointRoots safepointRoots() const noexcept { return _safepointRoots; }
+
     /// The bytes of the function's frame's context slot (FrameLayout::contextSlotBytes): ContextSlotBytes
     /// where it keeps the slot, whether or not it reloads the context (fixed at construction).
     [[nodiscard]] uint64_t contextSlotBytes() const noexcept { return contextSlotBytesOf(_contextSlot); }
@@ -649,6 +657,14 @@ class MachineFunction
 
     /// The exception roots of @p safepoint.
     [[nodiscard]] std::span<VirtualRegister const> roots(MachineSafepoint const& safepoint) const noexcept;
+
+    /// Narrows the roots of the safepoint at @p index among safepoints() to @p kept, a subsequence of them in
+    /// their order (Require), and counts each root it drops as one more opaque item: what the allocator does
+    /// with the roots dead past their safepoint under RootPolicy::Live (P20 Decision D6), so that the logical
+    /// root count stays the reference's.
+    /// @param index The safepoint.
+    /// @param kept The roots it keeps.
+    void narrowRoots(std::size_t index, std::span<VirtualRegister const> kept);
 
     /// Gives @p reg, a safepoint's root, its root cell: the byte offset of its dedicated slot from the
     /// frame's bottom (the register allocator's).
@@ -666,6 +682,7 @@ class MachineFunction
     ContextSlot _contextSlot;
     SpeculationBarrier _speculationBarrier;
     RowContextEntry _rowContextEntry; ///< rowContextEntry().
+    SafepointRoots _safepointRoots;   ///< safepointRoots().
     std::pmr::vector<MachineSafepoint> _safepoints;
     std::pmr::vector<uint32_t> _rootCells; ///< Per virtual register, its root cell; empty before allocation.
     std::pmr::vector<RegisterClass> _registerClasses;
