@@ -434,3 +434,155 @@ TEST_CASE("TypedHostLeaf.aWideSignaturesWordsPassTheRegistersAndItsResultsComeBa
     CHECK(std::get<3>(typed) == std::get<3>(generic));
     CHECK(std::get<3>(typed) == 20U);
 }
+
+namespace
+{
+
+/// A guest whose import takes and returns a V128, called once, and one whose (i32) -> i32 import is called
+/// inside a handler of every exception.
+constexpr auto VectorGuest = std::string_view { R"((module
+  (import "host" "v" (func $v (param v128) (result v128)))
+  (func (export "once") (param v128) (result v128) (call $v (local.get 0))))
+)" };
+constexpr auto CatchingGuest = std::string_view { R"((module
+  (import "host" "f" (func $f (param i32) (result i32)))
+  (func (export "caught") (param i32) (result i32)
+    (block $h
+      (try_table (catch_all $h) (return (call $f (local.get 0)))))
+    (i32.const -1)))
+)" };
+
+/// Whether the vector guest's host function interrupts the store.
+enum class Interrupts : uint8_t
+{
+    No,
+    Yes,
+};
+
+/// How the vector guest's host function ends.
+enum class Ending : uint8_t
+{
+    Returns, ///< Returns the swapped lanes.
+    Traps,   ///< Traps HostTrap.
+};
+
+/// How a V128 call ended: its lanes, or its trap.
+struct VectorOutcome
+{
+    std::optional<std::array<uint64_t, 2>> lanes;
+    std::optional<TrapCode> trap;
+};
+
+/// Calls the vector guest's once with lanes (1, 2), its import made @p path's way: it swaps the lanes,
+/// interrupting the store first per @p interrupts, and ending per @p ending.
+VectorOutcome callVector(Path path, Interrupts interrupts, Ending ending)
+{
+    auto config = isoline::api::EngineConfig { .engine = isoline::api::ExecutionEngine::Compiled };
+    config.cpuFeatures = isoline::api::HostCpuFeatureProbe {}.features();
+    auto const engine = isoline::api::Engine { config };
+    auto const allocator = engine.defaultMemoryAllocator();
+    auto store = isoline::api::Store { engine, *allocator };
+    auto* const interrupter = store.interrupter().get();
+    auto const body = [&](isoline::api::V128 value) noexcept -> std::expected<isoline::api::V128, TrapCode> {
+        if (interrupts == Interrupts::Yes)
+            interrupter->interrupt();
+        if (ending == Ending::Traps)
+            return std::unexpected { TrapCode::HostTrap };
+        return isoline::api::V128 { .lanes = { value.lanes[1], value.lanes[0] } };
+    };
+    auto function =
+        path == Path::Typed
+            ? isoline::api::makeTypedHostFunction<isoline::api::V128(isoline::api::V128)>(
+                  [&](isoline::api::V128 value) noexcept
+                      -> std::expected<isoline::api::V128, isoline::runtime::Abrupt> {
+                      return body(value).transform_error([](TrapCode code) {
+                          return isoline::runtime::Abrupt { isoline::runtime::Trap { code } };
+                      });
+                  })
+            : isoline::api::makeHostFunction([&](isoline::api::HostContext& /*context*/,
+                                                 std::span<isoline::api::Value const> arguments,
+                                                 std::span<isoline::api::Value> results) noexcept
+                                                 -> std::expected<void, isoline::runtime::Abrupt> {
+                  auto const result = body(std::get<isoline::api::V128>(arguments[0]));
+                  if (!result)
+                      return std::unexpected { isoline::runtime::Abrupt {
+                          isoline::runtime::Trap { result.error() } } };
+                  results[0] = *result;
+                  return {};
+              });
+    auto imports = isoline::api::Imports {};
+    imports.define(
+        "host",
+        "v",
+        isoline::api::FuncType { .params = { isoline::binary::V128 }, .results = { isoline::binary::V128 } },
+        std::move(function));
+    auto bytes = isoline::text::compileText(VectorGuest, isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    auto const module = engine.load(*bytes);
+    REQUIRE(module.has_value());
+    auto const instance = store.instantiate(*module, imports);
+    REQUIRE(instance.has_value());
+    auto const call = instance->typed<isoline::api::V128(isoline::api::V128)>("once");
+    REQUIRE(call.has_value());
+    auto const result = call->call(store, isoline::api::V128 { .lanes = { 1, 2 } });
+    auto outcome = VectorOutcome {};
+    if (result)
+        outcome.lanes = result->lanes;
+    else if (auto const* const ended = std::get_if<isoline::api::Trap>(&result.error().detail))
+        outcome.trap = ended->code;
+    return outcome;
+}
+
+} // namespace
+
+TEST_CASE("TypedHostLeaf.aVectorResultTakesTheHostReturnPollsSlowPath", "[typed-host]")
+{
+    // The V128 waits in v0/xmm0 around PollSlow, and the status is read again after it: a returned vector and
+    // an abrupt end alike take the interrupt's trap, as through the generic path.
+    auto const interrupts = GENERATE(Interrupts::No, Interrupts::Yes);
+    auto const ending = GENERATE(Ending::Returns, Ending::Traps);
+    CAPTURE(std::to_underlying(interrupts), std::to_underlying(ending));
+    auto const typed = callVector(Path::Typed, interrupts, ending);
+    auto const generic = callVector(Path::Generic, interrupts, ending);
+    CHECK(typed.lanes == generic.lanes);
+    CHECK(typed.trap == generic.trap);
+    if (interrupts == Interrupts::No && ending == Ending::Returns)
+        CHECK(typed.lanes == std::array<uint64_t, 2> { 2, 1 });
+}
+
+TEST_CASE("TypedHostLeaf.aThrownExceptionIsAResultMismatch", "[typed-host]")
+{
+    // A leaf takes no HostContext, so no exception of the store is its to throw: whatever it names, its
+    // Thrown is a HostFailure{ResultMismatch}, which no handler catches.
+    auto config = isoline::api::EngineConfig { .engine = isoline::api::ExecutionEngine::Compiled };
+    config.cpuFeatures = isoline::api::HostCpuFeatureProbe {}.features();
+    auto const engine = isoline::api::Engine { config };
+    auto const allocator = engine.defaultMemoryAllocator();
+    auto store = isoline::api::Store { engine, *allocator };
+    auto imports = isoline::api::Imports {};
+    imports.define(
+        "host",
+        "f",
+        isoline::api::FuncType { .params = { isoline::binary::I32 }, .results = { isoline::binary::I32 } },
+        isoline::api::makeTypedHostFunction<uint32_t(uint32_t)>(
+            [](uint32_t value) noexcept -> std::expected<uint32_t, isoline::runtime::Abrupt> {
+                return std::unexpected { isoline::runtime::Abrupt {
+                    isoline::runtime::Thrown { .exception = value } } };
+            }));
+    auto bytes = isoline::text::compileText(CatchingGuest, isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    auto const module = engine.load(*bytes);
+    REQUIRE(module.has_value());
+    auto const instance = store.instantiate(*module, imports);
+    REQUIRE(instance.has_value());
+    auto const call = instance->typed<int32_t(uint32_t)>("caught");
+    REQUIRE(call.has_value());
+    for (auto const address: { 0U, 0xF0F0U })
+    {
+        auto const result = call->call(store, address);
+        REQUIRE_FALSE(result.has_value());
+        auto const* const failure = std::get_if<isoline::api::HostFailure>(&result.error().detail);
+        REQUIRE(failure != nullptr);
+        CHECK(failure->kind == isoline::api::HostFailureKind::ResultMismatch);
+    }
+}

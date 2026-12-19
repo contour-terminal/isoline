@@ -84,7 +84,11 @@ std::expected<void, Abrupt> callTypedHost(Store& store,
 {
     return runHostFrame(store, cost, HostOrigin::Embedder, [&] {
         auto context = HostContext { store, executor, caller };
-        return body(context, data);
+        // Its numbers need no check, their types being static; an exception it throws does
+        // (checkHostAbrupt()), as checkHostOutcome() checks a generic host function's.
+        return body(context, data).transform_error([&](Abrupt abrupt) {
+            return checkHostAbrupt(std::as_const(store), abrupt);
+        });
     });
 }
 

@@ -833,6 +833,12 @@ StubResult typedHostFailed(ExecutionState* state, InstanceContext const* /*conte
     auto const call = StubCall { *state, RuntimeStub::TypedHostFailed };
     ISOLINE_PRECONDITION(call.record().abrupt.has_value());
     auto const abrupt = *call.record().abrupt;
+    // A leaf takes no HostContext, so no exception of the store is its to throw: a Thrown it names, live or
+    // not, is a HostFailure{ResultMismatch}, as a generic host function's of an exception the store does not
+    // hold is (runtime::checkHostAbrupt()).
+    if (std::holds_alternative<runtime::Thrown>(abrupt))
+        return call.pending(runtime::Abrupt { runtime::HostFailure {
+            .kind = runtime::HostFailureKind::ResultMismatch, .code = 0, .mismatch = std::nullopt } });
     return call.pending(abrupt);
 }
 

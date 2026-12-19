@@ -72,6 +72,7 @@ enum class Behaviour : uint8_t
     Reenter, ///< Calls the guest's inner with its argument, and doubles what it returns.
     Throw,   ///< Throws tag e with 99 for argument 7; else returns its argument.
     Memory,  ///< Adds the caller's memory's first word (42).
+    Forge,   ///< Throws an exception the store never allocated for argument 7; else returns its argument.
 };
 
 /// The addresses a host function reaches the guest by, known once it is instantiated.
@@ -105,6 +106,12 @@ std::expected<uint32_t, Abrupt> behave(Behaviour behaviour,
             if (!exception)
                 return std::unexpected { exception.error() };
             return std::unexpected { Abrupt { isoline::runtime::Thrown { .exception = *exception } } };
+        }
+        case Behaviour::Forge: {
+            if (value != 7)
+                return value;
+            constexpr auto Forged = isoline::runtime::ExnAddr { 0xF0F0 };
+            return std::unexpected { Abrupt { isoline::runtime::Thrown { .exception = Forged } } };
         }
         case Behaviour::Memory: {
             auto const memory = context.callerMemory(0);
@@ -245,6 +252,15 @@ TEST_CASE("TypedHostContext.aThrownExceptionIsCaughtByTheGuest", "[typed-host]")
     checkAgreement(Behaviour::Throw, Setting {}, "caught", 8);
     // Uncaught, it leaves the call as an uncaught exception, as through the generic path.
     checkAgreement(Behaviour::Throw, Setting {}, "once", 7);
+}
+
+TEST_CASE("TypedHostContext.aForgedExceptionIsAResultMismatch", "[typed-host]")
+{
+    // An exception the store does not hold is no exception a handler may read: a HostFailure, as through the
+    // generic path (checkHostOutcome()), caught or not.
+    checkAgreement(Behaviour::Forge, Setting {}, "caught", 7);
+    checkAgreement(Behaviour::Forge, Setting {}, "once", 7);
+    checkAgreement(Behaviour::Forge, Setting {}, "run", 9);
 }
 
 TEST_CASE("TypedHostContext.readsTheCallersMemory", "[typed-host]")

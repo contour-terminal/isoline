@@ -602,7 +602,9 @@ imports.define("env", "add", FuncType { .params = { i32, i32 }, .results = { i32
   costs about as much as a C++ call through a pointer. One that takes a `HostContext&` first is a **context
   callable**, with `invoke()`, `addException()`, `callerMemory()` and the rest; its call settles the budget and opens
   the host call's scope, as a generic one does.
-- Either may return its result, or a `std::expected<Result, Abrupt>` to end the call abruptly, as above.
+- Either may return its result, or a `std::expected<Result, Abrupt>` to end the call abruptly, as above. A context
+  callable's `Thrown` must name an exception the store holds, as a generic one's must; a leaf, which cannot add one,
+  throws none: its `Thrown` is a `HostFailure` of `ResultMismatch`.
 - Every engine runs it: an interpreter through its generic call. Its type is checked against the import's at
   instantiation, as any host function's.
 - A leaf's call leaves the floating-point control as the host left it, as a typed call into the guest does

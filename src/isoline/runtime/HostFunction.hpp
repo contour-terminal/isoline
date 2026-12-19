@@ -140,6 +140,14 @@ struct InvocationResult
                                              std::span<Value const> const& args,
                                              std::span<Value> const& results) noexcept;
 
+/// Checks how a host function ended abruptly: a Thrown must be of an exception the store holds
+/// (Store::isLiveException()), or a handler would read a forged one.
+/// @param store The store it was called in.
+/// @param abrupt How it ended.
+/// @return @p abrupt; or HostFailure{ResultMismatch}, without a mismatch, for a Thrown of an exception the
+///         store does not hold.
+[[nodiscard]] Abrupt checkHostAbrupt(Store const& store, Abrupt abrupt) noexcept;
+
 /// Checks what a host function of @p type ended with: results of its result types (checkValues(),
 /// their count included), or a Thrown of an exception the store holds (Store::isLiveException()).
 /// @param store The store it was called in.
