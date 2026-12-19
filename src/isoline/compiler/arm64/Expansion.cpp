@@ -710,7 +710,14 @@ void expandMove(IAssembler& assembler, machine::Move const& move)
         store(assembler, registerOf(move.from), move.from.registerClass, move.to.index);
         return;
     }
-    Require(move.from.registerClass == move.to.registerClass);
+    if (move.from.registerClass != move.to.registerClass)
+    {
+        // A word between the register files: a cycle's Float carrier of a General one (#42).
+        auto const operands = std::to_array({ registerOf(move.to), registerOf(move.from) });
+        assembler.emit(move.to.registerClass == RegisterClass::Float ? Mnemonic::FmovDX : Mnemonic::FmovXD,
+                       operands);
+        return;
+    }
     if (move.from.registerClass == RegisterClass::Float)
     {
         auto const operands = std::to_array({ registerOf(move.to), registerOf(move.from) });

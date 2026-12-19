@@ -2297,18 +2297,28 @@ namespace
 
     /// The register a cycle among @p parallel, the moves of one phase of @p gap, is broken through: one no
     /// value holds around the gap and none of its moves names (@p named), where every move is of a General
-    /// value and there is one; none, and the scratch slot takes the cycle (a store and a load, not two
-    /// register moves).
-    [[nodiscard]] std::optional<PhysicalRegister> cycleCarrierOf(std::span<Move const> parallel,
-                                                                 uint32_t gap,
-                                                                 Occupancy const& occupancy,
-                                                                 std::span<PhysicalRegister const> carriers,
-                                                                 RegisterSet named) noexcept
+    /// value and there is one; else, where every move is of a word, a Float one likewise, which takes the
+    /// saved word by a load or a register move and gives it back by a register move (moveToBreak() breaks the
+    /// cycle so): chacha20's rounds loop, every General register busy, swapped rbx with a slot through the
+    /// scratch slot and a Float carrier's store, which Zen 5 forwards to the next General load slowly (#42).
+    /// None, and the scratch slot takes the cycle (a store and a load, not two register moves).
+    [[nodiscard]] std::optional<PhysicalRegister> cycleCarrierOf(
+        std::span<Move const> parallel,
+        uint32_t gap,
+        Occupancy const& occupancy,
+        std::span<PhysicalRegister const> carriers,
+        std::span<PhysicalRegister const> floatCarriers,
+        RegisterSet named) noexcept
     {
         if (!std::ranges::all_of(
                 parallel, [](Move const& each) { return each.from.registerClass == RegisterClass::General; }))
             return std::nullopt;
-        return occupancy.freeAround(gap, carriers, named);
+        if (auto const carrier = occupancy.freeAround(gap, carriers, named))
+            return carrier;
+        if (!std::ranges::all_of(
+                parallel, [](Move const& each) { return each.from.width == machine::ValueWidth::Word; }))
+            return std::nullopt;
+        return occupancy.freeAround(gap, floatCarriers, named);
     }
 
     /// The register @p move goes through, where it is from one slot to another around @p gap: a General
@@ -2373,7 +2383,8 @@ namespace
             Require(instruction != None); // every move's gap is followed by an instruction (Layout::isGap())
             if (result.runs.empty() || result.runs.back().first != instruction)
                 result.runs.emplace_back(instruction, std::pmr::vector<Move> { &memory });
-            auto const cycleCarrier = cycleCarrierOf(parallel, move.gap, occupancy, carriers, named);
+            auto const cycleCarrier =
+                cycleCarrierOf(parallel, move.gap, occupancy, carriers, floatCarriers, named);
             auto const through = cycleCarrier ? Location::of(*cycleCarrier) : scratch;
             // A slot-to-slot move's carrier is not the cycle's, which may hold a saved value meanwhile.
             auto const taken = cycleCarrier ? named.with(*cycleCarrier) : named;

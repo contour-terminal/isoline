@@ -260,7 +260,12 @@ namespace
         // words' push and pop between slots. One of xmm16 to xmm31 takes the slot forms with an EVEX one
         // (D26); movaps between registers is vmovaps, which has one, in the only code that allocates them.
         Require(move.from.width == move.to.width);
-        auto const slotClass = slotClassOf(move.from.width, move.from.registerClass);
+        // A slot is read and written in its register's form, which a Float register carrying a General word
+        // across a cycle sets (#42).
+        auto const slotClass =
+            slotClassOf(move.from.width,
+                        move.to.kind == machine::LocationKind::Register ? move.to.registerClass
+                                                                        : move.from.registerClass);
         auto const isFloat = move.from.registerClass == machine::RegisterClass::Float;
         auto const registerOperand = [](machine::Location const& location) {
             return machine::MachineOperand { machine::RegisterOperand {
@@ -272,9 +277,16 @@ namespace
         };
         auto const fromRegister = move.from.kind == machine::LocationKind::Register;
         auto const toRegister = move.to.kind == machine::LocationKind::Register;
-        if (fromRegister && toRegister)
+        if (fromRegister && toRegister && move.from.registerClass != move.to.registerClass)
         {
-            Require(move.from.registerClass == move.to.registerClass);
+            // A word between the register files: a cycle's Float carrier of a General one (#42).
+            Require(move.from.width == machine::ValueWidth::Word);
+            assembler.emit(move.to.registerClass == machine::RegisterClass::Float ? Mnemonic::MovqXR
+                                                                                  : Mnemonic::MovqRX,
+                           { registerOperand(move.to), registerOperand(move.from) });
+        }
+        else if (fromRegister && toRegister)
+        {
             assembler.emit(isFloat ? Mnemonic::MovapsRR : Mnemonic::Mov64RR,
                            { registerOperand(move.to), registerOperand(move.from) });
         }

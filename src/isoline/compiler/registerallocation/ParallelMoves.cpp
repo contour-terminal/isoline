@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <ranges>
 #include <utility>
 
@@ -29,10 +30,13 @@ namespace
         return (static_cast<uint64_t>(location.kind) << 40U) | (registerClass << 32U) | location.index;
     }
 
-    /// @p place holding the value @p value holds: of its class and its width.
+    /// @p place holding the value @p value holds: of its width, and a slot of its class. A register keeps its
+    /// own: a Float register carrying a General word across a cycle stays that Float register (#42), its
+    /// number one of its own file's.
     [[nodiscard]] Location as(Location place, Location const& value) noexcept
     {
-        place.registerClass = value.registerClass;
+        if (place.kind != LocationKind::Register)
+            place.registerClass = value.registerClass;
         place.width = value.width;
         return place;
     }
@@ -70,27 +74,35 @@ namespace
 
     /// The move to break a cycle at, in the cycle of pending move @p first (only cycles are left): one whose
     /// destination and whose reader's destination are both registers, so that the save is a store and the
-    /// restore a load, not a move from one slot to another; else @p first.
+    /// restore a load, not a move from one slot to another; else, where the cycle goes through a register
+    /// (@p scratch), one whose reader's destination is a register, so that the restore is a register move and
+    /// the save a load: no store from the carrier, which a Float carrier's would be, and Zen 5 forwards a
+    /// store from an XMM register to a later General load slowly (#42: chacha20's rounds loop); else
+    /// @p first.
     /// @param readerOf The pending move that reads a move's destination: in a cycle, every one has one.
     template <typename ReaderOf>
     [[nodiscard]] uint32_t moveToBreak(uint32_t first,
                                        std::span<Move const> pending,
+                                       Location scratch,
                                        ReaderOf const& readerOf)
     {
         auto const isRegister = [&](uint32_t index) {
             return pending[index].to.kind == LocationKind::Register;
         };
+        auto readerInRegister = std::optional<uint32_t> {};
         auto current = first;
         for ([[maybe_unused]] auto const step: std::views::iota(std::size_t { 0 }, pending.size()))
         {
             auto const next = readerOf(current); // one in a cycle: every place left is read once
             if (isRegister(current) && isRegister(next))
                 return current;
+            if (!readerInRegister && isRegister(next))
+                readerInRegister = current;
             if (next == first)
                 break;
             current = next;
         }
-        return first;
+        return scratch.kind == LocationKind::Register && readerInRegister ? *readerInRegister : first;
     }
 } // namespace
 
@@ -160,7 +172,7 @@ std::pmr::vector<Move> sequentializeParallelMoves(std::span<Move const> moves,
             Require(scratchReaders == 0);
             while (done[cursor] != 0)
                 ++cursor;
-            auto const chosen = moveToBreak(cursor, pending, [&](uint32_t index) {
+            auto const chosen = moveToBreak(cursor, pending, scratch, [&](uint32_t index) {
                 auto const place = places.of(pending[index].to);
                 auto const readers = std::span { readerList }.subspan(
                     readerBegin[place], readerBegin[place + 1] - readerBegin[place]);
