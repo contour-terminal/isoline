@@ -1633,6 +1633,7 @@ namespace
                                                                         uint32_t slotsFrom,
                                                                         uint64_t positions,
                                                                         std::span<uint32_t const> roots,
+                                                                        std::span<uint32_t const> loopEnds,
                                                                         CancellationPoll& poll,
                                                                         std::pmr::memory_resource& memory)
         {
@@ -1680,7 +1681,8 @@ namespace
                                                    .end = ranges.back().end,
                                                    .size = facts.widths[reg] == machine::ValueWidth::Vector
                                                                ? SlotSize::Bytes16
-                                                               : SlotSize::Bytes8 });
+                                                               : SlotSize::Bytes8,
+                                                   .reservedUntil = loopEnds[reg] });
             }
             if (auto polled = poll.step(spilled.size()); !polled)
                 return std::unexpected { polled.error() };
@@ -2506,6 +2508,27 @@ namespace
             work->phase = phase;
     }
 
+    /// Per virtual register, the end of the loop whose header takes it as a parameter: the loop's back edges
+    /// write it there, past its last read. 0 for every other register.
+    [[nodiscard]] std::pmr::vector<uint32_t> loopEndsOfParameters(MachineFunction const& function,
+                                                                  Layout const& layout,
+                                                                  std::pmr::memory_resource& memory)
+    {
+        auto headEnds = std::pmr::vector<uint32_t>(layout.blockCount(), 0, &memory);
+        for (auto const slot: std::views::iota(uint32_t { 0 }, layout.blockCount()))
+        {
+            auto const blockEnd = slot + 1 < layout.blockCount() ? layout.start(slot + 1) : layout.end();
+            for (auto head = layout.loopHead(slot); head != None; head = layout.parentLoopHead(head))
+                headEnds[head] = std::max(headEnds[head], blockEnd);
+        }
+        auto loopEnds = std::pmr::vector<uint32_t>(function.virtualRegisterCount(), 0, &memory);
+        for (auto const slot: std::views::iota(uint32_t { 0 }, layout.blockCount()))
+            if (layout.loopHead(slot) == slot)
+                for (auto const parameter: function.parameters(layout.block(slot)))
+                    loopEnds[std::to_underlying(parameter)] = headEnds[slot];
+        return loopEnds;
+    }
+
     /// What the allocation reads from its scan on: the function and what was computed of it.
     struct AfterScan
     {
@@ -2576,12 +2599,14 @@ namespace
             return std::unexpected { CompileError { .code = CompileErrorCode::TooManyRootCells,
                                                     .requested = rootCount,
                                                     .limit = in.limits.maxRootCells } };
+        auto const loopEnds = loopEndsOfParameters(function, layout, memory);
         auto const placed = Placements::of(scan.children(),
                                            facts,
                                            function.virtualRegisterCount(),
                                            static_cast<uint32_t>(outgoing),
                                            uint64_t { layout.end() } + 1,
                                            roots,
+                                           loopEnds,
                                            poll,
                                            memory);
         if (!placed)

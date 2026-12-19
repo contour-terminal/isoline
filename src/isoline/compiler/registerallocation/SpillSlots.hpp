@@ -59,6 +59,11 @@ struct SlotLifetime
     /// A partner of another size is none.
     uint32_t partner = NoSlotPartner;
     SlotSize size = SlotSize::Bytes8; ///< Its slot's width.
+    /// Up to where its slot stays its own against every lifetime but its partner's: a loop header's parameter
+    /// is written by the loop's back edges, at the loop's end, past its last use. Another value sharing the
+    /// slot there, read or written by the same edge's moves, makes those moves a cycle through the scratch
+    /// slot. 0 for none.
+    uint32_t reservedUntil = 0;
 };
 
 /// Where each lifetime's value is spilled.

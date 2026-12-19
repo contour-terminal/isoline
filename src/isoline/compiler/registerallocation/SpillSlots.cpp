@@ -68,7 +68,10 @@ namespace
         using Free = std::tuple<uint32_t, uint32_t, uint32_t>;
         auto freeAt = std::pmr::vector<Free> { &memory };
         freeAt.reserve(2 * lifetimes.size());
-        auto slotFreeAt = std::pmr::vector<uint32_t> { &memory };  // per slot, when its last lifetime ends
+        auto slotFreeAt = std::pmr::vector<uint32_t> { &memory }; // per slot, when its last lifetime ends
+        // per slot, when its last lifetime's reservation ends: when a lifetime other than its partner may
+        // take it
+        auto slotReservedUntil = std::pmr::vector<uint32_t> { &memory };
         auto generations = std::pmr::vector<uint32_t> { &memory }; // per slot, its live entry's generation
         auto kept =
             std::pmr::vector<uint32_t>(lifetimes.size(), NoSlotPartner, &memory); // per lifetime, its slot
@@ -84,7 +87,8 @@ namespace
         };
         // Gives @p slot back to the heap, free from its last lifetime's end.
         auto const release = [&](uint32_t slot) {
-            freeAt.emplace_back(slotFreeAt[slot], slot, ++generations[slot]);
+            freeAt.emplace_back(
+                std::max(slotFreeAt[slot], slotReservedUntil[slot]), slot, ++generations[slot]);
             std::ranges::push_heap(freeAt, later);
         };
         auto const isPlaced = [&](uint32_t index) {
@@ -116,12 +120,16 @@ namespace
             {
                 ++result.slotCount;
                 slotFreeAt.push_back(0);
+                slotReservedUntil.push_back(0);
                 generations.push_back(0);
             }
             if (kept[index] != NoSlotPartner && kept[index] != slot)
                 release(kept[index]); // kept for it, but not taken
             result.slots[index] = slot;
             slotFreeAt[slot] = lifetime.end;
+            slotReservedUntil[slot] = slot == partners
+                                          ? std::max(slotReservedUntil[slot], lifetime.reservedUntil)
+                                          : lifetime.reservedUntil;
             ++generations[slot];
             // A partner that starts after it ends has its slot kept for it, out of the heap, so that no
             // lifetime in between takes it; else the slot goes back to the heap.
