@@ -70,10 +70,12 @@ enum class OperationFamily : uint8_t
     Atomics,       ///< The threads instructions: atomic accesses, wait, notify and fence.
     InlineAtomics, ///< The atomic accesses of the common case, each with its checks (InlineAtomicTable).
     Memory64,      ///< Linear memory access of a memory of i64 addresses: Memory's twins, rare in practice.
+    Aggregates,    ///< The GC instructions: structs, arrays, i31 and ref.eq, objects reached through the heap
+                   ///< window (Context::heap), allocations through the store.
 };
 
 /// The last OperationFamily enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastOperationFamily = OperationFamily::Memory64;
+inline constexpr auto LastOperationFamily = OperationFamily::Aggregates;
 
 /// Where a dispatch that runs every operation in one function, the switch loop or the threaded one, runs the
 /// operations of a family.
@@ -138,6 +140,10 @@ inline constexpr auto OperationFamilyTable = std::to_array<OperationFamilyRow>({
       .name = "Memory64",
       .inSwitch = SwitchPlacement::OutOfLine,
       .inThreaded = SwitchPlacement::Inline },
+    { .family = OperationFamily::Aggregates,
+      .name = "Aggregates",
+      .inSwitch = SwitchPlacement::OutOfLine,
+      .inThreaded = SwitchPlacement::OutOfLine },
 });
 
 /// Every operation lowered code holds, one enumerator per row of Operations.def, in its order.
@@ -432,11 +438,14 @@ struct OperandNode
     uint32_t count = 1; ///< The values it holds: 1, or the leading results or params a run holds.
 };
 
-/// One call or throw site of a function: what the exception roots and unwinding need there.
+/// One site of a function, where a collection may read its frame: a call, a throw, a wait, or a GC allocation
+/// (AggregateOperationTable). What the roots and unwinding need there.
 struct SiteRecord
 {
     uint32_t codeOffset = 0; ///< The word offset of the site's operation in LoweredFunction::code.
-    /// The operand stack below the call's arguments, the throw's payload or the throw_ref's exnref.
+    /// The operand stack below the call's arguments, the throw's payload or the throw_ref's exnref; an
+    /// allocation's own operands included where it keeps them across it (struct.new, array.new,
+    /// array.new_fixed).
     uint32_t operands = NoNode;
     uint32_t innermostHandler = NoHandler; ///< The innermost try_table around the site, or NoHandler.
     uint32_t labelDepth = 0;               ///< The block, loop, if and try_table labels open at the site.

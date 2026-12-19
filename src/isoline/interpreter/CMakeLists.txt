@@ -11,7 +11,7 @@ set(isolineInterpreterAvailabilityHeader "${PROJECT_BINARY_DIR}/include/isoline/
 # compiles. Where none passes, TailCallUnavailable.cpp stands in for their entry points.
 set(isolineTailCallFamilyFiles
     TailCallControl.cpp TailCallNumeric.cpp TailCallMemory.cpp TailCallSimd.cpp TailCallExceptions.cpp
-    TailCallAtomics.cpp)
+    TailCallAtomics.cpp TailCallAggregates.cpp)
 set(isolineTailCallUnavailableFiles TailCallUnavailable.cpp)
 
 # The threaded dispatch's file, compiled only where the threaded probe passes (ThreadedProbe.cpp is the file it
@@ -351,6 +351,8 @@ target_sources(isoline_core
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src" "${PROJECT_BINARY_DIR}/include"
         FILES
+            AggregateOperations.hpp
+            AggregateTable.hpp
             Backends.hpp
             Bounds.hpp
             Code.hpp

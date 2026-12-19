@@ -33,6 +33,36 @@ inline constexpr uint32_t ArrayLengthOffset = 8;
 /// The bytes of an array's header: an object's header, then its u32 length, padded to ObjectAlignment (D3).
 inline constexpr uint32_t ArrayHeaderBytes = 16;
 
+/// The offsets of a struct's fields, in declaration order, each at its storage kind's alignment (D3): what
+/// layoutOf() lays a struct out by, and what an engine that needs one field's offset without a whole
+/// ObjectLayout (the interpreter's lowering) computes it with.
+class FieldOffsets
+{
+  public:
+    /// The offset of the next field, stored as @p kind, and moves past it.
+    /// @param kind The field's storage kind.
+    /// @return Its offset from the object's start.
+    [[nodiscard]] constexpr uint32_t next(StorageKind kind) noexcept
+    {
+        auto const& row = storageRowOf(kind);
+        auto const offset = alignUp(_end, row.alignment);
+        _end = offset + row.bytes;
+        return offset;
+    }
+
+    /// The struct's size so far: the end of its last field, rounded to ObjectAlignment.
+    [[nodiscard]] constexpr uint32_t fixedBytes() const noexcept { return alignUp(_end, ObjectAlignment); }
+
+  private:
+    /// @p offset rounded up to a multiple of @p alignment, a power of two.
+    [[nodiscard]] static constexpr uint32_t alignUp(uint32_t offset, uint32_t alignment) noexcept
+    {
+        return (offset + (alignment - 1)) & ~(alignment - 1);
+    }
+
+    uint32_t _end = ObjectHeaderBytes; ///< The end of the fields so far.
+};
+
 /// Where an object of one struct or array type keeps its fields, the same on every engine and host (D3).
 ///
 /// A struct's fields follow its header in declaration order, each at its storage kind's alignment

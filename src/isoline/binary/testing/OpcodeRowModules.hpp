@@ -507,6 +507,41 @@ inline std::vector<OpcodeRowFixture> const& fixtures()
     return *fixture;
 }
 
+/// moduleOf(@p fixture) with its types in one recursion group: a GC row's function type names the context's
+/// GC types (garbageCollectionContextTypes()), which moduleOf() appends after it, a forward reference only a
+/// recursion group admits. The decoding suites read moduleOf()'s; validation needs this one.
+[[nodiscard]] inline ModuleBuilder recursiveModuleOf(OpcodeRowFixture const& fixture)
+{
+    auto const vectorOf = [](std::vector<ValueType> const& types) {
+        auto bytes = encodeU32(static_cast<uint32_t>(types.size()));
+        for (auto const& type: types)
+            std::ranges::copy(encodeValueType(type), std::back_inserter(bytes));
+        return bytes;
+    };
+    auto const& context = garbageCollectionContextTypes();
+    auto group =
+        std::vector<uint8_t> { 0x4E, static_cast<uint8_t>(2 + context.size()), 0x60, 0x00, 0x00, 0x60 };
+    std::ranges::copy(vectorOf(fixture.params), std::back_inserter(group));
+    std::ranges::copy(vectorOf(fixture.results), std::back_inserter(group));
+    for (auto const& type: context)
+        std::ranges::copy(type, std::back_inserter(group));
+    constexpr auto PassiveFuncRefsOfFunction0 = std::array<uint8_t, 4> { 0x01, 0x00, 0x01, 0x00 };
+    constexpr auto PassiveEmptyData = std::array<uint8_t, 2> { 0x01, 0x00 };
+    auto const onePage = Limits { .min = 1, .max = std::nullopt };
+    auto builder = ModuleBuilder {};
+    builder.typeEntry(group)
+        .function(0, {}, {})
+        .function(1, {}, fixture.body)
+        .table(TableType { .element = FuncRef, .limits = onePage })
+        .memory(onePage)
+        .global(GlobalType { .type = I32, .mutability = Mutability::Var }, { 0x41, 0x00 })
+        .tag(0)
+        .element({ PassiveFuncRefsOfFunction0.begin(), PassiveFuncRefsOfFunction0.end() })
+        .dataCount(1)
+        .data({ PassiveEmptyData.begin(), PassiveEmptyData.end() });
+    return builder;
+}
+
 /// One module per row of OpcodeTable, in its order: moduleOf(fixtureOf(row)), built.
 /// @return The modules' bytes.
 [[nodiscard]] inline std::vector<std::vector<std::byte>> opcodeRowModules()

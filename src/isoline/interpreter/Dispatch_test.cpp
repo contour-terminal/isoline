@@ -17,6 +17,8 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/binary/testing/OpcodeRowModules.hpp>
+#include <isoline/interpreter/AggregateTable.hpp>
 #include <isoline/interpreter/Backends.hpp>
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
@@ -322,4 +324,46 @@ TEST_CASE("Dispatch.nestedInvocationsFitASmallThread")
           == std::expected<std::vector<Value>, Abrupt> {
               std::unexpected { Abrupt { Trap { TrapCode::CallStackExhausted } } } });
     CHECK(harness.store().chargedStackValues() == 0);
+}
+
+TEST_CASE("Dispatch.gcRowsOnEveryDispatch")
+{
+    // P20 Task 15: every row of AggregateOperationTable runs its instruction's fixture
+    // (binary::testing::fixtureOf()) on the interpreter under every dispatch, its arguments its params'
+    // defaults, and ends as the reference interpreter does: the same results (a reference by its kind), or
+    // the same trap (a null reference's, mostly).
+    for (auto const& row: isoline::interpreter::AggregateOperationTable)
+    {
+        auto const& info = isoline::binary::opcodeInfo(row.opcode);
+        INFO(info.text);
+        auto const fixture = isoline::binary::testing::fixtureOf(info);
+        auto const module = isoline::binary::testing::recursiveModuleOf(fixture);
+        auto const outcomeOn = [&](isoline::interpreter::testing::EngineUnderTest engine) {
+            auto harness = isoline::interpreter::testing::Harness { module, engine };
+            auto const kinds = isoline::runtime::SectionKinds { harness.instance().module->types };
+            auto args = std::vector<isoline::runtime::Value> {};
+            for (auto const& type: fixture.params)
+                args.push_back(isoline::runtime::defaultValue(type, kinds));
+            return harness.outcome(1, args).transform(
+                [](std::vector<isoline::runtime::Value> const& results) {
+                    auto shapes = std::vector<isoline::runtime::Value> {};
+                    for (auto const& result: results)
+                    {
+                        // An object's address is the store's; its kind is what every engine agrees on.
+                        if (auto const* reference = std::get_if<isoline::runtime::Ref>(&result))
+                            shapes.emplace_back(
+                                isoline::runtime::I32 { static_cast<uint32_t>(reference->kind) });
+                        else
+                            shapes.push_back(result);
+                    }
+                    return shapes;
+                });
+        };
+        auto const expected = outcomeOn(isoline::interpreter::testing::Reference);
+        for (auto const dispatch: availableDispatches())
+        {
+            INFO("dispatch " << std::to_underlying(dispatch));
+            CHECK(outcomeOn(isoline::interpreter::testing::interpreterUnder(dispatch)) == expected);
+        }
+    }
 }

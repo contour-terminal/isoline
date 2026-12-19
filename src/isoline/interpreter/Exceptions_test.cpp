@@ -737,11 +737,22 @@ TEST_CASE("Exceptions.objectHeldInAFrameSurvivesCollection")
                            localSet(0),
                            op(0x10, 0),
                            { 0x24, 0x01 } }));
-    // Two more variants of function 3, on the reference interpreter only until the fast interpreter executes
-    // GC (P20 Tasks 15-16, which extend them to it): the object externalized into an externref local
-    // (extern.convert_any, then any.convert_extern on its way to the global), and held in a (ref null 0)
-    // local.
-    auto functions = std::vector { 1U, 2U, 3U };
+    // Two more variants of function 3: the object held in a (ref null 0) local, on every engine (the fast
+    // interpreter runs GC bodies from P20 Task 15); and externalized into an externref local
+    // (extern.convert_any, then any.convert_extern on its way to the global), on the reference interpreter
+    // only until the fast interpreter runs the conversions (P20 Task 16, which extends it to it).
+    auto functions = std::vector { 1U, 2U, 3U, 4U };
+    // global.get 0 local.set 0 local.get 0 call 0 ref.null 0 local.set 0 call 0 global.set 1.
+    module.function(1,
+                    { binary::concreteRef(0, binary::Nullable::Yes) },
+                    code({ { 0x23, 0x00 },
+                           localSet(0),
+                           localGet(0),
+                           op(0x10, 0),
+                           { 0xD0, 0x00 },
+                           localSet(0),
+                           op(0x10, 0),
+                           { 0x24, 0x01 } }));
     if (!engine.dispatch)
     {
         auto const externRef = binary::ValueType { .kind = binary::ValueKind::Ref,
@@ -759,18 +770,7 @@ TEST_CASE("Exceptions.objectHeldInAFrameSurvivesCollection")
                                localSet(0),
                                op(0x10, 0),
                                { 0xFB, 0x1A, 0x24, 0x01 } }));
-        // global.get 0 local.set 0 local.get 0 call 0 ref.null 0 local.set 0 call 0 global.set 1.
-        module.function(1,
-                        { binary::concreteRef(0, binary::Nullable::Yes) },
-                        code({ { 0x23, 0x00 },
-                               localSet(0),
-                               localGet(0),
-                               op(0x10, 0),
-                               { 0xD0, 0x00 },
-                               localSet(0),
-                               op(0x10, 0),
-                               { 0x24, 0x01 } }));
-        functions.insert(functions.end(), { 4U, 5U });
+        functions.push_back(5U);
     }
     for (auto const function: functions)
     {
@@ -1599,6 +1599,30 @@ TEST_CASE("Exceptions.noSiteReadsATracedReferenceFromALocal")
         { .opcode = Opcode::MemoryAtomicWait64,
           .name = "memory.atomic.wait64",
           .site = code({ i32Const(0), i64Const(0), i64Const(0), { 0xFE, 0x02, 0x03, 0x00, 0x1A } }) },
+        // A GC allocation may collect (P20 Task 15); its new object dropped. Type 9 is a (struct (field
+        // i32)), 10 an (array (mut i32)), 11 an (array funcref); data and element segment 0 are passive and
+        // empty.
+        { .opcode = Opcode::StructNew,
+          .name = "struct.new",
+          .site = code({ i32Const(1), { 0xFB, 0x00, 0x09, 0x1A } }) },
+        { .opcode = Opcode::StructNewDefault,
+          .name = "struct.new_default",
+          .site = { 0xFB, 0x01, 0x09, 0x1A } },
+        { .opcode = Opcode::ArrayNew,
+          .name = "array.new",
+          .site = code({ i32Const(1), i32Const(2), { 0xFB, 0x06, 0x0A, 0x1A } }) },
+        { .opcode = Opcode::ArrayNewDefault,
+          .name = "array.new_default",
+          .site = code({ i32Const(2), { 0xFB, 0x07, 0x0A, 0x1A } }) },
+        { .opcode = Opcode::ArrayNewFixed,
+          .name = "array.new_fixed",
+          .site = code({ i32Const(1), { 0xFB, 0x08, 0x0A, 0x01, 0x1A } }) },
+        { .opcode = Opcode::ArrayNewData,
+          .name = "array.new_data",
+          .site = code({ i32Const(0), i32Const(0), { 0xFB, 0x09, 0x0A, 0x00, 0x1A } }) },
+        { .opcode = Opcode::ArrayNewElem,
+          .name = "array.new_elem",
+          .site = code({ i32Const(0), i32Const(0), { 0xFB, 0x0A, 0x0B, 0x00, 0x1A } }) },
     });
     for (auto const& row: binary::OpcodeTable)
     {
@@ -1617,6 +1641,12 @@ TEST_CASE("Exceptions.noSiteReadsATracedReferenceFromALocal")
     auto module = withTypesAndTags();
     auto constexpr Operands = uint32_t { 8 }; // the type after withTypesAndTags()'s
     module.type(FuncType { .params = {}, .results = { binary::ExnRef, anyRef, binary::FuncRef } });
+    module.typeEntry({ 0x5F, 0x01, 0x7F, 0x00 }); // type 9: (struct (field i32))
+    module.typeEntry({ 0x5E, 0x7F, 0x01 });       // type 10: (array (mut i32))
+    module.typeEntry({ 0x5E, 0x70, 0x00 });       // type 11: (array funcref)
+    module.dataCount(1);
+    module.data({ 0x01, 0x00 });
+    module.element({ 0x01, 0x00, 0x00 });
     module.importFunction("env", "nullary", Nullary);
     module.table(binary::TableType {
         .element = binary::FuncRef,
@@ -1637,7 +1667,8 @@ TEST_CASE("Exceptions.noSiteReadsATracedReferenceFromALocal")
         INFO(kinds.at(index).name);
         auto const& function = lowered->functions()[index + 1];
         REQUIRE(function.sites.size() == 1);
-        // From the top: the funcref, the anyref, the exnref.
+        // From the top: an allocation's own operands where it keeps them, then the funcref, the anyref, the
+        // exnref.
         auto nodes = std::vector<OperandNodeKind> {};
         auto node = function.sites.front().operands;
         while (node != isoline::interpreter::NoNode)
@@ -1646,7 +1677,9 @@ TEST_CASE("Exceptions.noSiteReadsATracedReferenceFromALocal")
             nodes.push_back(function.operands[node].kind);
             node = function.operands[node].parent;
         }
-        CHECK(nodes == std::vector { OperandNodeKind::Local, OperandNodeKind::Slot, OperandNodeKind::Slot });
+        REQUIRE(nodes.size() >= 3);
+        CHECK(std::vector(nodes.end() - 3, nodes.end())
+              == std::vector { OperandNodeKind::Local, OperandNodeKind::Slot, OperandNodeKind::Slot });
     }
 }
 

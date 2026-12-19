@@ -273,6 +273,53 @@ ISOLINE_INTERPRETER_OPERATION(RefAsNonNull, "ref.as_non_null", Unary, 2, 0, Cont
 ISOLINE_INTERPRETER_OPERATION(Select64, "select64", Special, 4, 0, Control, Unforwardable)
 ISOLINE_INTERPRETER_OPERATION(Select128, "select128", Special, 4, 0, Control, Unforwardable)
 
+// The GC instructions (AggregateOperationTable), each of the Aggregates family, an object reached through the
+// heap window (Context::heap). An allocation is a site (LoweredFunction::sites) and allocates through the store
+// before it reads its operands' slots, which the site roots and a collection rewrites in place
+// (allocateObject()).
+// struct.new: the first field's slot, the fields homed from it, the result written there; the type's index.
+// struct.new_default: the destination slot; the type's index.
+ISOLINE_INTERPRETER_OPERATION(StructNew, "struct.new", Special, 1, 1, Aggregates, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(StructNewDefault, "struct.new_default", Special, 1, 1, Aggregates, Unforwardable)
+// struct.get and its packed twins: the destination slot and the reference's; struct.set: the reference's slot
+// and the value's. Then the field's word (fieldWord()): its offset and its storage kind.
+ISOLINE_INTERPRETER_OPERATION(StructGet, "struct.get", Special, 2, 1, Aggregates, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(StructGetS, "struct.get_s", Special, 2, 1, Aggregates, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(StructGetU, "struct.get_u", Special, 2, 1, Aggregates, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(StructSet, "struct.set", Special, 2, 1, Aggregates, Unforwardable)
+// array.new: the value's slot, the length homed right after it, the result written there; the type's index.
+// array.new_default: the destination slot and the length's; the type's index. array.new_fixed: the first
+// value's slot, the values homed from it, the result written there; the type's index and the count.
+// array.new_data and array.new_elem: the destination slot, the offset's and the length's; the type's and the
+// segment's indices (indexPairWord()).
+ISOLINE_INTERPRETER_OPERATION(ArrayNew, "array.new", Special, 1, 1, Aggregates, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(ArrayNewDefault, "array.new_default", Special, 2, 1, Aggregates, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(ArrayNewFixed, "array.new_fixed", Special, 1, 2, Aggregates, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(ArrayNewData, "array.new_data", Special, 3, 1, Aggregates, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(ArrayNewElem, "array.new_elem", Special, 3, 1, Aggregates, Unforwardable)
+// array.get and its packed twins: the destination slot, the reference's and the index's; array.set: the
+// reference's, the index's and the value's; array.fill: the reference's, the offset's, the value's and the
+// count's. Then the elements' storage kind. array.len: the destination slot and the reference's.
+ISOLINE_INTERPRETER_OPERATION(ArrayGet, "array.get", Special, 3, 1, Aggregates, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(ArrayGetS, "array.get_s", Special, 3, 1, Aggregates, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(ArrayGetU, "array.get_u", Special, 3, 1, Aggregates, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(ArraySet, "array.set", Special, 3, 1, Aggregates, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(ArrayLen, "array.len", Special, 2, 0, Aggregates, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(ArrayFill, "array.fill", Special, 4, 1, Aggregates, Unforwardable)
+// array.copy: the destination reference's slot, its offset, the source reference, its offset and the count
+// homed from it (ArrayCopyOperands); the elements' storage kind. array.init_data and array.init_elem: the
+// reference's slot, the destination offset's, the source offset's and the count's; the segment's index and
+// the elements' storage kind (indexPairWord()).
+ISOLINE_INTERPRETER_OPERATION(ArrayCopy, "array.copy", Special, 1, 1, Aggregates, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(ArrayInitData, "array.init_data", Special, 4, 1, Aggregates, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(ArrayInitElem, "array.init_elem", Special, 4, 1, Aggregates, Unforwardable)
+// ref.i31: the destination slot and the i32's. i31.get_s and i31.get_u: the destination slot and the
+// reference's. ref.eq: the destination slot and the two references'.
+ISOLINE_INTERPRETER_OPERATION(RefI31, "ref.i31", Special, 2, 0, Aggregates, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(I31GetS, "i31.get_s", Special, 2, 0, Aggregates, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(I31GetU, "i31.get_u", Special, 2, 0, Aggregates, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(RefEq, "ref.eq", Special, 3, 0, Aggregates, Unforwardable)
+
 // The vector operations: a v128 takes two slots, lane 0's bits first, and an operation names its first.
 //
 // An operator of a kernel shape (numerics::SimdShape) runs its numerics kernel, which lowering resolved once

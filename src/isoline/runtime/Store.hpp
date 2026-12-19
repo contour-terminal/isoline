@@ -878,6 +878,15 @@ class Store
     ///         maxGcHeapBytes, or the trap of a poll (Interrupted, StepLimitExceeded).
     [[nodiscard]] std::expected<Ref, Trap> allocateStruct(TypeId type, std::span<Value> fields);
 
+    /// Allocates a struct of @p type in the GC heap as allocateStruct() does, every field its type's default:
+    /// zero, or a null of its heap. What struct.new_default allocates, and what an engine that keeps its
+    /// field values in roots of its own (the interpreter's frame slots) allocates before it writes them.
+    ///
+    /// Precondition (checked): no collection is paused; @p type names a struct type of the store.
+    /// @param type The struct type's TypeId.
+    /// @return The new struct; or AllocationLimitExceeded, or the trap of a poll.
+    [[nodiscard]] std::expected<Ref, Trap> allocateDefaultStruct(TypeId type);
+
     /// Allocates an array of @p type and @p length elements in the GC heap, as allocateStruct() does a
     /// struct.
     ///
@@ -907,6 +916,10 @@ class Store
 
     /// The store's GC heap (D4).
     [[nodiscard]] garbagecollection::Heap const& heap() const noexcept { return _heap; }
+
+    /// The GC heap's active half as an engine reads and writes objects through it (D12): valid until the next
+    /// safepoint (an allocation, a call, a throw), after which an engine that keeps it reads it again.
+    [[nodiscard]] garbagecollection::HeapWindow heapWindow() noexcept { return _heap.window(); }
 
     /// The first byte of the object at @p object, its header: what an engine reads and writes its fields and
     /// elements through, at its layout's offsets (objectLayouts()). Valid until the next safepoint (an

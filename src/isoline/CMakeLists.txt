@@ -1048,6 +1048,7 @@ if(ISOLINE_TESTING)
         "Instantiate"
         "InstructionCache"
         "Interpreter|interpreter"
+        "InterpreterGc|interpreter"
         "InterpreterThreads|interpreter"
         "Interrupt"
         "Interrupter"

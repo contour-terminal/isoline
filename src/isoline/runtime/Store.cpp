@@ -1200,6 +1200,29 @@ std::expected<Ref, Trap> Store::allocateStruct(TypeId type, std::span<Value> fie
                  .address = *offset };
 }
 
+std::expected<Ref, Trap> Store::allocateDefaultStruct(TypeId type)
+{
+    Require(type < _types.size());
+    auto const* const structType = std::get_if<binary::StructType>(&_types[type]->composite);
+    Require(structType != nullptr);
+    auto const& layout = *_layouts[type];
+    auto const offset = reserveObject(layout.fixedBytes, {});
+    if (!offset)
+        return std::unexpected { offset.error() };
+    auto* const object = _heap.at(*offset);
+    std::memset(object, 0, layout.fixedBytes);
+    std::memcpy(object + garbagecollection::ObjectTypeIdOffset, &type, sizeof(type));
+    // Zero is every numeric default; a reference's null has a word of its own.
+    for (auto const [index, field]: core::views::enumerate(structType->fields))
+        if (garbagecollection::storageKindOf(field.storage) == garbagecollection::StorageKind::Ref)
+            writeStored(object + layout.fieldOffsets[index],
+                        garbagecollection::StorageKind::Ref,
+                        defaultValue(binary::unpackedType(field.storage), StoreKinds { this }));
+    return Ref { .kind = RefKind::Struct,
+                 .heap = { .kind = binary::AbstractHeapType::Any },
+                 .address = *offset };
+}
+
 std::expected<Ref, Trap> Store::allocateArray(TypeId type,
                                               uint32_t length,
                                               ArrayInit const& init,

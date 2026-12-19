@@ -128,7 +128,8 @@ struct LoweringError
 /// lowered: its exception records are linear in it.
 struct RecordBounds
 {
-    uint64_t sites = 0;    ///< Its calls (call, call_indirect, call_ref), throws, throw_refs and waits.
+    /// Its calls (call, call_indirect, call_ref), throws, throw_refs, waits and GC allocations.
+    uint64_t sites = 0;
     uint64_t handlers = 0; ///< Its try_tables.
     uint64_t catches = 0;  ///< Their catch clauses.
     /// Its operand nodes: none without a site, else one per instruction (each pushes one entry at most, which

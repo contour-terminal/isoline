@@ -1863,6 +1863,13 @@ template <OperationId Id>
         static_assert(detail::NoOperation<Id>, "every operation of Operations.def has a body");
 }
 
+/// Runs GC operation @p Id (OperationFamily::Aggregates), defined in AggregateOperations.hpp, which every
+/// translation unit that runs the family includes (SwitchDispatchCold.cpp, TailCallAggregates.cpp).
+/// @param state The registers; pc is left at the operation that runs next.
+/// @return Flow::Continue to go on, or how execution stops.
+template <OperationId Id>
+[[nodiscard]] ISOLINE_INTERPRETER_BODY Flow aggregateOperation(State& state) noexcept;
+
 /// Runs operation @p Id at State::pc: its body, chosen by its row.
 /// @param state The registers; pc is left at the operation that runs next.
 /// @return Flow::Continue to go on, or how execution stops.
@@ -1892,6 +1899,8 @@ template <OperationId Id>
         return inlineAtomicAccess<Id>(state);
     else if constexpr (operationRow(Id).family == OperationFamily::Atomics)
         return atomicOperation<Id>(state);
+    else if constexpr (operationRow(Id).family == OperationFamily::Aggregates)
+        return aggregateOperation<Id>(state);
     else
         return specialOperation<Id>(state);
 }

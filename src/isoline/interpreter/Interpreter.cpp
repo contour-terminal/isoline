@@ -570,9 +570,9 @@ class Invocation final: public garbagecollection::IRootSource
         return {};
     }
 
-    /// Visits the values the frames hold where a throw of this invocation allocates its exception
-    /// (Store::addException(), the only place a collection runs while guest code does, until Task 12's
-    /// allocations), frame by frame, the oldest first: every local, then every operand its site's operand
+    /// Visits the values the frames hold where a collection reads them: at a throw allocating its exception
+    /// (Store::addException()), at a GC operation's allocation (allocateFrom()), or at a call while its
+    /// callee runs, frame by frame, the oldest first: every local, then every operand its site's operand
     /// tree names (OperandNode), the throwing frame's below the payload, every other frame's below its call's
     /// arguments. A reference is visited in its slots (garbagecollection::RootEncoding::SlotPair), which a
     /// moving collection rewrites in place; every other value (a number, a vector, a constant) holds no
@@ -581,10 +581,9 @@ class Invocation final: public garbagecollection::IRootSource
     /// @return Stop once a visit answered Stop.
     [[nodiscard]] garbagecollection::RootWalk visitRoots(garbagecollection::RootVisitor& visitor) override
     {
-        // A collection runs only within a throw or under a host function that holds no exception (the
-        // component runtime's own, HostOrigin::Component), on this stack or another: the invocation is away
-        // from its code then, at its newest frame's site, or has no frame left (a host function's tail call
-        // of its last).
+        // A collection runs only within a throw, an allocation or a host function (or a wait), on this stack
+        // or another: the invocation is away from its code then, at its newest frame's site, or has no frame
+        // left (a host function's tail call of its last).
         if (_storage->frames.empty())
             return garbagecollection::RootWalk::Continue;
         Require(_newestSite.at != NewestFrameAt::Running);
@@ -593,6 +592,37 @@ class Invocation final: public garbagecollection::IRootSource
                 return garbagecollection::RootWalk::Stop;
             return visitOperands(frame, site, visitor);
         });
+    }
+
+    /// Whether one of the invocation's slot chunks overlaps @p bytes: its frames' cells, which visitRoots()
+    /// reports. No allocation of the interpreter hands the store a span over them (allocateFrom() passes no
+    /// pending values: the operands stay in their slots, which the site roots), and the store checks it
+    /// (D18).
+    [[nodiscard]] bool holdsCellIn(std::span<std::byte const> bytes) const noexcept override
+    {
+        return std::ranges::any_of(_storage->chunks, [bytes](SlotChunk const& chunk) {
+            return garbagecollection::overlaps(
+                std::span<Slot const> { chunk.slots(), static_cast<std::size_t>(chunk.count()) }, bytes);
+        });
+    }
+
+    /// Allocates what @p request names from the current frame (allocateObject()).
+    [[nodiscard]] std::expected<runtime::Ref, Trap> allocateFrom(State& state,
+                                                                 ObjectRequest const& request) noexcept
+    {
+        auto& store = _context.store;
+        // Committed first: the allocation polls through the store, and a collection it runs reads this frame
+        // at the operation's site, its operands there.
+        _newestSite = NewestFrameSite { .at = NewestFrameAt::Site,
+                                        .offset = static_cast<std::size_t>(state.pc - _context.code) };
+        _context.gate.commit(state.stepsLeft);
+        auto made = std::holds_alternative<binary::StructType>(store.subType(request.type).composite)
+                        ? store.allocateDefaultStruct(request.type)
+                        : store.allocateArray(request.type, request.length, runtime::ArrayInit {}, {});
+        state.stepsLeft = _context.gate.reload();
+        // The allocation may have grown the heap or collected it: every object may be elsewhere now.
+        reloadHeap(_context);
+        return made;
     }
 
     /// Runs throw from the current frame (throwException()).
@@ -611,6 +641,8 @@ class Invocation final: public garbagecollection::IRootSource
         _newestSite = NewestFrameSite { .at = NewestFrameAt::Site, .offset = offset };
         auto const exception = store.addException(address, std::move(payload));
         state.stepsLeft = _context.gate.reload();
+        // A full arena collects the GC heap with it (D8).
+        reloadHeap(_context);
         if (!exception)
             return leaveTrapped(_context, state.stepsLeft, exception.error());
         return unwind(state, *exception, siteAt(*_storage->frames.back().function, offset));
@@ -748,6 +780,8 @@ class Invocation final: public garbagecollection::IRootSource
         auto const outcome = _context.store.atomicWait(
             *request.memory, request.address, request.expected, request.timeoutNanoseconds);
         state.stepsLeft = _context.gate.reload();
+        // Another fiber of the store may have allocated or collected meanwhile.
+        reloadHeap(_context);
         if (!outcome) [[unlikely]]
             return leaveTrapped(_context, state.stepsLeft, outcome.error());
         refreshMemory0(state);
@@ -1140,6 +1174,8 @@ class Invocation final: public garbagecollection::IRootSource
         auto const done = runtime::callHostFunction(
             _context.store, *_interpreter, function, caller, _storage->hostArguments, _storage->hostResults);
         stepsLeft = _context.gate.reload();
+        // The host, or a guest it invoked, may have allocated or collected: the heap may be elsewhere now.
+        reloadHeap(_context);
         if (!done)
             return done;
         storeValues(type.results, _storage->hostResults, results);
@@ -1425,6 +1461,11 @@ Flow throwException(State& state, uint32_t payloadSlot, uint32_t tag) noexcept
 Flow throwReference(State& state, uint32_t referenceSlot) noexcept
 {
     return state.context->invocation.throwReferenceFrom(state, referenceSlot);
+}
+
+std::expected<runtime::Ref, Trap> allocateObject(State& state, ObjectRequest const& request) noexcept
+{
+    return state.context->invocation.allocateFrom(state, request);
 }
 
 Flow growMemory(State& state, uint32_t resultSlot, uint32_t deltaSlot, uint32_t memory) noexcept
