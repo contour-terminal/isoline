@@ -1103,6 +1103,131 @@ TEST_CASE("HostCalls.settlementResolvedBeforeTheCancelRequestHoldsAgainstTheCanc
     rig.checkNothingLeft();
 }
 
+namespace
+{
+/// A caller of an asynchronous host function whose on_start a test scripts; nobody resolves it.
+class StartingCaller final: public isoline::component::runtime::ITaskCaller
+{
+  public:
+    using Started = std::expected<isoline::component::runtime::PassedValues, CallError>;
+
+    explicit StartingCaller(std::function<Started()> start): _start { std::move(start) } {}
+
+    void callBegun(isoline::component::runtime::CancelHandle /*handle*/) noexcept override {}
+
+    [[nodiscard]] Started start() override { return _start(); }
+
+    [[nodiscard]] std::expected<void, CallError> resolve(
+        std::optional<isoline::component::runtime::PassedValues> /*results*/) override
+    {
+        resolved = true;
+        return {};
+    }
+
+    bool resolved = false; ///< Whether the call resolved.
+
+  private:
+    std::function<Started()> _start;
+};
+} // namespace
+
+TEST_CASE("HostCalls.callersStartEndsTheCallBeforeTheHosts")
+{
+    // Whatever the caller's on_start ends in, the host is not started, and nothing of the call stays.
+    isoline::fiber::testing::requireFiberBackends();
+    using isoline::component::runtime::PassedValues;
+    auto rig = HostRig { [](ComponentStore&, Values, Completion const&) -> HostResult { return {}; } };
+    auto& store = rig.store();
+    auto const& exported = isoline::component::runtime::testing::liftedExport(store, rig.instance, "sync");
+    auto const& arena = *exported.side.arena;
+    auto const string = std::vector { arena.primitive(isoline::component::types::ValueKind::String) };
+    auto builder = ValueBuilder {
+        arena, string, std::make_shared<isoline::component::canonical::LiveBytesBudget>(uint64_t { 1 } << 16U)
+    };
+    builder.string(std::string(1000, 'x'));
+    auto const lent = builder.finish();
+    REQUIRE(lent.has_value());
+    auto const lend = [&] {
+        return PassedValues { store,
+                              std::cref(*lent),
+                              isoline::component::types::HandleContent::None,
+                              isoline::component::runtime::OwnHolder::Host };
+    };
+    auto const failureOf = [&](StartingCaller& caller) {
+        auto const started =
+            isoline::component::runtime::startHostCall(store, rig.host, exported.side, exported.type, caller);
+        REQUIRE_FALSE(started.has_value());
+        CHECK(rig.host->starts == 0);
+        CHECK_FALSE(caller.resolved);
+        CHECK(store.hostCalls().size() == 0);
+        return started.error();
+    };
+
+    SECTION("a failure")
+    {
+        auto caller = StartingCaller { []() -> StartingCaller::Started {
+            return std::unexpected { CallError { embedderFailure(5) } };
+        } };
+        CHECK(std::get<isoline::api::HostFailure>(failureOf(caller)).code == 5);
+    }
+    SECTION("a store locked down")
+    {
+        auto caller = StartingCaller { [&]() -> StartingCaller::Started {
+            store.lockDown();
+            return lend();
+        } };
+        CHECK(trapCodeOf(failureOf(caller)) == TrapCode::CannotEnter);
+    }
+    SECTION("arguments the store has no room to keep")
+    {
+        auto& budget = *store.liveBytes();
+        auto taken = uint64_t { 0 };
+        auto caller = StartingCaller { [&]() -> StartingCaller::Started {
+            taken = budget.available();
+            if (!budget.charge(taken))
+                return std::unexpected { CallError { embedderFailure(6) } };
+            return lend();
+        } };
+        auto const error = failureOf(caller);
+        budget.release(taken);
+        CHECK(trapCodeOf(error) == TrapCode::LiveValueBytes);
+    }
+}
+
+TEST_CASE("HostCalls.cancellingACallThatEndedDoesNothing")
+{
+    auto rig = HostRig { [](ComponentStore&, Values, Completion const&) -> HostResult { return {}; } };
+    using isoline::component::runtime::CancelHandle;
+    CHECK(isoline::component::runtime::requestCancellation(
+              rig.store(), CancelHandle { .callee = isoline::component::runtime::TaskId { 999 } })
+              .has_value());
+    CHECK(isoline::component::runtime::requestCancellation(
+              rig.store(), CancelHandle { .callee = isoline::component::runtime::HostCallId { 999 } })
+              .has_value());
+}
+
+TEST_CASE("HostCalls.swallowedNestedTrapEndsTheCall")
+{
+    // Host code that calls an export which traps, drops the error and reports success: the store is locked
+    // down, so the call ends CannotEnter, whether the host settled it or not.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const settles = GENERATE(false, true);
+    auto instance = uint32_t { 0 };
+    auto rig = HostRig { [&](ComponentStore& store, Values, Completion const& completion) -> HostResult {
+        std::ignore = call(store, instance, "trap");
+        if (settles)
+            completion->resolve([](ValueBuilder& results) -> HostResult {
+                results.scalar(uint32_t { 1 });
+                return {};
+            });
+        return {};
+    } };
+    instance = rig.instance;
+    auto const outcome = rig.callExport("sync");
+    CHECK(trapCodeOf(outcome) == TrapCode::CannotEnter);
+    rig.checkNothingLeft();
+}
+
 TEST_CASE("HostCalls.hostFailureSurvivesASwallowedNestedTrap")
 {
     // Host code that calls an export which traps, drops the error, and then fails its call: the call ends

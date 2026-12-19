@@ -44,9 +44,9 @@ std::expected<std::vector<canonical::EndValue>, canonical::Trap> endsOf(
     {
         return std::ranges::to<std::vector>(values.ends());
     }
-    // uncovered-begin(host-memory)
     catch (std::bad_alloc const&)
     {
+        // uncovered-begin(host-memory)
         return std::unexpected { canonical::trapOf(canonical::TrapCode::HostCallOutOfMemory) };
     }
     // uncovered-end(host-memory)

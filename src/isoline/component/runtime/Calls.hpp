@@ -327,8 +327,6 @@ class DirectPlan
     [[nodiscard]] Passing result() const noexcept { return _result; }
     /// @return Whether `post-return` runs.
     [[nodiscard]] PostReturn postReturn() const noexcept { return _postReturn; }
-    /// Whether the call keeps a Task (needsTaskOf()): the proof that it may push none travels with the plan.
-    [[nodiscard]] NeedsTask needsTask() const noexcept { return _needsTask; }
 
   private:
     friend std::optional<DirectPlan> directPlanOf(ComponentStore& store,
@@ -345,7 +343,6 @@ class DirectPlan
     Passing _parameters = Passing::Flat;
     Passing _result = Passing::Flat;
     PostReturn _postReturn = PostReturn::None;
-    NeedsTask _needsTask = NeedsTask::Yes;
 };
 
 /// The plan of a direct call of @p function, whose core signature its caller computed as @p signature
@@ -620,7 +617,6 @@ class DirectCall
     ComponentStore* _store;
     DirectPlan const* _plan;
     isoline::api::BoundInvocationScope _scope; ///< The store outlives the call.
-    std::optional<TaskId> _task;
     NoHandleOps _handles {};
     std::optional<GuestMemory> _memory;
     canonical::LiftContext _context;
@@ -863,12 +859,6 @@ inline DirectCall::DirectCall(ComponentStore& store, DirectPlan const& plan):
     _plan { &plan },
     _scope { store.coreStore().openBoundInvocation(
         isoline::api::ComponentRuntimeAccess::boundInvocationKey()) },
-    _task { plan.needsTask() == NeedsTask::Yes
-                ? std::optional { store.resources()
-                                      .tasks()
-                                      .begin(plan.function()->side.instance, TaskExclusivity::Exclusive)
-                                      .id() }
-                : std::nullopt },
     _memory {},
     _context { .arena = *plan.function()->side.arena,
                .layouts = plan.function()->side.layouts->all(),
@@ -883,8 +873,6 @@ inline DirectCall::DirectCall(ComponentStore& store, DirectPlan const& plan):
 
 inline DirectCall::~DirectCall()
 {
-    if (_task)
-        _store->resources().tasks().end(*_task); // uncovered(kept-task)
     _store->leaveCall();
 }
 
@@ -921,11 +909,6 @@ inline std::expected<void, CallError> DirectCall::callCallee(DirectValues values
 
 inline std::expected<void, CallError> DirectCall::finish(DirectValues values)
 {
-    if (_task)
-        // uncovered-begin(kept-task)
-        if (auto resolved = _store->resources().tasks().resolve(*_task); !resolved)
-            return std::unexpected { CallError { std::move(resolved.error()) } };
-    // uncovered-end(kept-task)
     // As liftedCall() before post-return: the lift is the caller's code.
     if (auto checked = recheckStore(*_store); !checked)
         return checked; // uncovered(defence)

@@ -42,10 +42,8 @@ namespace
                              || std::holds_alternative<isoline::api::I64>(value));
         if (auto const* const narrow = std::get_if<isoline::api::I32>(&value))
             return narrow->bits;
-        // Tested, not assumed: GCC's -Wnull-dereference reads no contract into the pointer.
-        if (auto const* const wide = std::get_if<isoline::api::I64>(&value))
-            return wide->bits;
-        return 0; // uncovered(defence)
+        // std::get, not a dereferenced get_if: GCC's -Wnull-dereference reads no contract into the pointer.
+        return std::get<isoline::api::I64>(value).bits;
     }
 
     /// The core function of a resource built-in: reads its argument, runs the operation, and writes its

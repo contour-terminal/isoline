@@ -89,9 +89,8 @@ uint64_t bitsOf(isoline::api::Value const& value) noexcept
     if (auto const* const wide = std::get_if<isoline::api::I64>(&value))
         return wide->bits;
     ISOLINE_PRECONDITION(std::holds_alternative<isoline::api::I32>(value));
-    if (auto const* const narrow = std::get_if<isoline::api::I32>(&value))
-        return narrow->bits;
-    return 0; // uncovered(defence)
+    // std::get, not a dereferenced get_if: GCC's -Wnull-dereference reads no contract into the pointer.
+    return std::get<isoline::api::I32>(value).bits;
 }
 
 uint32_t indexArgument(isoline::api::Value const& value) noexcept

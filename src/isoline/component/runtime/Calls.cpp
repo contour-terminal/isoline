@@ -211,7 +211,7 @@ namespace
         // others make meanwhile; without room for their list, the owns go back undelivered.
         auto ends = endsOf(started->values());
         if (!ends)
-            return std::unexpected { CallError { std::move(ends.error()) } };
+            return std::unexpected { CallError { std::move(ends.error()) } }; // uncovered(host-memory)
         // The owns among the arguments are the callee's from here on, however its call ends.
         started->delivered();
         auto run = [&](canonical::ValueBuilder& builder) {
@@ -321,7 +321,7 @@ namespace
         if (auto called = store.coreStore().call(function, args, results); !called)
             return std::unexpected { fromCallError(called.error(), store.pendingTrap()) };
         if (auto checked = recheckStore(store); !checked)
-            return std::unexpected { std::move(checked.error()) }; // uncovered(defence)
+            return std::unexpected { std::move(checked.error()) };
         return std::get<isoline::api::I32>(results[0]).bits;
     }
 
@@ -466,7 +466,7 @@ namespace
             if (auto called = store.coreStore().call(function.core, *flatArgs, flatResults); !called)
                 return std::unexpected { fromCallError(called.error(), store.pendingTrap()) };
             if (auto checked = recheckStore(store); !checked)
-                return checked; // uncovered(defence)
+                return checked;
             auto results = liftFromGuest(store,
                                          callee.context,
                                          callee.handles,
@@ -487,7 +487,7 @@ namespace
                     return std::unexpected { fromCallError(called.error(), store.pendingTrap()) };
             }
             if (auto checked = recheckStore(store); !checked)
-                return checked;
+                return checked; // uncovered(defence)
         }
         else
         {
@@ -775,9 +775,9 @@ std::expected<CancelHandle, CallError> startHostCall(ComponentStore& store,
         {
             return store.hostCalls().begin(callee, resultSide, resultType, caller);
         }
-        // uncovered-begin(host-memory)
         catch (std::bad_alloc const&)
         {
+            // uncovered-begin(host-memory)
             return std::unexpected { trapOf(TrapCode::HostCallOutOfMemory) };
         }
         // uncovered-end(host-memory)
@@ -800,7 +800,7 @@ std::expected<CancelHandle, CallError> startHostCall(ComponentStore& store,
         // The ends among them are the callee's to settle once the call does (argumentEndsSettled()).
         auto ends = endsOf(*args);
         if (!ends)
-            return std::unexpected { CallError { std::move(ends.error()) } };
+            return std::unexpected { CallError { std::move(ends.error()) } }; // uncovered(host-memory)
         call->keepArgumentEnds(std::move(*ends));
         if (auto ran = callee->start(store, std::move(*args), call->takeHostEnd()); !ran)
             return std::unexpected { CallError { ran.error() } };
@@ -1004,9 +1004,10 @@ std::optional<DirectPlan> directPlanOf(ComponentStore& store,
     auto const& type = (*side.arena)[lifted.type];
     // The direct route's typed ABI is 32-bit only (P12 D16): a 64-bit memory's function takes the Values
     // route. A callee that runs on a thread of its own (D2) takes liftCall()'s, and one whose instance reads
-    // its thread the Values route, whose inline call has a seatless thread (the direct route keeps none),
-    // decided here, at bind, so that the direct route has no per-call branch.
-    if (type.handles != types::HandleContent::None || lifted.options.pointer != canonical::PointerType::I32
+    // its thread the Values route, whose inline call has a seatless thread (the direct route keeps none). So
+    // does one that needs a task (needsTaskOf()): a direct call pushes none. All decided here, at bind, so
+    // that the direct route has no per-call branch.
+    if (needsTaskOf(type) == NeedsTask::Yes || lifted.options.pointer != canonical::PointerType::I32
         || !runsInline(store, lifted) || store.instanceState(side.instance).threadUse == ThreadUse::Reads)
         return std::nullopt;
     Require(canonical::flattenFunction(
@@ -1029,7 +1030,6 @@ std::optional<DirectPlan> directPlanOf(ComponentStore& store,
             : Passing::Indirect;
     plan._result = resultSpills ? Passing::Indirect : Passing::Flat;
     plan._postReturn = lifted.options.postReturn ? PostReturn::Runs : PostReturn::None;
-    plan._needsTask = needsTaskOf(type);
     return plan;
 }
 
