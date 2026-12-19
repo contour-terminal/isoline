@@ -658,6 +658,12 @@ class ComponentStore
     ///         a notify from another thread, an interrupt or its timeout ends; Idle when nothing can change;
     ///         or LockedDown, LoopReentered, StoreDeleted; or a thread's or a completion's failure, which
     ///         locks the store down.
+    ///
+    /// An embedder that drives the store with tick() alone gets no wake-up for a suspended atomic wait:
+    /// while tick() returns AwaitingHost with a guest's wait suspended, a notify from another OS thread wakes
+    /// only a loop parked in runUntil() (or a waiting call's loop); otherwise it is seen by the next tick(),
+    /// which resumes the woken thread. Such an embedder ticks again when its own event loop next turns, or
+    /// waits in runUntil().
     [[nodiscard]] std::expected<TickResult, ComponentCallError> tick() noexcept;
 
     /// Runs the store's loop until @p call resolved, waiting for the host's completions while no thread is

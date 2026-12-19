@@ -294,7 +294,9 @@ struct StoreOptions
     ///
     /// Requires (checked): Suspend comes with a waitEnvironment whose waiter parks a fiber
     /// (runtime::ParkTarget::Fiber), and such an environment with Suspend. A store of these options alone has
-    /// no fiber to suspend, so it cannot ask for Suspend; the component runtime makes the environment.
+    /// no fiber to suspend, so it cannot ask for Suspend; the component runtime makes the environment. Asking
+    /// a plain Store for Suspend without such an environment is a contract violation, which aborts the
+    /// process (as every checked precondition does) rather than returning an error.
     WaitPolicy waitPolicy = WaitPolicy::Block;
 
     /// What the store's waits park through and measure their deadlines on (D7): the store's own when null,

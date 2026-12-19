@@ -219,6 +219,11 @@ path. A wait is also a safepoint, as a call is: another fiber's exception sweep 
 frames' exnrefs at the wait (the interpreter's site there, the compiled wait's stack map and recorded exit
 frame), and the interpreter reads memory 0 again after it, which another fiber's `memory.grow` may have moved.
 
+An embedder that drives a component store with `tick()` alone gets no wake-up for a suspended wait: while
+`tick()` returns `AwaitingHost` with a wait suspended, a notify from another OS thread wakes only a loop parked
+in `runUntil()` (or a waiting call's loop), and is otherwise seen by the next `tick()`. There is no
+notification into an embedder's own event loop yet.
+
 **The wait environment** (`StoreOptions::waitEnvironment`) is what a store parks through and the clock its
 deadlines are measured on, injected as one so the two cannot be mismatched. By default the store makes its
 own `SystemWaitEnvironment`; an embedder may pass another, and a test passes a virtual clock.
