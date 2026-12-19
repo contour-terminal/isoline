@@ -251,6 +251,18 @@ TEST_CASE("FiberBackend.createRenewsOnlyASpentShadowStack")
         CHECK(backend.preparations() == 1);
     }
 
+    SECTION("with a backend owned as one")
+    {
+        auto const owned =
+            std::unique_ptr<IFiberBackend> { std::make_unique<UnpreparedBackend<FiberBackend::Switch>>() };
+        auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Off };
+        auto allocator = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
+        auto stack = allocator.allocate(FiberStackConfig { .usableBytes = 65'536 });
+        REQUIRE(stack.has_value());
+        CHECK(Fiber::create(*owned, std::move(*stack), {}).error() == FiberError::SystemRefused);
+        CHECK(shadow.calls().empty());
+    }
+
     SECTION("a refused renewal refuses the fiber")
     {
         auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Enforced, 2 };
@@ -263,6 +275,24 @@ TEST_CASE("FiberBackend.createRenewsOnlyASpentShadowStack")
         CHECK(fiber.error() == FiberError::ShadowStackUnavailable);
         CHECK(backend.preparations() == 0);
     }
+}
+
+TEST_CASE("FiberBackend.switchPreparesAStackWithAShadowStack")
+{
+    // The switcher takes the token's place from the region; it is never run, as the region is made up.
+    if (std::ranges::count(compiledFiberBackends(), FiberBackend::Switch) == 0)
+        SKIP("this build has no switch backend");
+    auto memory = SystemVirtualMemory {};
+    auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Enforced };
+    auto allocator = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
+    auto stack = allocator.allocate(FiberStackConfig { .usableBytes = 65'536 });
+    REQUIRE(stack.has_value());
+    auto const region = *stack->shadowStack();
+    CHECK(isoline::fiber::initialShadowStackPointer(region, Architecture::X64) == region.top());
+    CHECK(isoline::fiber::initialShadowStackPointer(region, Architecture::Arm64) == region.top() - 8);
+    auto const switcher = backendOf(FiberBackend::Switch).prepare(*stack, &unrunMain, nullptr);
+    REQUIRE(switcher.has_value());
+    CHECK_FALSE((*switcher)->runsTheCaller());
 }
 
 TEST_CASE("FiberBackend.ucontextPrepareRefusesAStackWithAShadowStack")

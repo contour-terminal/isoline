@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -217,6 +218,38 @@ TEST_CASE("PooledFiberStackAllocator.aRefusedRenewalGoesUpstream")
     for (auto const& call: memory.calls())
         releases += call.call == VirtualMemoryCall::Release ? 1 : 0;
     CHECK(releases == 1);
+}
+
+TEST_CASE("PooledFiberStackAllocator.aRefusedDecommitGoesUpstream")
+{
+    // Past the resident limit a stack is decommitted before it is kept; one whose pages the system will not
+    // take back goes upstream instead. The allocation's reserve and protect are the first two calls.
+    auto refused = isoline::platform::testing::CallRefusal { .call = 3, .failure = {}, .calls = 1 };
+    auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Off };
+    auto system = SystemVirtualMemory {};
+    auto memory = RecordingVirtualMemory { system, refused };
+    auto upstream = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
+    auto pool = PooledFiberStackAllocator { upstream, FiberPoolConfig { .capacity = 2, .residentLimit = 0 } };
+    pool.release(allocated(pool, 65'536));
+    CHECK(pool.pooled() == 0);
+    CHECK(std::ranges::count(
+              memory.calls(), VirtualMemoryCall::Release, &isoline::platform::testing::RecordedCall::call)
+          == 1);
+}
+
+TEST_CASE("PooledFiberStackAllocator.aBudgetGivesARefusedStacksChargeBack")
+{
+    auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Off };
+    auto system = SystemVirtualMemory {};
+    auto memory = RecordingVirtualMemory {
+        system, isoline::platform::testing::CallRefusal { .call = 1, .failure = {}, .calls = 1 }
+    };
+    auto upstream = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
+    auto budgeted = BudgetedFiberStackAllocator { upstream, 3'000, 1'000 };
+    auto const stack = budgeted.allocate(FiberStackConfig { .usableBytes = 65'536 });
+    REQUIRE_FALSE(stack.has_value());
+    CHECK(stack.error() == FiberError::OutOfAddressSpace);
+    CHECK(budgeted.charged() == 0);
 }
 
 TEST_CASE("PooledFiberStackAllocator.aRefusedFiberReturnsItsStack")

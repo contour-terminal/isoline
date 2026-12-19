@@ -51,7 +51,7 @@ namespace
             // makecontext keeps the context's address, so the switcher is placed first.
             auto switcher = std::make_unique<UContextSwitcher>(stack, main, argument);
             if (::getcontext(&switcher->_fiber) != 0)
-                return std::unexpected { FiberError::SystemRefused };
+                return std::unexpected { FiberError::SystemRefused }; // uncovered(system-refusal)
             auto const usable = stack.usable();
             switcher->_fiber.uc_stack.ss_sp = usable.data();
             switcher->_fiber.uc_stack.ss_size = usable.size();

@@ -67,6 +67,21 @@ static_assert(meta::firstMisplacedRow<platform::LastArchitecture>(FiberShadowSta
     return static_cast<std::uintptr_t>(static_cast<int64_t>(region.top()) + offset);
 }
 
+namespace detail
+{
+    /// What map_shadow_stack(2) answered, as map()'s result.
+    /// @param address What the system call returned: the region's address, or -1.
+    /// @param bytes The size it was asked for.
+    /// @return The region; or ShadowStackUnavailable.
+    [[nodiscard]] constexpr std::expected<ShadowStackRegion, FiberError> shadowStackOfCall(
+        int64_t address, uint64_t bytes) noexcept
+    {
+        if (address == -1)
+            return std::unexpected { FiberError::ShadowStackUnavailable };
+        return ShadowStackRegion { .base = static_cast<std::uintptr_t>(address), .bytes = bytes };
+    }
+} // namespace detail
+
 /// Maps and unmaps fibers' shadow stacks. Reached only through this interface, so that a test can refuse a
 /// map or record the calls.
 class IShadowStackAllocator

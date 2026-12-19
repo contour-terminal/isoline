@@ -11,6 +11,7 @@
 #include <isoline/fiber/FiberError.hpp>
 #include <isoline/fiber/FiberStack.hpp>
 #include <isoline/fiber/FiberStackAllocator.hpp>
+#include <isoline/fiber/ShadowStackAllocator.hpp>
 #include <isoline/fiber/testing/FakeShadowStackAllocator.hpp>
 #include <isoline/platform/ShadowStackStatus.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
@@ -282,6 +283,40 @@ TEST_CASE("FiberStack.aRefusedRenewalIsRetried")
     CHECK(stack->shadowStack()->bytes == stack->usableBytes());
     CHECK(stack->shadowStackToken() == ShadowStackToken::Fresh);
 }
+
+TEST_CASE("FiberStack.everyErrorSaysWhatFailed")
+{
+    for (auto const& row: isoline::fiber::FiberErrorTable)
+        CHECK(isoline::fiber::describe(row.error) == row.text);
+    CHECK(isoline::fiber::describe(FiberError::BudgetSpent) == "the fiber stack budget is spent");
+}
+
+TEST_CASE("FiberStack.systemShadowStackMapsAnswerAsTheKernelDid")
+{
+    // The answer is read apart from the call, so that both are tested where the CPU has no shadow stacks.
+    auto const refused = isoline::fiber::detail::shadowStackOfCall(-1, 4096);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error() == FiberError::ShadowStackUnavailable);
+    auto const mapped = isoline::fiber::detail::shadowStackOfCall(0x7000'0000, 4096);
+    REQUIRE(mapped.has_value());
+    CHECK(*mapped == isoline::fiber::ShadowStackRegion { .base = 0x7000'0000, .bytes = 4096 });
+}
+
+#if defined(__linux__)
+TEST_CASE("FiberStack.systemShadowStacksAreMappedOrRefused")
+{
+    // Whether the kernel maps one is the CPU's matter, whatever this process runs on; a size of 0 it never
+    // maps.
+    auto shadowStacks = isoline::fiber::SystemShadowStackAllocator { ShadowStackEnforcement::Off };
+    CHECK_FALSE(shadowStacks.map(0).has_value());
+    auto const bytes = SystemVirtualMemory {}.pageSize();
+    auto const region =
+        shadowStacks.map(bytes).value_or(isoline::fiber::ShadowStackRegion { .base = 0, .bytes = 0 });
+    CHECK((region.base == 0 || region.bytes == bytes));
+    // Unmapping the empty region munmap() refuses, which changes nothing.
+    shadowStacks.unmap(region);
+}
+#endif
 
 TEST_CASE("FiberStack.releasesWhatItOwns")
 {
