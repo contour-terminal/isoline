@@ -228,6 +228,24 @@ TEST_CASE("AsyncThreads.interruptEndsSuspendedWait")
     CHECK(waits.table.waiters() == 0);
 }
 
+TEST_CASE("AsyncThreads.anInterruptedStoresWaitNeverSuspends")
+{
+    // The interrupt came before the wait parks: it ends without a thread to suspend, on the host's stack too.
+    auto harness = SchedulerHarness {};
+    auto waits = FiberWaits { harness.scheduler() };
+    waits.interrupter.interrupt();
+    auto const outcome = waits.wait(-1);
+    REQUIRE_FALSE(outcome.has_value());
+    CHECK(outcome.error().code == isoline::runtime::TrapCode::Interrupted);
+    CHECK(waits.table.waiters() == 0);
+    // Nor does a park whose record a notify woke before it: the host's stack, outside any call, would refuse.
+    auto record = isoline::runtime::WaitRecord { .waiter = &waits.waiter };
+    record.state = isoline::runtime::WaitState::Notified;
+    auto const running = Interrupter {};
+    waits.waiter.park(record, isoline::runtime::ParkDeadline {}, running);
+    CHECK(record.parkEnd == isoline::runtime::ParkEnd::Returned);
+}
+
 TEST_CASE("AsyncThreads.timeoutEndsSuspendedWait")
 {
     auto harness = SchedulerHarness {};

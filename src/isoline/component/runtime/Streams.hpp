@@ -586,9 +586,6 @@ class End: public Waitable
     [[nodiscard]] End* other() const noexcept { return _other; }
 
   public:
-    /// @return The host's side of it, when it is in the host's place (EndTable::attachHost()); else null.
-    [[nodiscard]] HostPeer const* hostPeer() const noexcept { return _host.get(); }
-
     /// @return The host's side of its other end, when that end is in the host's place; else null.
     [[nodiscard]] HostPeer const* otherHostPeer() const noexcept
     {

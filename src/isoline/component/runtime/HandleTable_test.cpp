@@ -9,6 +9,7 @@
 
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/runtime/HandleTable.hpp>
+#include <isoline/component/runtime/Waitables.hpp>
 #include <isoline/component/runtime/testing/ResourceDoubles.hpp>
 
 using isoline::component::canonical::ResourceTypeIndex;
@@ -192,4 +193,13 @@ TEST_CASE("HandleTable.removeReturnsTheEntry")
     auto slots = std::vector<HandleEntry> {};
     table.forEachSlot([&](uint32_t, HandleEntry const& entry) { slots.push_back(entry); });
     CHECK(slots == std::vector<HandleEntry> { FreeSlot {} });
+
+    // A waitable set's entry names its set.
+    auto set = isoline::component::runtime::WaitableSet {};
+    auto const named = HandleEntry { isoline::component::runtime::WaitableSetEntry { .set = &set } };
+    REQUIRE(table.add(named).has_value());
+    auto const removedSet = table.remove(1);
+    REQUIRE(removedSet.has_value());
+    CHECK(*removedSet == named);
+    CHECK(*removedSet != HandleEntry { isoline::component::runtime::WaitableSetEntry {} });
 }

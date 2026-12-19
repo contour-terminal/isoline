@@ -140,6 +140,10 @@ struct SchedulerHarnessOptions
     uint64_t seed = 0;                             ///< The seed of SchedulingOrder::SeededRandom.
     /// The host's completions its loops drain and wait for; null for the harness's own FakeCompletions.
     IHostCompletions* completions = nullptr;
+    /// How its fibers switch; null for the host's backend.
+    fiber::IFiberBackend* backend = nullptr;
+    /// Where the stacks behind the budget come from; null for the system's.
+    fiber::IFiberStackAllocator* stacks = nullptr;
 };
 
 /// A scheduler on real fibers and pooled system stacks, behind a fake switcher; it unwinds what is left at
@@ -149,7 +153,9 @@ class SchedulerHarness
   public:
     /// @param options Its caps, sizes and order.
     explicit SchedulerHarness(SchedulerHarnessOptions const& options = {}):
-        _budgeted { _system.allocator(), options.budgetBytes, TestReserveBytes },
+        _budgeted { options.stacks != nullptr ? *options.stacks : _system.allocator(),
+                    options.budgetBytes,
+                    TestReserveBytes },
         _pool { _budgeted, options.pool },
         _scheduler { SchedulerConfig { .maxThreads = options.maxThreads,
                                        .stackBytes = TestStackBytes,
@@ -157,7 +163,8 @@ class SchedulerHarness
                                        .nestingCap = {},
                                        .concurrency = concurrencyOf(options.order, options.seed) },
                      _switcher,
-                     fiber::backendOf(fiber::hostFiberBackend()),
+                     options.backend != nullptr ? *options.backend
+                                                : fiber::backendOf(fiber::hostFiberBackend()),
                      _pool,
                      options.completions != nullptr ? *options.completions : _completions }
     {
