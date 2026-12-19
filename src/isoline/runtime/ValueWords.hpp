@@ -12,6 +12,16 @@
 namespace isoline::runtime
 {
 
+/// The first of a reference's two words (encodeWords()): `kind | heap.kind << 8 | heap.typeIndex << 32`.
+/// @param reference The reference.
+/// @return Its tag word.
+[[nodiscard]] constexpr uint64_t referenceTagWord(Ref const& reference) noexcept
+{
+    return uint64_t { static_cast<uint8_t>(reference.kind) }
+           | (uint64_t { static_cast<uint8_t>(reference.heap.kind) } << 8U)
+           | (uint64_t { reference.heap.typeIndex } << 32U);
+}
+
 /// Encodes @p value as two 64-bit words, an exact bijection on values as every engine stores them:
 /// decodeWords() gives such a value back bit for bit, and two values equal by operator== give equal words.
 ///
