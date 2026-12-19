@@ -366,7 +366,7 @@ class TypedHostFunction<R(Args...), F> final: public IHostFunction
     /// result returned as one (its status in the frame): no move between the register files on the way.
     struct NativeThunk
     {
-        static std::conditional_t<VectorResult, typed::NativeVector, TypedHostResult> call(
+        static typed::NativeResultOf<VectorResult, TypedHostResult>::Type call(
             void const* callable, TypedHostFrame* frame, typed::NativeParameter<Args>... parameters) noexcept
         {
             auto const result =

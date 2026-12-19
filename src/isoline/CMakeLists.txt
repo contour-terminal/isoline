@@ -698,8 +698,11 @@ isoline_add_module(
     # isoline/interpreter/Threaded.hpp's: the threaded dispatch's jump, pc pin and label mark. And
     # isoline/runtime/Segment.hpp's: the forced inlining of the bulk helpers where the attribute exists, and
     # beside it in isoline/runtime/OptimizationBarrier.hpp a stub's settled path kept out of line. And
-    # isoline/Inline.hpp's: the forced inlining, cold and hot paths of the component call route.
+    # isoline/Inline.hpp's: the forced inlining, cold and hot paths of the component call route. And
+    # isoline/runtime/TypedValue.hpp's: whether a typed host function's thunk takes V128s as native vectors,
+    # which isoline/runtime/TypedHostFunction.hpp reads too.
     DEFINED_MACROS ISOLINE_ALWAYS_INLINE ISOLINE_COLD ISOLINE_HOT ISOLINE_DECLARATION_CONTRACTS ISOLINE_PRE ISOLINE_POST ISOLINE_INTERPRETER_MUSTTAIL
+                   ISOLINE_TYPED_HOST_NATIVE_VECTORS
                    ISOLINE_HAS_STD_ATOMIC_REF ISOLINE_HAS_GNU_ATOMIC_BUILTINS ISOLINE_HAS_INTERLOCKED_INTRINSICS
                    ISOLINE_INTERPRETER_BODY ISOLINE_INTERPRETER_THREADED_FUNCTION
                    ISOLINE_INTERPRETER_THREADED_JUMP ISOLINE_INTERPRETER_THREADED_PIN

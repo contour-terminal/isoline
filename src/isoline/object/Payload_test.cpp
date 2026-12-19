@@ -76,6 +76,7 @@ namespace
         .frameCosts = { uint64_t { 1 } << 40 },
         .tailCodeOffsets = { 24 },
         .typedEntryOffsets = { 96 },
+        .hostAdapterOffsets = {},
         .hostScratchValues = { 3 },
         .adapterAreaBytes = { 24 },
         .dataRanges = { { .offset = 20, .size = 8 } },
