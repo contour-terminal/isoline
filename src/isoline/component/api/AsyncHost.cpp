@@ -392,8 +392,9 @@ std::expected<canonical::Values, ComponentCallError> PendingCall::takeResults() 
     store.requireOutsideCallerCode();
     auto const found = state->pendingCalls.find(_id);
     if (found == state->pendingCalls.end())
-        return std::unexpected { callError(
-            ComponentCallFailure::StoreDeleted) }; // uncovered(pending-call-unknown)
+        // uncovered-begin(pending-call-unknown)
+        return std::unexpected { callError(ComponentCallFailure::StoreDeleted) };
+    // uncovered-end(pending-call-unknown)
     auto& record = *found->second;
     switch (record.state())
     {
@@ -435,8 +436,9 @@ std::expected<void, ComponentCallError> PendingCall::cancel() noexcept
     store.requireOutsideCallerCode();
     auto const found = state->pendingCalls.find(_id);
     if (found == state->pendingCalls.end())
-        return std::unexpected { callError(
-            ComponentCallFailure::StoreDeleted) }; // uncovered(pending-call-unknown)
+        // uncovered-begin(pending-call-unknown)
+        return std::unexpected { callError(ComponentCallFailure::StoreDeleted) };
+    // uncovered-end(pending-call-unknown)
     // Held while the request runs: the host's cancel callback may drop this handle.
     auto const record = found->second;
     if (record->state() != PendingState::Running)
@@ -547,8 +549,9 @@ std::expected<RunOutcome, ComponentCallError> ComponentStore::runUntil(PendingCa
         return std::unexpected { callError(ComponentCallFailure::LoopReentered) };
     auto const found = state.pendingCalls.find(call._id);
     if (found == state.pendingCalls.end())
-        return std::unexpected { callError(
-            ComponentCallFailure::ForeignFunction) }; // uncovered(pending-call-unknown)
+        // uncovered-begin(pending-call-unknown)
+        return std::unexpected { callError(ComponentCallFailure::ForeignFunction) };
+    // uncovered-end(pending-call-unknown)
     // Held while the loop runs: a work may drop the PendingCall, and the record's subtask is what it waits
     // for.
     auto const record = found->second;

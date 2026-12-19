@@ -285,8 +285,10 @@ namespace detail
                     }
                     catch (...)
                     {
+                        // uncovered-begin(host-memory)
                         return std::unexpected { taskThrew() };
                     }
+                    // uncovered-end(host-memory)
                 });
         }
     };
