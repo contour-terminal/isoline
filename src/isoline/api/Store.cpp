@@ -165,9 +165,16 @@ namespace
         return limits;
     }
 
+    /// What builds the collector of every store of @p engine (EngineConfig::collector).
+    [[nodiscard]] std::unique_ptr<garbagecollection::ICollector> (
+        *collectorOf(Engine const& engine) noexcept)()
+    {
+        return garbagecollection::CollectorTable[std::to_underlying(engine.config().collector)].factory;
+    }
+
     /// Why the host may not define an entity of a value of @p type, if it may not: a concrete heap names
-    /// a type index only a module's own types may name, bot is the validator's own, no module's, and the
-    /// heaps of GC's any hierarchy hold values no store holds yet.
+    /// a type index only a module's own types may name, and bot is the validator's own, no module's. The
+    /// heaps of GC's any hierarchy are definable: the host holds their objects as handles (D9).
     /// @return The reason, or nothing when @p type is definable.
     [[nodiscard]] std::optional<InvalidTypeReason> invalidReasonOf(ValueType const& type) noexcept
     {
@@ -177,9 +184,23 @@ namespace
             return InvalidTypeReason::ConcreteTypeIndex;
         if (type.heap.kind == binary::AbstractHeapType::Bot)
             return InvalidTypeReason::BottomHeap;
-        if (validate::topOf(type.heap.kind) == binary::AbstractHeapType::Any)
-            return InvalidTypeReason::GarbageCollectionHeap;
         return std::nullopt;
+    }
+
+    /// @p value as the host gave it, the @p index-th of its kind, ready for the store: an object's handle
+    /// resolved (D9). Call it past the last collection before the value is stored.
+    /// @return The value; a ForeignReference mismatch at @p index for a handle that does not resolve.
+    [[nodiscard]] std::expected<Value, ValueMismatch> fromHost(runtime::HostRootTable const& roots,
+                                                               Value value,
+                                                               uint32_t index = 0) noexcept
+    {
+        if (!runtime::holdsObject(value))
+            return value;
+        return roots.resolve(std::get<Ref>(value))
+            .transform([](Ref const& resolved) { return Value { resolved }; })
+            .transform_error([index](RefError) {
+                return ValueMismatch { .kind = MismatchKind::ForeignReference, .index = index };
+            });
     }
 
     /// Whether the host may define an entity of values of @p types: the one check every define makes of
@@ -295,13 +316,23 @@ std::expected<std::unique_ptr<Store>, StoreError> Store::create(Engine const& en
                                                 effective,
                                                 std::move(stackBounds),
                                                 std::move(*executor),
-                                                std::move(*dispatchRows) } };
+                                                std::move(*dispatchRows),
+                                                collectorOf(engine) } };
 }
 
 Store::Store(Engine const& engine, IMemoryAllocator& allocator, StoreOptions const& options):
-    Store { engine,  allocator,
-            options, stackBoundsOf(engine.config()),
-            nullptr, requiredDispatchRowsOf(engine, options.limits.value_or(engine.config().store)) }
+    Store { engine, allocator, options, collectorOf(engine) }
+{
+}
+
+Store::Store(Engine const& engine,
+             IMemoryAllocator& allocator,
+             StoreOptions const& options,
+             CollectorFactory collector):
+    Store { engine,   allocator,
+            options,  stackBoundsOf(engine.config()),
+            nullptr,  requiredDispatchRowsOf(engine, options.limits.value_or(engine.config().store)),
+            collector }
 {
     Require(options.stackFit == StackFit::AsGiven);
     auto executor = makeExecutor(engine, options.limits.value_or(engine.config().store), *_stackBounds);
@@ -314,7 +345,8 @@ Store::Store(Engine const& engine,
              StoreOptions const& options,
              std::shared_ptr<execution::IStackBounds const> stackBounds,
              std::unique_ptr<runtime::ICodeExecutor> executor,
-             std::optional<runtime::DispatchRowTable> dispatchRows):
+             std::optional<runtime::DispatchRowTable> dispatchRows,
+             CollectorFactory collector):
     _identity { engine.identity() },
     _id { std::make_shared<StoreId>() },
     _slicedWaitEnvironment { engine.config().waitInterruptSlice },
@@ -333,7 +365,9 @@ Store::Store(Engine const& engine,
                                         .sharedAllocator = _sharedAllocator.get(),
                                         .waitEnvironment = waitEnvironmentOf(
                                             options, _futexWaitEnvironment.get(), _slicedWaitEnvironment),
-                                        .waitPolicy = options.waitPolicy } },
+                                        .waitPolicy = options.waitPolicy,
+                                        .collector = collector,
+                                        .storeTag = _tag.tag() } },
     _stackBounds { std::move(stackBounds) },
     _executor { std::move(executor) },
     _alive { std::make_shared<std::monostate>() }
@@ -637,6 +671,10 @@ std::expected<Table, DefineError> Store::defineTable(TableType const& type, Ref 
             InvalidType { .reason = InvalidTypeReason::NonReferenceElement } } };
     if (auto const definable = checkDefinable(type.element); !definable)
         return std::unexpected { definable.error() };
+    auto const resolved = fromHost(_runtime.hostRoots(), init);
+    if (!resolved)
+        return std::unexpected { DefineError { resolved.error() } };
+    init = std::get<Ref>(*resolved);
     if (auto const checked = checkValue(init, type.element); !checked)
         return std::unexpected { DefineError { checked.error() } };
     // A module's own table's path: the same charges and refusals, each before anything is allocated.
@@ -653,6 +691,10 @@ std::expected<Global, DefineError> Store::defineGlobal(GlobalType const& type, V
     completePausedCollection(); // it adds roots a resumed walk would pass by their count
     if (auto const definable = checkDefinable(type.type); !definable)
         return std::unexpected { definable.error() };
+    auto const resolved = fromHost(_runtime.hostRoots(), value);
+    if (!resolved)
+        return std::unexpected { DefineError { resolved.error() } };
+    value = *resolved;
     if (auto const checked = checkValue(value, type.type); !checked)
         return std::unexpected { DefineError { checked.error() } };
     auto add = [&] -> std::expected<Global, DefineError> {
@@ -753,14 +795,60 @@ void Store::completePausedCollection() noexcept
     ISOLINE_INVARIANT(completed.has_value());
 }
 
+std::expected<void, RefError> Store::toHandles(std::span<Value> values)
+{
+    return runtime::rootForHost(_runtime.hostRoots(), _runtime.innermostRootScope(), values);
+}
+
+std::expected<Ref, RefError> Store::objectOf(Ref const& handle, RefKind kind) noexcept
+{
+    completePausedCollection();
+    if (!runtime::isObjectReference(handle))
+        return std::unexpected { RefError::NotAnObject };
+    return _runtime.hostRoots().resolve(handle).and_then(
+        [kind](Ref const& object) -> std::expected<Ref, RefError> {
+            if (object.kind != kind)
+                return std::unexpected { RefError::TypeMismatch };
+            return object;
+        });
+}
+
+std::expected<Value, RefError> Store::storable(Value const& value, ValueType const& type) noexcept
+{
+    auto resolved = value;
+    if (runtime::holdsObject(value))
+    {
+        auto const object = _runtime.hostRoots().resolve(std::get<Ref>(value));
+        if (!object)
+            return std::unexpected { object.error() };
+        resolved = *object;
+    }
+    if (!checkValue(resolved, type))
+        return std::unexpected { RefError::TypeMismatch };
+    // A null as its hierarchy's bottom, as every engine stores it.
+    return runtime::normalizedNull(resolved, runtime::StoreKinds { &_runtime });
+}
+
+std::expected<void, CallError> Store::collect() noexcept
+{
+    _runtime.requireUnobserved();
+    // Polled in an invocation, as a guest entry polls; outside one, a collection runs unpolled.
+    return _runtime.completePausedCollection(garbagecollection::PollMode::Polls)
+        .and_then([&] { return _runtime.collect(garbagecollection::CollectionCause::HostRequest); })
+        .transform_error([&](Trap const& trap) { return callError(Abrupt { trap }, {}); });
+}
+
 std::expected<Value, GlobalAccessError> Store::globalValue(Global const& global) noexcept
 {
     completePausedCollection();
     if (!global.isOf(*_id))
         return std::unexpected { GlobalAccessError::ForeignHandle };
-    auto const value = _runtime.global(global.address()).value();
-    // The embedder holds it now: an exnref must survive later sweeps.
+    auto value = _runtime.global(global.address()).value();
+    // The embedder holds it now: an exnref must survive later sweeps, and an object is its handle in the
+    // innermost RootScope (D9), whose limit it may exceed.
     _runtime.markEscaped(value);
+    if (!toHandles(std::span { &value, 1 }))
+        return std::unexpected { GlobalAccessError::HostRootLimit };
     return value;
 }
 
@@ -773,8 +861,10 @@ std::expected<void, GlobalAccessError> Store::setGlobal(Global const& global, Va
     auto& instance = _runtime.global(global.address());
     if (instance.type.mutability != binary::Mutability::Var)
         return std::unexpected { GlobalAccessError::Immutable };
-    if (!checkValue(value, instance.type.type))
+    auto const resolved = fromHost(_runtime.hostRoots(), value);
+    if (!resolved || !checkValue(*resolved, instance.type.type))
         return std::unexpected { GlobalAccessError::ValueMismatch };
+    value = *resolved;
     // A null as its hierarchy's bottom, as every engine stores it.
     instance.assign(runtime::normalizedNull(value, runtime::StoreKinds { &_runtime }));
     return {};
@@ -802,10 +892,13 @@ std::expected<Ref, TableAccessError> Store::tableGet(Table const& table, uint64_
     auto const& instance = _runtime.table(table.address());
     if (index >= instance.size())
         return std::unexpected { TableAccessError::OutOfBounds };
-    auto const element = instance.element(static_cast<std::size_t>(index));
-    // The embedder holds it now: an exnref must survive later sweeps.
+    auto element = Value { instance.element(static_cast<std::size_t>(index)) };
+    // The embedder holds it now: an exnref must survive later sweeps, and an object is its handle in the
+    // innermost RootScope (D9), whose limit it may exceed.
     _runtime.markEscaped(element);
-    return element;
+    if (!toHandles(std::span { &element, 1 }))
+        return std::unexpected { TableAccessError::HostRootLimit };
+    return std::get<Ref>(element);
 }
 
 std::expected<void, TableAccessError> Store::tableSet(Table const& table, uint64_t index, Ref value) noexcept
@@ -817,8 +910,10 @@ std::expected<void, TableAccessError> Store::tableSet(Table const& table, uint64
     auto& instance = _runtime.table(table.address());
     if (index >= instance.size())
         return std::unexpected { TableAccessError::OutOfBounds };
-    if (!checkValue(value, instance.type.element))
+    auto const resolved = fromHost(_runtime.hostRoots(), value);
+    if (!resolved || !checkValue(*resolved, instance.type.element))
         return std::unexpected { TableAccessError::ValueMismatch };
+    value = std::get<Ref>(*resolved);
     // In its stored form (a null as its hierarchy's bottom, anything else with its kind's heap), with its
     // row.
     instance.slots()[static_cast<std::size_t>(index)] = _runtime.slotOf(value);
@@ -832,8 +927,10 @@ std::expected<uint64_t, TableGrowthError> Store::growTable(Table const& table,
     completePausedCollection(); // it adds roots a resumed walk would pass by their count
     if (!table.isOf(*_id))
         return std::unexpected { TableGrowthError { ForeignHandle {} } };
-    if (!checkValue(init, _runtime.table(table.address()).type.element))
+    auto const resolved = fromHost(_runtime.hostRoots(), init);
+    if (!resolved || !checkValue(*resolved, _runtime.table(table.address()).type.element))
         return std::unexpected { TableGrowthError { InitValueMismatch {} } };
+    init = std::get<Ref>(*resolved);
     // The guest's own path: charged against the store's limits, refused as table.grow is. It throws
     // nothing but what an allocation inside it throws, which it reports as HostMemory.
     return _runtime.growTable(table.address(), delta, init).transform_error([](Refusal refusal) {
@@ -869,12 +966,36 @@ std::expected<void, CallError> Store::callThrough(Function const& function,
 {
     if (!function.isOf(*_id))
         return std::unexpected { CallError { .detail = ForeignHandle {}, .refusedGrowth = {} } };
-    auto const invoked = runtime::invokeChecked(_runtime, *_executor, function.address(), args, results);
+    // The host holds handles (D9): an object among the arguments is resolved once a paused collection is
+    // complete, as the entry would complete it, so that no collection runs between the resolution and the
+    // entry. Only a call with an object pays for the copy.
+    auto resolved = std::vector<Value> {};
+    auto entryArgs = args;
+    if (std::ranges::any_of(args, runtime::holdsObject))
+    {
+        if (auto const completed = _runtime.completePausedCollection(garbagecollection::PollMode::Polls);
+            !completed)
+            return std::unexpected { callError(Abrupt { completed.error() }, {}) };
+        resolved.reserve(args.size());
+        for (auto const [index, arg]: core::views::enumerate(args))
+        {
+            auto value = fromHost(_runtime.hostRoots(), arg, static_cast<uint32_t>(index));
+            if (!value)
+                return std::unexpected { CallError { .detail = value.error(), .refusedGrowth = {} } };
+            resolved.push_back(*value);
+        }
+        entryArgs = resolved;
+    }
+    auto const invoked = runtime::invokeChecked(_runtime, *_executor, function.address(), entryArgs, results);
     if (invoked.outcome)
     {
-        // The embedder holds them now: an exnref among them must survive later sweeps.
+        // The embedder holds them now: an exnref among them must survive later sweeps, and an object is its
+        // handle in the innermost RootScope.
         for (auto const& value: results)
             _runtime.markEscaped(value);
+        if (!toHandles(results))
+            return std::unexpected { CallError { .detail = Trap { TrapCode::AllocationLimitExceeded },
+                                                 .refusedGrowth = invoked.refusedGrowth } };
         return {};
     }
     // A refused call ran nothing: what is wrong with it is the mismatch its checks found. A Function
@@ -1044,19 +1165,24 @@ Memory Store::memoryHandle(MemAddr address) const noexcept
 
 CallError Store::callError(Abrupt const& abrupt, GrowthRecord const& refusedGrowth) noexcept
 {
-    auto detail = std::visit(core::Overloaded {
-                                 [](Trap const& trap) { return CallError::Detail { trap }; },
-                                 [](HostFailure const& failure) { return CallError::Detail { failure }; },
-                                 [this](Thrown const& thrown) {
-                                     // A copy, so the slot stays reclaimable; what it refers to escapes.
-                                     auto const& exception = _runtime.exception(thrown.exception);
-                                     for (auto const& value: exception.payload)
-                                         _runtime.markEscaped(value);
-                                     return CallError::Detail { UncaughtException {
-                                         .tag = exception.tag, .payload = exception.payload } };
-                                 },
-                             },
-                             abrupt);
+    auto detail =
+        std::visit(core::Overloaded {
+                       [](Trap const& trap) { return CallError::Detail { trap }; },
+                       [](HostFailure const& failure) { return CallError::Detail { failure }; },
+                       [this](Thrown const& thrown) {
+                           // A copy, so the slot stays reclaimable; what it refers to escapes,
+                           // an object as its handle in the innermost RootScope (D9).
+                           auto const& exception = _runtime.exception(thrown.exception);
+                           for (auto const& value: exception.payload)
+                               _runtime.markEscaped(value);
+                           auto payload = exception.payload;
+                           if (!toHandles(payload))
+                               return CallError::Detail { Trap { TrapCode::AllocationLimitExceeded } };
+                           return CallError::Detail { UncaughtException { .tag = exception.tag,
+                                                                          .payload = std::move(payload) } };
+                       },
+                   },
+                   abrupt);
     return CallError { .detail = std::move(detail), .refusedGrowth = refusedGrowth };
 }
 

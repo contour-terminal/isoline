@@ -1430,6 +1430,7 @@ set(isolineContractRows
     "Contract.RawValue.globalAssignsItsOwnKind|kindOf\\(value\\) == type\\.type\\.kind"
     "Contract.Store.gcHeapWithinTheOffsetRange|_limits\\.maxGcHeapBytes <= garbagecollection::MaxHeapBytes"
     "Contract.Store.hostRootsWithinTheSlotBits|_limits\\.maxHostRoots <= MaxHostRoots"
+    "Contract.RootScope.closedOutOfOrder|\\*_innermost == this"
     "Contract.ReferenceGc.fieldsSpanNeverAliasesTheStack|!_rootSources\\.holdsCellIn\\(std::as_bytes\\(pending\\)\\)"
     "Contract.Store.sharedMemoryHasNoSpan|_memory != nullptr"
     "Contract.Store.addGlobalOfItsOwnKind|kindOf\\(value\\) == type\\.type\\.kind"

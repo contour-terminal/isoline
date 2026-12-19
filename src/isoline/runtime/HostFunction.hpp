@@ -56,23 +56,31 @@ class HostContext
     ///         directly, or it is a module's start function, which instantiation invokes.
     [[nodiscard]] std::optional<uint32_t> callerInstance() const noexcept;
 
-    /// Invokes a function of the store, as the embedder would (invokeChecked()): re-entering the guest.
+    /// Invokes a function of the store, as the embedder would (invokeChecked()): re-entering the guest. A GC
+    /// object crosses as a handle (D9): one among @p args is resolved once a paused collection is complete,
+    /// and one among @p results is a handle in the innermost root scope (the host call's own, or one the
+    /// host opened).
     /// @param function Its address.
     /// @param args Its arguments.
     /// @param results Receives its results; one slot per result.
     /// @return Nothing, or how it ended abruptly; HostFailure{ArgumentMismatch} when the function does
-    ///         not exist, @p args are not of its params' types or @p results has the wrong size.
+    ///         not exist, @p args are not of its params' types (a released or another store's handle
+    ///         among them, without a mismatch) or @p results has the wrong size;
+    ///         Trap{AllocationLimitExceeded} when its results need more handles than
+    ///         StoreLimits::maxHostRoots allows.
     [[nodiscard]] std::expected<void, Abrupt> invoke(FuncAddr function,
                                                      std::span<Value const> args,
                                                      std::span<Value> results) noexcept;
 
     /// Allocates an exception the host function may throw by returning Thrown. Its address is
-    /// borrowed for this host frame, as what is read through store() is: a host that keeps it longer
-    /// escapes it (markEscaped()).
+    /// borrowed for this host frame, as what is read through store() is: pinned in the innermost root scope
+    /// (the host call's own, D9), so no collection under the host reclaims it meanwhile; a host that keeps
+    /// it longer escapes it (markEscaped()).
     /// @param tag The tag it is thrown with.
-    /// @param payload The values it carries, of the tag's params' types.
-    /// @return Its address; HostFailure{ArgumentMismatch} when the tag does not exist (no mismatch) or
-    ///         the payload is not of its params' types (the mismatch); Trap{ExceptionLimitExceeded}
+    /// @param payload The values it carries, of the tag's params' types; a GC object as its handle.
+    /// @return Its address; HostFailure{ArgumentMismatch} when the tag does not exist or a handle does not
+    ///         resolve (no mismatch), or the payload is not of its params' types (the mismatch);
+    ///         Trap{ExceptionLimitExceeded}
     ///         when the store's exceptions are at their limit.
     [[nodiscard]] std::expected<ExnAddr, Abrupt> addException(TagAddr tag,
                                                               std::vector<Value> payload) noexcept;

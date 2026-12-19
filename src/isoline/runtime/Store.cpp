@@ -38,6 +38,7 @@
 #include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/SharedLinearMemory.hpp>
+#include <isoline/runtime/StoredValues.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/TypedHostFunction.hpp>
 #include <isoline/runtime/Value.hpp>
@@ -352,6 +353,7 @@ Store::Store(StoreLimits limits, StoreServices services):
     _limits { limits },
     _heap { requireHeapMemory(services.heapMemory), checkedGcHeapBytes() },
     _collector { requireCollectorFactory(services.collector)() },
+    _hostRoots { services.storeTag, limits.maxHostRoots, services.firstHostRootGeneration },
     _dispatchRows { std::move(services.dispatchRows) },
     _threadContext { *this },
     _context { &_threadContext }
@@ -816,16 +818,12 @@ std::expected<ExnAddr, Trap> Store::addException(TagAddr tag, std::vector<Value>
         return std::unexpected { stressed.error() };
     if (!exceptionFits(payload.size()))
     {
-        // A host function's locals are no roots: under one, the caps hold as they are. Compiled frames are
-        // walked on every stack, from each waiting invocation's parked exit frame (execution::CompiledRoots;
-        // P12 D6, #238).
-        if (_hostCalls == 0)
-        {
-            if (auto const collected =
-                    collectWith(garbagecollection::CollectionCause::ExceptionArenaFull, payload, 0);
-                !collected)
-                return std::unexpected { collected.error() };
-        }
+        // Under a host function too: what it holds is a handle (D9). Compiled frames are walked on every
+        // stack, from each waiting invocation's parked exit frame (execution::CompiledRoots; P12 D6, #238).
+        if (auto const collected =
+                collectWith(garbagecollection::CollectionCause::ExceptionArenaFull, payload, 0);
+            !collected)
+            return std::unexpected { collected.error() };
         if (!exceptionFits(payload.size()))
             return trap(TrapCode::ExceptionLimitExceeded);
     }
@@ -889,7 +887,7 @@ class Store::Collection
                    .exceptions = _exceptions,
                    .roots = { .store = _storeRoots,
                               .registrations = store._rootSources,
-                              .host = _host,
+                              .host = store._hostRoots,
                               .pending = _pending },
                    .poll = _poll,
                    .pendingBytes = pendingBytes }
@@ -1032,18 +1030,6 @@ class Store::Collection
         Store* _store;
     };
 
-    /// The host's handles (garbagecollection::RootCategory::Host): none until Task 13 gives hosts handles, as
-    /// no collection runs under a host function until then.
-    class NoHostRoots final: public garbagecollection::IRootSource
-    {
-      public:
-        [[nodiscard]] garbagecollection::RootWalk visitRoots(
-            garbagecollection::RootVisitor& /*visitor*/) override
-        {
-            return garbagecollection::RootWalk::Continue;
-        }
-    };
-
     /// Polls the store at PollSite::Collection, which charges no step, and keeps the trap a stopping poll
     /// returned. Outside an invocation there is no budget to poll against: a host's collection runs unpolled.
     class StorePoll final: public garbagecollection::ICollectionPoll
@@ -1074,7 +1060,6 @@ class Store::Collection
 
     ExceptionSpace _exceptions;
     StoreRoots _storeRoots;
-    NoHostRoots _host;
     garbagecollection::ValueSpanRoots _pending;
     StorePoll _poll;
     garbagecollection::CollectionContext _context;
@@ -1117,42 +1102,15 @@ std::expected<void, Trap> Store::completePausedCollection(garbagecollection::Pol
 
 std::expected<void, Trap> Store::stressSafepoint(std::span<Value> pending)
 {
-    if (_hostCalls != 0
-        || _collector->traits().schedule != garbagecollection::CollectionSchedule::EverySafepoint)
+    if (_collector->traits().schedule != garbagecollection::CollectionSchedule::EverySafepoint)
         return {};
     return collectWith(garbagecollection::CollectionCause::Stress, pending, 0);
 }
 
 std::expected<void, Trap> Store::collect(garbagecollection::CollectionCause cause)
 {
-    if (_hostCalls != 0)
-        return {};
     return collectWith(cause, {}, 0);
 }
-
-namespace
-{
-    /// Writes @p value into the field or element at @p at, stored as @p kind (D3): a packed kind keeps the
-    /// i32's low bits, a reference its one-word form.
-    void writeStored(std::byte* at, garbagecollection::StorageKind kind, Value const& value) noexcept
-    {
-        using garbagecollection::StorageKind;
-        auto const write = [at](auto const bits) noexcept {
-            std::memcpy(at, &bits, sizeof(bits));
-        };
-        switch (kind)
-        {
-            case StorageKind::I8: write(static_cast<uint8_t>(std::get<I32>(value).bits)); return;
-            case StorageKind::I16: write(static_cast<uint16_t>(std::get<I32>(value).bits)); return;
-            case StorageKind::I32: write(std::get<I32>(value).bits); return;
-            case StorageKind::I64: write(std::get<I64>(value).bits); return;
-            case StorageKind::F32: write(std::get<F32>(value).bits); return;
-            case StorageKind::F64: write(std::get<F64>(value).bits); return;
-            case StorageKind::V128: write(std::get<V128>(value).lanes); return;
-            case StorageKind::Ref: write(referenceWord(std::get<Ref>(value))); return;
-        }
-    }
-} // namespace
 
 std::optional<garbagecollection::HeapOffset> Store::bumpOrGrow(uint64_t bytes)
 {
@@ -1182,14 +1140,14 @@ std::expected<garbagecollection::HeapOffset, Trap> Store::reserveObject(uint64_t
         return std::unexpected { stressed.error() };
     // The trigger is read before the bump, so that a stress run, whose collections empty the heap of
     // garbage, meets the real collections a plain run does (D5).
-    if (_trigger.isDue() && _hostCalls == 0)
+    if (_trigger.isDue())
     {
         if (auto const collected = collectWith(garbagecollection::CollectionCause::HeapFull, pending, bytes);
             !collected)
             return std::unexpected { collected.error() };
     }
     auto offset = bumpOrGrow(bytes);
-    if (!offset && _hostCalls == 0)
+    if (!offset)
     {
         if (auto const collected = collectWith(garbagecollection::CollectionCause::HeapFull, pending, bytes);
             !collected)
@@ -1385,7 +1343,8 @@ uint64_t Store::used(Limit limit) const noexcept
         // The GC heap is charged by its own reservations (garbagecollection::Heap), never by a claim.
         { .limit = Limit::GcHeapBytes, .held = [](Store const&) noexcept -> uint64_t { return 0; } },
         // The host's roots are counted by the root table (D9), never by a claim.
-        { .limit = Limit::HostRoots, .held = [](Store const&) noexcept -> uint64_t { return 0; } },
+        { .limit = Limit::HostRoots,
+          .held = [](Store const& store) noexcept -> uint64_t { return store._hostRoots.used(); } },
     });
     static_assert(meta::firstMisplacedRow<LastLimit>(Usages, &Usage::limit) == meta::NoMisplacedRow,
                   "Usages must hold one row per Limit, at the index of its enumerator");

@@ -254,9 +254,9 @@ TEST_CASE("Contract.ReferenceGc.fieldsSpanNeverAliasesTheStack", "[.contract]")
 TEST_CASE("ReferenceGc.refEqIgnoresView")
 {
     // D2: ref.eq compares referents, never Ref's ==, which compares heaps too. A struct and itself
-    // externalized and internalized again are ref.eq; so are it and the same object a host hands back with a
-    // heap word the guest's own copy lacks (its type index, where an API handle carries its generation, D9);
-    // two structs of equal fields are not, nor a struct and null; two nulls are.
+    // externalized and internalized again are ref.eq; so are it and the same object handed to a host and
+    // back, which the host holds as a handle (D9) and the guest gets back resolved; two structs of equal
+    // fields are not, nor a struct and null; two nulls are.
     auto module = ModuleBuilder {};
     module.typeEntry(structOfI32()); // type 0
     module.type(FuncType { .params = { nullableRef(AbstractHeap::Any) },
@@ -301,9 +301,8 @@ TEST_CASE("ReferenceGc.refEqIgnoresView")
                                       [](isoline::runtime::HostContext& /*context*/,
                                          std::span<Value const> args,
                                          std::span<Value> results) noexcept -> std::expected<void, Abrupt> {
-                                          auto reference = std::get<Ref>(args.front());
-                                          reference.heap.typeIndex = 7;
-                                          results.front() = reference;
+                                          // Its handle (D9), which the guest gets back resolved.
+                                          results.front() = args.front();
                                           return {};
                                       }));
         REQUIRE(host.has_value());

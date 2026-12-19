@@ -7,10 +7,12 @@
 #include <optional>
 #include <span>
 #include <utility>
+#include <vector>
 
 #include <isoline/garbagecollection/Collector.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/HostFunction.hpp>
+#include <isoline/runtime/HostRoots.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
 
@@ -50,7 +52,7 @@ namespace
             // code runs again, polling as a guest entry does.
             if (auto const completed = store.completePausedCollection(garbagecollection::PollMode::Polls);
                 !completed)
-                return std::unexpected { Abrupt { completed.error() } }; // uncovered(host-return-unpaused)
+                return std::unexpected { Abrupt { completed.error() } };
             if (auto const polled = store.poll(PollSite::HostReturn); !polled)
                 return std::unexpected { Abrupt { polled.error() } };
         }
@@ -69,6 +71,20 @@ std::expected<void, Abrupt> callHostFunction(Store& store,
     auto const& type = store.type(function.typeId);
     ISOLINE_INVARIANT(args.size() == type.params.size());
     ISOLINE_INVARIANT(results.size() == type.results.size());
+    // The host sees handles, never offsets (D9): every object among the arguments is rooted in the call's own
+    // scope for as long as it runs, and every object among its results is its handle until they are resolved,
+    // after the last collection before the guest reads them. Only a call with an object pays for a copy.
+    auto& roots = store.hostRoots();
+    auto scope = HostRootScope { roots, store.innermostRootScope() };
+    auto handles = std::vector<Value> {};
+    auto hostArgs = args;
+    if (std::ranges::any_of(args, holdsObject))
+    {
+        handles.assign(args.begin(), args.end());
+        if (!rootForHost(roots, &scope, handles))
+            return std::unexpected { Abrupt { Trap { TrapCode::AllocationLimitExceeded } } };
+        hostArgs = handles;
+    }
     auto const done = runHostFrame(store, hostFrameCost(type), function.host->origin(), [&] {
         for (auto const& arg: args)
             store.markEscaped(arg);
@@ -76,13 +92,26 @@ std::expected<void, Abrupt> callHostFunction(Store& store,
             return defaultValue(result, StoreKinds { &store });
         });
         auto context = HostContext { store, executor, caller };
-        return checkHostOutcome(store, type, function.host->call(context, args, results), results);
+        return function.host->call(context, hostArgs, results).transform_error([&](Abrupt abrupt) {
+            return checkHostAbrupt(std::as_const(store), abrupt);
+        });
     });
+    if (!done)
+        return done;
+    // The host's return is a safepoint (D5): its results are still handles, rooted in the call's scope.
+    if (auto const safe = store.hostReturnSafepoint(); !safe)
+        return std::unexpected { Abrupt { safe.error() } };
+    // Past the last collection before the guest reads them, they are resolved, then checked (checkValues()
+    // reads an object's type through its offset).
+    if (!resolveFromHost(roots, results))
+        return std::unexpected { Abrupt {
+            HostFailure { .kind = HostFailureKind::ResultMismatch, .code = 0, .mismatch = std::nullopt } } };
+    if (auto const checked = checkHostOutcome(store, type, {}, results); !checked)
+        return checked;
     // A host's null result enters as its hierarchy's bottom, as every engine stores it: checked first, so
     // its heap is one checkValues() accepts.
-    if (done)
-        normalizeNulls(results, StoreKinds { &store });
-    return done;
+    normalizeNulls(results, StoreKinds { &store });
+    return {};
 }
 
 std::expected<void, Abrupt> callTypedHost(Store& store,

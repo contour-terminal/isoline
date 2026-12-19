@@ -32,6 +32,7 @@
 #include <isoline/runtime/ExecutionContext.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/Forwarders.hpp>
+#include <isoline/runtime/HostRoots.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
@@ -474,6 +475,14 @@ struct StoreServices
     std::unique_ptr<garbagecollection::ICollector> (*collector)() =
         garbagecollection::CollectorTable[std::to_underlying(garbagecollection::CollectorKind::Copying)]
             .factory;
+
+    /// The store's tag in the handles its host roots give out (D9): from 1 to MaxStoreTag, assigned by the
+    /// api's engine so that another store's handle is told apart (RefError::WrongStore).
+    StoreTag storeTag = 1;
+
+    /// The generation a new host-root slot starts at: 1, but for a test that starts it just below
+    /// RetiredGeneration, to see a slot retired before its generation wraps.
+    uint32_t firstHostRootGeneration = 1;
 };
 
 /// How Store::allocateArray() fills a new array's elements.
@@ -770,15 +779,14 @@ class Store
 
     /// Allocates an exception, as throw does, or as a host function may to throw one.
     ///
-    /// When the arena is full (either cap below), no embedder host function is running on any stack
-    /// (hostCallsInProgress() is 0) and no compiled invocation sits suspended on another stack, it first
-    /// collects (collect(), CollectionCause::ExceptionArenaFull): every exception reachable from the roots,
-    /// through payloads, is kept, and the rest reclaimed, their addresses reused by later allocations, the
-    /// lowest first. The roots are the store's (escaped exceptions, globals, tables of the any, extern and
-    /// exn hierarchies, element segments), the registered root sources (rootSources(): the executors'
-    /// stacks), and
-    /// @p payload. An address the embedder keeps past the next allocation must be escaped (markEscaped()). No
-    /// collection runs under a host function, whose locals are no roots: there the caps hold as they are.
+    /// When the arena is full (either cap below), it first collects (collect(),
+    /// CollectionCause::ExceptionArenaFull): every exception reachable from the roots, through payloads, is
+    /// kept, and the rest reclaimed, their addresses reused by later allocations, the lowest first. The roots
+    /// are the store's (escaped exceptions, globals, tables of the any, extern and exn hierarchies, element
+    /// segments), the registered root sources (rootSources(): the executors' stacks), the host's handles
+    /// (hostRoots()), and @p payload. An address the embedder keeps past the next allocation must be escaped
+    /// (markEscaped()). It collects under a host function too: what a host holds of the store is a handle or
+    /// an escaped exception (D9).
     ///
     /// The collection polls at PollSite::Collection, charging no step: only an interrupt stops it, and a
     /// stopped collection has reclaimed nothing (the copying collector pauses, the null one abandons it).
@@ -840,13 +848,14 @@ class Store
     /// @return Nothing once none is paused; Interrupted when a poll paused it again.
     [[nodiscard]] std::expected<void, Trap> completePausedCollection(garbagecollection::PollMode mode);
 
-    /// Collects the GC heap and the exception arena (D4, D8), unless a host function is running: none runs
-    /// under one, whose locals are no roots (P3), until Task 13 gives hosts handles.
+    /// Collects the GC heap and the exception arena (D4, D8), under a host function too: what the host holds
+    /// is a handle in the root table (hostRoots(), D9), the arguments of every host call in progress
+    /// included.
     ///
     /// Precondition (checked): no collection is paused (completePausedCollection()).
     /// @param cause Why.
-    /// @return Nothing once it completed, or skipped under a host function, or found no room to copy into
-    ///         (nothing moved); Interrupted when a poll stopped it, with nothing reclaimed.
+    /// @return Nothing once it completed, or found no room to copy into (nothing moved); Interrupted when a
+    ///         poll stopped it, with nothing reclaimed.
     [[nodiscard]] std::expected<void, Trap> collect(garbagecollection::CollectionCause cause);
 
     /// How many collections ran to completion in the store's life, a resumed one counted once, when it
@@ -857,7 +866,7 @@ class Store
 
     /// Allocates a struct of @p type in the GC heap (D4, D5): polls at PollSite::Allocation, charging a step
     /// per AllocationStepBytes of its size, meets a safepoint, and collects when the trigger is due or the
-    /// heap has no room to grow into. No collection runs under a host function (P3) until Task 13.
+    /// heap has no room to grow into.
     ///
     /// Precondition (checked): no collection is paused; @p type names a struct type of the store; @p fields
     /// holds one value per field, of its storage type's value kind, and lies in no registered root source's
@@ -1062,6 +1071,25 @@ class Store
     /// asks for (P12 reconciliation item 21). The component runtime's own host functions are not counted.
     /// @return Their count; 0 when none is running.
     [[nodiscard]] uint32_t hostCallsInProgress() const noexcept;
+
+    /// The root table of the GC references the host holds (D9): every handle the api and a host call give
+    /// out. A root source of every collection (garbagecollection::RootCategory::Host).
+    [[nodiscard]] HostRootTable& hostRoots() noexcept { return _hostRoots; }
+
+    /// @copydoc hostRoots()
+    [[nodiscard]] HostRootTable const& hostRoots() const noexcept { return _hostRoots; }
+
+    /// The innermost host-root scope open on the current stack (ExecutionContext::innermostRootScope()):
+    /// where a handle the host takes now goes.
+    /// @return It, null when none is open, as a new scope's to set.
+    [[nodiscard]] HostRootScope*& innermostRootScope() noexcept { return _context->innermostRootScope(); }
+
+    /// The safepoint of a host function's return (D5), before the guest reads its results: under a collector
+    /// whose schedule is EverySafepoint (the stress collector), a collection with CollectionCause::Stress;
+    /// nothing otherwise. The results are still the host's handles then, rooted in the call's scope
+    /// (callHostFunction()), so a collection here proves them rooted.
+    /// @return Nothing; or Interrupted when a poll stopped the collection.
+    [[nodiscard]] std::expected<void, Trap> hostReturnSafepoint() { return stressSafepoint({}); }
 
     /// How many root sources are registered with the store (rootSources(), RootSourceRegistration): one per
     /// invocation of guest code in progress, of whichever engine, nested ones included.
@@ -1481,8 +1509,8 @@ class Store
     class Collection;
 
     /// A safepoint (D5): under a collector whose schedule is EverySafepoint (the stress collector), a
-    /// collection with CollectionCause::Stress, unless a host function is running (P3); nothing otherwise.
-    /// The safepoints are a throw and an allocation, both here, and a call, in the engines (Task 12).
+    /// collection with CollectionCause::Stress; nothing otherwise. The safepoints are a throw and an
+    /// allocation, both here, a host function's return (hostReturnSafepoint()), and a call, in the engines.
     /// @param pending The values being allocated, rewritten in place.
     /// @return Nothing; or Interrupted when a poll stopped the collection.
     [[nodiscard]] std::expected<void, Trap> stressSafepoint(std::span<Value> pending);
@@ -1536,6 +1564,8 @@ class Store
     std::unique_ptr<garbagecollection::ICollector> _collector;
     /// The root sources registered with the store (RootCategory::Registrations): the executors' invocations.
     garbagecollection::RootSourceList _rootSources;
+    /// The GC references the host holds (RootCategory::Host, D9).
+    HostRootTable _hostRoots;
     uint64_t _completedCollections = 0; ///< The collections that ran to completion (completedCollections()).
     /// When a real collection is due (D5): bytes allocated since the last, against the live bytes it left.
     garbagecollection::CollectionTrigger _trigger { garbagecollection::GcTriggerMinimumBytes };
@@ -1851,8 +1881,8 @@ class SharedInvocationScope
 /// sees.
 enum class HostOrigin : uint8_t
 {
-    /// The embedder's: its locals may hold exceptions the store's roots do not reach, so no sweep runs
-    /// while it does (Store::hostCallsInProgress()).
+    /// The embedder's: counted by Store::hostCallsInProgress(). What it holds of the store is a handle in the
+    /// root table or an escaped exception (D9), so collections run under it.
     Embedder,
     /// The component runtime's own (P12): it holds no exception past its call, so it does not hold the
     /// sweep off.

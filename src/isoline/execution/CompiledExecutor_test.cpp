@@ -2130,8 +2130,9 @@ TEST_CASE("Contract.noSweepSeesACompiledFrame")
     // A compiled invocation registers its frames' exception roots with the store for its whole run
     // (execution::CompiledRoots, P5b D16), as every engine's invocation registers its own: a host function it
     // calls sees as many holders registered as under the reference, one per invocation in progress. The host
-    // creates exceptions up to the store's cap meanwhile: no sweep runs under a host call, so none charges a
-    // step or reads a compiled frame there.
+    // creates exceptions past the store's cap meanwhile: the sweep that runs under the host call (P20 Task
+    // 13) reclaims none of them, each pinned in the call's root scope (D9), so the cap traps as under the
+    // reference, no step charged.
     if (!hostRunsCompiledCode())
         SKIP("the compiled engine runs no code on this host");
     constexpr auto Calling = std::string_view { R"((module

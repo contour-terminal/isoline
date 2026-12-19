@@ -504,6 +504,8 @@ target_sources(isoline_core
         api/RunnableHere.cpp
         api/SharedMemory.cpp
         api/Store.cpp
+        api/Roots.cpp
+        api/Aggregates.cpp
         binary/BranchHints.cpp
         binary/ByteReader.cpp
         binary/Decoder.cpp
@@ -537,6 +539,7 @@ target_sources(isoline_core
         runtime/DispatchRows.cpp
         runtime/ExecutionContext.cpp
         runtime/HostFunction.cpp
+        runtime/HostRoots.cpp
         runtime/Instantiate.cpp
         runtime/LinearMemory.cpp
         runtime/MemoryLayout.cpp
@@ -570,6 +573,8 @@ target_sources(isoline_core
             api/RunnableHere.hpp
             api/SharedMemory.hpp
             api/Store.hpp
+            api/Roots.hpp
+            api/Aggregates.hpp
             api/Types.hpp
             binary/BodyUnits.hpp
             binary/BranchHints.hpp
@@ -619,6 +624,8 @@ target_sources(isoline_core
             runtime/FloatEnvironment.hpp
             runtime/Forwarders.hpp
             runtime/HostCall.hpp
+            runtime/HostRoots.hpp
+            runtime/StoredValues.hpp
             runtime/HostFunction.hpp
             runtime/Instantiate.hpp
             runtime/Interrupt.hpp
@@ -924,6 +931,7 @@ if(ISOLINE_TESTING)
     set(isolineTestAreas
         "AlternateSignalStack"
         "AlternateStack"
+        "ApiAggregates"
         "Arm64Atomics"
         "Arm64Conventions"
         "Arm64Encoder|300"
@@ -1075,6 +1083,7 @@ if(ISOLINE_TESTING)
         "Opcode"
         "OpcodeNames"
         "OperationTable|interpreter"
+        "OwnedRoot"
         "Optimization|300"
         "PageSizeProbe"
         "ParallelMoves"
@@ -1107,6 +1116,7 @@ if(ISOLINE_TESTING)
         "RelaxedResults"
         "Rewrite"
         "Roots"
+        "RootScope"
         "RowContextEntry"
         "RunnableHere"
         "RuntimeStubs"

@@ -91,6 +91,11 @@ right, until upstream numbers them:
 it before asking `wasm.h`. `isoline_valtype_heap()` is the reliable test of a type
 (`ISOLINE_HEAP_NOT_REFERENCE` for numbers and vectors).
 
+GC's heaps have rows (`ISOLINE_HEAP_ANY`, `_EQ`, `_I31`, `_STRUCT`, `_ARRAY`, `_NONE`), so that a type naming
+one reads in C, but no GC value crosses the C API until its GC values land (P17b): such a type's kind is
+`ISOLINE_VALKIND_INVALID`, and `isoline_tabletype_new()` refuses it with `ISOLINE_ERROR_INVALID_ARGUMENT` and
+`ISOLINE_INVALID_TYPE_GARBAGE_COLLECTION_HEAP`, `wasm_globaltype_new()` and `wasm_functype_new()` with `NULL`.
+
 No `wasm_` function makes a `wasm_val_t` of kind `ISOLINE_VALKIND_V128`: `wasm_val_t` has no 16-byte member
 to hold one.
 

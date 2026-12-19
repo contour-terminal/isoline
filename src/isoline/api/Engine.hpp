@@ -96,6 +96,10 @@ struct EngineConfig
     /// How that code computes what the specification leaves nondeterministic.
     ExecutionMode mode = ExecutionMode::Production;
 
+    /// The garbage collector of every store of the engine, chosen at its construction (D4): the Cheney
+    /// copying collector by default; CollectorKind::None never reclaims, the floor for short-lived stores.
+    CollectorKind collector = CollectorKind::Copying;
+
     /// The limits loading a module enforces.
     LoadLimits load {};
 
