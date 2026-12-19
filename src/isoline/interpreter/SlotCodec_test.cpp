@@ -4,7 +4,9 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <ranges>
 #include <tuple>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -135,6 +137,19 @@ TEST_CASE("SlotCodec.nullSlotsAreTheBottom")
               Ref { .kind = RefKind::Null, .heap = { .kind = AbstractHeapType::NoExtern }, .address = 0 } });
     CHECK(nullSlots(HeapType { .kind = AbstractHeapType::Struct })
           == nullSlots(HeapType { .kind = AbstractHeapType::None }));
+}
+
+TEST_CASE("SlotCodec.nullSlotsAreStoreValuesNull")
+{
+    // nullSlots() writes the words itself, not through runtime::encodeWords(): for the null of every abstract
+    // heap, Bot included, they must be the words storeValue() writes for that null.
+    for (auto const kind: std::views::iota(uint8_t { 0 }, std::to_underlying(binary::LastAbstractHeapType)))
+    {
+        auto const heap = HeapType { .kind = static_cast<AbstractHeapType>(kind) };
+        INFO("heap kind " << int { kind });
+        auto const null = nullSlots(heap);
+        CHECK(std::vector<Slot>(null.begin(), null.end()) == slotsOf(isoline::runtime::nullReference(heap)));
+    }
 }
 
 // The contract tests below end the process at a failed Require, so they are hidden from the unit run:
