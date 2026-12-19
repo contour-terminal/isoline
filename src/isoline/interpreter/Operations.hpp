@@ -1586,18 +1586,17 @@ template <OperationId Id>
     // The wait's checks trap on an unshared memory before this, so it has a shared one.
     static_assert(runtime::checksAddress(runtime::AtomicAddressUse::Wait, runtime::AtomicCheck::Sharing),
                   "memory.atomic.wait checks sharing, so that it never waits on an unshared memory");
-    // A wait under WaitPolicy::Suspend may suspend this fiber while other fibers of the store run guest code,
-    // which counts the store's steps: the countdown is the store's again meanwhile, as across a host call.
-    state.context->gate.commit(state.stepsLeft);
-    auto const outcome = state.context->store.atomicWait(
-        *memory.shared(),
-        runtime::maskedAtomicAddress(*effective, view, width),
-        runtime::ExpectedValue { .value = fp[base + 1], .widthBytes = static_cast<uint8_t>(width) },
-        static_cast<int64_t>(fp[base + 2]));
-    state.stepsLeft = state.context->gate.reload();
-    if (!outcome) [[unlikely]]
-        return leaveTrapped(*state.context, state.stepsLeft, outcome.error());
-    fp[base] = runtime::WaitOutcomeTable[std::to_underlying(*outcome)].resultCode;
+    auto const flow = runStep(
+        state,
+        waitOnStore,
+        base,
+        AtomicWaitRequest { .memory = memory.shared().get(),
+                            .address = runtime::maskedAtomicAddress(*effective, view, width),
+                            .expected = runtime::ExpectedValue { .value = fp[base + 1],
+                                                                 .widthBytes = static_cast<uint8_t>(width) },
+                            .timeoutNanoseconds = static_cast<int64_t>(fp[base + 2]) });
+    if (flow != Flow::Continue) [[unlikely]]
+        return flow;
     return next<Id>(state);
 }
 

@@ -753,6 +753,24 @@ class Invocation final: public runtime::IExceptionRoots
         return resumeCaller(state, returnPc, from);
     }
 
+    /// Runs a checked and polled memory.atomic.wait from the current frame (waitOnStore()).
+    [[nodiscard]] Flow waitFrom(State& state, uint32_t resultSlot, AtomicWaitRequest const& request) noexcept
+    {
+        // A wait under WaitPolicy::Suspend may suspend this fiber while other fibers of the store run guest
+        // code: they count the store's steps, so the countdown is the store's again meanwhile; and a sweep one
+        // of them runs reads this frame at the wait's site, as across a host call (callHostFrom()).
+        _newestSite = NewestFrameSite { .at = NewestFrameAt::Site,
+                                        .offset = static_cast<std::size_t>(state.pc - _context.code) };
+        _context.gate.commit(state.stepsLeft);
+        auto const outcome = _context.store.atomicWait(
+            *request.memory, request.address, request.expected, request.timeoutNanoseconds);
+        state.stepsLeft = _context.gate.reload();
+        if (!outcome) [[unlikely]]
+            return leaveTrapped(_context, state.stepsLeft, outcome.error());
+        state.fp[resultSlot] = runtime::WaitOutcomeTable[std::to_underlying(*outcome)].resultCode;
+        return Flow::Continue;
+    }
+
     /// Runs memory.grow from the current frame (growMemory()).
     [[nodiscard]] Flow grow(State& state, uint32_t resultSlot, uint32_t deltaSlot, uint32_t memory) noexcept
     {
@@ -1419,6 +1437,11 @@ Flow throwReference(State& state, uint32_t referenceSlot) noexcept
 Flow growMemory(State& state, uint32_t resultSlot, uint32_t deltaSlot, uint32_t memory) noexcept
 {
     return state.context->invocation.grow(state, resultSlot, deltaSlot, memory);
+}
+
+Flow waitOnStore(State& state, uint32_t resultSlot, AtomicWaitRequest const& request) noexcept
+{
+    return state.context->invocation.waitFrom(state, resultSlot, request);
 }
 
 void dropDataSegment(Context& context, uint32_t segment) noexcept

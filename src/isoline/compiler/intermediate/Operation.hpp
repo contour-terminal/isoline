@@ -1076,13 +1076,16 @@ template <typename Rows, typename Projection>
 /// The calls that are safepoints where their module uses exception handling (P5b Decision D16), in Operation
 /// order: each may append ImmediateSchema::SafepointSite's fields and exception edges to its own immediates,
 /// and its exception roots, then its edges' arguments, to its operands. throw and throwReference are
-/// safepoints by their own schemas. A runtime stub's call is none: no stub runs guest code, so no exception
-/// unwinds through one but a throw's.
+/// safepoints by their own schemas. A runtime stub's call is one only where its stub may suspend the fiber (a
+/// wait under WaitPolicy::Suspend, translation::StubSuspension), so that another fiber's sweep reads its
+/// roots meanwhile: it has no exception edges, as no stub runs guest code, so no exception unwinds through
+/// one but a throw's.
 inline constexpr auto SafepointCallTable = std::to_array({
     Operation::Call,
     Operation::CallIndirect,
     Operation::CallReference,
     Operation::CallImport,
+    Operation::CallStub,
 });
 
 static_assert(

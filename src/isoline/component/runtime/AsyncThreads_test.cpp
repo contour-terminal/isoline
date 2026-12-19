@@ -502,3 +502,109 @@ TEST_CASE("AsyncThreads.storeEndUnwindsAGuestWait")
     REQUIRE(waited.has_value());
     CHECK_FALSE(waited->has_value());
 }
+
+namespace
+{
+
+/// A component whose core module holds exceptions across a wait (C1): `hold` makes three exceptions of
+/// payloads 1, 2 and 3, keeps two in locals and one as an operand, waits on its shared word 0, then throws
+/// each again and answers their payloads as 100 * third + 10 * first + second (312); `churn` throws and
+/// catches eight exceptions of payload 99, which fill a small arena so that it sweeps; `notify` wakes one
+/// waiter.
+[[nodiscard]] std::vector<std::byte> exceptionHoldingComponent()
+{
+    auto builder = ComponentBuilder {};
+    auto const module = builder.coreModule(isoline::component::runtime::testing::coreModule(R"((module
+      (memory 1 1 shared)
+      (tag $e (param i32))
+      (func $make (param i32) (result exnref)
+        (block $caught (result exnref)
+          (try_table (catch_all_ref $caught) (throw $e (local.get 0)))
+          unreachable))
+      (func $payload (param exnref) (result i32)
+        (block $caught (result i32)
+          (try_table (catch $e $caught) (throw_ref (local.get 0)))
+          unreachable))
+      (func (export "hold") (result i32) (local $first exnref) (local $second exnref)
+        (local.set $first (call $make (i32.const 1)))
+        (local.set $second (call $make (i32.const 2)))
+        (call $make (i32.const 3))
+        (drop (memory.atomic.wait32 (i32.const 0) (i32.const 0) (i64.const -1)))
+        (i32.mul (call $payload) (i32.const 100))
+        (i32.mul (call $payload (local.get $first)) (i32.const 10))
+        (i32.add)
+        (call $payload (local.get $second))
+        (i32.add))
+      (func (export "churn") (result i32) (local $left i32)
+        (local.set $left (i32.const 8))
+        (loop $again
+          (block $caught (try_table (catch_all $caught) (throw $e (i32.const 99))))
+          (local.set $left (i32.sub (local.get $left) (i32.const 1)))
+          (br_if $again (local.get $left)))
+        (local.get $left))
+      (func (export "notify") (result i32)
+        (memory.atomic.notify (i32.const 0) (i32.const 1)))))"));
+    auto const instance = builder.coreInstantiate(module, {});
+    auto const resultType =
+        isoline::component::runtime::testing::functionType(builder, {}, PrimitiveValueType::U32);
+    for (auto const* name: { "hold", "churn", "notify" })
+        std::ignore = builder.exportItem(
+            name,
+            Sort::Func,
+            builder.canonLift(builder.aliasCoreExport(instance, name, CoreSort::Func), {}, resultType));
+    return builder.build();
+}
+
+} // namespace
+
+TEST_CASE("AsyncThreads.suspendedWaitKeepsItsExceptionRoots")
+{
+    // One component thread holds exceptions in locals and an operand while its wait is suspended; another
+    // of the same store throws until the small arena sweeps, then notifies. The sweep reads the waiting
+    // thread's frames at its wait (a safepoint, as a host call is), so its exceptions survive with their
+    // payloads, in every engine.
+    auto const engine = GENERATE(from_range(isoline::component::runtime::testing::enginesWithCompiled()));
+    CAPTURE(engine);
+    auto harness = Harness { exceptionHoldingComponent(),
+                             HarnessOptions { .engine = engine,
+                                              .storeLimits = isoline::api::StoreLimits { .maxExceptions = 4 },
+                                              .threads = CoreThreads::On } };
+    auto& store = *harness.store;
+    auto const instance = harness.instance();
+    auto const& hold = isoline::component::runtime::testing::liftedExport(store, instance, "hold").core;
+    auto const& churn = isoline::component::runtime::testing::liftedExport(store, instance, "churn").core;
+    auto const& notify = isoline::component::runtime::testing::liftedExport(store, instance, "notify").core;
+    auto& task = store.resources().tasks().begin(0, TaskExclusivity::Exclusive);
+    auto held = CoreResult {};
+    auto churned = CoreResult {};
+    auto notified = CoreResult {};
+    auto holding = store.scheduler().createThread(task, coreCaller(store, hold, {}, held));
+    auto churning = store.scheduler().createThread(
+        task,
+        [&,
+         churner = coreCaller(store, churn, {}, churned),
+         notifier = coreCaller(store, notify, {}, notified)](Thread& self) -> std::expected<void, CallError> {
+            std::ignore = churner(self);
+            return notifier(self);
+        });
+    REQUIRE(holding.has_value());
+    REQUIRE(churning.has_value());
+    {
+        auto const active = ActiveCall { store };
+        auto const scope = store.coreStore().openInvocation();
+        REQUIRE(store.scheduler().resume(holding->get()));
+        CHECK_FALSE(held.has_value());
+        REQUIRE(store.scheduler().resume(churning->get()));
+        CHECK(store.scheduler().tick() == TickOutcome::Ran);
+    }
+    store.resources().tasks().end(task.id());
+    REQUIRE(churned.has_value());
+    REQUIRE(churned->has_value());
+    CHECK(**churned == 0);
+    REQUIRE(notified.has_value());
+    REQUIRE(notified->has_value());
+    CHECK(**notified == 1);
+    REQUIRE(held.has_value());
+    REQUIRE(held->has_value());
+    CHECK(**held == 312);
+}

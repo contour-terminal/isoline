@@ -2379,8 +2379,9 @@ void FunctionLowering::expand(IAssembler& assembler,
         case Pseudo::TailCallDirect:
         case Pseudo::TailCallDispatched: tailCall(assembler, instruction, pseudo); return;
         case Pseudo::CallStub:
-            // A throw's stub call is its site (P5b Decision D16), its exit frame recorded first (D17).
-            if (isThrowingStub(static_cast<uint64_t>(immediateOf(operands[0]))))
+            // A throw's stub call is its site (P5b Decision D16), its exit frame recorded first (D17); so is
+            // a wait's, which may suspend its fiber while another of the store sweeps (ExitRecordingStubs).
+            if (recordsExitFrame(static_cast<uint64_t>(immediateOf(operands[0]))))
             {
                 callUnwindingStub(assembler,
                                   static_cast<RuntimeStub>(immediateOf(operands[0])),

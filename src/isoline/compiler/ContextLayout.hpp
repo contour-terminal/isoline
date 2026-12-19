@@ -266,6 +266,28 @@ inline constexpr auto ThrowingStubs = std::to_array({ RuntimeStub::Throw, Runtim
                                [stub](RuntimeStub row) { return std::to_underlying(row) == stub; });
 }
 
+/// The stubs whose call records the exit frame before it (P5b Decision D17), its own return address the
+/// walk's start: a throw's (ThrowingStubs), and a wait's, which may suspend its fiber while another of the
+/// store sweeps the exceptions from every stack's frames (WaitPolicy::Suspend).
+inline constexpr auto ExitRecordingStubs = std::to_array({ RuntimeStub::Throw,
+                                                           RuntimeStub::ThrowReference,
+                                                           RuntimeStub::AtomicWait32,
+                                                           RuntimeStub::AtomicWait64 });
+
+/// Whether a call of stub @p stub records the exit frame before it (ExitRecordingStubs).
+/// @param stub A RuntimeStub row, as a call's immediate names it.
+[[nodiscard]] constexpr bool recordsExitFrame(uint64_t stub) noexcept
+{
+    return std::ranges::any_of(ExitRecordingStubs,
+                               [stub](RuntimeStub row) { return std::to_underlying(row) == stub; });
+}
+
+static_assert(std::ranges::all_of(ThrowingStubs,
+                                  [](RuntimeStub stub) {
+                                      return recordsExitFrame(std::to_underlying(stub));
+                                  }),
+              "every throw's stub call records the exit frame");
+
 /// What every runtime stub returns: its status, and its value for a stub that has one (memory.grow's old
 /// size, table.get's element, FloatRound's bits); 0 when it has none. A stub is a non-member function
 /// `StubResult stub(ExecutionState*, InstanceContext*, uint64_t...)`, its operands each one 64-bit word
