@@ -9,7 +9,7 @@
 // - Name: the SelectionRowId enumerator.
 // - RootOperation: the intermediate::Operation it selects.
 // - Pattern: what it asks of the operands (Pattern): Any, RhsConst32, RhsNonZeroConst, HighRhsConst8, StoredConst,
-//   RhsSingleUseLoad, RhsFloatConst, LhsFloatConst, AddressAddConst, ScaledIndexAdd, CompareIntoBranch, CompareIntoSelect, CompareIntoTrap,
+//   RhsSingleUseLoad, RhsFloatConst, LhsFloatConst, AddressAddConst, AddOfAddConst, ScaledIndexAdd, CompareIntoBranch, CompareIntoSelect, CompareIntoTrap,
 //   NarrowMemoryCopy, NarrowSharedMemoryCopy, UnusedResultConst, UnusedResult, StoredReadModifyWriteConst,
 //   StoredReadModifyWrite;
 //   and D23's fusions (Task 23c), each ahead of the rows it replaces: BitwiseTree3, RotateWordsByConstant,
@@ -92,6 +92,7 @@ ISOLINE_SELECTION(I32Ctz,            I32Ctz,            Any,               Basel
 ISOLINE_SELECTION(I32PopcntPopcnt,   I32Popcnt,         Any,               Popcnt,   1,  of(Unary, Popcnt32RR))
 ISOLINE_SELECTION(I32Popcnt,         I32Popcnt,         Any,               Baseline, 16, sequence(PopcntBaseline))
 ISOLINE_SELECTION(I32AddMemory,      I32Add,            RhsSingleUseLoad,  Baseline, 2,  of(BinaryMemory, Add32RM))
+ISOLINE_SELECTION(I32AddOfAdd,       I32Add,            AddOfAddConst,     Baseline, 1,  special(AddOfAddImmediate))
 ISOLINE_SELECTION(I32AddImmediate,   I32Add,            AddressAddConst,   Baseline, 1,  special(AddImmediate))
 ISOLINE_SELECTION(I32AddScaled,      I32Add,            ScaledIndexAdd,    Baseline, 1,  special(ScaledAdd))
 ISOLINE_SELECTION(I32Add,            I32Add,            Any,               Baseline, 1,  special(AddRegisters))
@@ -136,6 +137,7 @@ ISOLINE_SELECTION(I64Ctz,            I64Ctz,            Any,               Basel
 ISOLINE_SELECTION(I64PopcntPopcnt,   I64Popcnt,         Any,               Popcnt,   1,  of(Unary, Popcnt64RR))
 ISOLINE_SELECTION(I64Popcnt,         I64Popcnt,         Any,               Baseline, 16, sequence(PopcntBaseline))
 ISOLINE_SELECTION(I64AddMemory,      I64Add,            RhsSingleUseLoad,  Baseline, 2,  of(BinaryMemory, Add64RM))
+ISOLINE_SELECTION(I64AddOfAdd,       I64Add,            AddOfAddConst,     Baseline, 1,  special(AddOfAddImmediate))
 ISOLINE_SELECTION(I64AddImmediate,   I64Add,            AddressAddConst,   Baseline, 1,  special(AddImmediate))
 ISOLINE_SELECTION(I64AddScaled,      I64Add,            ScaledIndexAdd,    Baseline, 1,  special(ScaledAdd))
 ISOLINE_SELECTION(I64Add,            I64Add,            Any,               Baseline, 1,  special(AddRegisters))

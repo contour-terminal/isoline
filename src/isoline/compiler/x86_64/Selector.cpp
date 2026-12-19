@@ -782,6 +782,37 @@ namespace
         }
 
         /// A not an and folds as andn's complemented operand (AndOfNot).
+        /// An add of a constant whose first operand an add of the same type defines (AddOfAddConst).
+        struct AddOfAdd
+        {
+            uint32_t inner; ///< The add it folds.
+            ValueId base;   ///< The inner add's first operand: the lea's base.
+            ValueId index;  ///< Its second: the lea's index, unscaled.
+        };
+
+        /// The add the add of a constant at @p user folds into one lea: its first operand, defined by an add
+        /// of the same type with that one use, earlier in the block, the constant fitting a displacement. An
+        /// add is Pure: it moves to its user. ((a + b) + c, micro-memory's index update, was two dependent
+        /// lea on its loop's chain, where Cranelift makes one.)
+        [[nodiscard]] std::optional<AddOfAdd> addOfAddOf(uint32_t user) const noexcept
+        {
+            auto const& add = _function.instruction(user);
+            auto const operands = _function.operands(add.operands);
+            if (operands.size() != 2 || !fitsImmediate(operands[1], add.type))
+                return std::nullopt;
+            auto const definition = definitionOf(operands[0]);
+            if (!definition || _uses[std::to_underlying(operands[0])] != 1
+                || _blockOf[*definition] != _blockOf[user])
+                return std::nullopt;
+            auto const& inner = _function.instruction(*definition);
+            if (inner.operation != add.operation)
+                return std::nullopt;
+            auto const added = _function.operands(inner.operands);
+            if (added.size() != 2)
+                return std::nullopt; // uncovered(binary-operation-of-two-operands)
+            return AddOfAdd { .inner = *definition, .base = added[0], .index = added[1] };
+        }
+
         struct FoldedNot
         {
             std::size_t position; ///< The and's operand the not defines.
@@ -1130,6 +1161,10 @@ namespace
                 case Pattern::HighRhsConst8:
                     if (operands.size() == 4 && fitsByteImmediate(operands[3]))
                         return Match { .immediate = operands[3] };
+                    return std::nullopt;
+                case Pattern::AddOfAddConst:
+                    if (auto const folded = addOfAddOf(index))
+                        return Match { .folded = folded->inner, .immediate = operands[1] };
                     return std::nullopt;
                 case Pattern::ScaledIndexAdd:
                     if (auto const scaled = scaledIndexOf(index))
@@ -2657,6 +2692,20 @@ namespace
                 _writer.emit(leaOf(type),
                              { _writer.def(result),
                                _writer.at(registerOf(operands[0]), immediateOperand(operands[1], type)) });
+                define(index, result);
+            }
+                return;
+            case EmitterKind::AddOfAddImmediate: {
+                // lea dst, [a + b + c]: the folded add's two registers and the constant, one hop.
+                auto const folded = addOfAddOf(index);
+                Require(folded.has_value()); // AddOfAddConst matched it
+                auto const result = _writer.general();
+                _writer.emit(leaOf(type),
+                             { _writer.def(result),
+                               _writer.indexed(registerOf(folded->base),
+                                               registerOf(folded->index),
+                                               1,
+                                               immediateOperand(operands[1], type)) });
                 define(index, result);
             }
                 return;

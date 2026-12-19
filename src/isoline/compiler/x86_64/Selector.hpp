@@ -62,8 +62,11 @@ enum class Pattern : uint8_t
     /// operands exchanged. (Of two NaNs, x86-64 gives the first; of one, that one, whichever it is.)
     LhsFloatConst,
     AddressAddConst, ///< An add of a 32-bit constant, as lea: the result in a register of its own.
-    ScaledIndexAdd,  ///< An add of a shl by 1, 2 or 3 of one use, in the block: lea with the index scaled.
-    AndOfNot,        ///< An and of a not (a xor with all ones) of one use, in the block: andn.
+    /// An add of a 32-bit constant to an add of the same type, of one use, in the block: one lea of both
+    /// registers and the constant, so that the sum makes one hop on its chain, not two (#42).
+    AddOfAddConst,
+    ScaledIndexAdd, ///< An add of a shl by 1, 2 or 3 of one use, in the block: lea with the index scaled.
+    AndOfNot,       ///< An and of a not (a xor with all ones) of one use, in the block: andn.
     /// A branch on a comparison of one use, in the block: an integer or float ordering compare, a zero test
     /// or a ref.is_null (isFoldableComparison()), as cmp, test or ucomis, and jcc.
     CompareIntoBranch,
@@ -143,14 +146,15 @@ inline constexpr auto VectorRotateTable = std::to_array<VectorRotateRow>({
 /// What interprets a row: the shape of the code it emits.
 enum class EmitterKind : uint8_t
 {
-    Nothing,         ///< Emits nothing: a removed instruction.
-    Constant,        ///< An integer constant: the shortest mov.
-    FloatConstant,   ///< A float constant: zero by xorps, any other loaded from the function's pool.
-    Binary,          ///< Two-address op of two registers: mov, then form.
-    BinaryImmediate, ///< Two-address op of a register and an immediate: form, or alternate for imm8.
-    BinaryMemory,    ///< Two-address op of a register and the folded load's memory operand.
-    AddImmediate,    ///< lea of a register plus a constant.
-    AddRegisters,    ///< lea of a register plus a register: three-address, no copy of a live operand.
+    Nothing,           ///< Emits nothing: a removed instruction.
+    Constant,          ///< An integer constant: the shortest mov.
+    FloatConstant,     ///< A float constant: zero by xorps, any other loaded from the function's pool.
+    Binary,            ///< Two-address op of two registers: mov, then form.
+    BinaryImmediate,   ///< Two-address op of a register and an immediate: form, or alternate for imm8.
+    BinaryMemory,      ///< Two-address op of a register and the folded load's memory operand.
+    AddImmediate,      ///< lea of a register plus a constant.
+    AddOfAddImmediate, ///< lea of two registers plus a constant: the folded add's (AddOfAddConst).
+    AddRegisters,      ///< lea of a register plus a register: three-address, no copy of a live operand.
     ScaledAdd, ///< lea of a register plus a register times 2, 4 or 8: the folded shl's (ScaledIndexAdd).
     AndNot,    ///< andn of the folded not's operand and the other: three-address, no copy (AndOfNot).
     MultiplyImmediate, ///< imul r, r, imm32.
