@@ -1533,6 +1533,82 @@ TEST_CASE("Exceptions.siteOperandsCountTheStack")
     }
 }
 
+TEST_CASE("Exceptions.noSiteReadsATracedReferenceFromALocal")
+{
+    // A collection reads a frame's operands through its site's operand tree (OperandNode), and a node made
+    // at a call stays the entry's for every later site, while the local a Local node reads may change after
+    // it: a node that read a traced reference (an exnref, a GC object's, an externalized one's) from a local
+    // would hand the collector the local's value, not the operand's. So no site, of any kind, has such a
+    // node: each kind's operands are an exnref, an anyref and a funcref, each forwarded from a local, and the
+    // first two are in their slots there while the funcref, which no collection traces, stays forwarded at
+    // no cost. A site kind is an opcode recordBounds() counts; one without a row here fails the test.
+    using isoline::binary::Opcode;
+    using isoline::interpreter::OperandNodeKind;
+    struct SiteKind
+    {
+        Opcode opcode;         ///< What recordBounds() counts the site by.
+        std::string_view name; ///< The row's name.
+        Bytes site;            ///< The instructions that make the site, over the three operands.
+    };
+    // Function 0 is an imported () -> (), function 1 a defined one; table 0 holds funcrefs; local 3 is a
+    // (ref null 0).
+    auto const kinds = std::to_array<SiteKind>({
+        { .opcode = Opcode::Call, .name = "call of a defined function", .site = op(0x10, 1) },
+        { .opcode = Opcode::Call, .name = "call of an import", .site = op(0x10, 0) },
+        { .opcode = Opcode::CallIndirect,
+          .name = "call_indirect",
+          .site = code({ i32Const(0), { 0x11, 0x00, 0x00 } }) },
+        { .opcode = Opcode::CallRef, .name = "call_ref", .site = code({ localGet(3), { 0x14, 0x00 } }) },
+        { .opcode = Opcode::Throw, .name = "throw", .site = throwTag(1) },
+        { .opcode = Opcode::ThrowRef, .name = "throw_ref", .site = code({ localGet(0), throwRef() }) },
+    });
+    for (auto const& row: binary::OpcodeTable)
+    {
+        auto function = binary::Function {};
+        function.body = { binary::Instruction { .opcode = row.opcode },
+                          binary::Instruction { .opcode = Opcode::End } };
+        if (recordBounds(function).sites == 0)
+            continue;
+        INFO("site opcode " << std::to_underlying(row.opcode));
+        CHECK(std::ranges::contains(kinds, row.opcode, &SiteKind::opcode));
+    }
+
+    auto const anyRef = binary::ValueType { .kind = binary::ValueKind::Ref,
+                                            .nullable = binary::Nullable::Yes,
+                                            .heap = { .kind = binary::AbstractHeapType::Any } };
+    auto module = withTypesAndTags();
+    auto constexpr Operands = uint32_t { 8 }; // the type after withTypesAndTags()'s
+    module.type(FuncType { .params = {}, .results = { binary::ExnRef, anyRef, binary::FuncRef } });
+    module.importFunction("env", "nullary", Nullary);
+    module.table(binary::TableType {
+        .element = binary::FuncRef,
+        .limits = { .min = 1, .max = std::nullopt, .addressType = binary::AddressType::I32 } });
+    module.function(Nullary, {}, {});
+    for (auto const& kind: kinds)
+        module.function(
+            Operands,
+            { binary::ExnRef, anyRef, binary::FuncRef, binary::concreteRef(Nullary, binary::Nullable::Yes) },
+            code({ localGet(0), localGet(1), localGet(2), kind.site }));
+    auto const lowered =
+        isoline::interpreter::testing::lowered(isoline::interpreter::testing::validated(module));
+    for (auto const index: std::views::iota(std::size_t { 0 }, kinds.size()))
+    {
+        INFO(kinds.at(index).name);
+        auto const& function = lowered->functions()[index + 1];
+        REQUIRE(function.sites.size() == 1);
+        // From the top: the funcref, the anyref, the exnref.
+        auto nodes = std::vector<OperandNodeKind> {};
+        auto node = function.sites.front().operands;
+        while (node != isoline::interpreter::NoNode)
+        {
+            REQUIRE(function.operands[node].count == 1);
+            nodes.push_back(function.operands[node].kind);
+            node = function.operands[node].parent;
+        }
+        CHECK(nodes == std::vector { OperandNodeKind::Local, OperandNodeKind::Slot, OperandNodeKind::Slot });
+    }
+}
+
 TEST_CASE("Exceptions.hostileShapesStayLinear", "[memory]")
 {
     // Review Focus 5, lowered within the bounds, never run: 50'000 exnref locals around 3'000'000 call sites,
