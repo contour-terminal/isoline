@@ -108,6 +108,9 @@ enum class GuardBound : uint8_t
     /// Nothing at run time: the layout's reservation and guard hold every index (unguardedAddress), and an
     /// access past the end faults in the guard.
     Reservation,
+    /// The array's length, which its header holds (checkArrayIndex, P20b D12): the I32 index is compared to
+    /// it unsigned, and selected 0 past it.
+    ArrayLength,
 };
 
 /// Whether a guard's end can overflow, and what an overflow does.
@@ -284,6 +287,17 @@ inline constexpr auto GuardTable = std::to_array<GuardRow>({
       .overflow = EndOverflow::Impossible,
       .subject = GuardSubject::None,
       .serves = Operation::CheckFunctionReference,
+      .baseOperand = NoBaseOperand },
+    // An array element's (P20b, D12): the index against the array's length, its pointer the heap base plus
+    // the clamped index times the element's width, which the element's loadField and storeField take with the
+    // array. Its uses are held by the heap-address rules (HeapAddresses.hpp), not by GuardedUseTable: a
+    // field's access takes heapBase's pointer as well.
+    { .operation = Operation::CheckArrayIndex,
+      .indexOperand = 2,
+      .bound = GuardBound::ArrayLength,
+      .overflow = EndOverflow::Impossible,
+      .subject = GuardSubject::None,
+      .serves = Operation::CheckArrayIndex,
       .baseOperand = NoBaseOperand },
 });
 

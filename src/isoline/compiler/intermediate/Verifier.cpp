@@ -24,6 +24,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
+#include <isoline/compiler/intermediate/HeapAddresses.hpp>
 #include <isoline/compiler/intermediate/MemoryStretches.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
 
@@ -180,7 +181,9 @@ namespace
             };
             return phase(&Verification::checkDominance)
                 .and_then([&] { return phase(&Verification::checkCountdown); })
-                .and_then([&] { return phase(&Verification::checkGuardedStorage); });
+                .and_then([&] { return phase(&Verification::checkGuardedStorage); })
+                .and_then([&] { return phase(&Verification::checkHeapAddresses); })
+                .and_then([&] { return phase(&Verification::checkWriteBarriers); });
         }
 
         /// Whether the interruption stopped the run before it was done.
@@ -507,6 +510,9 @@ namespace
             auto const layout = immediateLayoutOf(instruction.operation, immediates.size());
             if (immediates.size() < layout.fixedCount())
                 return std::unexpected { VerifierErrorCode::ImmediateCount };
+            // An allocation is always a safepoint (P20b, D5): its site's fields follow its own.
+            if (isAllocation(instruction.operation) && layout.site == nullptr)
+                return std::unexpected { VerifierErrorCode::ImmediateCount };
             auto const rest = immediates.size() - layout.fixedCount();
             auto const repeated = layout.repeated();
             auto const wholeGroups = repeated.empty() ? rest == 0 : rest % repeated.size() == 0;
@@ -552,6 +558,8 @@ namespace
             for (auto const root: all.subspan(operands.size(), static_cast<std::size_t>(roots)))
                 if (_function.typeOf(root) != Type::Ref)
                     return std::unexpected { VerifierErrorCode::OperandType };
+            if (auto const count = formOperandCount(instruction); count && operands.size() != *count)
+                return std::unexpected { VerifierErrorCode::OperandCount };
             auto const fixed = signature.fixed();
             // A variadic row's own operands number any count, but a branch's: its are its targets' arguments.
             auto const exact = signature.tail == OperandTail::Fixed || (layout.hasTargets() && !safepoint);
@@ -569,6 +577,25 @@ namespace
                     return std::unexpected { VerifierErrorCode::OperandType };
             }
             return {};
+        }
+
+        /// How many own operands the form its immediates name takes (P20b): an allocateArray's
+        /// ArraySourceTable row's, a bulkArray's BulkArrayTable row's; none for every other instruction, or a
+        /// form of any count. Its immediates were checked first: each within its field.
+        [[nodiscard]] std::optional<std::size_t> formOperandCount(Instruction const& instruction) const
+        {
+            if (auto const source = instruction.operation == Operation::AllocateArray
+                                        ? immediateOf(instruction, ImmediateField::ArraySource)
+                                        : std::nullopt)
+            {
+                auto const& row = ArraySourceTable[*source];
+                if (row.arity == OperandArity::Any)
+                    return std::nullopt;
+                return row.operands;
+            }
+            if (auto const kind = immediateOf(instruction, ImmediateField::BulkArray))
+                return BulkArrayTable[*kind].operands;
+            return std::nullopt;
         }
 
         /// The immediate of @p field in @p instruction, which its schema holds among its fixed fields.
@@ -629,6 +656,8 @@ namespace
                 }
                 case AccessWidth::OfType:
                 case AccessWidth::OfValue: break;
+                case AccessWidth::OfFieldType:
+                case AccessWidth::OfFieldValue: return checkFieldWidth(instruction, schema.width, type);
             }
             auto const accessType =
                 schema.width == AccessWidth::OfType ? *type : _function.typeOf(operands[1]);
@@ -638,6 +667,24 @@ namespace
             auto const isSignExtended = immediateOf(instruction, ImmediateField::Extension)
                                         == std::optional { uint64_t { std::to_underlying(Extension::Sign) } };
             if (size > bytes || (isFloat(accessType) && size != bytes) || (isSignExtended && size == bytes))
+                return std::unexpected { VerifierErrorCode::ImmediateValue };
+            return {};
+        }
+
+        /// A field's access (P20b, D3): its `size` exactly its type's width, but for a packed field's I32 (1
+        /// or 2 bytes), and a sign extension only where it is narrower.
+        [[nodiscard]] std::expected<void, VerifierErrorCode> checkFieldWidth(Instruction const& instruction,
+                                                                             AccessWidth width,
+                                                                             std::optional<Type> type) const
+        {
+            auto const operands = _function.operands(instruction.operands);
+            auto const accessType = width == AccessWidth::OfFieldType ? *type : _function.typeOf(operands[2]);
+            auto const bytes = typeRow(accessType).bytes;
+            auto const size = immediateOf(instruction, ImmediateField::Size).value_or(0);
+            auto const isSignExtended = immediateOf(instruction, ImmediateField::Extension)
+                                        == std::optional { uint64_t { std::to_underlying(Extension::Sign) } };
+            auto const isPacked = accessType == Type::I32 && size < bytes;
+            if ((size != bytes && !isPacked) || (isSignExtended && !isPacked))
                 return std::unexpected { VerifierErrorCode::ImmediateValue };
             return {};
         }
@@ -1308,6 +1355,121 @@ namespace
                     auto const span = guardSpanOf(operands[use->operand]);
                     if (span && at[span->root] != at[index])
                         return fault(VerifierErrorCode::AddressAcrossMemoryMotion, block, index);
+                }
+            }
+            return {};
+        }
+
+        /// The fault a use of a heap address of @p address across a collection site is.
+        [[nodiscard]] static VerifierErrorCode acrossSafepointFaultOf(HeapAddress address) noexcept
+        {
+            return address == HeapAddress::Base ? VerifierErrorCode::HeapBaseAcrossSafepoint
+                                                : VerifierErrorCode::DerivedAddressAcrossSafepoint;
+        }
+
+        /// What the GC heap's addresses must be (P20b; HeapAddresses.hpp), in every block the entry reaches:
+        /// each heap access's pointer a heap address of the kinds its HeapAccessTable row admits
+        /// (UnguardedAddress); no heap address passed to a block parameter, which would carry it past what
+        /// the stretches see; and every use of one in the stretch of collection sites its definition ran in
+        /// (StretchBoundary::Collection): no call, allocation or throw on any path between, after which
+        /// heapBase is loaded again (HeapBaseAcrossSafepoint, DerivedAddressAcrossSafepoint).
+        [[nodiscard]] std::expected<void, VerifierError> checkHeapAddresses() const
+        {
+            auto const addressOf = [this](ValueId value) {
+                return heapAddressOf(_definitions[std::to_underlying(value)].operation);
+            };
+            auto const hasHeapAddress = std::ranges::any_of(
+                std::views::iota(uint32_t { 0 }, _function.instructionCount()), [this](uint32_t index) {
+                    return _poll.take(1) == WalkControl::Stop
+                           || heapAddressOf(_function.instruction(index).operation) != HeapAddress::None
+                           || heapAccessOf(_function.instruction(index).operation).has_value();
+                });
+            if (!hasHeapAddress || _poll.control() == WalkControl::Stop)
+                return {};
+            auto& memory = _function.memory();
+            auto const graph = controlFlowGraphOf(_function, memory);
+            auto const stretches =
+                MemoryStretches { _function, graph, _poll, memory, StretchBoundary::Collection };
+            if (_poll.control() == WalkControl::Stop)
+                return {};
+            auto at = std::pmr::vector<Stretch>(_function.instructionCount(), UnreachedStretch, &memory);
+            for (auto const block: blocksOf(_function))
+            {
+                auto stretch = stretches.entryOf(block);
+                if (stretch == UnreachedStretch)
+                    continue;
+                for (auto const index: _function.block(block).instructions)
+                {
+                    if (_poll.take(1) == WalkControl::Stop)
+                        return {};
+                    at[index] = stretch;
+                    stretch = MemoryStretches::after(_function, index, stretch, StretchBoundary::Collection);
+                }
+            }
+            for (auto const block: blocksOf(_function))
+            {
+                if (stretches.entryOf(block) == UnreachedStretch)
+                    continue;
+                for (auto const index: _function.block(block).instructions)
+                {
+                    if (_poll.take(workOf(index)) == WalkControl::Stop)
+                        return {};
+                    auto const& instruction = _function.instruction(index);
+                    if (instruction.operation == Operation::Removed)
+                        continue;
+                    auto const operands = _function.operands(instruction.operands);
+                    if (auto const access = heapAccessOf(instruction.operation);
+                        access && !admitsPointer(*access, addressOf(operands[access->operand])))
+                        return fault(VerifierErrorCode::UnguardedAddress, block, index);
+                    for (auto const operand: operands)
+                        if (auto const address = addressOf(operand);
+                            address != HeapAddress::None
+                            && at[_definitions[std::to_underlying(operand)].instruction] != at[index])
+                            return fault(acrossSafepointFaultOf(address), block, index);
+                    auto passed = std::optional<HeapAddress> {};
+                    _function.forEachTarget(instruction, [&](BranchTarget const& target) {
+                        for (auto const argument: _function.operands(target.arguments))
+                            if (auto const address = addressOf(argument);
+                                address != HeapAddress::None && !passed)
+                                passed = address;
+                    });
+                    if (passed)
+                        return fault(acrossSafepointFaultOf(*passed), block, index);
+                }
+            }
+            return {};
+        }
+
+        /// Whether every storeField of a Ref has a writeBarrier of its object before it in its block, with no
+        /// collection site between (P20b, D4): a forward walk per block, each barrier stamped with the walk's
+        /// current epoch, which every block's start and every collection site advance.
+        [[nodiscard]] std::expected<void, VerifierError> checkWriteBarriers() const
+        {
+            auto& memory = _function.memory();
+            auto stamps = std::pmr::vector<uint64_t>(_function.valueCount(), 0, &memory);
+            auto epoch = uint64_t { 0 };
+            for (auto const block: blocksOf(_function))
+            {
+                ++epoch;
+                for (auto const index: _function.block(block).instructions)
+                {
+                    if (_poll.take(1) == WalkControl::Stop)
+                        return {};
+                    auto const& instruction = _function.instruction(index);
+                    auto const operands = _function.operands(instruction.operands);
+                    switch (instruction.operation)
+                    {
+                        case Operation::WriteBarrier: stamps[std::to_underlying(operands[0])] = epoch; break;
+                        case Operation::StoreField:
+                            if (_function.typeOf(operands[2]) == Type::Ref
+                                && stamps[std::to_underlying(operands[1])] != epoch)
+                                return fault(VerifierErrorCode::StoreWithoutBarrier, block, index);
+                            break;
+                        default:
+                            if (mayCollect(instruction.operation))
+                                ++epoch;
+                            break;
+                    }
                 }
             }
             return {};

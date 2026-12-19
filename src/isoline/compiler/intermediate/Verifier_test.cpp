@@ -565,6 +565,54 @@ TEST_CASE("Verifier.rejectsEachErrorCode")
                   fixture.builder.switchTo(pad);
                   fixture.builder.ret({});
               } },
+        { .code = VerifierErrorCode::HeapBaseAcrossSafepoint,
+          .build =
+              [](Fixture& fixture) {
+                  // The heap base loaded before a call, used after it.
+                  auto const object = fixture.builder.addParameter(fixture.entry, Type::Ref);
+                  auto const base =
+                      fixture.builder.emit(Operation::HeapBase, std::array { Type::Pointer }, {})[0];
+                  std::ignore = fixture.builder.emit(Operation::Call, {}, {}, std::array { uint64_t { 0 } });
+                  std::ignore = fixture.builder.emit(Operation::ArrayLength,
+                                                     I32Result,
+                                                     std::array { base, object },
+                                                     std::span<uint64_t const> {});
+                  fixture.builder.ret({});
+              } },
+        { .code = VerifierErrorCode::DerivedAddressAcrossSafepoint,
+          .build =
+              [](Fixture& fixture) {
+                  // An element's address checked before a call, loaded through after it.
+                  auto const array = fixture.builder.addParameter(fixture.entry, Type::Ref);
+                  auto const index = fixture.builder.addParameter(fixture.entry, Type::I32);
+                  auto const base =
+                      fixture.builder.emit(Operation::HeapBase, std::array { Type::Pointer }, {})[0];
+                  auto const address = fixture.builder.emit(
+                      Operation::CheckArrayIndex,
+                      std::array { Type::Pointer },
+                      std::array { base, array, index },
+                      std::array { uint64_t { 4 },
+                                   uint64_t { std::to_underlying(TrapCode::ArrayOutOfBounds) } })[0];
+                  std::ignore = fixture.builder.emit(Operation::Call, {}, {}, std::array { uint64_t { 0 } });
+                  std::ignore = fixture.builder.emit(Operation::LoadField,
+                                                     I32Result,
+                                                     std::array { address, array },
+                                                     loadOf(4, Extension::Zero, Type::I32));
+                  fixture.builder.ret({});
+              } },
+        { .code = VerifierErrorCode::StoreWithoutBarrier,
+          .build =
+              [](Fixture& fixture) {
+                  // A reference stored into a field with no write barrier before it.
+                  auto const object = fixture.builder.addParameter(fixture.entry, Type::Ref);
+                  auto const base =
+                      fixture.builder.emit(Operation::HeapBase, std::array { Type::Pointer }, {})[0];
+                  std::ignore = fixture.builder.emit(Operation::StoreField,
+                                                     {},
+                                                     std::array { base, object, object },
+                                                     std::array<uint64_t, 2> { 8, 8 });
+                  fixture.builder.ret({});
+              } },
     };
     REQUIRE(rows.size() == VerifierErrorCodeCount);
     auto covered = std::set<VerifierErrorCode> {};
@@ -732,6 +780,11 @@ TEST_CASE("Verifier.everyCodeHasItsExactText")
         { .code = VerifierErrorCode::CaughtValueOutsidePad,
           .text = "caught value outside the start of a landing pad" },
         { .code = VerifierErrorCode::PadNotAlone, .text = "landing pad entered by another edge" },
+        { .code = VerifierErrorCode::HeapBaseAcrossSafepoint, .text = "heap base used across a safepoint" },
+        { .code = VerifierErrorCode::DerivedAddressAcrossSafepoint,
+          .text = "derived heap address used across a safepoint" },
+        { .code = VerifierErrorCode::StoreWithoutBarrier,
+          .text = "reference store without its write barrier" },
     });
     REQUIRE(expected.size() == VerifierErrorCodeCount);
     for (auto const index: std::views::iota(std::size_t { 0 }, VerifierErrorCodeCount))
@@ -1666,12 +1719,16 @@ TEST_CASE("Verifier.everyMemoryMotionRowIsPinned")
     // table fails here, where the pass and the verifier, which both read it, would agree with it.
     using isoline::compiler::intermediate::MemoryMotion;
     using isoline::compiler::intermediate::memoryMotionOf;
-    // A call, a poll, and every Atomic instruction: another agent's grow becomes visible at it (D4).
+    // A call, a poll, and every Atomic instruction: another agent's grow becomes visible at it (D4). A GC
+    // allocation and a bulk array operation are calls of a stub, which polls (P20b, D5).
     auto const moves = std::set<Operation> { Operation::Call,
                                              Operation::CallIndirect,
                                              Operation::CallReference,
                                              Operation::CallImport,
                                              Operation::CallStub,
+                                             Operation::AllocateStruct,
+                                             Operation::AllocateArray,
+                                             Operation::BulkArray,
                                              Operation::Poll,
                                              Operation::PollCountdown,
                                              Operation::PollStored,
@@ -2365,5 +2422,370 @@ TEST_CASE("Verifier.edgeCallResultNotWhereThePadReaches")
         REQUIRE_FALSE(refused.has_value());
         CHECK((refused.error().code == VerifierErrorCode::UseNotDominated
                || refused.error().code == VerifierErrorCode::PadNotAlone));
+    }
+}
+
+namespace
+{
+
+/// The GC heap's base (P20b), in the current block.
+ValueId heapBase(Fixture& fixture)
+{
+    return fixture.builder.emit(Operation::HeapBase, std::array { Type::Pointer }, {})[0];
+}
+
+/// The address of element @p index of @p array, checked against its length: checkArrayIndex of @p base.
+ValueId elementAddress(Fixture& fixture, ValueId base, ValueId array, ValueId index)
+{
+    return fixture.builder.emit(
+        Operation::CheckArrayIndex,
+        std::array { Type::Pointer },
+        std::array { base, array, index },
+        std::array { uint64_t { 4 }, uint64_t { std::to_underlying(TrapCode::ArrayOutOfBounds) } })[0];
+}
+
+/// loadField(@p address, @p object) of an I32 at @p offset.
+ValueId loadI32Field(Fixture& fixture, ValueId address, ValueId object, uint64_t offset)
+{
+    return fixture.builder.emit(Operation::LoadField,
+                                I32Result,
+                                std::array { address, object },
+                                std::array<uint64_t, 4> { offset, 4, 0, std::to_underlying(Type::I32) })[0];
+}
+
+/// storeField(@p address, @p object, @p value) at @p offset, of @p value's width.
+void storeField(Fixture& fixture, ValueId address, ValueId object, ValueId value, uint64_t offset)
+{
+    auto const bytes = isoline::compiler::intermediate::typeRow(fixture.function.typeOf(value)).bytes;
+    std::ignore = fixture.builder.emit(Operation::StoreField,
+                                       {},
+                                       std::array { address, object, value },
+                                       std::array<uint64_t, 2> { offset, bytes });
+}
+
+/// writeBarrier(@p object).
+void writeBarrier(Fixture& fixture, ValueId object)
+{
+    std::ignore = fixture.builder.emit(Operation::WriteBarrier, {}, std::array { object });
+}
+
+/// A call of function 0, no safepoint's fields: a collection may run in it all the same.
+void call(Fixture& fixture)
+{
+    std::ignore = fixture.builder.emit(Operation::Call, {}, {}, std::array { uint64_t { 0 } });
+}
+
+/// struct.new_default of type 0: an allocation, always a safepoint.
+ValueId allocate(Fixture& fixture)
+{
+    return fixture.builder.emitSafepoint(Operation::AllocateStruct,
+                                         std::array { Type::Ref },
+                                         {},
+                                         std::array { uint64_t { 0 } },
+                                         SafepointSite {},
+                                         {},
+                                         {})[0];
+}
+
+} // namespace
+
+TEST_CASE("Verifier.derivedAddressAcrossSafepointRefused")
+{
+    // An array element's address is the heap base plus its offset: a collection between its check and its
+    // access may have moved the heap (P20b, D12).
+    SECTION("within the stretch it was derived in")
+    {
+        auto fixture = Fixture {};
+        auto const array = fixture.builder.addParameter(fixture.entry, Type::Ref);
+        auto const index = fixture.builder.addParameter(fixture.entry, Type::I32);
+        auto const address = elementAddress(fixture, heapBase(fixture), array, index);
+        std::ignore = loadI32Field(fixture, address, array, 16);
+        fixture.builder.ret({});
+        auto const verified = verify(fixture.function);
+        INFO((verified ? std::string {} : describe(verified.error())));
+        CHECK(verified.has_value());
+    }
+    SECTION("across a call")
+    {
+        auto fixture = Fixture {};
+        auto const array = fixture.builder.addParameter(fixture.entry, Type::Ref);
+        auto const index = fixture.builder.addParameter(fixture.entry, Type::I32);
+        auto const address = elementAddress(fixture, heapBase(fixture), array, index);
+        call(fixture);
+        std::ignore = loadI32Field(fixture, address, array, 16);
+        fixture.builder.ret({});
+        auto const refused = refusal(fixture.function);
+        CHECK(refused.code == VerifierErrorCode::DerivedAddressAcrossSafepoint);
+        CHECK(refused.instruction == std::optional { fixture.last() - 1 });
+    }
+    SECTION("across an allocation")
+    {
+        auto fixture = Fixture {};
+        auto const array = fixture.builder.addParameter(fixture.entry, Type::Ref);
+        auto const index = fixture.builder.addParameter(fixture.entry, Type::I32);
+        auto const value = fixture.i32(7);
+        auto const address = elementAddress(fixture, heapBase(fixture), array, index);
+        std::ignore = allocate(fixture);
+        storeField(fixture, address, array, value, 16);
+        fixture.builder.ret({});
+        CHECK(refusal(fixture.function).code == VerifierErrorCode::DerivedAddressAcrossSafepoint);
+    }
+    SECTION("on one path into the block that uses it")
+    {
+        // The left arm calls; the merge uses the address both arms reach it with.
+        auto fixture = Fixture {};
+        auto const array = fixture.builder.addParameter(fixture.entry, Type::Ref);
+        auto const index = fixture.builder.addParameter(fixture.entry, Type::I32);
+        auto const condition = fixture.builder.addParameter(fixture.entry, Type::I32);
+        auto const address = elementAddress(fixture, heapBase(fixture), array, index);
+        auto const left = fixture.builder.createBlock();
+        auto const right = fixture.builder.createBlock();
+        auto const merge = fixture.builder.createBlock();
+        fixture.builder.branch(condition, left, {}, right, {});
+        fixture.builder.switchTo(left);
+        call(fixture);
+        fixture.builder.jump(merge, {});
+        fixture.builder.switchTo(right);
+        fixture.builder.jump(merge, {});
+        fixture.builder.switchTo(merge);
+        std::ignore = loadI32Field(fixture, address, array, 16);
+        fixture.builder.ret({});
+        CHECK(refusal(fixture.function).code == VerifierErrorCode::DerivedAddressAcrossSafepoint);
+    }
+    SECTION("passed to a block parameter")
+    {
+        // A parameter would carry the address past what the stretches see.
+        auto fixture = Fixture {};
+        auto const array = fixture.builder.addParameter(fixture.entry, Type::Ref);
+        auto const index = fixture.builder.addParameter(fixture.entry, Type::I32);
+        auto const address = elementAddress(fixture, heapBase(fixture), array, index);
+        auto const next = fixture.builder.createBlock();
+        auto const parameter = fixture.builder.addParameter(next, Type::Pointer);
+        fixture.builder.jump(next, std::array { address });
+        fixture.builder.switchTo(next);
+        std::ignore = loadI32Field(fixture, parameter, array, 16);
+        fixture.builder.ret({});
+        CHECK(refusal(fixture.function).code == VerifierErrorCode::DerivedAddressAcrossSafepoint);
+    }
+}
+
+TEST_CASE("Verifier.heapBaseStaleAfterCallRefused")
+{
+    // A collection may flip the semispaces or move the heap: the base is loaded again after every call and
+    // allocation (P20b, Review Focus 2).
+    SECTION("re-materialized after the call")
+    {
+        auto fixture = Fixture {};
+        auto const object = fixture.builder.addParameter(fixture.entry, Type::Ref);
+        std::ignore = loadI32Field(fixture, heapBase(fixture), object, 8);
+        call(fixture);
+        std::ignore = loadI32Field(fixture, heapBase(fixture), object, 8);
+        fixture.builder.ret({});
+        auto const verified = verify(fixture.function);
+        INFO((verified ? std::string {} : describe(verified.error())));
+        CHECK(verified.has_value());
+    }
+    SECTION("used again after the call")
+    {
+        auto fixture = Fixture {};
+        auto const object = fixture.builder.addParameter(fixture.entry, Type::Ref);
+        auto const base = heapBase(fixture);
+        std::ignore = loadI32Field(fixture, base, object, 8);
+        call(fixture);
+        std::ignore = loadI32Field(fixture, base, object, 8);
+        fixture.builder.ret({});
+        auto const refused = refusal(fixture.function);
+        CHECK(refused.code == VerifierErrorCode::HeapBaseAcrossSafepoint);
+        CHECK(refused.instruction == std::optional { fixture.last() - 1 });
+    }
+    SECTION("used again in a later block, after the call")
+    {
+        auto fixture = Fixture {};
+        auto const object = fixture.builder.addParameter(fixture.entry, Type::Ref);
+        auto const base = heapBase(fixture);
+        call(fixture);
+        auto const next = fixture.builder.createBlock();
+        fixture.builder.jump(next, {});
+        fixture.builder.switchTo(next);
+        std::ignore = fixture.builder.emit(
+            Operation::ArrayLength, I32Result, std::array { base, object }, std::span<uint64_t const> {});
+        fixture.builder.ret({});
+        CHECK(refusal(fixture.function).code == VerifierErrorCode::HeapBaseAcrossSafepoint);
+    }
+    SECTION("used again after an allocation")
+    {
+        auto fixture = Fixture {};
+        auto const base = heapBase(fixture);
+        auto const object = allocate(fixture);
+        std::ignore = loadI32Field(fixture, base, object, 8);
+        fixture.builder.ret({});
+        CHECK(refusal(fixture.function).code == VerifierErrorCode::HeapBaseAcrossSafepoint);
+    }
+    SECTION("in a later block no call reaches")
+    {
+        // A loop's preheader may keep it: no safepoint lies between.
+        auto fixture = Fixture {};
+        auto const object = fixture.builder.addParameter(fixture.entry, Type::Ref);
+        auto const base = heapBase(fixture);
+        auto const next = fixture.builder.createBlock();
+        fixture.builder.jump(next, {});
+        fixture.builder.switchTo(next);
+        std::ignore = loadI32Field(fixture, base, object, 8);
+        fixture.builder.ret({});
+        auto const verified = verify(fixture.function);
+        INFO((verified ? std::string {} : describe(verified.error())));
+        CHECK(verified.has_value());
+    }
+}
+
+TEST_CASE("Verifier.referenceStoreWithoutBarrierRefused")
+{
+    // Every reference store has its write-barrier hook right before it (P20b, D4).
+    auto const build = [](Fixture& fixture, auto const& between) {
+        auto const object = fixture.builder.addParameter(fixture.entry, Type::Ref);
+        auto const other = fixture.builder.addParameter(fixture.entry, Type::Ref);
+        auto const value = fixture.builder.addParameter(fixture.entry, Type::Ref);
+        between(object, other);
+        storeField(fixture, heapBase(fixture), object, value, 8);
+        fixture.builder.ret({});
+    };
+    SECTION("with its barrier")
+    {
+        auto fixture = Fixture {};
+        build(fixture, [&](ValueId object, ValueId) { writeBarrier(fixture, object); });
+        auto const verified = verify(fixture.function);
+        INFO((verified ? std::string {} : describe(verified.error())));
+        CHECK(verified.has_value());
+    }
+    SECTION("without one")
+    {
+        auto fixture = Fixture {};
+        build(fixture, [](ValueId, ValueId) {});
+        auto const refused = refusal(fixture.function);
+        CHECK(refused.code == VerifierErrorCode::StoreWithoutBarrier);
+        CHECK(refused.instruction == std::optional { fixture.last() - 1 });
+    }
+    SECTION("with another object's")
+    {
+        auto fixture = Fixture {};
+        build(fixture, [&](ValueId, ValueId other) { writeBarrier(fixture, other); });
+        CHECK(refusal(fixture.function).code == VerifierErrorCode::StoreWithoutBarrier);
+    }
+    SECTION("with its barrier before a call")
+    {
+        auto fixture = Fixture {};
+        build(fixture, [&](ValueId object, ValueId) {
+            writeBarrier(fixture, object);
+            call(fixture);
+        });
+        CHECK(refusal(fixture.function).code == VerifierErrorCode::StoreWithoutBarrier);
+    }
+    SECTION("with its barrier in the block before")
+    {
+        auto fixture = Fixture {};
+        build(fixture, [&](ValueId object, ValueId) {
+            writeBarrier(fixture, object);
+            auto const next = fixture.builder.createBlock();
+            fixture.builder.jump(next, {});
+            fixture.builder.switchTo(next);
+        });
+        CHECK(refusal(fixture.function).code == VerifierErrorCode::StoreWithoutBarrier);
+    }
+    SECTION("a number needs none")
+    {
+        auto fixture = Fixture {};
+        auto const object = fixture.builder.addParameter(fixture.entry, Type::Ref);
+        storeField(fixture, heapBase(fixture), object, fixture.i32(1), 8);
+        fixture.builder.ret({});
+        CHECK(verify(fixture.function).has_value());
+    }
+}
+
+TEST_CASE("Verifier.heapAccessesHoldToTheirRows")
+{
+    // The rows' shapes the GC operations add (P20b): a heap access takes a heap address, an allocation is
+    // always a safepoint, an array's allocation and a bulk operation take their row's operands, and a field's
+    // width is its type's.
+    SECTION("a field's load through memory 0's base")
+    {
+        auto fixture = Fixture {};
+        auto const object = fixture.builder.addParameter(fixture.entry, Type::Ref);
+        std::ignore = loadI32Field(fixture, baseOf(fixture, 0), object, 8);
+        fixture.builder.ret({});
+        CHECK(refusal(fixture.function).code == VerifierErrorCode::UnguardedAddress);
+    }
+    SECTION("an array's length through an element's address")
+    {
+        auto fixture = Fixture {};
+        auto const array = fixture.builder.addParameter(fixture.entry, Type::Ref);
+        auto const index = fixture.builder.addParameter(fixture.entry, Type::I32);
+        auto const address = elementAddress(fixture, heapBase(fixture), array, index);
+        std::ignore = fixture.builder.emit(
+            Operation::ArrayLength, I32Result, std::array { address, array }, std::span<uint64_t const> {});
+        fixture.builder.ret({});
+        CHECK(refusal(fixture.function).code == VerifierErrorCode::UnguardedAddress);
+    }
+    SECTION("an allocation without its safepoint")
+    {
+        auto fixture = Fixture {};
+        std::ignore = fixture.builder.emit(
+            Operation::AllocateStruct, std::array { Type::Ref }, {}, std::array { uint64_t { 0 } });
+        fixture.builder.ret({});
+        CHECK(refusal(fixture.function).code == VerifierErrorCode::ImmediateCount);
+    }
+    SECTION("array.new of one operand")
+    {
+        auto fixture = Fixture {};
+        auto const length = fixture.i32(3);
+        std::ignore = fixture.builder.emitSafepoint(
+            Operation::AllocateArray,
+            std::array { Type::Ref },
+            std::array { length },
+            std::array<uint64_t, 3> {
+                0, std::to_underlying(isoline::compiler::intermediate::ArraySource::Fill), 0 },
+            SafepointSite {},
+            {},
+            {});
+        fixture.builder.ret({});
+        CHECK(refusal(fixture.function).code == VerifierErrorCode::OperandCount);
+    }
+    SECTION("array.fill of three operands")
+    {
+        auto fixture = Fixture {};
+        auto const array = fixture.builder.addParameter(fixture.entry, Type::Ref);
+        auto const zero = fixture.i32(0);
+        std::ignore = fixture.builder.emit(
+            Operation::BulkArray,
+            {},
+            std::array { array, zero, zero },
+            std::array<uint64_t, 3> {
+                std::to_underlying(isoline::compiler::intermediate::BulkArrayKind::Fill), 0, 0 });
+        fixture.builder.ret({});
+        CHECK(refusal(fixture.function).code == VerifierErrorCode::OperandCount);
+    }
+    SECTION("a reference field of four bytes")
+    {
+        auto fixture = Fixture {};
+        auto const object = fixture.builder.addParameter(fixture.entry, Type::Ref);
+        std::ignore =
+            fixture.builder.emit(Operation::LoadField,
+                                 std::array { Type::Ref },
+                                 std::array { heapBase(fixture), object },
+                                 std::array<uint64_t, 4> { 8, 4, 0, std::to_underlying(Type::Ref) });
+        fixture.builder.ret({});
+        CHECK(refusal(fixture.function).code == VerifierErrorCode::ImmediateValue);
+    }
+    SECTION("a packed field sign-extended")
+    {
+        auto fixture = Fixture {};
+        auto const object = fixture.builder.addParameter(fixture.entry, Type::Ref);
+        std::ignore = fixture.builder.emit(
+            Operation::LoadField,
+            I32Result,
+            std::array { heapBase(fixture), object },
+            std::array<uint64_t, 4> {
+                8, 1, std::to_underlying(Extension::Sign), std::to_underlying(Type::I32) });
+        fixture.builder.ret({});
+        CHECK(verify(fixture.function).has_value());
     }
 }

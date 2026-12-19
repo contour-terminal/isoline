@@ -33,6 +33,18 @@ using Stretch = uint64_t;
 /// The stretch of a point no path from the entry reaches.
 inline constexpr auto UnreachedStretch = std::numeric_limits<Stretch>::max();
 
+/// What ends a stretch: the operations a proof does not survive.
+enum class StretchBoundary : uint8_t
+{
+    MemoryMotion, ///< Every operation that may grow or move a memory or table (MemoryMotionTable).
+    /// Every operation at which a collection may run (CollectionSiteTable, P20b D5): the GC heap's base and
+    /// the addresses derived from it are good within such a stretch only (HeapAddresses.hpp).
+    Collection,
+};
+
+/// Whether @p operation ends a stretch of @p boundary.
+[[nodiscard]] bool endsStretch(StretchBoundary boundary, Operation operation) noexcept;
+
 /// The entry stretch of every block of a function: a forward walk from the entry that changes each block's
 /// at most twice (unreached, one stretch, its own), so it visits each block at most three times.
 class MemoryStretches
@@ -45,10 +57,12 @@ class MemoryStretches
     /// @param graph Its control-flow graph; need not outlive this.
     /// @param poll What the walk asks whether to go on.
     /// @param memory What this allocates from.
+    /// @param boundary What ends a stretch: memory motion by default, or a collection site.
     MemoryStretches(Function const& function,
                     ControlFlowGraph const& graph,
                     InterruptionPoll& poll,
-                    std::pmr::memory_resource& memory);
+                    std::pmr::memory_resource& memory,
+                    StretchBoundary boundary = StretchBoundary::MemoryMotion);
 
     /// The stretch @p block's entry is in; UnreachedStretch when no path reaches it.
     [[nodiscard]] Stretch entryOf(BlockId block) const noexcept
@@ -56,12 +70,17 @@ class MemoryStretches
         return _entries[std::to_underlying(block)];
     }
 
-    /// The stretch that starts after the instruction at @p index when it may move memory; @p current
-    /// otherwise. Walking a block's listed instructions from entryOf() with it gives each one's stretch.
+    /// The stretch that starts after the instruction at @p index when it ends one of @p boundary (by default,
+    /// when it may move memory); @p current otherwise. Walking a block's listed instructions from entryOf()
+    /// with it gives each one's stretch.
     /// @param function The function.
     /// @param index An instruction it lists.
     /// @param current The stretch the instruction runs in.
-    [[nodiscard]] static Stretch after(Function const& function, uint32_t index, Stretch current) noexcept;
+    /// @param boundary What ends a stretch.
+    [[nodiscard]] static Stretch after(Function const& function,
+                                       uint32_t index,
+                                       Stretch current,
+                                       StretchBoundary boundary = StretchBoundary::MemoryMotion) noexcept;
 
   private:
     std::pmr::vector<Stretch> _entries;

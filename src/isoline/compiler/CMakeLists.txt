@@ -90,6 +90,7 @@ target_sources(isoline_core
             intermediate/FrameAccounting.hpp
             intermediate/Function.hpp
             intermediate/Guards.hpp
+            intermediate/HeapAddresses.hpp
             intermediate/Interruption.hpp
             intermediate/KnownBits.hpp
             intermediate/MemoryStretches.hpp

@@ -227,10 +227,18 @@ enum class OperandSignature : uint8_t
     V128I32,           ///< A V128, then an I32: a shift's count.
     V128Number,        ///< A V128, then a lane's scalar: replaceLane.
     PointerV128,       ///< A Pointer, then a V128: a lane's load or store.
+    /// A heap address (HeapBase's, or CheckArrayIndex's), then the GC object it reaches: a field's load, an
+    /// array's length, a cast's test (P20b).
+    PointerRef,
+    RefRef, ///< Two Refs: ref.eq's.
+    /// A heap base, the array, then the element's I32 index: checkArrayIndex (P20b).
+    PointerRefI32,
+    /// A heap address, the GC object, then the value stored, a WebAssembly value: storeField (P20b).
+    PointerRefWasm,
 };
 
 /// The last OperandSignature enumerator, for checking OperandSignatureTable's size.
-inline constexpr auto LastOperandSignature = OperandSignature::PointerV128;
+inline constexpr auto LastOperandSignature = OperandSignature::PointerRefWasm;
 
 /// One operand list: its fixed operands' types, and whether further values follow.
 ///
@@ -322,6 +330,16 @@ inline constexpr auto OperandSignatureTable = std::to_array<OperandSignatureRow>
     { .signature = OperandSignature::PointerV128,
       .types = { OperandType::Pointer, OperandType::V128 },
       .count = 2 },
+    { .signature = OperandSignature::PointerRef,
+      .types = { OperandType::Pointer, OperandType::Ref },
+      .count = 2 },
+    { .signature = OperandSignature::RefRef, .types = { OperandType::Ref, OperandType::Ref }, .count = 2 },
+    { .signature = OperandSignature::PointerRefI32,
+      .types = { OperandType::Pointer, OperandType::Ref, OperandType::I32 },
+      .count = 3 },
+    { .signature = OperandSignature::PointerRefWasm,
+      .types = { OperandType::Pointer, OperandType::Ref, OperandType::Wasm },
+      .count = 3 },
 });
 
 /// What results an operation has.
@@ -414,6 +432,77 @@ inline constexpr auto VectorLoadTable = std::to_array<VectorLoadRow>({
 /// The bytes of a vector, and so the most a vector access moves or a lane's index and width reach.
 inline constexpr auto VectorBytes = uint64_t { 16 };
 
+/// What an allocateArray fills its new array with (P20b): its `array_source` immediate, one enumerator per
+/// array.new form. Its own operands are its ArraySourceTable row's.
+enum class ArraySource : uint8_t
+{
+    Default, ///< array.new_default: (length); every element its type's default.
+    Fill,    ///< array.new: (length, value); every element the value.
+    Fixed,   ///< array.new_fixed: (values...); its length their count.
+    Data,    ///< array.new_data: (offset, length) of the data segment its `segment` immediate names.
+    Element, ///< array.new_elem: (offset, length) of the element segment its `segment` immediate names.
+};
+
+/// The last ArraySource enumerator, for checking ArraySourceTable's size.
+inline constexpr auto LastArraySource = ArraySource::Element;
+
+/// What a bulkArray does (P20b): its `bulk` immediate, one enumerator per bulk array instruction. Its
+/// operands are its BulkArrayTable row's.
+enum class BulkArrayKind : uint8_t
+{
+    Fill,        ///< array.fill: (array, offset, value, count).
+    Copy,        ///< array.copy: (destination, destination offset, source, source offset, count).
+    InitData,    ///< array.init_data: (array, offset, segment offset, count) of its `source` data segment.
+    InitElement, ///< array.init_elem: (array, offset, segment offset, count) of its `source` element segment.
+};
+
+/// The last BulkArrayKind enumerator, for checking BulkArrayTable's size.
+inline constexpr auto LastBulkArrayKind = BulkArrayKind::InitElement;
+
+/// How many operands an instruction of a form takes: a fixed count, or any number.
+enum class OperandArity : uint8_t
+{
+    Fixed, ///< Exactly the row's count.
+    Any,   ///< Any number: array.new_fixed's values.
+};
+
+/// One ArraySource: its name in the Printer's text, and its allocateArray's own operands.
+struct ArraySourceRow
+{
+    ArraySource source;    ///< The source; equal to the row's index.
+    std::string_view name; ///< Its instruction's text.
+    OperandArity arity;    ///< Whether its operands are a fixed count.
+    uint8_t operands;      ///< Their count, for OperandArity::Fixed.
+};
+
+/// Every ArraySource, in enumerator order.
+inline constexpr auto ArraySourceTable = std::to_array<ArraySourceRow>({
+    { .source = ArraySource::Default,
+      .name = "array.new_default",
+      .arity = OperandArity::Fixed,
+      .operands = 1 },
+    { .source = ArraySource::Fill, .name = "array.new", .arity = OperandArity::Fixed, .operands = 2 },
+    { .source = ArraySource::Fixed, .name = "array.new_fixed", .arity = OperandArity::Any, .operands = 0 },
+    { .source = ArraySource::Data, .name = "array.new_data", .arity = OperandArity::Fixed, .operands = 2 },
+    { .source = ArraySource::Element, .name = "array.new_elem", .arity = OperandArity::Fixed, .operands = 2 },
+});
+
+/// One BulkArrayKind: its instruction's text, and its bulkArray's operands.
+struct BulkArrayRow
+{
+    BulkArrayKind kind;    ///< The kind; equal to the row's index.
+    std::string_view name; ///< Its instruction's text.
+    uint8_t operands;      ///< Its operands' count.
+};
+
+/// Every BulkArrayKind, in enumerator order.
+inline constexpr auto BulkArrayTable = std::to_array<BulkArrayRow>({
+    { .kind = BulkArrayKind::Fill, .name = "array.fill", .operands = 4 },
+    { .kind = BulkArrayKind::Copy, .name = "array.copy", .operands = 5 },
+    { .kind = BulkArrayKind::InitData, .name = "array.init_data", .operands = 4 },
+    { .kind = BulkArrayKind::InitElement, .name = "array.init_elem", .operands = 4 },
+});
+
 /// What values an immediate field may hold.
 enum class ImmediateValues : uint8_t
 {
@@ -465,10 +554,20 @@ enum class ImmediateField : uint8_t
     Handler,
     Cell,     ///< Which ExecutionState::hostScratch cell a caught value is read from (caughtValue).
     Nullness, ///< A Nullness: what is known of checkFunctionReference's reference.
+    /// A binary::AbstractHeapType a cast tests against (P20b, D11): an abstract heap, or Concrete for the
+    /// type its `type_index` immediate names.
+    CastHeap,
+    Nullable,    ///< A binary::Nullable: whether a cast admits a null.
+    ArraySource, ///< An ArraySource: what an allocateArray fills its array with.
+    Segment,     ///< A data or element segment index; 0 where the source names none.
+    BulkArray,   ///< A BulkArrayKind: what a bulkArray does.
+    /// What a bulkArray reads from: array.copy's source array type index, array.init_data's data segment or
+    /// array.init_elem's element segment; 0 for array.fill.
+    Source,
 };
 
 /// The last ImmediateField enumerator, for checking ImmediateFieldTable's size.
-inline constexpr auto LastImmediateField = ImmediateField::Nullness;
+inline constexpr auto LastImmediateField = ImmediateField::Source;
 
 /// One immediate field: its name in the Printer's text, and the values it may hold.
 struct ImmediateFieldRow
@@ -500,7 +599,7 @@ inline constexpr auto ImmediateFieldTable = std::to_array<ImmediateFieldRow>({
     { .field = ImmediateField::Heap,
       .name = "heap",
       .values = ImmediateValues::UpTo,
-      .maximum = std::to_underlying(binary::AbstractHeapType::NoExn) },
+      .maximum = std::to_underlying(binary::AbstractHeapType::None) },
     { .field = ImmediateField::Function,
       .name = "function",
       .values = ImmediateValues::UpTo,
@@ -625,6 +724,30 @@ inline constexpr auto ImmediateFieldTable = std::to_array<ImmediateFieldRow>({
       .name = "nullness",
       .values = ImmediateValues::UpTo,
       .maximum = std::to_underlying(LastNullness) },
+    { .field = ImmediateField::CastHeap,
+      .name = "cast_heap",
+      .values = ImmediateValues::UpTo,
+      .maximum = std::to_underlying(binary::LastAbstractHeapType) },
+    { .field = ImmediateField::Nullable,
+      .name = "nullable",
+      .values = ImmediateValues::UpTo,
+      .maximum = std::to_underlying(binary::Nullable::Yes) },
+    { .field = ImmediateField::ArraySource,
+      .name = "array_source",
+      .values = ImmediateValues::UpTo,
+      .maximum = std::to_underlying(LastArraySource) },
+    { .field = ImmediateField::Segment,
+      .name = "segment",
+      .values = ImmediateValues::UpTo,
+      .maximum = detail::IndexMaximum },
+    { .field = ImmediateField::BulkArray,
+      .name = "bulk",
+      .values = ImmediateValues::UpTo,
+      .maximum = std::to_underlying(LastBulkArrayKind) },
+    { .field = ImmediateField::Source,
+      .name = "source",
+      .values = ImmediateValues::UpTo,
+      .maximum = detail::IndexMaximum },
 });
 
 /// The immediate layouts of Operations.def's ImmediateSchema column: the rows of ImmediateSchemaTable.
@@ -681,10 +804,21 @@ enum class ImmediateSchema : uint8_t
     ThrowSite,              ///< {tag}, then SafepointSite's fields and exception edges: throw.
     CaughtValue,            ///< {cell, type}: caughtValue.
     FunctionReferenceCheck, ///< {trap, nullness}: checkFunctionReference.
+    /// {offset, size, extension, type}: loadField, whose result is a WebAssembly value of its field's width,
+    /// a packed field's extended to an I32 (P20b).
+    FieldLoad,
+    FieldStore,      ///< {offset, size}: storeField, of its value's width or narrower (a packed field's).
+    ArrayIndexCheck, ///< {size, trap}: checkArrayIndex, of its element's width.
+    /// {type_index, array_source, segment}: allocateArray, then SafepointSite's fields (an allocation is
+    /// always a safepoint, D5).
+    ArrayAllocation,
+    Cast,      ///< {cast_heap, type_index, nullable}: testCast.
+    BulkArray, ///< {bulk, type_index, source}: bulkArray.
+    Extension, ///< {extension}: i31.get.
 };
 
 /// The last ImmediateSchema enumerator, for checking ImmediateSchemaTable's size.
-inline constexpr auto LastImmediateSchema = ImmediateSchema::FunctionReferenceCheck;
+inline constexpr auto LastImmediateSchema = ImmediateSchema::Extension;
 
 /// Which type a memory access's `size` immediate is checked against: an access is at most as wide as its
 /// type, a float access is as wide as its type, and only a narrower load extends with a sign.
@@ -695,6 +829,10 @@ enum class AccessWidth : uint8_t
     OfValue,      ///< Its second operand's type: a store's value, a replaced lane's scalar.
     OfVectorLoad, ///< Its `vector_load` immediate's bytes (VectorLoadTable), exactly.
     OfLane,       ///< A lane's width: at most 8 bytes, its `lane` within the vector.
+    /// The type its `type` immediate names, any WebAssembly value's: a field's load (P20b), exactly as wide
+    /// as its type but for a packed field's I32.
+    OfFieldType,
+    OfFieldValue, ///< Its third operand's type: a field's store, as OfFieldType.
 };
 
 /// One immediate layout: its fixed fields, then a group of fields repeated any number of times, and
@@ -770,6 +908,13 @@ namespace detail
     inline constexpr auto ExceptionEdgeFields = TargetFields;
     inline constexpr auto CaughtValueFields = std::to_array({ Cell, Type });
     inline constexpr auto FunctionReferenceCheckFields = std::to_array({ Trap, Nullness });
+    inline constexpr auto FieldLoadFields = std::to_array({ Offset, Size, Extension, Type });
+    inline constexpr auto FieldStoreFields = std::to_array({ Offset, Size });
+    inline constexpr auto ArrayIndexCheckFields = std::to_array({ Size, Trap });
+    inline constexpr auto ArrayAllocationFields = std::to_array({ TypeIndex, ArraySource, Segment });
+    inline constexpr auto CastFields = std::to_array({ CastHeap, TypeIndex, Nullable });
+    inline constexpr auto BulkArrayFields = std::to_array({ BulkArray, TypeIndex, Source });
+    inline constexpr auto ExtensionFields = std::to_array({ Extension });
 } // namespace detail
 
 /// Every immediate layout, in ImmediateSchema order.
@@ -863,6 +1008,24 @@ inline constexpr auto ImmediateSchemaTable = std::to_array<ImmediateSchemaRow>({
     { .schema = ImmediateSchema::FunctionReferenceCheck,
       .fixed = detail::FunctionReferenceCheckFields,
       .repeated = detail::NoFields },
+    { .schema = ImmediateSchema::FieldLoad,
+      .fixed = detail::FieldLoadFields,
+      .repeated = detail::NoFields,
+      .types = WasmTypes,
+      .width = AccessWidth::OfFieldType },
+    { .schema = ImmediateSchema::FieldStore,
+      .fixed = detail::FieldStoreFields,
+      .repeated = detail::NoFields,
+      .width = AccessWidth::OfFieldValue },
+    { .schema = ImmediateSchema::ArrayIndexCheck,
+      .fixed = detail::ArrayIndexCheckFields,
+      .repeated = detail::NoFields },
+    { .schema = ImmediateSchema::ArrayAllocation,
+      .fixed = detail::ArrayAllocationFields,
+      .repeated = detail::NoFields },
+    { .schema = ImmediateSchema::Cast, .fixed = detail::CastFields, .repeated = detail::NoFields },
+    { .schema = ImmediateSchema::BulkArray, .fixed = detail::BulkArrayFields, .repeated = detail::NoFields },
+    { .schema = ImmediateSchema::Extension, .fixed = detail::ExtensionFields, .repeated = detail::NoFields },
 });
 
 /// Every operation of the intermediate representation, generated from Operations.def. Two bytes: P5b's
@@ -940,6 +1103,14 @@ static_assert(ImmediateSchemaTable.size() == std::to_underlying(LastImmediateSch
                   && detail::isInEnumeratorOrder(ImmediateSchemaTable,
                                                  [](ImmediateSchemaRow const& row) { return row.schema; }),
               "ImmediateSchemaTable must hold one row per ImmediateSchema, at the index of its enumerator");
+static_assert(ArraySourceTable.size() == std::to_underlying(LastArraySource) + 1
+                  && detail::isInEnumeratorOrder(ArraySourceTable,
+                                                 [](ArraySourceRow const& row) { return row.source; }),
+              "ArraySourceTable must hold one row per ArraySource, at the index of its enumerator");
+static_assert(BulkArrayTable.size() == std::to_underlying(LastBulkArrayKind) + 1
+                  && detail::isInEnumeratorOrder(BulkArrayTable,
+                                                 [](BulkArrayRow const& row) { return row.kind; }),
+              "BulkArrayTable must hold one row per BulkArrayKind, at the index of its enumerator");
 static_assert(detail::isInEnumeratorOrder(OperationTable,
                                           [](OperationRow const& row) { return row.operation; }),
               "OperationTable must hold one row per Operation, at the index of its enumerator");
@@ -1073,20 +1244,40 @@ template <typename Rows, typename Projection>
     return std::ranges::adjacent_find(rows, std::greater_equal<> {}, operation) == std::ranges::end(rows);
 }
 
-/// The calls that are safepoints where their module uses exception handling (P5b Decision D16), in Operation
-/// order: each may append ImmediateSchema::SafepointSite's fields and exception edges to its own immediates,
-/// and its exception roots, then its edges' arguments, to its operands. throw and throwReference are
-/// safepoints by their own schemas. A runtime stub's call is one only where its stub may suspend the fiber (a
-/// wait under WaitPolicy::Suspend, translation::StubSuspension), so that another fiber's sweep reads its
-/// roots meanwhile: it has no exception edges, as no stub runs guest code, so no exception unwinds through
-/// one but a throw's.
+/// The operations that may carry a safepoint after their own immediates, in Operation order: each may append
+/// ImmediateSchema::SafepointSite's fields and exception edges to its own immediates, and its exception
+/// roots, then its edges' arguments, to its operands. The calls are safepoints where their module uses
+/// exception handling (P5b Decision D16). A runtime stub's call is one only where its stub may suspend the
+/// fiber (a wait under WaitPolicy::Suspend, translation::StubSuspension), so that another fiber's sweep reads
+/// its roots meanwhile: it has no exception edges, as no stub runs guest code, so no exception unwinds
+/// through one but a throw's. The allocations always are (P20b, D5: a collection may run at each,
+/// AllocationTable), with no exception edges and no handler either, as an allocation unwinds nothing. throw
+/// and throwReference are safepoints by their own schemas.
 inline constexpr auto SafepointCallTable = std::to_array({
     Operation::Call,
     Operation::CallIndirect,
     Operation::CallReference,
     Operation::CallImport,
     Operation::CallStub,
+    Operation::AllocateStruct,
+    Operation::AllocateArray,
 });
+
+/// The allocations of the GC heap (P20b, D5), in Operation order: each is always a safepoint, carrying
+/// SafepointSite's fields (the verifier refuses one without them, VerifierErrorCode::ImmediateCount).
+inline constexpr auto AllocationTable = std::to_array({
+    Operation::AllocateStruct,
+    Operation::AllocateArray,
+});
+
+static_assert(isInOperationOrder(AllocationTable, std::identity {}),
+              "AllocationTable must name each operation once, in Operation order");
+
+/// Whether @p operation allocates in the GC heap, and so is always a safepoint (AllocationTable).
+[[nodiscard]] constexpr bool isAllocation(Operation operation) noexcept
+{
+    return std::ranges::contains(AllocationTable, operation);
+}
 
 static_assert(
     isInOperationOrder(SafepointCallTable, std::identity {})

@@ -29,12 +29,11 @@ namespace
         for (auto const& field: type.fields)
         {
             auto const kind = storageKindOf(field.storage);
-            auto const& row = storageRowOf(kind);
-            offset = alignUp(offset, row.alignment);
+            offset = placeField(offset, kind);
             layout.fieldOffsets.push_back(offset);
             if (kind == StorageKind::Ref)
                 layout.referenceFieldOffsets.push_back(offset);
-            offset += row.bytes;
+            offset += storageRowOf(kind).bytes;
         }
         layout.fixedBytes = alignUp(offset, ObjectAlignment);
         return layout;

@@ -110,50 +110,6 @@ TEST_CASE("Opcode.everyRowDecodes")
     CHECK(fixtures().size() == specialRows);
 }
 
-namespace
-{
-
-/// moduleOf(@p fixture) with its types in one recursion group: a GC row's function type names the context's
-/// GC types (garbageCollectionContextTypes()), which moduleOf() appends after it, a forward reference only a
-/// recursion group admits. The decoding suites read moduleOf()'s; validation needs this one.
-[[nodiscard]] isoline::binary::testing::ModuleBuilder recursiveModuleOf(
-    isoline::binary::testing::OpcodeRowFixture const& fixture)
-{
-    using isoline::binary::testing::encodeU32;
-    using isoline::binary::testing::encodeValueType;
-    auto const vectorOf = [](std::vector<isoline::binary::ValueType> const& types) {
-        auto bytes = encodeU32(static_cast<uint32_t>(types.size()));
-        for (auto const& type: types)
-            std::ranges::copy(encodeValueType(type), std::back_inserter(bytes));
-        return bytes;
-    };
-    auto const& context = isoline::binary::testing::garbageCollectionContextTypes();
-    auto group =
-        std::vector<uint8_t> { 0x4E, static_cast<uint8_t>(2 + context.size()), 0x60, 0x00, 0x00, 0x60 };
-    std::ranges::copy(vectorOf(fixture.params), std::back_inserter(group));
-    std::ranges::copy(vectorOf(fixture.results), std::back_inserter(group));
-    for (auto const& type: context)
-        std::ranges::copy(type, std::back_inserter(group));
-    constexpr auto PassiveFuncRefsOfFunction0 = std::array<uint8_t, 4> { 0x01, 0x00, 0x01, 0x00 };
-    constexpr auto PassiveEmptyData = std::array<uint8_t, 2> { 0x01, 0x00 };
-    auto const onePage = isoline::binary::Limits { .min = 1, .max = std::nullopt };
-    auto builder = isoline::binary::testing::ModuleBuilder {};
-    builder.typeEntry(group)
-        .function(0, {}, {})
-        .function(1, {}, fixture.body)
-        .table(isoline::binary::TableType { .element = isoline::binary::FuncRef, .limits = onePage })
-        .memory(onePage)
-        .global(isoline::binary::GlobalType { .type = I32, .mutability = isoline::binary::Mutability::Var },
-                { 0x41, 0x00 })
-        .tag(0)
-        .element({ PassiveFuncRefsOfFunction0.begin(), PassiveFuncRefsOfFunction0.end() })
-        .dataCount(1)
-        .data({ PassiveEmptyData.begin(), PassiveEmptyData.end() });
-    return builder;
-}
-
-} // namespace
-
 TEST_CASE("Opcode.everyGcRowExecutes")
 {
     // P20 Task 12: every GC row's fixture runs on the reference interpreter, which validates with garbage
@@ -167,7 +123,7 @@ TEST_CASE("Opcode.everyGcRowExecutes")
         INFO(row.text);
         ++rows;
         auto const fixture = fixtureOf(row);
-        auto validated = ValidatedModule::load(recursiveModuleOf(fixture).build(),
+        auto validated = ValidatedModule::load(isoline::binary::testing::recursiveModuleOf(fixture).build(),
                                                FeatureSet::all(),
                                                DecodeLimits {},
                                                isoline::validate::BodyOrder::InSectionOrder,

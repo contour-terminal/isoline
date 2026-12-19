@@ -33,6 +33,18 @@ inline constexpr uint32_t ArrayLengthOffset = 8;
 /// The bytes of an array's header: an object's header, then its u32 length, padded to ObjectAlignment (D3).
 inline constexpr uint32_t ArrayHeaderBytes = 16;
 
+/// Where a struct field of @p kind lies after a struct's first @p end bytes: @p end rounded up to the kind's
+/// alignment (D3: declaration order, natural alignment capped at ObjectAlignment). What layoutOf() places
+/// each field by, and the compiler's translation too (P20b), so that both agree on every offset.
+/// @param end The bytes the header and the fields before it take.
+/// @param kind The field's storage kind.
+/// @return Its offset from the object's start.
+[[nodiscard]] constexpr uint32_t placeField(uint32_t end, StorageKind kind) noexcept
+{
+    auto const alignment = storageRowOf(kind).alignment;
+    return (end + (alignment - 1)) & ~(alignment - 1);
+}
+
 /// Where an object of one struct or array type keeps its fields, the same on every engine and host (D3).
 ///
 /// A struct's fields follow its header in declaration order, each at its storage kind's alignment

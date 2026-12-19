@@ -7,14 +7,28 @@
 #include <vector>
 
 #include <isoline/compiler/intermediate/Guards.hpp>
+#include <isoline/compiler/intermediate/HeapAddresses.hpp>
 #include <isoline/compiler/intermediate/Interruption.hpp>
 
 namespace isoline::compiler::intermediate
 {
 
-Stretch MemoryStretches::after(Function const& function, uint32_t index, Stretch current) noexcept
+bool endsStretch(StretchBoundary boundary, Operation operation) noexcept
 {
-    if (memoryMotionOf(function.instruction(index).operation) == MemoryMotion::MayMove)
+    switch (boundary)
+    {
+        case StretchBoundary::MemoryMotion: return memoryMotionOf(operation) == MemoryMotion::MayMove;
+        case StretchBoundary::Collection: return mayCollect(operation);
+    }
+    return true; // uncovered(stretch-boundary-without-case)
+}
+
+Stretch MemoryStretches::after(Function const& function,
+                               uint32_t index,
+                               Stretch current,
+                               StretchBoundary boundary) noexcept
+{
+    if (endsStretch(boundary, function.instruction(index).operation))
         return Stretch { 1 } + index;
     return current;
 }
@@ -22,7 +36,8 @@ Stretch MemoryStretches::after(Function const& function, uint32_t index, Stretch
 MemoryStretches::MemoryStretches(Function const& function,
                                  ControlFlowGraph const& graph,
                                  InterruptionPoll& poll,
-                                 std::pmr::memory_resource& memory):
+                                 std::pmr::memory_resource& memory,
+                                 StretchBoundary boundary):
     _entries(function.blockCount(), UnreachedStretch, &memory)
 {
     if (function.blockCount() == 0)
@@ -39,7 +54,7 @@ MemoryStretches::MemoryStretches(Function const& function,
         {
             if (poll.take(1) == WalkControl::Stop)
                 return;
-            exit = after(function, index, exit);
+            exit = after(function, index, exit, boundary);
         }
         for (auto const successor: graph.successors(block))
         {

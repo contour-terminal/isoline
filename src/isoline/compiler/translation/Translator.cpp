@@ -35,6 +35,8 @@
 #include <isoline/compiler/translation/NumericRules.hpp>
 #include <isoline/compiler/translation/TailCalls.hpp>
 #include <isoline/compiler/translation/VectorTranslation.hpp>
+#include <isoline/garbagecollection/ObjectLayout.hpp>
+#include <isoline/garbagecollection/StorageTypes.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/RefSlot.hpp>
@@ -47,11 +49,6 @@ namespace isoline::compiler::translation
 
 namespace
 {
-    /// The composite kind of every concrete type the compiler meets: a function type's, as checkModule()
-    /// refuses a module declaring a struct or an array type until P20b compiles garbage collection.
-    constexpr auto FunctionTypesOnly = [](uint32_t) noexcept {
-        return binary::CompositeKind::Func;
-    };
 } // namespace
 
 ModuleIndex::ModuleIndex(binary::Module const& module, std::pmr::memory_resource& memory):
@@ -169,6 +166,55 @@ namespace
                     return !binary::OpcodeTable[std::to_underlying(instruction.opcode)].proposal.has_value();
             }
         });
+    }
+
+    /// Whether a struct field or an array element holds a reference: a write barrier stands before its store
+    /// (D4).
+    enum class FieldReference : uint8_t
+    {
+        No,  ///< A number, a vector or a packed integer.
+        Yes, ///< A reference, a RefWord.
+    };
+
+    /// Where a struct field or an array element lies in its object, and what it holds (D3).
+    struct FieldAccess
+    {
+        uint64_t offset = 0;                           ///< From the object's start, or an element's address.
+        uint8_t size = 0;                              ///< Its storage kind's bytes.
+        intermediate::Type type {};                    ///< The IR type it is read and written as.
+        binary::ValueType value {};                    ///< The value type it is read as, a packed one's I32.
+        FieldReference reference = FieldReference::No; ///< Whether it holds a reference.
+    };
+
+    /// Whether @p opcode is garbage collection's (Opcodes.def's GarbageCollection rows).
+    [[nodiscard]] bool isGarbageCollectionInstruction(binary::Opcode opcode) noexcept
+    {
+        return binary::opcodeInfo(opcode).proposal == Feature::GarbageCollection;
+    }
+
+    /// The access of a field or element stored as @p storage at @p offset.
+    [[nodiscard]] FieldAccess fieldAccessOf(binary::StorageType const& storage, uint64_t offset) noexcept
+    {
+        auto const kind = garbagecollection::storageKindOf(storage);
+        auto const value = binary::unpackedType(storage);
+        auto const type = [&] {
+            switch (value.kind)
+            {
+                case binary::ValueKind::I32: return intermediate::Type::I32;
+                case binary::ValueKind::I64: return intermediate::Type::I64;
+                case binary::ValueKind::F32: return intermediate::Type::F32;
+                case binary::ValueKind::F64: return intermediate::Type::F64;
+                case binary::ValueKind::Ref: return intermediate::Type::Ref;
+                case binary::ValueKind::V128: break;
+            }
+            return intermediate::Type::V128;
+        }();
+        return FieldAccess { .offset = offset,
+                             .size = static_cast<uint8_t>(garbagecollection::storageRowOf(kind).bytes),
+                             .type = type,
+                             .value = value,
+                             .reference = kind == garbagecollection::StorageKind::Ref ? FieldReference::Yes
+                                                                                      : FieldReference::No };
     }
 
     using intermediate::BlockId;
@@ -509,6 +555,35 @@ namespace
         [[nodiscard]] uint32_t nextScope() noexcept { return ++_lastScope; }
         void select(binary::Instruction const& instruction);
 
+        // --- garbage collection (P20b Task 21; GarbageCollection.hpp)
+        /// A GC instruction: its checks, then its operation (Operations.def's garbage collection rows).
+        [[nodiscard]] Outcome garbageCollection(uint32_t index);
+        /// The GC heap's base in this block since the last safepoint, loaded where there is none.
+        [[nodiscard]] ValueId heapBase();
+        /// Traps with @p code where @p reference is null, unless translation proved it is not; it is not
+        /// after.
+        void checkNotNull(ValueId reference, runtime::TrapCode code);
+        /// An allocation of @p operation whose operands are the top @p operands of the stack, with
+        /// @p immediates: the countdown stored, a safepoint with the root set below them, no handler and no
+        /// exception edges (an allocation unwinds nothing), its Ref replacing them, the context reloaded.
+        [[nodiscard]] Outcome allocate(Operation operation,
+                                       uint32_t operands,
+                                       std::span<uint64_t const> immediates);
+        /// struct.get (_s, _u) and array.get (_s, _u) of @p field through @p address, @p extension for a
+        /// packed one.
+        void loadField(ValueId address,
+                       ValueId object,
+                       FieldAccess const& field,
+                       intermediate::Extension extension);
+        /// struct.set and array.set: the write barrier first where @p field holds a reference.
+        void storeField(ValueId address, ValueId object, ValueId value, FieldAccess const& field);
+        /// An array element's address: the array checked not null, then its index against its length.
+        [[nodiscard]] ValueId elementAddress(ValueId array, ValueId index, FieldAccess const& element);
+        /// testCast of @p reference against @p target, a reference type.
+        [[nodiscard]] ValueId testCast(ValueId reference, binary::ValueType const& target);
+        /// A bulk array instruction of @p kind on the top of the stack (BulkArrayTable).
+        void bulkArray(binary::Instruction const& instruction, intermediate::BulkArrayKind kind);
+
         // --- memories, tables, indirect calls
         [[nodiscard]] Outcome memoryInstruction(binary::Instruction const& instruction);
         void access(binary::Instruction const& instruction, MemoryAccessRow const& row);
@@ -627,6 +702,7 @@ namespace
         {
             _builder.switchTo(block);
             _memoryValues.clear(); // reused within a block only
+            _heapBase.reset();
         }
         [[nodiscard]] BlockId createBlock(Hotness hotness = Hotness::Normal);
         /// Ends the current block with a jump to a new block, which it returns.
@@ -686,7 +762,11 @@ namespace
         uint32_t _contextCount;
         std::optional<ValueId> _storedCountdown; ///< The countdown the execution state holds, if known.
         std::array<std::optional<ValueId>, intermediate::TypeTable.size()> _zeros {};
-        std::array<std::optional<ValueId>, std::to_underlying(binary::AbstractHeapType::NoExn) + 1> _nulls {};
+        std::array<std::optional<ValueId>, std::to_underlying(binary::AbstractHeapType::None) + 1> _nulls {};
+        /// The GC heap's base in the current block, since its last safepoint (heapBase()).
+        std::optional<ValueId> _heapBase;
+        /// Per struct type index, its fields' offsets, worked out once (fieldOf()).
+        std::pmr::map<uint32_t, std::pmr::vector<uint32_t>> _fieldOffsets;
         std::span<binary::BranchHint const> _hints;
         std::size_t _hintCursor = 0;
         ExceptionSites _sites;                     ///< Whether the calls are safepoints.
@@ -759,6 +839,7 @@ namespace
         _memoryValues(&memory),
         _contextCount { input.index.memoryCount() > 0 ? static_cast<uint32_t>(MemoryContextValues) : 1U },
         _storedCountdown {},
+        _fieldOffsets(&memory),
         _sites { input.exceptionSites == ExceptionSites::AtEveryCall ? ExceptionSites::AtEveryCall
                                                                      : input.index.exceptionSites() },
         _nonNull(&memory)
@@ -968,7 +1049,9 @@ namespace
                               Type::Ref,
                               {},
                               std::array { immediateOf(
-                                  runtime::bottomOf(instruction.type.heap, FunctionTypesOnly).kind) }));
+                                  runtime::bottomOf(instruction.type.heap,
+                                                    runtime::SectionKinds { .types = _module.types })
+                                      .kind) }));
                 return {};
             }
             case Opcode::RefIsNull: {
@@ -991,6 +1074,8 @@ namespace
             case Opcode::AtomicFence: atomicFence(); return {};
             default: break;
         }
+        if (isGarbageCollectionInstruction(instruction.opcode))
+            return garbageCollection(index);
         if (auto const* stub = atomicStubOf(instruction.opcode))
         {
             if (stub->poll == StubPoll::Inline)
@@ -1291,6 +1376,7 @@ namespace
 
     void Translation::afterCall(CalleeCharge charge)
     {
+        _heapBase.reset(); // the callee may have collected (D5)
         if (charge == CalleeCharge::Unknown)
         {
             loadContext();
@@ -3107,7 +3193,8 @@ namespace
         if (type == Type::Ref)
         {
             // A null as every engine holds it: its hierarchy's bottom (runtime::nullReference()).
-            auto const bottom = runtime::bottomOf(heap, FunctionTypesOnly).kind;
+            auto const bottom =
+                runtime::bottomOf(heap, runtime::SectionKinds { .types = _module.types }).kind;
             auto& null = _nulls[std::to_underlying(bottom)];
             if (!null)
                 null = emitValue(Operation::RefNull, Type::Ref, {}, std::array { immediateOf(bottom) });
@@ -3124,6 +3211,7 @@ namespace
     void Translation::loadContext()
     {
         _memoryValues.clear(); // a call or stub may have grown any memory
+        _heapBase.reset();     // and a call or allocation may have collected (D5)
         for (auto const position: std::views::iota(uint32_t { 0 }, _contextCount))
         {
             auto const& row = intermediate::ContextValueTable[position];
@@ -3137,6 +3225,7 @@ namespace
 
     void Translation::loadCountdown()
     {
+        _heapBase.reset(); // a stub may have suspended the fiber while another collected
         auto const& row = intermediate::ContextValueTable[std::to_underlying(ContextValue::StepCountdown)];
         _context[0] = emitValue(Operation::LoadContext,
                                 row.type,
@@ -3194,6 +3283,294 @@ namespace
         auto const block = _builder.createBlock();
         _function.block(block).hotness = hotness;
         return block;
+    }
+
+    ValueId Translation::heapBase()
+    {
+        // Loaded again after every safepoint: a collection may flip the semispaces or move the heap (D4).
+        if (!_heapBase)
+            _heapBase = emitValue(Operation::HeapBase, Type::Pointer, {});
+        return *_heapBase;
+    }
+
+    void Translation::checkNotNull(ValueId reference, runtime::TrapCode code)
+    {
+        if (nullnessOf(reference) == intermediate::Nullness::NonNull)
+            return;
+        trapIf(emitValue(Operation::RefIsNull, Type::I32, std::array { reference }), code);
+        proveNonNull(reference);
+    }
+
+    Translation::Outcome Translation::allocate(Operation operation,
+                                               uint32_t operands,
+                                               std::span<uint64_t const> immediates)
+    {
+        // The allocation polls at PollSite::Allocation, charging its steps, and may collect (D5): the
+        // countdown stored, the root set below its operands recorded, the context loaded again after.
+        if (_storedCountdown != _context[0])
+            storeCountdown();
+        auto const site = collectRoots(operands);
+        if (!site)
+            return std::unexpected { site.error() };
+        // Its operands, its result, a root each and its immediates, the site's four among them.
+        if (auto reserved = reserve(uint64_t { operands } + 1 + _roots.size(), immediates.size() + 4);
+            !reserved)
+            return reserved;
+        auto const result = _builder.emitSafepoint(operation,
+                                                   std::array { Type::Ref },
+                                                   top(operands),
+                                                   immediates,
+                                                   SafepointSite { .opaqueCount = site->opaqueCount,
+                                                                   .labelDepth = site->labelDepth,
+                                                                   .handler = NoHandler },
+                                                   _roots,
+                                                   {})[0];
+        _stack.resize(_stack.size() - operands);
+        _stack.push_back(result);
+        afterCall(CalleeCharge::Unknown);
+        return {};
+    }
+
+    void Translation::loadField(ValueId address,
+                                ValueId object,
+                                FieldAccess const& field,
+                                intermediate::Extension extension)
+    {
+        auto const isPacked = field.size < intermediate::typeRow(field.type).bytes;
+        auto const value =
+            emitValue(Operation::LoadField,
+                      field.type,
+                      std::array { address, object },
+                      std::array { field.offset,
+                                   uint64_t { field.size },
+                                   immediateOf(isPacked ? extension : intermediate::Extension::Zero),
+                                   immediateOf(field.type) });
+        markException(value, field.value);
+        _stack.push_back(value);
+    }
+
+    void Translation::storeField(ValueId address, ValueId object, ValueId value, FieldAccess const& field)
+    {
+        if (field.reference == FieldReference::Yes)
+            emitEffect(Operation::WriteBarrier, std::array { object });
+        emitEffect(Operation::StoreField,
+                   std::array { address, object, value },
+                   std::array { field.offset, uint64_t { field.size } });
+    }
+
+    ValueId Translation::elementAddress(ValueId array, ValueId index, FieldAccess const& element)
+    {
+        checkNotNull(array, runtime::TrapCode::NullArrayReference);
+        auto const base = heapBase();
+        storeCountdownForTrap(); // a trap site
+        return emitValue(
+            Operation::CheckArrayIndex,
+            Type::Pointer,
+            std::array { base, array, index },
+            std::array { uint64_t { element.size }, immediateOf(runtime::TrapCode::ArrayOutOfBounds) });
+    }
+
+    ValueId Translation::testCast(ValueId reference, binary::ValueType const& target)
+    {
+        // A cast never rewrites the reference (D2): it tests its kind, its view and, for a concrete target,
+        // its header's TypeId by the supertype display (D11).
+        auto const isConcrete = target.heap.kind == binary::AbstractHeapType::Concrete;
+        return emitValue(Operation::TestCast,
+                         Type::I32,
+                         std::array { heapBase(), reference },
+                         std::array { immediateOf(target.heap.kind),
+                                      uint64_t { isConcrete ? target.heap.typeIndex : 0 },
+                                      immediateOf(target.nullable) });
+    }
+
+    void Translation::bulkArray(binary::Instruction const& instruction, intermediate::BulkArrayKind kind)
+    {
+        // A stub that checks, polls at PollSite::BulkGranule and writes the heap (D5), but never collects:
+        // the countdown stored before, the context loaded after. A reference array's write barrier stands
+        // before it (D4).
+        auto const& row = intermediate::BulkArrayTable[std::to_underlying(kind)];
+        auto const operands = top(row.operands);
+        auto const destination = operands.front();
+        auto const& element = std::get<binary::ArrayType>(_module.types[instruction.a].composite).element;
+        auto const references = kind == intermediate::BulkArrayKind::InitElement
+                                || fieldAccessOf(element.storage, 0).reference == FieldReference::Yes;
+        if (_storedCountdown != _context[0])
+            storeCountdown();
+        if (references)
+            emitEffect(Operation::WriteBarrier, std::array { destination });
+        auto const source =
+            kind == intermediate::BulkArrayKind::Fill ? uint64_t { 0 } : uint64_t { instruction.b };
+        emitEffect(Operation::BulkArray,
+                   operands,
+                   std::array { immediateOf(kind), uint64_t { instruction.a }, source });
+        _stack.resize(_stack.size() - row.operands);
+        afterCall(CalleeCharge::Unknown);
+    }
+
+    Translation::Outcome Translation::garbageCollection(uint32_t index)
+    {
+        using binary::Opcode;
+        using intermediate::ArraySource;
+        using intermediate::BulkArrayKind;
+        using intermediate::Extension;
+        auto const& instruction = _body[index];
+        auto const structOf = [this](uint32_t type) -> binary::StructType const& {
+            return std::get<binary::StructType>(_module.types[type].composite);
+        };
+        auto const elementOf = [this](uint32_t type) {
+            auto const& array = std::get<binary::ArrayType>(_module.types[type].composite);
+            return fieldAccessOf(array.element.storage, garbagecollection::ArrayHeaderBytes);
+        };
+        auto const fieldOf = [&](uint32_t type, uint32_t field) {
+            auto const& fields = structOf(type).fields;
+            auto [found, inserted] = _fieldOffsets.try_emplace(type);
+            if (inserted)
+            {
+                // Each field's offset, worked out once per type (D3: declaration order, natural alignment).
+                found->second.reserve(fields.size());
+                auto end = garbagecollection::ObjectHeaderBytes;
+                for (auto const& each: fields)
+                {
+                    auto const kind = garbagecollection::storageKindOf(each.storage);
+                    auto const offset = garbagecollection::placeField(end, kind);
+                    found->second.push_back(offset);
+                    end = offset + garbagecollection::storageRowOf(kind).bytes;
+                }
+            }
+            return fieldAccessOf(fields[field].storage, found->second[field]);
+        };
+        auto const arrayImmediates = [&](ArraySource source, uint32_t segment) {
+            return std::array { uint64_t { instruction.a }, immediateOf(source), uint64_t { segment } };
+        };
+        switch (instruction.opcode)
+        {
+            case Opcode::StructNew: {
+                auto const fields = static_cast<uint32_t>(structOf(instruction.a).fields.size());
+                return allocate(Operation::AllocateStruct, fields, std::array { uint64_t { instruction.a } });
+            }
+            case Opcode::StructNewDefault:
+                return allocate(Operation::AllocateStruct, 0, std::array { uint64_t { instruction.a } });
+            case Opcode::ArrayNew:
+                return allocate(Operation::AllocateArray, 2, arrayImmediates(ArraySource::Fill, 0));
+            case Opcode::ArrayNewDefault:
+                return allocate(Operation::AllocateArray, 1, arrayImmediates(ArraySource::Default, 0));
+            case Opcode::ArrayNewFixed:
+                return allocate(
+                    Operation::AllocateArray, instruction.b, arrayImmediates(ArraySource::Fixed, 0));
+            case Opcode::ArrayNewData:
+                return allocate(
+                    Operation::AllocateArray, 2, arrayImmediates(ArraySource::Data, instruction.b));
+            case Opcode::ArrayNewElem:
+                return allocate(
+                    Operation::AllocateArray, 2, arrayImmediates(ArraySource::Element, instruction.b));
+            case Opcode::StructGet:
+            case Opcode::StructGetS:
+            case Opcode::StructGetU: {
+                auto const object = pop();
+                checkNotNull(object, runtime::TrapCode::NullStructReference);
+                loadField(heapBase(),
+                          object,
+                          fieldOf(instruction.a, instruction.b),
+                          instruction.opcode == Opcode::StructGetS ? Extension::Sign : Extension::Zero);
+                return {};
+            }
+            case Opcode::StructSet: {
+                auto const value = pop();
+                auto const object = pop();
+                checkNotNull(object, runtime::TrapCode::NullStructReference);
+                storeField(heapBase(), object, value, fieldOf(instruction.a, instruction.b));
+                return {};
+            }
+            case Opcode::ArrayGet:
+            case Opcode::ArrayGetS:
+            case Opcode::ArrayGetU: {
+                auto const element = elementOf(instruction.a);
+                auto const position = pop();
+                auto const array = pop();
+                loadField(elementAddress(array, position, element),
+                          array,
+                          element,
+                          instruction.opcode == Opcode::ArrayGetS ? Extension::Sign : Extension::Zero);
+                return {};
+            }
+            case Opcode::ArraySet: {
+                auto const element = elementOf(instruction.a);
+                auto const value = pop();
+                auto const position = pop();
+                auto const array = pop();
+                storeField(elementAddress(array, position, element), array, value, element);
+                return {};
+            }
+            case Opcode::ArrayLen: {
+                auto const array = pop();
+                checkNotNull(array, runtime::TrapCode::NullArrayReference);
+                _stack.push_back(
+                    emitValue(Operation::ArrayLength, Type::I32, std::array { heapBase(), array }));
+                return {};
+            }
+            case Opcode::ArrayFill: bulkArray(instruction, BulkArrayKind::Fill); return {};
+            case Opcode::ArrayCopy: bulkArray(instruction, BulkArrayKind::Copy); return {};
+            case Opcode::ArrayInitData: bulkArray(instruction, BulkArrayKind::InitData); return {};
+            case Opcode::ArrayInitElem: bulkArray(instruction, BulkArrayKind::InitElement); return {};
+            case Opcode::RefTest:
+            case Opcode::RefTestNull: {
+                auto const reference = pop();
+                _stack.push_back(testCast(reference, instruction.type));
+                return {};
+            }
+            case Opcode::RefCast:
+            case Opcode::RefCastNull: {
+                auto const test = testCast(_stack.back(), instruction.type);
+                trapIf(emitValue(Operation::I32Eqz, Type::I32, std::array { test }),
+                       runtime::TrapCode::CastFailure);
+                return {};
+            }
+            case Opcode::BrOnCast:
+            case Opcode::BrOnCastFail: {
+                // A test, then br_if's branch (whose selection may fuse the two, as it fuses a compare into
+                // its branch): the reference is the label's last value either way.
+                auto const test = testCast(_stack.back(), instruction.type);
+                _stack.push_back(instruction.opcode == Opcode::BrOnCast
+                                     ? test
+                                     : emitValue(Operation::I32Eqz, Type::I32, std::array { test }));
+                return branchIf(index, instruction.a);
+            }
+            case Opcode::AnyConvertExtern:
+            case Opcode::ExternConvertAny: {
+                auto const reference = pop();
+                auto const top = instruction.opcode == Opcode::AnyConvertExtern
+                                     ? binary::AbstractHeapType::Any
+                                     : binary::AbstractHeapType::Extern;
+                _stack.push_back(emitValue(Operation::ConvertView,
+                                           Type::Ref,
+                                           std::array { reference },
+                                           std::array { immediateOf(top) }));
+                return {};
+            }
+            case Opcode::RefEq: {
+                auto const rhs = pop();
+                auto const lhs = pop();
+                _stack.push_back(emitValue(Operation::RefEq, Type::I32, std::array { lhs, rhs }));
+                return {};
+            }
+            case Opcode::RefI31:
+                _stack.push_back(emitValue(Operation::RefI31, Type::Ref, std::array { pop() }));
+                return {};
+            case Opcode::I31GetS:
+            case Opcode::I31GetU: {
+                auto const reference = pop();
+                checkNotNull(reference, runtime::TrapCode::NullI31Reference);
+                auto const extension =
+                    instruction.opcode == Opcode::I31GetS ? Extension::Sign : Extension::Zero;
+                _stack.push_back(emitValue(Operation::I31Get,
+                                           Type::I32,
+                                           std::array { reference },
+                                           std::array { immediateOf(extension) }));
+                return {};
+            }
+            default: break;
+        }
+        core::unreachable(); // uncovered(gc-opcode-without-case): every GC row has its case above
     }
 } // namespace
 

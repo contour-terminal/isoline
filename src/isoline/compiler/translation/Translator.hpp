@@ -248,6 +248,14 @@ inline constexpr auto TranslationCeilingCheck = CeilingCheck::Enforced;
 /// a clause that hands it, the exnref (caughtValue), loads the context values, and goes on to the clause's
 /// label as a branch from outside the try_table would. A call with edges ends its block with a jump. A
 /// try_table records its handler (Function::handlers()); throw and throw_ref end their blocks.
+///
+/// Garbage collection (P20b), where features admit it (no compile's do before P20b Task 26): each GC
+/// instruction is its Operations.def rows. An allocation stores the countdown, is a safepoint with the root
+/// set below its operands, no handler and no exception edges, and reloads the context; a field's or element's
+/// access traps on a null first (unless proved not null), then reaches the object through heapBase, which is
+/// loaded once per block and again after every call, stub and allocation, or through checkArrayIndex's
+/// element address; a store of a reference has its writeBarrier right before it, as a bulk array operation of
+/// references does; ref.cast, br_on_cast and br_on_cast_fail are testCast, then a trapIf or br_if's branch.
 /// @param input The function and its caps.
 /// @param memory The compile's arena, which the function and every temporary allocate from. A refusal of
 ///               it throws std::bad_alloc, which the compile's boundary turns into its error.
