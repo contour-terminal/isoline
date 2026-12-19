@@ -1632,12 +1632,13 @@ void emitHostAdapter(IAssembler& assembler,
 {
     // Entered by bl from a host-call path, the row's record in x13, the arguments where the internal
     // convention put them; x16 and x17 its scratch. A frame of its own, a call target's: the frame record,
-    // signed where the ABI signs, and the result pointer (x8, a tail call's result area) beside it, so that
-    // one adapter serves tail calls too. It returns its status in x17.
-    constexpr auto RecordBytes = int64_t { 32 };
+    // signed where the ABI signs, and, where the results take a result area, the result pointer (x8, a tail
+    // call's area) beside it, so that one adapter serves tail calls too. It returns its status in x17.
     constexpr auto PointerAt = int64_t { 16 };
     constexpr auto KeptBytes = int64_t { 16 }; // the outcome around the HostReturn poll's slow path
     auto const assignment = machine::assignCall(pseudoRows::Internal, parameters, results, memory);
+    auto const keepsPointer = assignment.resultPointer.has_value();
+    auto const RecordBytes = keepsPointer ? int64_t { 32 } : int64_t { 16 };
     auto const hidden = assignment.arguments.locations.size() - parameters.size();
     auto const resultPointer = *pseudoRows::Internal.resultAreaPointer;
     auto const generic = assembler.label();
@@ -1650,9 +1651,10 @@ void emitHostAdapter(IAssembler& assembler,
             moveGeneral(assembler, SecondValue, GeneralRegister::Zero);
         else
             expandConstant(assembler, SecondValue, std::to_underlying(status), OperandWidth::X64, memory);
-        emit(assembler,
-             Mnemonic::LdrX,
-             { operandOf(resultPointer), at(GeneralRegister::StackPointer, PointerAt) });
+        if (keepsPointer)
+            emit(assembler,
+                 Mnemonic::LdrX,
+                 { operandOf(resultPointer), at(GeneralRegister::StackPointer, PointerAt) });
         emit(assembler,
              Mnemonic::LdpXPostIndex,
              { reg(GeneralRegister::FramePointer),
@@ -1665,9 +1667,10 @@ void emitHostAdapter(IAssembler& assembler,
     assembler.bind(entry);
     enterCallTarget(assembler, hardening);
     pushFrameRecord(assembler, static_cast<uint64_t>(RecordBytes));
-    emit(assembler,
-         Mnemonic::StrX,
-         { operandOf(resultPointer), at(GeneralRegister::StackPointer, PointerAt) });
+    if (keepsPointer)
+        emit(assembler,
+             Mnemonic::StrX,
+             { operandOf(resultPointer), at(GeneralRegister::StackPointer, PointerAt) });
     // 1. Whether the call may be made here, changing nothing: else the generic path makes it, its
     // FunctionEntry poll and its charge in the reference's order. The host frame's stack values are only
     // checked: nothing can observe a leaf's charge, which runtime::callHostFunction() would release as soon
@@ -1687,15 +1690,17 @@ void emitHostAdapter(IAssembler& assembler,
         emit(assembler, Mnemonic::SubsX, { reg(GeneralRegister::Zero), reg(Scratch), reg(SecondValue) });
     }
     branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, generic);
-    // 2. The FunctionEntry poll's fast path: no interrupt, a step left, which it takes.
+    // 2. The FunctionEntry poll's fast path: no interrupt, and two steps left, which it takes, the HostReturn
+    // poll's too; with fewer, the generic path polls step by step. The HostReturn poll is then the flag's
+    // alone, its slow path giving the step back before PollSlow takes it.
     emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::InterruptFlag) });
     emit(assembler, Mnemonic::LdrB, { reg(Scratch), at(Scratch) });
     branch(assembler, Mnemonic::CbnzW, { reg(Scratch), label() }, generic);
     emit(assembler, Mnemonic::LdrX, { reg(SecondValue), stateAt(ExecutionStateField::StepsLeft) });
-    branch(assembler, Mnemonic::CbzX, { reg(SecondValue), label() }, generic);
     emit(assembler,
-         Mnemonic::SubImmediateX,
-         { reg(SecondValue), reg(SecondValue), immediate(1), immediate(0) });
+         Mnemonic::SubsImmediateX,
+         { reg(SecondValue), reg(SecondValue), immediate(2), immediate(0) });
+    branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, generic);
     emit(assembler, Mnemonic::StrX, { reg(SecondValue), stateAt(ExecutionStateField::StepsLeft) });
     // 3. The thunk's arguments under the host convention: thunk(callable, frame, arguments...), each number a
     // 64-bit word, each V128 a native vector (runtime::typed::NativeVector), in the convention's vector
@@ -1840,6 +1845,10 @@ void emitHostAdapter(IAssembler& assembler,
     emit(assembler,
          Mnemonic::SubImmediateX,
          { reg(HostAdapterRecord), reg(HostAdapterRecord), immediate(1), immediate(0) });
+    // Its HostReturn poll is the executor's frame's, through the store: the step taken for it given back.
+    emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::StepsLeft) });
+    emit(assembler, Mnemonic::AddImmediateX, { reg(Scratch), reg(Scratch), immediate(1), immediate(0) });
+    emit(assembler, Mnemonic::StrX, { reg(Scratch), stateAt(ExecutionStateField::StepsLeft) });
     emit(assembler,
          Mnemonic::StrX,
          { reg(InstanceContextRegister),
@@ -1878,12 +1887,6 @@ void emitHostAdapter(IAssembler& assembler,
     emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::InterruptFlag) });
     emit(assembler, Mnemonic::LdrB, { reg(Scratch), at(Scratch) });
     branch(assembler, Mnemonic::CbnzW, { reg(Scratch), label() }, slowReturn);
-    emit(assembler, Mnemonic::LdrX, { reg(SecondValue), stateAt(ExecutionStateField::StepsLeft) });
-    branch(assembler, Mnemonic::CbzX, { reg(SecondValue), label() }, slowReturn);
-    emit(assembler,
-         Mnemonic::SubImmediateX,
-         { reg(SecondValue), reg(SecondValue), immediate(1), immediate(0) });
-    emit(assembler, Mnemonic::StrX, { reg(SecondValue), stateAt(ExecutionStateField::StepsLeft) });
     assembler.bind(polled);
     readStatus();
     branch(assembler, Mnemonic::CbnzX, { reg(status), label() }, failed);
@@ -1929,6 +1932,10 @@ void emitHostAdapter(IAssembler& assembler,
     // The HostReturn poll's slow path: PollSlow, the outcome kept around it; nothing else lives here.
     assembler.bind(slowReturn);
     auto const pollFailed = assembler.label();
+    // The step the entry took for this poll, given back: PollSlow takes it, as the generic path's poll would.
+    emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::StepsLeft) });
+    emit(assembler, Mnemonic::AddImmediateX, { reg(Scratch), reg(Scratch), immediate(1), immediate(0) });
+    emit(assembler, Mnemonic::StrX, { reg(Scratch), stateAt(ExecutionStateField::StepsLeft) });
     // A V128 result waits in v0, which PollSlow may clobber: kept below the pair.
     auto const keptBytes = vector ? 2 * KeptBytes : KeptBytes;
     emit(assembler,

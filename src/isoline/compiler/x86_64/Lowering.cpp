@@ -3736,14 +3736,16 @@ void emitHostAdapter(Assembler& assembler,
     emit(Mnemonic::Mov64RI, { gpr(Gpr::Rax), immediate(cost) });
     emit(Mnemonic::Cmp64RM, { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::StackValuesLeft)) });
     assembler.jumpTo(generic, ConditionCode::Above);
-    // 2. The FunctionEntry poll's fast path: no interrupt, a step left, which it takes.
+    // 2. The FunctionEntry poll's fast path: no interrupt, and two steps left, which it takes, the HostReturn
+    // poll's too; with fewer, the generic path polls step by step. The HostReturn poll is then the flag's
+    // alone, its slow path giving the step back before PollSlow takes it.
     emit(Mnemonic::Mov64RM, { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::InterruptFlag)) });
     emit(Mnemonic::Cmp8MI, { at(Gpr::Rax), immediate(0) });
     assembler.jumpTo(generic, ConditionCode::NotEqual);
     emit(Mnemonic::Mov64RM, { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::StepsLeft)) });
-    emit(Mnemonic::Test64RR, { gpr(Gpr::Rax), gpr(Gpr::Rax) });
-    assembler.jumpTo(generic, ConditionCode::Equal);
-    emit(Mnemonic::Sub64MI8, { at(Gpr::R15, offsetOf(ExecutionStateField::StepsLeft)), immediate(1) });
+    emit(Mnemonic::Sub64RI8, { gpr(Gpr::Rax), immediate(2) });
+    assembler.jumpTo(generic, ConditionCode::Below);
+    emit(Mnemonic::Mov64MR, { at(Gpr::R15, offsetOf(ExecutionStateField::StepsLeft)), gpr(Gpr::Rax) });
     // 3. The thunk's words under the host convention: thunk(callable, frame, words...), after Microsoft x64's
     // hidden result pointer.
     struct Word
@@ -3867,6 +3869,8 @@ void emitHostAdapter(Assembler& assembler,
     emit(Mnemonic::Test64RI, { gpr(HostAdapterRecord), immediate(1) });
     assembler.jumpTo(untagged, ConditionCode::Equal);
     emit(Mnemonic::Sub64RI8, { gpr(HostAdapterRecord), immediate(1) });
+    // Its HostReturn poll is the executor's frame's, through the store: the step taken for it given back.
+    emit(Mnemonic::Add64MI8, { at(Gpr::R15, offsetOf(ExecutionStateField::StepsLeft)), immediate(1) });
     emit(Mnemonic::Mov64MR,
          { at(Gpr::R15,
               offsetOf(ExecutionStateField::TypedHostFrame)
@@ -3914,11 +3918,6 @@ void emitHostAdapter(Assembler& assembler,
          { gpr(HostAdapterRecord), at(Gpr::R15, offsetOf(ExecutionStateField::InterruptFlag)) });
     emit(Mnemonic::Cmp8MI, { at(HostAdapterRecord), immediate(0) });
     assembler.jumpTo(slowReturn, ConditionCode::NotEqual);
-    emit(Mnemonic::Mov64RM,
-         { gpr(HostAdapterRecord), at(Gpr::R15, offsetOf(ExecutionStateField::StepsLeft)) });
-    emit(Mnemonic::Test64RR, { gpr(HostAdapterRecord), gpr(HostAdapterRecord) });
-    assembler.jumpTo(slowReturn, ConditionCode::Equal);
-    emit(Mnemonic::Sub64MI8, { at(Gpr::R15, offsetOf(ExecutionStateField::StepsLeft)), immediate(1) });
     assembler.bind(polled);
     readStatus();
     emit(Mnemonic::Test64RR, { gpr(status), gpr(status) });
@@ -3964,6 +3963,8 @@ void emitHostAdapter(Assembler& assembler,
     // The HostReturn poll's slow path: PollSlow, the outcome kept around it; nothing else lives here.
     assembler.bind(slowReturn);
     auto const pollFailed = assembler.label();
+    // The step the entry took for this poll, given back: PollSlow takes it, as the generic path's poll would.
+    emit(Mnemonic::Add64MI8, { at(Gpr::R15, offsetOf(ExecutionStateField::StepsLeft)), immediate(1) });
     // A native V128 result waits in xmm0, which PollSlow may clobber: kept below the pair, 16 bytes more.
     auto const keepsVector = vector && native;
     auto const keptBytes = keepsVector ? int64_t { 32 } : int64_t { 16 };
