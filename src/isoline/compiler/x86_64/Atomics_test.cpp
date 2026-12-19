@@ -216,17 +216,17 @@ Bytes atomic(Opcode opcode)
 }
 
 /// A module of a shared memory and one function of @p type and @p body.
-ModuleBuilder sharedModule(FuncType type, Bytes body)
+ModuleBuilder sharedModule(FuncType const& type, Bytes body)
 {
-    auto builder = isoline::compiler::translation::testing::oneFunction(std::move(type), {}, std::move(body));
+    auto builder = isoline::compiler::translation::testing::oneFunction(type, {}, std::move(body));
     builder.memory(sharedMemory());
     return builder;
 }
 
 /// A module of an unshared memory and one function of @p type and @p body.
-ModuleBuilder unsharedModule(FuncType type, Bytes body)
+ModuleBuilder unsharedModule(FuncType const& type, Bytes body)
 {
-    auto builder = isoline::compiler::translation::testing::oneFunction(std::move(type), {}, std::move(body));
+    auto builder = isoline::compiler::translation::testing::oneFunction(type, {}, std::move(body));
     auto memory = sharedMemory();
     memory.sharing = Sharing::Unshared;
     builder.memory(memory);
@@ -643,9 +643,9 @@ TEST_CASE("X86Atomics.unsharedReadModifyWritesFoldInMemory")
             CHECK(selected->statistics.hitsOf(SelectionRowId::StoreReadModifyWrite) == 1);
     }
     // What keeps the load, the operation and the store apart.
-    auto const kept = [&](std::string_view name, FuncType type, Bytes body) {
+    auto const kept = [&](std::string_view name, FuncType const& type, Bytes body) {
         CAPTURE(name);
-        auto const selected = selectOf(unsharedModule(std::move(type), std::move(body)), threads());
+        auto const selected = selectOf(unsharedModule(type, std::move(body)), threads());
         INFO(joined(namesOf(*selected->function)));
         CHECK(selected->statistics.hitsOf(SelectionRowId::StoreReadModifyWrite) == 0);
         CHECK(selected->statistics.hitsOf(SelectionRowId::StoreReadModifyWriteImmediate) == 0);
