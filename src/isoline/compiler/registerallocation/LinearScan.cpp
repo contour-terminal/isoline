@@ -1264,7 +1264,9 @@ namespace
                  head = _layout.parentLoopHead(head))
             {
                 auto const entry = _layout.start(head);
-                if (entry < child.from || entry >= cut)
+                if (entry == cut)
+                    continue;
+                if (entry < child.from || entry > cut)
                     break;
                 auto const first = std::ranges::lower_bound(uses, entry, {}, &UseSite::position);
                 if (first != uses.end() && first->position < cut)
@@ -1430,7 +1432,13 @@ namespace
             auto const need = _layout.splitAfter(use);
             if (bestFree >= need)
             {
-                auto const rest = split(child, _layout.splitBefore(bestFree));
+                // Free past the use, up to bestFree: keep it to there, or rather up to the entry of the outermost
+                // loop the child enters at that point and touches nowhere in from its header up to it. The rest,
+                // placed from the cut, then competes for a register at the loop's entry, not in its body where it
+                // has no use (#42: a value carried through seqhash's inner loops, cut at the poll in the loop's
+                // latch, took a register there for a few positions, two moves in every iteration).
+                auto const at = loopEntryCut(child, _layout.splitBefore(bestFree));
+                auto const rest = split(child, at > position ? at : _layout.splitBefore(bestFree));
                 assign(child, *best);
                 enqueue(rest);
                 return {};

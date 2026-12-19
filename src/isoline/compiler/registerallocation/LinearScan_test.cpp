@@ -57,6 +57,7 @@ using isoline::compiler::machine::FrameLayout;
 using isoline::compiler::machine::FrameRule;
 using isoline::compiler::machine::Hotness;
 using isoline::compiler::machine::Immediate;
+using isoline::compiler::machine::Location;
 using isoline::compiler::machine::LocationKind;
 using isoline::compiler::machine::MachineFunction;
 using isoline::compiler::machine::MachineOperand;
@@ -3424,4 +3425,135 @@ TEST_CASE("LinearScan.eachChildMeetsItsOwnSubsetUses")
         target);
     CHECK(nameOf(allocation.after, first, 0).number == 0);
     CHECK(nameOf(allocation.after, second, 0).number == 0);
+}
+
+TEST_CASE("LinearScan.aValueALoopDoesNotTouchIsSplitAtTheLoopsEntry")
+{
+    // A value carried through a loop it neither reads nor writes, with every other register held throughout
+    // and the one left free only up to a fixed use in the loop's body (a Divide's g0). It is free past the
+    // value's first use, so the value keeps it up to a split; that split is the loop's entry, not the gap
+    // before the Divide, where the rest would take a register in the body only to lose it again: a load and
+    // a store in every iteration (seqhash's inner loops did, once shlx freed rcx, #42). No move in the loop
+    // touches a slot.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto const target = X64FakeTarget {};
+    auto const held = static_cast<uint32_t>(target.allocatable(RegisterClass::General).size()) - 1;
+    auto const allocation = allocateAndCheck(
+        [&](Builder& b) {
+            auto& f = b.function();
+            auto const entry = f.createBlock(Hotness::Normal);
+            auto const header = f.createBlock(Hotness::Normal);
+            auto const body = f.createBlock(Hotness::Normal);
+            auto const exit = f.createBlock(Hotness::Normal);
+            auto live = std::vector<VirtualRegister> {};
+            for (auto const index: std::views::iota(uint32_t { 0 }, held))
+            {
+                live.push_back(b.general());
+                b.constant(entry, live.back(), index);
+            }
+            auto const carried = b.general();
+            b.constant(entry, carried, 42);
+            b.store(entry, carried);
+            auto const initial = b.general();
+            b.constant(entry, initial, 10);
+            b.jumpWith(entry, header, std::vector<VirtualRegister> { initial });
+            auto const counter = b.general();
+            f.setParameters(header, std::vector<VirtualRegister> { counter });
+            b.branch(header, counter, body, exit);
+            auto const quotient = b.general();
+            b.append(body, FakeOpcode::Divide, { def(f, quotient), use(f, counter), use(f, live.front()) });
+            b.jumpWith(body, header, std::vector<VirtualRegister> { quotient });
+            live.insert(live.begin(), carried);
+            b.ret(exit, b.sum(exit, live));
+        },
+        memory,
+        target);
+    auto const& after = allocation.after;
+    auto slotMoves = std::size_t { 0 };
+    for (auto const block: { BlockId { 1 }, BlockId { 2 } })
+        for (auto const instruction: after.instructions(block))
+            for (auto const& move: after.movesBefore(instruction))
+                if (move.from.kind == LocationKind::Slot || move.to.kind == LocationKind::Slot)
+                    ++slotMoves;
+    CHECK(slotMoves == 0);
+}
+
+TEST_CASE("LinearScan.aValueEvictedAtAnInnerLoopsEntryLeavesAtTheOuterLoopsEntry")
+{
+    // A value carried through an outer loop and the inner loop in it, touched by neither: its register is
+    // free from the outer loop's entry, where it takes one, until the inner loop's header, whose second
+    // parameter evicts it (it is the value read last). The eviction's cut is the inner loop's entry, which
+    // is also its own header's start; from there it goes on to the outer loop's entry, the value's own start,
+    // so the value holds no register in the outer loop at all. Cut at the inner loop's entry instead, it was
+    // stored before that loop and reloaded after it in every outer iteration (seqhash's pass loop, #42): no
+    // move in the loops touches the value's slot.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto const target = X64FakeTarget {};
+    auto const held = static_cast<uint32_t>(target.allocatable(RegisterClass::General).size()) - 2;
+    auto last = uint32_t { 0 };
+    auto const allocation = allocateAndCheck(
+        [&](Builder& b) {
+            auto& f = b.function();
+            auto const entry = f.createBlock(Hotness::Normal);
+            auto const outerHeader = f.createBlock(Hotness::Normal);
+            auto const innerEntry = f.createBlock(Hotness::Normal);
+            auto const innerHeader = f.createBlock(Hotness::Normal);
+            auto const innerBody = f.createBlock(Hotness::Normal);
+            auto const outerLatch = f.createBlock(Hotness::Normal);
+            auto const exit = f.createBlock(Hotness::Normal);
+            auto live = std::vector<VirtualRegister> {};
+            for (auto const index: std::views::iota(uint32_t { 0 }, held))
+            {
+                live.push_back(b.general());
+                b.constant(entry, live.back(), index);
+            }
+            // Read before the outer loop: its register is free from the loop's entry on.
+            auto const brief = b.general();
+            b.constant(entry, brief, 5);
+            auto const carried = b.general();
+            b.constant(entry, carried, 42);
+            b.store(entry, carried);
+            b.store(entry, brief);
+            b.jump(entry, outerHeader);
+            auto const more = b.general();
+            b.load(outerHeader, more);
+            b.branch(outerHeader, more, innerEntry, exit);
+            auto const initial = b.general();
+            auto const accumulatorInitial = b.general();
+            b.constant(innerEntry, initial, 10);
+            b.constant(innerEntry, accumulatorInitial, 0);
+            b.jumpWith(innerEntry, innerHeader, std::vector<VirtualRegister> { initial, accumulatorInitial });
+            auto const counter = b.general();
+            auto const accumulator = b.general();
+            f.setParameters(innerHeader, std::vector<VirtualRegister> { counter, accumulator });
+            b.branch(innerHeader, counter, innerBody, outerLatch);
+            auto const quotient = b.general();
+            b.append(
+                innerBody, FakeOpcode::Divide, { def(f, quotient), use(f, counter), use(f, live.front()) });
+            auto const accumulated = b.general();
+            b.add(innerBody, accumulated, accumulator, live.front());
+            b.jumpWith(innerBody, innerHeader, std::vector<VirtualRegister> { quotient, accumulated });
+            b.store(outerLatch, accumulator);
+            b.jump(outerLatch, outerHeader);
+            auto const total = b.general();
+            last = b.add(exit, total, b.sum(exit, live), carried);
+            b.ret(exit, total);
+        },
+        memory,
+        target);
+    auto const& after = allocation.after;
+    // The value's slot: the one it is reloaded from for its read after the loops.
+    auto const read = nameOf(after, last, 2).physicalRegister();
+    auto const reload = std::ranges::find_if(after.movesBefore(last), [&](Move const& move) {
+        return move.from.kind == LocationKind::Slot && move.to == Location::of(read);
+    });
+    REQUIRE(reload != after.movesBefore(last).end());
+    auto const slot = reload->from;
+    auto touches = std::size_t { 0 };
+    for (auto const block: std::views::iota(uint32_t { 1 }, uint32_t { 6 }))
+        for (auto const instruction: after.instructions(BlockId { block }))
+            for (auto const& move: after.movesBefore(instruction))
+                if (move.from == slot || move.to == slot)
+                    ++touches;
+    CHECK(touches == 0);
 }
