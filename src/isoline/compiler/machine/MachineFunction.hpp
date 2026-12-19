@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory_resource>
+#include <optional>
 #include <span>
 #include <utility>
 #include <variant>
@@ -311,6 +312,10 @@ enum class LocationKind : uint8_t
     None,     ///< No place: a value the register allocator has not placed.
     Register, ///< A physical register.
     Slot,     ///< A stack slot of the frame: 8 bytes, or a vector's 16 (Location::width).
+    /// An integer constant, emitted again wherever it is read (MachineFunction::registerConstants()): a
+    /// spilled value an instruction set to a constant, which the register allocator gives no slot. Only ever
+    /// a move's source.
+    Constant,
 };
 
 /// Where a value lives at a point of an allocated function: a physical register, or a stack slot named by its
@@ -321,7 +326,9 @@ struct Location
 {
     LocationKind kind = LocationKind::None;               ///< Which kind of place.
     RegisterClass registerClass = RegisterClass::General; ///< The class of the value it holds.
-    uint32_t index = 0;                  ///< The register's number in its class, or the slot's byte offset.
+    /// The register's number in its class, the slot's byte offset, or the constant's index in
+    /// MachineFunction::registerConstants().
+    uint32_t index = 0;
     ValueWidth width = ValueWidth::Word; ///< How wide the value it holds is.
 
     /// The location of @p reg, holding a value of @p width.
@@ -342,6 +349,16 @@ struct Location
         return Location {
             .kind = LocationKind::Slot, .registerClass = registerClass, .index = offset, .width = width
         };
+    }
+
+    /// The integer constant registerConstants()[@p index] of a General value of @p width.
+    [[nodiscard]] static constexpr Location constant(uint32_t index,
+                                                     ValueWidth width = ValueWidth::Word) noexcept
+    {
+        return Location { .kind = LocationKind::Constant,
+                          .registerClass = RegisterClass::General,
+                          .index = index,
+                          .width = width };
     }
 
     /// The physical register it names (kind Register).
@@ -415,6 +432,9 @@ struct MachineSafepoint
 
 /// No root cell: a virtual register that is no safepoint's root, or one not allocated yet.
 inline constexpr auto NoRootCell = std::numeric_limits<uint32_t>::max();
+
+/// No constant noted for a register (MachineFunction::registerConstantOf()).
+inline constexpr auto NoRegisterConstant = std::numeric_limits<uint32_t>::max();
 
 /// What a function's frame came to, as the register allocator decides it and the encoder lays it out. From
 /// the bottom (the stack pointer every call leaves from) up: the outgoing area (every call's stack arguments,
@@ -592,6 +612,19 @@ class MachineFunction
     /// The constant pool, by slot.
     [[nodiscard]] std::span<uint64_t const> constants() const noexcept { return _constants; }
 
+    /// Notes that the instruction defining @p reg, a General register, sets all 64 bits of it to @p bits, so
+    /// that the register allocator may emit the constant again where the value would be reloaded, rather
+    /// than spill it (LocationKind::Constant). The note holds only where that instruction is the register's
+    /// one definition, which the allocator checks.
+    void noteRegisterConstant(VirtualRegister reg, uint64_t bits);
+
+    /// The index in registerConstants() of the constant @p reg was noted to hold; none for a register
+    /// without a note.
+    [[nodiscard]] std::optional<uint32_t> registerConstantOf(VirtualRegister reg) const noexcept;
+
+    /// The constants noted for registers (noteRegisterConstant()), by index: what a Constant location names.
+    [[nodiscard]] std::span<uint64_t const> registerConstants() const noexcept { return _registerConstants; }
+
     /// Adds @p constant to the function's V128 constants, once: a constant added before keeps its slot.
     /// @return The operand that names its slot, of ConstantPool::Module: a rip-relative memory operand of the
     ///         constant's entry in the module's VectorConstantPool.
@@ -677,6 +710,10 @@ class MachineFunction
     std::pmr::vector<VirtualRegister> _registers; ///< Block parameters and edge arguments.
     std::pmr::vector<MachineEdge> _edges;
     std::pmr::vector<uint64_t> _constants;
+    std::pmr::vector<uint64_t> _registerConstants; ///< registerConstants().
+    /// Per virtual register, its index in _registerConstants or NoRegisterConstant; only as long as the last
+    /// register noted.
+    std::pmr::vector<uint32_t> _registerConstantOf;
     std::pmr::vector<VectorConstant> _vectorConstants;
     std::pmr::vector<CallSite> _callSites;
     std::pmr::vector<PoolRange> _movesBefore; ///< Per instruction, its moves; empty until the allocator ran.

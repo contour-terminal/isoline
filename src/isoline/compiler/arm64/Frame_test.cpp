@@ -3054,3 +3054,31 @@ TEST_CASE("Arm64Lowering.dispatchSequencesAreGolden")
         CHECK(names == golden.names);
     }
 }
+
+TEST_CASE("Arm64Lowering.constantMovesEmitTheirConstant")
+{
+    // A spilled constant the allocator emits again (LocationKind::Constant): into a register as
+    // expandConstant() synthesizes it, a 32-bit one through its w form (zero-extending, as the selector's
+    // MoveConstant wrote it); into a slot through x17, then stored, as a slot-to-slot move's word travels.
+    using isoline::compiler::machine::Location;
+    using isoline::compiler::machine::PhysicalRegister;
+    using isoline::compiler::machine::RegisterClass;
+    auto arena = std::pmr::monotonic_buffer_resource {};
+    auto buffer = isoline::compiler::machine::CodeBuffer { arena };
+    auto assembler = isoline::compiler::arm64::BufferAssembler { buffer, {}, arena };
+    auto const x3 = Location::of(PhysicalRegister { .registerClass = RegisterClass::General, .number = 3 });
+    isoline::compiler::arm64::expandConstantMove(assembler, 0x1234, x3, arena);
+    isoline::compiler::arm64::expandConstantMove(
+        assembler, 0x5678, Location::slot(RegisterClass::General, 24), arena);
+    auto const code = disassembled(std::as_bytes(buffer.bytes()));
+    CHECK(code.rows
+          == std::vector<std::optional<Mnemonic>> { Mnemonic::MovzW, Mnemonic::MovzW, Mnemonic::StrX });
+    REQUIRE(code.words.size() == 3);
+    CHECK(registerAt(code.words[0], 0) == 3);
+    CHECK(((code.words[0] >> 5) & 0xFFFF) == 0x1234);
+    CHECK(registerAt(code.words[1], 0) == 17);
+    CHECK(((code.words[1] >> 5) & 0xFFFF) == 0x5678);
+    CHECK(registerAt(code.words[2], 0) == 17);
+    CHECK(registerAt(code.words[2], 5) == 31);        // sp
+    CHECK(((code.words[2] >> 10) & 0xFFF) * 8 == 24); // the scaled 12-bit offset
+}

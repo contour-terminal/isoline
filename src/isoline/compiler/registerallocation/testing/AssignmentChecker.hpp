@@ -206,7 +206,8 @@ namespace detail
             _localStamp(before.virtualRegisterCount(), NoValue, &memory),
             _physicalLocal(RegisterPlaces, NoValue, &memory),
             _physicalStamp(RegisterPlaces, NoValue, &memory),
-            _vectorValues(&memory)
+            _vectorValues(&memory),
+            _constantValues(before.registerConstants().size(), NoValue, &memory)
         {
             // Value ids: the registers' entry values first, then each block's parameters and each written
             // operand, in block and instruction order.
@@ -237,6 +238,11 @@ namespace detail
                             next += clobberCount(*clobber);
                 }
             }
+            // A constant a move emits again (LocationKind::Constant) is the value of the one definition of
+            // the register it was noted for.
+            for (auto const reg: std::views::iota(uint32_t { 0 }, before.virtualRegisterCount()))
+                if (auto const constant = before.registerConstantOf(machine::VirtualRegister { reg }))
+                    _constantValues[*constant] = _outValue[reg];
         }
 
         [[nodiscard]] std::expected<void, AssignmentFault> run()
@@ -405,6 +411,15 @@ namespace detail
             {
                 for (auto const& move: _after.movesBefore(instruction))
                 {
+                    if (move.from.kind == machine::LocationKind::Constant)
+                    {
+                        auto const to = placeOf(move.to);
+                        if (to == NoValue || move.from.index >= _constantValues.size()
+                            || _constantValues[move.from.index] == NoValue)
+                            return fault(AssignmentFaultKind::BadPlace, instruction);
+                        state.set(to, _constantValues[move.from.index]);
+                        continue;
+                    }
                     auto const from = placeOf(move.from);
                     auto const to = placeOf(move.to);
                     if (from == NoValue || to == NoValue)
@@ -618,6 +633,9 @@ namespace detail
         std::pmr::vector<uint32_t> _physicalStamp; ///< Per register place, the transfer _physicalLocal is of.
         /// Per value id, the width of the virtual register it defines (Word past its end).
         std::pmr::vector<machine::ValueWidth> _vectorValues;
+        /// Per constant of the function (MachineFunction::registerConstants()), the value of the register it
+        /// was noted for.
+        std::pmr::vector<uint32_t> _constantValues;
 
         /// Records that value @p value is of @p width.
         void markWidth(uint32_t value, machine::ValueWidth width)

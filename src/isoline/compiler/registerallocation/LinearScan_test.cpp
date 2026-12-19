@@ -3425,3 +3425,72 @@ TEST_CASE("LinearScan.eachChildMeetsItsOwnSubsetUses")
     CHECK(nameOf(allocation.after, first, 0).number == 0);
     CHECK(nameOf(allocation.after, second, 0).number == 0);
 }
+
+TEST_CASE("LinearScan.spilledConstantsAreEmittedAgainNotStored")
+{
+    // A loop defines a constant at its top that is read only past its exit, and calls, which clobber every
+    // register: the constant is spilled across the call. Noted as a constant (noteRegisterConstant()), it
+    // takes no slot: nothing in the loop stores it, and the exit's edge emits it again (a Constant move), as
+    // shootout-base64's decoder's ret = 0 was stored on every iteration (#42). Unnoted, or rewritten by a
+    // second definition, it is stored in the loop as before. The checker sees the value arrive at the exit.
+    enum class Note : uint8_t
+    {
+        None,      ///< No note: an ordinary spill.
+        Noted,     ///< Noted, defined once.
+        Rewritten, ///< Noted, then rewritten in place by a tied add.
+    };
+    struct Row
+    {
+        std::string_view name;
+        Note note;
+        std::ptrdiff_t loopStores;
+        std::ptrdiff_t constantMoves;
+    };
+    auto const rows = std::to_array<Row>({
+        { "unnoted", Note::None, 1, 0 },
+        { "noted", Note::Noted, 0, 1 },
+        { "rewritten", Note::Rewritten, 1, 0 },
+    });
+    for (auto const& row: rows)
+    {
+        INFO(row.name);
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto const allocation = allocateAndCheck(
+            [&](Builder& b) {
+                auto& f = b.function();
+                auto const entry = f.createBlock(Hotness::Normal);
+                auto const header = f.createBlock(Hotness::Normal);
+                auto const latch = f.createBlock(Hotness::Normal);
+                auto const exit = f.createBlock(Hotness::Normal);
+                b.jump(entry, header);
+                auto const zero = b.general();
+                b.constant(header, zero, 0);
+                if (row.note != Note::None)
+                    f.noteRegisterConstant(zero, 0);
+                if (row.note == Note::Rewritten)
+                    b.append(header, FakeOpcode::AddTied, { useDef(f, zero), use(f, zero) });
+                b.call(header);
+                auto const condition = b.general();
+                b.load(header, condition);
+                b.branch(header, condition, latch, exit);
+                b.jump(latch, header);
+                b.ret(exit, zero);
+            },
+            memory);
+        auto const& after = allocation.after;
+        auto const movesOf = [&](BlockId block) {
+            auto moves = std::vector<Move> {};
+            for (auto const instruction: after.instructions(block))
+                for (auto const& move: after.movesBefore(instruction))
+                    moves.push_back(move);
+            return moves;
+        };
+        auto const loop = movesOf(BlockId { 1 });
+        CHECK(std::ranges::count_if(loop, [](Move const& move) { return move.to.kind == LocationKind::Slot; })
+              == row.loopStores);
+        auto const exit = movesOf(BlockId { 3 });
+        CHECK(std::ranges::count_if(exit,
+                                    [](Move const& move) { return move.from.kind == LocationKind::Constant; })
+              == row.constantMoves);
+    }
+}
