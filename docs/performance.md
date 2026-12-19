@@ -397,6 +397,48 @@ interleaved rounds after two warm-ups): compile time unchanged, a median of 1'01
 (`f7dca180` and the merge `dfcfae0b`; the fastest runs 1'009.3 and 1'005.6 ms, +0.4 %); its object 0.67 % larger,
 4'834'547 bytes against 4'802'542, with every byte of the code before it master's.
 
+### Typed host functions (issue #416, 2026-12-19): every row beats Wasmtime, by time and by instructions
+
+A guest's call of a host function made with `makeTypedHostFunction()` ([typed-host-functions.md](design/typed-host-functions.md))
+against Wasmtime 50.0.3's `wasmtime_func_new_unchecked()` host function of the same signature, epoch interruption on:
+`typed` is `(i32) -> i32`, `context` the same signature taking a `HostContext&`, the others leaves of
+`GuestShapesText`'s signatures (`benchmarks/CallGuest.hpp`). `generic` is the same call of a `makeHostFunction()`,
+and `floor` a C++ call through a function pointer. Below 1.00 Isoline is ahead.
+
+By time, `benchmark.py guest-calls` on the M1 Max at `710bf9b9` (15 rounds of each series, 5M calls a process
+after a warm-up, every A/A spread at most 1.1 %):
+
+| row | Isoline | Wasmtime | ratio |
+|---|---:|---:|---:|
+| typed | 2.97 ns | 3.96 ns | 0.749 |
+| none | 2.98 ns | 3.63 ns | 0.821 |
+| mixed | 3.63 ns | 3.96 ns | 0.916 |
+| swap | 3.31 ns | 3.96 ns | 0.835 |
+| vector | 3.97 ns | 6.93 ns | 0.572 |
+| context | 30.67 ns | 50.07 ns | 0.613 |
+| generic | 45.07 ns | | |
+| floor | 0.99 ns | | |
+
+By instructions, callgrind as for #385 above (the count at 1.2 n calls, a tenth of them the warm-up, less the count
+at 0.2 n, over n), at `fc5d0dd3`; what followed it moved code, not instructions:
+
+| row | x86-64 Isoline | x86-64 Wasmtime | ratio | arm64 Isoline | arm64 Wasmtime | ratio |
+|---|---:|---:|---:|---:|---:|---:|
+| typed | 64.0 | 83.1 | 0.77 | 59.0 | 69.9 | 0.84 |
+| none | 61.0 | 68.9 | 0.89 | 54.0 | 66.5 | 0.81 |
+| mixed | 91.1 | 96.8 | 0.94 | 79.0 | 84.1 | 0.94 |
+| swap | 76.0 | 83.7 | 0.91 | 70.0 | 81.5 | 0.86 |
+| vector | 67.0 | 84.7 | 0.79 | 58.0 | 75.2 | 0.77 |
+| context | 640.0 | 795.2 | 0.80 | 601.0 | 712.0 | 0.84 |
+
+Wasmtime's counts move by a few instructions between runs (its `typed` row was 73.6 and 69.9 on arm64, 75.1 and 83.1
+on x86-64); Isoline's do not. The x86-64 wall clock waits on the reference machine.
+
+What the adapters cost a module, on `tests/guests/quickjs/quickjs.wasm` (`isoline aot`, Release, the M1 Max, 21
+interleaved rounds after two warm-ups): compile time unchanged, a median of 1'018.0 ms against 1'019.3 before; its
+object 0.78 % larger, 4'880'991 bytes against 4'843'292: one adapter per signature a host-call path reaches, and at
+each such path the record's load, its branch and the adapter's call.
+
 ### Guard pages (2026-12-02, counts 2026-12-03): both blocking bars met by instructions; no timed verdict yet
 
 Measured at P7's head `4d00882c` plus the harness commit, 2026-12-02 12:14-13:16, on a loaded machine (other
