@@ -323,7 +323,8 @@ struct Divergence
 struct InterruptionPlan
 {
     /// The poll of the interrupted call, counted from 1, at which the store's interrupt is raised; none (no
-    /// interrupted call) by default.
+    /// interrupted call) by default. A collection's polls (PollSite::Collection) are not counted: how many a
+    /// call takes depends on the collector.
     std::optional<uint64_t> interruptAtPoll;
     /// Which exported function the interrupted call calls: this, modulo the function exports, in export
     /// order.

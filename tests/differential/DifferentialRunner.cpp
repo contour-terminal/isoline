@@ -167,7 +167,9 @@ namespace
     };
 
     /// Counts the polls of each call, and raises the store's interrupt at the planned poll of the planned
-    /// call.
+    /// call, counting the polls of a collection's work (PollSite::Collection) apart: how many a call takes
+    /// depends on the collector (the stress lane's collects at every safepoint), so the interrupt lands at
+    /// the same point of the call on either collector.
     class CallObserver final: public runtime::IPollObserver
     {
       public:
@@ -198,6 +200,8 @@ namespace
         void onPoll(runtime::PollSite site) noexcept override
         {
             ++_polls[std::to_underlying(site)];
+            if (site == runtime::PollSite::Collection)
+                return;
             ++_pollsOfCall;
             if (_kind == CallKind::Interrupted && _plan.interruptAtPoll == _pollsOfCall && _interrupter)
                 _interrupter->interrupt();
