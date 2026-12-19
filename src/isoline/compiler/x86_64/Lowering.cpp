@@ -128,8 +128,8 @@ namespace
     }
 
     /// @p a with its high half zero, to be read only: @p a itself when the block last wrote it with a 32-bit
-    /// form (Writer::highHalfOf()), else the block's zero-extending copy of it (Writer::zeroExtensionOf()),
-    /// made here the first time.
+    /// form, or the row of the value it holds did in any block (Writer::highHalfOf()), else the block's
+    /// zero-extending copy of it (Writer::zeroExtensionOf()), made here the first time.
     VirtualRegister zeroExtended(Writer const& writer, VirtualRegister a)
     {
         if (writer.highHalfOf(a) == HighHalf::Zero)
@@ -366,7 +366,12 @@ void Writer::noteWrites(std::span<MachineOperand const> operands, std::span<Oper
             continue;
         auto const index = static_cast<std::size_t>(position);
         auto const zeroExtends = index < slots.size() && slots[index].kind == OperandKind::General32;
-        _highHalves.wrote(reg->name.virtualRegister(), zeroExtends ? HighHalf::Zero : HighHalf::Unknown);
+        auto const written = reg->name.virtualRegister();
+        _highHalves.wrote(written, zeroExtends ? HighHalf::Zero : HighHalf::Unknown);
+        // A value's register is written by its defining row alone; should another write it whole, it no
+        // longer holds what zeroThroughout() recorded.
+        if (auto const at = std::to_underlying(written); !zeroExtends && at < _zeroThroughout.size())
+            _zeroThroughout[at] = HighHalf::Unknown;
     }
 }
 

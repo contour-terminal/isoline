@@ -416,7 +416,7 @@ class Writer
   public:
     /// A writer appending to @p block of @p function.
     Writer(machine::MachineFunction& function, machine::BlockId block) noexcept:
-        _function { &function }, _block { block }
+        _function { &function }, _block { block }, _zeroThroughout { &function.memory() }
     {
     }
 
@@ -533,10 +533,24 @@ class Writer
     [[nodiscard]] machine::ClobberScope callClobbers() const noexcept { return _callClobbers; }
 
     /// What @p reg's high half holds after the instructions written to the block so far: Zero when the last
-    /// of them that wrote it was a 32-bit form (RecentZeroExtensions).
+    /// of them that wrote it was a 32-bit form (RecentZeroExtensions), or when it is a value's register its
+    /// defining row wrote with 32-bit forms alone, in whatever block (zeroThroughout()).
     [[nodiscard]] HighHalf highHalfOf(machine::VirtualRegister reg) const noexcept
     {
+        auto const index = std::to_underlying(reg);
+        if (index < _zeroThroughout.size() && _zeroThroughout[index] == HighHalf::Zero)
+            return HighHalf::Zero;
         return _highHalves.highHalfOf(reg);
+    }
+
+    /// Records that @p reg, the register of an I32 value its defining row wrote with 32-bit forms alone,
+    /// holds its high half zero in every block: no other row writes a value's register (#42).
+    void zeroThroughout(machine::VirtualRegister reg) const
+    {
+        auto const index = std::to_underlying(reg);
+        if (index >= _zeroThroughout.size())
+            _zeroThroughout.resize(index + 1, HighHalf::Unknown);
+        _zeroThroughout[index] = HighHalf::Zero;
     }
 
     /// The block's zero-extending copy of @p reg, while neither was written since (RecentZeroExtensions).
@@ -581,6 +595,8 @@ class Writer
     mutable std::size_t _nextBoundLess = 0; ///< That ring's next slot.
     /// What the block's writes so far left in each register's high half: a record, hence mutable.
     mutable RecentZeroExtensions _highHalves {};
+    /// Per virtual register, Zero where zeroThroughout() recorded it (the block's own knowledge aside).
+    mutable std::pmr::vector<HighHalf> _zeroThroughout;
 };
 
 /// What the call and poll sequences need of the target beyond the function: its conventions, and the Float
