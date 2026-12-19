@@ -1320,9 +1320,9 @@ set_tests_properties(cli-usage PROPERTIES LABELS unit
 # its value, ToolFailure).
 add_test(NAME cli-usage-exit COMMAND isoline)
 set_tests_properties(cli-usage-exit PROPERTIES LABELS unit WILL_FAIL TRUE)
-# `isoline --help` ends with the exit statuses: README.md's table, row for row and in its order, which
-# Verbs.readmeListsEveryRefusal holds to the Refusals table.
-file(STRINGS "${PROJECT_SOURCE_DIR}/README.md" isolineExitRows REGEX "^\\| [0-9]+ \\| .* \\|$")
+# `isoline --help` ends with the exit statuses: docs/cli.md's table, row for row and in its order, which
+# Verbs.documentationListsEveryRefusal holds to the Refusals table.
+file(STRINGS "${PROJECT_SOURCE_DIR}/docs/cli.md" isolineExitRows REGEX "^\\| [0-9]+ \\| .* \\|$")
 set(isolineExitPattern "Exit status:")
 foreach(isolineExitRow IN LISTS isolineExitRows)
     string(REGEX REPLACE "^\\| ([0-9]+) \\| (.*) \\|$" "\\1" isolineExitCode "${isolineExitRow}")

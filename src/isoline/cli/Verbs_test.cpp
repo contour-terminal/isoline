@@ -537,16 +537,17 @@ TEST_CASE("Verbs.loadFailure")
                              .reason = isoline::api::PrecompiledRefusal::WrongBuild } })));
 }
 
-TEST_CASE("Verbs.readmeListsEveryRefusal")
+TEST_CASE("Verbs.documentationListsEveryRefusal")
 {
-    // README.md's exit status table is Refusals, row for row.
-    auto const text = core::readFileAsString(std::filesystem::path { ISOLINE_SOURCE_DIR } / "README.md");
+    // docs/cli.md's exit status table is Refusals, row for row.
+    auto const text =
+        core::readFileAsString(std::filesystem::path { ISOLINE_SOURCE_DIR } / "docs" / "cli.md");
     REQUIRE_FALSE(text.empty());
     auto table =
         std::format("| Status | Refusal |\n| --- | --- |\n| 0 | {} |\n", isoline::cli::SuccessMeaning);
     for (auto const& row: Refusals)
         table += std::format("| {} | {} |\n", static_cast<int>(row.exitCode), row.meaning);
-    CHECK(text.contains(table + "\n"));
+    CHECK(text.contains(table + "<!-- /generated:exit-codes -->\n"));
 }
 
 TEST_CASE("Verbs.threadsInstructionsCompile")

@@ -185,7 +185,7 @@ The plan's `docs_only` output says so, and then:
 
 Three things keep a documentation change on the build:
 - **A document a test reads.** Some documents are read by a compiled test, a script the suite runs, or the
-  configure: the README's example and exit codes, `docs/embedding.md`'s limits, `docs/cache.md` and more. A
+  configure: the README's example, `docs/cli.md`'s exit codes, `docs/embedding.md`'s limits, `docs/cache.md` and more. A
   change to one of these (`DOCS_READ_BY_TESTS`) is checked by the build alone, so it is never docs-only. The
   list is kept honest by a selftest: `ci-plan_test.py` scans the sources for every document they name outside a
   comment or a docstring, and fails until the document is listed there or in `DOCS_NAMED_NOT_READ`.
