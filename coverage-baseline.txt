@@ -1540,7 +1540,10 @@ src/isoline/compiler/optimization/TrivialParameters.cpp   100.00 100.00
 # lines are the abandonable-destroyed and allocator-invariant exclusions, the latter marking the exception-edge,
 # parameter-block and root-store invariants that exception handling added; its untaken branches are those invariants'
 # conditions, and a loop depth of a value with no range.
-src/isoline/compiler/registerallocation/LinearScan.cpp    99.23 92.95
+# registerallocation/LinearScan.cpp lowered from 99.23/92.95 (#42: #417's slot-to-slot carrier, #420's blocked loop
+# partners): their new lines no function reaches are the general-is-word and allocator-invariant exclusions, and their
+# untaken branches those refusals' conditions.
+src/isoline/compiler/registerallocation/LinearScan.cpp    99.19 92.92
 src/isoline/compiler/registerallocation/LinearScan.hpp    100.00 -
 # registerallocation/ParallelMoves.cpp's branches lowered from 82.89 (P5 coverage, the cycle break's widest-of loop
 # deleted): its covered branches left with it, and the reader search that replaced it finds the saved place's pending
@@ -1579,7 +1582,9 @@ src/isoline/compiler/x86_64/EncodingSamples.hpp           100.00 -
 src/isoline/compiler/x86_64/InstructionText.cpp           98.41 95.95
 src/isoline/compiler/x86_64/Instructions.hpp              100.00 98.48
 # x86_64/Lowering.cpp's branches lowered from 91.00 (P21b, the inline copy and fill): CopyMemoryTable fixes a copy's transfer per pseudo-instruction and the host's tier decides only the backward copy's kernel, FillMemoryTable's invariant, and a masked fill of a value that is not a constant.
-src/isoline/compiler/x86_64/Lowering.cpp                  99.70 90.92
+# x86_64/Lowering.cpp's lines lowered from 99.70 (#42's per-value upper halves, #419; #422's native vector results):
+# the value-written-once and vector-result-in-xmm0 exclusions.
+src/isoline/compiler/x86_64/Lowering.cpp                  99.69 90.92
 src/isoline/compiler/x86_64/Lowering.hpp                  100.00 100.00
 src/isoline/compiler/x86_64/LoweringAtomics.cpp           100.00 80.85
 src/isoline/compiler/x86_64/LoweringVector.cpp            100.00 96.22
