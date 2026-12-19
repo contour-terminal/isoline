@@ -551,8 +551,8 @@ that holds a GC instruction in a function body, as a proposal its row leaves unr
 (`ValidationErrorCode::UnsupportedProposal` naming garbage collection, `validate::UnrunnableProposals`). Both
 interpreters execute GC now, the reference interpreter since P20 Task 12 and the fast one since Task 16, and
 every command of the suite runs on them, under the copying collector and again under the stress collector
-(`spec.reference-stress.*` on the reference interpreter), which collects and moves every object at every
-safepoint. The compiled engine refuses such a module until P20b, and its commands
+(`spec.reference-stress.*`, and `spec.interpreter-stress.<dispatch>.*` on every dispatch), which collects and
+moves every object at every safepoint. The compiled engine refuses such a module until P20b, and its commands
 skip as deferred instead. A GC instruction in a constant expression the runtime evaluates, allocating in the
 store's GC heap. The runner reported such a module as
 pending, and every command that uses it: an action on it, its registration, an instance of its

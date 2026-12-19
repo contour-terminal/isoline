@@ -117,9 +117,10 @@ set(specGuardWithheldStatus 4)
 ## (compiled-skips.txt), in either bounds mode. A source with a count in specSeeds_<source> runs each script
 ## that starts threads again under that many seeds (isoline_spec_runner --seeds).
 ## The reference interpreter also runs every file under the stress collector, as spec.reference-stress.<source>.<path>
-## (label spec).
-## @param engine reference, reference-stress, interpreter, compiled, compiled-guard, compiled-object or
-##               compiled-object-guard.
+## (label spec), and the interpreter on every dispatch, as spec.interpreter-stress.<dispatch>.<source>.<path> (labels
+## spec and interpreter).
+## @param engine reference, reference-stress, interpreter, interpreter-stress, compiled, compiled-guard,
+##               compiled-object or compiled-object-guard.
 ## @param variant The interpreter's dispatch (switch, threaded or tailcall), the compiled engine's mode
 ##                (production or deterministic), the guard-page run's <layout>.<mode> (specGuardLayouts);
 ##                empty for the reference.
@@ -149,6 +150,13 @@ function(isoline_add_spec_test engine variant source path skips pending)
         set(testName "spec.${engine}.${variant}.${testName}")
         set(engineArguments --engine ${engine} --dispatch ${variant})
         set(labels spec ${engine})
+    elseif(engine STREQUAL "interpreter-stress")
+        # The whole suite under the stress collector on every dispatch (P20 Task 17), as the reference's: a root
+        # the interpreter fails to report, or a heap window or display index it fails to read again after a
+        # safepoint, reads poison.
+        set(testName "spec.${engine}.${variant}.${testName}")
+        set(engineArguments --engine interpreter --dispatch ${variant} --collector stress)
+        set(labels spec interpreter)
     elseif(engine STREQUAL "compiled")
         set(testName "spec.${engine}.${variant}.${testName}")
         set(engineArguments --engine ${engine} --mode ${variant})
@@ -270,6 +278,7 @@ foreach(entry IN LISTS specFiles)
     isoline_add_spec_test(reference-stress "" "${source}" "${path}" "${skips}" "${referencePending}")
     foreach(dispatch IN LISTS specDispatches)
         isoline_add_spec_test(interpreter "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
+        isoline_add_spec_test(interpreter-stress "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
     endforeach()
     list(REMOVE_ITEM specCompiledSkipFiles "${source}/${path}")
     if(DEFINED specUncompiled_${source})
