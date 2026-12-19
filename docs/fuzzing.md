@@ -669,6 +669,56 @@ repository pins therefore names the set it was pinned under, and no flip changes
 the table: the live set it yields changes the pinned digest, which is what the digest test would do if it read the
 table again; the pinned set keeps it.
 
+## GC modules
+
+`GeneratorMode::GarbageCollection` (P20 Task 14) writes what `GeneratorMode::Oracle` writes, numeric exports and no
+imports, and past it a GC part (`tests/fuzz/GarbageCollectionProgram.cpp`). The GC part is drawn from the entropy
+before the random functions, so that it never starves. Its types follow the random ones, and its functions every
+other function:
+
+- A recursion group of struct and array types: a list node first, then subtypes of open types, structs and arrays
+  of their own, with packed, numeric, abstract-reference and in-group reference fields. An array of numbers is
+  added when none is drawn.
+- Up to `GeneratorLimits::maxGcFunctions` functions of `[i32] -> [i32]`, `[anyref]` or `[externref]`, each a run
+  of GC statements from a weighted table (`statementRows()`): allocations, field and element reads and writes, bulk
+  array operations, `ref.test`, `ref.cast`, `br_on_cast` and `br_on_cast_fail` (their targets are group types and
+  abstract heaps, so some casts succeed and others fail), i31, `ref.eq`, the extern conversions, list walks, and
+  allocation loops that keep their list or drop it.
+- Three functions in four allocate first, so that calls collect: `differential::FuzzLimits` caps the GC heap at
+  512 KiB (256 KiB live), so a collection runs whenever the active half fills (`ModuleGenerator.forcesCollections`).
+- `GeneratorFeatures` holds GC. `NonGcGeneratorFeatures` is what Harness and Oracle draw from, so every input
+  pinned before GC builds the module it did.
+
+A lane opts into GC by feature set `gc` (`-isoline_features=gc`). Only participants whose
+`ParticipantNameRow::garbageCollection` is `Runs` may take part: today only the reference does. The fast
+interpreter's row flips with P20 Task 17, and the compiled engine's with P20b. `every` is refused, and so is a
+participant that defers GC.
+
+What a GC reference shows (`tests/differential/ObservedReference.hpp`) is never its offset. Each struct and array
+that a result, a global, a table, or an exception payload refers to is observed once (`Observation::references`):
+its kind and view, its type as a structural digest, and a digest of the graph it reaches. That graph is walked
+breadth first over at most 1,024 objects and 64 KiB of field bytes, and a walk the bounds cut is flagged. The Ref
+then holds the object's position in that list. `gcLiveBytes` (the heap's used bytes) and `collections` are compared
+in lane 1.
+
+**The stress lane** (`-isoline_collector=stress`, `differential::underStressCollector()`) runs the reference as it
+is, then every participant again under `StressCollector`, which collects and moves at every safepoint. Results,
+traps and steps must be equal (D5). The collector-dependent fields (`CollectorDependence::Dependent`: `gcLiveBytes`,
+`collections`, `collectionPolls`, and the live `exceptions`, whose garbage a collection sweeps) are not compared
+across collectors. Exceptions are named by content (`ExceptionNaming::ByContent`), as the arena reuses its slots at
+other times.
+
+**The reference × Wasmtime lane** is `GeneratedOracle.gcAgreesWithWasmtime` (ctest `isoline_fuzz_oracle_gc`, label
+`oracle-nightly`), which needs `ISOLINE_WASMTIME`. It runs `ISOLINE_FUZZ_ORACLE_MODULES` modules (200 by default),
+or with `ISOLINE_FUZZ_ORACLE_SECONDS` a timed smoke run from seed `ISOLINE_FUZZ_ORACLE_FIRST`. Wasmtime runs with
+`-W gc=y` and its default collector. For a reference result, it prints only the hierarchy and whether the
+reference is null (`<anyref>`, `<null externref>`), so the lane compares only those. An i31's payload reaches it
+through the i32 that a function folds. Traps are mapped by `TrapMappingRows`: `cast failure`,
+`out of bounds array access`, and the null struct and array references. Isoline's own limits are never compared,
+`AllocationLimitExceeded` among them, and neither is Wasmtime's `GC heap out of memory` (a `WasmtimeLimitRows` row),
+because the two heaps differ. `ModuleGenerator.gcModulesValidate` checks 10^4 modules, and with
+`ISOLINE_WASM_TOOLS` set it also runs `wasm-tools validate` on each.
+
 ## Guard pages
 
 `isoline_differential_guard_fuzzer` is the differential target built with `ISOLINE_FUZZ_GUARD_PAGES`

@@ -3,7 +3,7 @@
 # The fuzz targets (docs/fuzzing.md): the module generator, the seeds, what each target does with one input, and
 # the eight tools' command lines (FuzzTools.hpp), as a library the unit tests, the tools and the entry points share.
 
-add_library(isoline_fuzz STATIC FuzzRowOptions.cpp FuzzTargets.cpp FuzzTools.cpp ModuleGenerator.cpp PinnedInputs.cpp
+add_library(isoline_fuzz STATIC FuzzRowOptions.cpp FuzzTargets.cpp FuzzTools.cpp GarbageCollectionProgram.cpp ModuleGenerator.cpp PinnedInputs.cpp
             Seeds.cpp ThreadsGenerator.cpp ThreadsLanes.cpp)
 target_include_directories(isoline_fuzz PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(isoline_fuzz PUBLIC isoline_differential isoline::text core::cli)
@@ -114,6 +114,9 @@ isoline_add_capped_test(NAME isoline_fuzz_test_memory TARGET isoline_fuzz_test L
 # Label oracle-nightly, which only the nightly differential run selects.
 add_test(NAME isoline_fuzz_oracle COMMAND isoline_fuzz_test "GeneratedOracle.agreesWithWasmtime")
 set_tests_properties(isoline_fuzz_oracle PROPERTIES LABELS oracle-nightly SKIP_RETURN_CODE 4 TIMEOUT 3600)
+# The generator's GC modules against Wasmtime, the reference × Wasmtime lane (P20 Task 14).
+add_test(NAME isoline_fuzz_oracle_gc COMMAND isoline_fuzz_test "GeneratedOracle.gcAgreesWithWasmtime")
+set_tests_properties(isoline_fuzz_oracle_gc PROPERTIES LABELS oracle-nightly SKIP_RETURN_CODE 4 TIMEOUT 3600)
 
 # The fuzz targets, one row each of the fuzz-target table, tests/fuzz/targets.txt (FuzzTargets.cmake): each
 # target built once, and in a build without libFuzzer its committed inputs replayed as <target>.replay.

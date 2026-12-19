@@ -258,6 +258,19 @@ std::string describe(std::span<std::vector<runtime::Ref> const> tables)
     });
 }
 
+std::string describe(std::span<ObservedReference const> references)
+{
+    return listOf(references, [](ObservedReference const& reference) {
+        return std::format("{{kind {} view {} payload {} type {:016x} graph {:016x}{}}}",
+                           std::to_underlying(reference.kind),
+                           std::to_underlying(reference.view),
+                           reference.payload,
+                           reference.type,
+                           reference.graph,
+                           reference.walk == ReferenceWalk::Truncated ? " truncated" : "");
+    });
+}
+
 std::string describe(std::span<LiveException const> exceptions)
 {
     return listOf(exceptions, [](LiveException const& exception) {
@@ -444,17 +457,22 @@ NanRule ruleOf(Lane lane, ModuleNans nans) noexcept
 
 std::expected<Verdict, FieldDifference> compare(ModuleObservation const& expected,
                                                 ModuleObservation const& actual,
-                                                NanRule rule)
+                                                NanRule rule,
+                                                CollectorComparison collectors)
 {
     if (expected.instantiation != actual.instantiation)
         return std::unexpected { FieldDifference {
             .field = "instantiation", .expected = expected.instantiation, .actual = actual.instantiation } };
     auto verdict = Verdict::Agree;
-    auto const compareCall = [rule, &verdict](Observation const& expectedCall,
-                                              Observation const& actualCall,
-                                              std::size_t call) -> std::optional<FieldDifference> {
+    auto const compareCall =
+        [rule, collectors, &verdict](Observation const& expectedCall,
+                                     Observation const& actualCall,
+                                     std::size_t call) -> std::optional<FieldDifference> {
         for (auto const& field: ObservationFields)
         {
+            if (collectors == CollectorComparison::DifferentCollector
+                && field.collector == CollectorDependence::Dependent)
+                continue;
             if (field.agree(expectedCall, actualCall))
                 continue;
             if (rule == NanRule::NanValuesTolerated && field.agreeUpToNans != nullptr

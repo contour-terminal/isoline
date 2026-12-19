@@ -4,11 +4,13 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <format>
 #include <print>
+#include <random>
 #include <ranges>
 #include <utility>
 #include <vector>
@@ -76,4 +78,70 @@ TEST_CASE("GeneratedOracle.agreesWithWasmtime", "[differential]")
     CHECK(faults == 0);
     // A generator that stops making modules the oracle can run fails: most modules have an agreed call.
     CHECK(verdicts[std::to_underlying(OracleVerdict::Agrees)] >= modules.size() / 2);
+}
+
+// The reference × Wasmtime lane of GC modules (P20 Task 14): the generator's GeneratorMode::GarbageCollection
+// modules, each eligible export called once on a fresh reference instance and on Wasmtime, results (an i32
+// that folds every value the GC statements read, or a reference's hierarchy and nullness) and traps compared.
+// Label oracle-nightly, as GeneratedOracle.agreesWithWasmtime. ISOLINE_FUZZ_ORACLE_MODULES modules (200 by
+// default), or with ISOLINE_FUZZ_ORACLE_SECONDS a smoke run of that long from seed ISOLINE_FUZZ_ORACLE_FIRST.
+TEST_CASE("GeneratedOracle.gcAgreesWithWasmtime", "[differential]")
+{
+    auto const wasmtime = core::LiveEnvironment {}.get("ISOLINE_WASMTIME");
+    if (!wasmtime)
+        SKIP("no ISOLINE_WASMTIME: run scripts/fetch-tools.py --tool wasmtime");
+    if (wasmtime->empty() || !std::filesystem::is_regular_file(*wasmtime))
+        FAIL(std::format("ISOLINE_WASMTIME={} names no file: the fetch failed", *wasmtime));
+    auto const count = isoline::execution::testing::numberFromEnvironment("ISOLINE_FUZZ_ORACLE_MODULES", 200);
+    auto const seconds = isoline::execution::testing::numberFromEnvironment("ISOLINE_FUZZ_ORACLE_SECONDS", 0);
+    auto const first = isoline::execution::testing::numberFromEnvironment("ISOLINE_FUZZ_ORACLE_FIRST", 0);
+    auto const scratch =
+        testing::ScratchDirectory { std::filesystem::current_path() / "generated-oracle-gc" };
+    auto runner = ProcessRunner { scratch.path() };
+    auto files = ReusedModuleFile { scratch.path() };
+    auto const oracle = WasmtimeOracle { std::filesystem::path { *wasmtime }, runner, files };
+
+    auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds { seconds };
+    auto const isDone = [&](uint64_t index) {
+        return seconds == 0 ? index >= count : std::chrono::steady_clock::now() >= deadline;
+    };
+    auto verdicts = std::array<uint64_t, OracleVerdictCount> {};
+    auto faults = uint64_t { 0 };
+    auto modules = uint64_t { 0 };
+    for (auto index = uint64_t { first }; !isDone(index - first); ++index)
+    {
+        // 2 KiB of entropy per module, from a generator seeded by its index.
+        auto bits = std::mt19937_64 { index };
+        auto entropy = std::vector<std::byte>(2'048);
+        for (auto& byte: entropy)
+            byte = static_cast<std::byte>(bits() & 0xFFU);
+        auto const module = isoline::fuzz::generateModule(
+            entropy, isoline::fuzz::GeneratorLimits {}, isoline::fuzz::GeneratorMode::GarbageCollection);
+        ++modules;
+        for (auto const& comparison: compareWithOracle(oracle, module, seedBytes(index)))
+        {
+            ++verdicts[std::to_underlying(comparison.verdict)];
+            if (comparison.verdict == OracleVerdict::Disagrees)
+                UNSCOPED_INFO(std::format("seed {} {}: {}", index, comparison.exportName, comparison.detail));
+            if (comparison.error
+                && OracleErrorRows[std::to_underlying(*comparison.error)].fault == OracleFault::HarnessFault)
+            {
+                ++faults;
+                UNSCOPED_INFO(std::format("seed {} {}: harness fault {}: {}",
+                                          index,
+                                          comparison.exportName,
+                                          OracleErrorRows[std::to_underlying(*comparison.error)].name,
+                                          comparison.detail));
+            }
+        }
+    }
+    std::println("{} GC modules: {} calls agree, {} disagree, {} not compared, {} harness faults",
+                 modules,
+                 verdicts[std::to_underlying(OracleVerdict::Agrees)],
+                 verdicts[std::to_underlying(OracleVerdict::Disagrees)],
+                 verdicts[std::to_underlying(OracleVerdict::NotCompared)],
+                 faults);
+    CHECK(verdicts[std::to_underlying(OracleVerdict::Disagrees)] == 0);
+    CHECK(faults == 0);
+    CHECK(verdicts[std::to_underlying(OracleVerdict::Agrees)] >= modules / 2);
 }

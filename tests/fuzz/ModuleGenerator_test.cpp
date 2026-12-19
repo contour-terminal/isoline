@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <core/Environment.hpp>
 #include <core/Utils.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -9,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <filesystem>
 #include <format>
 #include <iterator>
 #include <map>
@@ -32,6 +34,8 @@
 #include <Corpus.hpp>
 #include <DifferentialRunner.hpp>
 #include <Observation.hpp>
+#include <ProcessRunner.hpp>
+#include <WasmtimeOracle.hpp>
 #include <WorkBudget.hpp>
 #include <isoline/Features.hpp>
 #include <isoline/HostTarget.hpp>
@@ -66,6 +70,7 @@
 #include <isoline/runtime/Value.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 #include <isoline/validate/ValidationError.hpp>
+#include <testing/ScratchDirectory.hpp>
 
 using namespace isoline;
 using isoline::fuzz::generateModule;
@@ -164,7 +169,7 @@ class SplitMix
 {
     auto rows = std::set<binary::Opcode> {};
     for (auto const& row: binary::OpcodeTable)
-        if (GeneratorFeatures.includes(row.required))
+        if (fuzz::NonGcGeneratorFeatures.includes(row.required))
             rows.insert(row.opcode);
     return rows;
 }
@@ -1563,4 +1568,152 @@ TEST_CASE("ModuleGenerator.canonicalizeCoversVectorLanes")
         CHECK(canonicalized[row.opcode] > 0);
     }
     CHECK(scalarsIntoVectors > 0);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// GC modules (P20 Task 14)
+
+namespace
+{
+
+/// The GC module of entropy @p index (GeneratorMode::GarbageCollection).
+[[nodiscard]] std::vector<std::byte> gcModuleOf(uint32_t index)
+{
+    return generateModule(entropyOf(index), GeneratorLimits {}, GeneratorMode::GarbageCollection);
+}
+
+/// Whether @p module defines a struct or an array type.
+[[nodiscard]] bool hasGcTypes(validate::ValidatedModule const& module)
+{
+    return std::ranges::any_of(module.module().types, [](binary::SubType const& type) {
+        return !std::holds_alternative<binary::FuncType>(type.composite);
+    });
+}
+
+} // namespace
+
+TEST_CASE("ModuleGenerator.gcModulesValidate")
+{
+    // 10^4 GC modules validate under the generator's features, each with a recursion group of struct and
+    // array types; and where ISOLINE_WASM_TOOLS names the pinned wasm-tools (scripts/tools.lock), it agrees:
+    // the oracle validates each of them too.
+    auto const count = execution::testing::numberFromEnvironment("ISOLINE_GC_MODULES", 10'000);
+    auto const wasmTools = core::LiveEnvironment {}.get("ISOLINE_WASM_TOOLS");
+    auto const scratch =
+        differential::testing::ScratchDirectory { std::filesystem::current_path() / "gc-modules-validate" };
+    auto runner = differential::ProcessRunner { scratch.path() };
+    auto files = differential::ReusedModuleFile { scratch.path() };
+    auto withGcTypes = uint64_t { 0 };
+    for (auto const index: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(count)))
+    {
+        auto const module = gcModuleOf(index);
+        auto result = validate::ValidatedModule::load(module,
+                                                      GeneratorFeatures,
+                                                      binary::DecodeLimits {},
+                                                      validate::BodyOrder::InSectionOrder,
+                                                      differential::ComparedUnrunnableProposals);
+        if (!result)
+            UNSCOPED_INFO("entropy " << index << ": " << describe(result.error()));
+        REQUIRE(result.has_value());
+        auto const& validated = *result;
+        withGcTypes += hasGcTypes(*validated) ? 1 : 0;
+        if (!wasmTools || wasmTools->empty())
+            continue;
+        auto const file = files.write(module);
+        REQUIRE(file.has_value());
+        auto const arguments = std::vector<std::string> { "validate", "--features=all", file->string() };
+        auto const ran =
+            runner.run(std::filesystem::path { *wasmTools }, arguments, std::chrono::seconds { 30 });
+        REQUIRE(ran.has_value());
+        if (ran->exitCode != 0)
+            UNSCOPED_INFO("entropy " << index << ": wasm-tools refuses it: " << ran->standardError);
+        REQUIRE(ran->exitCode == 0);
+    }
+    if (!wasmTools)
+        WARN("ISOLINE_WASM_TOOLS is not set: Isoline's validator alone checked the modules");
+    // Every module past the empty entropy's has its GC types.
+    CHECK(withGcTypes + 1 >= static_cast<uint64_t>(count));
+}
+
+TEST_CASE("ModuleGenerator.forcesCollections")
+{
+    // A GC module's calls collect: at least one completed collection in at least 30 % of the seeds, under
+    // the reference interpreter within differential::FuzzLimits.
+    constexpr auto Seeds = uint32_t { 200 };
+    auto const runner = differential::DifferentialRunner { { differential::referenceParticipant(),
+                                                             differential::referenceParticipant() },
+                                                           differential::Lane::Deterministic,
+                                                           differential::FuzzLimits,
+                                                           {} };
+    auto collecting = uint32_t { 0 };
+    for (auto const index: std::views::iota(uint32_t { 3 }, Seeds + 3))
+    {
+        auto const module = gcModuleOf(index);
+        auto const observations = runner.observe(module, differential::seedBytes(index));
+        REQUIRE(observations.has_value());
+        auto const& first = observations->front();
+        REQUIRE(first.observation.has_value());
+        // A collection of the GC heap: one completed by a call after which the heap holds objects, not an
+        // exception sweep alone.
+        auto const collectsObjects = std::ranges::any_of(first.observation->calls, [](auto const& call) {
+            return call.collections > 0 && call.gcLiveBytes > 0;
+        });
+        collecting += collectsObjects ? 1 : 0;
+    }
+    INFO(collecting << " of " << Seeds << " seeds collected");
+    CHECK(collecting * 10 >= Seeds * 3);
+}
+
+TEST_CASE("Differential.stressLaneEqualsPlain")
+{
+    // The stress lane (--stress-collector): the reference under the stress collector against the reference
+    // without it agrees on GC modules, steps included (D5), gcLiveBytes and collections left out; and the
+    // runs are not vacuous: they hold objects.
+    constexpr auto Seeds = uint32_t { 100 };
+    auto const participants = std::to_array({ differential::referenceParticipant() });
+    auto const runner = differential::DifferentialRunner { differential::underStressCollector(participants),
+                                                           differential::Lane::Deterministic,
+                                                           differential::FuzzLimits,
+                                                           {} };
+    REQUIRE(runner.observe(gcModuleOf(3), differential::seedBytes(3)).has_value());
+    auto objects = uint64_t { 0 };
+    for (auto const index: std::views::iota(uint32_t { 3 }, Seeds + 3))
+    {
+        auto const module = gcModuleOf(index);
+        auto const observations = runner.observe(module, differential::seedBytes(index));
+        REQUIRE(observations.has_value());
+        for (auto const& call: observations->front().observation->calls)
+            objects += call.references.size();
+        auto const verdict = runner.compare(module, differential::seedBytes(index), *observations);
+        if (!verdict)
+            UNSCOPED_INFO("entropy " << index << ": " << verdict.error().participant << " differs in "
+                                     << verdict.error().field << ": expected " << verdict.error().expected
+                                     << ", actual " << verdict.error().actual);
+        CHECK(verdict.has_value());
+    }
+    CHECK(objects > 0);
+}
+
+TEST_CASE("Differential.stressLaneOfARow")
+{
+    // A fuzz-table row's flags select the stress lane: -isoline_collector=stress on feature set gc.
+    auto const options = fuzz::parseFuzzRowOptions(std::to_array<std::string_view>(
+        { "-isoline_participants=reference", "-isoline_features=gc", "-isoline_collector=stress" }));
+    REQUIRE(options.has_value());
+    CHECK(fuzz::checkParticipants(*options, fuzz::thisParticipantHost(differential::EngineSet::Explicit))
+              .has_value());
+    auto const selection = fuzz::selectionFor(*options, differential::EngineSet::Explicit);
+    auto const participants = selection.participants(differential::Lane::Deterministic);
+    REQUIRE(participants.size() == 2);
+    CHECK(participants[0].collector == differential::ParticipantCollector::Copying);
+    CHECK(participants[1].collector == differential::ParticipantCollector::Stress);
+    CHECK(participants[1].name == "reference.stress");
+    // An engine that defers GC is refused for a gc row, and so is every engine.
+    auto const interpreter = fuzz::parseFuzzRowOptions(std::to_array<std::string_view>(
+        { "-isoline_participants=reference,interpreter", "-isoline_features=gc" }));
+    REQUIRE(interpreter.has_value());
+    auto const refused =
+        fuzz::checkParticipants(*interpreter, fuzz::thisParticipantHost(differential::EngineSet::Explicit));
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().kind == fuzz::FuzzRowOptionsErrorKind::GarbageCollectionDeferred);
 }
