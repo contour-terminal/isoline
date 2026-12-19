@@ -188,33 +188,43 @@ namespace
             return std::unexpected { EncodeError::DisplacementOutOfRange };
         if (!base->has_value() && !index->has_value())
             return std::unexpected { EncodeError::AbsoluteAddress };
+        // rbp and r13 as a base take a displacement byte (below); with an index of scale 1 and no
+        // displacement, base and index trade places, base + index being the same address: a byte shorter, and
+        // a load that needs no displacement adder on its path (#42: switch's x[i] in guard-page code, [r13 +
+        // r8 + 0]).
+        auto baseRegister = *base;
+        auto indexRegister = *index;
+        if (baseRegister.has_value() && indexRegister.has_value() && address.scale == 1
+            && address.displacement == 0 && (*baseRegister & 7U) == 0b101U && (*indexRegister & 7U) != 0b101U)
+            std::swap(baseRegister, indexRegister);
         auto scaleBits = uint8_t { 0 };
-        if (index->has_value())
+        if (indexRegister.has_value())
         {
-            if (**index == static_cast<uint8_t>(Gpr::Rsp))
+            if (*indexRegister == static_cast<uint8_t>(Gpr::Rsp))
                 return std::unexpected { EncodeError::IndexIsStackPointer };
             auto const bits = scaleBitsOf(address.scale);
             if (!bits)
                 return std::unexpected { EncodeError::InvalidScale };
             scaleBits = *bits;
-            rex.x = static_cast<uint8_t>((uint32_t { **index } >> 3U) & 1U);
+            rex.x = static_cast<uint8_t>((uint32_t { *indexRegister } >> 3U) & 1U);
         }
 
         auto encoding = MemoryEncoding { .displacement = static_cast<int32_t>(address.displacement) };
         constexpr auto SibFollows = uint8_t { 0b100 };  // rm 100: a SIB byte follows
         constexpr auto NoBaseOrRbp = uint8_t { 0b101 }; // a base of 101 under mod 00: no base, disp32
-        if (!base->has_value())
+        if (!baseRegister.has_value())
         {
             // An index without a base: SIB's base 101 under mod 00, always a disp32.
             encoding.mod = 0b00;
             encoding.rm = SibFollows;
             encoding.sibByte = SibByte::Present;
-            encoding.sib = static_cast<uint8_t>((scaleBits << 6U) | ((**index & 7U) << 3U) | NoBaseOrRbp);
+            encoding.sib =
+                static_cast<uint8_t>((scaleBits << 6U) | ((*indexRegister & 7U) << 3U) | NoBaseOrRbp);
             encoding.displacementBytes = 4;
             return encoding;
         }
-        auto const baseLow = static_cast<uint8_t>(**base & 7U);
-        rex.b = static_cast<uint8_t>((uint32_t { **base } >> 3U) & 1U);
+        auto const baseLow = static_cast<uint8_t>(*baseRegister & 7U);
+        rex.b = static_cast<uint8_t>((uint32_t { *baseRegister } >> 3U) & 1U);
         // rbp and r13 as a base take a displacement: mod 00 with rm or SIB base 101 means none, or rip.
         if (encoding.displacement == 0 && baseLow != NoBaseOrRbp)
             encoding.mod = 0b00;
@@ -230,9 +240,10 @@ namespace
             encoding.displacementBytes = 4;
         }
         // rsp and r12 as a base take a SIB (rm 100 means one follows); so does any index.
-        if (index->has_value() || baseLow == SibFollows)
+        if (indexRegister.has_value() || baseLow == SibFollows)
         {
-            auto const indexBits = index->has_value() ? static_cast<uint8_t>(**index & 7U) : SibFollows;
+            auto const indexBits =
+                indexRegister.has_value() ? static_cast<uint8_t>(*indexRegister & 7U) : SibFollows;
             encoding.rm = SibFollows;
             encoding.sibByte = SibByte::Present;
             encoding.sib = static_cast<uint8_t>((scaleBits << 6U) | (indexBits << 3U) | baseLow);

@@ -319,9 +319,11 @@ TEST_CASE("Encoder.knownBytes")
     CHECK(bytesOf(Mnemonic::Mov64RM, Gpr::Rax, mem(Gpr::Rbp)) == "48 8b 45 00");
     CHECK(bytesOf(Mnemonic::Mov64RM, Gpr::Rcx, mem(Gpr::Rax, 128)) == "48 8b 88 80 00 00 00");
     CHECK(bytesOf(Mnemonic::Mov64RM, Gpr::Rax, mem(Gpr::Rcx, Gpr::R10, 8, -8)) == "4a 8b 44 d1 f8");
-    // A SIB base of 101 (rbp, r13) under mod 00 means no base: with an index too, it takes a disp8 of 0.
-    CHECK(bytesOf(Mnemonic::Mov64RM, Gpr::Rax, mem(Gpr::R13, Gpr::Rcx, 1)) == "49 8b 44 0d 00");
-    CHECK(bytesOf(Mnemonic::Mov64RM, Gpr::Rax, mem(Gpr::R13, Gpr::R9, 1)) == "4b 8b 44 0d 00");
+    // A SIB base of 101 (rbp, r13) under mod 00 means no base: with an index of scale 1 and no displacement,
+    // base and index trade places, the same address with no disp8 (#42); scaled, it takes a disp8 of 0.
+    CHECK(bytesOf(Mnemonic::Mov64RM, Gpr::Rax, mem(Gpr::R13, Gpr::Rcx, 1)) == "4a 8b 04 29");
+    CHECK(bytesOf(Mnemonic::Mov64RM, Gpr::Rax, mem(Gpr::R13, Gpr::R9, 1)) == "4b 8b 04 29");
+    CHECK(bytesOf(Mnemonic::Mov64RM, Gpr::Rax, mem(Gpr::R13, Gpr::Rbp, 1)) == "49 8b 44 2d 00");
     CHECK(bytesOf(Mnemonic::Mov64RM, Gpr::Rax, mem(Gpr::Rbp, Gpr::Rax, 2)) == "48 8b 44 45 00");
     CHECK(bytesOf(Mnemonic::Lea64RM, Gpr::Rax, MachineOperand { ConstantOperand { .slot = 0 } })
           == "48 8d 05 00 00 00 00");

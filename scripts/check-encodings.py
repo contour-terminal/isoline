@@ -72,6 +72,12 @@ NORMALIZATION = [
      ("movdqu xmm0, oword ptr [rax]", "movdqu xmm0, xmmword ptr [rax]")),
     # The low byte of r8-r15: Intel's manual spells it r8l as well as r8b, and LLVM r8b.
     ("registerAlias", re.compile(r"\b(r(?:8|9|1[0-5]))l\b"), r"\1b", ("mov r9l, al", "mov r9b, al")),
+    # Two registers added, scale 1 and no displacement, are one address in either order: the encoder makes an
+    # rbp or r13 base the index instead, which needs no displacement byte (#42), and llvm-mc prints the base
+    # first. Spelled in sorted order; a scaled index or a displacement keeps its operand's order.
+    ("commutedAddress", re.compile(r"\[([a-z][a-z0-9]*) \+ ([a-z][a-z0-9]*)\]"),
+     lambda match: "[" + " + ".join(sorted((match.group(1), match.group(2)))) + "]",
+     ("mov eax, dword ptr [rbp + rax]", "mov eax, dword ptr [rax + rbp]")),
 ]
 
 # Rows whose leading prefix llvm-mc's disassembler leaves unprinted: {row: (prefix, why)}. The rest of such a

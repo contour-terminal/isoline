@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -75,6 +76,34 @@ namespace
     return code;
 }
 
+/// @p text with each address of two registers added, scale 1 and no displacement (`[rbp + rax]`), spelled in
+/// sorted order: one address in either order, which the encoder writes with an rbp or r13 base as the index
+/// instead (#42), and scripts/check-encodings.py's commutedAddress row compares alike.
+[[nodiscard]] std::string commuted(std::string text)
+{
+    auto const isName = [](std::string_view name) {
+        return !name.empty() && std::isalpha(static_cast<unsigned char>(name.front())) != 0
+               && std::ranges::all_of(
+                   name, [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0; });
+    };
+    for (auto open = text.find('['); open != std::string::npos; open = text.find('[', open + 1))
+    {
+        auto const close = text.find(']', open);
+        if (close == std::string::npos)
+            break;
+        auto const inside = std::string_view { text }.substr(open + 1, close - open - 1);
+        auto const plus = inside.find(" + ");
+        if (plus == std::string_view::npos)
+            continue;
+        auto const first = inside.substr(0, plus);
+        auto const second = inside.substr(plus + 3);
+        if (!isName(first) || !isName(second) || second < first)
+            continue;
+        text.replace(open + 1, inside.size(), std::string { second } + " + " + std::string { first });
+    }
+    return text;
+}
+
 } // namespace
 
 TEST_CASE("Disassembler.roundTripsEveryGoldenSample")
@@ -95,12 +124,13 @@ TEST_CASE("Disassembler.roundTripsEveryGoldenSample")
             INFO(expected);
             REQUIRE(instruction.has_value());
             auto const text = textOf(*instruction);
-            auto const fields = std::string { isoline::compiler::x86_64::hexOf(*bytes) } + '\t' + text + '\t'
+            auto const fields = std::string { isoline::compiler::x86_64::hexOf(*bytes) } + '\t'
+                                + commuted(text) + '\t'
                                 + std::string { encodingRow(instruction->mnemonic).name };
-            if (fields != expected || instruction->length != bytes->size())
+            if (fields != commuted(expected) || instruction->length != bytes->size())
             {
                 CHECK(instruction->length == bytes->size());
-                REQUIRE(fields == expected);
+                REQUIRE(fields == commuted(expected));
             }
             rows.insert(encodingRow(instruction->mnemonic).name);
         }
