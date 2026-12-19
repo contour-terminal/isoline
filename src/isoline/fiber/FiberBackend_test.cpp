@@ -223,6 +223,48 @@ TEST_CASE("FiberBackend.ucontextIsPreparedWithoutAShadowStack")
     CHECK(backend.preparations() == 1);
 }
 
+TEST_CASE("FiberBackend.createRenewsOnlyASpentShadowStack")
+{
+    auto memory = SystemVirtualMemory {};
+    auto backend = UnpreparedBackend<FiberBackend::Switch> {};
+
+    SECTION("spent: renewed before the backend prepares the fiber")
+    {
+        auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Enforced };
+        auto allocator = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
+        auto stack = allocator.allocate(FiberStackConfig { .usableBytes = 65'536 });
+        REQUIRE(stack.has_value());
+        stack->markShadowStackEntered();
+        CHECK(Fiber::create(backend, std::move(*stack), {}).error() == FiberError::SystemRefused);
+        CHECK(shadow.mapped().size() == 2);
+        CHECK(backend.preparations() == 1);
+    }
+
+    SECTION("fresh: kept, as a never started fiber's is")
+    {
+        auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Enforced };
+        auto allocator = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
+        auto stack = allocator.allocate(FiberStackConfig { .usableBytes = 65'536 });
+        REQUIRE(stack.has_value());
+        CHECK(Fiber::create(backend, std::move(*stack), {}).error() == FiberError::SystemRefused);
+        CHECK(shadow.mapped().size() == 1);
+        CHECK(backend.preparations() == 1);
+    }
+
+    SECTION("a refused renewal refuses the fiber")
+    {
+        auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Enforced, 2 };
+        auto allocator = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
+        auto stack = allocator.allocate(FiberStackConfig { .usableBytes = 65'536 });
+        REQUIRE(stack.has_value());
+        stack->markShadowStackEntered();
+        auto const fiber = Fiber::create(backend, std::move(*stack), {});
+        REQUIRE_FALSE(fiber.has_value());
+        CHECK(fiber.error() == FiberError::ShadowStackUnavailable);
+        CHECK(backend.preparations() == 0);
+    }
+}
+
 TEST_CASE("FiberBackend.ucontextPrepareRefusesAStackWithAShadowStack")
 {
     // The UContext backend refuses it itself too, so that a direct caller of prepare() gets no switcher.

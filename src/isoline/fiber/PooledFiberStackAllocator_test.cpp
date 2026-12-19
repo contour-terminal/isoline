@@ -264,3 +264,30 @@ TEST_CASE("Contract.BudgetedFiberStackAllocator.releaseOnlyWhatItHandedOut", "[.
     budgeted.release(allocated(upstream, 65'536));
     FAIL("SURVIVED: a stack the budget did not hand out was released through it");
 }
+
+TEST_CASE("PooledFiberStackAllocator.createRenewsASpentStackOrGivesItBack")
+{
+    // Fiber::create() with an allocator renews a spent stack too; refused, the stack goes back to the
+    // allocator once, and the pool's next allocation renews it.
+    auto refusing = FakeShadowStackAllocator { ShadowStackEnforcement::Enforced, 2 };
+    auto system = SystemVirtualMemory {};
+    auto memory = RecordingVirtualMemory { system, std::nullopt };
+    auto upstream = SystemFiberStackAllocator { memory, refusing, StackPlacement::Isoline };
+    auto pool = PooledFiberStackAllocator { upstream, FiberPoolConfig {} };
+    auto backend = RefusingBackend {};
+    auto stack = allocated(pool, 65'536);
+    stack.markShadowStackEntered();
+    auto const refused = Fiber::create(backend, std::move(stack), {}, pool);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error() == FiberError::ShadowStackUnavailable);
+    CHECK(pool.pooled() == 1);
+
+    auto recovered = allocated(pool, 65'536);
+    CHECK(recovered.shadowStack().has_value());
+    recovered.markShadowStackEntered();
+    auto const prepared = Fiber::create(backend, std::move(recovered), {}, pool);
+    REQUIRE_FALSE(prepared.has_value());
+    CHECK(prepared.error() == FiberError::SystemRefused);
+    CHECK(refusing.mapped().size() == 3);
+    CHECK(pool.pooled() == 1);
+}
