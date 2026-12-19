@@ -14,8 +14,10 @@
 #   the SIMD one validates under the features of Contour's WAMR build (benchmarks/wamr/ContourOptions.cmake),
 #   which BenchmarkGuests.validateUnderContoursWamrFeatures checks again on Isoline's validator.
 # - P5b's kernels (sources/{simd,exceptions,tailcall,references,wide}/*.wat, docs/design/
-#   p5b-compiler-language-completion.md D20, D28, D29): WebAssembly text, assembled by wasm-tools. Each
-#   names the features it uses beyond the base list on a line `;; build-guests: features = <list>`.
+#   p5b-compiler-language-completion.md D20, D28, D29) and P20's GC kernels (sources/gc/*.wat, D14):
+#   WebAssembly text, assembled by wasm-tools. Each names the features it uses beyond the base list on a
+#   line `;; build-guests: features = <list>`. Isoline's text format (`isoline compile`) assembles the GC
+#   kernels to the same bytes.
 # - The C++ kernels (sources/exceptions/*.cpp): exnref C++ (-fwasm-exceptions, legacy exceptions off),
 #   linked with wasi-sdk's exception-enabled libc++abi and libunwind, libc.a's allocator, and
 #   shim/cxx-runtime.c in place of the libc members that would import from WASI.
@@ -78,8 +80,8 @@ link=(--no-wasm-opt -Wl,--no-entry -Wl,--export=run -Wl,-z,stack-size=65536 -Wl,
 # The validation below holds them to the feature list too.
 builtins="$("${clang}" --target=wasm32-unknown-wasip1 --print-libgcc-file-name)"
 
-# P5b's kernel directories, each a feature area of D20.
-watDirectories=(simd exceptions tailcall references wide)
+# P5b's kernel directories, each a feature area of D20, and P20's GC kernels (D14).
+watDirectories=(simd exceptions tailcall references wide gc)
 
 # The C++ kernels: exnref only (no legacy try/catch: wasm-tools validates without legacy-exceptions). The
 # exception-enabled libc++abi and libunwind are prebuilt for clang's default CPU, as libc.a is, so the list

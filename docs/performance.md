@@ -94,9 +94,10 @@ is calls, the back-edge poll and ratelimit's stores. All of it is deferred to is
 
 ## The guests
 
-`benchmarks/guests/` holds 48 guests, each exporting `run(i32 iterations) -> i64 checksum` and importing
+`benchmarks/guests/` holds 58 guests, each exporting `run(i32 iterations) -> i64 checksum` and importing
 nothing: the 19 Sightglass `shootout-*` kernels, 6 micro-kernels (`loop`, `call`, `call_indirect`, `memory`,
-`float`, `simd`), 3 JavaScript guests (`js-*`), and the 20 guests of P5b's cells (below). The kernels' sources are in `benchmarks/sources/`
+`float`, `simd`), 3 JavaScript guests (`js-*`), the 20 guests of P5b's cells (below), and P20's 10 GC kernels
+(below). The kernels' sources are in `benchmarks/sources/`
 (`PROVENANCE.md` there has each one's licence chain), rebuilt freestanding against
 `benchmarks/shim/benchmark.h`: a bump allocator over a static arena, the `mem*` and `str*` functions, no
 output, and a defined checksum. The JavaScript guests are not: they are QuickJS-ng with one benchmark each,
@@ -127,6 +128,32 @@ and Wasmtime run every P5b guest. The compiled engine runs none until each P5b g
 features to `COMPILED_FEATURES`, and WAMR runs none. P5b's groups (`simd`, `exceptions`, `tailcall`,
 `references`, `wide`, `sightglass`) are measured only where `--guests` names them.
 
+P20's GC kernels (the P20 plan's D13, D14) are the blocking rows of garbage collection's bars: ten `.wat`
+kernels in `benchmarks/sources/gc/`, assembled by the pinned wasm-tools (Isoline's text format assembles them to
+the same bytes), frozen at P20 Task 18 before any tuning (`BenchmarkGuests.gcKernelSourcesFrozen`; a kernel
+changes only by a new row with a new name):
+
+| kernel | what it exercises |
+|---|---|
+| `gc-binary-trees` | allocation and collection: short-lived trees beside a long-lived one |
+| `gc-linked-list` | allocation and the field chase: 8,192-cell lists built, walked and rewritten |
+| `gc-array-sum` | the `array.get` loop over 65,536 `i64` |
+| `gc-casts` | `br_on_cast` dispatch over a depth-4 hierarchy and a sibling |
+| `gc-i31` | boxing arithmetic: `ref.cast` to `i31ref`, `i31.get_s`/`i31.get_u`, `ref.i31` |
+| `gc-array-copy` | `array.copy` of numbers and references, overlapping ones too, and `array.fill` |
+| `gc-struct-fields` | `struct.get`/`struct.set` of every storage type, packed ones signed and unsigned |
+| `gc-vtable-dispatch` | the Kotlin/Java method call: `struct.get` of the vtable, of the method, then `call_ref` |
+| `gc-packed-strings` | the Java/Dart string: `array.new_data` and `array.copy` over packed `i16` arrays |
+| `gc-large-retained-heap` | 256 MiB live through many collections: Cheney's worst case |
+
+`BenchmarkGuests.gcChecksumsMatchWasmtime` holds every kernel's `run(0)` and `run(3)` to the pinned Wasmtime's,
+on every engine that runs GC (a row of its `GcEngineNames`: the reference interpreter until the fast
+interpreter's GC lands), and every other engine to refusing it. Their group, `gc`, is measured where `--guests`
+or `--cells` names it. Its columns are `wasmtime-gc`, `wasmtime-gc-null` (information) and `wamr-gc`, and its
+gates `p20a-gc` (the fast interpreter strictly below `wamr-gc`) and `p20b-gc` (the compiled engine at most
+`wasmtime-gc`), counted on the reference machine (x86-64). The compiled engine runs none until P20b adds GC to
+`COMPILED_FEATURES`.
+
 CI's *The benchmark guests match their sources* job runs `benchmarks/build-guests.sh --check`. It rebuilds every
 guest with the pinned toolchain and compares each, and the lock, byte for byte. The build passes `--no-wasm-opt`,
 because clang otherwise runs any `wasm-opt` it finds on the `PATH` over its output.
@@ -150,6 +177,9 @@ A table in `scripts/benchmark.py` (`RUNNERS`):
 | `wasmtime-p5b` | the `wasmtime` row with every P5b feature pinned on: `wasmtime.flags.p5b-features` of `scripts/tools.lock`, the flags' one source, after its arguments; P5b's cells' Wasmtime bar (D20) |
 | `wasmtime-guard-parity` | the same, in its default signals-based mode with its own default layout on 64-bit hosts, named (`-O memory-reservation=4294967296 -O memory-guard-size=33554432`) |
 | `wasmtime-guard-capped` | the same with the capped layout: `-O memory-reservation=33554432 -O memory-guard-size=33554432 -O memory-reservation-for-growth=0` |
+| `wamr-gc` | `isoline-benchmark-wamr`: Contour's WAMR with `WAMR_BUILD_GC 1`, its fast interpreter, a 1 GiB GC heap (WAMR's largest); the GC kernels' interpreter bar (P20 D13) |
+| `wasmtime-gc` | the `wasmtime` row with `-W gc=y -C collector=copying`: Wasmtime's default collector (`Collector::Auto` picks the copying one), named; the GC kernels' compiled bar (P20 D13) |
+| `wasmtime-gc-null` | the same with `-C collector=null`, which never reclaims (information) |
 
 `wamr-contour` is what Contour ships: the fast interpreter alone, with the thread manager on, so that it
 checks for termination as Isoline polls its interrupt; no hardware bounds checks; bulk memory, reference

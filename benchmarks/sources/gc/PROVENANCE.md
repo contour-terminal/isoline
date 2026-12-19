@@ -25,3 +25,9 @@ descriptors, stack switching).
 Both built kernels (Kotlin and Dart, a binary-trees program each) validate with the pinned wasm-tools under
 `wasm3`, use `try_table`/`exnref` exceptions, and fail validation without GC or without exceptions. Kotlin's
 kernel also uses SIMD. Kotlin's `wasm-wasi` target uses the standard (exnref) exception proposal by default.
+
+The ten kernels landed with P20 Task 18 (`gc-binary-trees`, `gc-linked-list`, `gc-array-sum`, `gc-casts`, `gc-i31`,
+`gc-array-copy`, `gc-struct-fields`, `gc-vtable-dispatch`, `gc-packed-strings`, `gc-large-retained-heap`); each
+returns Wasmtime 50.0.3's checksum on Isoline's reference interpreter and on the `wamr-gc` build. The toolchain
+guests are not in `benchmarks/guests` yet: every guest there imports nothing, while each toolchain's kernel
+imports what a test-only shim has to provide, which the guest runners do not have.

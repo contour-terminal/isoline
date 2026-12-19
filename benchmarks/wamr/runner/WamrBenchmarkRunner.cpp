@@ -47,6 +47,11 @@ enum class ExitStatus : uint8_t
 /// (shootout-ackermann), which Isoline bounds by StoreLimits::maxCallDepth.
 constexpr auto StackBytes = uint32_t { 8U * 1024U * 1024U };
 
+/// The GC heap of an instance: WAMR's largest (core/config.h's GC_HEAP_SIZE_MAX, 1 GiB), so that the GC
+/// kernels' live heap fits (gc-large-retained-heap retains 256 MiB) where WAMR's 128 KiB default would not. A
+/// build without GC (every variant but gc) ignores it.
+constexpr auto GcHeapBytes = uint32_t { 1024U * 1024U * 1024U };
+
 /// What the command line asks for.
 struct Arguments
 {
@@ -107,6 +112,7 @@ class Runtime
         auto arguments = RuntimeInitArgs {};
         std::memset(&arguments, 0, sizeof arguments);
         arguments.mem_alloc_type = Alloc_With_System_Allocator;
+        arguments.gc_heap_size = GcHeapBytes;
         _isInitialized = wasm_runtime_full_init(&arguments);
     }
     ~Runtime()

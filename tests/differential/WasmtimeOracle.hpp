@@ -203,6 +203,10 @@ struct WasmtimeLimitRow
 inline constexpr auto WasmtimeLimitRows = std::to_array<WasmtimeLimitRow>({
     { .message = "out of memory (failed to allocate",
       .meaning = "a memory or table larger than the host gives it: measured with a table of 10^11 elements" },
+    { .message = "GC heap out of memory",
+      .meaning =
+          "an allocation its GC heap has no room for: an array.new of 2^31 - 1 i8 elements (P20 Task 14); "
+          "Isoline's AllocationLimitExceeded is its own limit too, never compared" },
 });
 
 /// Why the oracle has no answer, and what it saw.
@@ -219,7 +223,9 @@ struct OracleError
 [[nodiscard]] std::vector<std::string> wasmtimeFlags(std::chrono::seconds timeout);
 
 /// Whether the oracle can run export @p type of @p module: the module imports nothing, and the export takes
-/// i32, i64, f32 and f64 only (Wasmtime's command line passes no other) and returns numbers or vectors.
+/// i32, i64, f32 and f64 only (Wasmtime's command line passes no other) and returns numbers, vectors, or
+/// references of the any and the extern hierarchies, of which Wasmtime prints the hierarchy and whether
+/// it is null (`<anyref>`, `<null externref>`): what the oracle compares of them.
 /// @param module The decoded module.
 /// @param type The export's function type.
 /// @return Whether it is eligible.

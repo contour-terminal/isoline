@@ -212,6 +212,7 @@ inline constexpr auto WasmToolsFeatureTable = std::to_array<WasmToolsFeatureRow>
     { .name = "tail-call", .feature = Feature::TailCall },
     { .name = "function-references", .feature = Feature::TypedFunctionReferences },
     { .name = "wide-arithmetic", .feature = Feature::WideArithmetic },
+    { .name = "gc", .feature = Feature::GarbageCollection },
 });
 
 /// The Isoline features a guest was built with: its feature list, by WasmToolsFeatureTable.

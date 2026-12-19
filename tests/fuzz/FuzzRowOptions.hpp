@@ -47,6 +47,13 @@ enum class ParticipantNeed : uint8_t
                    ///< target.
 };
 
+/// Whether a participant's engine runs GC bodies (P20): a row of feature set gc names only those that do.
+enum class GarbageCollectionSupport : uint8_t
+{
+    Defers, ///< Its engine refuses a GC body (validate::UnrunnableProposals): until its task flips the row.
+    Runs,   ///< Its engine runs every GC instruction.
+};
+
 /// One participant name: how a row spells it, what it needs, and the participants it runs as.
 struct ParticipantNameRow
 {
@@ -58,6 +65,9 @@ struct ParticipantNameRow
     std::optional<ParticipantName> peer;
     /// Its participants in a lane.
     std::vector<differential::Participant> (*make)(differential::Lane);
+    /// Whether it runs GC bodies, which a row of feature set gc needs of every participant: the fast
+    /// interpreter's row flips with P20 Task 17, the compiled engine's with P20b.
+    GarbageCollectionSupport garbageCollection = GarbageCollectionSupport::Defers;
 };
 
 /// The reference interpreter, alone.
@@ -95,27 +105,32 @@ inline constexpr auto ParticipantNames = std::to_array<ParticipantNameRow>({
       .spelling = "reference",
       .need = ParticipantNeed::Nothing,
       .peer = std::nullopt,
-      .make = &referenceParticipants },
+      .make = &referenceParticipants,
+      .garbageCollection = GarbageCollectionSupport::Runs },
     { .name = ParticipantName::Interpreter,
       .spelling = "interpreter",
       .need = ParticipantNeed::Nothing,
       .peer = std::nullopt,
-      .make = &interpreterParticipants },
+      .make = &interpreterParticipants,
+      .garbageCollection = GarbageCollectionSupport::Defers },
     { .name = ParticipantName::CompiledExplicit,
       .spelling = "compiled-explicit",
       .need = ParticipantNeed::CompiledCode,
       .peer = std::nullopt,
-      .make = &compiledExplicitParticipants },
+      .make = &compiledExplicitParticipants,
+      .garbageCollection = GarbageCollectionSupport::Defers },
     { .name = ParticipantName::CompiledGuard,
       .spelling = "compiled-guard",
       .need = ParticipantNeed::GuardPageCode,
       .peer = ParticipantName::CompiledExplicit,
-      .make = &compiledGuardParticipants },
+      .make = &compiledGuardParticipants,
+      .garbageCollection = GarbageCollectionSupport::Defers },
     { .name = ParticipantName::CompiledTyped,
       .spelling = "compiled-typed",
       .need = ParticipantNeed::CompiledCode,
       .peer = std::nullopt,
-      .make = &compiledTypedParticipants },
+      .make = &compiledTypedParticipants,
+      .garbageCollection = GarbageCollectionSupport::Defers },
 });
 
 static_assert(meta::firstMisplacedRow<LastParticipantName>(ParticipantNames, &ParticipantNameRow::name)
@@ -136,28 +151,41 @@ enum class FeatureSetName : uint8_t
 {
     Full, ///< Each lane's own generator modes (DifferentialLanes): every feature in lane 1's harness mode.
     MContour, ///< The compiled engine's features alone (GeneratorMode::Compiled), which every engine runs.
+    /// GC modules (GeneratorMode::GarbageCollection, P20 Task 14): only for participants that run GC
+    /// (ParticipantNameRow::garbageCollection), named; `every` is refused.
+    GarbageCollection,
 };
 
 /// The last FeatureSetName enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastFeatureSetName = FeatureSetName::MContour;
+inline constexpr auto LastFeatureSetName = FeatureSetName::GarbageCollection;
 
 /// The generator modes of FeatureSetName::MContour: the compiled engine's (CompiledGeneratorFeatures, within
 /// compiler::compiledFeatures()), so that no run is Inconclusive for a feature the compiled engine defers.
 inline constexpr auto MContourGeneratorModes = std::to_array<GeneratorMode>({ GeneratorMode::Compiled });
 
-/// One feature set: how a row spells it, and the generator modes its modules come in.
+/// The generator modes of FeatureSetName::GarbageCollection.
+inline constexpr auto GarbageCollectionGeneratorModes =
+    std::to_array<GeneratorMode>({ GeneratorMode::GarbageCollection });
+
+/// One feature set: how a row spells it, the generator modes its modules come in, and whether they hold GC.
 struct FeatureSetRow
 {
     FeatureSetName name;       ///< The name, at its enumerator's index.
     std::string_view spelling; ///< How targets.txt and -isoline_features= spell it.
     /// The generator modes, one picked per input by its seed; none for each lane's own.
     std::span<GeneratorMode const> modes;
+    /// Runs when its modules hold GC bodies: every participant must run them.
+    GarbageCollectionSupport garbageCollection = GarbageCollectionSupport::Defers;
 };
 
 /// Every feature set, at its enumerator's index.
 inline constexpr auto FeatureSets = std::to_array<FeatureSetRow>({
     { .name = FeatureSetName::Full, .spelling = "full", .modes = {} },
     { .name = FeatureSetName::MContour, .spelling = "m-contour", .modes = MContourGeneratorModes },
+    { .name = FeatureSetName::GarbageCollection,
+      .spelling = "gc",
+      .modes = GarbageCollectionGeneratorModes,
+      .garbageCollection = GarbageCollectionSupport::Runs },
 });
 
 static_assert(meta::firstMisplacedRow<LastFeatureSetName>(FeatureSets, &FeatureSetRow::name)
@@ -177,11 +205,14 @@ enum class FuzzRowFlag : uint8_t
 {
     Participants, ///< `-isoline_participants=`: `every`, or the reference and the engines compared with it.
     Lane,         ///< `-isoline_lane=`: deterministic or production; every active lane when not given.
-    Features,     ///< `-isoline_features=`: full or m-contour; full when not given.
+    Features,     ///< `-isoline_features=`: full, m-contour or gc; full when not given.
+    /// `-isoline_collector=`: copying, or stress for the stress lane (differential::underStressCollector()):
+    /// the reference as it is, then every participant under the stress collector.
+    Collector,
 };
 
 /// The last FuzzRowFlag enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastFuzzRowFlag = FuzzRowFlag::Features;
+inline constexpr auto LastFuzzRowFlag = FuzzRowFlag::Collector;
 
 /// One flag: its spelling, up to its `=`.
 struct FuzzRowFlagRow
@@ -195,6 +226,7 @@ inline constexpr auto FuzzRowFlags = std::to_array<FuzzRowFlagRow>({
     { .flag = FuzzRowFlag::Participants, .spelling = "-isoline_participants" },
     { .flag = FuzzRowFlag::Lane, .spelling = "-isoline_lane" },
     { .flag = FuzzRowFlag::Features, .spelling = "-isoline_features" },
+    { .flag = FuzzRowFlag::Collector, .spelling = "-isoline_collector" },
 });
 
 static_assert(meta::firstMisplacedRow<LastFuzzRowFlag>(FuzzRowFlags, &FuzzRowFlagRow::flag)
@@ -208,6 +240,8 @@ struct FuzzRowOptions
     std::vector<ParticipantName> participants;
     LaneSelection lanes = LaneSelection::Active;    ///< The lanes it runs.
     FeatureSetName features = FeatureSetName::Full; ///< What its modules are generated from.
+    /// Whose collector the participants collect with: Stress runs the stress lane.
+    differential::ParticipantCollector collector = differential::ParticipantCollector::Copying;
 };
 
 /// Why a row's flags are refused.
@@ -219,6 +253,8 @@ enum class FuzzRowOptionsErrorKind : uint8_t
     NoReference,         ///< Participants that do not start with the reference, the expected side.
     RepeatedParticipant, ///< A participant named twice.
     Unavailable,         ///< A participant this build or host cannot run.
+    /// A feature set of GC modules with a participant whose engine defers GC, or with `every`.
+    GarbageCollectionDeferred,
 };
 
 /// A refused row: why, and the message naming what was refused.
