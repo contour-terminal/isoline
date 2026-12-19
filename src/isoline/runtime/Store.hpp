@@ -71,12 +71,13 @@ static_assert(sizeof(TableView) == sizeof(RefSlot*) + sizeof(uint64_t));
 /// What a store's wait does when a guest would park (D8): fixed when the store is made.
 enum class WaitPolicy : uint8_t
 {
-    Block, ///< It parks the thread: the default of a synchronous store.
-    Trap,  ///< It traps WaitNotAllowed, for a store on a thread that must never park.
+    Block,   ///< It parks the thread: the default of a synchronous store.
+    Trap,    ///< It traps WaitNotAllowed, for a store on a thread that must never park.
+    Suspend, ///< It suspends the guest's fiber, so its thread runs other fibers: a component store's.
 };
 
 /// The last WaitPolicy enumerator, for checking WaitPolicyTable's size.
-inline constexpr auto LastWaitPolicy = WaitPolicy::Trap;
+inline constexpr auto LastWaitPolicy = WaitPolicy::Suspend;
 
 /// One wait policy: how the documentation names it, and what a wait does under it.
 struct WaitPolicyRow
@@ -94,6 +95,11 @@ inline constexpr auto WaitPolicyTable = std::to_array<WaitPolicyRow>({
     { .policy = WaitPolicy::Trap,
       .name = "trap",
       .rule = "the wait traps WaitNotAllowed before it compares, so the thread never parks" },
+    { .policy = WaitPolicy::Suspend,
+      .name = "suspend",
+      .rule =
+          "the wait compares, then suspends the guest's fiber, so the thread runs other component threads, "
+          "until a notify, its timeout or an interrupt" },
 });
 
 static_assert(meta::firstMisplacedRow<LastWaitPolicy>(WaitPolicyTable, &WaitPolicyRow::policy)
@@ -478,7 +484,8 @@ struct StoreServices
     /// Interrupter's. Referenced, so it must outlive the store; never null (checked).
     IWaitEnvironment* waitEnvironment = &systemWaitEnvironment();
 
-    /// What a wait does when a guest would park (D8).
+    /// What a wait does when a guest would park (D8). Suspend comes with a waitEnvironment whose waiter parks
+    /// a fiber (ParkTarget::Fiber), and such an environment with Suspend: the constructor checks both.
     WaitPolicy waitPolicy = WaitPolicy::Block;
 };
 
@@ -850,8 +857,9 @@ class Store
     /// @param address The effective address, within its length and aligned to the width.
     /// @param expected The value expected, and how wide.
     /// @param timeoutNanoseconds The timeout; negative waits forever.
-    /// @return Woken, NotEqual or TimedOut; or the trap: WaitNotAllowed under WaitPolicy::Trap, Interrupted,
-    ///         or WaiterLimitExceeded.
+    /// @return Woken, NotEqual or TimedOut; or the trap: WaitNotAllowed under WaitPolicy::Trap, or under
+    ///         WaitPolicy::Suspend where no fiber may suspend; Interrupted; WaiterLimitExceeded; or HostTrap
+    ///         when the waiter abandoned the wait (ParkEnd::Abandoned), its own trap carried beside.
     [[nodiscard]] std::expected<WaitOutcome, Trap> atomicWait(SharedLinearMemory const& memory,
                                                               uint64_t address,
                                                               ExpectedValue expected,

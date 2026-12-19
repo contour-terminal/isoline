@@ -288,7 +288,15 @@ struct StoreOptions
 
     /// What a guest's memory.atomic.wait32 or wait64 does when it would park (D8): Block parks the thread,
     /// the default of a store such as this one, which runs on the thread that calls it; Trap traps
-    /// WaitNotAllowed instead, for a thread that must never park.
+    /// WaitNotAllowed instead, for a thread that must never park; Suspend suspends the guest's fiber, so the
+    /// thread runs other fibers meanwhile: a component store's core store's (component::api::ComponentStore),
+    /// whose fibers its scheduler runs.
+    ///
+    /// Requires (checked): Suspend comes with a waitEnvironment whose waiter parks a fiber
+    /// (runtime::ParkTarget::Fiber), and such an environment with Suspend. A store of these options alone has
+    /// no fiber to suspend, so it cannot ask for Suspend; the component runtime makes the environment. Asking
+    /// a plain Store for Suspend without such an environment is a contract violation, which aborts the
+    /// process (as every checked precondition does) rather than returning an error.
     WaitPolicy waitPolicy = WaitPolicy::Block;
 
     /// What the store's waits park through and measure their deadlines on (D7): the store's own when null,
@@ -532,6 +540,10 @@ class Store
     /// @return The interrupter, shared.
     [[nodiscard]] std::shared_ptr<Interrupter> const& interrupter() const noexcept;
 
+    /// What a guest's wait does when it would park (StoreOptions::waitPolicy), fixed when the store was made.
+    /// @return The policy.
+    [[nodiscard]] WaitPolicy waitPolicy() const noexcept;
+
     /// How much of @p limit the store holds now: what an embedder reads to meter its guests or to
     /// share one budget between stores. A count or size reads what the store's entities take
     /// together; StackValues reads the frames in progress and NestedInvocations the invocations in
@@ -700,8 +712,8 @@ class Store
                                                          std::optional<uint32_t> nestingCap) const noexcept;
 
     /// What the store's waits park through (StoreOptions::waitEnvironment, or the store's default): a
-    /// component's event loop waits for its host's completions through the same waiter, so that an interrupt
-    /// ends that wait as it ends an atomic one (P12 D12).
+    /// component store's fiber environment, whose event loop waits for its host's completions through the
+    /// waiter that environment wraps, so that an interrupt ends that wait as it ends an atomic one (P12 D12).
     /// @param key The caller's key: the component runtime's.
     /// @return The environment; it outlives the store.
     [[nodiscard]] runtime::IWaitEnvironment& waitEnvironment(ExecutionContextKey key) const noexcept;

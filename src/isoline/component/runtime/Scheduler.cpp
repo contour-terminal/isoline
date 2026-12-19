@@ -12,6 +12,7 @@
 #include <optional>
 #include <tuple>
 #include <utility>
+#include <variant>
 
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/runtime/Resources.hpp>
@@ -248,8 +249,12 @@ std::expected<TickOutcome, CallError> Scheduler::tick()
         return std::unexpected { std::move(drained.error()) };
     auto* const ready = pickReady();
     if (ready == nullptr)
-        // Read after the drain: a posted completion stays outstanding until its work ends it.
-        return _completions->outstanding() != 0 ? TickOutcome::AwaitingHost : TickOutcome::Idle;
+    {
+        // Read after the drain: a posted completion stays outstanding until its work ends it. A wait
+        // suspended on a fiber may end without the host: a notify from another thread, or its deadline.
+        auto const awaiting = _completions->outstanding() != 0 || suspendedWaits(std::nullopt).count != 0;
+        return awaiting ? TickOutcome::AwaitingHost : TickOutcome::Idle;
+    }
     if (auto resumed = resume(*ready); !resumed)
         return std::unexpected { std::move(resumed.error()) };
     return TickOutcome::Ran;
@@ -267,7 +272,7 @@ std::expected<RunOutcome, CallError> Scheduler::runUntil(ReadyPredicate done)
             continue;
         if (*ticked == TickOutcome::Idle)
             return RunOutcome::Idle;
-        if (auto waited = _completions->wait(); !waited)
+        if (auto waited = _completions->wait(suspendedWaits(std::nullopt)); !waited)
             return std::unexpected { std::move(waited.error()) };
     }
     return RunOutcome::Done;
@@ -300,10 +305,13 @@ std::expected<void, CallError> Scheduler::runOnlyUntil(uint32_t instance,
                 return resumed;
             continue;
         }
-        // Another instance's host call may make only its own threads ready, which this loop does not run.
-        if (_completions->outstandingOf(instance) == 0)
+        // Another instance's host call may make only its own threads ready, which this loop does not run; a
+        // wait suspended on one of the instance's fibers may end without the host, if the loop resumes them.
+        auto const suspended =
+            resumes == Resumes::InstanceThreads ? suspendedWaits(instance) : SuspendedWaits {};
+        if (_completions->outstandingOf(instance) == 0 && suspended.count == 0)
             return std::unexpected { CallError { trapOf(TrapCode::BlockSync) } };
-        if (auto waited = _completions->wait(); !waited)
+        if (auto waited = _completions->wait(suspended); !waited)
             return waited;
     }
     return {};
@@ -318,6 +326,22 @@ Thread* Scheduler::firstReady(std::optional<uint32_t> instance) const noexcept
             && (!instance || (thread->task().instance() == *instance && thread->index().has_value())))
             return thread;
     return nullptr;
+}
+
+SuspendedWaits Scheduler::suspendedWaits(std::optional<uint32_t> instance) const noexcept
+{
+    auto waits = SuspendedWaits {};
+    for (auto const* thread = _waitFirst; thread != nullptr; thread = thread->_waitNext)
+    {
+        auto const* const wait = std::get_if<AtomicWaitEnded>(&thread->_ready);
+        if (wait == nullptr
+            || (instance && (thread->task().instance() != *instance || !thread->index().has_value())))
+            continue;
+        ++waits.count;
+        if (wait->deadline->isFinite())
+            waits.earliestDeadline = std::min(waits.earliestDeadline, wait->deadline->until);
+    }
+    return waits;
 }
 
 Thread* Scheduler::pickReady() noexcept

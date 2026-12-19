@@ -121,6 +121,13 @@ std::expected<WaitOutcome, Trap> WaiterTable::wait(uint64_t address,
             record.state.store(WaitState::Removed, std::memory_order_release);
         }
     }
+    // A park that never parked, or gave the wait up, decides alone: its record is off the list by now.
+    switch (record.parkEnd)
+    {
+        case ParkEnd::Returned: break;
+        case ParkEnd::Refused: return trap(TrapCode::WaitNotAllowed);
+        case ParkEnd::Abandoned: return trap(TrapCode::HostTrap);
+    }
     // The interrupt first, even over a notify that counted the record.
     if (context.interrupter.state() == InterruptState::Interrupted)
         return trap(TrapCode::Interrupted);

@@ -28,7 +28,9 @@ inline constexpr auto NoHandler = std::numeric_limits<uint32_t>::max();
 /// What a call site is to the unwinder.
 enum class SiteKind : uint8_t
 {
-    Call,      ///< A call of a Wasm function, an import or a host function: its frame is a Wasm frame.
+    /// A call of a Wasm function, an import or a host function, or a wait's stub call: its frame is a Wasm
+    /// frame.
+    Call,
     Throw,     ///< A throw or throw_ref's stub call: the frame the exception starts unwinding from.
     Discarded, ///< A host tail call's out-of-line call (P5b D7): a native frame only, no Wasm frame of its
                ///< own.

@@ -1492,15 +1492,17 @@ namespace
 
         /// Records the safepoint @p safepoint of instruction @p index, just selected, whose machine
         /// instructions start at @p first: the one call of compiled code among them (CallDirect,
-        /// CallDispatched) is a call's site, the stub call (CallStub) a throw's; its roots are its exnrefs'
-        /// registers, which the allocator keeps in root cells.
+        /// CallDispatched) is a call's site, the stub call (CallStub) a throw's or a wait's; its roots are
+        /// its exnrefs' registers, which the allocator keeps in root cells.
         void recordSafepoint(uint32_t index, intermediate::Safepoint const& safepoint, uint32_t first)
         {
-            auto const throws = isThrow(_function.instruction(index).operation);
+            auto const operation = _function.instruction(index).operation;
+            auto const throws = isThrow(operation);
+            auto const stubbed = throws || operation == Operation::CallStub;
             auto calls = std::views::iota(first, _machine.instructionCount())
-                         | std::views::filter([this, throws](uint32_t instruction) {
+                         | std::views::filter([this, stubbed](uint32_t instruction) {
                                auto const pseudo = pseudoOf(_machine.instruction(instruction).opcode);
-                               return throws
+                               return stubbed
                                           ? pseudo == Pseudo::CallStub
                                           : pseudo == Pseudo::CallDirect || pseudo == Pseudo::CallDispatched;
                            });
@@ -4037,7 +4039,7 @@ namespace
                                    physicalOperand(physical(pinned), machine::OperandRole::Use) });
                     arguments.push_back(CallValue { .reg = copy, .type = Type::Pointer });
                 }
-                for (auto const value: operands)
+                for (auto const value: ownOperandsOf(index))
                     arguments.push_back(CallValue { .reg = registerOf(value), .type = Type::I64 });
                 auto const lead = std::array { immediate(static_cast<int64_t>(immediatesOf(index)[0])) };
                 auto const resultTypes = std::array { Type::I64, Type::I64 };

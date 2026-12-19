@@ -170,14 +170,25 @@ enum class StubPoll : uint8_t
     Inline, ///< Translation emits the PollSite::Atomic poll before the call, as before any atomic.
 };
 
+/// Whether an atomic stub's call may suspend the calling fiber (WaitPolicy::Suspend), so that another fiber
+/// of the store runs guest code, and sweeps the exceptions, meanwhile.
+enum class StubSuspension : uint8_t
+{
+    Never, ///< It returns without running other guest code: no site.
+    /// It may suspend (a wait): where the function's calls are sites, its call is one too, a safepoint whose
+    /// roots a sweep reads meanwhile, its exit frame recorded (compiler::recordsExitFrame()).
+    MaySuspend,
+};
+
 /// A threads instruction compiled code makes by a call (D7): its stub takes (memory, address, offset,
 /// operands...), each I32 zero-extended, and returns an I64 wrapped to the instruction's I32 result.
 struct AtomicStubRow
 {
-    binary::Opcode opcode; ///< The instruction.
-    RuntimeStub stub;      ///< The stub it calls.
-    uint32_t operands;     ///< Its WebAssembly operands, the address first.
-    StubPoll poll;         ///< Who polls.
+    binary::Opcode opcode;     ///< The instruction.
+    RuntimeStub stub;          ///< The stub it calls.
+    uint32_t operands;         ///< Its WebAssembly operands, the address first.
+    StubPoll poll;             ///< Who polls.
+    StubSuspension suspension; ///< Whether its call may suspend the fiber.
 };
 
 /// Every threads instruction translation makes by a stub call.
@@ -185,15 +196,18 @@ inline constexpr auto AtomicStubTable = std::to_array<AtomicStubRow>({
     { .opcode = binary::Opcode::MemoryAtomicWait32,
       .stub = RuntimeStub::AtomicWait32,
       .operands = 3,
-      .poll = StubPoll::InStub },
+      .poll = StubPoll::InStub,
+      .suspension = StubSuspension::MaySuspend },
     { .opcode = binary::Opcode::MemoryAtomicWait64,
       .stub = RuntimeStub::AtomicWait64,
       .operands = 3,
-      .poll = StubPoll::InStub },
+      .poll = StubPoll::InStub,
+      .suspension = StubSuspension::MaySuspend },
     { .opcode = binary::Opcode::MemoryAtomicNotify,
       .stub = RuntimeStub::AtomicNotify,
       .operands = 2,
-      .poll = StubPoll::Inline },
+      .poll = StubPoll::Inline,
+      .suspension = StubSuspension::Never },
 });
 
 /// The arguments an atomic stub takes besides the WebAssembly operands: the memory and the offset.
@@ -202,6 +216,13 @@ inline constexpr auto AtomicStubImmediates = uint32_t { 2 };
 /// The most arguments an atomic stub call passes.
 inline constexpr auto MaxAtomicStubArguments =
     std::ranges::max(AtomicStubTable, {}, &AtomicStubRow::operands).operands + AtomicStubImmediates;
+
+static_assert(std::ranges::all_of(AtomicStubTable,
+                                  [](AtomicStubRow const& row) {
+                                      return (row.suspension == StubSuspension::MaySuspend)
+                                             == recordsExitFrame(std::to_underlying(row.stub));
+                                  }),
+              "an atomic stub may suspend exactly where its call records the exit frame");
 
 /// The stub row of @p opcode.
 /// @param opcode Any instruction.

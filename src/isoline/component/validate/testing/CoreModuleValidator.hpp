@@ -10,6 +10,7 @@
 #include <isoline/api/Module.hpp>
 #include <isoline/component/validate/Validator.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
+#include <isoline/validate/ValidationError.hpp>
 
 namespace isoline::component::validate::testing
 {
@@ -30,7 +31,7 @@ class CoreModuleValidator final: public ICoreModuleValidator
         std::span<std::byte const> bytes) override
     {
         ++_calls;
-        return loadCoreModule(bytes, _features, {});
+        return loadCoreModule(bytes, _features, {}, isoline::validate::UnrunnableProposals);
     }
 
     /// The modules validated so far.

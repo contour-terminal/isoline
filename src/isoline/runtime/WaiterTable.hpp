@@ -44,15 +44,18 @@ class WaiterTable
     /// the lock drops and the thread parks (IAtomicWaiter::park()). The outcome is decided the interrupt
     /// first: an interrupted wait leaves the list, if still in it, and traps, even when a notify woke it too.
     /// A wait a notify finished with (WaitState::Notified) decides without the lock, so it takes it once;
-    /// any other takes it again, to leave the list or to wait for the notify still waking it.
+    /// any other takes it again, to leave the list or to wait for the notify still waking it. A park that
+    /// could not park or gave the wait up (WaitRecord::parkEnd) decides before the interrupt, once the record
+    /// left the list.
     ///
     /// Precondition (checked): @p expected is 4 or 8 bytes wide and @p address a multiple of that.
     /// @param address The effective address, within the memory's length.
     /// @param expected The value it expects, and how wide.
     /// @param timeoutNanoseconds The timeout; negative waits forever, and 0 still compares first.
     /// @param context The store's waiter, clock, interrupter and the memory's waiter limit.
-    /// @return Woken, NotEqual or TimedOut; or the trap: Interrupted, or WaiterLimitExceeded when
-    ///         context.maxWaiters records are queued on the memory already.
+    /// @return Woken, NotEqual or TimedOut; or the trap: Interrupted, WaiterLimitExceeded when
+    ///         context.maxWaiters records are queued on the memory already, WaitNotAllowed when the waiter
+    ///         could not park (ParkEnd::Refused), or HostTrap when it gave the wait up (ParkEnd::Abandoned).
     [[nodiscard]] std::expected<WaitOutcome, Trap> wait(uint64_t address,
                                                         ExpectedValue expected,
                                                         int64_t timeoutNanoseconds,

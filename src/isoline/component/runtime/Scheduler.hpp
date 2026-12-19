@@ -36,9 +36,11 @@ enum class StoreState : uint8_t
 /// Whether a tick found a thread to run.
 enum class TickOutcome : uint8_t
 {
-    Idle,         ///< No waiting thread was ready, and no host completion can make one so.
-    Ran,          ///< It resumed one.
-    AwaitingHost, ///< No waiting thread was ready; a host completion outstanding may make one so.
+    Idle, ///< No waiting thread was ready, and no host completion can make one so.
+    Ran,  ///< It resumed one.
+    /// No waiting thread was ready; a host completion outstanding, or an atomic wait suspended on a fiber
+    /// (which a notify from any thread, an interrupt or its deadline ends), may make one so.
+    AwaitingHost,
 };
 
 /// How Scheduler::runUntil() ended.
@@ -251,8 +253,10 @@ class Scheduler
     [[nodiscard]] std::expected<TickOutcome, CallError> tick();
 
     /// Ticks until @p done holds or nothing can change: with no thread ready and a host completion
-    /// outstanding it waits for one (IHostCompletions::wait()), again after each wake, as only what is posted
-    /// or still outstanding tells whether it goes on. Its caller counts as an entry, as tick()'s.
+    /// outstanding, or an atomic wait suspended on a fiber, it waits for one (IHostCompletions::wait()),
+    /// until the earliest deadline of those waits at the latest, again after each wake, as only what is
+    /// posted, still outstanding or still suspended tells whether it goes on. Its caller counts as an entry,
+    /// as tick()'s.
     /// @param done What to run until.
     /// @return Done or Idle; or a thread's or a completion's error, or Interrupted.
     [[nodiscard]] std::expected<RunOutcome, CallError> runUntil(ReadyPredicate done);
@@ -278,6 +282,18 @@ class Scheduler
     /// @param instance Only threads of this instance's tasks that entered it (Thread::index()), if given.
     /// @return It; null for none.
     [[nodiscard]] Thread* firstReady(std::optional<uint32_t> instance) const noexcept;
+
+    /// The atomic waits suspended on fibers (AtomicWaitEnded) that have not ended yet: what a loop parks for
+    /// besides the host's completions, until the earliest of their deadlines.
+    /// @param instance Only threads of this instance's tasks that entered it, if given, as firstReady()
+    /// picks.
+    /// @return Their count and earliest finite deadline.
+    [[nodiscard]] SuspendedWaits suspendedWaits(std::optional<uint32_t> instance) const noexcept;
+
+    /// Wakes the loop parked for the host's completions, from any OS thread, or makes its next park return at
+    /// once (IHostCompletions::wake()): what a notify of an atomic wait suspended on a fiber does, so that
+    /// the loop resumes the fiber, on the store's thread, never on the notifier's.
+    void wakeLoop() noexcept { _completions->wake(); }
 
     /// Unwinds every live thread, in the order they were made, until none lives: a store's release, once it
     /// is locked down and its outermost host entry returned, or at its end (D13).
