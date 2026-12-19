@@ -8,10 +8,13 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <thread>
 #include <utility>
@@ -19,9 +22,12 @@
 
 #include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
+#include <isoline/api/testing/RuntimeAccess.hpp>
 #include <isoline/component/binary/testing/Builder.hpp>
 #include <isoline/component/canonical/Trap.hpp>
+#include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/Calls.hpp>
+#include <isoline/component/runtime/Completions.hpp>
 #include <isoline/component/runtime/ComponentStore.hpp>
 #include <isoline/component/runtime/FiberWaiting.hpp>
 #include <isoline/component/runtime/Scheduler.hpp>
@@ -30,6 +36,7 @@
 #include <isoline/component/runtime/testing/SchedulerFixtures.hpp>
 #include <isoline/component/runtime/testing/StoreFixtures.hpp>
 #include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/SharedLinearMemory.hpp>
 #include <isoline/runtime/WaiterTable.hpp>
 #include <isoline/runtime/Waiting.hpp>
 #include <isoline/runtime/testing/ManualWaitEnvironment.hpp>
@@ -436,6 +443,7 @@ TEST_CASE("AsyncThreads.guestWaitOnTheHostStackTraps")
     auto const* trap = std::get_if<isoline::component::canonical::Trap>(&parked.result.error());
     REQUIRE(trap != nullptr);
     CHECK(trap->code == TrapCode::Core);
+    CHECK(trap->core == isoline::api::TrapCode::WaitNotAllowed);
 }
 
 TEST_CASE("AsyncThreads.guestWaitTimesOutOnTheStoresLoop")
@@ -682,4 +690,304 @@ TEST_CASE("AsyncThreads.suspendedWaitSeesMemoryZeroGrown")
     REQUIRE(read.has_value());
     REQUIRE(read->has_value());
     CHECK(**read == 42);
+}
+
+namespace
+{
+
+/// The shared memory of a component's only core memory, which a test notifies from another OS thread.
+[[nodiscard]] std::shared_ptr<isoline::runtime::SharedLinearMemory> onlySharedMemory(
+    isoline::component::runtime::ComponentStore& store)
+{
+    auto shared = isoline::api::testing::RuntimeAccess::runtimeOf(store.coreStore()).memory(0).shared();
+    REQUIRE(shared != nullptr);
+    return shared;
+}
+
+/// The timeout the real-loop waits below take: long enough that a wait ending by it is a loop that missed its
+/// wake, short enough that such a failure does not hang the run.
+constexpr auto BackstopNanoseconds = int64_t { 10'000'000'000 };
+
+/// What a guest wait of sharedMemoryComponent() on a thread of its own, run by the store's real loop, came
+/// to, while @p other acts from another OS thread once the wait is queued and the loop had time to park.
+struct RealLoopWait
+{
+    std::expected<RunOutcome, CallError> ran;    ///< What the loop's runUntil() returned.
+    CoreResult waited;                           ///< The guest wait's result; none while it is suspended.
+    std::chrono::steady_clock::duration took {}; ///< How long the loop ran.
+};
+
+template <typename Other>
+[[nodiscard]] RealLoopWait waitOnTheRealLoop(Harness& harness, Other other)
+{
+    auto& store = *harness.store;
+    auto const instance = harness.instance();
+    auto const& wait = isoline::component::runtime::testing::liftedExport(store, instance, "wait").core;
+    auto const shared = onlySharedMemory(store);
+    auto& task = store.resources().tasks().begin(0, TaskExclusivity::Exclusive);
+    auto result = RealLoopWait { .ran = RunOutcome::Idle, .waited = {}, .took = {} };
+    auto waited = CoreResult {};
+    auto done = DoneFlag {};
+    auto waiting = store.scheduler().createThread(
+        task,
+        [&,
+         caller = coreCaller(
+             store, wait, { isoline::api::Value { isoline::api::I64 { BackstopNanoseconds } } }, waited)](
+            Thread& self) -> std::expected<void, CallError> {
+            auto const called = caller(self);
+            done.set();
+            return called;
+        });
+    REQUIRE(waiting.has_value());
+    waiting->get().resumeLater();
+    auto acting = std::thread { [&] {
+        while (shared->waiters().waiters() == 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds { 1 });
+        // By then the loop has long parked on its own environment: no tick is left to see the wake.
+        std::this_thread::sleep_for(std::chrono::milliseconds { 50 });
+        other(store, *shared);
+    } };
+    auto const began = std::chrono::steady_clock::now();
+    {
+        auto const active = ActiveCall { store };
+        auto const scope = store.coreStore().openInvocation();
+        result.ran = store.scheduler().runUntil(WaitableHasEvent { &done });
+    }
+    result.took = std::chrono::steady_clock::now() - began;
+    acting.join();
+    result.waited = waited;
+    // A wait still suspended unwinds with the store, while what its thread writes to is still here.
+    if (waited.has_value())
+        store.resources().tasks().end(task.id());
+    else
+        harness.store.reset();
+    return result;
+}
+
+} // namespace
+
+TEST_CASE("AsyncThreads.notifyFromOtherThreadWakesTheRealLoop")
+{
+    // The store's own loop parks on its own wait environment (a futex where the host has one, else slices)
+    // for a guest wait suspended on a fiber; a notify from another OS thread wakes it there, and the guest's
+    // wait ends woken, long before its backstop timeout.
+    auto harness = Harness { sharedMemoryComponent(), HarnessOptions { .threads = CoreThreads::On } };
+    auto notified = std::atomic<uint32_t> { 0 };
+    auto const outcome = waitOnTheRealLoop(
+        harness,
+        [&](isoline::component::runtime::ComponentStore&, isoline::runtime::SharedLinearMemory& shared) {
+            notified = shared.waiters().notify(0, 1);
+        });
+    CHECK(notified == 1);
+    REQUIRE(outcome.ran.has_value());
+    CHECK(*outcome.ran == RunOutcome::Done);
+    REQUIRE(outcome.waited.has_value());
+    REQUIRE(outcome.waited->has_value());
+    CHECK(**outcome.waited == 0);
+    CHECK(outcome.took < std::chrono::seconds { 5 });
+}
+
+TEST_CASE("AsyncThreads.interruptWakesTheRealLoop")
+{
+    // An interrupt from another OS thread while a guest wait is suspended wakes the store's parked loop,
+    // which ends Interrupted at once, the fiber still suspended (it unwinds with the store).
+    auto harness = Harness { sharedMemoryComponent(), HarnessOptions { .threads = CoreThreads::On } };
+    auto const outcome = waitOnTheRealLoop(
+        harness,
+        [](isoline::component::runtime::ComponentStore& store, isoline::runtime::SharedLinearMemory&) {
+            store.coreStore().interrupter()->interrupt();
+        });
+    REQUIRE_FALSE(outcome.ran.has_value());
+    auto const* trap = std::get_if<isoline::component::canonical::Trap>(&outcome.ran.error());
+    REQUIRE(trap != nullptr);
+    CHECK(trap->code == TrapCode::Interrupted);
+    CHECK_FALSE(outcome.waited.has_value());
+    CHECK(outcome.took < std::chrono::seconds { 5 });
+}
+
+namespace
+{
+
+/// A component whose `waitThenSpin` counts a loop down from 500, waits on its shared word 0 for its argument,
+/// then counts the loop down from 1000; and whose `spinThenNotify` counts it down from 1000, then wakes one
+/// waiter: what a step count compares.
+[[nodiscard]] std::vector<std::byte> spinningComponent()
+{
+    auto builder = ComponentBuilder {};
+    auto const module = builder.coreModule(isoline::component::runtime::testing::coreModule(R"((module
+      (memory 1 1 shared)
+      (func $spin (param $left i32)
+        (loop $again
+          (local.set $left (i32.sub (local.get $left) (i32.const 1)))
+          (br_if $again (local.get $left))))
+      (func (export "waitThenSpin") (param i32) (result i32)
+        (call $spin (i32.const 500))
+        (drop (memory.atomic.wait32 (i32.const 0) (local.get 0) (i64.const -1)))
+        (call $spin (i32.const 1000))
+        (i32.const 0))
+      (func (export "spinThenNotify") (result i32)
+        (call $spin (i32.const 1000))
+        (memory.atomic.notify (i32.const 0) (i32.const 1)))))"));
+    auto const instance = builder.coreInstantiate(module, {});
+    auto const waitType = isoline::component::runtime::testing::functionType(
+        builder, { PrimitiveValueType::U32 }, PrimitiveValueType::U32);
+    auto const notifyType =
+        isoline::component::runtime::testing::functionType(builder, {}, PrimitiveValueType::U32);
+    std::ignore = builder.exportItem(
+        "wait-then-spin",
+        Sort::Func,
+        builder.canonLift(builder.aliasCoreExport(instance, "waitThenSpin", CoreSort::Func), {}, waitType));
+    std::ignore = builder.exportItem(
+        "spin-then-notify",
+        Sort::Func,
+        builder.canonLift(
+            builder.aliasCoreExport(instance, "spinThenNotify", CoreSort::Func), {}, notifyType));
+    return builder.build();
+}
+
+} // namespace
+
+namespace
+{
+
+/// The steps one invocation scope of two component threads of @p harness's spinningComponent() takes: one
+/// calls `waitThenSpin` expecting @p expected (0 suspends it until the other's notify, 1 compares unequal at
+/// once), the other `spinThenNotify`.
+[[nodiscard]] uint64_t stepsOfTwoThreads(Harness& harness, uint32_t expected)
+{
+    auto& store = *harness.store;
+    auto const instance = harness.instance();
+    auto const& wait =
+        isoline::component::runtime::testing::liftedExport(store, instance, "wait-then-spin").core;
+    auto const& notify =
+        isoline::component::runtime::testing::liftedExport(store, instance, "spin-then-notify").core;
+    auto& task = store.resources().tasks().begin(0, TaskExclusivity::Exclusive);
+    auto waited = CoreResult {};
+    auto notified = CoreResult {};
+    auto waiting = store.scheduler().createThread(
+        task, coreCaller(store, wait, { isoline::api::Value { isoline::api::I32 { expected } } }, waited));
+    auto notifier = store.scheduler().createThread(task, coreCaller(store, notify, {}, notified));
+    REQUIRE(waiting.has_value());
+    REQUIRE(notifier.has_value());
+    {
+        auto const active = ActiveCall { store };
+        auto const scope = store.coreStore().openInvocation();
+        REQUIRE(store.scheduler().resume(waiting->get()));
+        CHECK(waited.has_value() == (expected != 0));
+        REQUIRE(store.scheduler().resume(notifier->get()));
+        if (expected == 0)
+            CHECK(store.scheduler().tick() == TickOutcome::Ran);
+    }
+    store.resources().tasks().end(task.id());
+    REQUIRE(waited.has_value());
+    REQUIRE(waited->has_value());
+    REQUIRE(notified.has_value());
+    REQUIRE(notified->has_value());
+    CHECK(**notified == (expected == 0 ? 1U : 0U));
+    return store.coreStore().used(isoline::api::Limit::Steps);
+}
+
+} // namespace
+
+TEST_CASE("AsyncThreads.suspensionNeitherLosesNorDoublesSteps")
+{
+    // Two component threads of one invocation scope: one spins, waits, suspended while the other spins and
+    // notifies, then spins again. The store's step count is the reference interpreter's for the same calls
+    // with a wait that compares unequal, as every engine polls at the same places: the interpreter's
+    // countdown committed and reloaded around the wait, the compiled stub's lease settled and lent again, so
+    // neither thread's steps are lost nor counted twice.
+    auto reference = Harness { spinningComponent(),
+                               HarnessOptions { .engine = isoline::api::ExecutionEngine::Reference,
+                                                .threads = CoreThreads::On } };
+    auto const oracle = stepsOfTwoThreads(reference, 1);
+    CHECK(oracle > 2500);
+    auto const engine = GENERATE(from_range(isoline::component::runtime::testing::enginesWithCompiled()));
+    CAPTURE(engine);
+    auto harness =
+        Harness { spinningComponent(), HarnessOptions { .engine = engine, .threads = CoreThreads::On } };
+    CHECK(stepsOfTwoThreads(harness, 1) == oracle);
+    CHECK(stepsOfTwoThreads(harness, 0) == oracle);
+}
+
+namespace
+{
+
+/// A host whose loop parks as the component store's does (StoreCompletions::wait()): attached to a real
+/// completion queue, for a wake() too while a wait is suspended, then parked on a real waiter, here for two
+/// seconds at the most. Nothing is ever outstanding or posted. What runs right before the attach is the
+/// test's: what lands between the loop's tick and its park.
+class QueueParkedLoop final: public isoline::component::runtime::IHostCompletions
+{
+  public:
+    [[nodiscard]] std::expected<void, CallError> drain() override { return {}; }
+    [[nodiscard]] uint32_t outstanding() const noexcept override { return 0; }
+    [[nodiscard]] uint32_t outstandingOf(uint32_t /*instance*/) const noexcept override { return 0; }
+
+    [[nodiscard]] std::expected<void, CallError> wait(
+        isoline::component::runtime::SuspendedWaits const& suspended) override
+    {
+        REQUIRE(suspended.count == 1);
+        if (beforeAttach)
+            std::exchange(beforeAttach, {})();
+        auto record = isoline::runtime::WaitRecord { .waiter = &_environment.waiter() };
+        auto const now = _environment.clock().now();
+        auto const deadline = isoline::runtime::ParkDeadline {
+            .until = isoline::runtime::MonotonicTime { now.nanoseconds + 2'000'000'000 }, .readAt = now
+        };
+        {
+            auto const attached = _queue->attach(record, isoline::component::runtime::LoopWakes::AlsoWake);
+            _environment.waiter().park(record, deadline, _interrupter);
+        }
+        parksEndedByAWake += record.state.load() != isoline::runtime::WaitState::Queued ? 1 : 0;
+        ++parks;
+        return {};
+    }
+
+    void wake() noexcept override { _queue->wake(); }
+
+    std::function<void()> beforeAttach {}; ///< What runs once, between the loop's tick and its attach.
+    uint32_t parks = 0;                    ///< How often the loop parked.
+    uint32_t parksEndedByAWake = 0;        ///< Of those, how many a wake ended, not the deadline.
+
+  private:
+    std::shared_ptr<isoline::component::runtime::CompletionQueue> _queue =
+        isoline::component::runtime::CompletionQueue::create(
+            std::make_shared<isoline::component::canonical::LiveBytesBudget>(uint64_t { 1 } << 20));
+    isoline::runtime::SystemWaitEnvironment _environment { std::chrono::milliseconds { 1 } };
+    Interrupter _interrupter {};
+};
+
+} // namespace
+
+TEST_CASE("AsyncThreads.wakeBetweenTickAndAttachIsNotLost")
+{
+    // The loop's tick finds the suspended wait not ready yet; its notify lands before the loop attaches to
+    // park. The wake finds no wait attached, so the queue keeps it, and the attach is woken at once.
+    auto loop = QueueParkedLoop {};
+    auto harness = SchedulerHarness { isoline::component::runtime::testing::SchedulerHarnessOptions {
+        .completions = &loop } };
+    auto waits = FiberWaits { harness.scheduler() };
+    auto done = DoneFlag {};
+    auto outcome = std::optional<WaitResult> {};
+    harness
+        .thread([&](Thread&) -> std::expected<void, CallError> {
+            outcome.emplace(waits.wait(-1));
+            done.set();
+            return {};
+        })
+        .resumeLater();
+    auto notified = uint32_t { 0 };
+    loop.beforeAttach = [&] {
+        notified = waits.table.notify(0, 1);
+    };
+    auto const ran = harness.scheduler().runUntil(WaitableHasEvent { &done });
+
+    REQUIRE(ran.has_value());
+    CHECK(*ran == RunOutcome::Done);
+    CHECK(notified == 1);
+    CHECK(loop.parks == 1);
+    CHECK(loop.parksEndedByAWake == 1);
+    REQUIRE(outcome.has_value());
+    REQUIRE(outcome->has_value());
+    CHECK(**outcome == isoline::runtime::WaitOutcome::Woken);
 }

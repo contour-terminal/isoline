@@ -138,6 +138,8 @@ struct SchedulerHarnessOptions
     uint64_t budgetBytes = uint64_t { 1 } << 30;   ///< What the stacks' budget allows.
     SchedulingOrder order = SchedulingOrder::Fifo; ///< The order ticks pick ready threads in.
     uint64_t seed = 0;                             ///< The seed of SchedulingOrder::SeededRandom.
+    /// The host's completions its loops drain and wait for; null for the harness's own FakeCompletions.
+    IHostCompletions* completions = nullptr;
 };
 
 /// A scheduler on real fibers and pooled system stacks, behind a fake switcher; it unwinds what is left at
@@ -157,7 +159,7 @@ class SchedulerHarness
                      _switcher,
                      fiber::backendOf(fiber::hostFiberBackend()),
                      _pool,
-                     _completions }
+                     options.completions != nullptr ? *options.completions : _completions }
     {
     }
 
