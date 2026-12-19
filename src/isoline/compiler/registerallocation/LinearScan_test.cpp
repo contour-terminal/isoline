@@ -2286,6 +2286,58 @@ TEST_CASE("LinearScan.slotToSlotMovesGoThroughAFreeFloatRegister")
     });
 }
 
+TEST_CASE("LinearScan.aLoopParameterLivePastALaterCallSharesItsPartnersRegister")
+{
+    // #42 (micro-memory's countdown after #413): a loop's parameter, which its header tests before the body
+    // copies it, lives past a call after the loop, so no register is free for it throughout; its value comes
+    // in from a divide, in g0, which hints g0. In the body its partner, the value the back edge passes, lives
+    // across a divide, which takes g0. Among the registers free as long, the parameter takes one its partner
+    // can keep too, not the hint: the back edge moves nothing, rather than a move into it on every
+    // iteration. Five values live across the loop and the call take the registers the call preserves. The
+    // checker sees every value arrive.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto const allocation = allocateAndCheck(
+        [&](Builder& b) {
+            auto& f = b.function();
+            auto const entry = f.createBlock(Hotness::Normal);
+            auto const header = f.createBlock(Hotness::Normal);
+            auto const body = f.createBlock(Hotness::Normal);
+            auto const exit = f.createBlock(Hotness::Normal);
+            auto kept = std::vector<VirtualRegister> {};
+            for (auto const index: std::views::iota(0, 5))
+            {
+                kept.push_back(b.general());
+                b.constant(entry, kept.back(), index);
+            }
+            auto const hundred = b.general();
+            b.constant(entry, hundred, 100);
+            auto const seven = b.general();
+            b.constant(entry, seven, 7);
+            auto const initial = b.general();
+            b.append(entry, FakeOpcode::Divide, { def(f, initial), use(f, hundred), use(f, seven) });
+            b.jumpWith(entry, header, std::vector<VirtualRegister> { initial });
+            auto const carried = b.general();
+            f.setParameters(header, std::vector<VirtualRegister> { carried });
+            b.branch(header, carried, body, exit);
+            auto const step = b.general();
+            b.append(body, FakeOpcode::Copy, { def(f, step), use(f, carried) });
+            auto const quotient = b.general();
+            b.append(body, FakeOpcode::Divide, { def(f, quotient), use(f, hundred), use(f, seven) });
+            b.append(body, FakeOpcode::AddTied, { useDef(f, step), use(f, quotient) });
+            b.jumpWith(body, header, std::vector<VirtualRegister> { step });
+            b.call(exit);
+            auto values = kept;
+            values.push_back(carried);
+            b.ret(exit, b.sum(exit, values));
+        },
+        memory,
+        X64FakeTarget {});
+    // The back edge's moves: none where the partners share a register.
+    auto const& after = allocation.after;
+    auto const jump = after.instructions(BlockId { 2 }).back();
+    CHECK(after.movesBefore(jump).empty());
+}
+
 TEST_CASE("LinearScan.loopParametersALoopDoesNotTouchStayInTheirSlots")
 {
     // A loop carries a value it neither reads nor writes, and passes two arguments in every iteration,

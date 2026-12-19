@@ -388,9 +388,12 @@ namespace
         /// copy is left out: its two halves are usually live at once.
         std::pmr::vector<uint32_t> edgePartners;
         std::pmr::vector<uint32_t> edgePartnerDepths; ///< Per virtual register, its edge partner's depth.
-        /// Per virtual register that is a loop partner, the registers of its class a fixed range takes
-        /// somewhere it is live; empty for the others. The scan ranks a register by it once per candidate of
-        /// every placement, so it is read off once here, not walked over the partner's ranges each time.
+        /// Per virtual register with a loop partner, the registers of the partner's class a fixed range takes
+        /// somewhere the partner is live inside the loops their copy runs in; empty for the others. A fixed
+        /// range past those loops (a call the partner lives across once the loop has exited) costs a move
+        /// once per exit, not one per iteration, so it does not make the register one to avoid (#42). The
+        /// scan ranks a register by it once per candidate of every placement, so it is read off once here,
+        /// not walked over the partner's ranges each time.
         std::pmr::vector<RegisterSet> fixedWhileLive;
         RegisterSet written {}; ///< Physical registers fixed and physical operands write.
     };
@@ -803,35 +806,59 @@ namespace
             return _facts.ranges.build(ranges, _function.virtualRegisterCount(), _poll);
         }
 
-        /// Per loop partner, the registers of its class a fixed range takes somewhere it is live: each
-        /// partner's ranges walked once per register of its class, a binary search each, counted on the poll.
+        /// Per register with a loop partner, the registers of the partner's class a fixed range takes
+        /// somewhere the partner is live inside the loops of their copy: the partner's ranges walked once per
+        /// register of its class and copy depth, a binary search each and the fixed ranges they meet, counted
+        /// on the poll.
         /// @return Nothing; or Cancelled.
         [[nodiscard]] std::expected<void, CompileError> finishFixedWhileLive()
         {
             auto const registers = _function.virtualRegisterCount();
             _facts.fixedWhileLive.assign(registers, RegisterSet {});
-            auto done = std::pmr::vector<bool>(registers, false, &_memory);
-            for (auto const partner: _facts.loopPartners)
+            // Per partner and copy depth, its set once read off: two registers copied to or from one
+            // partner at the same depth share it.
+            auto known = std::pmr::map<std::pair<uint32_t, uint32_t>, RegisterSet> { &_memory };
+            for (auto const reg: std::views::iota(uint32_t { 0 }, registers))
             {
                 if (auto polled = _poll.step(1); !polled)
                     return polled;
-                if (partner == None || done[partner])
+                auto const partner = _facts.loopPartners[reg];
+                if (partner == None)
                     continue;
-                done[partner] = true;
+                auto const depth = _facts.loopPartnerDepths[reg];
+                if (auto const found = known.find({ partner, depth }); found != known.end())
+                {
+                    _facts.fixedWhileLive[reg] = found->second;
+                    continue;
+                }
                 auto const ranges = _facts.ranges.of(partner);
-                for (auto const reg: _target.allocatable(_facts.classes[partner]))
+                auto set = RegisterSet {};
+                for (auto const candidate: _target.allocatable(_facts.classes[partner]))
                 {
                     if (auto polled = _poll.step(ranges.size()); !polled)
                         return polled;
-                    auto const fixed = _facts.fixed.of(registerIndex(reg));
+                    auto const fixed = _facts.fixed.of(registerIndex(candidate));
+                    auto walked = std::size_t { 0 };
+                    // A fixed range lies in one block: where it meets the partner tells the loops it is in.
                     auto const taken = std::ranges::any_of(ranges, [&](LiveRange range) {
-                        auto const found = std::ranges::partition_point(
-                            fixed, [&](LiveRange held) { return held.end <= range.start; });
-                        return found != fixed.end() && found->start < range.end;
+                        for (auto met = std::ranges::partition_point(
+                                 fixed, [&](LiveRange held) { return held.end <= range.start; });
+                             met != fixed.end() && met->start < range.end;
+                             ++met)
+                        {
+                            ++walked;
+                            if (_layout.loopDepth(_layout.slotOf(std::max(range.start, met->start))) >= depth)
+                                return true;
+                        }
+                        return false;
                     });
+                    if (auto polled = _poll.step(walked); !polled)
+                        return polled;
                     if (taken)
-                        _facts.fixedWhileLive[partner] = _facts.fixedWhileLive[partner].with(reg);
+                        set = set.with(candidate);
                 }
+                known.emplace(std::pair { partner, depth }, set);
+                _facts.fixedWhileLive[reg] = set;
             }
             return {};
         }
@@ -1339,6 +1366,7 @@ namespace
             }();
             auto best = std::optional<PhysicalRegister> {};
             auto bestFree = uint32_t { 0 };
+            auto bestRank = 0;
             auto whole = std::optional<PhysicalRegister> {};
             auto wholeRank = 0;
             auto const loopPartner = _facts.loopPartners[reg];
@@ -1348,32 +1376,34 @@ namespace
                 auto const free = std::min({ heldConflict(child, candidate),
                                              fixedConflictPastOwnCopies(child, candidate),
                                              subsetConflict(child, candidate) });
-                if (free == None)
+                // The register this one took before; then one its loop partner can keep too (no fixed operand
+                // takes it while the partner lives), so that the copy between them in the loop vanishes;
+                // among those, the one a back-edge partner took (isBackEdgePartner()), which makes the copy
+                // between them one onto itself, before the hint (one it is copied into, or the partner's):
+                // the back edge's copy runs on every iteration, and a loop-carried value copied into a fixed
+                // operand at the exit no longer crosses its parameter's register, a swap cycle on the back
+                // edge.
+                auto const rank =
+                    (_hints[reg] != None && registerIndex(candidate) == hint ? 8 : 0)
+                    + (loopPartner != None && !_facts.fixedWhileLive[reg].contains(candidate) ? 4 : 0)
+                    + (registerIndex(candidate) == loopPartnerRegister ? 2 : 0)
+                    + (registerIndex(candidate) == hint ? 1 : 0);
+                // Free throughout, but for the child's own copies into it, which it makes no-ops: the best
+                // ranked.
+                if (free == None && (!whole || rank > wholeRank))
                 {
-                    // Free throughout, but for the child's own copies into it, which it makes no-ops: the
-                    // register this one took before; then one its loop partner can keep too (no fixed operand
-                    // takes it while the partner lives), so that the copy between them in the loop vanishes;
-                    // among those, the one a back-edge partner took (isBackEdgePartner()), which makes the
-                    // copy between them one onto itself, before the hint (one it is copied into, or the
-                    // partner's): the back edge's copy runs on every iteration, and a loop-carried value
-                    // copied into a fixed operand at the exit no longer crosses its parameter's register, a
-                    // swap cycle on the back edge.
-                    auto const rank =
-                        (_hints[reg] != None && registerIndex(candidate) == hint ? 8 : 0)
-                        + (loopPartner != None && !_facts.fixedWhileLive[loopPartner].contains(candidate) ? 4
-                                                                                                          : 0)
-                        + (registerIndex(candidate) == loopPartnerRegister ? 2 : 0)
-                        + (registerIndex(candidate) == hint ? 1 : 0);
-                    if (!whole || rank > wholeRank)
-                    {
-                        whole = candidate;
-                        wholeRank = rank;
-                    }
+                    whole = candidate;
+                    wholeRank = rank;
                 }
-                if (!best || free > bestFree || (free == bestFree && registerIndex(candidate) == hint))
+                // Else free the longest; among those free as long, the best ranked too: a loop header's
+                // parameter live past a call after the loop (a countdown a leaf's call takes on, #42) is free
+                // nowhere throughout, and the register its poll's copy can keep still spares the loop two
+                // copies.
+                if (!best || free > bestFree || (free == bestFree && rank > bestRank))
                 {
                     best = candidate;
                     bestFree = free;
+                    bestRank = rank;
                 }
             }
             if (whole)
