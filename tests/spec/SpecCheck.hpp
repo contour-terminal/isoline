@@ -177,10 +177,10 @@ struct PendingRow
     std::string_view task;   ///< The task that makes it execute GC.
 };
 
-/// Every class of pending commands; a pending refusal of no row's fails its command.
-inline constexpr auto PendingRows = std::to_array<PendingRow>({
-    { .engine = "interpreter", .task = "P20 Task 17" },
-});
+/// Every class of pending commands; a pending refusal of no row's fails its command. None is left: the
+/// reference interpreter executes GC since P20 Task 12, the fast interpreter since Task 16 (Task 17 deleted
+/// its row), and the compiled engine skips GC as deferred instead (compiled-skips.txt).
+inline constexpr auto PendingRows = std::array<PendingRow, 0> {};
 
 /// The reason a command on @p engine is pending for, `pending: <engine> (<task>)`.
 /// @param engine The engine's name.

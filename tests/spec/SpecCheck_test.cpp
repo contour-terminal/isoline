@@ -227,11 +227,11 @@ TEST_CASE("SpecCheck.newStages")
 TEST_CASE("SpecCheck.pendingReasons")
 {
     CHECK(stageName(Stage::Pending) == "pending");
-    // One row per engine while P20 gives the engines GC: every pending command waits for execution.
-    // The reference interpreter executes GC since P20 Task 12, which deleted its row: a pending refusal there
-    // fails its command.
+    // One row per engine while P20 gave the engines GC: every pending command waited for execution. The
+    // reference interpreter executes GC since P20 Task 12, the fast interpreter since Task 16, and each task
+    // deleted its row: a pending refusal fails its command on either.
     CHECK_FALSE(pendingReason("reference").has_value());
-    CHECK(pendingReason("interpreter") == "pending: interpreter (P20 Task 17)");
+    CHECK_FALSE(pendingReason("interpreter").has_value());
     // An engine without a row has no pending commands: a refusal fails its command there.
     CHECK_FALSE(pendingReason("compiler").has_value());
 }

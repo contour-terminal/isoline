@@ -12,7 +12,9 @@
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <set>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <variant>
@@ -24,6 +26,7 @@
 #include <isoline/garbagecollection/Collector.hpp>
 #include <isoline/garbagecollection/HeapMemory.hpp>
 #include <isoline/garbagecollection/testing/StressCollector.hpp>
+#include <isoline/interpreter/AggregateTable.hpp>
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/testing/Engines.hpp>
 #include <isoline/interpreter/testing/Lowering.hpp>
@@ -31,6 +34,7 @@
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/ValueCheckTables.hpp>
 #include <isoline/runtime/testing/PollCounter.hpp>
 
 // The interpreter's GC (P20 Task 15): allocation, fields, arrays, i31 and the frame's roots, each checked
@@ -580,4 +584,358 @@ TEST_CASE("InterpreterGc.arrayBoundsTrap")
         INFO(row.name);
         CHECK(harness.trap(static_cast<uint32_t>(index)) == row.trap);
     }
+}
+
+// --- Casts, branches on casts, conversions and call_indirect subtyping (P20 Task 16)
+// ---------------------------
+
+namespace
+{
+
+/// The externref a host passes the cast cases: a host object, which any.convert_extern internalizes.
+Ref const hostObject =
+    Ref { .kind = RefKind::Extern, .heap = { .kind = binary::AbstractHeapType::Extern }, .address = 7 };
+
+/// The cast cases' types: 0 $s, (sub (struct (mut i32))); 1, (array (mut i8)); 2, the functions' (func (param
+/// externref) (result i32)); 3 $t, (sub $s (struct (mut i32) (mut i32))).
+ModuleBuilder castTypes()
+{
+    auto module = ModuleBuilder {};
+    module.typeEntry({ 0x50, 0x00, 0x5F, 0x01, 0x7F, 0x01 });
+    module.typeEntry({ 0x5E, 0x78, 0x01 });
+    module.type(
+        FuncType { .params = { nullableRef(binary::AbstractHeapType::Extern) }, .results = { binary::I32 } });
+    module.typeEntry({ 0x50, 0x01, 0x00, 0x5F, 0x02, 0x7F, 0x01, 0x7F, 0x01 });
+    return module;
+}
+
+/// A cast case's function: what it returns, unless it traps.
+struct CastCase
+{
+    std::string name;
+    int32_t result = 0;
+    std::optional<TrapCode> trap;
+};
+
+/// Adds the four cast functions of @p operand to the heap type @p heap, @p nullable, to @p module, and their
+/// cases to @p cases: ref.test, ref.cast (then drop, i32.const 1), and br_on_cast and br_on_cast_fail from an
+/// anyref block (1 where it branched).
+/// @param holds Whether the operand is of the target type.
+void addCastCases(ModuleBuilder& module,
+                  std::vector<CastCase>& cases,
+                  std::string const& name,
+                  Bytes const& operand,
+                  uint8_t heap,
+                  binary::Nullable nullable,
+                  bool holds)
+{
+    auto const nullableBit = static_cast<uint8_t>(nullable == binary::Nullable::Yes ? 1 : 0);
+    module.function(2, {}, code({ operand, gc(0x14 + nullableBit, { heap }) }));
+    cases.push_back({ .name = "ref.test " + name, .result = holds ? 1 : 0, .trap = std::nullopt });
+    module.function(2, {}, code({ operand, gc(0x16 + nullableBit, { heap }), { 0x1A }, i32Const(1) }));
+    cases.push_back({ .name = "ref.cast " + name,
+                      .result = 1,
+                      .trap = holds ? std::nullopt : std::optional { TrapCode::CastFailure } });
+    // block (result anyref) operand br_on_cast(_fail) 0 anyref target drop i32.const 0 return end drop
+    // i32.const 1: 1 where it branched.
+    for (auto const instruction: { uint8_t { 0x18 }, uint8_t { 0x19 } })
+    {
+        module.function(
+            2,
+            {},
+            code({ { 0x02, 0x6E },
+                   operand,
+                   gc(instruction, { static_cast<uint8_t>(1U | (nullableBit << 1U)), 0x00, 0x6E, heap }),
+                   { 0x1A },
+                   i32Const(0),
+                   { 0x0F, 0x0B, 0x1A },
+                   i32Const(1) }));
+        auto const branches = instruction == 0x18 ? holds : !holds;
+        cases.push_back({ .name = (instruction == 0x18 ? "br_on_cast " : "br_on_cast_fail ") + name,
+                          .result = branches ? 1 : 0,
+                          .trap = std::nullopt });
+    }
+}
+
+} // namespace
+
+TEST_CASE("InterpreterGc.castTableRowsExecuted")
+{
+    // D11: every reference kind against every heap of the any hierarchy, the abstract heaps between any and
+    // none deciding by CastTable's rows, a defined type by the object's type and its display, nullable and
+    // not, by ref.test, ref.cast (a mismatch traps CastFailure), br_on_cast and br_on_cast_fail: on every
+    // dispatch as on the reference interpreter, the oracle.
+    struct Operand
+    {
+        std::string_view name;
+        Bytes code;
+        RefKind kind;
+        std::optional<uint32_t> type; ///< A GC object's defined type.
+    };
+    auto const operands = std::to_array<Operand>({
+        { .name = "struct $s",
+          .code = code({ i32Const(5), gc(0x00, { 0x00 }) }),
+          .kind = RefKind::Struct,
+          .type = 0 },
+        { .name = "struct $t",
+          .code = code({ i32Const(5), i32Const(6), gc(0x00, { 0x03 }) }),
+          .kind = RefKind::Struct,
+          .type = 3 },
+        { .name = "array",
+          .code = code({ i32Const(2), gc(0x07, { 0x01 }) }),
+          .kind = RefKind::Array,
+          .type = 1 },
+        { .name = "i31",
+          .code = code({ i32Const(5), gc(0x1C) }),
+          .kind = RefKind::I31,
+          .type = std::nullopt },
+        { .name = "internalized host object",
+          .code = code({ localGet(0), gc(0x1A) }),
+          .kind = RefKind::Extern,
+          .type = std::nullopt },
+        { .name = "null", .code = { 0xD0, 0x71 }, .kind = RefKind::Null, .type = std::nullopt },
+    });
+    struct Target
+    {
+        std::string_view name;
+        uint8_t heap;                      ///< Its heap type's byte.
+        binary::AbstractHeapType abstract; ///< Its heap; Concrete for a defined type.
+        uint32_t type = 0;                 ///< A defined type's index.
+    };
+    using binary::AbstractHeapType;
+    auto const targets = std::to_array<Target>({
+        { .name = "any", .heap = 0x6E, .abstract = AbstractHeapType::Any },
+        { .name = "eq", .heap = 0x6D, .abstract = AbstractHeapType::Eq },
+        { .name = "struct", .heap = 0x6B, .abstract = AbstractHeapType::Struct },
+        { .name = "array", .heap = 0x6A, .abstract = AbstractHeapType::Array },
+        { .name = "i31", .heap = 0x6C, .abstract = AbstractHeapType::I31 },
+        { .name = "none", .heap = 0x71, .abstract = AbstractHeapType::None },
+        { .name = "$s", .heap = 0x00, .abstract = AbstractHeapType::Concrete, .type = 0 },
+        { .name = "$t", .heap = 0x03, .abstract = AbstractHeapType::Concrete, .type = 3 },
+    });
+    auto const matches = [](Operand const& operand, Target const& target, binary::Nullable nullable) {
+        if (operand.kind == RefKind::Null)
+            return nullable == binary::Nullable::Yes;
+        switch (target.abstract)
+        {
+            case AbstractHeapType::Any: return true;
+            case AbstractHeapType::None: return false;
+            case AbstractHeapType::Concrete:
+                // $t is declared below $s.
+                return operand.type == target.type || (operand.type == 3U && target.type == 0);
+            default:
+                return std::ranges::any_of(isoline::runtime::CastTable,
+                                           [&](isoline::runtime::CastRow const& row) {
+                                               return row.heap == target.abstract && row.kind == operand.kind;
+                                           });
+        }
+    };
+    auto cases = std::vector<CastCase> {};
+    auto module = castTypes();
+    for (auto const& operand: operands)
+        for (auto const& target: targets)
+            for (auto const nullable: { binary::Nullable::No, binary::Nullable::Yes })
+                addCastCases(module,
+                             cases,
+                             std::string { operand.name } + " to "
+                                 + (nullable == binary::Nullable::Yes ? "null " : "")
+                                 + std::string { target.name },
+                             operand.code,
+                             target.heap,
+                             nullable,
+                             matches(operand, target, nullable));
+    auto const engine = referenceAndInterpreterOfEachDispatch();
+    auto harness = Harness { module, engine, copying };
+    for (auto const [index, entry]: core::views::enumerate(cases))
+    {
+        INFO(entry.name);
+        auto const function = static_cast<uint32_t>(index);
+        if (entry.trap)
+            CHECK(harness.trap(function, { hostObject }) == *entry.trap);
+        else
+            CHECK(harness.result(function, { hostObject }) == i32(entry.result));
+    }
+}
+
+TEST_CASE("InterpreterGc.brOnCastFailKeepsOperand")
+{
+    // br_on_cast_fail, and br_on_cast, keep their operand: to a block label, the branch carries it with the
+    // value below it, moved down to the label's slots past a value the block left under them; to a loop
+    // label, it polls and carries it into the loop's parameter, moved or in place. Falling through, the
+    // operand stays, typed by the cast's other side. On every dispatch as on the reference interpreter.
+    auto const anyRef = nullableRef(binary::AbstractHeapType::Any);
+    auto module = ModuleBuilder {};
+    module.typeEntry({ 0x5F, 0x01, 0x7F, 0x00 });                               // 0: $s (struct i32)
+    module.type(FuncType { .params = {}, .results = { binary::I32, anyRef } }); // 1
+    module.type(FuncType { .params = {}, .results = { binary::I32 } });         // 2
+    module.type(FuncType { .params = { anyRef }, .results = { anyRef } });      // 3
+    auto const object = code({ i32Const(7), gc(0x00, { 0x00 }) });
+    auto const i31 = code({ i32Const(5), gc(0x1C) });
+    // block (type 1) i32.const 99 i32.const 40 operand <cast> 0 ... end: falling through, the struct's field
+    // is added to 99 and 40 and returned (146); branching, the label's 40 and the i31's payload (45).
+    auto const toBlock = [&](Bytes const& operand, Bytes const& cast, Bytes const& fallthrough) {
+        return code({ { 0x02, 0x01 },
+                      i32Const(99),
+                      i32Const(40),
+                      operand,
+                      cast,
+                      fallthrough,
+                      gc(0x02, { 0x00, 0x00 }),
+                      { 0x6A, 0x6A, 0x0F, 0x0B },
+                      gc(0x16, { 0x6C }),
+                      gc(0x1D),
+                      { 0x6A } });
+    };
+    auto const failToStruct = gc(0x19, { 0x01, 0x00, 0x6E, 0x00 }); // br_on_cast_fail 0 anyref (ref $s)
+    auto const castToI31 = gc(0x18, { 0x01, 0x00, 0x6E, 0x6C });    // br_on_cast 0 anyref (ref i31)
+    auto const asStruct = gc(0x16, { 0x00 });                       // ref.cast (ref $s)
+    module.function(2, {}, toBlock(object, failToStruct, {}));      // 0: falls through, 146
+    module.function(2, {}, toBlock(i31, failToStruct, {}));         // 1: branches, 45
+    module.function(2, {}, toBlock(object, castToI31, asStruct));   // 2: falls through, 146
+    module.function(2, {}, toBlock(i31, castToI31, asStruct));      // 3: branches, 45
+    // A loop (type 3) over local 0, the iterations, and local 1, an anyref: ref.null none, then in the loop
+    // drop, [i32.const 0,] n += 1, if (n < 3) i31 else null (swapped for br_on_cast_fail), <cast> 0, where
+    // the branch to the loop carries the reference to its parameter; falling through on the third iteration,
+    // local.set 1 [drop] local.get 1; after the loop drop, local.get 0: 3.
+    auto const loop = [&](uint8_t instruction, bool below) {
+        auto const nullArm = Bytes { 0xD0, 0x71 };
+        auto const& first = instruction == 0x18 ? i31 : nullArm;
+        auto const& second = instruction == 0x18 ? nullArm : i31;
+        return code({ { 0xD0, 0x71, 0x03, 0x03, 0x1A },
+                      below ? i32Const(0) : Bytes {},
+                      localGet(0),
+                      i32Const(1),
+                      { 0x6A, 0x22, 0x00 },
+                      i32Const(3),
+                      { 0x49, 0x04, 0x6E },
+                      first,
+                      { 0x05 },
+                      second,
+                      { 0x0B },
+                      gc(instruction, { 0x01, 0x00, 0x6E, 0x6C }),
+                      localSet(1),
+                      below ? Bytes { 0x1A } : Bytes {},
+                      localGet(1),
+                      { 0x0B, 0x1A },
+                      localGet(0) });
+    };
+    for (auto const instruction: { uint8_t { 0x18 }, uint8_t { 0x19 } })
+        for (auto const below: { false, true })
+            module.function(2, { binary::I32, anyRef }, loop(instruction, below)); // 4..7: 3
+    // 8, 9: block (result anyref) i31 <cast> 0 drop ref.null none end ref.test (ref i31): the values in
+    // place, the branch carries the i31 (1), where falling through would leave a null (0).
+    for (auto const& cast: { castToI31, failToStruct })
+        module.function(
+            2, {}, code({ { 0x02, 0x6E }, i31, cast, { 0x1A, 0xD0, 0x71, 0x0B }, gc(0x14, { 0x6C }) }));
+    auto const engine = referenceAndInterpreterOfEachDispatch();
+    auto harness = Harness { module, engine, copying };
+    CHECK(harness.result(8) == i32(1));
+    CHECK(harness.result(9) == i32(1));
+    CHECK(harness.result(0) == i32(146));
+    CHECK(harness.result(1) == i32(45));
+    CHECK(harness.result(2) == i32(146));
+    CHECK(harness.result(3) == i32(45));
+    for (auto const function: { 4U, 5U, 6U, 7U })
+    {
+        INFO("loop " << function);
+        CHECK(harness.result(function) == i32(3));
+    }
+    if (!engine.dispatch)
+        return;
+    // Every operation of CastBranchTable ran: to a block and to a loop, moving the values and not.
+    auto operations = std::set<isoline::interpreter::OperationId> {};
+    for (auto const& function: harness.code()->functions())
+        operations.merge(isoline::interpreter::testing::operationsOf(function));
+    for (auto const& row: isoline::interpreter::CastBranchTable)
+        for (auto const operation: { row.branch, row.branchLoop, row.move, row.moveLoop })
+        {
+            INFO(isoline::interpreter::operationRow(operation).text);
+            CHECK(operations.contains(operation));
+        }
+}
+
+TEST_CASE("InterpreterGc.conversionsKeepTheReferent")
+{
+    // any.convert_extern and extern.convert_any rewrite the view only (D2): a host object internalized and
+    // externalized again is the host's own reference, and a struct externalized and internalized again is the
+    // same struct, castable to its type, its field read through it.
+    auto const externRef = nullableRef(binary::AbstractHeapType::Extern);
+    auto module = ModuleBuilder {};
+    module.typeEntry({ 0x5F, 0x01, 0x7F, 0x00 });                                // 0: $s (struct i32)
+    module.type(FuncType { .params = { externRef }, .results = { externRef } }); // 1
+    module.type(FuncType { .params = {}, .results = { binary::I32 } });          // 2
+    module.function(1, {}, code({ localGet(0), gc(0x1A), gc(0x1B) }));
+    module.function(2,
+                    {},
+                    code({ i32Const(11),
+                           gc(0x00, { 0x00 }),
+                           gc(0x1B),
+                           gc(0x1A),
+                           gc(0x16, { 0x00 }),
+                           gc(0x02, { 0x00, 0x00 }) }));
+    module.function(
+        1, {}, code({ localGet(0), gc(0x1A), gc(0x15, { 0x6E }), { 0x1A }, { 0xD0, 0x6E }, gc(0x1B) }));
+    auto const engine = referenceAndInterpreterOfEachDispatch();
+    auto harness = Harness { module, engine, copying };
+    CHECK(harness.result(0, { hostObject }) == Value { hostObject });
+    CHECK(harness.result(1) == i32(11));
+    CHECK(harness.result(2, { hostObject })
+          == Value { Ref { .kind = RefKind::Null, .heap = { .kind = binary::AbstractHeapType::NoExtern } } });
+}
+
+TEST_CASE("InterpreterGc.callIndirectSubtypeSlowPath")
+{
+    // Review Focus 3: call_indirect of a type calls a function of a type declared below it, which the TypeId
+    // compare refuses and the display accepts (D11), and traps with IndirectCallTypeMismatch on a function of
+    // a supertype; a function of the type itself takes the compare. On every dispatch as on the reference.
+    auto module = ModuleBuilder {};
+    module.typeEntry({ 0x50, 0x00, 0x60, 0x00, 0x01, 0x7F });       // type 0: (sub (func (result i32)))
+    module.typeEntry({ 0x50, 0x01, 0x00, 0x60, 0x00, 0x01, 0x7F }); // type 1: (sub 0 (func (result i32)))
+    module.function(1, {}, i32Const(1));                            // 0, of the subtype
+    module.function(0, {}, i32Const(2));                            // 1, of the supertype
+    module.table(
+        binary::TableType { .element = binary::FuncRef, .limits = { .min = 2, .max = std::nullopt } });
+    module.element({ 0x00, 0x41, 0x00, 0x0B, 0x02, 0x00, 0x01 });
+    module.function(0, {}, code({ i32Const(0), { 0x11, 0x00, 0x00 } })); // 2: the subtype's as type 0
+    module.function(0, {}, code({ i32Const(1), { 0x11, 0x01, 0x00 } })); // 3: the supertype's as type 1
+    module.function(0, {}, code({ i32Const(1), { 0x11, 0x00, 0x00 } })); // 4: the supertype's as itself
+    module.function(1, {}, code({ i32Const(0), { 0x11, 0x01, 0x00 } })); // 5: the subtype's as itself
+    auto const engine = referenceAndInterpreterOfEachDispatch();
+    auto harness = Harness { module, engine, copying };
+    CHECK(harness.result(2) == i32(1));
+    CHECK(harness.trap(3) == TrapCode::IndirectCallTypeMismatch);
+    CHECK(harness.result(4) == i32(2));
+    CHECK(harness.result(5) == i32(1));
+}
+
+TEST_CASE("InterpreterGc.finalTypeTakesEqualityPathOnly")
+{
+    // A final type has no subtype, so call_indirect of one is decided by the TypeId compare alone: a function
+    // of an identical final type declared apart (one TypeId, iso-recursive equality) is called, 1000 times in
+    // a loop, whose back edges every engine polls alike (a poll observer counts them); one of the same
+    // signature but open (sub, not final) is another type and traps with IndirectCallTypeMismatch.
+    auto module = ModuleBuilder {};
+    module.type(FuncType { .params = {}, .results = { binary::I32 } }); // type 0: final
+    module.type(FuncType { .params = {}, .results = { binary::I32 } }); // type 1: final, identical
+    module.typeEntry({ 0x50, 0x00, 0x60, 0x00, 0x01, 0x7F });           // type 2: (sub (func (result i32)))
+    module.function(1, {}, i32Const(1));                                // 0, of type 1
+    module.function(2, {}, i32Const(2));                                // 1, of type 2
+    module.table(
+        binary::TableType { .element = binary::FuncRef, .limits = { .min = 2, .max = std::nullopt } });
+    module.element({ 0x00, 0x41, 0x00, 0x0B, 0x02, 0x00, 0x01 });
+    // 2: local 0 counts 1000 calls of element 0 as type 0, their results summed into local 1.
+    module.function(
+        0,
+        { binary::I32, binary::I32 },
+        code({ loopOf(
+                   0, 1000, code({ i32Const(0), { 0x11, 0x00, 0x00 }, localGet(1), { 0x6A }, localSet(1) })),
+               localGet(1) }));
+    module.function(0, {}, code({ i32Const(1), { 0x11, 0x00, 0x00 } })); // 3: element 1 as type 0
+    auto const engine = referenceAndInterpreterOfEachDispatch();
+    auto polls = PollCounter {};
+    auto harness =
+        Harness { module, engine, copying, isoline::garbagecollection::hostHeapMemory(), {}, &polls };
+    CHECK(harness.result(2) == i32(1000));
+    CHECK(polls.count(PollSite::LoopBackEdge) == 999);
+    CHECK(harness.trap(3) == TrapCode::IndirectCallTypeMismatch);
 }

@@ -860,10 +860,12 @@ class Invocation final: public garbagecollection::IRootSource
                 if (element.kind == runtime::RefKind::Null)
                     return std::unexpected { Trap { TrapCode::UninitializedElement,
                                                     std::bit_cast<int64_t>(index) } };
-                // The function's type is the instruction's (the fast path), or declared below it (Wasm 3.0).
+                // The function's type is the instruction's (the fast path, TypeId equality), or declared
+                // below it (Wasm 3.0), which the display decides (D11); a call of the very type never reads
+                // it.
                 auto const actual = _context.store.function(element.address).typeId;
                 auto const required = instance.types[site.index];
-                if (actual != required && !_context.store.isTypeSubtype(actual, required))
+                if (actual != required && !runtime::isSubtypeByDisplay(_context.displays, actual, required))
                     return std::unexpected { Trap { TrapCode::IndirectCallTypeMismatch } };
                 return calleeAt(element.address);
             }

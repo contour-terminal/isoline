@@ -27,6 +27,7 @@
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/ValueCheck.hpp>
 
 // The bodies of the GC operations (OperationFamily::Aggregates, P20 Task 15), as the reference interpreter's
 // rules run them (reference/Aggregates.cpp), the oracle: the same traps in the same order, the same polls in
@@ -659,6 +660,114 @@ namespace aggregates
         return next<Id>(state);
     }
 
+    /// Whether @p reference is of the cast target @p cast names (castWord()) in the current frame's instance,
+    /// as the reference interpreter decides it (runtime::checkValues()): a null by the target's nullability;
+    /// a GC object or a function to a defined type by its own type, equal (the fast path) or declared below
+    /// it (the display, D11); anything else through the store's tables (runtime::isReferenceOf()).
+    [[nodiscard]] inline bool castHolds(Context const& context,
+                                        runtime::Ref const& reference,
+                                        Word cast) noexcept
+    {
+        if (reference.kind == runtime::RefKind::Null)
+            return castNullabilityOf(cast) == binary::Nullable::Yes;
+        auto const heap = castHeapOf(cast);
+        if (heap != binary::AbstractHeapType::Concrete)
+            return runtime::isReferenceOf(context.store,
+                                          reference,
+                                          binary::ValueType { .kind = binary::ValueKind::Ref,
+                                                              .nullable = castNullabilityOf(cast),
+                                                              .heap = { .kind = heap } });
+        auto actual = runtime::TypeId {};
+        switch (reference.kind)
+        {
+            case runtime::RefKind::Struct:
+            case runtime::RefKind::Array:
+                actual = loadBits<uint32_t>(objectIn(context.heap, reference.address)
+                                            + garbagecollection::ObjectTypeIdOffset);
+                break;
+            case runtime::RefKind::Func: actual = context.store.function(reference.address).typeId; break;
+            default: return false; // an i31, a host object, an exception: no defined type
+        }
+        auto const target = context.instance->types[castTypeIndexOf(cast)];
+        return actual == target || runtime::isSubtypeByDisplay(context.displays, actual, target);
+    }
+
+    /// ref.test and ref.test null: 1 where the reference is of the target type, 0 otherwise.
+    template <OperationId Id>
+    [[nodiscard]] ISOLINE_INTERPRETER_BODY Flow refTestOperation(State& state) noexcept
+    {
+        auto* const fp = state.fp;
+        auto const* pc = state.pc;
+        auto const holds =
+            castHolds(*state.context, referenceAt(fp, slotOperand<1>(pc)), immediateOperand<Id, 0>(pc));
+        fp[slotOperand<0>(pc)] = holds ? 1U : 0U;
+        return next<Id>(state);
+    }
+
+    /// ref.cast and ref.cast null: the reference, moved to the destination where it is of the target type;
+    /// CastFailure otherwise.
+    template <OperationId Id>
+    [[nodiscard]] ISOLINE_INTERPRETER_BODY Flow refCastOperation(State& state) noexcept
+    {
+        auto* const fp = state.fp;
+        auto const* pc = state.pc;
+        if (!castHolds(*state.context, referenceAt(fp, slotOperand<1>(pc)), immediateOperand<Id, 0>(pc)))
+            [[unlikely]]
+            return trapFlow(runtime::TrapCode::CastFailure);
+        moveSlots(fp, slotOperand<0>(pc), slotOperand<1>(pc), 2);
+        return next<Id>(state);
+    }
+
+    /// any.convert_extern and extern.convert_any: the reference viewed by the other hierarchy (D2).
+    template <OperationId Id>
+    [[nodiscard]] ISOLINE_INTERPRETER_BODY Flow convertOperation(State& state) noexcept
+    {
+        constexpr auto View = Id == OperationId::AnyConvertExtern ? binary::AbstractHeapType::Any
+                                                                  : binary::AbstractHeapType::Extern;
+        auto* const fp = state.fp;
+        auto const* pc = state.pc;
+        storeReference(runtime::viewedBy(referenceAt(fp, slotOperand<1>(pc)), View),
+                       referenceSlots(fp, slotOperand<0>(pc)));
+        return next<Id>(state);
+    }
+
+    /// The CastBranchTable row of @p id, or NoRow.
+    [[nodiscard]] consteval std::size_t castBranchRowOf(OperationId id) noexcept
+    {
+        for (auto const index: std::views::iota(std::size_t { 0 }, CastBranchTable.size()))
+        {
+            auto const& row = CastBranchTable[index];
+            if (id == row.branch || id == row.branchLoop || id == row.move || id == row.moveLoop)
+                return index;
+        }
+        return detail::NoRow;
+    }
+
+    /// br_on_cast and br_on_cast_fail (CastBranchTable): when the reference's cast succeeds, or fails, it
+    /// moves the label's values where it has to (the count's slots that end with the reference's), polls to a
+    /// loop label, and branches; otherwise the reference stays where it is.
+    template <OperationId Id>
+    [[nodiscard]] ISOLINE_INTERPRETER_BODY Flow castBranchOperation(State& state) noexcept
+    {
+        constexpr auto Branch = CastBranchTable[castBranchRowOf(Id)];
+        constexpr auto Loop = Id == Branch.branchLoop || Id == Branch.moveLoop ? LoopPoll::Yes : LoopPoll::No;
+        constexpr auto Moves = Id == Branch.move || Id == Branch.moveLoop;
+        constexpr auto BranchesWhen = Branch.opcode == binary::Opcode::BrOnCast;
+        auto const referenceSlot = slotOperand<0>(state.pc);
+        auto const holds = castHolds(
+            *state.context, referenceAt(state.fp, referenceSlot), immediateOperand<Id, 0>(state.pc));
+        if (holds != BranchesWhen)
+            return next<Id>(state);
+        auto const target = immediateOperand<Id, 1>(state.pc);
+        if constexpr (Moves)
+        {
+            auto const count = target >> 32U;
+            moveSlots(
+                state.fp, slotOperand<1>(state.pc), static_cast<uint32_t>(referenceSlot + 2 - count), count);
+        }
+        return branchTo<Loop>(state, target);
+    }
+
 } // namespace aggregates
 
 /// Runs GC operation @p Id (OperationFamily::Aggregates).
@@ -687,6 +796,14 @@ template <OperationId Id>
         return aggregates::arrayCopyOperation<Id>(state);
     else if constexpr (Id == OperationId::ArrayInitData || Id == OperationId::ArrayInitElem)
         return aggregates::arrayInitOperation<Id>(state);
+    else if constexpr (Id == OperationId::RefTest || Id == OperationId::RefTestNull)
+        return aggregates::refTestOperation<Id>(state);
+    else if constexpr (Id == OperationId::RefCast || Id == OperationId::RefCastNull)
+        return aggregates::refCastOperation<Id>(state);
+    else if constexpr (Id == OperationId::AnyConvertExtern || Id == OperationId::ExternConvertAny)
+        return aggregates::convertOperation<Id>(state);
+    else if constexpr (aggregates::castBranchRowOf(Id) != detail::NoRow)
+        return aggregates::castBranchOperation<Id>(state);
     else
     {
         static_assert(Id == OperationId::RefI31 || Id == OperationId::I31GetS || Id == OperationId::I31GetU

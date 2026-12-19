@@ -69,6 +69,30 @@ struct TypeDisplay
     std::vector<TypeId> ancestors; ///< depth + 1 TypeIds: its chain's root first, itself last.
 };
 
+/// The supertype displays of a store's types by TypeId, as a reader keeps them between safepoints: the
+/// address of each (Store::displayIndex()), which an interning re-entered from a host function may
+/// reallocate, so a reader takes it again after every call that may intern (D11, Review Focus 10).
+using DisplayIndex = std::span<TypeDisplay const* const>;
+
+/// Whether the type @p sub is the type @p super or declared below it, transitively, by @p displays: the
+/// display check, depth(super) <= depth(sub) and display(sub)[depth(super)] == super, O(1) whatever the
+/// depth.
+///
+/// Precondition: @p sub is interned (indexes @p displays). @p super may be a TypeId not interned yet; no
+/// interned type lies below it.
+/// @param displays The store's displays (Store::displayIndex()).
+/// @param sub The TypeId of the type a value has.
+/// @param super The TypeId of the type required of it.
+/// @return Whether a reference to @p sub may stand where one to @p super is required.
+[[nodiscard]] inline bool isSubtypeByDisplay(DisplayIndex displays, TypeId sub, TypeId super) noexcept
+{
+    if (super >= displays.size())
+        return false;
+    auto const& lower = *displays[sub];
+    auto const superDepth = displays[super]->depth;
+    return superDepth <= lower.depth && lower.ancestors[superDepth] == super;
+}
+
 class IHostFunction; // HostFunction.hpp
 class Store;
 
@@ -615,11 +639,17 @@ class Store
     [[nodiscard]] bool isTypeSubtype(TypeId sub, TypeId super) const noexcept
     {
         Require(sub < _displays.size());
-        if (super >= _displays.size())
-            return false;
-        auto const& lower = _displays[sub];
-        auto const superDepth = _displays[super].depth;
-        return superDepth <= lower.depth && lower.ancestors[superDepth] == super;
+        return isSubtypeByDisplay(displayIndex(), sub, super);
+    }
+
+    /// The address of every type's supertype display, by TypeId (isSubtypeByDisplay()): what an engine reads
+    /// a display through between safepoints. The displays never move; the index may, when a type is interned,
+    /// which a host function may do in the middle of a call, so an engine takes it again after every call.
+    /// @return The index, valid until the next interning.
+    [[nodiscard]] DisplayIndex displayIndex() const noexcept
+    {
+        auto const addresses = _displays.addresses();
+        return DisplayIndex { addresses.data(), addresses.size() };
     }
 
     /// What interning @p type anew charges against StoreLimits::maxTypes: what it holds, and its supertype

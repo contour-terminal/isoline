@@ -94,8 +94,8 @@ inline constexpr auto LastValidationErrorCode = ValidationErrorCode::ArrayTypesD
 /// Threads: every engine runs it (the compiled engine since P21b, compiler::compiledFeatures()) and validates
 /// with no unrunnable proposal; it stays the refusal of a validateModule() that names no engine.
 ///
-/// Garbage collection: the reference interpreter runs it (P20 Task 12); the fast interpreter and the compiled
-/// engine refuse a function body's GC instruction until P20 Tasks 15-17 and P20b give them GC. A GC type or a
+/// Garbage collection: both interpreters run it (P20 Tasks 12 and 16); the compiled engine refuses a function
+/// body's GC instruction until P20b gives it GC. A GC type or a
 /// constant expression's GC instruction is no use the refusal counts: the runtime evaluates those (Task 11).
 inline constexpr auto UnrunnableProposals =
     FeatureSet::none().with(Feature::Threads).with(Feature::GarbageCollection);

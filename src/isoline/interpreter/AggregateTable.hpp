@@ -9,13 +9,14 @@
 #include <utility>
 
 #include <isoline/binary/Opcode.hpp>
+#include <isoline/binary/Types.hpp>
 #include <isoline/garbagecollection/StorageTypes.hpp>
 #include <isoline/interpreter/Code.hpp>
+#include <isoline/interpreter/LoweringTable.hpp>
 
-// The GC instructions the interpreter runs (P20 Task 15), one row each: the operation each lowers to, and
-// whether it allocates, which makes it a site. Casts, branches on casts and the conversions are Task 16's:
-// the interpreter's engine row refuses a GC body until then (api's EngineRow::unrunnable), and no row names
-// them.
+// The GC instructions the interpreter runs (P20 Tasks 15 and 16), one row each: the operation each lowers to,
+// and whether it allocates, which makes it a site; and br_on_cast and br_on_cast_fail, conditional branches
+// whose operations are chosen as br_on_null's are (CastBranchTable).
 
 namespace isoline::interpreter
 {
@@ -102,11 +103,45 @@ inline constexpr auto AggregateOperationTable = std::to_array<AggregateOperation
     { .opcode = binary::Opcode::I31GetS, .operation = OperationId::I31GetS, .allocation = Allocation::None },
     { .opcode = binary::Opcode::I31GetU, .operation = OperationId::I31GetU, .allocation = Allocation::None },
     { .opcode = binary::Opcode::RefEq, .operation = OperationId::RefEq, .allocation = Allocation::None },
+    { .opcode = binary::Opcode::RefTest, .operation = OperationId::RefTest, .allocation = Allocation::None },
+    { .opcode = binary::Opcode::RefTestNull,
+      .operation = OperationId::RefTestNull,
+      .allocation = Allocation::None },
+    { .opcode = binary::Opcode::RefCast, .operation = OperationId::RefCast, .allocation = Allocation::None },
+    { .opcode = binary::Opcode::RefCastNull,
+      .operation = OperationId::RefCastNull,
+      .allocation = Allocation::None },
+    { .opcode = binary::Opcode::AnyConvertExtern,
+      .operation = OperationId::AnyConvertExtern,
+      .allocation = Allocation::None },
+    { .opcode = binary::Opcode::ExternConvertAny,
+      .operation = OperationId::ExternConvertAny,
+      .allocation = Allocation::None },
 });
+
+/// br_on_cast and br_on_cast_fail, one row each: their operations by the kind of label and of value move, as
+/// ConditionalBranchTable's rows name br_on_null's.
+inline constexpr auto CastBranchTable = std::to_array<ConditionalBranchRow>({
+    { .opcode = binary::Opcode::BrOnCast,
+      .branch = OperationId::BrOnCast,
+      .branchLoop = OperationId::BrOnCastLoop,
+      .move = OperationId::BrOnCastMove,
+      .moveLoop = OperationId::BrOnCastMoveLoop },
+    { .opcode = binary::Opcode::BrOnCastFail,
+      .branch = OperationId::BrOnCastFail,
+      .branchLoop = OperationId::BrOnCastFailLoop,
+      .move = OperationId::BrOnCastFailMove,
+      .moveLoop = OperationId::BrOnCastFailMoveLoop },
+});
+
+/// The operations of each row of CastBranchTable: a branch to a block label and to a loop label, each with
+/// the values in place and moving them.
+inline constexpr auto CastBranchOperations = std::size_t { 4 };
 
 namespace detail
 {
-    /// Whether every row names an operation of the Aggregates family, and no opcode or operation twice.
+    /// Whether every row names an operation of the Aggregates family, and no opcode or operation twice; and
+    /// every CastBranchTable operation is of the family too, so that the two tables hold all of it.
     [[nodiscard]] consteval bool aggregateRowsAreWellFormed() noexcept
     {
         for (auto const index: std::views::iota(std::size_t { 0 }, AggregateOperationTable.size()))
@@ -118,15 +153,59 @@ namespace detail
                 if (other.opcode == row.opcode || other.operation == row.operation)
                     return false;
         }
+        for (auto const& row: CastBranchTable)
+            for (auto const operation: { row.branch, row.branchLoop, row.move, row.moveLoop })
+                if (operationRow(operation).family != OperationFamily::Aggregates)
+                    return false;
         return std::ranges::count_if(
                    OperationTable,
                    [](OperationRow const& row) { return row.family == OperationFamily::Aggregates; })
-               == std::ssize(AggregateOperationTable);
+               == std::ssize(AggregateOperationTable)
+                      + static_cast<std::ptrdiff_t>(CastBranchOperations * CastBranchTable.size());
     }
 } // namespace detail
 
-static_assert(detail::aggregateRowsAreWellFormed(),
-              "AggregateOperationTable holds one row per Aggregates operation, each opcode once");
+static_assert(
+    detail::aggregateRowsAreWellFormed(),
+    "AggregateOperationTable and CastBranchTable hold every Aggregates operation, each opcode once");
+
+/// The row of br_on_cast or br_on_cast_fail.
+/// @param opcode Any opcode.
+/// @return Its CastBranchTable row; null for any other instruction.
+[[nodiscard]] constexpr ConditionalBranchRow const* castBranchOf(binary::Opcode opcode) noexcept
+{
+    auto const row = std::ranges::find(CastBranchTable, opcode, &ConditionalBranchRow::opcode);
+    return row == CastBranchTable.end() ? nullptr : &*row;
+}
+
+/// The word a cast names its target type by: the heap's kind in bits 0-7, the nullability in bit 8, and a
+/// defined type's index in the module in bits 32-63 (0 for an abstract heap).
+/// @param type The target, a reference type as the module names it.
+/// @return The word.
+[[nodiscard]] constexpr Word castWord(binary::ValueType const& type) noexcept
+{
+    auto const typeIndex = type.heap.kind == binary::AbstractHeapType::Concrete ? type.heap.typeIndex : 0U;
+    return Word { std::to_underlying(type.heap.kind) } | (Word { std::to_underlying(type.nullable) } << 8U)
+           | (Word { typeIndex } << 32U);
+}
+
+/// The heap kind castWord() holds.
+[[nodiscard]] constexpr binary::AbstractHeapType castHeapOf(Word word) noexcept
+{
+    return static_cast<binary::AbstractHeapType>(word & 0xFFU);
+}
+
+/// The nullability castWord() holds.
+[[nodiscard]] constexpr binary::Nullable castNullabilityOf(Word word) noexcept
+{
+    return static_cast<binary::Nullable>((word >> 8U) & 0xFFU);
+}
+
+/// The defined type's index castWord() holds.
+[[nodiscard]] constexpr uint32_t castTypeIndexOf(Word word) noexcept
+{
+    return static_cast<uint32_t>(word >> 32U);
+}
 
 namespace detail
 {

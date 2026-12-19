@@ -116,7 +116,8 @@ struct Context
         gate { store },
         invocation { invocation },
         heap { store.heapWindow() },
-        barrier { store.collectorTraits().barrier }
+        barrier { store.collectorTraits().barrier },
+        displays { store.displayIndex() }
     {
     }
 
@@ -149,14 +150,21 @@ struct Context
     /// The store's write barrier (garbagecollection::CollectorTraits::barrier), fixed with its collector: a
     /// reference store is told to the store only where it is not BarrierKind::None (D4).
     garbagecollection::BarrierKind barrier;
+
+    /// The store's supertype displays by TypeId (D11), which casts to a defined type and call_indirect's
+    /// subtype check read: read again with the heap window (reloadHeap()), since a host function may intern
+    /// types, which may move the index (never a display).
+    runtime::DisplayIndex displays;
 };
 
-/// Reads the store's heap window into @p context again (Context::heap): what every safepoint that may move
-/// the heap does before guest code reads an object.
+/// Reads the store's heap window and its display index into @p context again (Context::heap,
+/// Context::displays): what every safepoint that may move the heap, or intern types, does before guest code
+/// reads an object or a display (Review Focus 2, 10).
 /// @param context The invocation.
 inline void reloadHeap(Context& context) noexcept
 {
     context.heap = context.store.heapWindow();
+    context.displays = context.store.displayIndex();
 }
 
 /// The first byte of the object at @p offset, through @p heap: valid until the next safepoint. In a debug

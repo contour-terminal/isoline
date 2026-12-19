@@ -737,11 +737,10 @@ TEST_CASE("Exceptions.objectHeldInAFrameSurvivesCollection")
                            localSet(0),
                            op(0x10, 0),
                            { 0x24, 0x01 } }));
-    // Two more variants of function 3: the object held in a (ref null 0) local, on every engine (the fast
-    // interpreter runs GC bodies from P20 Task 15); and externalized into an externref local
-    // (extern.convert_any, then any.convert_extern on its way to the global), on the reference interpreter
-    // only until the fast interpreter runs the conversions (P20 Task 16, which extends it to it).
-    auto functions = std::vector { 1U, 2U, 3U, 4U };
+    // Two more variants of function 3, on every engine: the object held in a (ref null 0) local; and
+    // externalized into an externref local (extern.convert_any, then any.convert_extern on its way to the
+    // global).
+    auto const functions = std::vector { 1U, 2U, 3U, 4U, 5U };
     // global.get 0 local.set 0 local.get 0 call 0 ref.null 0 local.set 0 call 0 global.set 1.
     module.function(1,
                     { binary::concreteRef(0, binary::Nullable::Yes) },
@@ -753,25 +752,21 @@ TEST_CASE("Exceptions.objectHeldInAFrameSurvivesCollection")
                            localSet(0),
                            op(0x10, 0),
                            { 0x24, 0x01 } }));
-    if (!engine.dispatch)
-    {
-        auto const externRef = binary::ValueType { .kind = binary::ValueKind::Ref,
-                                                   .nullable = binary::Nullable::Yes,
-                                                   .heap = { .kind = binary::AbstractHeapType::Extern } };
-        // global.get 0 extern.convert_any local.set 0 local.get 0 call 0 ref.null extern local.set 0 call 0
-        // any.convert_extern global.set 1.
-        module.function(1,
-                        { externRef },
-                        code({ { 0x23, 0x00, 0xFB, 0x1B },
-                               localSet(0),
-                               localGet(0),
-                               op(0x10, 0),
-                               { 0xD0, 0x6F },
-                               localSet(0),
-                               op(0x10, 0),
-                               { 0xFB, 0x1A, 0x24, 0x01 } }));
-        functions.push_back(5U);
-    }
+    auto const externRef = binary::ValueType { .kind = binary::ValueKind::Ref,
+                                               .nullable = binary::Nullable::Yes,
+                                               .heap = { .kind = binary::AbstractHeapType::Extern } };
+    // global.get 0 extern.convert_any local.set 0 local.get 0 call 0 ref.null extern local.set 0 call 0
+    // any.convert_extern global.set 1.
+    module.function(1,
+                    { externRef },
+                    code({ { 0x23, 0x00, 0xFB, 0x1B },
+                           localSet(0),
+                           localGet(0),
+                           op(0x10, 0),
+                           { 0xD0, 0x6F },
+                           localSet(0),
+                           op(0x10, 0),
+                           { 0xFB, 0x1A, 0x24, 0x01 } }));
     for (auto const function: functions)
     {
         INFO(collector.name << ", function " << function);

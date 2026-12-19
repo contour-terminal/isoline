@@ -127,11 +127,10 @@ TEST_CASE("ValidatedModule.frameCost")
 TEST_CASE("ValidatedModule.refusesGarbageCollectionInstructionsUntilEnginesRunThem")
 {
     // A valid module holding a GC instruction in a body loads as an unsupported proposal, at the instruction,
-    // where garbage collection is unrunnable (UnrunnableProposals, the fast interpreter's and the compiled
-    // engine's rows until P20 Tasks 15-17 and P20b), and loads where it is not (the reference interpreter's,
-    // P20 Task 12). One in a constant expression, GC's types alone, and a valid module without GC
-    // instructions, load. Type 0 is (struct), type 1 (func), and function 0 is imported, so the body's
-    // function is 1.
+    // where garbage collection is unrunnable (UnrunnableProposals, the compiled engine's row until P20b), and
+    // loads where it is not (the reference interpreter's, P20 Task 12; the fast interpreter's, Task 16). One
+    // in a constant expression, GC's types alone, and a valid module without GC instructions, load. Type 0 is
+    // (struct), type 1 (func), and function 0 is imported, so the body's function is 1.
     auto const anyRef =
         isoline::binary::ValueType { .kind = isoline::binary::ValueKind::Ref,
                                      .nullable = isoline::binary::Nullable::Yes,

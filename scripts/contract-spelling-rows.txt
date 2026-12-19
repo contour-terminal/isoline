@@ -540,6 +540,7 @@ interpreter/Lowering.cpp | FunctionLowering::controlAt | 1 | a throwing interfac
 interpreter/Lowering.cpp | FunctionLowering::lowerElse | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerEnd | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerConditionalBranch | 1 | a throwing interface
+interpreter/Lowering.cpp | FunctionLowering::lowerCastBranch | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerBrTable | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::push | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::pushRun | 1 | a throwing interface

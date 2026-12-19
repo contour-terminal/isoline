@@ -246,23 +246,23 @@ wasm3 core/utf8-custom-section-id   0
 wasm3 core/utf8-import-field        0
 wasm3 core/utf8-import-module       0
 wasm3 core/utf8-invalid-encoding    0
-wasm3 core/gc/array                 0 pending reference:0 interpreter:46
-wasm3 core/gc/array_copy            0 pending reference:0 interpreter:31
-wasm3 core/gc/array_fill            0 pending reference:0 interpreter:14
-wasm3 core/gc/array_init_data       0 pending reference:0 interpreter:44
-wasm3 core/gc/array_init_elem       0 pending reference:0 interpreter:20
-wasm3 core/gc/array_new_data        0 pending reference:0 interpreter:28
-wasm3 core/gc/array_new_elem        0 pending reference:0 interpreter:22
+wasm3 core/gc/array                 0
+wasm3 core/gc/array_copy            0
+wasm3 core/gc/array_fill            0
+wasm3 core/gc/array_init_data       0
+wasm3 core/gc/array_init_elem       0
+wasm3 core/gc/array_new_data        0
+wasm3 core/gc/array_new_elem        0
 wasm3 core/gc/binary-gc             0
-wasm3 core/gc/br_on_cast            0 pending reference:0 interpreter:31
-wasm3 core/gc/br_on_cast_fail       0 pending reference:0 interpreter:31
-wasm3 core/gc/extern                0 pending reference:0 interpreter:18
-wasm3 core/gc/i31                   0 pending reference:0 interpreter:71
-wasm3 core/gc/ref_cast              0 pending reference:0 interpreter:45
-wasm3 core/gc/ref_eq                0 pending reference:0 interpreter:83
-wasm3 core/gc/ref_test              0 pending reference:0 interpreter:71
-wasm3 core/gc/struct                0 pending reference:0 interpreter:23
-wasm3 core/gc/type-subtyping        0 pending reference:0 interpreter:31
+wasm3 core/gc/br_on_cast            0
+wasm3 core/gc/br_on_cast_fail       0
+wasm3 core/gc/extern                0
+wasm3 core/gc/i31                   0
+wasm3 core/gc/ref_cast              0
+wasm3 core/gc/ref_eq                0
+wasm3 core/gc/ref_test              0
+wasm3 core/gc/struct                0
+wasm3 core/gc/type-subtyping        0
 wasm3 core/ref_null                 0
 wasm3 core/type-canon               0
 wasm3 core/type-rec                 0

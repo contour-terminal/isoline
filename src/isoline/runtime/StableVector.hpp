@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <deque>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -47,6 +48,10 @@ class StableVector
 
     /// The element at @p index. Precondition: @p index < size().
     [[nodiscard]] T const& operator[](std::size_t index) const noexcept { return *_addresses[index]; }
+
+    /// The address of every element, by index: what a reader that keeps no StableVector reference looks an
+    /// element up through. Valid until the next append, which may reallocate it (never the elements).
+    [[nodiscard]] std::span<T* const> addresses() const noexcept { return _addresses; }
 
     /// Appends @p element at index size(); no element before it moves. Amortized O(1): the address vector
     /// grows geometrically, from MinimumCapacity on.

@@ -319,6 +319,28 @@ ISOLINE_INTERPRETER_OPERATION(RefI31, "ref.i31", Special, 2, 0, Aggregates, Unfo
 ISOLINE_INTERPRETER_OPERATION(I31GetS, "i31.get_s", Special, 2, 0, Aggregates, Unforwardable)
 ISOLINE_INTERPRETER_OPERATION(I31GetU, "i31.get_u", Special, 2, 0, Aggregates, Unforwardable)
 ISOLINE_INTERPRETER_OPERATION(RefEq, "ref.eq", Special, 3, 0, Aggregates, Unforwardable)
+// ref.test and ref.cast, and their nullable twins: the destination slot and the reference's; the target's cast
+// word (castWord()): its heap, its nullability and a defined type's index. ref.cast moves the reference to the
+// destination, or traps with CastFailure. any.convert_extern and extern.convert_any: the destination slot and
+// the reference's, which they view by the other hierarchy (runtime::viewedBy()).
+ISOLINE_INTERPRETER_OPERATION(RefTest, "ref.test", Special, 2, 1, Aggregates, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(RefTestNull, "ref.test.null", Special, 2, 1, Aggregates, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(RefCast, "ref.cast", Special, 2, 1, Aggregates, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(RefCastNull, "ref.cast.null", Special, 2, 1, Aggregates, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(AnyConvertExtern, "any.convert_extern", Special, 2, 0, Aggregates, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(ExternConvertAny, "extern.convert_any", Special, 2, 0, Aggregates, Unforwardable)
+// br_on_cast and br_on_cast_fail (CastBranchTable), conditional branches as br_on_null's are: the reference's
+// slot, which is the label's last value and stays on the stack, then the cast word, then the target. A Move
+// twin names the label's destination slot second, and its target word holds the values' slot count above the
+// target: they are the count's slots that end with the reference's, so the operation has room for the cast word.
+ISOLINE_INTERPRETER_OPERATION(BrOnCast, "br_on_cast", Branch, 1, 2, Aggregates, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(BrOnCastLoop, "br_on_cast.loop", Branch, 1, 2, Aggregates, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(BrOnCastMove, "br_on_cast.move", BranchMove, 2, 2, Aggregates, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(BrOnCastMoveLoop, "br_on_cast.move.loop", BranchMove, 2, 2, Aggregates, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(BrOnCastFail, "br_on_cast_fail", Branch, 1, 2, Aggregates, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(BrOnCastFailLoop, "br_on_cast_fail.loop", Branch, 1, 2, Aggregates, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(BrOnCastFailMove, "br_on_cast_fail.move", BranchMove, 2, 2, Aggregates, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(BrOnCastFailMoveLoop, "br_on_cast_fail.move.loop", BranchMove, 2, 2, Aggregates, Unforwardable)
 
 // The vector operations: a v128 takes two slots, lane 0's bits first, and an operation names its first.
 //

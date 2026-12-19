@@ -659,6 +659,8 @@ namespace
                 case Opcode::BrIf:
                 case Opcode::BrOnNull:
                 case Opcode::BrOnNonNull: lowerConditionalBranch(instruction); return;
+                case Opcode::BrOnCast:
+                case Opcode::BrOnCastFail: lowerCastBranch(instruction); return;
                 case Opcode::BrTable: lowerBrTable(instruction); return;
                 case Opcode::Return: lowerReturn(); return;
                 case Opcode::TryTable: lowerTryTable(instruction); return;
@@ -1667,6 +1669,31 @@ namespace
                     push(Entry { .type = binary::I32 });
                     return;
                 }
+                case Opcode::RefTest:
+                case Opcode::RefTestNull: {
+                    auto reference = pop();
+                    emit(operation, { reference.slot, readable(reference) }, { castWord(instruction.type) });
+                    push(Entry { .type = binary::I32 });
+                    return;
+                }
+                case Opcode::RefCast:
+                case Opcode::RefCastNull: {
+                    auto reference = pop();
+                    emit(operation, { reference.slot, readable(reference) }, { castWord(instruction.type) });
+                    push(Entry { .type = instruction.type });
+                    return;
+                }
+                case Opcode::AnyConvertExtern:
+                case Opcode::ExternConvertAny: {
+                    auto reference = pop();
+                    emit(operation, { reference.slot, readable(reference) }, {});
+                    auto type = reference.type;
+                    type.heap = { .kind = instruction.opcode == Opcode::AnyConvertExtern
+                                              ? binary::AbstractHeapType::Any
+                                              : binary::AbstractHeapType::Extern };
+                    push(Entry { .type = type });
+                    return;
+                }
                 default: break;
             }
             // Every row of AggregateOperationTable has a case above.
@@ -2018,6 +2045,40 @@ namespace
                 condition.type.nullable = binary::Nullable::No;
                 push(condition);
             }
+        }
+
+        /// Lowers br_on_cast and br_on_cast_fail (CastBranchTable): one operation, which moves the label's
+        /// values when it branches where they are not in the label's slots, and polls to a loop label. The
+        /// reference is the label's last value, so it is in its home slot, from where the values end; falling
+        /// through, it stays there, of the cast's other type: the source without the target's nullability
+        /// past br_on_cast (castDifference()), the target past br_on_cast_fail.
+        void lowerCastBranch(binary::Instruction const& instruction)
+        {
+            auto const* row = castBranchOf(instruction.opcode);
+            Require(row != nullptr);
+            auto& control = controlAt(instruction.a);
+            auto const label = labelOf(control);
+            materializeAll();
+            auto const reference = pop();
+            auto const source = _top + widthOf(reference.type) - label.slots;
+            auto const moves = label.slots > 0 && source != label.destination;
+            auto const loop = label.poll == LoopPoll::Yes;
+            auto const cast = castWord(instruction.type);
+            if (moves)
+                emit(loop ? row->moveLoop : row->move,
+                     { reference.slot, label.destination },
+                     { cast, (Word { label.slots } << 32U) | NoPending });
+            else
+                emit(loop ? row->branchLoop : row->branch, { reference.slot }, { cast, NoPending });
+            bindTarget(control, _code.size() - 1);
+            auto fallthrough = instruction.type;
+            if (instruction.opcode == Opcode::BrOnCast)
+            {
+                fallthrough = instruction.castSource();
+                if (instruction.type.nullable == binary::Nullable::Yes)
+                    fallthrough.nullable = binary::Nullable::No;
+            }
+            push(Entry { .type = fallthrough });
         }
 
         /// Lowers br_table: the values' run is shared, and each label's record names its target, the slots
