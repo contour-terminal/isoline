@@ -15,6 +15,20 @@ namespace isoline::runtime
 /// window used up takes one allocation through the runtime, which publishes the next.
 inline constexpr auto InlineAllocationWindowBytes = uint64_t { 64 } << 10;
 
+/// The least window a publish zeroes ahead of the bump pointer (Store::publishHeapView()). A publish zeroes
+/// twice the zeroed memory allocated since the last (inline, or by the runtime for an object generated code
+/// could have placed inline), at least this and at most InlineAllocationWindowBytes: bytes zeroed ahead that
+/// a runtime allocation then takes and writes in full (a long array.new's, an array.new_data's) are zeroed
+/// for nothing, so the window grows only with the work that wants it.
+/// The longest array.new whose elements generated code's inline fast path fills
+/// (compiler::translation's reserveInline()): its loop stores one element an iteration, each through
+/// checkArrayIndex, where the runtime's fills a granule at a time, so that a longer one costs more inline
+/// than the runtime's call does. A runtime allocation of one up to it counts toward the inline window
+/// (Store::WindowDemand), as one generated code could have placed.
+inline constexpr auto InlineFillElements = uint32_t { 64 };
+
+inline constexpr auto InlineAllocationMinimumWindowBytes = uint64_t { 1 } << 10;
+
 /// One type's supertype display as generated code reads it (P20 Decision D11): where its ancestors lie, the
 /// root of its chain first and the type itself last, and its depth. Store::displayEntries() holds one per
 /// TypeId; the ancestors are the store's own display's (Store::display()), which never move, but the entries

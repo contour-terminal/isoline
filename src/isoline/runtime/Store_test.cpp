@@ -2959,6 +2959,25 @@ TEST_CASE("Store.filledArraysZeroOnlyTheirHeaderAndPadding")
     CHECK(store.completedCollections() > 0);
 }
 
+TEST_CASE("Store.inlineWindowGrowsWithTheZeroedMemoryAllocated")
+{
+    // A publish zeroes ahead twice the zeroed memory allocated since the last, at least
+    // InlineAllocationMinimumWindowBytes: a long array its fill writes in full wants none, so it leaves the
+    // window at the least; a default array, which an inline allocation could have taken, widens it.
+    auto allocating = AllocatingStore {};
+    auto& store = allocating.store;
+    auto const& view = store.lendHeapViewToGeneratedCode();
+    auto value = std::vector<isoline::runtime::Value> { I32 { 7 } };
+    REQUIRE(store
+                .allocateArray(
+                    AllocatingStore::ArrayType, 2'000, { .fill = isoline::runtime::ArrayFill::Repeat }, value)
+                .has_value());
+    CHECK(view.limit - view.bump <= isoline::runtime::InlineAllocationMinimumWindowBytes);
+    REQUIRE(store.allocateArray(AllocatingStore::ArrayType, 2'000, {}, {}).has_value());
+    CHECK(view.limit - view.bump > isoline::runtime::InlineAllocationMinimumWindowBytes);
+    CHECK(view.limit - view.bump <= isoline::runtime::InlineAllocationWindowBytes);
+}
+
 TEST_CASE("Store.allocationChargesStepsPerSixtyFourBytes")
 {
     // D5: ceil(bytes / 64) steps at PollSite::Allocation, the object's size its layout's.

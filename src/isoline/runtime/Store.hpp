@@ -1616,14 +1616,28 @@ class Store
     /// Counts a completed collection of @p cause, and tells the trigger (D5).
     void recordCompletedCollection(garbagecollection::CollectionCause cause) noexcept;
 
+    /// Whether a runtime allocation counts toward the inline window the next publish zeroes ahead
+    /// (publishHeapView()).
+    enum class WindowDemand : uint8_t
+    {
+        /// A long array its fill writes in full (array.new's, array.new_data's past InlineFillElements): no
+        /// inline allocation would have taken it, and it wants no zero.
+        None,
+        /// A struct, a default array or a short one: what an inline allocation takes, from zeroed memory.
+        Counted,
+    };
+
     /// Reserves @p bytes of the GC heap for a new object (allocateStruct(), allocateArray()): polls, meets a
     /// safepoint, then bumps; when the active half has no room, collects if the trigger is due, else grows,
     /// and on a refused growth collects and tries once more.
     /// @param bytes The object's size (its layout's).
     /// @param pending The values being allocated: rooted, rewritten in place.
+    /// @param demand Whether the object is one generated code could have placed inline: what sizes the
+    ///               window the next publish zeroes ahead (publishHeapView()).
     /// @return The object's offset, its bytes not yet written; or AllocationLimitExceeded, or a poll's trap.
     [[nodiscard]] std::expected<garbagecollection::HeapOffset, Trap> reserveObject(uint64_t bytes,
-                                                                                   std::span<Value> pending);
+                                                                                   std::span<Value> pending,
+                                                                                   WindowDemand demand);
 
     /// Whether a change of the heap left its active region where it was (a bump, an intern) or moved it (a
     /// growth, a collection): what publishHeapView() keeps of the zeroed window past the bump pointer.
@@ -1795,6 +1809,10 @@ class Store
     /// Whether publishHeapView() opens an inline window (lendHeapViewToGeneratedCode()).
     InlineAllocation _inlineAllocation = InlineAllocation::Closed;
     uint64_t _inlineAllocatedBytes = 0; ///< inlineAllocatedBytes().
+    /// The bytes allocated since the last publishHeapView() that wanted zeroed memory: generated code's
+    /// inline allocations and the runtime's of WindowDemand::Counted. How far the next publish zeroes ahead
+    /// (InlineAllocationMinimumWindowBytes).
+    uint64_t _zeroDemandSincePublish = 0;
 };
 
 /// A store's types as subtyping reads them (validate::ITypeContext), every concrete type index a TypeId:

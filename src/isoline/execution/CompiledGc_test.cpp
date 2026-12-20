@@ -546,10 +546,11 @@ constexpr auto ArrayNewFunctions = std::to_array<ArrayNewFunction>({
     { .codeIndex = 4, .elementBytes = 8, .source = ElementSource::Value },
 });
 
-/// Checks that @p function of ArrayNewModule, called twice with @p length and @p value, returns and charges
-/// what the reference interpreter does each time. A fresh store's first allocation takes the stub, which sets
-/// the heap up; the second call's are the ones that may be placed inline.
-/// @return The bytes the second compiled call placed inline.
+/// Checks that @p function of ArrayNewModule, called three times with @p length and @p value, returns and
+/// charges what the reference interpreter does each time. A fresh store's first allocation takes the stub,
+/// which sets the heap up, and the window a publish zeroes ahead grows with the zeroed memory allocated
+/// before it (InlineAllocationMinimumWindowBytes); the third call's are the ones that may be placed inline.
+/// @return The bytes the third compiled call placed inline.
 [[nodiscard]] uint64_t inlineBytesOfArrayNew(ArrayNewFunction const& function,
                                              uint32_t length,
                                              uint32_t value)
@@ -559,8 +560,11 @@ constexpr auto ArrayNewFunctions = std::to_array<ArrayNewFunction>({
     auto const arguments = std::array<Value, 2> { I32 { length }, I32 { value } };
     auto const expected =
         isoline::execution::testing::runReference(moduleOf(ArrayNewModule), function.codeIndex, arguments);
-    CHECK(i32Of(instance->call(function.codeIndex, arguments)) == i32Of(expected.outcome));
-    CHECK(instance->store().used(isoline::runtime::Limit::Steps) == expected.steps);
+    for ([[maybe_unused]] auto const call: std::views::iota(0, 2))
+    {
+        CHECK(i32Of(instance->call(function.codeIndex, arguments)) == i32Of(expected.outcome));
+        CHECK(instance->store().used(isoline::runtime::Limit::Steps) == expected.steps);
+    }
     auto const before = instance->store().inlineAllocatedBytes();
     CHECK(i32Of(instance->call(function.codeIndex, arguments)) == i32Of(expected.outcome));
     CHECK(instance->store().used(isoline::runtime::Limit::Steps) == expected.steps);

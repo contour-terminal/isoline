@@ -1170,7 +1170,12 @@ void Store::publishHeapView(HeapRegion region) noexcept
                                      _trigger.bytesUntilDue(),
                                      InlineAllocationWindowBytes });
         limit = bump + (room & ~uint64_t { garbagecollection::ObjectAlignment - 1 });
+        // Zeroed ahead: what is zero already, or twice the zeroed memory allocated since the last publish, so
+        // that a run of runtime allocations that write their objects themselves zeroes little for nothing.
+        auto const wanted = std::max(InlineAllocationMinimumWindowBytes, 2 * _zeroDemandSincePublish);
+        limit = std::min(limit, std::max(_zeroedEnd, bump + wanted));
     }
+    _zeroDemandSincePublish = 0;
     if (limit > _zeroedEnd)
     {
         std::memset(_heap.base() + (_zeroedEnd - start), 0, static_cast<std::size_t>(limit - _zeroedEnd));
@@ -1201,6 +1206,7 @@ void Store::adoptInlineAllocations() noexcept
     _heap.adoptBump(static_cast<garbagecollection::HeapOffset>(bump));
     _trigger.recordAllocation(bump - heapBump);
     _inlineAllocatedBytes += bump - heapBump;
+    _zeroDemandSincePublish += bump - heapBump;
 }
 
 std::optional<garbagecollection::HeapOffset> Store::bumpOrGrow(uint64_t bytes)
@@ -1221,11 +1227,14 @@ std::optional<garbagecollection::HeapOffset> Store::bumpOrGrow(uint64_t bytes)
 }
 
 std::expected<garbagecollection::HeapOffset, Trap> Store::reserveObject(uint64_t bytes,
-                                                                        std::span<Value> pending)
+                                                                        std::span<Value> pending,
+                                                                        WindowDemand demand)
 {
     requireUnobserved();
     Require(!isCollectionPaused());
     adoptInlineAllocations();
+    if (demand == WindowDemand::Counted)
+        _zeroDemandSincePublish += bytes;
     // The pending values are rooted as a span of their own (RootCategory::Pending): a view over a registered
     // source's cells would be reported twice, its object forwarded once and the other report's view left
     // stale (D18).
@@ -1285,7 +1294,7 @@ std::expected<Ref, Trap> Store::allocateStruct(TypeId type, std::span<Value> fie
     auto const* const structType = std::get_if<binary::StructType>(&_types[type]->composite);
     Require(structType != nullptr && fields.size() == structType->fields.size());
     auto const& layout = *_layouts[type];
-    auto const offset = reserveObject(layout.fixedBytes, fields);
+    auto const offset = reserveObject(layout.fixedBytes, fields, WindowDemand::Counted);
     if (!offset)
         return std::unexpected { offset.error() };
     auto* const object = _heap.at(*offset);
@@ -1306,7 +1315,7 @@ std::expected<Ref, Trap> Store::allocateDefaultStruct(TypeId type)
     auto const* const structType = std::get_if<binary::StructType>(&_types[type]->composite);
     Require(structType != nullptr);
     auto const& layout = *_layouts[type];
-    auto const offset = reserveObject(layout.fixedBytes, {});
+    auto const offset = reserveObject(layout.fixedBytes, {}, WindowDemand::Counted);
     if (!offset)
         return std::unexpected { offset.error() };
     auto* const object = _heap.at(*offset);
@@ -1341,7 +1350,11 @@ std::expected<Ref, Trap> Store::allocateArray(TypeId type,
         case ArrayFill::Bytes: Require(pending.empty() && init.bytes.size() == elementBytes); break;
     }
     auto const bytes = garbagecollection::arrayBytes(layout, length);
-    auto const offset = reserveObject(bytes, pending);
+    // A default array, or one short enough for generated code's fill, is what an inline allocation takes.
+    auto const demand = init.fill == ArrayFill::Default || length <= InlineFillElements
+                            ? WindowDemand::Counted
+                            : WindowDemand::None;
+    auto const offset = reserveObject(bytes, pending, demand);
     if (!offset)
         return std::unexpected { offset.error() };
     auto* const object = _heap.at(*offset);
