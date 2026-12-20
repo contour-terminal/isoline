@@ -1347,7 +1347,20 @@ std::expected<Ref, Trap> Store::allocateArray(TypeId type,
     auto* const object = _heap.at(*offset);
     // The bytes the inline window's publish zeroed ahead of the bump pointer are zero still: only the rest.
     auto const zeroed = std::min(std::max(_reservationZeroedEnd, uint64_t { *offset }) - *offset, bytes);
-    std::memset(object + zeroed, 0, static_cast<std::size_t>(bytes - zeroed));
+    auto const zero = [&](uint64_t from, uint64_t to) {
+        from = std::max(from, zeroed);
+        if (from < to)
+            std::memset(object + from, 0, static_cast<std::size_t>(to - from));
+    };
+    // A fill that writes every element leaves only the header and the padding past the elements to zero:
+    // nothing runs between the reservation and the fill, so no reader ever sees the bytes in between.
+    if (init.fill == ArrayFill::Default)
+        zero(0, bytes);
+    else
+    {
+        zero(0, layout.fixedBytes);
+        zero(layout.fixedBytes + elementBytes, bytes);
+    }
     std::memcpy(object + garbagecollection::ObjectTypeIdOffset, &type, sizeof(type));
     std::memcpy(object + garbagecollection::ArrayLengthOffset, &length, sizeof(length));
     auto* const elements = object + layout.fixedBytes;
@@ -1364,10 +1377,20 @@ std::expected<Ref, Trap> Store::allocateArray(TypeId type,
                 writeStored(elements + (uint64_t { index } * layout.elementBytes), kind, null);
             break;
         }
-        case ArrayFill::Repeat:
-            for (auto const index: std::views::iota(uint32_t { 0 }, length))
-                writeStored(elements + (uint64_t { index } * layout.elementBytes), kind, pending.front());
+        case ArrayFill::Repeat: {
+            if (length == 0)
+                break;
+            // The first element written, its bytes then doubled into the rest.
+            writeStored(elements, kind, pending.front());
+            auto filled = uint64_t { layout.elementBytes };
+            while (filled < elementBytes)
+            {
+                auto const chunk = std::min(filled, elementBytes - filled);
+                std::memcpy(elements + filled, elements, static_cast<std::size_t>(chunk));
+                filled += chunk;
+            }
             break;
+        }
         case ArrayFill::Each:
             for (auto const index: std::views::iota(uint32_t { 0 }, length))
                 writeStored(elements + (uint64_t { index } * layout.elementBytes), kind, pending[index]);

@@ -2919,6 +2919,46 @@ TEST_CASE("Store.defaultArraysAreZeroAroundTheInlineWindow")
     CHECK(store.completedCollections() > 0);
 }
 
+TEST_CASE("Store.filledArraysZeroOnlyTheirHeaderAndPadding")
+{
+    // An array its fill writes in full (ArrayFill::Repeat, ArrayFill::Bytes) is zeroed only where the fill
+    // does not reach: its header, and the padding past its last element, which reads zero even where the
+    // array lands on dirty garbage of a half a collection used before.
+    constexpr auto Limit = uint64_t { 256 } << 10;
+    auto allocating = AllocatingStore { Limit };
+    auto& store = allocating.store;
+    std::ignore = store.lendHeapViewToGeneratedCode();
+    auto const bytes = std::array { std::byte { 1 }, std::byte { 2 }, std::byte { 3 }, std::byte { 4 } };
+    for (auto const round: std::views::iota(0U, 400U))
+    {
+        auto dirt = std::vector<isoline::runtime::Value> { I32 { 0xFFFF'FFFFU } };
+        REQUIRE(
+            store
+                .allocateArray(
+                    AllocatingStore::ArrayType, 255, { .fill = isoline::runtime::ArrayFill::Repeat }, dirt)
+                .has_value());
+        // An odd length of i32 elements: 4 bytes of padding past the last.
+        auto const length = 1 + (2 * ((round * 997U) % 3'000U));
+        auto value = std::vector<isoline::runtime::Value> { I32 { 7 } };
+        auto const repeated = store.allocateArray(
+            AllocatingStore::ArrayType, length, { .fill = isoline::runtime::ArrayFill::Repeat }, value);
+        REQUIRE(repeated.has_value());
+        auto const end = isoline::garbagecollection::ArrayHeaderBytes + (length * 4);
+        REQUIRE(objectBits<uint32_t>(store, *repeated, end - 4) == 7);
+        REQUIRE(objectBits<uint32_t>(store, *repeated, end) == 0);
+        REQUIRE(objectBits<uint32_t>(store, *repeated, isoline::garbagecollection::ArrayLengthOffset)
+                == length);
+        auto const copied =
+            store.allocateArray(AllocatingStore::ArrayType,
+                                1,
+                                { .fill = isoline::runtime::ArrayFill::Bytes, .bytes = bytes },
+                                {});
+        REQUIRE(copied.has_value());
+        REQUIRE(objectBits<uint32_t>(store, *copied, isoline::garbagecollection::ArrayHeaderBytes + 4) == 0);
+    }
+    CHECK(store.completedCollections() > 0);
+}
+
 TEST_CASE("Store.allocationChargesStepsPerSixtyFourBytes")
 {
     // D5: ceil(bytes / 64) steps at PollSite::Allocation, the object's size its layout's.

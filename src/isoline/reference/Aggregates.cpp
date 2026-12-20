@@ -378,29 +378,25 @@ namespace
         return execution.store().allocateArray(type, length, runtime::ArrayInit {}, {});
     }
 
-    /// array.new: an array of the popped length, each element the value below it. It allocates first, the
-    /// value still on the operand stack, a root, then pops it and fills the array (D5's granules).
+    /// array.new: an array of the popped length, each element the value below it, which moves into a span
+    /// the allocation roots (D18) and fills the array as it is made. Its granules poll all the same (D5): the
+    /// array is no one's until the instruction ends, so where the fill happens is not observable.
     [[nodiscard]] Flow arrayNew(Execution& execution, Instruction const& instruction)
     {
         auto const type = execution.typeOf(instruction.a);
-        auto const made = allocateDefault(execution, type, execution.peekI32(0));
+        auto const length = execution.popI32();
+        auto pending = execution.take(1);
+        auto const made = execution.store().allocateArray(
+            type, length, runtime::ArrayInit { .fill = runtime::ArrayFill::Repeat }, pending);
         if (!made)
             return std::unexpected { made.error() };
-        auto const length = execution.popI32();
-        auto const value = execution.pop();
-        auto const kind = elementKindOf(execution, type);
-        auto* const elements = execution.elementOf(execution.objectOf(*made), type, 0);
-        auto const size = bytesOf(kind);
-        auto const filled =
-            execution.inGranules(length,
-                                 size,
-                                 runtime::GranuleOrder::Ascending,
-                                 GranulePolls::WhenSeveral,
-                                 [&](uint64_t first, uint64_t count) {
-                                     fillStored(elements + (first * size), count, size, kind, value);
-                                 });
-        if (!filled)
-            return std::unexpected { filled.error() };
+        auto const polled = execution.inGranules(length,
+                                                 bytesOf(elementKindOf(execution, type)),
+                                                 runtime::GranuleOrder::Ascending,
+                                                 GranulePolls::WhenSeveral,
+                                                 [](uint64_t /*first*/, uint64_t /*count*/) {});
+        if (!polled)
+            return std::unexpected { polled.error() };
         execution.push(*made);
         return AggregateFlow::Next;
     }
@@ -530,13 +526,38 @@ namespace
         auto const size = bytesOf(elementKindOf(execution, type));
         if (!runtime::fits(offset, uint64_t { length } * size, data.size()))
             return std::unexpected { Trap { TrapCode::OutOfBoundsMemoryAccess } };
-        auto const made = allocateDefault(execution, type, length);
-        if (!made)
-            return std::unexpected { made.error() };
-        // A granule's poll collects nothing (runtime::Store::poll()): the array stays where it was made.
-        if (auto const copied = copyData(execution, *made, type, 0, data, offset, length); !copied)
-            return std::unexpected { copied.error() };
-        return *made;
+        if constexpr (std::endian::native == std::endian::little)
+        {
+            // The heap holds an element in host byte order, the segment little-endian: here they are the same
+            // bytes, which the allocation copies as it makes the array. Its granules poll all the same (D5):
+            // the array is no one's until the instruction ends, so where the copy happens is not observable.
+            auto const made = execution.store().allocateArray(
+                type,
+                length,
+                runtime::ArrayInit { .fill = runtime::ArrayFill::Bytes,
+                                     .bytes = data.subspan(offset, uint64_t { length } * size) },
+                {});
+            if (!made)
+                return std::unexpected { made.error() };
+            if (auto const polled = execution.inGranules(length,
+                                                         size,
+                                                         runtime::GranuleOrder::Ascending,
+                                                         GranulePolls::Always,
+                                                         [](uint64_t /*first*/, uint64_t /*count*/) {});
+                !polled)
+                return std::unexpected { polled.error() };
+            return *made;
+        }
+        else
+        {
+            auto const made = allocateDefault(execution, type, length);
+            if (!made)
+                return std::unexpected { made.error() };
+            // A granule's poll collects nothing (runtime::Store::poll()): the array stays where it was made.
+            if (auto const copied = copyData(execution, *made, type, 0, data, offset, length); !copied)
+                return std::unexpected { copied.error() };
+            return *made;
+        }
     }
 
     [[nodiscard]] Flow arrayNewData(Execution& execution, Instruction const& instruction)
