@@ -22,7 +22,12 @@ ISOLINE_ARM64_VECTOR_SEQUENCE(NotEqualSingles,     step(FcmeqFourSingles, { V0, 
 ISOLINE_ARM64_VECTOR_SEQUENCE(NotEqualDoubles,     step(FcmeqTwoDoubles, { V0, Op0, Op1 }), step(NotSixteenBytes, { Res, V0 }))
 
 // v128.bitselect: the mask (C) copied into the result, then bsl takes A's bits where it is set, B's where not.
+// Where A or B ends at the select (Pattern::ConsumedFirstOperand, ConsumedSecondOperand), that operand is the one
+// copied, which the allocator may leave in its own register (the copy then a self-copy, left out), and bif
+// inserts B's bits where the mask is clear, or bit A's where it is set: the mask, live on, is not copied.
 ISOLINE_ARM64_VECTOR_SEQUENCE(Bitselect, step(OrrSixteenBytes, { Res, Op2, Op2 }), step(BslSixteenBytes, { Res, Op0, Op1 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(BitselectIntoFirst, step(OrrSixteenBytes, { Res, Op0, Op0 }), step(BifSixteenBytes, { Res, Op1, Op2 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(BitselectIntoSecond, step(OrrSixteenBytes, { Res, Op1, Op1 }), step(BitSixteenBytes, { Res, Op0, Op2 }))
 
 // any_true: the largest word lane is nonzero. all_true: the smallest lane is (of i64x2: no lane equals 0).
 ISOLINE_ARM64_VECTOR_SEQUENCE(AnyTrue,

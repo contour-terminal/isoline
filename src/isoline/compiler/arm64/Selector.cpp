@@ -952,6 +952,15 @@ namespace
             return ShufflePatternTable[std::to_underlying(selectShuffle(lanes).pattern)].cost;
         }
 
+        /// Whether @p value, an operand of the instruction at @p user, is used there alone and defined
+        /// earlier in its block: its register is free from @p user on, a loop's iterations included.
+        [[nodiscard]] bool isConsumedBy(uint32_t user, ValueId value) const noexcept
+        {
+            auto const definition = definitionOf(value);
+            return definition && _uses[std::to_underlying(value)] == 1
+                   && _blockOf[*definition] == _blockOf[user] && _position[*definition] < _position[user];
+        }
+
         /// The Shuffle the shuffle at @p index reads every lane of, when it may fold into it: of no use but
         /// this shuffle's (as one operand or both), earlier in the block, and the two composed cheaper than
         /// the two apart.
@@ -1183,6 +1192,14 @@ namespace
                 case Pattern::NarrowI64Operand:
                     if (intermediate::knownBitsOf(_function, _definition, operands[0]).maximum
                         > std::numeric_limits<uint32_t>::max())
+                        return std::nullopt;
+                    return Match {};
+                case Pattern::ConsumedFirstOperand:
+                    if (!isConsumedBy(index, operands[0]))
+                        return std::nullopt;
+                    return Match {};
+                case Pattern::ConsumedSecondOperand:
+                    if (!isConsumedBy(index, operands[1]))
                         return std::nullopt;
                     return Match {};
                 case Pattern::HighHalfOperand:

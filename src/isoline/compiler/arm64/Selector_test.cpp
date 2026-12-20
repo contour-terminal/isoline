@@ -1020,6 +1020,27 @@ std::vector<Example> vectorExamples()
         "(module (func (param v128 v128 i32) (result v128) (select (local.get 0) (local.get 1) (local.get "
         "2))))",
         isoline::runtime::ExecutionMode::Production);
+    // Each bit select of an operand that ends there, first or second (ConsumedFirstOperand,
+    // ConsumedSecondOperand), in both modes: the relaxed lane selects are rows of their own in each.
+    for (auto const select: std::to_array<std::string_view>({ "v128.bitselect",
+                                                              "i8x16.relaxed_laneselect",
+                                                              "i16x8.relaxed_laneselect",
+                                                              "i32x4.relaxed_laneselect",
+                                                              "i64x2.relaxed_laneselect" }))
+        for (auto const mode:
+             { isoline::runtime::ExecutionMode::Production, isoline::runtime::ExecutionMode::Deterministic })
+        {
+            add(std::format("{} of a first operand it ends", select),
+                std::format("(module (func (param v128 v128 v128) (result v128) ({} (v128.not (local.get 0)) "
+                            "(local.get 1) (local.get 2))))",
+                            select),
+                mode);
+            add(std::format("{} of a second operand it ends", select),
+                std::format("(module (func (param v128 v128 v128) (result v128) ({} (local.get 0) (v128.not "
+                            "(local.get 1)) (local.get 2))))",
+                            select),
+                mode);
+        }
     add("f32x4.add canonicalized",
         "(module (func (param v128 v128) (result v128) (f32x4.add (local.get 0) (local.get 1))))",
         isoline::runtime::ExecutionMode::Deterministic);
@@ -2051,6 +2072,49 @@ TEST_CASE("Arm64Selector.shuffleOfAShuffleComposes")
         INFO(joined(names));
         CHECK(std::ranges::count(names, std::string_view { "TblOneRegister" }) == 2);
         CHECK_FALSE(contains(names, "Rev32EightHalfwords"));
+    }
+}
+
+TEST_CASE("Arm64Selector.aBitSelectCopiesTheOperandThatEndsThere")
+{
+    // v128.bitselect copies one operand into its result, which its instruction then keeps: the mask (bsl),
+    // or, where the first or the second operand ends at the select (of one use, defined earlier in the
+    // block), that one (bif inserting the second's bits where the mask is clear, bit the first's where it is
+    // set), whose register the allocator may then leave the result in. A mask live on is never the copied one
+    // then.
+    struct Case
+    {
+        std::string_view body; ///< The function's body: of v128 parameters 0, 1 and 2.
+        std::string_view form; ///< The select's form.
+    };
+    auto const cases = std::to_array<Case>({
+        { "(v128.bitselect (local.get 0) (local.get 1) (local.get 2))", "BslSixteenBytes" },
+        { "(v128.bitselect (v128.not (local.get 0)) (local.get 1) (local.get 2))", "BifSixteenBytes" },
+        { "(v128.bitselect (local.get 0) (v128.not (local.get 1)) (local.get 2))", "BitSixteenBytes" },
+        { "(v128.bitselect (v128.not (local.get 0)) (v128.not (local.get 1)) (local.get 2))",
+          "BifSixteenBytes" },
+        // A first operand of another use lives on: the second ends there.
+        { "(local.set 3 (v128.not (local.get 0))) (v128.xor (local.get 3) (v128.bitselect (local.get 3) "
+          "(v128.not (local.get 1)) (local.get 2)))",
+          "BitSixteenBytes" },
+        // Of another use each: the mask is copied.
+        { "(local.set 3 (v128.not (local.get 0))) (v128.xor (local.get 3) (v128.bitselect (local.get 3) "
+          "(local.get 3) (local.get 2)))",
+          "BslSixteenBytes" },
+    });
+    for (auto const& entry: cases)
+    {
+        auto const wat =
+            std::format("(module (func (param v128 v128 v128) (result v128) (local v128) {}))", entry.body);
+        INFO(wat);
+        auto selected = selectOf(isoline::compiler::arm64::testing::bytesOf(wat), SelectionOptions {});
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        auto const selects = std::ranges::count(names, std::string_view { "BslSixteenBytes" })
+                             + std::ranges::count(names, std::string_view { "BifSixteenBytes" })
+                             + std::ranges::count(names, std::string_view { "BitSixteenBytes" });
+        CHECK(selects == 1);
+        CHECK(contains(names, entry.form));
     }
 }
 

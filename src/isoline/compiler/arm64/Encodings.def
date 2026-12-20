@@ -487,13 +487,16 @@ ISOLINE_ARM64_ENCODING(UshlEightHalfwords,      0x2E604400, (Destination, FirstS
 ISOLINE_ARM64_ENCODING(UshlFourWords,           0x2EA04400, (Destination, FirstSource, SecondSource, fixed(Quadword, 1)), (Vector4S, Vector4S, Vector4S), None, Overwritten, Canonical, None, Unfused, "ushl {0}, {1}, {2}")
 ISOLINE_ARM64_ENCODING(UshlTwoDoublewords,      0x2EE04400, (Destination, FirstSource, SecondSource, fixed(Quadword, 1)), (Vector2D, Vector2D, Vector2D), None, Overwritten, Canonical, None, Unfused, "ushl {0}, {1}, {2}")
 
-// Vector bitwise operations (orr of one register twice is its copy, which llvm-mc spells mov), bit select and
-// population count.
+// Vector bitwise operations (orr of one register twice is its copy, which llvm-mc spells mov), bit select (bsl
+// by the mask its destination holds; bit and bif inserting the first source's bits where the mask is set or
+// clear) and population count.
 ISOLINE_ARM64_ENCODING(AndSixteenBytes,         0x0E201C00, (Destination, FirstSource, SecondSource, fixed(Quadword, 1)), (Vector16B, Vector16B, Vector16B), None, Overwritten, Canonical, None, Unfused, "and {0}, {1}, {2}")
 ISOLINE_ARM64_ENCODING(OrrSixteenBytes,         0x0EA01C00, (Destination, FirstSource, SecondSource, fixed(Quadword, 1)), (Vector16B, Vector16B, Vector16B), None, Overwritten, Canonical, None, Unfused, "orr {0}, {1}, {2}")
 ISOLINE_ARM64_ENCODING(EorSixteenBytes,         0x2E201C00, (Destination, FirstSource, SecondSource, fixed(Quadword, 1)), (Vector16B, Vector16B, Vector16B), None, Overwritten, Canonical, None, Unfused, "eor {0}, {1}, {2}")
 ISOLINE_ARM64_ENCODING(BicSixteenBytes,         0x0E601C00, (Destination, FirstSource, SecondSource, fixed(Quadword, 1)), (Vector16B, Vector16B, Vector16B), None, Overwritten, Canonical, None, Unfused, "bic {0}, {1}, {2}")
 ISOLINE_ARM64_ENCODING(BslSixteenBytes,         0x2E601C00, (Destination, FirstSource, SecondSource, fixed(Quadword, 1)), (Vector16B, Vector16B, Vector16B), None, Kept, Canonical, None, Unfused, "bsl {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(BitSixteenBytes,         0x2EA01C00, (Destination, FirstSource, SecondSource, fixed(Quadword, 1)), (Vector16B, Vector16B, Vector16B), None, Kept, Canonical, None, Unfused, "bit {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(BifSixteenBytes,         0x2EE01C00, (Destination, FirstSource, SecondSource, fixed(Quadword, 1)), (Vector16B, Vector16B, Vector16B), None, Kept, Canonical, None, Unfused, "bif {0}, {1}, {2}")
 ISOLINE_ARM64_ENCODING(NotSixteenBytes,         0x2E205800, (Destination, FirstSource, fixed(Quadword, 1)), (Vector16B, Vector16B), None, Overwritten, Canonical, None, Unfused, "not {0}, {1}")
 ISOLINE_ARM64_ENCODING(CntSixteenBytes,         0x0E205800, (Destination, FirstSource, fixed(Quadword, 1)), (Vector16B, Vector16B), None, Overwritten, Canonical, None, Unfused, "cnt {0}, {1}")
 

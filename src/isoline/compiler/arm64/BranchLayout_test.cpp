@@ -546,8 +546,9 @@ TEST_CASE("BranchLayout.branchPastForwardingBlocksFallsThrough")
 
 TEST_CASE("BranchLayout.selfCopiesEmitNothing")
 {
-    // orr x3, xzr, x3 and fmov d3, d3 copy a register onto itself: no word. A W copy clears the upper word,
-    // and a copy between two registers copies: one word each.
+    // orr x3, xzr, x3, fmov d3, d3 and orr v3.16b, v3.16b, v3.16b copy a register onto itself: no word. A W
+    // copy clears the upper word, a copy between two registers copies, and an orr of two vector registers
+    // computes: one word each.
     auto function = Function {};
     auto const block = function.block();
     auto const zero = reg(GeneralRegister::Zero);
@@ -555,12 +556,20 @@ TEST_CASE("BranchLayout.selfCopiesEmitNothing")
     auto const x4 = reg(GeneralRegister::X4);
     auto const d3 =
         MachineOperand { RegisterOperand { .name = RegisterName::of(physical(FloatRegister::V3)) } };
+    auto const d4 =
+        MachineOperand { RegisterOperand { .name = RegisterName::of(physical(FloatRegister::V4)) } };
     std::ignore = function.function.append(block, opcodeOf(Mnemonic::OrrX), std::to_array({ x3, zero, x3 }));
     std::ignore = function.function.append(block, opcodeOf(Mnemonic::FmovD), std::to_array({ d3, d3 }));
+    std::ignore =
+        function.function.append(block, opcodeOf(Mnemonic::OrrSixteenBytes), std::to_array({ d3, d3, d3 }));
     std::ignore = function.function.append(block, opcodeOf(Mnemonic::OrrW), std::to_array({ x3, zero, x3 }));
     std::ignore = function.function.append(block, opcodeOf(Mnemonic::OrrX), std::to_array({ x4, zero, x3 }));
+    std::ignore =
+        function.function.append(block, opcodeOf(Mnemonic::OrrSixteenBytes), std::to_array({ d3, d4, d3 }));
+    std::ignore =
+        function.function.append(block, opcodeOf(Mnemonic::OrrSixteenBytes), std::to_array({ d3, d4, d4 }));
     auto const layout = function.layout();
-    CHECK(layout.codeBytes == 8);
+    CHECK(layout.codeBytes == 16);
     checkEncodingAgrees(function, layout);
 }
 

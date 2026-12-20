@@ -1048,7 +1048,7 @@ TEST_CASE("Arm64Encoder.everyVectorRowExercised")
         if (quadword != row.fields.end() && quadword->value == 0)
             ++lowHalves;
     }
-    CHECK(rows == 274); // with fmla, fmls and the pool's ldr q (P5b Task 26), and fmul by lane 0
+    CHECK(rows == 276); // with fmla, fmls and the pool's ldr q (P5b Task 26), fmul by lane 0, bit and bif
     CHECK(lowHalves == 27);
 }
 

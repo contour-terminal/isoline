@@ -492,8 +492,10 @@ namespace
         return inverted;
     }
 
-    /// Whether @p mnemonic with @p operands copies a whole register onto itself: orr xd, xzr, xd or
-    /// fmov dd, dd, which change nothing (a W copy clears the upper word, so it is never one).
+    /// Whether @p mnemonic with @p operands copies a whole register onto itself: orr xd, xzr, xd, fmov dd,
+    /// dd or orr vd.16b, vd.16b, vd.16b (a vector sequence's copy of an operand into its result, where the
+    /// operand ends there and the allocator gave both one register), which change nothing (a W copy clears
+    /// the upper word, so it is never one).
     [[nodiscard]] bool isSelfCopy(Mnemonic mnemonic, std::span<MachineOperand const> operands) noexcept
     {
         auto const nameAt = [&](std::size_t position) -> std::optional<machine::RegisterName> {
@@ -504,6 +506,8 @@ namespace
         };
         if (mnemonic == Mnemonic::FmovD)
             return nameAt(0) && nameAt(0) == nameAt(1);
+        if (mnemonic == Mnemonic::OrrSixteenBytes)
+            return nameAt(0) && nameAt(0) == nameAt(1) && nameAt(1) == nameAt(2);
         if (mnemonic != Mnemonic::OrrX)
             return false;
         auto const zero = machine::RegisterName::of(physical(GeneralRegister::Zero));

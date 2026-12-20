@@ -105,10 +105,16 @@ enum class Pattern : uint8_t
     /// An i32.wrap_i64's operand known below 2^32 (intermediate::knownBitsOf(): a shift right by 32 or
     /// more, a mask, a zero extension): its register already holds the I32, its upper half zero.
     NarrowI64Operand,
+    /// A vector select's first operand a value of this one use, defined earlier in the block, so that its
+    /// register is free from the select on: the result copied from it rather than from the mask, which
+    /// lives on.
+    ConsumedFirstOperand,
+    /// The same of its second operand.
+    ConsumedSecondOperand,
 };
 
 /// The last Pattern enumerator.
-inline constexpr auto LastPattern = Pattern::NarrowI64Operand;
+inline constexpr auto LastPattern = Pattern::ConsumedSecondOperand;
 
 /// The I32 operations every row of which writes a W register (Selection.def), so that their result's
 /// upper half is zero: Arm's rule that a write to a W register zeroes bits 63:32 of its X register. A memory

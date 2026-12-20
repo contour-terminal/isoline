@@ -17,7 +17,8 @@
 //   charged), ZeroSecondHigh (a 128-bit add's or sub's second high half 0),
 //   IntoTailCall (a leaveFrame its block's tail call leaves to the callee), SplatOperand
 //   (a product of a single-use splat, by its lane 0), HighHalfOperand (a conversion of a high doubleword moved
-//   down), NarrowI64Operand (an i32.wrap_i64 of an operand known below 2^32).
+//   down), NarrowI64Operand (an i32.wrap_i64 of an operand known below 2^32), ConsumedFirstOperand and
+//   ConsumedSecondOperand (a vector select's operand of one use, defined earlier in the block).
 // - Requires: the CPU features the row needs (Cssc, Lse), or Baseline. Every operation's last row is its baseline:
 //   Baseline and Any, which every gated or folding row falls back to.
 // - Cost: about how many instructions it emits, for the statistics.
@@ -337,9 +338,17 @@ ISOLINE_ARM64_SELECTION(I32x4RelaxedTruncF32x4SProduction, I32x4RelaxedTruncF32x
 ISOLINE_ARM64_SELECTION(I32x4RelaxedTruncF32x4UProduction, I32x4RelaxedTruncF32x4UProduction, Any, Baseline, 1, of(Unary, FcvtzuFourSingles))
 ISOLINE_ARM64_SELECTION(I32x4RelaxedTruncF64x2SZeroProduction, I32x4RelaxedTruncF64x2SZeroProduction, Any, Baseline, 2, sequence(arm64::VectorSequence::TruncateSignedDoublesZero))
 ISOLINE_ARM64_SELECTION(I32x4RelaxedTruncF64x2UZeroProduction, I32x4RelaxedTruncF64x2UZeroProduction, Any, Baseline, 2, sequence(arm64::VectorSequence::TruncateUnsignedDoublesZero))
+ISOLINE_ARM64_SELECTION(I8x16RelaxedLaneselectProductionIntoFirst, I8x16RelaxedLaneselectProduction, ConsumedFirstOperand, Baseline, 2, sequence(arm64::VectorSequence::BitselectIntoFirst))
+ISOLINE_ARM64_SELECTION(I8x16RelaxedLaneselectProductionIntoSecond, I8x16RelaxedLaneselectProduction, ConsumedSecondOperand, Baseline, 2, sequence(arm64::VectorSequence::BitselectIntoSecond))
 ISOLINE_ARM64_SELECTION(I8x16RelaxedLaneselectProduction, I8x16RelaxedLaneselectProduction, Any, Baseline, 2, sequence(arm64::VectorSequence::Bitselect))
+ISOLINE_ARM64_SELECTION(I16x8RelaxedLaneselectProductionIntoFirst, I16x8RelaxedLaneselectProduction, ConsumedFirstOperand, Baseline, 2, sequence(arm64::VectorSequence::BitselectIntoFirst))
+ISOLINE_ARM64_SELECTION(I16x8RelaxedLaneselectProductionIntoSecond, I16x8RelaxedLaneselectProduction, ConsumedSecondOperand, Baseline, 2, sequence(arm64::VectorSequence::BitselectIntoSecond))
 ISOLINE_ARM64_SELECTION(I16x8RelaxedLaneselectProduction, I16x8RelaxedLaneselectProduction, Any, Baseline, 2, sequence(arm64::VectorSequence::Bitselect))
+ISOLINE_ARM64_SELECTION(I32x4RelaxedLaneselectProductionIntoFirst, I32x4RelaxedLaneselectProduction, ConsumedFirstOperand, Baseline, 2, sequence(arm64::VectorSequence::BitselectIntoFirst))
+ISOLINE_ARM64_SELECTION(I32x4RelaxedLaneselectProductionIntoSecond, I32x4RelaxedLaneselectProduction, ConsumedSecondOperand, Baseline, 2, sequence(arm64::VectorSequence::BitselectIntoSecond))
 ISOLINE_ARM64_SELECTION(I32x4RelaxedLaneselectProduction, I32x4RelaxedLaneselectProduction, Any, Baseline, 2, sequence(arm64::VectorSequence::Bitselect))
+ISOLINE_ARM64_SELECTION(I64x2RelaxedLaneselectProductionIntoFirst, I64x2RelaxedLaneselectProduction, ConsumedFirstOperand, Baseline, 2, sequence(arm64::VectorSequence::BitselectIntoFirst))
+ISOLINE_ARM64_SELECTION(I64x2RelaxedLaneselectProductionIntoSecond, I64x2RelaxedLaneselectProduction, ConsumedSecondOperand, Baseline, 2, sequence(arm64::VectorSequence::BitselectIntoSecond))
 ISOLINE_ARM64_SELECTION(I64x2RelaxedLaneselectProduction, I64x2RelaxedLaneselectProduction, Any, Baseline, 2, sequence(arm64::VectorSequence::Bitselect))
 ISOLINE_ARM64_SELECTION(F32x4RelaxedMinProduction, F32x4RelaxedMinProduction, Any, Baseline, 1, of(Binary, FminFourSingles))
 ISOLINE_ARM64_SELECTION(F32x4RelaxedMaxProduction, F32x4RelaxedMaxProduction, Any, Baseline, 1, of(Binary, FmaxFourSingles))
@@ -406,6 +415,8 @@ ISOLINE_ARM64_SELECTION(V128And,                       V128And,                 
 ISOLINE_ARM64_SELECTION(V128Andnot,                    V128Andnot,                    Any, Baseline, 1, of(Binary, BicSixteenBytes))
 ISOLINE_ARM64_SELECTION(V128Or,                        V128Or,                        Any, Baseline, 1, of(Binary, OrrSixteenBytes))
 ISOLINE_ARM64_SELECTION(V128Xor,                       V128Xor,                       Any, Baseline, 1, of(Binary, EorSixteenBytes))
+ISOLINE_ARM64_SELECTION(V128BitselectIntoFirst,        V128Bitselect,                 ConsumedFirstOperand,  Baseline, 2, sequence(arm64::VectorSequence::BitselectIntoFirst))
+ISOLINE_ARM64_SELECTION(V128BitselectIntoSecond,       V128Bitselect,                 ConsumedSecondOperand, Baseline, 2, sequence(arm64::VectorSequence::BitselectIntoSecond))
 ISOLINE_ARM64_SELECTION(V128Bitselect,                 V128Bitselect,                 Any, Baseline, 2, sequence(arm64::VectorSequence::Bitselect))
 ISOLINE_ARM64_SELECTION(V128AnyTrue,                   V128AnyTrue,                   Any, Baseline, 4, sequence(arm64::VectorSequence::AnyTrue))
 ISOLINE_ARM64_SELECTION(F32x4DemoteF64x2Zero,          F32x4DemoteF64x2Zero,          Any, Baseline, 1, of(Unary, FcvtnTwoSingles))
@@ -575,9 +586,17 @@ ISOLINE_ARM64_SELECTION(F32x4RelaxedMadd, F32x4RelaxedMadd, Any, Baseline, 2, se
 ISOLINE_ARM64_SELECTION(F32x4RelaxedNmadd, F32x4RelaxedNmadd, Any, Baseline, 2, sequence(arm64::VectorSequence::NegatedMultiplyAddSingles))
 ISOLINE_ARM64_SELECTION(F64x2RelaxedMadd, F64x2RelaxedMadd, Any, Baseline, 2, sequence(arm64::VectorSequence::MultiplyAddDoubles))
 ISOLINE_ARM64_SELECTION(F64x2RelaxedNmadd, F64x2RelaxedNmadd, Any, Baseline, 2, sequence(arm64::VectorSequence::NegatedMultiplyAddDoubles))
+ISOLINE_ARM64_SELECTION(I8x16RelaxedLaneselectIntoFirst, I8x16RelaxedLaneselect, ConsumedFirstOperand, Baseline, 2, sequence(arm64::VectorSequence::BitselectIntoFirst))
+ISOLINE_ARM64_SELECTION(I8x16RelaxedLaneselectIntoSecond, I8x16RelaxedLaneselect, ConsumedSecondOperand, Baseline, 2, sequence(arm64::VectorSequence::BitselectIntoSecond))
 ISOLINE_ARM64_SELECTION(I8x16RelaxedLaneselect, I8x16RelaxedLaneselect, Any, Baseline, 2, sequence(arm64::VectorSequence::Bitselect))
+ISOLINE_ARM64_SELECTION(I16x8RelaxedLaneselectIntoFirst, I16x8RelaxedLaneselect, ConsumedFirstOperand, Baseline, 2, sequence(arm64::VectorSequence::BitselectIntoFirst))
+ISOLINE_ARM64_SELECTION(I16x8RelaxedLaneselectIntoSecond, I16x8RelaxedLaneselect, ConsumedSecondOperand, Baseline, 2, sequence(arm64::VectorSequence::BitselectIntoSecond))
 ISOLINE_ARM64_SELECTION(I16x8RelaxedLaneselect, I16x8RelaxedLaneselect, Any, Baseline, 2, sequence(arm64::VectorSequence::Bitselect))
+ISOLINE_ARM64_SELECTION(I32x4RelaxedLaneselectIntoFirst, I32x4RelaxedLaneselect, ConsumedFirstOperand, Baseline, 2, sequence(arm64::VectorSequence::BitselectIntoFirst))
+ISOLINE_ARM64_SELECTION(I32x4RelaxedLaneselectIntoSecond, I32x4RelaxedLaneselect, ConsumedSecondOperand, Baseline, 2, sequence(arm64::VectorSequence::BitselectIntoSecond))
 ISOLINE_ARM64_SELECTION(I32x4RelaxedLaneselect, I32x4RelaxedLaneselect, Any, Baseline, 2, sequence(arm64::VectorSequence::Bitselect))
+ISOLINE_ARM64_SELECTION(I64x2RelaxedLaneselectIntoFirst, I64x2RelaxedLaneselect, ConsumedFirstOperand, Baseline, 2, sequence(arm64::VectorSequence::BitselectIntoFirst))
+ISOLINE_ARM64_SELECTION(I64x2RelaxedLaneselectIntoSecond, I64x2RelaxedLaneselect, ConsumedSecondOperand, Baseline, 2, sequence(arm64::VectorSequence::BitselectIntoSecond))
 ISOLINE_ARM64_SELECTION(I64x2RelaxedLaneselect, I64x2RelaxedLaneselect, Any, Baseline, 2, sequence(arm64::VectorSequence::Bitselect))
 ISOLINE_ARM64_SELECTION(F32x4RelaxedMin, F32x4RelaxedMin, Any, Baseline, 1, of(Binary, FminFourSingles))
 ISOLINE_ARM64_SELECTION(F32x4RelaxedMax, F32x4RelaxedMax, Any, Baseline, 1, of(Binary, FmaxFourSingles))
