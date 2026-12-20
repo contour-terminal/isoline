@@ -9,6 +9,9 @@ stored of the run; this lint holds the YAML to the rules that check relies on.""
 import importlib.util
 import pathlib
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
@@ -54,6 +57,34 @@ def needsOf(job):
 JOBS = jobs()
 
 
+def steps(job):
+    """A job's steps, each its text (from its `      - ` line to the next one)."""
+    found = []
+    for line in job.splitlines():
+        if line.startswith("      - "):
+            found.append([line])
+        elif found and (line.startswith("        ") or not line.strip()):
+            found[-1].append(line)
+        elif found and not line.startswith("      "):
+            break
+    return ["\n".join(lines) for lines in found]
+
+
+def stepNamed(job, name):
+    [step] = [step for step in steps(job) if re.search(rf"name: {re.escape(name)}\b", step)]
+    return step
+
+
+def timeoutOf(text, indent):
+    match = re.search(rf"(?m)^{' ' * indent}timeout-minutes: (\d+)$", text)
+    return int(match.group(1)) if match else None
+
+
+def envOf(job, name):
+    match = re.search(rf"(?m)^      {name}: (\d+)$", job)
+    return int(match.group(1)) if match else None
+
+
 class Workflow(unittest.TestCase):
     def test_matrix_comes_from_the_table(self):
         self.assertIn("scripts/fuzz-campaign.py matrix", JOBS["matrix"])
@@ -84,7 +115,7 @@ class Workflow(unittest.TestCase):
 
     def test_custody_check_runs_after_every_campaign_job(self):
         custody = JOBS["custody-check"]
-        self.assertEqual(set(needsOf(custody)), {"matrix", "campaign", "collect"})
+        self.assertEqual(set(needsOf(custody)), {"matrix", "campaign", "checkpoint", "collect"})
         self.assertRegex(custody, r"(?m)^    if: always\(\)", "it runs when a campaign job fails too")
         self.assertIn("actions/jobs/", custody, "it reads the job logs GitHub stored")
         self.assertIn("actions/download-artifact", custody, "and every artifact")
@@ -104,6 +135,95 @@ class Workflow(unittest.TestCase):
         self.assertEqual([entry["task"] for entry in entries], ["canary"])
         self.assertIn("matrix.task", JOBS["campaign"], "the campaign job runs each entry's task")
         self.assertIn("canary", JOBS["campaign"])
+
+    def test_collect_pushes_with_a_bounded_rebase_retry(self):
+        # Every milestone pushes to one corpora repository; a concurrent push is retried, never lost.
+        collect = withoutComments(JOBS["collect"])
+        self.assertRegex(collect, r"for attempt in (\d+ ){2,}\d+; do", "a bounded retry")
+        self.assertRegex(collect, r"push --quiet; then\n(.*\n){1,6}.*pull --rebase", "rebase, then push again")
+        self.assertRegex(collect, r"sleep \$\(\(", "with a growing backoff")
+        self.assertIn("'*.jsonl merge=union'", collect)
+        self.assertIn(".git/info/attributes", collect, "the union merge, whatever the corpora repository holds")
+
+    @unittest.skipUnless(shutil.which("git"), "no git")
+    def test_ledger_appends_rebase_cleanly(self):
+        # Two collect jobs append to the ledger at once: the second rebases onto the first and keeps both lines.
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+
+            def git(*arguments, cwd=root):
+                subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@invalid", "-c", "init.defaultBranch=m",
+                                *arguments], cwd=cwd, check=True, capture_output=True)
+
+            git("init", "--bare", "origin.git")
+            git("clone", "origin.git", "seed")
+            (root / "seed" / "ledger.jsonl").write_text('{"line": 0}\n', encoding="utf-8")
+            git("add", "ledger.jsonl", cwd=root / "seed")
+            git("commit", "-m", "seed", cwd=root / "seed")
+            git("push", "origin", "HEAD", cwd=root / "seed")
+            for name in ("first", "second"):
+                git("clone", "origin.git", name)
+                with open(root / name / ".git" / "info" / "attributes", "a", encoding="utf-8") as attributes:
+                    attributes.write("*.jsonl merge=union\n")
+                with open(root / name / "ledger.jsonl", "a", encoding="utf-8") as ledger:
+                    ledger.write(f'{{"line": "{name}"}}\n')
+                git("commit", "-am", name, cwd=root / name)
+            git("push", "origin", "HEAD", cwd=root / "first")
+            git("pull", "--rebase", cwd=root / "second")
+            git("push", "origin", "HEAD", cwd=root / "second")
+            lines = (root / "second" / "ledger.jsonl").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(sorted(lines), sorted(['{"line": 0}', '{"line": "first"}', '{"line": "second"}']))
+
+    def test_checkpoints_run_once_per_row_on_every_shards_counts(self):
+        self.assertNotIn("fuzz-campaign.py checkpoint", JOBS["campaign"], "a shard sees only its own hours")
+        checkpoint = JOBS["checkpoint"]
+        self.assertEqual(set(needsOf(checkpoint)), {"matrix", "campaign"})
+        self.assertIn("fromJSON(needs.matrix.outputs.checkpoints)", checkpoint)
+        code = withoutComments(checkpoint)
+        ingest = code.index("fuzz-campaign.py ingest")
+        self.assertLess(ingest, code.index("fuzz-campaign.py checkpoint"), "it ingests every shard first")
+        self.assertIn("checkpoint", needsOf(JOBS["collect"]))
+        collect = withoutComments(JOBS["collect"])
+        self.assertRegex(collect, r'ingest "\$\{counts\[@\]\}" "\$\{checkpoints\[@\]\}"',
+                         "the checkpoints after the runs they measure")
+
+    def test_campaign_job_fits_its_deadline(self):
+        campaign_ = JOBS["campaign"]
+        limit = timeoutOf(campaign_, 4)
+        self.assertIsNotNone(limit)
+        self.assertLessEqual(limit, 345, "below the hosted six hours")
+        self.assertEqual(envOf(campaign_, "JOB_MINUTES"), limit)
+        self.assertIn('--deadline "$DEADLINE"', stepNamed(campaign_, "Fuzz"))
+        tail = sum(timeoutOf(stepNamed(campaign_, name), 8) for name in ("Merge", "Seal", "Upload"))
+        self.assertGreaterEqual(envOf(campaign_, "TAIL_MINUTES"), tail, "what runs after the fuzzer fits")
+        for name in ("Build", "Merge", "Replay"):
+            self.assertIsNotNone(timeoutOf(stepNamed(campaign_, name), 8), name)
+        checkpoint = JOBS["checkpoint"]
+        self.assertIsNotNone(timeoutOf(checkpoint, 4))
+        for name in ("Build", "Checkpoint"):
+            self.assertIsNotNone(timeoutOf(stepNamed(checkpoint, name), 8), name)
+
+    def test_the_fuzzed_binaries_run_without_credentials(self):
+        for name in ("campaign", "checkpoint"):
+            checkouts = [step for step in steps(JOBS[name]) if "actions/checkout@" in step]
+            self.assertTrue(checkouts)
+            for step in checkouts:
+                self.assertIn("persist-credentials: false", step, name)
+
+    def test_custody_check_counts_the_logs_and_names_the_canary(self):
+        custody = JOBS["custody-check"]
+        self.assertIn("needs.matrix.outputs.expected-logs", custody)
+        self.assertIn("--expected-logs", custody)
+        self.assertIn('.conclusion != "skipped"', custody, "a skipped job has no log")
+        self.assertIn("expected-logs:", JOBS["matrix"])
+
+    def test_deploy_key_lives_in_an_environment_and_leaves_no_file(self):
+        for name, job in JOBS.items():
+            with self.subTest(job=name):
+                environment = re.search(r"(?m)^    environment: (\S+)$", job)
+                self.assertEqual(environment.group(1) if environment else None,
+                                 "fuzz-corpora" if name == "collect" else None)
+        self.assertIn("trap 'rm -f \"$key\"' EXIT", JOBS["collect"])
 
     def test_deploy_key_is_used_only_in_collect(self):
         for name, job in JOBS.items():
