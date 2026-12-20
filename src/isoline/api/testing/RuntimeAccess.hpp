@@ -79,6 +79,11 @@ struct RuntimeAccess
     /// A key to Store::bindForwarder(), which only the component runtime makes otherwise.
     /// @return The key.
     [[nodiscard]] static ForwarderKey forwarderKey() noexcept { return {}; }
+
+    /// A key to what the component runtime's scheduler and event loops alone do to a store
+    /// (Store::waitEnvironment(), Store::fiberContext()), which only the component runtime makes otherwise.
+    /// @return The key.
+    [[nodiscard]] static ExecutionContextKey executionContextKey() noexcept { return {}; }
     /// The futex wait environment @p store made for itself.
     /// @param store The store.
     /// @return It; null where the store made none.
