@@ -424,11 +424,11 @@ class RootSourceRegistration
     /// @param list The list; it outlives the registration.
     /// @param source The source; it outlives the registration.
     RootSourceRegistration(RootSourceList& list, IRootSource& source, Detached) noexcept:
-        _list { &list }, _source { &source }, _previous { nullptr }
+        _list { &list }, _source { &source }, _previous { nullptr }, _linking { Linking::Alone }
     {
     }
 
-    /// Unregisters it.
+    /// Unregisters it. A detached one is in no list when it ends and reads none, so it may outlive its list.
     ~RootSourceRegistration();
 
     RootSourceRegistration(RootSourceRegistration const&) = delete;
@@ -439,10 +439,19 @@ class RootSourceRegistration
   private:
     friend class RootSourceList;
 
+    /// Who links it: its constructor, for its whole life, or RootSourceList::linkAlone() and unlinkAlone(),
+    /// for each run of its holder.
+    enum class Linking : uint8_t
+    {
+        Constructor,
+        Alone,
+    };
+
     RootSourceList* _list;                   ///< The list it is registered with.
     IRootSource* _source;                    ///< The source.
     RootSourceRegistration* _previous;       ///< The registration before it; non-owning.
     RootSourceRegistration* _next = nullptr; ///< The registration after it; non-owning.
+    Linking _linking = Linking::Constructor; ///< Who links it.
 };
 
 /// The kinds of root sources of a collection, in the order it visits them: copy order is root order, so the

@@ -524,6 +524,26 @@ TEST_CASE("Roots.freshPacerAdvancesBeforeItsFirstPoll")
     CHECK(bulkPoll.calls == 1);
 }
 
+TEST_CASE("Roots.detachedRegistrationOutlivesItsList")
+{
+    // A typed lane's registration is linked for each of its calls alone, and ends in no list: it reads none
+    // when it ends, so an executor may outlive the store it served (the differential harness's order). ASan
+    // reports the read of the freed list this case once made.
+    auto log = std::vector<std::string> {};
+    auto source = NamedSource { "source", log };
+    auto list = std::make_unique<RootSourceList>();
+    auto registration = std::optional<RootSourceRegistration> {};
+    registration.emplace(*list, source, RootSourceRegistration::Detached {});
+    CHECK(list->empty());
+    list->linkAlone(*registration);
+    CHECK(list->holdsAlone(*registration));
+    list->unlinkAlone(*registration);
+    CHECK(list->empty());
+    list.reset();
+    registration.reset();
+    CHECK(log.empty());
+}
+
 TEST_CASE("Contract.Roots.visitedCellHoldsAReference", "[.contract]")
 {
     isoline::runtime::testing::endAtContractViolation();

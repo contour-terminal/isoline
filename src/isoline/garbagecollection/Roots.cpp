@@ -208,8 +208,10 @@ std::size_t RootSourceList::size() const noexcept
 
 RootSourceRegistration::~RootSourceRegistration()
 {
-    // A detached registration, never linked or unlinked again (RootSourceList::linkAlone()), is in no list.
-    if (_previous == nullptr && _list->_first != this)
+    // A detached registration is unlinked whenever its holder is not running (RootSourceList::linkAlone()),
+    // so it ends in no list, and must not read the list: its store may be gone already, as when an executor
+    // and its typed lane outlive the store they served.
+    if (_linking == Linking::Alone)
         return;
     if (_previous != nullptr)
         _previous->_next = _next;
