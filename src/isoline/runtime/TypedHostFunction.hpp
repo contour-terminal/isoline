@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <tuple>
 #include <type_traits>
@@ -71,10 +72,16 @@ namespace typed
     template <typename... Args>
     [[nodiscard]] consteval std::array<std::size_t, sizeof...(Args)> wordOffsetsOf() noexcept
     {
+        // A loop, not a fold over the pack: GCC 14 calls the fold's running total set but unused for an
+        // empty pack (-Wunused-but-set-variable).
+        constexpr auto Words = std::array<std::size_t, sizeof...(Args)> { TypedValue<Args>::Words... };
         auto offsets = std::array<std::size_t, sizeof...(Args)> {};
         auto next = std::size_t { 0 };
-        auto index = std::size_t { 0 };
-        ((offsets[index++] = next, next += TypedValue<Args>::Words), ...);
+        for (auto const index: std::views::iota(std::size_t { 0 }, Words.size()))
+        {
+            offsets[index] = next;
+            next += Words[index];
+        }
         return offsets;
     }
 
