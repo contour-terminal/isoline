@@ -322,10 +322,10 @@ RootWalk CopyingCollector::scanGranules(CollectionContext& context,
         _scan.granule += pacer.units() - before;
         auto const end = _scan.granule * CollectionGranuleBytes;
         // Each granule is copied just before it is traced, as it is in from-space then.
-        auto const first = std::max(begin, header);
-        auto const last = std::min(end, bytes);
-        if (first < last)
-            copyObjectBytes(copy + first, original + first, last - first);
+        auto const copiedFrom = std::max(begin, header);
+        auto const copiedTo = std::min(end, bytes);
+        if (copiedFrom < copiedTo)
+            copyObjectBytes(copy + copiedFrom, original + copiedFrom, copiedTo - copiedFrom);
         if (layout.elementBytes == 0)
         {
             auto const& fields = layout.referenceFieldOffsets;
