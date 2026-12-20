@@ -456,7 +456,8 @@ compiler/x86_64/Lowering.cpp | repMovsb | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | FunctionEmitter::expand | 3 | a throwing interface
 compiler/x86_64/Lowering.cpp | FunctionEmitter::enterBlock | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | moveThunkArguments | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/x86_64/LoweringAggregates.cpp | checkedObjectOffset | 1 | calls a function that may throw
+compiler/x86_64/LoweringAggregates.cpp | checkObject | 1 | calls a function that may throw
+compiler/x86_64/LoweringAggregates.cpp | extendObjectReach | 1 | calls a function that may throw
 compiler/x86_64/LoweringAggregates.cpp | checkArrayIndex | 1 | calls a function that may throw
 compiler/x86_64/LoweringAggregates.cpp | reserve | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/LoweringVector.cpp | shuffleWords | 1 | calls a function that may throw
@@ -573,6 +574,7 @@ reference/Aggregates.cpp | Execution::peekI32 | 1 | a throwing interface
 reference/Aggregates.cpp | Execution::peekRef | 1 | a throwing interface
 reference/Aggregates.cpp | Execution::take | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 reference/Aggregates.cpp | executeAggregate | 1 | calls a function that may throw
+reference/Aggregates.cpp | copyArray | 1 | calls a function that may throw
 reference/Numerics.cpp | operand | 1 | a throwing interface
 reference/Numerics.cpp | rowOf | 1 | a throwing interface
 reference/ReferenceInterpreter.cpp | Machine::run | 3 | allocates (std::bad_alloc reaches the P17 boundary)
