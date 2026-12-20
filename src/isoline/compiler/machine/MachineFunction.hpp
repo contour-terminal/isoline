@@ -400,7 +400,8 @@ enum class SiteTables : uint8_t
 
 /// One safepoint of a machine function (P5b Decision D16): a call or a throw whose return address the stack
 /// maps key, and what the unwinder learns there. Its roots are virtual registers whose values the allocator
-/// keeps, from their definitions on, in root cells of their own (MachineFunction::rootCell()).
+/// keeps, from their definitions on, in root cells (MachineFunction::rootCell()): a cell two roots share
+/// holds only one of them on every way to a safepoint that lists it.
 struct MachineSafepoint
 {
     uint32_t instruction = 0;       ///< The call or the throw's stub call, by index.

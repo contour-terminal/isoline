@@ -865,8 +865,17 @@ sweep's polls, at the same point in every engine
 ([D16](design/p5b-compiler-language-completion.md#d16-per-site-stack-maps); live-only roots in Production were
 rejected for that).
 
-Each value that is a root at any safepoint gets a *root cell*: a one-word spill slot of its own, a RefWord, for
-the whole function (`MachineFunction::rootCell()`), within `CompileLimits::maxRootCells` (`TooManyRootCells`).
+Each value that is a root at any safepoint gets a *root cell*: a one-word spill slot, a RefWord
+(`MachineFunction::rootCell()`), within `CompileLimits::maxRootCells` (`TooManyRootCells`). The cell is the root's
+own wherever it may be written or read for it: the store after its definition and an edge's moves into a
+parameter, its live ranges, and every safepoint that lists it with every block on a way there from the definition,
+so that a dead root the abstract stack keeps is held around a loop and through a
+cold block laid out far away, kept as ranges (an allocation's slow path, laid out at the function's end, lists
+the roots of the block it left). Roots whose ranges do not meet share a cell (`rootCellLifetimes()`,
+`packRootCells()`: first fit among the last 64 cells opened, past the spill slots), so the cells grow with the
+roots alive together rather than with every definition of a local, which kept a function of many short-lived
+references within its frame rule (P20b's campaign). The
+assignment checker holds every root in its cell at every safepoint that lists it (`RootCellLost`).
 The allocator stores the value into its cell once, in the gap right after its definition (a parameter's at its
 block's first gap or by the moves of every edge that delivers it): a local at `local.set`, `local.tee` and entry,
 an operand where it is made. A safepoint therefore adds no store, and since a call with exception edges clobbers

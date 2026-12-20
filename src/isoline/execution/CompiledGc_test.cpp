@@ -12,10 +12,12 @@
 #include <array>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <memory>
 #include <optional>
 #include <ranges>
 #include <span>
+#include <string>
 #include <string_view>
 #include <tuple>
 #include <utility>
@@ -27,6 +29,7 @@
 #include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/testing/GcModule.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/runtime/HostFunction.hpp>
@@ -784,4 +787,75 @@ TEST_CASE("CompiledGc.inlineArrayCopyMeetsTheStepLimit")
         CHECK(i32Of(instance->call(1, arguments)) == i32Of(expected.outcome));
         CHECK(instance->store().used(isoline::runtime::Limit::Steps) == expected.steps);
     }
+}
+
+namespace
+{
+
+/// A loop that makes PairsPerIteration structs and arrays into two locals a turn, each kept by the local
+/// until the next one replaces it: many short-lived references, two alive at a time, as P20b's campaign
+/// generated them. Its frame costs the few stack values of its locals and operands.
+constexpr auto PairsPerIteration = 32;
+
+/// ShortLivedModule's text: function 0 takes the iterations, and returns the sum of the structs' fields.
+[[nodiscard]] std::string shortLivedModule()
+{
+    auto text = std::string { R"((module
+      (type $s (struct (field (mut i32)) (field (mut (ref null $s)))))
+      (type $a (array (mut i64)))
+      (func (param i32) (result i32)
+        (local $sum i32) (local $s (ref null $s)) (local $a (ref null $a))
+        (loop $again
+)" };
+    for (auto const index: std::views::iota(0, PairsPerIteration))
+        text += std::format(
+            "          (local.set $s (struct.new $s (i32.const {}) (ref.null $s)))\n"
+            "          (local.set $a (array.new_default $a (i32.const 8)))\n"
+            "          (local.set $sum (i32.add (local.get $sum) (struct.get $s 0 (local.get $s))))\n",
+            index);
+    text += R"(          (br_if $again (local.tee 0 (i32.sub (local.get 0) (i32.const 1)))))
+        (i32.add (local.get $sum) (array.len (local.get $a)))))
+    )";
+    return text;
+}
+
+} // namespace
+
+TEST_CASE("CompiledGc.shortLivedReferencesKeepTheFrameRule")
+{
+    // Each struct.new and array.new_default into a local is a root of its own, listed by the allocations
+    // after it until the local is written again. A root's cell is its own from its definition to its last
+    // listing, so the roots share a few cells, and the frame stays within its frame rule, which a cell per
+    // root for the whole function passed (FrameTooLarge for a module the reference runs: P20b's campaign,
+    // runs 50595154425 to 50595176825), on every target in either mode.
+    auto const module = moduleOf(shortLivedModule());
+    for (auto const& row: isoline::compiler::machine::ArchitectureTable)
+        for (auto const mode:
+             { isoline::runtime::ExecutionMode::Deterministic, isoline::runtime::ExecutionMode::Production })
+        {
+            INFO("architecture " << static_cast<int>(row.architecture) << " in mode "
+                                 << static_cast<int>(mode));
+            auto config = isoline::execution::testing::configFor(row.architecture, mode, {});
+            config.features = isoline::compiler::compiledFeatures().with(Feature::GarbageCollection);
+            auto const compiled = isoline::execution::testing::compileModule(
+                *module,
+                config,
+                nullptr,
+                nullptr,
+                {},
+                isoline::compiler::moduleFeatures(row.architecture).with(Feature::GarbageCollection));
+            if (!compiled)
+                UNSCOPED_INFO("refused: " << isoline::compiler::describe(compiled.error()));
+            CHECK(compiled.has_value());
+        }
+    // And on this host the code returns what the reference returns, in its steps and collections: every
+    // root its cell held at every allocation that collected, the dead ones the abstract stack keeps too.
+    skipUnlessRunnable();
+    auto instance = gcInstance(shortLivedModule());
+    auto const arguments = std::array<Value, 1> { I32 { 2'000 } };
+    auto const expected = isoline::execution::testing::runReference(module, 0, arguments);
+    CHECK(i32Of(instance->call(0, arguments)) == i32Of(expected.outcome));
+    CHECK(instance->store().used(isoline::runtime::Limit::Steps) == expected.steps);
+    CHECK(instance->store().completedCollections() != 0);
+    CHECK(instance->store().completedCollections() == expected.collections);
 }

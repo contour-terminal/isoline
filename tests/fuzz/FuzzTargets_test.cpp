@@ -19,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include "FuzzRowOptions.hpp"
 #include "FuzzTargets.hpp"
 #include "ModuleGenerator.hpp"
 #include "PinnedInputs.hpp"
@@ -88,6 +89,31 @@ struct RegressionRow
                                                              });
                   return outcome ? std::string {}
                                  : outcome.error().participant + " in " + outcome.error().field;
+              } },
+        { .directory = "differential-gc",
+          .failure =
+              [](std::span<std::byte const> input, FeatureSet) {
+                  // The P20b rows' flags (gc-compiled-*, gc-compiled-stress in tests/fuzz/targets.txt): GC
+                  // modules on the reference and the compiled engine, on the copying collector and on the
+                  // stress lane, where this host runs the compiled engine.
+                  auto failures = std::string {};
+                  for (auto const collector: { "-isoline_collector=copying", "-isoline_collector=stress" })
+                  {
+                      auto const options = fuzz::parseFuzzRowOptions(std::to_array<std::string_view>(
+                          { "-isoline_participants=reference,compiled-explicit",
+                            "-isoline_features=gc",
+                            collector }));
+                      if (!options
+                          || !fuzz::checkParticipants(
+                              *options, fuzz::thisParticipantHost(differential::EngineSet::Explicit)))
+                          continue;
+                      auto const outcome = fuzz::runDifferential(
+                          input, fuzz::selectionFor(*options, differential::EngineSet::Explicit));
+                      if (!outcome)
+                          failures += std::string { collector } + ": " + outcome.error().participant + " in "
+                                      + outcome.error().field + "\n";
+                  }
+                  return failures;
               } },
         { .directory = "load",
           .failure =
