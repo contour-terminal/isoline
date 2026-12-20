@@ -10,6 +10,7 @@ module;
 #include <isoline/HostTarget.hpp>
 #include <isoline/Version.hpp>
 #include <isoline/VersionConfig.hpp>
+#include <isoline/api/Aggregates.hpp>
 #include <isoline/api/CallError.hpp>
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/EngineChoice.hpp>
@@ -21,6 +22,7 @@ module;
 #include <isoline/api/IdentityOf.hpp>
 #include <isoline/api/Imports.hpp>
 #include <isoline/api/Module.hpp>
+#include <isoline/api/Roots.hpp>
 #include <isoline/api/RunnableHere.hpp>
 #include <isoline/api/SharedMemory.hpp>
 #include <isoline/api/Store.hpp>
@@ -52,6 +54,8 @@ export namespace isoline::api
 using isoline::api::Abrupt;
 using isoline::api::AddressType;
 using isoline::api::AllocationFailure;
+using isoline::api::ArrayType;
+using isoline::api::ArrayTypeHandle;
 using isoline::api::availableDispatches;
 using isoline::api::bestDispatch;
 using isoline::api::bestExecutionEngine;
@@ -71,6 +75,9 @@ using isoline::api::checkIdentityRunnableHere;
 using isoline::api::chooseEngine;
 using isoline::api::CodeMemoryError;
 using isoline::api::CodeMemoryFactory;
+using isoline::api::CollectorKey;
+using isoline::api::CollectorKind;
+using isoline::api::CollectorTable;
 using isoline::api::compileConfigOf;
 using isoline::api::compiledFeatures;
 using isoline::api::compiledPart;
@@ -130,6 +137,7 @@ using isoline::api::FaultHandlerError;
 using isoline::api::FaultHandlerResult;
 using isoline::api::Feature;
 using isoline::api::FeatureSet;
+using isoline::api::FieldType;
 using isoline::api::ForeignHandle;
 using isoline::api::ForeignImport;
 using isoline::api::ForwarderKey;
@@ -230,8 +238,11 @@ using isoline::api::MismatchKind;
 using isoline::api::Module;
 using isoline::api::ModuleLevel;
 using isoline::api::ModuleTooLarge;
+using isoline::api::Mutability;
 using isoline::api::NativeGrantBelowRequired;
 using isoline::api::ObserverPollsMissing;
+using isoline::api::OwnedRoot;
+using isoline::api::PackedType;
 using isoline::api::ParkSpin;
 using isoline::api::parseExecutionEngine;
 using isoline::api::PollSite;
@@ -244,10 +255,13 @@ using isoline::api::PrecompiledRefusalTable;
 using isoline::api::PrecompiledRefused;
 using isoline::api::PrepareError;
 using isoline::api::Ref;
+using isoline::api::referencesEqual;
+using isoline::api::RefError;
 using isoline::api::RefKind;
 using isoline::api::Refusal;
 using isoline::api::requiredFeature;
 using isoline::api::requiredNativeStack;
+using isoline::api::RootScope;
 using isoline::api::RowContextEntry;
 using isoline::api::SealRequest;
 using isoline::api::SharedAtomicValue;
@@ -263,12 +277,15 @@ using isoline::api::StackFit;
 using isoline::api::Standard;
 using isoline::api::StepCharge;
 using isoline::api::stepsCharged;
+using isoline::api::StorageType;
 using isoline::api::Store;
 using isoline::api::StoreDeleted;
 using isoline::api::StoreError;
 using isoline::api::StoreId;
 using isoline::api::StoreLimits;
 using isoline::api::StoreOptions;
+using isoline::api::StructType;
+using isoline::api::StructTypeHandle;
 using isoline::api::SubType;
 using isoline::api::systemFaultInterception;
 using isoline::api::SystemVirtualMemory;
@@ -290,6 +307,7 @@ using isoline::api::TypedCall;
 using isoline::api::TypedCallError;
 using isoline::api::TypedCallFailure;
 using isoline::api::TypedHostKind;
+using isoline::api::TypeId;
 using isoline::api::UncaughtException;
 using isoline::api::UnmetPrerequisite;
 using isoline::api::V128;

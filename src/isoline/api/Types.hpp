@@ -56,6 +56,7 @@ using runtime::F64;
 using runtime::I32;
 using runtime::I64;
 using runtime::Ref;
+using runtime::referencesEqual;
 using runtime::RefKind;
 using runtime::V128;
 using runtime::Value;
@@ -85,6 +86,10 @@ using runtime::IHostFunction;
 using runtime::makeHostFunction;
 using runtime::makeTypedHostFunction;
 using runtime::TypedHostKind;
+
+// --- Garbage collection (EngineConfig::collector) ---
+using garbagecollection::CollectorKind;
+using garbagecollection::CollectorTable;
 
 // --- Interruption and polling ---
 using runtime::BulkPollBytes;
@@ -131,16 +136,23 @@ using runtime::LinkErrorCode;
 
 // --- Types ---
 using binary::AddressType;
+using binary::ArrayType;
 using binary::ExternKind;
+using binary::FieldType;
 using binary::FuncType;
 using binary::GlobalType;
 using binary::Limits;
 using binary::MemoryType;
+using binary::Mutability;
+using binary::PackedType;
 using binary::Sharing;
+using binary::StorageType;
+using binary::StructType;
 using binary::SubType;
 using binary::TableType;
 using binary::ValueKind;
 using binary::ValueType;
+using runtime::TypeId;
 
 // --- The interpreter's dispatches (EngineConfig::dispatch) ---
 using interpreter::availableDispatches;

@@ -280,9 +280,8 @@ namespace
         { .engine = runtime::ExecutionEngine::Interpreter,
           .name = "interpreter",
           .dispatchRows = runtime::DispatchRows::Omitted,
-          // A function body's GC instruction until P20 Tasks 15-17 lower and run it; GC types and constant
-          // expressions it runs (the runtime evaluates those).
-          .unrunnable = FeatureSet::none().with(Feature::GarbageCollection),
+          // Every proposal it validates: GC since P20 Task 16, which lowers its last instructions.
+          .unrunnable = FeatureSet::none(),
           // An engine that lowers for its dispatch runs with it too, which this build must have compiled.
           .admits = [](EngineConfig const& config) { return interpreter::isAvailable(config.dispatch); },
           .code = [](validate::ValidatedModule const& module,

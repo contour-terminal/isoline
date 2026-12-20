@@ -189,6 +189,11 @@ namespace
 
 } // namespace
 
+bool isReferenceOf(Store const& store, Ref const& reference, binary::ValueType const& type) noexcept
+{
+    return checkReference(store, reference, type).has_value();
+}
+
 std::expected<void, ValueMismatch> checkValues(Store const& store,
                                                std::span<Value const> values,
                                                std::span<binary::ValueType const> types) noexcept

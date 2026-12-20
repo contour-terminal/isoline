@@ -543,6 +543,7 @@ interpreter/Lowering.cpp | FunctionLowering::lowerSpecial | 1 | a throwing inter
 interpreter/Lowering.cpp | FunctionLowering::lowerLaneOperation | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerSimdKernel | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerAtomic | 1 | a throwing interface
+interpreter/Lowering.cpp | FunctionLowering::lowerArrayCopy | 4 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerAtomicSynchronization | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerLoad | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerMemoryBulk | 1 | a throwing interface
@@ -555,6 +556,7 @@ interpreter/Lowering.cpp | FunctionLowering::controlAt | 1 | a throwing interfac
 interpreter/Lowering.cpp | FunctionLowering::lowerElse | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerEnd | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerConditionalBranch | 1 | a throwing interface
+interpreter/Lowering.cpp | FunctionLowering::lowerCastBranch | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerBrTable | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::push | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::pushRun | 1 | a throwing interface
@@ -615,6 +617,7 @@ runtime/Store.cpp | Store::addException | 3 | allocates (std::bad_alloc reaches 
 runtime/Store.cpp | Store::collectWith | 1 | calls a function that may throw
 runtime/Store.cpp | Store::reserveObject | 2 | calls a function that may throw
 runtime/Store.cpp | Store::allocateStruct | 2 | calls a function that may throw
+runtime/Store.cpp | Store::allocateDefaultStruct | 2 | calls a function that may throw
 runtime/Store.cpp | Store::allocateArray | 6 | calls a function that may throw
 runtime/Store.cpp | Store::addModuleInstance | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::bindForwarder | 1 | calls a function that may throw

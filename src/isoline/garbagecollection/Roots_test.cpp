@@ -386,6 +386,46 @@ TEST_CASE("Roots.orderIsStoreThenRegistrationsThenHost")
     CHECK(RootOrderTable.back().category == RootCategory::Pending);
 }
 
+TEST_CASE("Roots.leadIsVisitedBeforeTheRegistrationsMadeWhileItIsLinked")
+{
+    // The typed lane's registration (RootSourceList::linkAlone()): one store links it, it counts as a
+    // registration, and the walk reaches it before every registration made while it is linked.
+    auto collecting = CollectingHeap {};
+    auto tracer = RecordingTracer { collecting.to };
+    auto log = std::vector<std::string> {};
+    auto lead = NamedSource { "lead", log };
+    auto nested = NamedSource { "nested", log };
+    auto list = RootSourceList {};
+    auto const visitAll = [&] {
+        log.clear();
+        auto visitor = RootVisitor { collecting.heap, tracer, collecting.pacer };
+        CHECK(list.visitRoots(visitor) == RootWalk::Continue);
+        return visitor.logicalRoots();
+    };
+
+    auto leadRegistration = RootSourceRegistration { list, lead, RootSourceRegistration::Detached {} };
+    CHECK(list.empty());
+    CHECK(visitAll() == 0);
+
+    list.linkAlone(leadRegistration);
+    CHECK_FALSE(list.empty());
+    CHECK(list.size() == 1);
+    CHECK(visitAll() == 1);
+    CHECK(log == std::vector<std::string> { "lead" });
+    {
+        auto const nestedRegistration = RootSourceRegistration { list, nested };
+        CHECK(list.size() == 2);
+        CHECK(visitAll() == 2);
+        CHECK(log == std::vector<std::string> { "lead", "nested" });
+    }
+    CHECK(list.size() == 1);
+
+    list.unlinkAlone(leadRegistration);
+    CHECK(list.empty());
+    CHECK(visitAll() == 0);
+    CHECK(log.empty());
+}
+
 TEST_CASE("Roots.everyTracingRowExercised")
 {
     // Each kind traced as its row says, through a visitor: an object forwarded, an exception reached, the
@@ -522,6 +562,26 @@ TEST_CASE("Roots.freshPacerAdvancesBeforeItsFirstPoll")
     CHECK(bulk.advance(10 * CollectionPollItems) == std::unexpected { CollectionStop::Interrupted });
     CHECK(bulk.units() == CollectionPollItems);
     CHECK(bulkPoll.calls == 1);
+}
+
+TEST_CASE("Roots.detachedRegistrationOutlivesItsList")
+{
+    // A typed lane's registration is linked for each of its calls alone, and ends in no list: it reads none
+    // when it ends, so an executor may outlive the store it served (the differential harness's order). ASan
+    // reports the read of the freed list this case once made.
+    auto log = std::vector<std::string> {};
+    auto source = NamedSource { "source", log };
+    auto list = std::make_unique<RootSourceList>();
+    auto registration = std::optional<RootSourceRegistration> {};
+    registration.emplace(*list, source, RootSourceRegistration::Detached {});
+    CHECK(list->empty());
+    list->linkAlone(*registration);
+    CHECK(list->holdsAlone(*registration));
+    list->unlinkAlone(*registration);
+    CHECK(list->empty());
+    list.reset();
+    registration.reset();
+    CHECK(log.empty());
 }
 
 TEST_CASE("Contract.Roots.visitedCellHoldsAReference", "[.contract]")

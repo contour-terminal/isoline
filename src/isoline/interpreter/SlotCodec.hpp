@@ -104,8 +104,13 @@ void storeReference(runtime::Ref const& reference, std::span<Slot, 2> slots) noe
 ///
 /// The bottom names no type index, so lowered code, which every instance of a module in every store shares,
 /// holds it as it is: no instance maps it.
+///
+/// Every frame entry fills its reference locals with it, so its words are composed directly
+/// (runtime::referenceTagWord()), not through runtime::encodeWords(), which builds a Value and dispatches on
+/// its kind. It stays out of line: inlined, it reshapes the frame entry every call takes, reference locals
+/// or not.
 /// @param heap Any abstract heap of the null's hierarchy (checked); lowering passes the bottom.
-/// @return The null reference's two slots.
+/// @return The null reference's two slots, as runtime::encodeWords() writes them.
 [[nodiscard]] std::array<Slot, 2> nullSlots(binary::HeapType heap) noexcept;
 
 } // namespace isoline::interpreter

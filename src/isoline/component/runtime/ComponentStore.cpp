@@ -102,6 +102,24 @@ namespace
                                             .waitEnvironment = &waits };
     }
 
+    /// A component store's core store, under @p options, collected by @p config's collector (CoreCollector).
+    /// @param engine The engine.
+    /// @param allocator Allocates every linear memory.
+    /// @param options Its options (storeOptions()).
+    /// @param config The component store's configuration.
+    /// @param key The key to the constructor that takes a collector (ComponentRuntimeAccess::collectorKey()).
+    /// @return The store.
+    [[nodiscard]] std::unique_ptr<isoline::api::Store> coreStoreOf(isoline::api::Engine const& engine,
+                                                                   isoline::api::IMemoryAllocator& allocator,
+                                                                   isoline::api::StoreOptions const& options,
+                                                                   ComponentStoreConfig const& config,
+                                                                   isoline::api::CollectorKey key)
+    {
+        if (auto const factory = config.collector.factory(); factory != nullptr)
+            return std::make_unique<isoline::api::Store>(engine, allocator, options, factory, key);
+        return std::make_unique<isoline::api::Store>(engine, allocator, options);
+    }
+
     /// The futex environment of a store's loop where @p engine runs threads, as an api::Store makes for
     /// itself (SystemWaitEnvironment::futexForOneStore()): an interrupt then ends the loop's park at once.
     /// @return It; null where the engine runs no threads or the host lacks the futex row.
@@ -960,8 +978,11 @@ ComponentStore::ComponentStore(isoline::api::Engine const& engine,
     _futexWait { futexWaitOf(engine) },
     _slicedWait { engine.config().waitInterruptSlice },
     _fiberWait { loopWaitOf(_futexWait, _slicedWait), _scheduler, _pendingTrap },
-    _store { std::make_unique<isoline::api::Store>(
-        engine, allocator, storeOptions(engine, _limits, config.observer, _fiberWait)) },
+    _store { coreStoreOf(engine,
+                         allocator,
+                         storeOptions(engine, _limits, config.observer, _fiberWait),
+                         config,
+                         isoline::api::ComponentRuntimeAccess::collectorKey()) },
     _resources { _limits },
     _liveBytes { std::make_shared<canonical::LiveBytesBudget>(_limits.maxLiveValueBytes) },
     _waitables { *_liveBytes },

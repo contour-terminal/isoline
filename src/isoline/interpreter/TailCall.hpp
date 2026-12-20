@@ -105,4 +105,7 @@ template <OperationFamily... Families>
 /// The handlers of the threads families, Atomics and InlineAtomics (TailCallAtomics.cpp).
 [[nodiscard]] std::array<Handler, OperationCount> const& atomicHandlers() noexcept;
 
+/// The handlers of the GC family, Aggregates (TailCallAggregates.cpp).
+[[nodiscard]] std::array<Handler, OperationCount> const& aggregateHandlers() noexcept;
+
 } // namespace isoline::interpreter

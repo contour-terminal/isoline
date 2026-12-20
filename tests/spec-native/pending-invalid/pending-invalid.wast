@@ -1,6 +1,6 @@
-;; The native runner's self-test (tests/CMakeLists.txt, spec-native-pending-invalid): a pending refusal
-;; comes after validation, so it never answers an assertion that the module is invalid; this module
-;; ((type (struct)) (func (drop (struct.new 0)))) is valid, and the assertion fails.
+;; The native runner's self-test (tests/CMakeLists.txt, spec-native-pending-invalid*): a GC refusal comes
+;; after validation, so it never answers an assertion that the module is invalid; this module
+;; ((type (struct)) (func (drop (struct.new 0)))) is valid, and the assertion fails on every engine.
 (assert_invalid
   (module binary
     "\00asm" "\01\00\00\00"

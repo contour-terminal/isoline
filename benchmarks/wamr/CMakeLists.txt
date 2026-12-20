@@ -11,7 +11,7 @@ find_package(Git REQUIRED)
 # The variant table: a row per WAMR runner, its name (wamr-<name>), whether Contour's patches (patches.lock)
 # are applied, and the file and list variable of the options set before WAMR's tree is added (none: WAMR's
 # own defaults). Adding a variant is adding a row.
-set(isolineWamrVariants contour classic default threads)
+set(isolineWamrVariants contour classic default threads gc)
 set(isolineWamrVariant_contour_patched ON)
 set(isolineWamrVariant_contour_options "${CMAKE_CURRENT_SOURCE_DIR}/ContourOptions.cmake")
 set(isolineWamrVariant_contour_optionsVariable ISOLINE_WAMR_CONTOUR_OPTIONS)
@@ -24,11 +24,15 @@ set(isolineWamrVariant_default_optionsVariable "")
 set(isolineWamrVariant_threads_patched ON)
 set(isolineWamrVariant_threads_options "${CMAKE_CURRENT_SOURCE_DIR}/ContourOptions.cmake")
 set(isolineWamrVariant_threads_optionsVariable ISOLINE_WAMR_THREADS_OPTIONS)
+set(isolineWamrVariant_gc_patched ON)
+set(isolineWamrVariant_gc_options "${CMAKE_CURRENT_SOURCE_DIR}/ContourOptions.cmake")
+set(isolineWamrVariant_gc_optionsVariable ISOLINE_WAMR_GC_OPTIONS)
 # The runner each variant builds: the benchmark guests' runner, or, for threads, the threads protocol's.
 set(isolineWamrVariant_contour_runner isoline-benchmark-wamr)
 set(isolineWamrVariant_classic_runner isoline-benchmark-wamr)
 set(isolineWamrVariant_default_runner isoline-benchmark-wamr)
 set(isolineWamrVariant_threads_runner isoline-threads-wamr)
+set(isolineWamrVariant_gc_runner isoline-benchmark-wamr)
 
 # The pinned source, from scripts/tools.lock.
 file(STRINGS "${PROJECT_SOURCE_DIR}/scripts/tools.lock" isolineWamrLockRows REGEX "^wamr\\.")

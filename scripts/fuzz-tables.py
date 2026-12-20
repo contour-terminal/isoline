@@ -43,20 +43,31 @@ TARGET_COLUMNS = (
 # The columns that describe the target, not the run: every row of one target agrees on them.
 TARGET_LEVEL_COLUMNS = ("source", "main", "depends", "inputs", "bounds", "max-len", "timeout-s")
 
+# The participants a differential row may name (FuzzRowOptions.hpp's ParticipantName rows); `every` is every
+# engine of the target, and `-` a target that selects none.
+PARTICIPANTS = ("reference", "interpreter", "compiled-explicit", "compiled-guard", "compiled-typed")
+
+# The feature sets a row's modules are generated from (FuzzRowOptions.hpp's FeatureSets), each with the
+# participants it allows: None for any, or the ones whose engines run its modules, which the row must name
+# (`every` is refused), as the target refuses them at initialization. Adding a feature set is adding a row.
+FEATURE_SETS = {
+    "full": None,
+    "m-contour": None,
+    # GC modules (GeneratorMode::GarbageCollection): the engines whose ParticipantNameRow::garbageCollection is
+    # Runs, the reference and the fast interpreter on every dispatch (P20 Task 17); the compiled rows join in P20b.
+    "gc": ("reference", "interpreter"),
+}
+
 # The values each enumerated column may hold.
 TARGET_VALUES = {
     "main": ("entry", "component"),
     "bounds": ("explicit", "guard-pages", "-"),
     "kind": ("parser", "host", "differential", "oracle", "canary"),
-    "milestone": ("m-contour", "1.0", "-"),
-    "feature-set": ("m-contour", "full", "-"),
+    "milestone": ("m-contour", "1.0", "p20a", "-"),
+    "feature-set": (*FEATURE_SETS, "-"),
     "lane": ("deterministic", "production", "t1", "t2", "t2s", "-"),
     "smoke": ("run", "skip"),
 }
-
-# The participants a differential row may name (FuzzRowOptions.hpp's ParticipantName rows); `every` is every
-# engine of the target, and `-` a target that selects none.
-PARTICIPANTS = ("reference", "interpreter", "compiled-explicit", "compiled-guard", "compiled-typed")
 
 # The hosts a row runs on, each with the names `uname -m` gives it.
 HOSTS = {"x86-64": ("x86_64", "amd64"), "arm64": ("aarch64", "arm64")}
@@ -144,6 +155,15 @@ def loadTargets(text=None, path=TARGETS, kinds=None):
             for participant in row["participants"].split(","):
                 if participant not in PARTICIPANTS:
                     refuse(name, row, "participants", participant, ("every", *PARTICIPANTS))
+        allowed = FEATURE_SETS.get(row["feature-set"])
+        if allowed is not None:
+            if row["participants"] == "every":
+                raise TableError(f"{name}: line {row['line']}: feature-set '{row['feature-set']}' needs its"
+                                 f" participants named, not every: only {', '.join(allowed)} run its modules")
+            for participant in row["participants"].split(","):
+                if participant != "-" and participant not in allowed:
+                    raise TableError(f"{name}: line {row['line']}: participant '{participant}' does not run"
+                                     f" feature-set '{row['feature-set']}': only {', '.join(allowed)} do")
         for column, (allowDash, most) in TARGET_NUMBERS.items():
             checkNumber(name, row, column, allowDash, most)
     return rows

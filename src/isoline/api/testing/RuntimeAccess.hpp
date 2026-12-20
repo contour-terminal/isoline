@@ -21,6 +21,20 @@ struct RuntimeAccess
     /// @return Its runtime store.
     [[nodiscard]] static runtime::Store& runtimeOf(Store& store) noexcept { return store._runtime; }
 
+    /// A store of @p engine whose collector @p collector builds (the stress collector, say), as Store's
+    /// constructor makes one otherwise.
+    /// @param engine Its engine.
+    /// @param allocator Allocates its memories; outlives it.
+    /// @param collector Builds its collector.
+    /// @return The store.
+    [[nodiscard]] static std::unique_ptr<Store> storeWithCollector(
+        Engine const& engine,
+        IMemoryAllocator& allocator,
+        std::unique_ptr<garbagecollection::ICollector> (*collector)())
+    {
+        return std::unique_ptr<Store> { new Store { engine, allocator, StoreOptions {}, collector } };
+    }
+
     /// The executor that runs @p store's code.
     /// @param store The store.
     /// @return Its executor.

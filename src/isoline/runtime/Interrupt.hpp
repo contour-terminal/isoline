@@ -241,16 +241,20 @@ inline constexpr auto PollSiteTable = std::to_array<PollSiteRow>({
     { .site = PollSite::Collection,
       .name = "collection",
       .rule = "before every 4096 units of a collection's work, never before its first; a collection runs "
-              "when an exception is allocated on a full arena and no host function is running; its units, "
-              "in order: each escaped exception, each global, each slot of each table whose element type is "
-              "in the any, extern or exn hierarchy, each item of each element segment not dropped, each "
-              "operand and each local of every active frame of every invocation in progress, the earliest "
-              "first (every one, none pruned as dead), each value of the payload being allocated; under the "
-              "null collector, each reference field of each object of the heap; then what those reach: each "
-              "64 bytes of each object copied, and each payload value of each exception reached, once per "
-              "exception; it charges no step, so only an interrupt stops it, before it reclaims anything: "
-              "the copying collector pauses, and the next entry into guest code completes it, the null "
-              "collector abandons it; the allocation ends with Interrupted",
+              "at an allocation once the bytes allocated since the last real collection reach the bytes "
+              "live after it (1 MiB at the least) or the heap has no room, when an exception is allocated "
+              "on a full arena, and when the host asks (Store::collect), under a host function too; its "
+              "units, in order: each escaped exception, each global, each slot of each table whose element "
+              "type is in the any, extern or exn hierarchy, each item of each element segment not dropped, "
+              "each operand and each local of every active frame of every invocation in progress, the "
+              "earliest first (every one, none pruned as dead), each slot of the host's root table, each "
+              "value of the object or the payload being allocated; under the null collector, each "
+              "reference field of each object of the heap; then what those reach: each 64 bytes of each "
+              "object copied, and each payload value of each exception reached, once per exception; it "
+              "charges no step, so only an interrupt stops it, before it reclaims anything: the copying "
+              "collector pauses, and the next access to the heap (an entry into guest code, a host "
+              "function's return, the host's use of the store) completes it, the null collector abandons "
+              "it; the allocation, throw or Store::collect ends with Interrupted",
       .charge = StepCharge::None },
     { .site = PollSite::HostBulk,
       .name = "host bulk",

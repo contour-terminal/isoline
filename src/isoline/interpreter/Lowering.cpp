@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/interpreter/Lowering.hpp>
 
+#include <core/Assert.hpp>
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -16,9 +18,13 @@
 #include <ranges>
 #include <span>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <isoline/binary/AtomicAccess.hpp>
+#include <isoline/garbagecollection/ObjectLayout.hpp>
+#include <isoline/garbagecollection/StorageTypes.hpp>
+#include <isoline/interpreter/AggregateTable.hpp>
 #include <isoline/interpreter/LoweringTable.hpp>
 #include <isoline/interpreter/SlotCodec.hpp>
 #include <isoline/meta/Check.hpp>
@@ -219,6 +225,15 @@ namespace
         std::span<binary::MemoryType const> memoryTypes;
         std::span<binary::TableType const> tables; ///< The type of each table, the imported ones first.
         std::span<uint32_t const> importedTags;    ///< The type indices of its imported tags, in order.
+        /// By type index, where its fields' words begin in fieldWords (fieldTableOf()).
+        std::span<uint64_t const> firstField;
+        std::span<Word const> fieldWords; ///< Every struct type's fields' words (fieldWord()), type by type.
+
+        /// The word of field @p field of the struct type @p type (fieldWord()): its offset and storage kind.
+        [[nodiscard]] Word fieldWordOf(uint32_t type, uint32_t field) const
+        {
+            return fieldWords[static_cast<std::size_t>(firstField[type] + field)];
+        }
 
         /// The type index of a tag, whose params are its payload's types.
         /// @param index The tag's index, the imported ones first.
@@ -277,6 +292,48 @@ namespace
                                                               .results = slotsOf(function->results) });
         }
         return slots;
+    }
+
+    /// Every struct field's word of a module (fieldWord()), by type: computed once for every function, so
+    /// that a struct.get or a struct.set names its field in O(1), whatever the struct's width.
+    struct FieldTable
+    {
+        LoweringVector<uint64_t> firstField; ///< By type index, where its fields' words begin in words.
+        LoweringVector<Word> words;          ///< Every struct type's fields' words, type by type.
+    };
+
+    /// The fields of every struct type of @p module, counted: what fieldTableOf() holds a word for.
+    [[nodiscard]] uint64_t structFieldsOf(binary::Module const& module) noexcept
+    {
+        auto fields = uint64_t { 0 };
+        for (auto const& type: module.types)
+            if (auto const* const structure = std::get_if<binary::StructType>(&type.composite))
+                fields += structure->fields.size();
+        return fields;
+    }
+
+    /// The field table of @p module, allocated from @p resource: each struct field's offset from its object's
+    /// start (D3, garbagecollection::FieldOffsets) and storage kind.
+    [[nodiscard]] FieldTable fieldTableOf(binary::Module const& module, std::pmr::memory_resource* resource)
+    {
+        auto table = FieldTable { .firstField = LoweringVector<uint64_t>(resource),
+                                  .words = LoweringVector<Word>(resource) };
+        table.firstField.reserve(module.types.size());
+        table.words.reserve(structFieldsOf(module));
+        for (auto const& type: module.types)
+        {
+            table.firstField.push_back(table.words.size());
+            auto const* const structure = std::get_if<binary::StructType>(&type.composite);
+            if (structure == nullptr)
+                continue;
+            auto offsets = garbagecollection::FieldOffsets {};
+            for (auto const& field: structure->fields)
+            {
+                auto const kind = garbagecollection::storageKindOf(field.storage);
+                table.words.push_back(fieldWord(offsets.next(kind), kind));
+            }
+        }
+        return table;
     }
 
     /// The type of each of @p module's memories, the imported ones first, allocated from @p resource: which
@@ -602,6 +659,8 @@ namespace
                 case Opcode::BrIf:
                 case Opcode::BrOnNull:
                 case Opcode::BrOnNonNull: lowerConditionalBranch(instruction); return;
+                case Opcode::BrOnCast:
+                case Opcode::BrOnCastFail: lowerCastBranch(instruction); return;
                 case Opcode::BrTable: lowerBrTable(instruction); return;
                 case Opcode::Return: lowerReturn(); return;
                 case Opcode::TryTable: lowerTryTable(instruction); return;
@@ -670,6 +729,11 @@ namespace
                     lowerAtomicSynchronization(OperationId::AtomicFence, instruction);
                     return;
                 default: break;
+            }
+            if (auto const* aggregate = aggregateOperationOf(instruction.opcode))
+            {
+                lowerAggregate(*aggregate, instruction);
+                return;
             }
             if (auto const* atomic = binary::atomicAccessOf(instruction.opcode))
             {
@@ -1445,6 +1509,258 @@ namespace
             _handler = static_cast<uint32_t>(_function.handlers.size() - 1);
         }
 
+        // --- GC instructions ---
+
+        /// The struct type the module's type @p index is.
+        [[nodiscard]] binary::StructType const& structTypeAt(uint32_t index) const
+        {
+            return std::get<binary::StructType>(_context.module.types.at(index).composite);
+        }
+
+        /// The storage type of the elements of the array type the module's type @p index is.
+        [[nodiscard]] binary::StorageType const& elementStorageAt(uint32_t index) const
+        {
+            return std::get<binary::ArrayType>(_context.module.types.at(index).composite).element.storage;
+        }
+
+        /// The element word (elementWord()) of the array type the module's type @p index is.
+        [[nodiscard]] Word elementWordAt(uint32_t index) const
+        {
+            return elementWord(garbagecollection::storageKindOf(elementStorageAt(index)));
+        }
+
+        /// The reference to a new object of the module's type @p index: what an allocation pushes.
+        [[nodiscard]] static ValueType newObjectType(uint32_t index) noexcept
+        {
+            return binary::concreteRef(index, binary::Nullable::No);
+        }
+
+        /// Lowers a GC instruction (AggregateOperationTable) to @p row's operation. An allocation is a site:
+        /// its operands, the forwarded locals of traced references below them made Slot entries first
+        /// (materializeTracedForwarders()), are what a collection the allocation runs reads and rewrites.
+        void lowerAggregate(AggregateOperationRow const& row, binary::Instruction const& instruction)
+        {
+            auto const operation = row.operation;
+            auto const type = instruction.a;
+            switch (instruction.opcode)
+            {
+                case Opcode::StructNew: {
+                    auto slots = uint32_t { 0 };
+                    for (auto const& field: structTypeAt(type).fields)
+                        slots += widthOf(binary::unpackedType(field.storage));
+                    lowerAllocationOver(operation,
+                                        static_cast<uint32_t>(structTypeAt(type).fields.size()),
+                                        slots,
+                                        { type },
+                                        type);
+                    return;
+                }
+                case Opcode::ArrayNew:
+                    lowerAllocationOver(operation,
+                                        2,
+                                        widthOf(binary::unpackedType(elementStorageAt(type))) + 1,
+                                        { type },
+                                        type);
+                    return;
+                case Opcode::ArrayNewFixed:
+                    lowerAllocationOver(operation,
+                                        instruction.b,
+                                        instruction.b * widthOf(binary::unpackedType(elementStorageAt(type))),
+                                        { type, instruction.b },
+                                        type);
+                    return;
+                case Opcode::StructNewDefault: lowerAllocationAfter(operation, 0, type, type); return;
+                case Opcode::ArrayNewDefault: lowerAllocationAfter(operation, 1, type, type); return;
+                case Opcode::ArrayNewData:
+                case Opcode::ArrayNewElem:
+                    lowerAllocationAfter(operation, 2, indexPairWord(type, instruction.b), type);
+                    return;
+                case Opcode::StructGet:
+                case Opcode::StructGetS:
+                case Opcode::StructGetU: {
+                    auto reference = pop();
+                    emit(operation,
+                         { reference.slot, readable(reference) },
+                         { _context.fieldWordOf(type, instruction.b) });
+                    push(Entry {
+                        .type = binary::unpackedType(structTypeAt(type).fields.at(instruction.b).storage) });
+                    return;
+                }
+                case Opcode::StructSet: {
+                    auto value = pop();
+                    auto reference = pop();
+                    emit(operation,
+                         { readable(reference), readable(value) },
+                         { _context.fieldWordOf(type, instruction.b) });
+                    return;
+                }
+                case Opcode::ArrayGet:
+                case Opcode::ArrayGetS:
+                case Opcode::ArrayGetU: {
+                    auto index = pop();
+                    auto reference = pop();
+                    emit(operation,
+                         { reference.slot, readable(reference), readable(index) },
+                         { elementWordAt(type) });
+                    push(Entry { .type = binary::unpackedType(elementStorageAt(type)) });
+                    return;
+                }
+                case Opcode::ArraySet: {
+                    auto value = pop();
+                    auto index = pop();
+                    auto reference = pop();
+                    emit(operation,
+                         { readable(reference), readable(index), readable(value) },
+                         { elementWordAt(type) });
+                    return;
+                }
+                case Opcode::ArrayLen: {
+                    auto reference = pop();
+                    emit(operation, { reference.slot, readable(reference) }, {});
+                    push(Entry { .type = binary::I32 });
+                    return;
+                }
+                case Opcode::ArrayFill: {
+                    auto count = pop();
+                    auto value = pop();
+                    auto offset = pop();
+                    auto reference = pop();
+                    emit(operation,
+                         { readable(reference), readable(offset), readable(value), readable(count) },
+                         { elementWordAt(type) });
+                    return;
+                }
+                case Opcode::ArrayCopy: lowerArrayCopy(operation, type); return;
+                case Opcode::ArrayInitData:
+                case Opcode::ArrayInitElem: {
+                    auto count = pop();
+                    auto source = pop();
+                    auto destination = pop();
+                    auto reference = pop();
+                    // array.init_data decodes its elements by their storage kind; array.init_elem's are
+                    // references.
+                    auto const kind = instruction.opcode == Opcode::ArrayInitData
+                                          ? garbagecollection::storageKindOf(elementStorageAt(type))
+                                          : garbagecollection::StorageKind::Ref;
+                    emit(operation,
+                         { readable(reference), readable(destination), readable(source), readable(count) },
+                         { indexPairWord(instruction.b, std::to_underlying(kind)) });
+                    return;
+                }
+                case Opcode::RefI31: {
+                    auto value = pop();
+                    emit(operation, { value.slot, readable(value) }, {});
+                    push(Entry { .type = ValueType { .kind = binary::ValueKind::Ref,
+                                                     .nullable = binary::Nullable::No,
+                                                     .heap = { .kind = binary::AbstractHeapType::I31 } } });
+                    return;
+                }
+                case Opcode::I31GetS:
+                case Opcode::I31GetU: {
+                    auto reference = pop();
+                    emit(operation, { reference.slot, readable(reference) }, {});
+                    push(Entry { .type = binary::I32 });
+                    return;
+                }
+                case Opcode::RefEq: {
+                    auto right = pop();
+                    auto left = pop();
+                    emit(operation, { left.slot, readable(left), readable(right) }, {});
+                    push(Entry { .type = binary::I32 });
+                    return;
+                }
+                case Opcode::RefTest:
+                case Opcode::RefTestNull: {
+                    auto reference = pop();
+                    emit(operation, { reference.slot, readable(reference) }, { castWord(instruction.type) });
+                    push(Entry { .type = binary::I32 });
+                    return;
+                }
+                case Opcode::RefCast:
+                case Opcode::RefCastNull: {
+                    auto reference = pop();
+                    emit(operation, { reference.slot, readable(reference) }, { castWord(instruction.type) });
+                    push(Entry { .type = instruction.type });
+                    return;
+                }
+                case Opcode::AnyConvertExtern:
+                case Opcode::ExternConvertAny: {
+                    auto reference = pop();
+                    emit(operation, { reference.slot, readable(reference) }, {});
+                    auto type = reference.type;
+                    type.heap = { .kind = instruction.opcode == Opcode::AnyConvertExtern
+                                              ? binary::AbstractHeapType::Any
+                                              : binary::AbstractHeapType::Extern };
+                    push(Entry { .type = type });
+                    return;
+                }
+                default: break;
+            }
+            // Every row of AggregateOperationTable has a case above.
+            core::unreachable(); // uncovered(aggregate-without-case)
+        }
+
+        /// Lowers an allocation that keeps its @p operands operands, @p slots slots, on the stack across it:
+        /// struct.new's fields, array.new's value and length, array.new_fixed's values. They are homed from
+        /// their first's slot, which the operation names and writes the new object's reference to; the site
+        /// holds them, so a collection the allocation runs rewrites a reference among them in place before
+        /// the operation reads it (D18).
+        void lowerAllocationOver(OperationId operation,
+                                 uint32_t operands,
+                                 uint32_t slots,
+                                 std::initializer_list<uint64_t> immediates,
+                                 uint32_t type)
+        {
+            auto const base = _top - slots;
+            materializeValues(base);
+            materializeTracedForwarders();
+            auto const offset = _code.size();
+            emit(operation, { base }, immediates);
+            addSite(offset);
+            truncate(_height - operands, base);
+            push(Entry { .type = newObjectType(type) });
+        }
+
+        /// Lowers an allocation that reads its @p operands operands (at most two, numbers) before it
+        /// allocates: struct.new_default, array.new_default, array.new_data, array.new_elem. They are popped,
+        /// so the site holds only what is below them; the new object's reference goes to the first's home
+        /// slot, or a fresh one where there is none.
+        void lowerAllocationAfter(OperationId operation, uint32_t operands, uint64_t immediate, uint32_t type)
+        {
+            auto popped = std::array<Entry, 2> {};
+            for (auto& operand: popped | std::views::take(operands) | std::views::reverse)
+                operand = pop();
+            auto const destination = operands > 0 ? popped[0].slot : _top;
+            auto reads = std::array<uint32_t, 2> {};
+            for (auto const index: std::views::iota(uint32_t { 0 }, operands))
+                reads.at(index) = readable(popped.at(index));
+            materializeTracedForwarders();
+            auto const offset = _code.size();
+            switch (operands)
+            {
+                case 0: emit(operation, { destination }, { immediate }); break;
+                case 1: emit(operation, { destination, reads[0] }, { immediate }); break;
+                default: emit(operation, { destination, reads[0], reads[1] }, { immediate }); break;
+            }
+            addSite(offset);
+            push(Entry { .type = newObjectType(type) });
+        }
+
+        /// Lowers array.copy: its five operands homed from the destination's slot (ArrayCopyOperands), which
+        /// its one slot operand names.
+        void lowerArrayCopy(OperationId operation, uint32_t type)
+        {
+            auto popped = std::array<Entry, 5> {};
+            for (auto& operand: popped | std::views::reverse)
+                operand = pop();
+            auto const base = homed(popped[0]);
+            Require(homed(popped[1]) == base + ArrayCopyOperands::DestinationOffset);
+            Require(homed(popped[2]) == base + ArrayCopyOperands::Source);
+            Require(homed(popped[3]) == base + ArrayCopyOperands::SourceOffset);
+            Require(homed(popped[4]) == base + ArrayCopyOperands::Count);
+            emit(operation, { base }, { elementWordAt(type) });
+        }
+
         /// The block, loop, if and try_table labels open: every control but the function's body.
         [[nodiscard]] uint32_t labelDepth() const noexcept
         {
@@ -1729,6 +2045,40 @@ namespace
                 condition.type.nullable = binary::Nullable::No;
                 push(condition);
             }
+        }
+
+        /// Lowers br_on_cast and br_on_cast_fail (CastBranchTable): one operation, which moves the label's
+        /// values when it branches where they are not in the label's slots, and polls to a loop label. The
+        /// reference is the label's last value, so it is in its home slot, from where the values end; falling
+        /// through, it stays there, of the cast's other type: the source without the target's nullability
+        /// past br_on_cast (castDifference()), the target past br_on_cast_fail.
+        void lowerCastBranch(binary::Instruction const& instruction)
+        {
+            auto const* row = castBranchOf(instruction.opcode);
+            Require(row != nullptr);
+            auto& control = controlAt(instruction.a);
+            auto const label = labelOf(control);
+            materializeAll();
+            auto const reference = pop();
+            auto const source = _top + widthOf(reference.type) - label.slots;
+            auto const moves = label.slots > 0 && source != label.destination;
+            auto const loop = label.poll == LoopPoll::Yes;
+            auto const cast = castWord(instruction.type);
+            if (moves)
+                emit(loop ? row->moveLoop : row->move,
+                     { reference.slot, label.destination },
+                     { cast, (Word { label.slots } << 32U) | NoPending });
+            else
+                emit(loop ? row->branchLoop : row->branch, { reference.slot }, { cast, NoPending });
+            bindTarget(control, _code.size() - 1);
+            auto fallthrough = instruction.type;
+            if (instruction.opcode == Opcode::BrOnCast)
+            {
+                fallthrough = instruction.castSource();
+                if (instruction.type.nullable == binary::Nullable::Yes)
+                    fallthrough.nullable = binary::Nullable::No;
+            }
+            push(Entry { .type = fallthrough });
         }
 
         /// Lowers br_table: the values' run is shared, and each label's record names its target, the slots
@@ -2202,13 +2552,16 @@ namespace
         auto const typeSlots = typeSlotsOf(module, &arena);
         auto const memoryTypes = memoryTypesOf(module, &arena);
         auto const tables = tableTypesOf(module, &arena);
+        auto const fields = fieldTableOf(module, &arena);
         auto const context = ModuleContext { .module = module,
                                              .importedGlobals = importedGlobals,
                                              .importedFunctions = importedFunctions,
                                              .typeSlots = typeSlots,
                                              .memoryTypes = memoryTypes,
                                              .tables = tables,
-                                             .importedTags = importedTags };
+                                             .importedTags = importedTags,
+                                             .firstField = fields.firstField,
+                                             .fieldWords = fields.words };
         auto mostLocals = uint64_t { 0 };
         for (auto const& function: module.code)
             mostLocals = std::max(mostLocals, localsOf(module.funcType(function.typeIndex), function));
@@ -2292,7 +2645,12 @@ RecordBounds recordBounds(binary::Function const& function) noexcept
             case Opcode::MemoryAtomicWait32:
             case Opcode::MemoryAtomicWait64: ++bounds.sites; break;
             case Opcode::TryTable: ++bounds.handlers; break;
-            default: break;
+            default:
+                // A GC allocation may collect, which reads the frame at the operation (D5).
+                if (auto const* const aggregate = aggregateOperationOf(instruction.opcode);
+                    aggregate != nullptr && aggregate->allocation == Allocation::Allocates)
+                    ++bounds.sites;
+                break;
         }
     }
     // Nodes are made for the stacks of sites only.
@@ -2344,7 +2702,8 @@ uint64_t loweringPeakBound(validate::ValidatedModule const& module)
         + (source.importedCount(binary::ExternKind::Global) * sizeof(ValueType))
         + ((source.importedCount(binary::ExternKind::Func) + source.importedCount(binary::ExternKind::Tag))
            * sizeof(uint32_t))
-        + (mostLocals * sizeof(uint32_t));
+        + (mostLocals * sizeof(uint32_t)) + (source.types.size() * sizeof(uint64_t))
+        + (structFieldsOf(source) * sizeof(Word));
     // What every function keeps, at most its reservation, and while one is lowered, its temporaries, each
     // reserved to its bound, and the copies that fit its code and records to their size, at most its
     // reservation again.

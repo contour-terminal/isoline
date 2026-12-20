@@ -1015,30 +1015,6 @@ TEST_CASE("Externs.defineRefusesInvalidTypes", "[api]")
     CHECK(errorOf(store.defineGlobal(GlobalType { .type = bottom, .mutability = Mutability::Const },
                                      Value { nullFunc() }))
           == bottomHeap);
-    // The heaps of GC's any hierarchy hold values no store holds yet: no host entity may have one.
-    auto const garbageCollectionHeap =
-        DefineError { InvalidType { .reason = InvalidTypeReason::GarbageCollectionHeap } };
-    for (auto const heap: { AbstractHeapType::Any,
-                            AbstractHeapType::Eq,
-                            AbstractHeapType::I31,
-                            AbstractHeapType::Struct,
-                            AbstractHeapType::Array,
-                            AbstractHeapType::None })
-    {
-        CAPTURE(heap);
-        auto const reference = isoline::binary::ValueType { .kind = isoline::binary::ValueKind::Ref,
-                                                            .nullable = isoline::binary::Nullable::Yes,
-                                                            .heap = { .kind = heap, .typeIndex = 0 } };
-        CHECK(errorOf(store.define(FuncType { .params = { reference }, .results = {} }, host))
-              == garbageCollectionHeap);
-        CHECK(errorOf(store.define(FuncType { .params = {}, .results = { reference } }, host))
-              == garbageCollectionHeap);
-        CHECK(errorOf(store.defineTable(TableType { .element = reference, .limits = atLeast(0) }, nullFunc()))
-              == garbageCollectionHeap);
-        CHECK(errorOf(store.defineGlobal(GlobalType { .type = reference, .mutability = Mutability::Const },
-                                         Value { nullFunc() }))
-              == garbageCollectionHeap);
-    }
     // A table holds references: an element type of numbers is no table's, whatever init it is given.
     auto const nonReference =
         DefineError { InvalidType { .reason = InvalidTypeReason::NonReferenceElement } };
@@ -1424,4 +1400,37 @@ TEST_CASE("Externs.memoryTypeFollowsGrowth", "[api]")
     checkMemoryType(valueOf(store.memoryType(reexported)), atLeast(1), defaultPage);
     REQUIRE(valueOf(store.growMemory(exported(exporter.memory("m")), 2)) == 1);
     checkMemoryType(valueOf(store.memoryType(reexported)), atLeast(3), defaultPage);
+}
+
+TEST_CASE("Externs.garbageCollectionHeapsDefinable", "[api]")
+{
+    // The heaps of GC's any hierarchy are definable (P20 Task 13): the host holds their objects as handles
+    // (D9). A null of another hierarchy is no value of them.
+    auto engine = Engine { isoline::api::EngineConfig {} };
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { engine, allocator };
+    auto const host = makeHostFunction([](HostContext&, std::span<Value const>, std::span<Value>) noexcept {
+        return std::expected<void, isoline::api::Abrupt> {};
+    });
+    for (auto const heap: { AbstractHeapType::Any,
+                            AbstractHeapType::Eq,
+                            AbstractHeapType::I31,
+                            AbstractHeapType::Struct,
+                            AbstractHeapType::Array,
+                            AbstractHeapType::None })
+    {
+        CAPTURE(heap);
+        auto const reference = isoline::binary::ValueType { .kind = isoline::binary::ValueKind::Ref,
+                                                            .nullable = isoline::binary::Nullable::Yes,
+                                                            .heap = { .kind = heap, .typeIndex = 0 } };
+        auto const none = Ref { .kind = RefKind::Null, .heap = { .kind = AbstractHeapType::None } };
+        CHECK(store.define(FuncType { .params = { reference }, .results = { reference } }, host).has_value());
+        CHECK(store.defineTable(TableType { .element = reference, .limits = atLeast(1) }, none).has_value());
+        CHECK(
+            store
+                .defineGlobal(GlobalType { .type = reference, .mutability = Mutability::Var }, Value { none })
+                .has_value());
+        CHECK(std::holds_alternative<ValueMismatch>(errorOf(store.defineGlobal(
+            GlobalType { .type = reference, .mutability = Mutability::Const }, Value { nullFunc() }))));
+    }
 }

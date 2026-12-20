@@ -1,0 +1,722 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <catch2/catch_test_macros.hpp>
+
+#include <cstdint>
+#include <expected>
+#include <memory>
+#include <optional>
+#include <span>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include <isoline/api/Aggregates.hpp>
+#include <isoline/api/CallError.hpp>
+#include <isoline/api/Engine.hpp>
+#include <isoline/api/Imports.hpp>
+#include <isoline/api/Module.hpp>
+#include <isoline/api/Roots.hpp>
+#include <isoline/api/Store.hpp>
+#include <isoline/api/TypedCall.hpp>
+#include <isoline/api/Types.hpp>
+#include <isoline/api/testing/RuntimeAccess.hpp>
+#include <isoline/binary/testing/Code.hpp>
+#include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/garbagecollection/CollectionPoll.hpp>
+#include <isoline/garbagecollection/Collector.hpp>
+#include <isoline/garbagecollection/testing/StressCollector.hpp>
+
+// The host's side of garbage collection (P20 Task 13, D9): handles, the struct and array accessors, and the
+// host calls that hand objects across. Every ApiAggregates case runs twice: under the copying collector, and
+// under the stress collector (ApiAggregates.stress.*), which moves every object at every safepoint and
+// poisons from-space, so that a handle resolved too early reads poison.
+
+using isoline::api::ArrayType;
+using isoline::api::CallError;
+using isoline::api::CallFailure;
+using isoline::api::Engine;
+using isoline::api::EngineConfig;
+using isoline::api::ExecutionEngine;
+using isoline::api::FieldType;
+using isoline::api::FuncType;
+using isoline::api::HeapMemoryAllocator;
+using isoline::api::HostContext;
+using isoline::api::I32;
+using isoline::api::I64;
+using isoline::api::Imports;
+using isoline::api::Instance;
+using isoline::api::makeHostFunction;
+using isoline::api::Mutability;
+using isoline::api::PackedType;
+using isoline::api::Ref;
+using isoline::api::RefError;
+using isoline::api::RefKind;
+using isoline::api::RootScope;
+using isoline::api::Store;
+using isoline::api::StructType;
+using isoline::api::StructTypeHandle;
+using isoline::api::Trap;
+using isoline::api::TrapCode;
+using isoline::api::Value;
+using isoline::api::ValueType;
+using isoline::binary::testing::Bytes;
+using isoline::binary::testing::code;
+using isoline::binary::testing::localGet;
+using isoline::binary::testing::ModuleBuilder;
+
+namespace
+{
+
+/// Why @p outcome was refused; none when it succeeded, so that a check never reads the error of a value.
+template <typename T, typename E>
+std::optional<E> refusalOf(std::expected<T, E> const& outcome)
+{
+    if (outcome.has_value())
+        return std::nullopt;
+    return outcome.error();
+}
+
+using AbstractHeap = isoline::binary::AbstractHeapType;
+
+/// What builds a store's collector.
+using CollectorFactory = std::unique_ptr<isoline::garbagecollection::ICollector> (*)();
+
+/// The copying collector, every engine's default.
+CollectorFactory const copying =
+    isoline::garbagecollection::CollectorTable[std::to_underlying(
+                                                   isoline::garbagecollection::CollectorKind::Copying)]
+        .factory;
+
+/// The stress collector: a collection that moves every object at every safepoint, from-space poisoned.
+CollectorFactory const stress = isoline::garbagecollection::testing::makeStressCollector;
+
+/// (ref null @p heap) of an abstract heap.
+ValueType nullableRef(AbstractHeap heap)
+{
+    return ValueType { .kind = isoline::binary::ValueKind::Ref,
+                       .nullable = isoline::binary::Nullable::Yes,
+                       .heap = { .kind = heap } };
+}
+
+/// A field of @p type, stored as it is, of @p mutability.
+FieldType fieldOf(ValueType type, Mutability mutability = Mutability::Var)
+{
+    return FieldType { .storage = { .value = type }, .mutability = mutability };
+}
+
+/// A packed field of @p packed, mutable.
+FieldType packedField(PackedType packed)
+{
+    return FieldType { .storage = { .packed = packed }, .mutability = Mutability::Var };
+}
+
+/// The guest's $box, (struct (field (mut i32))): the type the host's box is, canonically.
+StructType boxType()
+{
+    return StructType { .fields = { fieldOf(isoline::binary::I32) } };
+}
+
+/// A GC instruction: 0xFB, its index, then its immediates, each one byte.
+Bytes gc(uint8_t index, Bytes const& immediates = {})
+{
+    auto bytes = Bytes { 0xFB, index };
+    bytes.insert(bytes.end(), immediates.begin(), immediates.end());
+    return bytes;
+}
+
+/// A store of the reference interpreter, which runs GC bodies, its collector chosen.
+struct GcFixture
+{
+    explicit GcFixture(CollectorFactory collector = copying):
+        store { isoline::api::testing::RuntimeAccess::storeWithCollector(engine, allocator, collector) }
+    {
+    }
+
+    Engine engine { EngineConfig { .engine = ExecutionEngine::Reference } };
+    HeapMemoryAllocator allocator;
+    std::unique_ptr<Store> store;
+
+    /// The host's $box type.
+    [[nodiscard]] StructTypeHandle box() const { return store->defineStructType(boxType()).value(); }
+
+    /// A new box of @p mark, as a handle in the innermost scope.
+    [[nodiscard]] Ref newBox(uint32_t mark) const
+    {
+        auto const made = store->newStruct(box(), std::vector<Value> { I32 { mark } });
+        REQUIRE(made.has_value());
+        return *made;
+    }
+
+    /// The mark of the box @p handle names.
+    [[nodiscard]] uint32_t markOf(Ref const& handle) const
+    {
+        auto const value = store->structGet(handle, 0);
+        REQUIRE(value.has_value());
+        return std::get<I32>(*value).bits;
+    }
+
+    /// Loads and instantiates @p builder's module.
+    [[nodiscard]] Instance instantiate(ModuleBuilder const& builder, Imports const& imports = {}) const
+    {
+        auto module = engine.load(builder.build());
+        REQUIRE(module.has_value());
+        auto instance = store->instantiate(*module, imports);
+        REQUIRE(instance.has_value());
+        return *instance;
+    }
+};
+
+/// A module whose function "mark" reads the mark of the $box it is given, and whose function "pass" takes an
+/// i32 mark, makes a $box of it, hands it to the import "env" "h" (structref → structref), and reads the mark
+/// of the box it gets back: what a host call's arguments and results cross as handles.
+ModuleBuilder passingModule()
+{
+    auto builder = ModuleBuilder {};
+    builder
+        .typeEntry({ 0x5F, 0x01, 0x7F, 0x01 }) // type 0: $box
+        .type(FuncType { .params = { nullableRef(AbstractHeap::Struct) },
+                         .results = { nullableRef(AbstractHeap::Struct) } })                        // type 1
+        .type(FuncType { .params = { isoline::binary::I32 }, .results = { isoline::binary::I32 } }) // type 2
+        .importFunction("env", "h", 1)
+        .function(2,
+                  {},
+                  code({ localGet(0),
+                         gc(0x00, { 0x00 }), // struct.new $box
+                         isoline::binary::testing::call(0),
+                         gc(0x16, { 0x00 }), // ref.cast (ref $box)
+                         gc(0x02, { 0x00, 0x00 }) }))
+        .exportFunction("pass", 1)
+        .type(
+            FuncType { .params = { nullableRef(AbstractHeap::Struct) }, .results = { isoline::binary::I32 } })
+        .function(3, {}, code({ localGet(0), gc(0x16, { 0x00 }), gc(0x02, { 0x00, 0x00 }) }))
+        .exportFunction("mark", 2);
+    return builder;
+}
+
+/// The guest's struct-reading function's import set: "env" "h" calling @p body.
+template <typename Body>
+Imports importsOf(Body body)
+{
+    auto imports = Imports {};
+    imports.define("env",
+                   "h",
+                   FuncType { .params = { nullableRef(AbstractHeap::Struct) },
+                              .results = { nullableRef(AbstractHeap::Struct) } },
+                   makeHostFunction(std::move(body)));
+    return imports;
+}
+
+/// Calls "pass" of @p instance with @p mark.
+std::expected<uint32_t, CallError> pass(Store& store, Instance const& instance, uint32_t mark)
+{
+    auto results = std::vector<Value>(1);
+    auto const function = instance.function("pass");
+    REQUIRE(function.has_value());
+    auto const args = std::vector<Value> { I32 { mark } };
+    return store.call(*function, args, results).transform([&] { return std::get<I32>(results[0]).bits; });
+}
+
+// --- The cases, each run under both collectors
+// ---------------------------------------------------------------
+
+void structGetSetRoundTrip(CollectorFactory collector)
+{
+    auto fixture = GcFixture { collector };
+    auto& store = *fixture.store;
+    auto const scope = RootScope { store };
+    auto const type = store
+                          .defineStructType(StructType { .fields = {
+                                                             fieldOf(isoline::binary::I32),
+                                                             fieldOf(isoline::binary::I64),
+                                                             packedField(PackedType::I8),
+                                                             packedField(PackedType::I16),
+                                                             fieldOf(nullableRef(AbstractHeap::Struct)),
+                                                         } })
+                          .value();
+    auto const inner = fixture.newBox(41);
+    auto const made =
+        store.newStruct(type,
+                        std::vector<Value> {
+                            I32 { 7 }, I64 { uint64_t { 1 } << 40 }, I32 { 0x1FF }, I32 { 0x18001 }, inner });
+    REQUIRE(made.has_value());
+    CHECK(std::get<I32>(store.structGet(*made, 0).value()).bits == 7);
+    CHECK(std::get<I64>(store.structGet(*made, 1).value()).bits == uint64_t { 1 } << 40);
+    // A packed field keeps its low bits and reads zero-extended.
+    CHECK(std::get<I32>(store.structGet(*made, 2).value()).bits == 0xFF);
+    CHECK(std::get<I32>(store.structGet(*made, 3).value()).bits == 0x8001);
+    CHECK(fixture.markOf(std::get<Ref>(store.structGet(*made, 4).value())) == 41);
+
+    REQUIRE(store.structSet(*made, 0, I32 { 9 }).has_value());
+    REQUIRE(store.structSet(*made, 2, I32 { 0x80 }).has_value());
+    REQUIRE(store.structSet(*made, 4, fixture.newBox(42)).has_value());
+    REQUIRE(store.collect().has_value());
+    CHECK(std::get<I32>(store.structGet(*made, 0).value()).bits == 9);
+    CHECK(std::get<I32>(store.structGet(*made, 2).value()).bits == 0x80);
+    CHECK(fixture.markOf(std::get<Ref>(store.structGet(*made, 4).value())) == 42);
+
+    // A null field reads back as its hierarchy's bottom (D2).
+    REQUIRE(store.structSet(*made, 4, Ref { .kind = RefKind::Null, .heap = { .kind = AbstractHeap::Struct } })
+                .has_value());
+    auto const null = std::get<Ref>(store.structGet(*made, 4).value());
+    CHECK(null.kind == RefKind::Null);
+    CHECK(null.heap.kind == AbstractHeap::None);
+
+    CHECK(refusalOf(store.structGet(*made, 5)) == RefError::FieldIndex);
+    CHECK(refusalOf(store.structSet(*made, 0, I64 { 1 })) == RefError::TypeMismatch);
+    CHECK(refusalOf(store.structGet(Ref {}, 0)) == RefError::NotAnObject);
+    CHECK(refusalOf(store.arrayLength(*made)) == RefError::TypeMismatch);
+}
+
+void newStructResolvesHandlesAfterAllocating(CollectorFactory collector)
+{
+    // D9 and Review Focus 1c: the pair is allocated first, then each box's handle resolved. Under the stress
+    // collector the pair's allocation moves both boxes; a handle resolved before it would store a from-space
+    // offset, which reads poison.
+    auto fixture = GcFixture { collector };
+    auto& store = *fixture.store;
+    auto const scope = RootScope { store };
+    auto const pair =
+        store
+            .defineStructType(StructType { .fields = { fieldOf(nullableRef(AbstractHeap::Struct)),
+                                                       fieldOf(nullableRef(AbstractHeap::Struct)) } })
+            .value();
+    auto const first = fixture.newBox(7);
+    auto const second = fixture.newBox(9);
+    auto const made = store.newStruct(pair, std::vector<Value> { first, second });
+    REQUIRE(made.has_value());
+    REQUIRE(store.collect().has_value());
+    CHECK(fixture.markOf(std::get<Ref>(store.structGet(*made, 0).value())) == 7);
+    CHECK(fixture.markOf(std::get<Ref>(store.structGet(*made, 1).value())) == 9);
+}
+
+void immutableFieldRefused(CollectorFactory collector)
+{
+    auto fixture = GcFixture { collector };
+    auto& store = *fixture.store;
+    auto const scope = RootScope { store };
+    auto const type =
+        store.defineStructType(StructType { .fields = { fieldOf(isoline::binary::I32, Mutability::Const) } })
+            .value();
+    auto const made = store.newStruct(type, std::vector<Value> { I32 { 3 } }).value();
+    CHECK(refusalOf(store.structSet(made, 0, I32 { 4 })) == RefError::Immutable);
+    CHECK(std::get<I32>(store.structGet(made, 0).value()).bits == 3);
+    auto const array =
+        store.defineArrayType(ArrayType { .element = fieldOf(isoline::binary::I32, Mutability::Const) })
+            .value();
+    auto const elements = store.newArray(array, 2, I32 { 5 }).value();
+    CHECK(refusalOf(store.arraySet(elements, 0, I32 { 6 })) == RefError::Immutable);
+}
+
+void foreignStoreRefused(CollectorFactory collector)
+{
+    // D9: a handle carries its store's tag in its address, so another store refuses it before any lookup,
+    // though its slot and generation are valid there too.
+    auto first = GcFixture { collector };
+    auto second = GcFixture { collector };
+    auto const firstScope = RootScope { *first.store };
+    auto const secondScope = RootScope { *second.store };
+    auto const ours = first.newBox(1);
+    auto const theirs = second.newBox(2);
+    REQUIRE(ours.address != theirs.address); // their tags differ
+    CHECK(refusalOf(second.store->structGet(ours, 0)) == RefError::WrongStore);
+    CHECK(refusalOf(second.store->own(ours)) == RefError::WrongStore);
+    CHECK(first.markOf(ours) == 1);
+    CHECK(second.markOf(theirs) == 2);
+    // Nor does another store's type make an object here.
+    CHECK(refusalOf(second.store->newStruct(first.box(), std::vector<Value> { I32 { 3 } }))
+          == RefError::WrongStore);
+}
+
+void arraysRoundTrip(CollectorFactory collector)
+{
+    auto fixture = GcFixture { collector };
+    auto& store = *fixture.store;
+    auto const scope = RootScope { store };
+    auto const bytes = store.defineArrayType(ArrayType { .element = packedField(PackedType::I8) }).value();
+    auto const made = store.newArray(bytes, 3, I32 { 0x1AB }).value();
+    CHECK(store.arrayLength(made).value() == 3);
+    CHECK(std::get<I32>(store.arrayGet(made, 2).value()).bits == 0xAB);
+    REQUIRE(store.arraySet(made, 1, I32 { 7 }).has_value());
+    CHECK(std::get<I32>(store.arrayGet(made, 1).value()).bits == 7);
+    CHECK(refusalOf(store.arrayGet(made, 3)) == RefError::OutOfBounds);
+    CHECK(refusalOf(store.structGet(made, 0)) == RefError::TypeMismatch);
+
+    auto const boxes =
+        store.defineArrayType(ArrayType { .element = fieldOf(nullableRef(AbstractHeap::Struct)) }).value();
+    auto const filled = store.newArray(boxes, 4, fixture.newBox(5)).value();
+    REQUIRE(store.collect().has_value());
+    CHECK(fixture.markOf(std::get<Ref>(store.arrayGet(filled, 3).value())) == 5);
+    CHECK(refusalOf(store.newArray(boxes, 1, I32 { 0 })) == RefError::TypeMismatch);
+}
+
+void matchesAsRefTest(CollectorFactory collector)
+{
+    auto fixture = GcFixture { collector };
+    auto& store = *fixture.store;
+    auto const scope = RootScope { store };
+    auto const box = fixture.newBox(1);
+    auto const boxType = fixture.box();
+    auto const concrete = ValueType { .kind = isoline::binary::ValueKind::Ref,
+                                      .nullable = isoline::binary::Nullable::No,
+                                      .heap = { .kind = AbstractHeap::Concrete, .typeIndex = boxType.id() } };
+    CHECK(store.matches(box, concrete).value());
+    CHECK(store.matches(box, nullableRef(AbstractHeap::Eq)).value());
+    CHECK_FALSE(store.matches(box, nullableRef(AbstractHeap::Array)).value());
+    CHECK_FALSE(store.matches(Ref { .kind = RefKind::Null, .heap = { .kind = AbstractHeap::None } }, concrete)
+                    .value());
+}
+
+void typedCallsTakeHandles(CollectorFactory collector)
+{
+    // A typed call whose signature has a reference takes the checked path (Store::call()), so a handle
+    // crosses it resolved, as it crosses call(); the typed lane, which takes numbers alone, sees none.
+    auto fixture = GcFixture { collector };
+    auto& store = *fixture.store;
+    auto const scope = RootScope { store };
+    auto const instance = fixture.instantiate(
+        passingModule(), importsOf([](HostContext&, std::span<Value const>, std::span<Value>) noexcept {
+            return std::expected<void, isoline::api::Abrupt> {};
+        }));
+    auto const mark = instance.typed<int32_t(Ref)>("mark");
+    REQUIRE(mark.has_value());
+    auto const box = fixture.newBox(9);
+    REQUIRE(store.collect().has_value());
+    CHECK(mark->call(store, box).value() == 9);
+    auto released = Ref {};
+    {
+        auto const inner = RootScope { store };
+        released = fixture.newBox(10);
+    }
+    auto const refused = mark->call(store, released);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().failure() == CallFailure::ArgumentMismatch);
+}
+
+void hostCallsCrossAsHandles(CollectorFactory collector)
+{
+    // A host call's argument reaches the host as a handle rooted for the call; its result, a handle too,
+    // reaches the guest resolved, past the host's return, a safepoint the stress collector collects at.
+    auto fixture = GcFixture { collector };
+    auto& store = *fixture.store;
+    auto seen = std::optional<Ref> {};
+    auto const instance = fixture.instantiate(
+        passingModule(),
+        importsOf([&](HostContext&, std::span<Value const> args, std::span<Value> results) noexcept {
+            seen = std::get<Ref>(args[0]);
+            results[0] = args[0];
+            return std::expected<void, isoline::api::Abrupt> {};
+        }));
+    CHECK(pass(store, instance, 17).value() == 17);
+    // The handle's scope, the call's, has ended: it is released.
+    REQUIRE(seen.has_value());
+    CHECK(refusalOf(store.structGet(*seen, 0)) == RefError::Released);
+}
+
+} // namespace
+
+TEST_CASE("ApiAggregates.structGetSetRoundTrip")
+{
+    structGetSetRoundTrip(copying);
+}
+
+TEST_CASE("ApiAggregates.stress.structGetSetRoundTrip")
+{
+    structGetSetRoundTrip(stress);
+}
+
+TEST_CASE("ApiAggregates.newStructResolvesHandlesAfterAllocating")
+{
+    newStructResolvesHandlesAfterAllocating(copying);
+}
+
+TEST_CASE("ApiAggregates.stress.newStructResolvesHandlesAfterAllocating")
+{
+    newStructResolvesHandlesAfterAllocating(stress);
+}
+
+TEST_CASE("ApiAggregates.immutableFieldRefused")
+{
+    immutableFieldRefused(copying);
+}
+
+TEST_CASE("ApiAggregates.stress.immutableFieldRefused")
+{
+    immutableFieldRefused(stress);
+}
+
+TEST_CASE("ApiAggregates.foreignStoreRefused")
+{
+    foreignStoreRefused(copying);
+}
+
+TEST_CASE("ApiAggregates.stress.foreignStoreRefused")
+{
+    foreignStoreRefused(stress);
+}
+
+TEST_CASE("ApiAggregates.arraysRoundTrip")
+{
+    arraysRoundTrip(copying);
+}
+
+TEST_CASE("ApiAggregates.stress.arraysRoundTrip")
+{
+    arraysRoundTrip(stress);
+}
+
+TEST_CASE("ApiAggregates.matchesAsRefTest")
+{
+    matchesAsRefTest(copying);
+}
+
+TEST_CASE("ApiAggregates.stress.matchesAsRefTest")
+{
+    matchesAsRefTest(stress);
+}
+
+TEST_CASE("ApiAggregates.hostCallsCrossAsHandles")
+{
+    hostCallsCrossAsHandles(copying);
+}
+
+TEST_CASE("ApiAggregates.stress.hostCallsCrossAsHandles")
+{
+    hostCallsCrossAsHandles(stress);
+}
+
+TEST_CASE("ApiAggregates.definedTypeIsTheGuests")
+{
+    // A host's struct type is the guest's of the same shape, canonically: the guest's box is the host's.
+    auto fixture = GcFixture {};
+    auto& store = *fixture.store;
+    auto const scope = RootScope { store };
+    auto const instance = fixture.instantiate(
+        passingModule(),
+        importsOf([&](HostContext&, std::span<Value const> args, std::span<Value> results) noexcept {
+            CHECK(store
+                      .matches(std::get<Ref>(args[0]),
+                               ValueType { .kind = isoline::binary::ValueKind::Ref,
+                                           .heap = { .kind = AbstractHeap::Concrete,
+                                                     .typeIndex = fixture.box().id() } })
+                      .value());
+            results[0] = args[0];
+            return std::expected<void, isoline::api::Abrupt> {};
+        }));
+    CHECK(pass(store, instance, 3).value() == 3);
+    // A field naming a concrete heap is a module's own business.
+    auto const concrete = ValueType { .kind = isoline::binary::ValueKind::Ref,
+                                      .heap = { .kind = AbstractHeap::Concrete, .typeIndex = 0 } };
+    CHECK_FALSE(store.defineStructType(StructType { .fields = { fieldOf(concrete) } }).has_value());
+}
+
+TEST_CASE("HostCall.argumentsRootedForTheCall")
+{
+    // D9: a host function that collects, then reads its argument: the argument is a handle rooted for the
+    // call, so the collection moved its object and the handle still reaches it.
+    auto fixture = GcFixture {};
+    auto& store = *fixture.store;
+    auto read = std::optional<uint32_t> {};
+    auto const instance = fixture.instantiate(
+        passingModule(),
+        importsOf([&](HostContext&, std::span<Value const> args, std::span<Value> results) noexcept {
+            auto const before = isoline::api::testing::runtimeOf(store).completedCollections();
+            REQUIRE(store.collect().has_value());
+            CHECK(isoline::api::testing::runtimeOf(store).completedCollections() == before + 1);
+            read = fixture.markOf(std::get<Ref>(args[0]));
+            results[0] = args[0];
+            return std::expected<void, isoline::api::Abrupt> {};
+        }));
+    CHECK(pass(store, instance, 23).value() == 23);
+    CHECK(read == 23);
+}
+
+TEST_CASE("HostCall.resultsRootedPastTheHostReturn")
+{
+    // Task 12's carry: a host function's results are no roots of any engine. They stay the host's handles,
+    // rooted in the call's scope, through the host's return, a safepoint where the stress collector moves
+    // every object, and are resolved only past it, before the guest reads them. The host hands back a box of
+    // its own, which only the result's handle holds.
+    auto fixture = GcFixture { stress };
+    auto& store = *fixture.store;
+    auto const instance = fixture.instantiate(
+        passingModule(),
+        importsOf([&](HostContext&, std::span<Value const>, std::span<Value> results) noexcept {
+            results[0] = fixture.newBox(31);
+            return std::expected<void, isoline::api::Abrupt> {};
+        }));
+    CHECK(pass(store, instance, 0).value() == 31);
+}
+
+TEST_CASE("HostCall.firstObjectTypeInternedDuringTheCallResolvesItsResult")
+{
+    // A store without a struct or array type holds no object, so its host calls open no root scope and
+    // resolve nothing (Store::hasObjectTypes()). A host that interns the store's first such type while it
+    // runs and returns an object of it still hands back a handle: resolved past the host's return, where the
+    // stress collector moves every object, before the guest returns it.
+    auto fixture = GcFixture { stress };
+    auto& store = *fixture.store;
+    auto builder = ModuleBuilder {};
+    builder
+        .type(
+            FuncType { .params = { isoline::binary::I32 }, .results = { nullableRef(AbstractHeap::Struct) } })
+        .importFunction("env", "h", 0)
+        .function(0, {}, code({ localGet(0), isoline::binary::testing::call(0) }))
+        .exportFunction("make", 1);
+    auto imports = Imports {};
+    imports.define(
+        "env",
+        "h",
+        FuncType { .params = { isoline::binary::I32 }, .results = { nullableRef(AbstractHeap::Struct) } },
+        makeHostFunction([&](HostContext&, std::span<Value const> args, std::span<Value> results) noexcept {
+            results[0] = fixture.newBox(std::get<I32>(args[0]).bits);
+            return std::expected<void, isoline::api::Abrupt> {};
+        }));
+    auto const instance = fixture.instantiate(builder, imports);
+    CHECK_FALSE(isoline::api::testing::runtimeOf(store).hasObjectTypes());
+
+    auto const scope = RootScope { store };
+    auto results = std::vector<Value>(1);
+    auto const function = instance.function("make");
+    REQUIRE(function.has_value());
+    REQUIRE(store.call(*function, std::vector<Value> { I32 { 37 } }, results).has_value());
+    CHECK(isoline::api::testing::runtimeOf(store).hasObjectTypes());
+    CHECK(fixture.markOf(std::get<Ref>(results[0])) == 37);
+}
+
+TEST_CASE("HostCall.releasedResultRefused")
+{
+    // A result handle the host released before returning (an OwnedRoot it destroyed) is refused, never read:
+    // the call fails with a host failure.
+    auto fixture = GcFixture {};
+    auto& store = *fixture.store;
+    auto const instance = fixture.instantiate(
+        passingModule(),
+        importsOf([&](HostContext&, std::span<Value const> args, std::span<Value> results) noexcept {
+            auto owned = store.own(std::get<Ref>(args[0])).value();
+            results[0] = owned.ref();
+            return std::expected<void, isoline::api::Abrupt> {};
+        }));
+    auto const called = pass(store, instance, 5);
+    REQUIRE_FALSE(called.has_value());
+    CHECK(called.error().failure() == CallFailure::HostFailure);
+}
+
+namespace
+{
+
+/// The slots of a table wide enough that an interrupted collection pauses within it: its first poll comes
+/// after CollectionPollItems roots, and what is left after it takes fewer than that, so a resumed slice
+/// completes before it would poll.
+constexpr auto PausingTableSize = isoline::garbagecollection::CollectionPollItems + 64;
+
+/// Fills a store's roots with a table of @p tableSize slots, each naming one box of @p mark, owned by the
+/// result: what an interrupted collection pauses within.
+isoline::api::OwnedRoot pauseCollectionOver(GcFixture& fixture,
+                                            uint32_t mark,
+                                            uint64_t tableSize = PausingTableSize)
+{
+    auto& store = *fixture.store;
+    auto const scope = RootScope { store };
+    auto const box = fixture.newBox(mark);
+    auto owned = store.own(box).value();
+    REQUIRE(store
+                .defineTable(
+                    isoline::api::TableType {
+                        .element = nullableRef(AbstractHeap::Any),
+                        .limits = isoline::api::Limits { .min = tableSize,
+                                                         .max = std::nullopt,
+                                                         .addressType = isoline::binary::AddressType::I32 } },
+                    box)
+                .has_value());
+    return owned;
+}
+
+} // namespace
+
+TEST_CASE("Store.hostAccessCompletesPausedCollection")
+{
+    // D7: an interrupted collection pauses; the next host access of an object, through an owned handle,
+    // completes it first, unpolled, and reads the object where the collection moved it.
+    auto fixture = GcFixture {};
+    auto& store = *fixture.store;
+    auto& runtime = isoline::api::testing::runtimeOf(store);
+    auto const owned = pauseCollectionOver(fixture, 12);
+    store.interrupter()->interrupt();
+    {
+        auto const invocation = store.openInvocation();
+        REQUIRE_FALSE(store.collect().has_value());
+    }
+    REQUIRE(runtime.isCollectionPaused());
+    auto const before = runtime.completedCollections();
+    CHECK(fixture.markOf(owned.ref()) == 12);
+    CHECK_FALSE(runtime.isCollectionPaused());
+    CHECK(runtime.completedCollections() == before + 1);
+}
+
+TEST_CASE("Store.hostReturnCompletesPausedCollection")
+{
+    // D7: a host function collects, interrupted: the collection pauses within the wide table. Its return into
+    // the guest completes the collection, polling, before any guest code runs; the interrupt, sticky, then
+    // ends the call at the host's return poll, so the guest frame never resumes on a half-collected heap.
+    // The result the host handed back is its handle all along, and the box is where the collection put it.
+    auto fixture = GcFixture {};
+    auto& store = *fixture.store;
+    auto& runtime = isoline::api::testing::runtimeOf(store);
+    auto const owned = pauseCollectionOver(fixture, 14);
+    auto pausedInHost = false;
+    auto const instance = fixture.instantiate(
+        passingModule(),
+        importsOf([&](HostContext&, std::span<Value const> args, std::span<Value> results) noexcept {
+            store.interrupter()->interrupt();
+            auto const collected = store.collect();
+            CHECK_FALSE(collected.has_value());
+            pausedInHost = runtime.isCollectionPaused();
+            results[0] = args[0];
+            return std::expected<void, isoline::api::Abrupt> {};
+        }));
+    auto const before = runtime.completedCollections();
+    auto const called = pass(store, instance, 3);
+    REQUIRE_FALSE(called.has_value());
+    CHECK(called.error().detail == CallError::Detail { Trap { TrapCode::Interrupted } });
+    CHECK(pausedInHost);
+    CHECK_FALSE(runtime.isCollectionPaused());
+    CHECK(runtime.completedCollections() == before + 1);
+    CHECK(fixture.markOf(owned.ref()) == 14);
+}
+
+TEST_CASE("Store.hostReturnPausesAgainOnAWideHeap")
+{
+    // D7: as above, but the table is so wide that the completion at the host's return, which polls, meets
+    // the sticky interrupt again before it is done: the collection pauses again, the call ends Interrupted
+    // before any guest code runs, and the next host access completes it, unpolled.
+    auto fixture = GcFixture {};
+    auto& store = *fixture.store;
+    auto& runtime = isoline::api::testing::runtimeOf(store);
+    auto const owned = pauseCollectionOver(fixture, 15, 4 * PausingTableSize);
+    auto const instance = fixture.instantiate(
+        passingModule(),
+        importsOf([&](HostContext&, std::span<Value const> args, std::span<Value> results) noexcept {
+            store.interrupter()->interrupt();
+            CHECK_FALSE(store.collect().has_value());
+            results[0] = args[0];
+            return std::expected<void, isoline::api::Abrupt> {};
+        }));
+    auto const before = runtime.completedCollections();
+    auto const called = pass(store, instance, 3);
+    REQUIRE_FALSE(called.has_value());
+    CHECK(called.error().detail == CallError::Detail { Trap { TrapCode::Interrupted } });
+    CHECK(runtime.isCollectionPaused());
+    CHECK(runtime.completedCollections() == before);
+    CHECK(fixture.markOf(owned.ref()) == 15);
+    CHECK_FALSE(runtime.isCollectionPaused());
+}
+
+TEST_CASE("ApiAggregates.typedCallsTakeHandles")
+{
+    typedCallsTakeHandles(copying);
+}
+
+TEST_CASE("ApiAggregates.stress.typedCallsTakeHandles")
+{
+    typedCallsTakeHandles(stress);
+}

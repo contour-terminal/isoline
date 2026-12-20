@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <limits>
 #include <optional>
 #include <type_traits>
 #include <utility>
 
+#include <isoline/garbagecollection/Collector.hpp>
+#include <isoline/garbagecollection/Heap.hpp>
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/DispatchAvailability.hpp>
 #include <isoline/runtime/Abrupt.hpp>
@@ -108,7 +112,12 @@ struct Context
     /// @param store The store; must outlive the context.
     /// @param invocation The invocation's frames; must outlive the context.
     Context(runtime::Store& store, Invocation& invocation) noexcept:
-        store { store }, gate { store }, invocation { invocation }
+        store { store },
+        gate { store },
+        invocation { invocation },
+        heap { store.heapWindow() },
+        barrier { store.collectorTraits().barrier },
+        displays { store.displayIndex() }
     {
     }
 
@@ -131,6 +140,53 @@ struct Context
     /// How execution ended abruptly (Exit::Trapped): a trap, an uncaught exception, or a host function's
     /// failure.
     std::optional<runtime::Abrupt> abrupt;
+
+    /// The store's GC heap as the GC operations reach objects through it: read again after every safepoint
+    /// that may move the heap (an allocation, a host call, a throw, a wait; reloadHeap()), as the registers'
+    /// memory 0 is after a grow. The frames of an invocation share it, so a callee's allocation leaves it
+    /// current for its caller.
+    garbagecollection::HeapWindow heap;
+
+    /// The store's write barrier (garbagecollection::CollectorTraits::barrier), fixed with its collector: a
+    /// reference store is told to the store only where it is not BarrierKind::None (D4).
+    garbagecollection::BarrierKind barrier;
+
+    /// The store's supertype displays by TypeId (D11), which casts to a defined type and call_indirect's
+    /// subtype check read: read again with the heap window (reloadHeap()), since a host function may intern
+    /// types, which may move the index (never a display).
+    runtime::DisplayIndex displays;
+};
+
+/// Reads the store's heap window and its display index into @p context again (Context::heap,
+/// Context::displays): what every safepoint that may move the heap, or intern types, does before guest code
+/// reads an object or a display (Review Focus 2, 10).
+/// @param context The invocation.
+inline void reloadHeap(Context& context) noexcept
+{
+    context.heap = context.store.heapWindow();
+    context.displays = context.store.displayIndex();
+}
+
+/// The first byte of the object at @p offset, through @p heap: valid until the next safepoint. In a debug
+/// build the offset is checked against the window's bound (D12); it comes from the runtime, never from a
+/// guest.
+/// @param heap The heap window, current (reloadHeap()).
+/// @param offset A struct's or an array's Ref::address.
+/// @return The object's first byte.
+[[nodiscard]] inline std::byte* objectIn(garbagecollection::HeapWindow const& heap,
+                                         garbagecollection::HeapOffset offset) noexcept
+{
+    assert(uint64_t { offset - heap.start } < heap.bound);
+    return heap.base + (offset - heap.start);
+}
+
+/// What an allocating GC operation asks allocateObject() for: an object of one type, every field or element
+/// its default, which the operation then writes from its operands' slots.
+struct ObjectRequest
+{
+    runtime::TypeId type = 0; ///< The struct or array type, as the store names it.
+    /// The array's element count; 0 and unread for a struct.
+    uint32_t length = 0;
 };
 
 /// One call, as its operation names it (CallTable).
@@ -237,6 +293,18 @@ struct AtomicWaitRequest
 /// @param referenceSlot The first slot of the exnref.
 /// @return Flow::Continue, or how execution stops.
 [[nodiscard]] Flow throwReference(State& state, uint32_t referenceSlot) noexcept;
+
+/// Allocates the object @p request names, out of line, from the current frame, whose allocating operation is
+/// at the pc and is a site: the frame stands at it while the store allocates (runtime::Store::
+/// allocateDefaultStruct(), runtime::Store::allocateArray()), so a collection the allocation runs reads, and
+/// rewrites in place, the frame's locals and the operands its site names, the operation's own included. The
+/// countdown is committed before and reloaded after (the allocation polls), and the heap window is read again
+/// (reloadHeap()). The pc stays at the operation.
+/// @param state The registers.
+/// @param request The object: a struct type's, or an array type's and its length.
+/// @return The new object; or its trap: AllocationLimitExceeded, or a poll's.
+[[nodiscard]] std::expected<runtime::Ref, runtime::Trap> allocateObject(
+    State& state, ObjectRequest const& request) noexcept;
 
 /// Drops data segment @p segment of the current frame's instance, as data.drop does, out of line: the
 /// instance is the store's to change, which the registers reach only as const.

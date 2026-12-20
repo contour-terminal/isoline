@@ -73,6 +73,11 @@ namespace isoline::differential
 /// @return The text.
 [[nodiscard]] std::string describe(std::optional<ThrownException> const& thrown);
 
+/// Observed references as text: each one's kind, view, payload, type and graph digests, and walk.
+/// @param references The references.
+/// @return The text.
+[[nodiscard]] std::string describe(std::span<ObservedReference const> references);
+
 /// Each table's elements as text.
 /// @param tables The tables.
 /// @return The text.
@@ -154,6 +159,32 @@ class FloatStoreWords final: public reference::IMemoryWriteObserver
                                          std::span<std::vector<std::byte> const> actual,
                                          FloatWordTags const& floatWords) noexcept;
 
+/// Whether a field depends on when collections run: what a participant under another collector observes
+/// otherwise (ParticipantCollector), and so not compared with it.
+enum class CollectorDependence : uint8_t
+{
+    Independent, ///< Equal under every collector: results, steps (D5), the state a call leaves.
+    Dependent,   ///< The collections, and the bytes the heap holds after them.
+};
+
+/// Whether a comparison reads the collector-dependent fields.
+enum class CollectorComparison : uint8_t
+{
+    SameCollector,      ///< Both participants collect alike: every field.
+    DifferentCollector, ///< They do not: the CollectorDependence::Dependent fields are left out.
+};
+
+/// @p observation's polls but those of PollSite::Collection, which count a collection's work: what the
+/// field "polls" compares, and "collectionPolls" the rest, which depends on the collector.
+/// @param observation The observation.
+/// @return Its polls, the collection site's zero.
+[[nodiscard]] constexpr auto pollsBesideCollections(Observation const& observation) noexcept
+{
+    auto polls = observation.polls;
+    polls[std::to_underlying(runtime::PollSite::Collection)] = 0;
+    return polls;
+}
+
 /// One field of an Observation, as the comparison reads it: a row of ObservationFields.
 struct ObservationField
 {
@@ -166,12 +197,10 @@ struct ObservationField
     /// float values (results, globals); null for every other field, which NanRule::NanValuesTolerated
     /// compares exactly too.
     bool (*agreeUpToNans)(Observation const& expected, Observation const& actual) = nullptr;
-    /// Whether two observations agree on it as far as their participants' roots let them (P20 D6), for a
-    /// field what a collection keeps alive decides: when the collections run (the trigger reads the live
-    /// bytes after the last one), the polls they make at PollSite::Collection, and the exceptions they leave
-    /// live. A participant rooting fewer references (RootRule::FewerRootsMaySucceed) may differ in those
-    /// alone; null for every other field, which that rule compares exactly too.
-    bool (*agreeAcrossRoots)(Observation const& expected, Observation const& actual) = nullptr;
+    /// Whether it depends on when collections run, and so on what they keep alive: left out between
+    /// collectors (CollectorComparison::DifferentCollector), and between participants rooting different
+    /// references (RootRule::FewerRootsMaySucceed, P20 D6).
+    CollectorDependence collector = CollectorDependence::Independent;
 };
 
 /// Every field of an Observation but its export's name (the runner's, the same in every participant), in
@@ -196,28 +225,44 @@ inline constexpr auto ObservationFields = std::to_array<ObservationField>({
                   return expected.outcome == actual.outcome;
               return agreeUpToNanValues(*expectedResults, *actualResults);
           } },
+    { .name = "gcLiveBytes",
+      .agree = [](Observation const& expected,
+                  Observation const& actual) { return expected.gcLiveBytes == actual.gcLiveBytes; },
+      .show = [](Observation const& observation) { return std::to_string(observation.gcLiveBytes); },
+      .agreeUpToNans = nullptr,
+      .collector = CollectorDependence::Dependent },
     { .name = "steps",
       .agree = [](Observation const& expected,
                   Observation const& actual) { return expected.steps == actual.steps; },
       .show = [](Observation const& observation) { return std::to_string(observation.steps); } },
     { .name = "polls",
-      .agree = [](Observation const& expected,
-                  Observation const& actual) { return expected.polls == actual.polls; },
-      .show = [](Observation const& observation) { return describePolls(observation.polls); },
-      .agreeAcrossRoots =
+      .agree =
           [](Observation const& expected, Observation const& actual) {
-              auto expectedPolls = expected.polls;
-              auto actualPolls = actual.polls;
-              expectedPolls[std::to_underlying(runtime::PollSite::Collection)] = 0;
-              actualPolls[std::to_underlying(runtime::PollSite::Collection)] = 0;
-              return expectedPolls == actualPolls;
-          } },
+              return pollsBesideCollections(expected) == pollsBesideCollections(actual);
+          },
+      .show = [](Observation const& observation) { return describePolls(observation.polls); } },
+    { .name = "collectionPolls",
+      .agree =
+          [](Observation const& expected, Observation const& actual) {
+              return expected.polls[std::to_underlying(runtime::PollSite::Collection)]
+                     == actual.polls[std::to_underlying(runtime::PollSite::Collection)];
+          },
+      .show =
+          [](Observation const& observation) {
+              return std::to_string(observation.polls[std::to_underlying(runtime::PollSite::Collection)]);
+          },
+      .agreeUpToNans = nullptr,
+      .collector = CollectorDependence::Dependent },
     { .name = "collections",
       .agree = [](Observation const& expected,
                   Observation const& actual) { return expected.collections == actual.collections; },
       .show = [](Observation const& observation) { return std::to_string(observation.collections); },
-      .agreeAcrossRoots = [](Observation const& /*expected*/,
-                             Observation const& /*actual*/) { return true; } },
+      .agreeUpToNans = nullptr,
+      .collector = CollectorDependence::Dependent },
+    { .name = "references",
+      .agree = [](Observation const& expected,
+                  Observation const& actual) { return expected.references == actual.references; },
+      .show = [](Observation const& observation) { return describe(observation.references); } },
     { .name = "memoryHashes",
       .agree = [](Observation const& expected,
                   Observation const& actual) { return expected.memoryHashes == actual.memoryHashes; },
@@ -254,8 +299,9 @@ inline constexpr auto ObservationFields = std::to_array<ObservationField>({
           [](Observation const& observation) {
               return describe(std::span<LiveException const> { observation.exceptions });
           },
-      .agreeAcrossRoots = [](Observation const& /*expected*/,
-                             Observation const& /*actual*/) { return true; } },
+      .agreeUpToNans = nullptr,
+      // Garbage exceptions stay until a collection sweeps them: when depends on the collector.
+      .collector = CollectorDependence::Dependent },
     { .name = "segments",
       .agree = [](Observation const& expected,
                   Observation const& actual) { return expected.segments == actual.segments; },
@@ -407,14 +453,18 @@ static_assert(
 /// @param expected The first participant's observation.
 /// @param actual Another participant's observation of the same module, lane and observation mode.
 /// @param rule How: exactly, or up to the NaN values of the fields with an agreeUpToNans row.
-/// @param roots What a first difference at a call where only @p expected ran out of GC heap is.
+/// @param roots What a first difference at a call where only @p expected ran out of GC heap is; under
+///              RootRule::FewerRootsMaySucceed the collector-dependent fields are left out too.
+/// @param collectors Whether both collect alike: when not, the collector-dependent fields are left out.
 /// @return Agree when every field is equal; NanPayload when the only differences are ones @p rule
 ///         tolerates; FewerRootsSucceeded when the first other one is at a call @p roots tolerates, nothing
 ///         after it compared; or the first difference neither tolerates.
-[[nodiscard]] std::expected<Verdict, FieldDifference> compare(ModuleObservation const& expected,
-                                                              ModuleObservation const& actual,
-                                                              NanRule rule,
-                                                              RootRule roots);
+[[nodiscard]] std::expected<Verdict, FieldDifference> compare(
+    ModuleObservation const& expected,
+    ModuleObservation const& actual,
+    NanRule rule,
+    RootRule roots,
+    CollectorComparison collectors = CollectorComparison::SameCollector);
 
 /// An observation as text, one field per line: what isoline-differential-replay prints.
 /// @param observation The observation.

@@ -73,6 +73,7 @@
 #include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/runtime/Store.hpp>
+#include <isoline/runtime/StoredValues.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/testing/DispatchRows.hpp>
@@ -151,14 +152,16 @@ class PerturbingExecutor final: public runtime::ICodeExecutor
 }
 
 /// The module every perturbation is planted in: it calls a host import, holds a memory, a table, a mutable
-/// global, a tag and a passive data and element segment, and has one export that returns, one that throws
-/// and one that drops both segments.
+/// global, a global holding a struct, a tag and a passive data and element segment, and has one export that
+/// returns, one that throws and one that drops both segments.
 constexpr auto PerturbedModule = std::string_view { R"(
 (module
   (import "env" "host" (func $host (param i32) (result i32)))
   (memory 1)
   (table 2 funcref)
   (global (mut i32) (i32.const 7))
+  (type $box (struct (field (mut i32))))
+  (global $object (mut anyref) (struct.new $box (i32.const 7)))
   (tag $tag (param i32))
   (data $passive "isoline")
   (elem $elements func $drop)
@@ -203,6 +206,23 @@ struct PerturbationRow
                   if (outcome && !results.empty())
                       std::get<runtime::I32>(results.front()).bits ^= 1U;
               } },
+        { .field = "gcLiveBytes",
+          .perturbation =
+              [](runtime::Store& store,
+                 runtime::ICodeExecutor& /*inner*/,
+                 runtime::FuncAddr function,
+                 std::span<runtime::Value> /*results*/,
+                 std::expected<void, runtime::Abrupt>& /*outcome*/) {
+                  // A struct of the box's type no one refers to: garbage the guest never allocated.
+                  if (store.function(function).isHost())
+                      return;
+                  auto const object =
+                      std::get<runtime::Ref>(store.global(instanceOf(store, function).globals[1]).value());
+                  auto const type = store.objectTypeAt(object.address);
+                  REQUIRE(type.has_value());
+                  auto fields = std::array<runtime::Value, 1> { runtime::I32 { 1 } };
+                  REQUIRE(store.allocateStruct(*type, fields).has_value());
+              } },
         { .field = "steps",
           .perturbation =
               [](runtime::Store& store,
@@ -222,6 +242,34 @@ struct PerturbationRow
                  std::expected<void, runtime::Abrupt>& /*outcome*/) {
                   // Unwind charges no step: only the observer sees it.
                   [[maybe_unused]] auto const polled = store.poll(runtime::PollSite::Unwind);
+              } },
+        { .field = "collectionPolls",
+          .perturbation =
+              [](runtime::Store& store,
+                 runtime::ICodeExecutor& /*inner*/,
+                 runtime::FuncAddr /*function*/,
+                 std::span<runtime::Value> /*results*/,
+                 std::expected<void, runtime::Abrupt>& /*outcome*/) {
+                  // A collection's poll charges no step (D7): only the observer sees it.
+                  [[maybe_unused]] auto const polled = store.poll(runtime::PollSite::Collection);
+              } },
+        { .field = "references",
+          .perturbation =
+              [](runtime::Store& store,
+                 runtime::ICodeExecutor& /*inner*/,
+                 runtime::FuncAddr function,
+                 std::span<runtime::Value> /*results*/,
+                 std::expected<void, runtime::Abrupt>& /*outcome*/) {
+                  // The box's field written behind the guest's back: the same object, another graph.
+                  if (store.function(function).isHost())
+                      return;
+                  auto const object =
+                      std::get<runtime::Ref>(store.global(instanceOf(store, function).globals[1]).value());
+                  auto const type = store.objectTypeAt(object.address);
+                  REQUIRE(type.has_value());
+                  auto* const field =
+                      store.objectAt(object.address) + store.objectLayouts().layoutOf(*type).fieldOffsets[0];
+                  runtime::writeStored(field, garbagecollection::StorageKind::I32, runtime::I32 { 0xBAD });
               } },
         { .field = "collections",
           .perturbation =
@@ -3275,4 +3323,170 @@ TEST_CASE("Differential.laneTwoStepCountsAgree")
     auto const roomyOutcome = roomy.run(module, seedBytes(1));
     requireNoFinding(roomyOutcome, "the dead array module with room");
     CHECK(verdictOf(roomyOutcome) == Verdict::Agree);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// GC (P20 Task 14)
+
+namespace
+{
+
+/// A list that grows until the heap holds no more of it, and one whose nodes are garbage at once.
+constexpr auto AllocationLimitModule = std::string_view { R"(
+(module
+  (type $node (struct (field i32) (field (ref null $node))))
+  (func (export "fill") (param i32) (result i32)
+    (local $list (ref null $node)) (local $n i32)
+    (loop $grow
+      (local.set $list (struct.new $node (local.get $n) (local.get $list)))
+      (local.set $n (i32.add (local.get $n) (i32.const 1)))
+      (br $grow))
+    (local.get $n))
+  (func (export "churn") (param i32) (result i32)
+    (local $n i32)
+    (loop $grow
+      (drop (struct.new $node (local.get $n) (ref.null $node)))
+      (local.set $n (i32.add (local.get $n) (i32.const 1)))
+      (br_if $grow (i32.lt_u (local.get $n) (i32.const 5000))))
+    (local.get $n)))
+)" };
+
+/// The same graph, a pair of two references to one leaf, built directly, after garbage and leaf first, and a
+/// graph that differs from it only in that its two references name two equal leaves.
+constexpr auto GraphModule = std::string_view { R"(
+(module
+  (type $pair (struct (field i32) (field (ref null $pair)) (field (ref null $pair))))
+  (type $bytes (array (mut i8)))
+  (func $leaf (result (ref $pair)) (struct.new $pair (i32.const 2) (ref.null $pair) (ref.null $pair)))
+  (func (export "direct") (param i32) (result anyref)
+    (local $leaf (ref null $pair))
+    (local.set $leaf (call $leaf))
+    (struct.new $pair (i32.const 1) (local.get $leaf) (local.get $leaf)))
+  (func (export "afterGarbage") (param i32) (result anyref)
+    (local $leaf (ref null $pair))
+    (drop (array.new_default $bytes (i32.const 1000)))
+    (local.set $leaf (call $leaf))
+    (drop (array.new_default $bytes (i32.const 333)))
+    (struct.new $pair (i32.const 1) (local.get $leaf) (local.get $leaf)))
+  (func (export "twoLeaves") (param i32) (result anyref)
+    (struct.new $pair (i32.const 1) (call $leaf) (call $leaf)))))" };
+
+/// A list of `n` nodes, and an array of `n` i32 elements, each returned.
+constexpr auto LongListModule = std::string_view { R"(
+(module
+  (type $node (struct (field i32) (field (ref null $node))))
+  (type $numbers (array (mut i32)))
+  (func (export "list") (param $n i32) (result anyref)
+    (local $list (ref null $node))
+    (block $done
+      (loop $grow
+        (br_if $done (i32.eqz (local.get $n)))
+        (local.set $list (struct.new $node (local.get $n) (local.get $list)))
+        (local.set $n (i32.sub (local.get $n) (i32.const 1)))
+        (br $grow)))
+    (local.get $list))
+  (func (export "numbers") (param $n i32) (result anyref) (array.new_default $numbers (local.get $n)))))" };
+
+/// The reference's unobserved observation of @p module, every call.
+[[nodiscard]] ModuleObservation observedByReference(std::string_view module,
+                                                    runtime::StoreLimits const& limits)
+{
+    auto const runner = DifferentialRunner {
+        { referenceParticipant(), referenceParticipant() }, Lane::Deterministic, limits, InterruptionPlan {}
+    };
+    auto const bytes = compiled(module);
+    auto const observations = runner.observe(bytes, seedBytes(1));
+    REQUIRE(observations.has_value());
+    REQUIRE(observations->front().observation.has_value());
+    return *observations->front().observation;
+}
+
+} // namespace
+
+TEST_CASE("Differential.allocationLimitAtSameSite")
+{
+    // A list that keeps every node fills the heap: every participant traps AllocationLimitExceeded at the
+    // same allocation, so with the same steps, under the stress collector too (D5, D6); one that drops its
+    // nodes collects and returns. Task 17 adds the fast interpreter as a participant.
+    auto limits = FuzzLimits;
+    limits.maxGcHeapBytes = uint64_t { 64 } << 10;
+    auto const participants = std::to_array({ referenceParticipant() });
+    auto const runner = DifferentialRunner {
+        underStressCollector(participants), Lane::Deterministic, limits, InterruptionPlan {}
+    };
+    auto const module = compiled(AllocationLimitModule);
+    auto const observations = runner.observe(module, seedBytes(1));
+    REQUIRE(observations.has_value());
+    for (auto const& observation: *observations)
+    {
+        INFO(observation.participant);
+        REQUIRE(observation.observation.has_value());
+        auto const& fill = observation.observation->calls.front();
+        REQUIRE(fill.exportName == "fill");
+        REQUIRE(std::holds_alternative<runtime::Abrupt>(fill.outcome));
+        auto const* trap = std::get_if<runtime::Trap>(&std::get<runtime::Abrupt>(fill.outcome));
+        REQUIRE(trap != nullptr);
+        CHECK(trap->code == runtime::TrapCode::AllocationLimitExceeded);
+        auto const& churn = observation.observation->calls[1];
+        CHECK(std::holds_alternative<std::vector<runtime::Value>>(churn.outcome));
+        CHECK(churn.collections > 0);
+    }
+    auto const verdict = runner.compare(module, seedBytes(1), *observations);
+    if (!verdict)
+        FAIL(verdict.error().field << ": " << verdict.error().expected << " / " << verdict.error().actual);
+    CHECK(*verdict == Verdict::Agree);
+}
+
+TEST_CASE("Differential.observedReferenceIgnoresAddresses")
+{
+    // The same graph built in two orders, at other offsets: equal observations; a graph that differs only in
+    // its sharing: another.
+    auto const observation = observedByReference(GraphModule, FuzzLimits);
+    REQUIRE(observation.calls.size() >= 3);
+    auto const& direct = observation.calls[0];
+    auto const& afterGarbage = observation.calls[1];
+    auto const& twoLeaves = observation.calls[2];
+    REQUIRE(direct.references.size() == 1);
+    REQUIRE(afterGarbage.references.size() == 1);
+    REQUIRE(twoLeaves.references.size() == 1);
+    CHECK(direct.outcome == afterGarbage.outcome);
+    CHECK(direct.references == afterGarbage.references);
+    CHECK(direct.references.front().walk == ReferenceWalk::Complete);
+    CHECK(direct.references.front().type == twoLeaves.references.front().type);
+    CHECK(direct.references.front().graph != twoLeaves.references.front().graph);
+    // And the heap holds more after the garbage: the objects lie elsewhere.
+    CHECK(afterGarbage.gcLiveBytes > direct.gcLiveBytes);
+}
+
+TEST_CASE("Differential.observedReferenceDigestIsBounded")
+{
+    // A list of 10^6 nodes: the walk stops at MaxObservedObjects and says so; an array of 10^5 i32 elements
+    // stops at MaxObservedFieldBytes; a list of ten is walked whole.
+    auto limits = FuzzLimits;
+    limits.maxSteps = 100'000'000;
+    limits.maxGcHeapBytes = uint64_t { 256 } << 20;
+    auto const module = compiled(LongListModule);
+    auto const validated = loadForComparison(module);
+    REQUIRE(validated.has_value());
+    // Each export is called with the argument it needs, which a runner's seed would not give it.
+    auto allocator = runtime::HeapMemoryAllocator {};
+    auto store = runtime::Store { limits, runtime::StoreServices { .allocator = allocator } };
+    auto executor = reference::ReferenceInterpreter {};
+    auto const instance = runtime::instantiate(store, executor, *validated, {});
+    REQUIRE(instance.has_value());
+    auto const call = [&](std::string_view name, uint32_t argument) {
+        auto const& exports = store.moduleInstance(*instance).exports;
+        auto const found =
+            std::ranges::find_if(exports, [&](auto const& entry) { return entry.first == name; });
+        REQUIRE(found != exports.end());
+        auto const args = std::array<runtime::Value, 1> { runtime::I32 { argument } };
+        auto results = std::array<runtime::Value, 1> {};
+        REQUIRE(runtime::invokeChecked(store, executor, found->second.address, args, results)
+                    .outcome.has_value());
+        return observeReference(store, std::get<runtime::Ref>(results[0]));
+    };
+    CHECK(call("list", 10).walk == ReferenceWalk::Complete);
+    CHECK(call("list", 1'000'000).walk == ReferenceWalk::Truncated);
+    CHECK(call("numbers", 100'000).walk == ReferenceWalk::Truncated);
+    CHECK(call("numbers", 100).walk == ReferenceWalk::Complete);
 }

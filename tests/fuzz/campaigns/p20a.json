@@ -1,0 +1,47 @@
+{
+    "campaign": "p20a",
+    "plan": "P20 D17: the fuzz campaign is a merge gate of P20a (Task 19 Step 2): at least 100 CPU-hours each of the reference against the fast interpreter (all three dispatches) and against Wasmtime, with the GC generator, plus 25 CPU-hours of the stress lane, with no open finding",
+    "commit": null,
+    "status": "planned",
+    "gates": [
+        {
+            "run": "gc-interpreter",
+            "lane": "both (deterministic and production)",
+            "budgetCpuHours": 100,
+            "what": "reference x fast interpreter on GC modules (-isoline_features=gc); the interpreter participant runs every input under switch, threaded and tail call",
+            "cpuHoursCounted": 0,
+            "status": "planned"
+        },
+        {
+            "run": "gc-wasmtime",
+            "lane": "-",
+            "budgetCpuHours": 100,
+            "what": "reference x Wasmtime on GC modules (isoline_garbage_collection_oracle_fuzzer, ISOLINE_WASMTIME the pinned Wasmtime, -W gc=y)",
+            "cpuHoursCounted": 0,
+            "status": "planned"
+        },
+        {
+            "run": "gc-stress",
+            "lane": "both (deterministic and production)",
+            "budgetCpuHours": 25,
+            "what": "the stress lane (-isoline_collector=stress): the reference as it is, then the reference and the fast interpreter on every dispatch under StressCollector",
+            "cpuHoursCounted": 0,
+            "status": "planned"
+        }
+    ],
+    "dispatch": {
+        "ref": "the P20a branch at the commit the campaign runs on, pushed under a name outside fuzz/** (whose push starts a run of its own)",
+        "commands": [
+            "for i in 1 2 3 4; do gh workflow run fuzz.yml --ref <branch> -f runner=ubuntu-24.04 -f runs=gc-interpreter -f seconds=14400 -f processes=4 -f cap=none; done",
+            "for i in 1 2 3; do gh workflow run fuzz.yml --ref <branch> -f runner=ubuntu-24.04-arm -f runs=gc-interpreter -f seconds=14400 -f processes=4 -f cap=none; done",
+            "for i in 1 2 3 4; do gh workflow run fuzz.yml --ref <branch> -f runner=ubuntu-24.04 -f runs=gc-wasmtime -f seconds=14400 -f processes=4 -f cap=none; done",
+            "for i in 1 2 3; do gh workflow run fuzz.yml --ref <branch> -f runner=ubuntu-24.04-arm -f runs=gc-wasmtime -f seconds=14400 -f processes=4 -f cap=none; done",
+            "gh workflow run fuzz.yml --ref <branch> -f runner=ubuntu-24.04 -f runs=gc-stress -f seconds=14400 -f processes=4 -f cap=none",
+            "gh workflow run fuzz.yml --ref <branch> -f runner=ubuntu-24.04-arm -f runs=gc-stress -f seconds=14400 -f processes=4 -f cap=none"
+        ],
+        "arithmetic": "each run: 4 processes on the runner's 4 cores for 14400 s, 16 CPU-hours; gc-interpreter 7 runs 112, gc-wasmtime 7 runs 112, gc-stress 2 runs 32; 16 jobs, 256 CPU-hours, about 4.5 hours of wall time when they run side by side (fuzz.yml sets no concurrency group)"
+    },
+    "runs": [],
+    "findings": [],
+    "notes": "cpuHours are the sum of each process's 'Done N runs in S second(s)' line, in seconds over 3600, as p5b's records count them; a run counts toward its gate's budget only once it ended green. A gc-wasmtime run counts only where its log says 'stat::wasmtime_oracle_compared: yes'."
+}

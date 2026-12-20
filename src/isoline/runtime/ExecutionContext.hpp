@@ -80,6 +80,8 @@ struct NativeStackState
     int64_t foreignStackValues = 0; ///< Stack values other stacks gained meanwhile.
 };
 
+class HostRootScope; // HostRoots.hpp
+
 /// One stack's invocation state in a store (P12 D6): the invocations in progress on it and their nesting
 /// (StoreLimits::maxNestedInvocations), the held invocation and growth record chain of its scopes
 /// (SharedInvocationScope, RefusalScope), its bounds, and what the compiled executor keeps per stack. The
@@ -164,6 +166,11 @@ class ExecutionContext
     /// @return It, mutable: the executor's to change.
     [[nodiscard]] NativeStackState& nativeStack() noexcept { return _native; }
 
+    /// The innermost host-root scope open on the stack (HostRootScope), whose slots the handles the host
+    /// takes on it go in: scopes nest LIFO per stack, as a fiber's host calls interleave with another's.
+    /// @return It, null when none is open, as the scope's to set.
+    [[nodiscard]] HostRootScope*& innermostRootScope() noexcept { return _innermostRootScope; }
+
     /// Marks the stack as unwinding (P12 D13): a component thread's fiber resumed to end its frames, which
     /// run no guest code. A host function returning on it skips its HostReturn poll (callHostFunction()), so
     /// neither an observer nor an interrupt replaces the trap that ends the frames. For good: an unwound
@@ -207,6 +214,7 @@ class ExecutionContext
     NativeStackState _native {};        ///< What the compiled executor keeps for the stack.
     Use _use = Use::Idle;               ///< Whether a store runs on it.
     StackUnwinding _unwinding = StackUnwinding::No; ///< Whether its frames unwind.
+    HostRootScope* _innermostRootScope = nullptr;   ///< The innermost host-root scope open on it; non-owning.
 };
 
 /// What one host-to-guest hop takes of a stack, and what the stack's first entry takes before any hop: the

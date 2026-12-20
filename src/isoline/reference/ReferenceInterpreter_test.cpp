@@ -3393,11 +3393,12 @@ TEST_CASE("ReferenceInterpreter.keepsExceptionsInPayloads")
     CHECK(harness.store().liveExceptions() <= 16);
 }
 
-TEST_CASE("ReferenceInterpreter.noSweepUnderAHostFrame")
+TEST_CASE("ReferenceInterpreter.sweepsUnderAHostFrame")
 {
-    // Function 2 calls the host, which invokes function 1: 17 rounds of throw and drop. A host's
-    // locals are no roots, so no sweep runs under it, and the 17th throw traps in a store of 16. The
-    // same rounds invoked by the embedder sweep, and succeed.
+    // Function 2 calls the host, which invokes function 1: 17 rounds of throw and drop. What a host holds of
+    // the store is a handle, a pinned or an escaped exception (D9, P20 Task 13), so collections run under it:
+    // the 17th throw reclaims the dropped ones in a store of 16, as the same rounds invoked by the embedder
+    // do.
     auto builder = ModuleBuilder {};
     builder.type(signature({}, {}))
         .type(signature({ TypeI32 }, {}))
@@ -3418,7 +3419,7 @@ TEST_CASE("ReferenceInterpreter.noSweepUnderAHostFrame")
         StoreLimits { .maxExceptions = 16 },
     };
     self = &harness;
-    CHECK(harness.trap(2) == TrapCode::ExceptionLimitExceeded);
+    CHECK(harness.invoke(2, {}).has_value());
     CHECK(harness.invoke(1, { i32(17) }).has_value());
 }
 

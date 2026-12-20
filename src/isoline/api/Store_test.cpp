@@ -2373,7 +2373,7 @@ TEST_CASE("Store.compiledStoresKeepDispatchRows", "[api]")
 TEST_CASE("Store.rootChangesCompleteAPausedCollection", "[api]")
 {
     // An interrupt pauses a collection (the copying collector's) inside the roots of a wide externref table
-    // of externalized structs (a host defines no entity of the any hierarchy), which a resumed walk passes by
+    // of externalized structs, which a resumed walk passes by
     // their count. Defining a global or a table, or growing a table, adds roots among those it would pass:
     // each completes the collection first, so that as it returns none is paused and every root the store
     // held reaches its object where the collection moved it.
@@ -2390,28 +2390,23 @@ TEST_CASE("Store.rootChangesCompleteAPausedCollection", "[api]")
     auto& runtime = isoline::api::testing::runtimeOf(store);
     auto const externRef = isoline::binary::ExternRef;
     auto const nullExtern = Ref { .kind = RefKind::Null, .heap = externRef.heap, .address = 0 };
+    // The host's objects are handles (D9), externalized: an externref global and table hold them.
+    auto const scope = isoline::api::RootScope { store };
     auto const structType =
-        runtime
-            .internRecursionGroup(std::vector { isoline::binary::SubType {
-                .composite =
-                    isoline::binary::StructType { .fields = { isoline::binary::FieldType {
-                                                      .storage = { .value = isoline::binary::I32 } } } } } })
+        store
+            .defineStructType(isoline::api::StructType {
+                .fields = { isoline::api::FieldType { .storage = { .value = isoline::binary::I32 } } } })
             .value();
     auto const marked = [&](uint32_t mark) {
-        auto fields = std::vector<Value> { I32 { mark } };
-        auto const made = runtime.allocateStruct(structType, fields);
+        auto made = store.newStruct(structType, std::vector<Value> { I32 { mark } });
         REQUIRE(made.has_value());
-        return Ref { .kind = made->kind, .heap = externRef.heap, .address = made->address };
+        made->heap.kind = externRef.heap.kind; // externalized: its view, its generation kept
+        return *made;
     };
     auto const markOf = [&](Value const& value) {
-        auto const& reference = std::get<Ref>(value);
-        REQUIRE(reference.kind == RefKind::Struct);
-        auto mark = uint32_t { 0 };
-        std::memcpy(&mark,
-                    runtime.heap().at(reference.address)
-                        + runtime.objectLayouts().layoutOf(structType).fieldOffsets[0],
-                    sizeof(mark));
-        return mark;
+        auto const field = store.structGet(std::get<Ref>(value), 0);
+        REQUIRE(field.has_value());
+        return std::get<I32>(*field).bits;
     };
     auto const global =
         store.defineGlobal(GlobalType { .type = externRef, .mutability = Mutability::Var }, marked(1))
@@ -2457,7 +2452,9 @@ TEST_CASE("Store.rootChangesCompleteAPausedCollection", "[api]")
     auto const first = store.tableGet(table, 0).value();
     auto const last = store.tableGet(table, TableSize - 1).value();
     CHECK(markOf(first) == 2);
-    CHECK(first.address == last.address);
+    // Two handles, of one object.
+    CHECK(runtime.hostRoots().resolve(first).value().address
+          == runtime.hostRoots().resolve(last).value().address);
 }
 
 TEST_CASE("Contract.Store.constructorRefusesAStackFit", "[.contract]")

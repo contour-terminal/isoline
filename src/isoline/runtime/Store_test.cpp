@@ -3098,25 +3098,6 @@ TEST_CASE("Store.exceptionArenaFullCollectsBoth")
     CHECK(store.liveExceptions() == 1);
 }
 
-TEST_CASE("Store.noCollectionUnderHostFunctionUntilHandles")
-{
-    // A host function's locals are no roots until Task 13 gives hosts handles (P3): a collection asked for
-    // under one is skipped, and a due trigger waits for its return.
-    auto allocating = AllocatingStore { uint64_t { 1 } << 30, StressFactory };
-    auto& store = allocating.store;
-    auto const before = store.completedCollections();
-    {
-        auto const host = isoline::runtime::HostCallScope { store, isoline::runtime::HostOrigin::Embedder };
-        auto const held = markedStruct(store, 8);
-        REQUIRE(store.collect(isoline::garbagecollection::CollectionCause::HostRequest).has_value());
-        allocateGarbage(store, 2);
-        CHECK(store.completedCollections() == before);
-        CHECK(markOf(store, held) == 8);
-    }
-    allocateGarbage(store, 1);
-    CHECK(store.completedCollections() == before + 1);
-}
-
 TEST_CASE("Store.instanceCallableAfterInterruptedCollection")
 {
     // An interrupt stops a collection at its second poll, inside the roots of a wide anyref table: the

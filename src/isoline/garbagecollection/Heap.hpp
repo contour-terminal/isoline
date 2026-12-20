@@ -67,6 +67,16 @@ enum class HeapPhase : uint8_t
     Collecting, ///< In a collection: to-space is active and allocated into, from-space still readable.
 };
 
+/// The active half as an engine reads and writes objects through it: an object at offset o lies at
+/// base + (o - start), within bound bytes (D12). Valid until the next safepoint, which may move the half to
+/// another region (a growth) or flip it (a collection): an engine reads it again after every one.
+struct HeapWindow
+{
+    std::byte* base = nullptr; ///< The active half's first byte; null while it has no region.
+    HeapOffset start = 0;      ///< The active half's first offset (Heap::activeHalfStart()).
+    uint64_t bound = 0;        ///< The active half's region size (Heap::bound()).
+};
+
 /// The store's GC heap: two semispaces sharing one u32 offset range, each backed by a region of its current
 /// size from an IHeapMemory, with a bump pointer into the active one (D4).
 ///
@@ -148,6 +158,11 @@ class Heap
     /// The active half's first byte: the byte of activeHalfStart().
     [[nodiscard]] std::byte* base() noexcept { return _regions[std::to_underlying(_active)].data(); }
 
+    /// The active half as an engine reads objects through it.
+    [[nodiscard]] HeapWindow window() noexcept
+    {
+        return HeapWindow { .base = base(), .start = activeHalfStart(), .bound = bound() };
+    }
     /// The active half's region size: an offset is in it when offset - activeHalfStart() < bound() (D12).
     [[nodiscard]] uint64_t bound() const noexcept { return _regions[std::to_underlying(_active)].size(); }
 

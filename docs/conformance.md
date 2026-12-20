@@ -2,8 +2,8 @@
 
 Isoline implements the WebAssembly core language of the 3.0 release, plus four proposals beyond 3.0: wide
 arithmetic, custom page sizes, the compact import section and threads, which every engine runs, the compiled one
-included; of garbage collection it decodes, validates and reads the text of everything, and executes it on the
-reference interpreter and the compiled engine, while the fast interpreter's execution of it is pending (below). This page pins, for each feature, the proposal and specification revision it follows and the
+included; garbage collection it decodes, validates, reads the text of and executes on every engine: both
+interpreters (P20a) and the compiled engine (P20b, below). This page pins, for each feature, the proposal and specification revision it follows and the
 spec test suite that proves it. The suites are imported by `scripts/import-spec-tests.py` into
 `tests/spec/<source>/<path>/` and run by CTest (label `spec`), one test per file and engine;
 `tests/spec/files.txt` names every imported file and pins its skip and pending counts.
@@ -363,7 +363,7 @@ Suite paths are relative to the source's `test/` directory.
 | Typed function references | [function-references](https://github.com/WebAssembly/function-references) | WebAssembly 3.0 (`wg-3.0`) | `wasm3` | `core/call_ref.wast`, `core/br_on_*null.wast`, `core/ref_as_non_null.wast`, `core/local_init.wast`, `core/type-equivalence.wast`, … |
 | Multiple memories | [multi-memory](https://github.com/WebAssembly/multi-memory) | WebAssembly 3.0 (`wg-3.0`) | `wasm3` | `core/multi-memory/*.wast` |
 | Relaxed SIMD | [relaxed-simd](https://github.com/WebAssembly/relaxed-simd) | WebAssembly 3.0 (`wg-3.0`) | `wasm3` | `core/relaxed-simd/*.wast` |
-| Garbage collection | [gc](https://github.com/WebAssembly/gc) | WebAssembly 3.0 (`wg-3.0`): decoding, validation and text; executed by the reference interpreter and the compiled engine (P20b), pending on the fast interpreter (see Pending) | `wasm3` | `core/gc/*.wast`, `core/ref_null.wast`, `core/type-canon.wast`, `core/type-rec.wast`, `core/type-equivalence.wast` |
+| Garbage collection | [gc](https://github.com/WebAssembly/gc) | WebAssembly 3.0 (`wg-3.0`): decoding, validation and text; executed by both interpreters and the compiled engine (P20b) | `wasm3` | `core/gc/*.wast`, `core/ref_null.wast`, `core/type-canon.wast`, `core/type-rec.wast`, `core/type-equivalence.wast` |
 | Exception handling (`exnref`) | [exception-handling](https://github.com/WebAssembly/exception-handling) | WebAssembly 3.0 (`wg-3.0`) | `wasm3` | `core/exceptions/*.wast` |
 | memory64 and table64 | [memory64](https://github.com/WebAssembly/memory64) | WebAssembly 3.0 (`wg-3.0`) | `wasm3` | `core/memory64/*.wast` |
 | Branch hinting | [branch-hinting](https://github.com/WebAssembly/branch-hinting) | WebAssembly 3.0 (`wg-3.0`) | `wasm3` | `custom/metadata.code.branch_hint/branch_hint.wast` |
@@ -543,19 +543,19 @@ of `annotations.wast`, `custom_annot.wast`, `name_annot.wast` and `branch_hint.w
 
 ## Pending
 
-While P20 gives the engines garbage collection, an engine that does not execute it yet refuses a valid module
+While P20 gave the engines garbage collection, an engine that did not execute it yet refused a valid module
 that holds a GC instruction in a function body, as a proposal its row leaves unrunnable
-(`ValidationErrorCode::UnsupportedProposal` naming garbage collection, `validate::UnrunnableProposals`): the fast
-interpreter until P20 Task 17 (the compiled engine runs GC since P20b Task 26). The
-reference interpreter executes GC since P20 Task 12, and every command of the suite runs on it, under the
-copying collector and again under the stress collector (`spec.reference-stress.*`), which collects and moves
-every object at every safepoint; so does every command on the compiled engine, in both modes
-(`spec.compiled-stress.<mode>.*`, P20b Task 26). One in a constant expression the runtime evaluates, allocating in the store's
-GC heap. The runner reports such a module as
+(`ValidationErrorCode::UnsupportedProposal` naming garbage collection, `validate::UnrunnableProposals`). Every
+engine executes GC now: the reference interpreter since P20 Task 12, the fast one since Task 16 and the compiled
+engine since P20b Task 26. Every command of the suite runs on each of them, under the copying collector and again
+under the stress collector (`spec.reference-stress.*`, `spec.interpreter-stress.<dispatch>.*` on every dispatch,
+and `spec.compiled-stress.<mode>.*` in both compiled modes), which collects and moves every object at every
+safepoint. A GC instruction in a constant expression the runtime evaluates, allocating in the store's GC heap. The
+runner reported such a module as
 pending, and every command that uses it: an action on it, its registration, an instance of its
-definition, and a module or assertion importing from its registration. Each is pending for its engine,
-`pending: <engine> (<task>)`, one row of `PendingRows` (`tests/spec/SpecCheck.hpp`) each: Task 17 on the fast
-interpreter, the task that makes it execute GC (the reference interpreter's row, Task 12's, is gone). A refusal
+definition, and a module or assertion importing from its registration. Each was pending for its engine,
+`pending: <engine> (<task>)`, one row of `PendingRows` (`tests/spec/SpecCheck.hpp`) each; Tasks 12 and 17
+deleted the two rows, so none is left. A refusal
 never answers an
 assertion that a module is malformed or invalid: it comes after validation, so such an assertion fails.
 Each file pins its count per engine in `tests/spec/files.txt`, `pending reference:<n> interpreter:<n>`,
@@ -566,22 +566,6 @@ Task 19's gate, refuses any count left. Generated and checked as the exclusions 
 
 <!-- pending:begin -->
 ```text
-wasm3 core/gc/array: reference 0, interpreter 46
-wasm3 core/gc/array_copy: reference 0, interpreter 31
-wasm3 core/gc/array_fill: reference 0, interpreter 14
-wasm3 core/gc/array_init_data: reference 0, interpreter 44
-wasm3 core/gc/array_init_elem: reference 0, interpreter 20
-wasm3 core/gc/array_new_data: reference 0, interpreter 28
-wasm3 core/gc/array_new_elem: reference 0, interpreter 22
-wasm3 core/gc/br_on_cast: reference 0, interpreter 31
-wasm3 core/gc/br_on_cast_fail: reference 0, interpreter 31
-wasm3 core/gc/extern: reference 0, interpreter 18
-wasm3 core/gc/i31: reference 0, interpreter 71
-wasm3 core/gc/ref_cast: reference 0, interpreter 45
-wasm3 core/gc/ref_eq: reference 0, interpreter 83
-wasm3 core/gc/ref_test: reference 0, interpreter 71
-wasm3 core/gc/struct: reference 0, interpreter 23
-wasm3 core/gc/type-subtyping: reference 0, interpreter 31
 ```
 <!-- pending:end -->
 

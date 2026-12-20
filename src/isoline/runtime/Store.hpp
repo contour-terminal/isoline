@@ -33,6 +33,7 @@
 #include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/Forwarders.hpp>
 #include <isoline/runtime/GcHeapView.hpp>
+#include <isoline/runtime/HostRoots.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
@@ -68,6 +69,30 @@ struct TypeDisplay
     uint32_t depth = 0;            ///< Its declared supertypes: 0 for a type without one.
     std::vector<TypeId> ancestors; ///< depth + 1 TypeIds: its chain's root first, itself last.
 };
+
+/// The supertype displays of a store's types by TypeId, as a reader keeps them between safepoints: the
+/// address of each (Store::displayIndex()), which an interning re-entered from a host function may
+/// reallocate, so a reader takes it again after every call that may intern (D11, Review Focus 10).
+using DisplayIndex = std::span<TypeDisplay const* const>;
+
+/// Whether the type @p sub is the type @p super or declared below it, transitively, by @p displays: the
+/// display check, depth(super) <= depth(sub) and display(sub)[depth(super)] == super, O(1) whatever the
+/// depth.
+///
+/// Precondition: @p sub is interned (indexes @p displays). @p super may be a TypeId not interned yet; no
+/// interned type lies below it.
+/// @param displays The store's displays (Store::displayIndex()).
+/// @param sub The TypeId of the type a value has.
+/// @param super The TypeId of the type required of it.
+/// @return Whether a reference to @p sub may stand where one to @p super is required.
+[[nodiscard]] inline bool isSubtypeByDisplay(DisplayIndex displays, TypeId sub, TypeId super) noexcept
+{
+    if (super >= displays.size())
+        return false;
+    auto const& lower = *displays[sub];
+    auto const superDepth = displays[super]->depth;
+    return superDepth <= lower.depth && lower.ancestors[superDepth] == super;
+}
 
 class IHostFunction; // HostFunction.hpp
 class Store;
@@ -475,6 +500,14 @@ struct StoreServices
     std::unique_ptr<garbagecollection::ICollector> (*collector)() =
         garbagecollection::CollectorTable[std::to_underlying(garbagecollection::CollectorKind::Copying)]
             .factory;
+
+    /// The store's tag in the handles its host roots give out (D9): from 1 to MaxStoreTag, assigned by the
+    /// api's engine so that another store's handle is told apart (RefError::WrongStore).
+    StoreTag storeTag = 1;
+
+    /// The generation a new host-root slot starts at: 1, but for a test that starts it just below
+    /// RetiredGeneration, to see a slot retired before its generation wraps.
+    uint32_t firstHostRootGeneration = 1;
 };
 
 /// How Store::allocateArray() fills a new array's elements.
@@ -607,11 +640,17 @@ class Store
     [[nodiscard]] bool isTypeSubtype(TypeId sub, TypeId super) const noexcept
     {
         Require(sub < _displays.size());
-        if (super >= _displays.size())
-            return false;
-        auto const& lower = _displays[sub];
-        auto const superDepth = _displays[super].depth;
-        return superDepth <= lower.depth && lower.ancestors[superDepth] == super;
+        return isSubtypeByDisplay(displayIndex(), sub, super);
+    }
+
+    /// The address of every type's supertype display, by TypeId (isSubtypeByDisplay()): what an engine reads
+    /// a display through between safepoints. The displays never move; the index may, when a type is interned,
+    /// which a host function may do in the middle of a call, so an engine takes it again after every call.
+    /// @return The index, valid until the next interning.
+    [[nodiscard]] DisplayIndex displayIndex() const noexcept
+    {
+        auto const addresses = _displays.addresses();
+        return DisplayIndex { addresses.data(), addresses.size() };
     }
 
     /// What interning @p type anew charges against StoreLimits::maxTypes: what it holds, and its supertype
@@ -771,15 +810,14 @@ class Store
 
     /// Allocates an exception, as throw does, or as a host function may to throw one.
     ///
-    /// When the arena is full (either cap below), no embedder host function is running on any stack
-    /// (hostCallsInProgress() is 0) and no compiled invocation sits suspended on another stack, it first
-    /// collects (collect(), CollectionCause::ExceptionArenaFull): every exception reachable from the roots,
-    /// through payloads, is kept, and the rest reclaimed, their addresses reused by later allocations, the
-    /// lowest first. The roots are the store's (escaped exceptions, globals, tables of the any, extern and
-    /// exn hierarchies, element segments), the registered root sources (rootSources(): the executors'
-    /// stacks), and
-    /// @p payload. An address the embedder keeps past the next allocation must be escaped (markEscaped()). No
-    /// collection runs under a host function, whose locals are no roots: there the caps hold as they are.
+    /// When the arena is full (either cap below), it first collects (collect(),
+    /// CollectionCause::ExceptionArenaFull): every exception reachable from the roots, through payloads, is
+    /// kept, and the rest reclaimed, their addresses reused by later allocations, the lowest first. The roots
+    /// are the store's (escaped exceptions, globals, tables of the any, extern and exn hierarchies, element
+    /// segments), the registered root sources (rootSources(): the executors' stacks), the host's handles
+    /// (hostRoots()), and @p payload. An address the embedder keeps past the next allocation must be escaped
+    /// (markEscaped()). It collects under a host function too: what a host holds of the store is a handle or
+    /// an escaped exception (D9).
     ///
     /// The collection polls at PollSite::Collection, charging no step: only an interrupt stops it, and a
     /// stopped collection has reclaimed nothing (the copying collector pauses, the null one abandons it).
@@ -830,8 +868,13 @@ class Store
         return _collector->traits();
     }
 
+    /// Whether a struct or array type was ever interned in the store: until one is, no GC object can exist
+    /// in it (an object is of such a type), so neither a host call's arguments nor its results hold one.
+    /// @return Whether one was.
+    [[nodiscard]] bool hasObjectTypes() const noexcept { return _objectTypes == ObjectTypes::Interned; }
+
     /// Whether a collection is paused (D7): any heap access must complete it first.
-    [[nodiscard]] bool isCollectionPaused() const noexcept { return _collector->isPaused(); }
+    [[nodiscard]] bool isCollectionPaused() const noexcept { return _pausedCause.has_value(); }
 
     /// Completes a paused collection (D7), re-visiting every current root; nothing when none is paused. Every
     /// entry into guest code calls it first with PollMode::Polls, every host accessor that touches the roots
@@ -839,15 +882,23 @@ class Store
     /// @param mode Whether it polls: a guest entry polls, and may pause it again; a host accessor completes
     /// it.
     /// @return Nothing once none is paused; Interrupted when a poll paused it again.
-    [[nodiscard]] std::expected<void, Trap> completePausedCollection(garbagecollection::PollMode mode);
+    [[nodiscard]] std::expected<void, Trap> completePausedCollection(garbagecollection::PollMode mode)
+    {
+        // Every host call's return and every instantiation asks: inline, a load and a branch where nothing
+        // is paused, as nothing ever is in a store whose code allocates no object.
+        if (!_pausedCause.has_value()) [[likely]]
+            return {};
+        return resumePausedCollection(mode);
+    }
 
-    /// Collects the GC heap and the exception arena (D4, D8), unless a host function is running: none runs
-    /// under one, whose locals are no roots (P3), until Task 13 gives hosts handles.
+    /// Collects the GC heap and the exception arena (D4, D8), under a host function too: what the host holds
+    /// is a handle in the root table (hostRoots(), D9), the arguments of every host call in progress
+    /// included.
     ///
     /// Precondition (checked): no collection is paused (completePausedCollection()).
     /// @param cause Why.
-    /// @return Nothing once it completed, or skipped under a host function, or found no room to copy into
-    ///         (nothing moved); Interrupted when a poll stopped it, with nothing reclaimed.
+    /// @return Nothing once it completed, or found no room to copy into (nothing moved); Interrupted when a
+    ///         poll stopped it, with nothing reclaimed.
     [[nodiscard]] std::expected<void, Trap> collect(garbagecollection::CollectionCause cause);
 
     /// How many collections ran to completion in the store's life, a resumed one counted once, when it
@@ -858,7 +909,7 @@ class Store
 
     /// Allocates a struct of @p type in the GC heap (D4, D5): polls at PollSite::Allocation, charging a step
     /// per AllocationStepBytes of its size, meets a safepoint, and collects when the trigger is due or the
-    /// heap has no room to grow into. No collection runs under a host function (P3) until Task 13.
+    /// heap has no room to grow into.
     ///
     /// Precondition (checked): no collection is paused; @p type names a struct type of the store; @p fields
     /// holds one value per field, of its storage type's value kind, and lies in no registered root source's
@@ -869,6 +920,15 @@ class Store
     /// @return The new struct; or AllocationLimitExceeded when the heap holds no room for it within
     ///         maxGcHeapBytes, or the trap of a poll (Interrupted, StepLimitExceeded).
     [[nodiscard]] std::expected<Ref, Trap> allocateStruct(TypeId type, std::span<Value> fields);
+
+    /// Allocates a struct of @p type in the GC heap as allocateStruct() does, every field its type's default:
+    /// zero, or a null of its heap. What struct.new_default allocates, and what an engine that keeps its
+    /// field values in roots of its own (the interpreter's frame slots) allocates before it writes them.
+    ///
+    /// Precondition (checked): no collection is paused; @p type names a struct type of the store.
+    /// @param type The struct type's TypeId.
+    /// @return The new struct; or AllocationLimitExceeded, or the trap of a poll.
+    [[nodiscard]] std::expected<Ref, Trap> allocateDefaultStruct(TypeId type);
 
     /// Allocates an array of @p type and @p length elements in the GC heap, as allocateStruct() does a
     /// struct.
@@ -919,6 +979,10 @@ class Store
     /// The bytes generated code allocated inline, past the runtime (GcHeapView::limit), as the store adopted
     /// them: a statistic, counted toward the collection trigger as every other allocation's bytes are.
     [[nodiscard]] uint64_t inlineAllocatedBytes() const noexcept { return _inlineAllocatedBytes; }
+
+    /// The GC heap's active half as an engine reads and writes objects through it (D12): valid until the next
+    /// safepoint (an allocation, a call, a throw), after which an engine that keeps it reads it again.
+    [[nodiscard]] garbagecollection::HeapWindow heapWindow() noexcept { return _heap.window(); }
 
     /// The first byte of the object at @p object, its header: what an engine reads and writes its fields and
     /// elements through, at its layout's offsets (objectLayouts()). Valid until the next safepoint (an
@@ -1083,6 +1147,31 @@ class Store
     /// asks for (P12 reconciliation item 21). The component runtime's own host functions are not counted.
     /// @return Their count; 0 when none is running.
     [[nodiscard]] uint32_t hostCallsInProgress() const noexcept;
+
+    /// The root table of the GC references the host holds (D9): every handle the api and a host call give
+    /// out. A root source of every collection (garbagecollection::RootCategory::Host).
+    [[nodiscard]] HostRootTable& hostRoots() noexcept { return _hostRoots; }
+
+    /// @copydoc hostRoots()
+    [[nodiscard]] HostRootTable const& hostRoots() const noexcept { return _hostRoots; }
+
+    /// The innermost host-root scope open on the current stack (ExecutionContext::innermostRootScope()):
+    /// where a handle the host takes now goes.
+    /// @return It, null when none is open, as a new scope's to set.
+    [[nodiscard]] HostRootScope*& innermostRootScope() noexcept { return _context->innermostRootScope(); }
+
+    /// The safepoint of a host function's return (D5), before the guest reads its results: under a collector
+    /// whose schedule is EverySafepoint (the stress collector), a collection with CollectionCause::Stress;
+    /// nothing otherwise. The results are still the host's handles then, rooted in the call's scope
+    /// (callHostFunction()), so a collection here proves them rooted.
+    /// @return Nothing; or Interrupted when a poll stopped the collection.
+    [[nodiscard]] std::expected<void, Trap> hostReturnSafepoint()
+    {
+        // Inline, a compare of the schedule read once at construction: every generic host call's return.
+        if (_collectionSchedule != garbagecollection::CollectionSchedule::EverySafepoint) [[likely]]
+            return {};
+        return stressSafepoint({});
+    }
 
     /// How many root sources are registered with the store (rootSources(), RootSourceRegistration): one per
     /// invocation of guest code in progress, of whichever engine, nested ones included.
@@ -1502,11 +1591,16 @@ class Store
     class Collection;
 
     /// A safepoint (D5): under a collector whose schedule is EverySafepoint (the stress collector), a
-    /// collection with CollectionCause::Stress, unless a host function is running (P3); nothing otherwise.
-    /// The safepoints are a throw and an allocation, both here, and a call, in the engines (Task 12).
+    /// collection with CollectionCause::Stress; nothing otherwise. The safepoints are a throw and an
+    /// allocation, both here, a host function's return (hostReturnSafepoint()), and a call, in the engines.
     /// @param pending The values being allocated, rewritten in place.
     /// @return Nothing; or Interrupted when a poll stopped the collection.
     [[nodiscard]] std::expected<void, Trap> stressSafepoint(std::span<Value> pending);
+
+    /// Completes the collection paused (completePausedCollection(), which checks that one is).
+    /// @param mode Whether it polls.
+    /// @return Nothing once none is paused; Interrupted when a poll paused it again.
+    [[nodiscard]] std::expected<void, Trap> resumePausedCollection(garbagecollection::PollMode mode);
 
     /// Collects, with @p pending as the roots of the allocation that collects.
     ///
@@ -1584,13 +1678,19 @@ class Store
     garbagecollection::Heap _heap; ///< The GC heap, of at most maxGcHeapBytes (D4).
     /// The collector of _heap and the exception arena (D8); never null.
     std::unique_ptr<garbagecollection::ICollector> _collector;
+    /// When _collector is asked to collect: its traits' schedule, which a collector keeps for good.
+    garbagecollection::CollectionSchedule _collectionSchedule;
     /// The root sources registered with the store (RootCategory::Registrations): the executors' invocations.
     garbagecollection::RootSourceList _rootSources;
+    /// The GC references the host holds (RootCategory::Host, D9).
+    HostRootTable _hostRoots;
     uint64_t _completedCollections = 0; ///< The collections that ran to completion (completedCollections()).
     /// When a real collection is due (D5): bytes allocated since the last, against the live bytes it left.
     garbagecollection::CollectionTrigger _trigger { garbagecollection::GcTriggerMinimumBytes };
-    /// The cause of the collection paused, if one is: what its completion records with the trigger.
-    garbagecollection::CollectionCause _pausedCause = garbagecollection::CollectionCause::HeapFull;
+    /// The cause of the collection paused, none where none is (as _collector->isPaused() says, mirrored
+    /// where the store starts and resumes collections, so that the hot paths ask without a virtual call):
+    /// what its completion records with the trigger.
+    std::optional<garbagecollection::CollectionCause> _pausedCause;
     uint64_t _exceptionValues = 0;  ///< The payload values of every exception held.
     uint64_t _memoryBytes = 0;      ///< The bytes of every memory, charged against maxMemoryBytes.
     uint64_t _memoryGeneration = 0; ///< Every successful growth of a memory (memoryGeneration()).
@@ -1674,7 +1774,14 @@ class Store
     /// The object layout of every interned type by TypeId, pointing into _groups' layouts, which never move;
     /// null for a function type.
     std::vector<garbagecollection::ObjectLayout const*> _layouts;
-    StoreLayouts _objectLayouts { *this }; ///< _layouts as a collection reads them.
+    /// Whether a struct or array type was ever interned (hasObjectTypes()): set once, never cleared.
+    enum class ObjectTypes : uint8_t
+    {
+        None,     ///< Only function types: no GC object can exist.
+        Interned, ///< A struct or array type was interned.
+    };
+    ObjectTypes _objectTypes = ObjectTypes::None; ///< See ObjectTypes.
+    StoreLayouts _objectLayouts { *this };        ///< _layouts as a collection reads them.
     /// The supertype display of every interned type, by TypeId (D11); store-wide, and stable in place.
     StableVector<TypeDisplay> _displays;
     /// Each display as generated code reads it, by TypeId (displayEntries()): its ancestors are _displays'.
@@ -1909,8 +2016,8 @@ class SharedInvocationScope
 /// sees.
 enum class HostOrigin : uint8_t
 {
-    /// The embedder's: its locals may hold exceptions the store's roots do not reach, so no sweep runs
-    /// while it does (Store::hostCallsInProgress()).
+    /// The embedder's: counted by Store::hostCallsInProgress(). What it holds of the store is a handle in the
+    /// root table or an escaped exception (D9), so collections run under it.
     Embedder,
     /// The component runtime's own (P12): it holds no exception past its call, so it does not hold the
     /// sweep off.

@@ -126,6 +126,19 @@ namespace
                                std::format("-isoline_features names no feature set '{}'; it takes {}",
                                            value,
                                            spellingsOf(FeatureSets)));
+            case FuzzRowFlag::Collector: {
+                auto const row = std::ranges::find(
+                    differential::ParticipantCollectors, value, &differential::ParticipantCollectorRow::name);
+                if (row != differential::ParticipantCollectors.end())
+                {
+                    options.collector = row->collector;
+                    return {};
+                }
+                return refused(
+                    FuzzRowOptionsErrorKind::UnknownValue,
+                    std::format("-isoline_collector names no collector '{}'; it takes copying or stress",
+                                value));
+            }
         }
         return refused(FuzzRowOptionsErrorKind::UnknownFlag, "an unknown row flag");
     }
@@ -240,9 +253,20 @@ ParticipantHost thisParticipantHost(EngineSet engines) noexcept
 std::expected<void, FuzzRowOptionsError> checkParticipants(FuzzRowOptions const& options,
                                                            ParticipantHost const& host)
 {
+    auto const withGarbageCollection =
+        featureSetRow(options.features).garbageCollection == GarbageCollectionSupport::Runs;
+    if (withGarbageCollection && options.participants.empty())
+        return refused(FuzzRowOptionsErrorKind::GarbageCollectionDeferred,
+                       std::format("feature set {} needs its participants named: not every engine runs GC",
+                                   featureSetRow(options.features).spelling));
     for (auto const name: expandedParticipants(options.participants))
     {
         auto const& row = participantNameRow(name);
+        if (withGarbageCollection && row.garbageCollection == GarbageCollectionSupport::Defers)
+            return refused(FuzzRowOptionsErrorKind::GarbageCollectionDeferred,
+                           std::format("participant {} does not run GC yet, which feature set {} needs",
+                                       row.spelling,
+                                       featureSetRow(options.features).spelling));
         if (auto const why = missing(row.need, host))
             return refused(FuzzRowOptionsErrorKind::Unavailable,
                            std::format("participant {} cannot run here: {}", row.spelling, *why));
@@ -270,13 +294,22 @@ DifferentialSelection selectionFor(FuzzRowOptions const& options, EngineSet engi
                                              .engines = engines,
                                              .modes = featureSetRow(options.features).modes,
                                              .participants = {} };
+    auto const stressed = options.collector == differential::ParticipantCollector::Stress;
     if (options.participants.empty())
+    {
+        if (stressed)
+            selection.participants = [engines](differential::Lane lane) {
+                return differential::underStressCollector(
+                    differential::EngineSets[std::to_underlying(engines)].participants(lane));
+            };
         return selection;
-    selection.participants = [names = expandedParticipants(options.participants)](differential::Lane lane) {
+    }
+    selection.participants = [names = expandedParticipants(options.participants),
+                              stressed](differential::Lane lane) {
         auto participants = std::vector<differential::Participant> {};
         for (auto const name: names)
             std::ranges::move(participantNameRow(name).make(lane), std::back_inserter(participants));
-        return participants;
+        return stressed ? differential::underStressCollector(participants) : participants;
     };
     return selection;
 }
@@ -296,10 +329,13 @@ std::string describeRowOptions(FuzzRowOptions const& options)
         }
         return "an unknown lane";
     }();
-    return std::format("{} in {}, modules of feature set {}",
+    return std::format("{} in {}, modules of feature set {}{}",
                        participants.empty() ? std::string { "every engine of the build" } : participants,
                        lanes,
-                       featureSetRow(options.features).spelling);
+                       featureSetRow(options.features).spelling,
+                       options.collector == differential::ParticipantCollector::Stress
+                           ? ", each also under the stress collector"
+                           : "");
 }
 
 } // namespace isoline::fuzz

@@ -3513,12 +3513,10 @@ namespace
             return;
         }
         auto const& fields = std::get<binary::StructType>(_module.types[type].composite).fields;
-        auto end = garbagecollection::ObjectHeaderBytes;
+        auto offsets = garbagecollection::FieldOffsets {};
         for (auto const [index, field]: core::views::enumerate(fields))
         {
-            auto const kind = garbagecollection::storageKindOf(field.storage);
-            auto const offset = garbagecollection::placeField(end, kind);
-            end = offset + garbagecollection::storageRowOf(kind).bytes;
+            auto const offset = offsets.next(garbagecollection::storageKindOf(field.storage));
             auto const access = fieldAccessOf(field.storage, offset);
             if (!values.empty())
                 storeField(base, reserved, values[static_cast<std::size_t>(index)], access);
@@ -3723,14 +3721,9 @@ namespace
             {
                 // Each field's offset, worked out once per type (D3: declaration order, natural alignment).
                 found->second.reserve(fields.size());
-                auto end = garbagecollection::ObjectHeaderBytes;
+                auto offsets = garbagecollection::FieldOffsets {};
                 for (auto const& each: fields)
-                {
-                    auto const kind = garbagecollection::storageKindOf(each.storage);
-                    auto const offset = garbagecollection::placeField(end, kind);
-                    found->second.push_back(offset);
-                    end = offset + garbagecollection::storageRowOf(kind).bytes;
-                }
+                    found->second.push_back(offsets.next(garbagecollection::storageKindOf(each.storage)));
             }
             return fieldAccessOf(fields[field].storage, found->second[field]);
         };

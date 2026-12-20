@@ -17,10 +17,12 @@
 #   inputs            its committed inputs, tests/fuzz/regressions/<inputs>/, which every run starts from
 #   bounds            a differential target's engine set (DifferentialRunner.hpp's EngineSets): explicit, or
 #                     guard-pages, which builds it only without a sanitizer (spec §7)
-#   kind              parser, host, differential, oracle, or canary (the custody check's, CanaryCrashFuzzer.cpp)
-#   milestone         the campaign whose gate counts the row's hours: m-contour, 1.0, or - (none)
+#   kind              parser, host, differential, oracle (an engine against Wasmtime), or canary (the custody
+#                     check's, CanaryCrashFuzzer.cpp)
+#   milestone         the campaign whose gate counts the row's hours: m-contour, 1.0, p20a, or - (none)
 #   feature-set       what its modules are generated from: m-contour (the compiled engine's features,
-#                     compiler::compiledFeatures()) or full (each lane's own generator modes)
+#                     compiler::compiledFeatures()), full (each lane's own generator modes), or gc (GC modules,
+#                     GeneratorMode::GarbageCollection, which only the participants that run GC may compare)
 #   participants      a differential row's engines: every (the target's engine set), or reference and the engine
 #                     compared with it (interpreter, compiled-explicit, compiled-guard)
 #   lane              the lane it runs: deterministic or production (differential), t1, t2 or t2s (threads);
@@ -35,7 +37,8 @@
 #   asan-share        the least share of those hours, in percent, in the asan kind
 #   plateau-edges     how few new edges the last tenth of the budget may add for its coverage to have plateaued
 #   asan-options      ASAN_OPTIONS the row adds, `:`-separated
-#   flags             libFuzzer flags of its own
+#   flags             libFuzzer flags of its own, and the row flags no column carries (-isoline_collector=stress:
+#                     the stress lane, FuzzRowOptions.hpp)
 #   dictionary        its libFuzzer dictionary, tests/fuzz/dictionaries/<dictionary>.dict
 #   seeds             directories it starts from beside its inputs: under the source tree, or build:<directory>
 #                     under the build tree's tests/fuzz/, which the build writes; a component target's replay reads
@@ -67,6 +70,15 @@ guard-x86-64-deterministic    isoline_differential_guard_fuzzer DifferentialFuzz
 guard-x86-64-production       isoline_differential_guard_fuzzer DifferentialFuzzer.cpp    entry     isoline_fuzz           differential     guard-pages differential m-contour m-contour   reference,compiled-guard    production    x86-64       unsanitized      skip  8192    10        2048   50               0          5             -                      -handle_segv=0,-handle_bus=0 -          -
 compiled-arm64-deterministic  isoline_differential_fuzzer       DifferentialFuzzer.cpp    entry     isoline_fuzz           differential     explicit    differential m-contour m-contour   reference,compiled-explicit deterministic arm64        asan|unsanitized skip  8192    10        2048   50               25         5             malloc_context_size=12 -                            -          -
 compiled-arm64-production     isoline_differential_fuzzer       DifferentialFuzzer.cpp    entry     isoline_fuzz           differential     explicit    differential m-contour m-contour   reference,compiled-explicit production    arm64        asan|unsanitized skip  8192    10        2048   50               25         5             malloc_context_size=12 -                            -          -
+
+# P20a (P20 D17): GC modules, with the gate's budgets. The reference against the fast interpreter, whose participant
+# runs every input under each of its dispatches (switch, threaded, tail call), in both lanes; the same pair on the
+# stress lane, every participant again under StressCollector (-isoline_collector=stress); and the reference against
+# Wasmtime, its own target. Hours count toward the pair (campaign-policy.txt), and the gate's runs are dispatched
+# by hand (docs/fuzzing.md, "A campaign"), never the smoke run's.
+gc-interpreter                isoline_differential_fuzzer       DifferentialFuzzer.cpp    entry     isoline_fuzz           differential     explicit    differential p20a      gc          reference,interpreter       -             x86-64|arm64 asan             skip  8192    10        2048   100              100        5             malloc_context_size=12 -                            -          -
+gc-stress                     isoline_differential_fuzzer       DifferentialFuzzer.cpp    entry     isoline_fuzz           differential     explicit    differential p20a      gc          reference,interpreter       -             x86-64|arm64 asan             skip  8192    10        2048   25               100        5             malloc_context_size=12 -isoline_collector=stress     -          -
+gc-wasmtime                   isoline_garbage_collection_oracle_fuzzer GarbageCollectionOracleFuzzer.cpp entry isoline_fuzz garbage_collection_oracle - oracle p20a gc - - x86-64|arm64 asan skip 8192 360 2048 100 100 5 - - - -
 
 # The parser and host targets, with P15b D5's budgets for the 1.0 campaign. The object target's seeds are written
 # by its build (tests/fuzz/ObjectFuzzers.cmake), the component text target's from the component suites

@@ -696,9 +696,10 @@ the site makes a node for into its entry's slot, so the references a collection 
 a `local.get` costs nothing more, an externref's in a module that uses no GC included (`Exceptions.slotHeldExnrefSurvivesCollection` and
 `Exceptions.objectHeldInAFrameSurvivesCollection`, whose operands outlive a call that saw them while their local still
 held them). A collection visits each reference in its slots, which a moving collector rewrites in place; every other
-value is only counted. A collection runs only within `Store::addException()` with no host function running (until Task 12's
-allocations), so only a `throw` of the invocation's newest frame starts one: the countdown is committed before the allocation and reloaded after, and the
-frame's site is the throw's. `Exceptions.collectionPollsLikeReference` puts 100'000 operands of mixed types below a
+value is only counted. A collection runs at a site of the invocation's newest frame, a call (whose callee, a host function
+included, may collect), a `throw`, a GC allocation or an atomic wait that may suspend its fiber
+([Garbage collection](#garbage-collection)): the countdown is committed before it and reloaded after, and the frame's
+site is that instruction's. `Exceptions.collectionPollsLikeReference` puts 100'000 operands of mixed types below a
 throwing call at the count where the reference's collections start to poll once more, and one below it, so that a
 single value too many or too few shows in the polls.
 
@@ -706,6 +707,52 @@ single value too many or too few shows in the polls.
 3'000'000 calls); exnref-only roots (a collection would poll less often than the reference's); a conservative scan of the
 slots (it keeps more alive, and traps `ExceptionLimitExceeded` at a different throw); a node made eagerly at every
 push (records for entries no site ever has below it, and a reservation for them in functions with no site at all).
+
+## Garbage collection
+
+The interpreter runs every GC instruction on every dispatch. How objects are laid out and collected is
+[garbage-collection.md](garbage-collection.md); this section is what lowering and the executor do for it.
+
+**Operations.** The GC instructions are one family, `OperationFamily::Aggregates`, out of line in the switch and
+threaded dispatches and in `TailCallAggregates.cpp` for the tail-call one, so that a `struct.get` in the switch
+loop's frame costs no other guest anything (the inline-atomics precedent). `interpreter/AggregateTable.hpp` has a
+row per instruction, its operation and whether it allocates (`AggregateOperationTable`), and one per cast branch
+(`CastBranchTable`: `br_on_cast` and `br_on_cast_fail` to a block or a loop label, the values in place or moved,
+each a single operation, since a test plus a `br_if` would not fit a body unit's four words). The bodies are in
+`AggregateOperations.hpp`, shaped as the reference interpreter's rows (`reference/Aggregates.cpp`): the same trap
+order, and the bulk array instructions' granule order, allocating first and then polling `BulkGranule` before each
+granule. Lowering gives `struct.get` and `struct.set` their field as one word, its offset in the low 32 bits and its
+storage kind above (`garbagecollection::FieldOffsets`, the layout's own computation), from a per-module field table
+that `loweringPeakBound()` counts.
+
+**Casts** name their target in one word (`castWord()`: the heap kind, the nullability, a defined type's index). A
+cast to a defined type is decided inline, the object's header `TypeId` (or a function's) against the target,
+equality first and the supertype display after (`isSubtypeByDisplay()` through `Context::displays`); one to an
+abstract heap goes through `runtime::isReferenceOf()`, the boundary's own check, so the casts and the host boundary
+share one typing. `call_indirect` compares `TypeId`s and reads the display only when they differ.
+
+**Allocations are sites.** An allocating instruction is a `SiteRecord`, as a call and a throw are: `recordBounds()`
+counts it, and `materializeTracedForwarders()` copies every forwarded local of a traced type into its entry's slot
+ahead of it, so that no operand node reads a GC reference from a local (*Exceptions: linear handlers, unwinding and
+exact roots*). `struct.new`, `array.new` and `array.new_fixed` home their operands in frame slots from a base and
+keep them on the stack across the allocation, so the site roots them, and write them into the object after it; the
+others read and pop theirs first. The interpreter allocates with no pending span (`Store::allocateDefaultStruct()`,
+`allocateArray()` with a default fill), so it hands the store no view that could alias its frames.
+
+**The heap window.** `Context` holds the store's `HeapWindow` (the active semispace's base, first offset and bound)
+and its display index, which a collection or a host's instantiation may change. `reloadHeap()` reads both again at
+every safepoint that may change them: after an allocation, a host call's return, a throw and an atomic wait. A
+frame's call of a guest callee needs none, since one `Context` serves every frame of an invocation and the callee's
+own safepoints reload it. `objectIn()` reaches an object through the window, its bound checked in debug builds only:
+offsets come from the runtime, never from the guest.
+
+**Roots.** The invocation is a registered root source: every reference local and every reference operand of every
+active frame, visited in place in its slot pair, the rest counted, as for exceptions above. Its
+`holdsCellIn()` answers whether an allocation's pending values would alias its slots, which the store refuses.
+`InterpreterGc.*` holds each of these to the stress collector, which moves every object at every safepoint, on every
+dispatch: `noReferenceInScratchAcrossSafepoint`, `localOperandAliasesItsSlot`, `heapBaseReloadedAfterGrowth`,
+`rootsWrittenBackAfterMove`; and the whole spec suite runs under it on every dispatch
+(`spec.interpreter-stress.<dispatch>.*`).
 
 ## Performance
 

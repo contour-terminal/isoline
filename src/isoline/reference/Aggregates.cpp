@@ -24,6 +24,7 @@
 #include <isoline/garbagecollection/StorageTypes.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Segment.hpp>
+#include <isoline/runtime/StoredValues.hpp>
 #include <isoline/runtime/ValueCheck.hpp>
 
 namespace isoline::reference
@@ -40,13 +41,14 @@ namespace
     using runtime::F64;
     using runtime::I32;
     using runtime::I64;
+    using runtime::readStored;
     using runtime::Ref;
     using runtime::RefKind;
     using runtime::Trap;
     using runtime::TrapCode;
     using runtime::TypeId;
-    using runtime::V128;
     using runtime::Value;
+    using runtime::writeStored;
 
     /// The outcome of one GC instruction.
     using Flow = std::expected<AggregateFlow, Trap>;
@@ -69,59 +71,6 @@ namespace
         auto bits = T {};
         std::memcpy(&bits, at, sizeof(bits));
         return bits;
-    }
-
-    /// Writes @p bits at @p at, in host byte order.
-    template <typename T>
-    void save(std::byte* at, T bits) noexcept
-    {
-        std::memcpy(at, &bits, sizeof(bits));
-    }
-
-    /// The value of the field or element at @p at, stored as @p kind: a packed one extended to an i32 as
-    /// @p extension says (struct.get_s, struct.get_u), a reference read from its one word.
-    [[nodiscard]] Value readStored(std::byte const* at, StorageKind kind, Extension extension) noexcept
-    {
-        switch (kind)
-        {
-            case StorageKind::I8: {
-                auto const bits = load<uint8_t>(at);
-                return I32 { extension == Extension::Sign
-                                 ? static_cast<uint32_t>(static_cast<int32_t>(static_cast<int8_t>(bits)))
-                                 : uint32_t { bits } };
-            }
-            case StorageKind::I16: {
-                auto const bits = load<uint16_t>(at);
-                return I32 { extension == Extension::Sign
-                                 ? static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>(bits)))
-                                 : uint32_t { bits } };
-            }
-            case StorageKind::I32: return I32 { load<uint32_t>(at) };
-            case StorageKind::I64: return I64 { load<uint64_t>(at) };
-            case StorageKind::F32: return F32 { load<uint32_t>(at) };
-            case StorageKind::F64: return F64 { load<uint64_t>(at) };
-            case StorageKind::V128: return V128 { .lanes = load<std::array<uint64_t, 2>>(at) };
-            case StorageKind::Ref: break;
-        }
-        return runtime::refOf(load<uint64_t>(at));
-    }
-
-    /// Writes @p value into the field or element at @p at, stored as @p kind: a packed kind keeps the i32's
-    /// low bits, a reference its one word.
-    void writeStored(std::byte* at, StorageKind kind, Value const& value) noexcept
-    {
-        switch (kind)
-        {
-            case StorageKind::I8: save(at, static_cast<uint8_t>(std::get<I32>(value).bits)); return;
-            case StorageKind::I16: save(at, static_cast<uint16_t>(std::get<I32>(value).bits)); return;
-            case StorageKind::I32: save(at, std::get<I32>(value).bits); return;
-            case StorageKind::I64: save(at, std::get<I64>(value).bits); return;
-            case StorageKind::F32: save(at, std::get<F32>(value).bits); return;
-            case StorageKind::F64: save(at, std::get<F64>(value).bits); return;
-            case StorageKind::V128: save(at, std::get<V128>(value).lanes); return;
-            case StorageKind::Ref: break;
-        }
-        save(at, runtime::wordOf(std::get<Ref>(value)));
     }
 
     /// The element of storage kind @p kind whose little-endian bytes are @p bytes, as array.new_data and

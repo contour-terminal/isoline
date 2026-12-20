@@ -110,53 +110,54 @@ add_test(NAME spec-native-miscount-exit
          COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/miscount" 0 --features wasm3)
 set_tests_properties(spec-native-miscount-exit PROPERTIES LABELS unit WILL_FAIL TRUE)
 
-# The pinned pending count (tests/spec/SpecCheck.hpp's PendingRows): a module the engine refuses for work a
-# later P20 task does (a GC instruction in a body, on the fast interpreter until P20 Task 17) is pending, waiting
-# for its engine to execute GC, and so are the commands that use it: an action on it as the current module or by
-# name, its registration, and a module or assert_unlinkable importing from that, an instance of a pending
-# definition and an action on it. An assert_invalid of an invalid GC module and a plain module after it pass. The
-# script passes with its nine pending commands pinned, and fails with eight pinned, and with ten: fewer pending
-# than pinned is a pending command that started passing, whose pin must come down with it.
-add_test(NAME spec-native-pending
-         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending" 0 --features wasm3 --pending 9
+# The pending mechanism (tests/spec/SpecCheck.hpp's PendingRows, `--pending`): while P20 gave the engines GC, a
+# module an engine refused for a GC instruction in a body was pending, and so was every command using it. Every
+# engine has since lost its row (the fast interpreter's went in P20 Task 17), and the compiled engine, which
+# skipped such a module and the commands using it as deferred until then, runs GC since P20b Task 26, so no
+# command can pend or skip for GC any more and the gate refuses any pin left. What stays provable, the same
+# script on each engine:
+# - every engine runs all twelve commands, and a pending pin of one left fails (spec-native-pending-overcount).
+# - the valid GC module under an assert_invalid validates on each, and the assertion fails.
+# Where no backend generates code for the host, the compiled engine's cases are not registered.
+add_test(NAME spec-native-pending-interpreter
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending" 0 --features wasm3
                  --engine interpreter)
-set_tests_properties(spec-native-pending PROPERTIES LABELS unit
-                     PASS_REGULAR_EXPRESSION "pending.wast:4: pending: interpreter [(]P20 Task 17[)]: unsupported proposal.*pending.wast:7: pending: interpreter [(]P20 Task 17[)]: unsupported proposal.*pending.wast:8: pending: interpreter [(]P20 Task 17[)].*pending.wast:9: pending: interpreter [(]P20 Task 17[)].*pending.wast:10: pending: interpreter [(]P20 Task 17[)].*pending.wast:14: pending: interpreter [(]P20 Task 17[)].*pending.wast:15: pending: interpreter [(]P20 Task 17[)].*pending.wast:16: pending: interpreter [(]P20 Task 17[)].*pending.wast:17: pending: interpreter [(]P20 Task 17[)].*passed 3, failed 0, skipped 0, pending 9")
-add_test(NAME spec-native-pending-miscount
-         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending" 0 --features wasm3 --pending 8
-                 --engine interpreter)
-set_tests_properties(spec-native-pending-miscount PROPERTIES LABELS unit
-                     PASS_REGULAR_EXPRESSION "9 pending, but 8 are pinned")
-add_test(NAME spec-native-pending-miscount-exit
-         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending" 0 --features wasm3 --pending 8
-                 --engine interpreter)
-set_tests_properties(spec-native-pending-miscount-exit PROPERTIES LABELS unit WILL_FAIL TRUE)
+set_tests_properties(spec-native-pending-interpreter PROPERTIES LABELS unit
+                     PASS_REGULAR_EXPRESSION "passed 12, failed 0, skipped 0, pending 0")
 add_test(NAME spec-native-pending-overcount
-         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending" 0 --features wasm3 --pending 10
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending" 0 --features wasm3 --pending 1
                  --engine interpreter)
 set_tests_properties(spec-native-pending-overcount PROPERTIES LABELS unit
-                     PASS_REGULAR_EXPRESSION "9 pending, but 10 are pinned")
+                     PASS_REGULAR_EXPRESSION "0 pending, but 1 are pinned")
 add_test(NAME spec-native-pending-overcount-exit
-         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending" 0 --features wasm3 --pending 10
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending" 0 --features wasm3 --pending 1
                  --engine interpreter)
 set_tests_properties(spec-native-pending-overcount-exit PROPERTIES LABELS unit WILL_FAIL TRUE)
-# The reference interpreter executes GC (P20 Task 12): the same script runs every command, none pending, and
-# with its PendingRows row deleted a pending pin fails it.
+# The reference interpreter executes GC (P20 Task 12): the same script runs every command, none pending.
 add_test(NAME spec-native-pending-reference
          COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending" 0 --features wasm3)
 set_tests_properties(spec-native-pending-reference PROPERTIES LABELS unit
                      PASS_REGULAR_EXPRESSION "passed 12, failed 0, skipped 0, pending 0")
-# A pending refusal comes after validation, so it never answers an assert_invalid: the valid GC module
-# under one fails the assertion, and the script.
-add_test(NAME spec-native-pending-invalid
+get_property(pendingHostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE)
+if(pendingHostRunsCompiledCode)
+    # The compiled engine executes GC (P20b Task 26): every command runs, none skipped.
+    add_test(NAME spec-native-pending-compiled
+             COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending" 0 --features wasm3
+                     --engine compiled)
+    set_tests_properties(spec-native-pending-compiled PROPERTIES LABELS unit
+                         PASS_REGULAR_EXPRESSION "passed 12, failed 0, skipped 0, pending 0")
+    add_test(NAME spec-native-pending-invalid-compiled
+             COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending-invalid" 0 --features wasm3
+                     --engine compiled)
+    set_tests_properties(spec-native-pending-invalid-compiled PROPERTIES LABELS unit
+                         PASS_REGULAR_EXPRESSION "pending-invalid.wast:4: expected validate failure 'type mismatch', but it succeeded.*passed 0, failed 1, skipped 0, pending 0")
+endif()
+# On an engine that runs GC the valid module under an assert_invalid validates, and the assertion fails.
+add_test(NAME spec-native-pending-invalid-interpreter
          COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending-invalid" 0 --features wasm3
                  --engine interpreter)
-set_tests_properties(spec-native-pending-invalid PROPERTIES LABELS unit
-                     PASS_REGULAR_EXPRESSION "pending-invalid.wast:4: expected validate failure 'type mismatch', got pending failure 'unsupported proposal.*passed 0, failed 1, skipped 0, pending 0")
-add_test(NAME spec-native-pending-invalid-exit
-         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending-invalid" 0 --features wasm3
-                 --engine interpreter)
-set_tests_properties(spec-native-pending-invalid-exit PROPERTIES LABELS unit WILL_FAIL TRUE)
+set_tests_properties(spec-native-pending-invalid-interpreter PROPERTIES LABELS unit
+                     PASS_REGULAR_EXPRESSION "pending-invalid.wast:4: expected validate failure 'type mismatch', but it succeeded.*passed 0, failed 1, skipped 0, pending 0")
 
 # The pinned skip count: a script whose oracle skips its one command passes with one skip pinned, and
 # fails with none pinned or two.
@@ -1430,6 +1431,7 @@ set(isolineContractRows
     "Contract.RawValue.globalAssignsItsOwnKind|kindOf\\(value\\) == type\\.type\\.kind"
     "Contract.Store.gcHeapWithinTheOffsetRange|_limits\\.maxGcHeapBytes <= garbagecollection::MaxHeapBytes"
     "Contract.Store.hostRootsWithinTheSlotBits|_limits\\.maxHostRoots <= MaxHostRoots"
+    "Contract.RootScope.closedOutOfOrder|\\*_innermost == this"
     "Contract.ReferenceGc.fieldsSpanNeverAliasesTheStack|!_rootSources\\.holdsCellIn\\(std::as_bytes\\(pending\\)\\)"
     "Contract.Store.sharedMemoryHasNoSpan|_memory != nullptr"
     "Contract.Store.addGlobalOfItsOwnKind|kindOf\\(value\\) == type\\.type\\.kind"
@@ -1601,10 +1603,13 @@ foreach(contract IN LISTS isolineContractRows)
 endforeach()
 # A stale read of a from-space the stress collector poisoned and released: only ASan sees it, as a use after
 # free (StressCollector.poisonsFromSpace sees the poison itself, through a memory that keeps what it releases).
+# ASan exits after its report on Linux but aborts on macOS (abort_on_error defaults on there), a death CTest
+# counts as a failure whatever the output: abort_on_error=0 makes it exit on every host.
 if(ISOLINE_SANITIZE STREQUAL "address")
     add_test(NAME StressCollector.staleReadAborts COMMAND isoline_test "StressCollector.staleReadAborts")
     set_tests_properties(StressCollector.staleReadAborts PROPERTIES
                          LABELS unit
+                         ENVIRONMENT "ASAN_OPTIONS=abort_on_error=0"
                          PASS_REGULAR_EXPRESSION "heap-use-after-free"
                          FAIL_REGULAR_EXPRESSION "SURVIVED")
 endif()

@@ -56,8 +56,8 @@ the two runtimes it carries today — is the first milestone that proves the run
   guard pages are opt-in, behind a fault handler the embedder installs. Generated x86-64 code runs under
   CET shadow stacks and Windows' Control Flow Guard, and macOS code under the hardened runtime
   ([docs/platform.md](docs/platform.md), [docs/embedding.md](docs/embedding.md#bounds-checks-explicit-or-guard-pages)).
-- **Modern standards, nothing legacy.** WebAssembly 3.0 (minus garbage collection), the **component
-  model** with async, and **100 % WASI 0.3** — and deliberately no WASI preview 1, no WASI 0.2, no
+- **Modern standards, nothing legacy.** WebAssembly 3.0 (garbage collection on the interpreters for now), the
+  **component model** with async, and **100 % WASI 0.3** — and deliberately no WASI preview 1, no WASI 0.2, no
   superseded proposal drafts.
 - **Built to be embedded.** A small, `std::expected`-based C++ API with no exceptions for recoverable
   failures, every OS resource reached through an injectable interface, configuration fixed at
@@ -351,11 +351,12 @@ see [docs/inspecting-generated-code.md](docs/inspecting-generated-code.md).
 
 ## Conformance
 
-Isoline implements the WebAssembly 3.0 core language without garbage collection, plus the wide
-arithmetic, custom page sizes and compact import section proposals. It runs the official 3.0 spec
-suite and each proposal's suite, every script read by Isoline's own text format: only the assertions
-about garbage collection are skipped. [docs/conformance.md](docs/conformance.md) pins every suite and
-lists each excluded file and skipped assertion with its reason.
+Isoline implements the WebAssembly 3.0 core language, plus the wide arithmetic, custom page sizes, compact
+import section and threads proposals. Garbage collection runs on both interpreters, and the compiled engine
+refuses it until it compiles it ([docs/garbage-collection.md](docs/garbage-collection.md)). It runs the official
+3.0 spec suite and each proposal's suite, every script read by Isoline's own text format, with no assertion
+skipped. [docs/conformance.md](docs/conformance.md) pins every suite and lists each excluded file with its
+reason.
 
 The component model, its asynchronous half included, runs three suites: the component model's own `test/`,
 wasm-tools' and a curated part of Wasmtime's, each pinned there with its skips. Hostile components are held to

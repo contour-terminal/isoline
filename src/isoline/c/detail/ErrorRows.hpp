@@ -309,6 +309,9 @@ struct EnumErrorRows<api::GlobalAccessError>
         { api::GlobalAccessError::ValueMismatch,
           ISOLINE_ERROR_VALUE_MISMATCH,
           "the value is not of the global's type" },
+        { api::GlobalAccessError::HostRootLimit,
+          ISOLINE_ERROR_LIMIT_EXCEEDED,
+          "the global's object would exceed the store's host roots" },
     });
 };
 
@@ -324,6 +327,9 @@ struct EnumErrorRows<api::TableAccessError>
         { api::TableAccessError::ValueMismatch,
           ISOLINE_ERROR_VALUE_MISMATCH,
           "the reference is not of the table's element type" },
+        { api::TableAccessError::HostRootLimit,
+          ISOLINE_ERROR_LIMIT_EXCEEDED,
+          "the table's object would exceed the store's host roots" },
     });
 };
 

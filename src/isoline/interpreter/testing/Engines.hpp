@@ -24,6 +24,7 @@
 #include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/garbagecollection/Collector.hpp>
+#include <isoline/garbagecollection/HeapMemory.hpp>
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/interpreter/Interpreter.hpp>
@@ -219,6 +220,21 @@ class Harness
     {
     }
 
+    /// Decodes, validates and instantiates @p builder's module on @p engine, in a store of @p limits whose
+    /// collector @p collector builds, its GC heap's halves from @p heapMemory and its polls observed by
+    /// @p observer.
+    /// @param heapMemory Where the store's GC heap reserves its halves; must outlive the harness.
+    Harness(ModuleBuilder const& builder,
+            EngineUnderTest engine,
+            CollectorFactory collector,
+            garbagecollection::IHeapMemory& heapMemory,
+            runtime::StoreLimits limits = {},
+            runtime::IPollObserver* observer = nullptr):
+        Harness { builder.build(), engine,  CodeRewrite {}, Imports {}, limits,
+                  observer,        nullptr, collector,      &heapMemory }
+    {
+    }
+
     /// The executor that runs the module: the reference interpreter, or the interpreter.
     [[nodiscard]] runtime::ICodeExecutor& executor() noexcept { return *_executor; }
 
@@ -236,10 +252,12 @@ class Harness
         runtime::IMemoryAllocator* allocator = nullptr,
         CollectorFactory collector =
             garbagecollection::CollectorTable[std::to_underlying(garbagecollection::CollectorKind::Copying)]
-                .factory):
+                .factory,
+        garbagecollection::IHeapMemory* heapMemory = &garbagecollection::hostHeapMemory()):
         _store { limits,
                  runtime::StoreServices { .allocator = allocator != nullptr ? *allocator : _allocator,
                                           .pollObserver = observer,
+                                          .heapMemory = heapMemory,
                                           .collector = collector } },
         _executor { executorOf(engine) }
     {

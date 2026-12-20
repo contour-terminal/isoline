@@ -122,6 +122,15 @@ class Columns(unittest.TestCase):
             with self.subTest(column=column):
                 self.assertRefused(fixture({column: value}), "line 3", column, value.split("|")[-1].split(",")[-1])
 
+    def test_gc_rows_name_participants_that_run_gc(self):
+        gc = {"row": "differential", "target": "isoline_differential_fuzzer", "source": "DifferentialFuzzer.cpp",
+              "inputs": "differential", "bounds": "explicit", "kind": "differential", "milestone": "p20a",
+              "feature-set": "gc", "participants": "reference,interpreter", "max-len": "8192"}
+        self.assertEqual(len(fuzzTables.loadTargets(text=fixture(gc))), 1)
+        self.assertRefused(fixture(dict(gc, participants="every")), "line 3", "gc", "every")
+        self.assertRefused(fixture(dict(gc, participants="reference,compiled-explicit")), "line 3",
+                           "compiled-explicit", "gc")
+
     def test_numbers_are_numbers(self):
         for column in ("max-len", "timeout-s", "rss-mb", "budget-cpu-hours", "asan-share", "plateau-edges"):
             with self.subTest(column=column):
@@ -188,13 +197,32 @@ class Rules(unittest.TestCase):
             with self.subTest(pair=pair):
                 self.assertGreaterEqual(total, 100)
 
+    def test_p20a_pairs_have_their_hours(self):
+        # P20 D17: at least 100 CPU-hours each of the reference against the fast interpreter (its participant runs
+        # every dispatch) and against Wasmtime, and 25 of the stress lane, all on GC modules.
+        hours = {}
+        for row in ROWS:
+            if row["milestone"] != "p20a":
+                continue
+            with self.subTest(row=row["row"]):
+                self.assertEqual(row["feature-set"], "gc")
+                self.assertEqual(row["smoke"], "skip", "a gate's hours are dispatched, never the smoke run's")
+            stress = "-isoline_collector=stress" in row["flags"].split(",")
+            pair = "stress" if stress else ("wasmtime" if row["kind"] == "oracle" else row["participants"])
+            hours[pair] = hours.get(pair, 0) + int(row["budget-cpu-hours"])
+        self.assertEqual(set(hours), {"reference,interpreter", "wasmtime", "stress"}, hours)
+        self.assertGreaterEqual(hours["reference,interpreter"], 100)
+        self.assertGreaterEqual(hours["wasmtime"], 100)
+        self.assertGreaterEqual(hours["stress"], 25)
+
     def test_selectable_participants_only_on_differential_targets(self):
         for row in ROWS:
             with self.subTest(row=row["row"]):
                 differential = row["bounds"] != "-"
                 self.assertEqual(row["participants"] != "-", differential,
                                  "participants are a differential target's (bounds explicit or guard-pages)")
-                self.assertEqual(row["feature-set"] != "-", differential)
+                # An oracle target generates its modules too: its feature set says from what.
+                self.assertEqual(row["feature-set"] != "-", differential or row["kind"] == "oracle")
 
     def test_budgeted_rows_have_a_plateau_and_an_asan_share(self):
         for row in ROWS:

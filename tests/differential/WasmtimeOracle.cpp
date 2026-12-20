@@ -35,6 +35,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/validate/Subtyping.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 #include <isoline/validate/Validator.hpp>
 
@@ -71,6 +72,9 @@ namespace
         // The threads proposal, and the shared memories a module of the threads lanes defines (T2s).
         "threads",
         "shared-memory",
+        // GC (P20 Task 14): the generator's GeneratorMode::GarbageCollection modules, with Wasmtime's default
+        // collector (D13).
+        "gc",
     });
 
     [[nodiscard]] std::string_view trimmed(std::string_view line) noexcept
@@ -189,6 +193,49 @@ namespace
         return vector;
     }
 
+    /// How Wasmtime prints a reference result, by its hierarchy (`<anyref>`, `<null anyref>`): what the
+    /// oracle observes of a reference, its hierarchy and whether it is null, neither its kind nor an i31's
+    /// payload.
+    struct ReferenceTextRow
+    {
+        std::string_view name;        ///< Wasmtime's name of the hierarchy's top.
+        binary::AbstractHeapType top; ///< The hierarchy's top.
+    };
+
+    /// The hierarchies whose references an oracle-eligible export may return (isOracleEligible()).
+    constexpr auto ReferenceTextRows = std::to_array<ReferenceTextRow>({
+        { .name = "anyref", .top = binary::AbstractHeapType::Any },
+        { .name = "externref", .top = binary::AbstractHeapType::Extern },
+    });
+
+    /// The top of the hierarchy @p heap belongs to: validate::HeapTable's top column.
+    [[nodiscard]] binary::AbstractHeapType topOf(binary::AbstractHeapType heap) noexcept
+    {
+        return validate::heapRow(heap).top;
+    }
+
+    /// A reference result as Wasmtime prints it: a null of its hierarchy's bottom, or a non-null reference
+    /// that holds only its hierarchy (an Extern of heap Extern, a Struct of heap Any), which agrees()
+    /// compares.
+    [[nodiscard]] std::optional<runtime::Value> parseReference(std::string_view text)
+    {
+        if (!text.starts_with('<') || !text.ends_with('>'))
+            return std::nullopt;
+        auto inner = text.substr(1, text.size() - 2);
+        auto const isNull = inner.starts_with("null ");
+        if (isNull)
+            inner.remove_prefix(5);
+        auto const row = std::ranges::find(ReferenceTextRows, inner, &ReferenceTextRow::name);
+        if (row == ReferenceTextRows.end())
+            return std::nullopt;
+        if (isNull)
+            return runtime::nullReference(binary::HeapType { .kind = row->top });
+        return runtime::Ref { .kind = row->top == binary::AbstractHeapType::Extern ? runtime::RefKind::Extern
+                                                                                   : runtime::RefKind::Struct,
+                              .heap = { .kind = row->top },
+                              .address = 0 };
+    }
+
     [[nodiscard]] std::optional<runtime::Value> parseResult(binary::ValueType const& type,
                                                             std::string_view text)
     {
@@ -216,7 +263,7 @@ namespace
                 if (auto const value = parseVector(text))
                     return *value;
                 return std::nullopt;
-            case binary::ValueKind::Ref: break;
+            case binary::ValueKind::Ref: return parseReference(text);
         }
         return std::nullopt;
     }
@@ -255,6 +302,14 @@ namespace
                    && (actual->bits == expected->bits
                        || (std::isnan(std::bit_cast<double>(actual->bits))
                            && std::isnan(std::bit_cast<double>(expected->bits))));
+        }
+        if (auto const* expected = std::get_if<runtime::Ref>(&oracle))
+        {
+            // Wasmtime shows a reference's hierarchy and whether it is null: nothing else is compared.
+            auto const* actual = std::get_if<runtime::Ref>(&isoline);
+            return actual != nullptr
+                   && (expected->kind == runtime::RefKind::Null) == (actual->kind == runtime::RefKind::Null)
+                   && topOf(expected->heap.kind) == topOf(actual->heap.kind);
         }
         return oracle == isoline;
     }
@@ -346,9 +401,19 @@ bool isOracleEligible(binary::Module const& module, binary::FuncType const& type
     auto const isScalar = [](binary::ValueType const& valueType) {
         return valueType.kind != binary::ValueKind::V128 && valueType.kind != binary::ValueKind::Ref;
     };
+    // A reference result of a hierarchy Wasmtime prints (ReferenceTextRows): its top, nullness compared.
+    auto const isPrinted = [&module](binary::ValueType const& result) {
+        if (result.kind != binary::ValueKind::Ref)
+            return true;
+        auto const heap =
+            result.heap.kind == binary::AbstractHeapType::Concrete
+                ? validate::compositeTopRow(runtime::SectionKinds { module.types }(result.heap.typeIndex))
+                      .heap
+                : result.heap.kind;
+        return std::ranges::contains(ReferenceTextRows, topOf(heap), &ReferenceTextRow::top);
+    };
     return module.imports.empty() && std::ranges::all_of(type.params, isScalar)
-           && std::ranges::none_of(type.results,
-                                   [](auto const& result) { return result.kind == binary::ValueKind::Ref; });
+           && std::ranges::all_of(type.results, isPrinted);
 }
 
 bool agreesWithOracle(OracleResult const& oracle, CallOutcome const& outcome) noexcept
