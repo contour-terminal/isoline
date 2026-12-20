@@ -796,10 +796,14 @@ std::expected<void, LinkerError> Linker::defineBody(std::string path,
                                                     FunctionTypeSpec const& type,
                                                     FunctionBody function)
 {
-    // The body's kind is the type's asyncness: one row per kind, the variant's index.
-    constexpr auto BodyAsyncness = std::to_array({ binary::Asyncness::Sync, binary::Asyncness::Async });
-    static_assert(BodyAsyncness.size() == std::variant_size_v<FunctionBody>);
-    if (BodyAsyncness[function.index()] != type.asyncness)
+    // The types each kind of body implements, one row per kind, the variant's index: a synchronous body a
+    // sync type; an asynchronous one an async type, or a sync type it blocks its caller's thread for.
+    static constexpr auto SyncTypes = std::to_array({ binary::Asyncness::Sync });
+    static constexpr auto AnyTypes = std::to_array({ binary::Asyncness::Sync, binary::Asyncness::Async });
+    static constexpr auto BodyTypes =
+        std::to_array<std::span<binary::Asyncness const>>({ SyncTypes, AnyTypes });
+    static_assert(BodyTypes.size() == std::variant_size_v<FunctionBody>);
+    if (!std::ranges::contains(BodyTypes[function.index()], type.asyncness))
         return std::unexpected { linkerError(LinkerErrorCode::AsyncnessMismatch,
                                              std::move(path),
                                              type.asyncness == binary::Asyncness::Async ? "async" : "sync") };

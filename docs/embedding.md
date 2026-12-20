@@ -1331,8 +1331,12 @@ one, and refuse a memory with less (`Refusal::Guard`).
 ### Async host functions and the event loop
 
 A host function of an async type (`FunctionTypeSpec::asyncness = Async`) is an `IAsyncHostComponentFunction`,
-defined with `Linker::defineAsyncFunction` (a sync body for an async type, or the reverse, is refused:
-`AsyncnessMismatch`; an import of the other asyncness does not bind it, `ImportTypeMismatch`). Its `start`
+defined with `Linker::defineAsyncFunction` (a sync body for an async type is refused: `AsyncnessMismatch`; an
+import of the other asyncness does not bind it, `ImportTypeMismatch`). An `IAsyncHostComponentFunction` may also
+implement a sync type: a **blocking host function**, which the guest cannot tell from a synchronous one but by its
+wait (WASI 0.2.9's `poll` and `blocking-*` methods, D13's exception). Its wait is a sync lower's of an async-typed
+function: a task of an async-lifted export waits on its own fiber, and the store's turn returns meanwhile; a
+sync-lifted export's call waits on its caller's stack until the host completes it. Its `start`
 takes its arguments by value, the host's to keep, and an `IHostCompletion`, the host's end of the call. A
 guest's sync lower of it blocks the guest's thread until the call completes; an async lower returns a subtask.
 The function sees no difference. As Wasmtime 51's `func_wrap_concurrent`, which also covers its

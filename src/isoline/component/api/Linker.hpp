@@ -74,8 +74,8 @@ enum class LinkerErrorCode : uint8_t
     InvalidResourceName,  ///< A host resource type's name is not UTF-8.
     UntypedComponent,     ///< The component's own type could not be measured within its caps.
     TypeLimit,            ///< The linker's arena refused the type at one of its caps (detail: which).
-    /// The function's body is not of its type's asyncness: an IAsyncHostComponentFunction implements an async
-    /// type, an IHostComponentFunction a sync one (detail: the type's asyncness).
+    /// The function's body cannot implement its type: an IHostComponentFunction implements a sync type only
+    /// (detail: the type's asyncness); an IAsyncHostComponentFunction implements either.
     AsyncnessMismatch,
 };
 
@@ -239,10 +239,12 @@ class Linker
     /// Defines an asynchronous host function at @p path (P12 D11): one that may complete later, from any
     /// thread. A guest's sync lower of it blocks the guest's thread until it completes, an async lower
     /// returns a subtask; the function sees no difference. As Wasmtime 51's func_wrap_concurrent, which
-    /// covers its func_wrap_async too.
+    /// covers its func_wrap_async too. Its type may be sync: a blocking host function, which the guest
+    /// cannot tell from a synchronous one but by its wait, as a sync lower of an async-typed function waits:
+    /// a task of an async-lifted export on its own fiber, so that the store's turn returns meanwhile; a
+    /// sync-lifted export's call on the caller's stack, which waits until the host completes it.
     /// @param path Its path.
-    /// @param type Its type, as defineFunction()'s, and async (FunctionTypeSpec::asyncness);
-    /// LinkerError::AsyncnessMismatch otherwise.
+    /// @param type Its type, as defineFunction()'s, of either asyncness.
     /// @param function Its body; not null (checked).
     /// @return Nothing, or the refusal.
     /// @throws std::bad_alloc When the definition cannot be stored.
