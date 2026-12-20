@@ -375,7 +375,12 @@ std::expected<CompileVerdict, std::string> runCompile(std::span<std::byte const>
         generated = generateModule(request.moduleBytes, limits, GeneratorMode::Compiled);
         bytes = generated;
     }
-    auto const loaded = validate::ValidatedModule::load(bytes, FeatureSet::all(), binary::DecodeLimits {});
+    // GC bodies load: the compiler compiles them (P20b), and GeneratorMode::Compiled draws them.
+    auto const loaded = validate::ValidatedModule::load(bytes,
+                                                        FeatureSet::all(),
+                                                        binary::DecodeLimits {},
+                                                        validate::BodyOrder::InSectionOrder,
+                                                        differential::ComparedUnrunnableProposals);
     if (!loaded)
     {
         if (request.source == CompileSource::Generated)

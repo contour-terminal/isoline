@@ -214,8 +214,8 @@ inline Bytes vectorSampleOf(binary::OpcodeInfo const& info)
     return body;
 }
 
-/// A sample of every instruction of every feature @p features holds, in OpcodeTable order. Fails the test
-/// when a compiled numeric row has no operation (numericOperationOf()).
+/// A sample of every instruction of every feature @p features holds but GC's, in OpcodeTable order. Fails the
+/// test when a compiled numeric row has no operation (numericOperationOf()).
 /// @param placement Where the instruction runs.
 /// @param features The features sampled: moduleFeatures(), what some target lowers, for a target-independent
 ///                 test; moduleFeatures(architecture) for one target's lowering, which a feature staged on
@@ -341,7 +341,9 @@ inline std::vector<OpcodeSample> everyCompiledOpcode(Placement placement = Place
     auto result = std::vector<OpcodeSample> {};
     for (auto const& info: binary::OpcodeTable)
     {
-        if (!features.includes(info.required))
+        // A GC instruction needs its types in the module: compiler/testing/GcModule.hpp samples them, for the
+        // GC areas of each backend (X86_64Gc, Arm64Gc) and the engine (CompiledGc).
+        if (!features.includes(info.required) || info.required.has(Feature::GarbageCollection))
             continue;
         INFO(info.text);
         auto body = Bytes {};

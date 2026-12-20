@@ -159,7 +159,13 @@ class SplitMix
 [[nodiscard]] std::shared_ptr<validate::ValidatedModule const> loaded(std::span<std::byte const> module,
                                                                       uint32_t index)
 {
-    auto result = validate::ValidatedModule::load(module, GeneratorFeatures, binary::DecodeLimits {});
+    // GC bodies load: GeneratorMode::Compiled draws GC since the compiler compiles it (P20b), as
+    // GeneratorMode::GarbageCollection does.
+    auto result = validate::ValidatedModule::load(module,
+                                                  GeneratorFeatures,
+                                                  binary::DecodeLimits {},
+                                                  validate::BodyOrder::InSectionOrder,
+                                                  differential::ComparedUnrunnableProposals);
     if (!result)
         UNSCOPED_INFO("entropy " << index << ": " << describe(result.error()));
     REQUIRE(result.has_value());
@@ -373,8 +379,12 @@ TEST_CASE("ModuleGenerator.mContourDrawsOnlyCompiledFeatures")
         auto const input =
             fuzz::DifferentialInput { .seed = (uint64_t { index } << 32U) | index, .moduleEntropy = entropy };
         auto const module = fuzz::differentialModule(input, lane, engines, selection.modes);
-        auto const validated =
-            validate::ValidatedModule::load(module, compiler::compiledFeatures(), binary::DecodeLimits {});
+        // Within what the compiled engine runs, GC bodies included (P20b), so loaded as its engine row does.
+        auto const validated = validate::ValidatedModule::load(module,
+                                                               compiler::compiledFeatures(),
+                                                               binary::DecodeLimits {},
+                                                               validate::BodyOrder::InSectionOrder,
+                                                               differential::ComparedUnrunnableProposals);
         if (!validated)
             UNSCOPED_INFO("entropy " << index << ": " << describe(validated.error()));
         REQUIRE(validated.has_value());
@@ -941,13 +951,22 @@ TEST_CASE("ModuleGenerator.canonicalizedModulesKeepTheMemoryOperandRows")
     }
 }
 
+/// The GC instructions no generated module writes yet: GarbageCollectionProgram, which writes every GC body,
+/// draws array.new_data of the passive data segment, but none of the other segment-sourced array
+/// instructions. Each is a row the generator is short of, so that adding it to the writer is removing it
+/// here.
+constexpr auto UngeneratedGcRows = std::to_array<binary::Opcode>(
+    { binary::Opcode::ArrayNewElem, binary::Opcode::ArrayInitData, binary::Opcode::ArrayInitElem });
+
 TEST_CASE("ModuleGenerator.compiledModeCompiles")
 {
     // GeneratorMode::Compiled stays within the compiled engine's features, so the compiler refuses none of
-    // its modules for a deferred feature, and it still writes every instruction those features decode.
+    // its modules for a deferred feature, and it still writes every instruction those features decode, but
+    // UngeneratedGcRows (GC's since P20b compiles it).
     auto missingRows = std::set<binary::Opcode> {};
     for (auto const& row: binary::OpcodeTable)
-        if (fuzz::CompiledGeneratorFeatures.includes(row.required))
+        if (fuzz::CompiledGeneratorFeatures.includes(row.required)
+            && !std::ranges::contains(UngeneratedGcRows, row.opcode))
             missingRows.insert(row.opcode);
     for (auto const index: std::views::iota(uint32_t { 0 }, SeedCount))
     {
