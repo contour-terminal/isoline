@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+// The WASI host's test world (P14a Task 11): services over the in-memory file system (POSIX names), a test
+// loop on a manual clock, deterministic random sources, a fixed wall clock and in-memory standard streams.
+
+#include <core/Random.hpp>
+#include <core/async/Task.hpp>
+#include <core/fs/PathPolicy.hpp>
+#include <core/net/StandardStreams.hpp>
+#include <core/net/testing/TestLoop.hpp>
+#include <core/platform/Clock.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <isoline/testing/FileSystemFixtures.hpp>
+#include <isoline/wasi/WasiServices.hpp>
+
+namespace isoline::wasi::testing
+{
+
+/// A random source that writes 1, 2, 3, … (wrapping), from @p start, and counts its bytes.
+class SequenceRandom final: public core::IRandom
+{
+  public:
+    /// @param start The first byte it writes.
+    explicit SequenceRandom(uint8_t start) noexcept: _next { start } {}
+
+    void fill(std::span<std::byte> out) override
+    {
+        for (auto& byte: out)
+            byte = static_cast<std::byte>(_next++);
+        _bytes += out.size();
+    }
+
+    /// The bytes written so far.
+    [[nodiscard]] std::size_t bytes() const noexcept { return _bytes; }
+
+  private:
+    uint8_t _next;
+    std::size_t _bytes = 0;
+};
+
+/// Standard input with fixed contents, read in chunks of at most what is asked.
+class MemoryInputStream final: public core::net::IInputStream
+{
+  public:
+    /// @param text What it holds.
+    explicit MemoryInputStream(std::string text): _text { std::move(text) } {}
+
+    [[nodiscard]] core::async::Task<std::expected<core::net::StreamRead, core::net::NetError>> read(
+        std::size_t maxBytes) override
+    {
+        auto read = core::net::StreamRead {};
+        auto const count = std::min(maxBytes, _text.size() - _offset);
+        if (count == 0 && maxBytes != 0)
+            read.end = core::net::InputEnd::Reached;
+        for (auto const character: std::string_view { _text }.substr(_offset, count))
+            read.bytes.push_back(static_cast<std::byte>(character));
+        _offset += count;
+        co_return read;
+    }
+
+  private:
+    std::string _text;
+    std::size_t _offset = 0;
+};
+
+/// A standard output stream that keeps what is written.
+class MemoryOutputStream final: public core::net::IOutputStream
+{
+  public:
+    [[nodiscard]] core::async::Task<std::expected<std::size_t, core::net::NetError>> write(
+        std::vector<std::byte> bytes) override
+    {
+        for (auto const byte: bytes)
+            _text.push_back(static_cast<char>(byte));
+        co_return bytes.size();
+    }
+
+    /// What was written.
+    [[nodiscard]] std::string const& text() const noexcept { return _text; }
+
+  private:
+    std::string _text;
+};
+
+/// The services of a test, and the doubles behind them.
+class WasiFixture
+{
+  public:
+    WasiFixture(): _loop { _clock } {}
+
+    /// The services; @p recorder sees every bound call when not null.
+    [[nodiscard]] WasiServices services(ICallRecorder* recorder = nullptr) noexcept
+    {
+        return WasiServices { .loop = _loop,
+                              .blocking = _blocking,
+                              .fileSystem = _files.model(),
+                              .pathPolicy = core::fs::posixPathPolicy(),
+                              .random = _random,
+                              .insecureRandom = _insecureRandom,
+                              .wallClock = _wallClock,
+                              .standardInput = _input,
+                              .standardOutput = _output,
+                              .standardError = _error,
+                              .terminals = {},
+                              .recorder = recorder };
+    }
+
+    /// Runs @p task over the file system's executors to its end.
+    template <typename T>
+    [[nodiscard]] T run(core::async::Task<T> task)
+    {
+        return _files.run(std::move(task));
+    }
+
+    /// The in-memory file system and its executors.
+    [[nodiscard]] isoline::testing::MemoryFileSystemFixture& files() noexcept { return _files; }
+
+    /// The loop, on the manual monotonic clock.
+    [[nodiscard]] core::net::testing::TestLoop& loop() noexcept { return _loop; }
+
+    /// The loop's clock.
+    [[nodiscard]] core::platform::ManualClock& clock() noexcept { return _clock; }
+
+    /// The wall clock.
+    [[nodiscard]] core::platform::ManualWallClock& wallClock() noexcept { return _wallClock; }
+
+    /// The secure random source.
+    [[nodiscard]] SequenceRandom& random() noexcept { return _random; }
+
+    /// The insecure random source.
+    [[nodiscard]] SequenceRandom& insecureRandom() noexcept { return _insecureRandom; }
+
+  private:
+    isoline::testing::MemoryFileSystemFixture _files {};
+    core::platform::ManualClock _clock {};
+    core::net::testing::TestLoop _loop;
+    core::async::testing::ManualExecutor _blocking {};
+    core::platform::ManualWallClock _wallClock {};
+    SequenceRandom _random { 1 };
+    SequenceRandom _insecureRandom { 101 };
+    MemoryInputStream _input { "" };
+    MemoryOutputStream _output {};
+    MemoryOutputStream _error {};
+};
+
+} // namespace isoline::wasi::testing

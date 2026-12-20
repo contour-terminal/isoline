@@ -18,10 +18,21 @@ add_library(isoline_wasi STATIC)
 add_library(isoline::wasi ALIAS isoline_wasi)
 target_sources(isoline_wasi
     PRIVATE
+        CallRecorder.cpp
+        NativeWasiServices.cpp
+        WasiContext.cpp
+        WasiHost.cpp
         ${isolineWasiGeneratedSources}
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
+            CallRecorder.hpp
+            Grants.hpp
+            NativeWasiServices.hpp
+            WasiContext.hpp
+            WasiHost.hpp
+            WasiLimits.hpp
+            WasiServices.hpp
             ${isolineWasiHeaders})
 target_link_libraries(isoline_wasi PUBLIC isoline::component isoline::component_async_task core::async core::base
                                           core::fs core::net)
@@ -36,6 +47,22 @@ if(MSVC OR CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
 endif()
 
 if(ISOLINE_TESTING)
+    # The host's unit tests, a binary of their own (label unit), over testing/WasiFixture.hpp.
+    file(GLOB_RECURSE isolineWasiTestSources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*_test.cpp")
+    add_executable(isoline_wasi_test ${isolineWasiTestSources})
+    target_link_libraries(isoline_wasi_test PRIVATE isoline::wasi isoline_file_testing isoline::component_text
+                                                    isoline::text core::net Catch2::Catch2WithMain)
+    isoline_apply_target_policy(isoline_wasi_test TEST)
+    add_test(NAME isoline_wasi_test COMMAND isoline_wasi_test)
+    set_tests_properties(isoline_wasi_test PROPERTIES LABELS unit TIMEOUT 300)
+
+    # wasi-no-ambient-io (D8, D9): nothing in src/isoline/wasi/ reads the clock, randomness, the environment or the
+    # file system but through WasiServices.
+    add_test(NAME wasi-no-ambient-io
+             COMMAND ${CMAKE_COMMAND} "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+                     -P "${PROJECT_SOURCE_DIR}/tests/wasi/lint-ambient-io.cmake")
+    set_tests_properties(wasi-no-ambient-io PROPERTIES LABELS lint TIMEOUT 60)
+
     # WasiBindings.compileClean (D3, D4): every generated header compiled alone, one translation unit each, and
     # wasi:http's sources, under the build's warnings, -Werror and clang-tidy. A header that does not include what
     # it uses, or code the front end warns about, breaks the build.
