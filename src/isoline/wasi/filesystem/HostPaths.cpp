@@ -51,6 +51,20 @@ namespace
         return result;
     }
 
+    /// The rights a child opened with WIT's descriptor-flags @p flags carries. `open-at` is POSIX's `openat`,
+    /// whose access mode `O_RDONLY` is the zero one: a request naming neither `read` nor `write` reads, so a
+    /// directory opened with no flags, or with `mutate-directory` alone, still resolves the paths beneath it.
+    /// It widens nothing: `open-at` already needs its base's `read` (P13 D10), which is all a child's `read`
+    /// needs.
+    [[nodiscard]] core::fs::DescriptorFlags childRightsOf(types::DescriptorFlags flags) noexcept
+    {
+        auto const rights = coreDescriptorFlagsOf(flags);
+        if (core::fs::hasFlag(rights, core::fs::DescriptorFlags::Read)
+            || core::fs::hasFlag(rights, core::fs::DescriptorFlags::Write))
+            return rights;
+        return rights | core::fs::DescriptorFlags::Read;
+    }
+
     /// A result of nothing, or @p result's error.
     [[nodiscard]] typed::HostResult<std::expected<typed::Unit, ErrorCode>> unitOf(
         core::fs::FsResult<void> const& result)
@@ -142,7 +156,7 @@ HostDescriptor::openAt(typed::HostCall call,
     // The call's context is the store's, which stays where it is: kept for the adoption after the open.
     auto context = call.context();
     auto opened = co_await descriptor->openAt(
-        policyOf(pathFlags), std::move(path), openFlagsOf(openFlags), coreDescriptorFlagsOf(flags));
+        policyOf(pathFlags), std::move(path), openFlagsOf(openFlags), childRightsOf(flags));
     if (!opened)
         co_return Result { std::unexpect, fsErrorOf(opened.error()) };
     // Ruling (Tasks 15, 17): the store runs on the event loop's thread, so the child is adopted there; a

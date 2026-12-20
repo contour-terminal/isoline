@@ -167,6 +167,46 @@ TEST_CASE("Paths.openCreateReadBack")
     CHECK(errorCaseOf(writable) == caseOf("not-permitted"));
 }
 
+TEST_CASE("Paths.openWithoutAccessModeReads")
+{
+    // `open-at` is `openat`, whose zero access mode is `O_RDONLY` (the suite's `filesystem-flags-and-type`
+    // and `filesystem-metadata-hash`): neither `read` nor `write` asked for is `read`; either asked for is
+    // kept.
+    auto world = World {};
+    world.fixture.files().model().addFile("d/f", "abc");
+    auto root = world.own(world.root());
+    auto& directory = world.host(root);
+    auto open = [&](std::string path, uint32_t open, uint32_t rights) {
+        auto made = world.drive(directory.openAt(world.call(),
+                                                 flags<types::PathFlags>(0),
+                                                 std::move(path),
+                                                 flags<types::OpenFlags>(open),
+                                                 flags<types::DescriptorFlags>(rights)));
+        REQUIRE(made.has_value());
+        return std::move(*made);
+    };
+    auto flagsOf = [&](typed::Own<types::IDescriptor> const& descriptor) {
+        auto const got = world.drive(world.host(descriptor).getFlags(world.call()));
+        REQUIRE(got.has_value());
+        return got->bits;
+    };
+    CHECK(flagsOf(open("d", 0, 0)) == types::DescriptorFlags::Read);
+    CHECK(flagsOf(open("d/f", 0, 0)) == types::DescriptorFlags::Read);
+    CHECK(flagsOf(open("d/f", 0, types::DescriptorFlags::Write)) == types::DescriptorFlags::Write);
+    CHECK(flagsOf(open("d/f", 0, types::DescriptorFlags::FileIntegritySync))
+          == (types::DescriptorFlags::Read | types::DescriptorFlags::FileIntegritySync));
+    // A directory opened to mutate alone still opens what lies beneath it.
+    auto mutating = open("d", types::OpenFlags::Directory, types::DescriptorFlags::MutateDirectory);
+    CHECK(flagsOf(mutating) == (types::DescriptorFlags::Read | types::DescriptorFlags::MutateDirectory));
+    auto const beneath =
+        world.drive(world.host(mutating).openAt(world.call(),
+                                                flags<types::PathFlags>(0),
+                                                "f",
+                                                flags<types::OpenFlags>(0),
+                                                flags<types::DescriptorFlags>(types::DescriptorFlags::Read)));
+    CHECK(beneath.has_value());
+}
+
 TEST_CASE("Paths.renameAndLinkAcrossDescriptors")
 {
     auto world = World {};
