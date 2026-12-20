@@ -173,6 +173,9 @@ inline std::vector<std::string_view> linesOf(std::string const& text)
     return lines;
 }
 
+/// No lines of a temporary text: they would view it after it is gone.
+std::vector<std::string_view> linesOf(std::string&& text) = delete;
+
 /// The index of the first line of @p lines at or after @p from that contains @p needle; none if none.
 inline std::optional<std::size_t> lineWith(std::vector<std::string_view> const& lines,
                                            std::string_view needle,
