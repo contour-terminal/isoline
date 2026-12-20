@@ -29,6 +29,7 @@ target_sources(isoline_wasi
         filesystem/HostDescriptor.cpp
         filesystem/HostDirectories.cpp
         filesystem/HostPaths.cpp
+        policy/KeyDirectoryGuard.cpp
         random/HostRandom.cpp
         ${isolineWasiGeneratedSources}
     PUBLIC FILE_SET HEADERS
@@ -43,6 +44,7 @@ target_sources(isoline_wasi
             clocks/HostClocks.hpp
             filesystem/ErrorMapping.hpp
             filesystem/HostDescriptor.hpp
+            policy/KeyDirectoryGuard.hpp
             random/HostRandom.hpp
             NativeWasiServices.hpp
             WasiContext.hpp
@@ -71,9 +73,15 @@ endif()
 if(ISOLINE_TESTING)
     # The host's unit tests, a binary of their own (label unit), over testing/WasiFixture.hpp.
     file(GLOB_RECURSE isolineWasiTestSources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*_test.cpp")
-    add_executable(isoline_wasi_test ${isolineWasiTestSources})
+    # The escape cases' swap (testing/SwapRows.hpp): Linux exchanges atomically, every other system renames.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set(isolineWasiSwapRows testing/SwapRowsLinux.cpp)
+    else()
+        set(isolineWasiSwapRows testing/SwapRowsRenames.cpp)
+    endif()
+    add_executable(isoline_wasi_test ${isolineWasiTestSources} ${isolineWasiSwapRows})
     target_link_libraries(isoline_wasi_test PRIVATE isoline::wasi isoline_file_testing isoline::component_text
-                                                    isoline::text core::net Catch2::Catch2WithMain)
+                                                    isoline::text core::net core::testing Catch2::Catch2WithMain)
     isoline_apply_target_policy(isoline_wasi_test TEST)
     add_test(NAME isoline_wasi_test COMMAND isoline_wasi_test)
     set_tests_properties(isoline_wasi_test PROPERTIES LABELS unit TIMEOUT 300)
