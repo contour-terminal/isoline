@@ -1971,6 +1971,38 @@ struct HeapRegisters
 [[nodiscard]] machine::VirtualRegister objectOffsetOf(Writer const& writer,
                                                       machine::VirtualRegister reference);
 
+/// An object's offset checked against the heap's bound (D12), as checkObject() left it: what a later access
+/// of the same object under the same heapBase reuses rather than checking again (P20b).
+struct CheckedObject
+{
+    machine::VirtualRegister offset {};   ///< The object's offset, zero-extended (objectOffsetOf()).
+    machine::VirtualRegister relative {}; ///< The offset less the active half's start, zero-extended.
+    uint64_t reach = 0;                   ///< The bytes past the object's start checked so far.
+};
+
+/// The heap offset of the object @p reference names, checked as checkedObjectOffset() checks it, with the
+/// registers a later access reuses.
+/// @param writer Where the instructions go.
+/// @param heap The heap's registers.
+/// @param reference The Ref's word.
+/// @param reach The bytes past the object's start the access reaches: a field's offset and size.
+/// @return The offset, its half-relative form and the reach checked.
+[[nodiscard]] CheckedObject checkObject(Writer const& writer,
+                                        HeapRegisters const& heap,
+                                        machine::VirtualRegister reference,
+                                        uint64_t reach);
+
+/// Checks @p object, checked before for its reach, for @p reach as well, where that reaches further: a
+/// trap (HeapCorrupted) unless its half-relative offset + @p reach <= bound.
+/// @param writer Where the instructions go.
+/// @param heap The heap's registers, those @p object was checked against.
+/// @param object The object, its reach raised to @p reach where that is further.
+/// @param reach The bytes past the object's start the access reaches.
+void extendObjectReach(Writer const& writer,
+                       HeapRegisters const& heap,
+                       CheckedObject& object,
+                       uint64_t reach);
+
 /// The heap offset of the object @p reference names, checked against the heap's bound (D12): a trap
 /// (HeapCorrupted, which valid code never meets) unless offset - start + @p reach <= bound, in unsigned
 /// arithmetic, so that an offset below the active half fails too.

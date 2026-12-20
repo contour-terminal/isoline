@@ -133,16 +133,33 @@ VirtualRegister objectOffsetOf(Writer const& writer, VirtualRegister reference)
     return offset;
 }
 
-VirtualRegister checkedObjectOffset(Writer const& writer,
-                                    HeapRegisters const& heap,
-                                    VirtualRegister reference,
-                                    uint64_t reach)
+CheckedObject checkObject(Writer const& writer,
+                          HeapRegisters const& heap,
+                          VirtualRegister reference,
+                          uint64_t reach)
 {
     Require(reach <= static_cast<uint64_t>(INT32_MAX));
     auto const offset = objectOffsetOf(writer, reference);
     auto const relative = halfRelative(writer, heap, offset);
     checkReach(writer, heap, writer.at(relative, static_cast<int64_t>(reach)));
-    return offset;
+    return CheckedObject { .offset = offset, .relative = relative, .reach = reach };
+}
+
+void extendObjectReach(Writer const& writer, HeapRegisters const& heap, CheckedObject& object, uint64_t reach)
+{
+    Require(reach <= static_cast<uint64_t>(INT32_MAX));
+    if (reach <= object.reach)
+        return;
+    checkReach(writer, heap, writer.at(object.relative, static_cast<int64_t>(reach)));
+    object.reach = reach;
+}
+
+VirtualRegister checkedObjectOffset(Writer const& writer,
+                                    HeapRegisters const& heap,
+                                    VirtualRegister reference,
+                                    uint64_t reach)
+{
+    return checkObject(writer, heap, reference, reach).offset;
 }
 
 VirtualRegister arrayLength(Writer const& writer, HeapRegisters const& heap, VirtualRegister array)

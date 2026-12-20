@@ -1522,6 +1522,7 @@ namespace
                 auto const id = BlockId { block };
                 _writer.moveTo(blockOf(id));
                 _writer.trapsStore(std::nullopt); // what a trapCountdown names ends with its block
+                _checkedAccesses.clear();
                 auto parameters = std::pmr::vector<VirtualRegister> { &_memory };
                 for (auto const parameter: _function.operands(_function.block(id).parameters))
                     parameters.push_back(registerOf(parameter));
@@ -2415,6 +2416,10 @@ namespace
         void emitAggregate(SelectionRow const& row, uint32_t index);
         void emitStubbedAggregate(RuntimeStub stub, uint64_t opcode, uint64_t a, uint64_t b, uint32_t index);
         [[nodiscard]] HeapRegisters const& heapOf(ValueId base);
+        /// The offset of the struct @p object, checked against the bound of the heap @p base loaded for @p
+        /// reach bytes (D12): once per object and heapBase in a block, a later access checking only a further
+        /// reach.
+        [[nodiscard]] VirtualRegister checkedFieldObject(ValueId base, ValueId object, uint64_t reach);
         void emitSequence(Sequence sequence, uint32_t index);
         void emitVectorSequence(VectorSequence sequence,
                                 VectorEncoding encoding,
@@ -2646,6 +2651,19 @@ namespace
         /// Per IR value, the GC heap's registers its heapBase loaded (P20b): what the accesses of that base
         /// check their objects against. A heapBase's value dominates its uses, so its registers do too.
         std::pmr::vector<std::optional<HeapRegisters>> _heaps;
+        /// One object a struct access of this block checked against a heapBase's bound (D12).
+        struct CheckedAccess
+        {
+            ValueId base;          ///< The heapBase the object was checked under.
+            ValueId object;        ///< The object's Ref.
+            CheckedObject checked; ///< Its offset and the reach checked so far.
+        };
+        /// The objects this block's struct accesses checked, so that a later access of one under the same
+        /// heapBase reuses its offset and checks only a further reach (P20b). A heapBase lives within one
+        /// stretch between safepoints (Translation::heapBase()), so an object a safepoint may have moved is
+        /// never found under it; the list is emptied at every block's start all the same, so that every
+        /// reuse is dominated by its check.
+        std::pmr::vector<CheckedAccess> _checkedAccesses;
         uint32_t _entryInstruction = 0;            ///< The Entry pseudo-instruction.
         uint64_t _handled = 0;                     ///< The work done, every phase's (poll()).
         uint64_t _nextPoll = CancellationInterval; ///< The work at which poll() next asks.
@@ -2670,6 +2688,24 @@ namespace
             emitState(row, index);
         else
             emitControl(row, index);
+    }
+
+    VirtualRegister FunctionSelection::checkedFieldObject(ValueId base, ValueId object, uint64_t reach)
+    {
+        auto const& heap = heapOf(base);
+        auto const found = std::ranges::find_if(_checkedAccesses, [&](CheckedAccess const& access) {
+            return access.base == base && access.object == object;
+        });
+        if (found == _checkedAccesses.end())
+        {
+            _checkedAccesses.push_back(
+                CheckedAccess { .base = base,
+                                .object = object,
+                                .checked = checkObject(_writer, heap, registerOf(object), reach) });
+            return _checkedAccesses.back().checked.offset;
+        }
+        extendObjectReach(_writer, heap, found->checked, reach);
+        return found->checked.offset;
     }
 
     HeapRegisters const& FunctionSelection::heapOf(ValueId base)
@@ -2732,9 +2768,8 @@ namespace
                 Require(definition.has_value());
                 auto const isElement =
                     _function.instruction(*definition).operation == Operation::CheckArrayIndex;
-                auto const offset =
-                    isElement ? objectOffsetOf(_writer, object)
-                              : checkedObjectOffset(_writer, heapOf(address), object, fieldOffset + size);
+                auto const offset = isElement ? objectOffsetOf(_writer, object)
+                                              : checkedFieldObject(address, operands[1], fieldOffset + size);
                 auto const access =
                     _writer.indexed(registerOf(address), offset, 1, static_cast<int64_t>(fieldOffset));
                 if (row.emitter.kind == EmitterKind::StoreField)
