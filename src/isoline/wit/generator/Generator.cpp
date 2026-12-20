@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/wit/generator/Generator.hpp>
 
+#include <core/Assert.hpp>
 #include <core/Utils.hpp>
 
 #include <algorithm>
@@ -362,6 +363,7 @@ namespace
                                                   [&](TypeId need) { return emitted.contains(need); });
                 });
                 // The resolver refused containment cycles, so one is always ready.
+                Require(ready != types.end());
                 order.push_back(*ready);
                 emitted.insert(*ready);
             }
@@ -674,7 +676,7 @@ namespace
         }
 
         /// What IHost returns for a constructor: the object, which the glue adopts.
-        [[nodiscard]] std::string constructedResult(FunctionId id, FunctionPieces const& pieces) const
+        [[nodiscard]] std::string constructedResult(FunctionId id) const
         {
             auto const& function = _resolve.functionAt(id);
             auto object = std::format("std::unique_ptr<{}>", resourceClass(*function.resource));
@@ -683,7 +685,6 @@ namespace
             auto const& result = _resolve.typeAt(_printer.underlying(*function.result));
             auto const error = result.payloads[1] ? typeText(*result.payloads[1], TypePosition::Result)
                                                   : WitResult<std::string> { "typed::Unit" };
-            static_cast<void>(pieces);
             return std::format("std::expected<{}, {}>", object, error.value_or("typed::Unit"));
         }
 
@@ -778,7 +779,7 @@ namespace
                         if (!pieces)
                             return std::unexpected { pieces.error() };
                         auto const result = function.kind == ast::FunctionKind::Constructor
-                                                ? constructedResult(functionId, *pieces)
+                                                ? constructedResult(functionId)
                                                 : pieces->result;
                         hostLines.push_back(std::format("/// `{}`", pieces->linkerName));
                         hostLines.push_back(virtualOf(*pieces, result));
