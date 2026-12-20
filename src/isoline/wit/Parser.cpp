@@ -8,6 +8,7 @@
 #include <expected>
 #include <limits>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -226,7 +227,7 @@ namespace
             auto token = peek(0);
             if (!token)
                 return token;
-            std::ranges::shift_left(_lookahead, 1);
+            std::ranges::move(_lookahead | std::views::drop(1), _lookahead.begin());
             --_lookaheadCount;
             return token;
         }
@@ -234,7 +235,7 @@ namespace
         /// Drops the next token, which peek() has read.
         void advance() noexcept
         {
-            std::ranges::shift_left(_lookahead, 1);
+            std::ranges::move(_lookahead | std::views::drop(1), _lookahead.begin());
             --_lookaheadCount;
         }
 
