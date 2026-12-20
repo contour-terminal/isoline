@@ -257,3 +257,13 @@ TEST_CASE("KeyDirectoryGuard.swapBetweenCheckAndOpen")
     REQUIRE(isKeyParent.has_value());
     CHECK_FALSE(*isKeyParent);
 }
+
+TEST_CASE("KeyDirectoryGuard.unlistedRelationFailsClosed")
+{
+    // A relation a later core-cpp adds, which no row lists yet: refused, as an unknown identity is.
+    for (auto const& row: policy::RelationRefusalRows)
+        CHECK(policy::verdictOf(row.relation).has_value() == !row.refusal.has_value());
+    auto const unlisted = policy::verdictOf(static_cast<fs::Relation>(0xFF));
+    REQUIRE_FALSE(unlisted.has_value());
+    CHECK(unlisted.error() == GrantRefusal::IdentityUnavailable);
+}
