@@ -38,12 +38,15 @@ using isoline::fiber::FiberMain;
 using isoline::fiber::FiberSanitizerHooks;
 using isoline::fiber::FiberStack;
 using isoline::fiber::FiberStackConfig;
+using isoline::fiber::FiberState;
 using isoline::fiber::HostFiberBackend;
 using isoline::fiber::hostFiberBackend;
 using isoline::fiber::HostFiberSanitizerHooks;
 using isoline::fiber::IFiberBackend;
 using isoline::fiber::IFiberSwitcher;
 using isoline::fiber::LastFiberBackend;
+using isoline::fiber::ResumeSignal;
+using isoline::fiber::ShadowStackToken;
 using isoline::fiber::StackPlacement;
 using isoline::fiber::SwitchEntry;
 using isoline::fiber::SwitchFrame;
@@ -221,6 +224,113 @@ TEST_CASE("FiberBackend.ucontextIsPreparedWithoutAShadowStack")
     REQUIRE_FALSE(fiber.has_value());
     CHECK(fiber.error() == FiberError::SystemRefused);
     CHECK(backend.preparations() == 1);
+}
+
+TEST_CASE("FiberBackend.createRenewsOnlyASpentShadowStack")
+{
+    auto memory = SystemVirtualMemory {};
+    auto backend = UnpreparedBackend<FiberBackend::Switch> {};
+
+    SECTION("spent: renewed before the backend prepares the fiber")
+    {
+        auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Enforced };
+        auto allocator = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
+        auto stack = allocator.allocate(FiberStackConfig { .usableBytes = 65'536 });
+        REQUIRE(stack.has_value());
+        stack->markShadowStackEntered();
+        CHECK(Fiber::create(backend, std::move(*stack), {}).error() == FiberError::SystemRefused);
+        CHECK(shadow.mapped().size() == 2);
+        CHECK(backend.preparations() == 1);
+    }
+
+    SECTION("fresh: kept, as a never started fiber's is")
+    {
+        auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Enforced };
+        auto allocator = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
+        auto stack = allocator.allocate(FiberStackConfig { .usableBytes = 65'536 });
+        REQUIRE(stack.has_value());
+        CHECK(Fiber::create(backend, std::move(*stack), {}).error() == FiberError::SystemRefused);
+        CHECK(shadow.mapped().size() == 1);
+        CHECK(backend.preparations() == 1);
+    }
+
+    SECTION("with a backend owned as one")
+    {
+        auto const owned =
+            std::unique_ptr<IFiberBackend> { std::make_unique<UnpreparedBackend<FiberBackend::Switch>>() };
+        auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Off };
+        auto allocator = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
+        auto stack = allocator.allocate(FiberStackConfig { .usableBytes = 65'536 });
+        REQUIRE(stack.has_value());
+        CHECK(Fiber::create(*owned, std::move(*stack), {}).error() == FiberError::SystemRefused);
+        CHECK(shadow.calls().empty());
+    }
+
+    SECTION("a refused renewal refuses the fiber")
+    {
+        auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Enforced, 2 };
+        auto allocator = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
+        auto stack = allocator.allocate(FiberStackConfig { .usableBytes = 65'536 });
+        REQUIRE(stack.has_value());
+        stack->markShadowStackEntered();
+        auto const fiber = Fiber::create(backend, std::move(*stack), {});
+        REQUIRE_FALSE(fiber.has_value());
+        CHECK(fiber.error() == FiberError::ShadowStackUnavailable);
+        CHECK(backend.preparations() == 0);
+    }
+}
+
+TEST_CASE("FiberBackend.switchPreparesAStackWithAShadowStack")
+{
+    // The switcher takes the token's place from the region; it is never run, as the region is made up.
+    if (std::ranges::count(compiledFiberBackends(), FiberBackend::Switch) == 0)
+        SKIP("this build has no switch backend");
+    auto memory = SystemVirtualMemory {};
+    auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Enforced };
+    auto allocator = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
+    auto stack = allocator.allocate(FiberStackConfig { .usableBytes = 65'536 });
+    REQUIRE(stack.has_value());
+    auto const region = *stack->shadowStack();
+    CHECK(isoline::fiber::initialShadowStackPointer(region, Architecture::X64) == region.top());
+    CHECK(isoline::fiber::initialShadowStackPointer(region, Architecture::Arm64) == region.top() - 8);
+    auto const switcher = backendOf(FiberBackend::Switch).prepare(*stack, &unrunMain, nullptr);
+    REQUIRE(switcher.has_value());
+    CHECK_FALSE((*switcher)->runsTheCaller());
+}
+
+TEST_CASE("FiberBackend.retireTellsARunStackFromAFreshOne")
+{
+    // Only a fiber that ran spent its stack's token: an unstarted one's is kept, so that its stack's next
+    // fiber maps no shadow stack anew. The regions are made up, which the switch touches only where the
+    // process runs on a shadow stack.
+    if (std::ranges::count(compiledFiberBackends(), FiberBackend::Switch) == 0)
+        SKIP("this build has no switch backend");
+    if (isoline::platform::makeSystemShadowStackStatus()->enforcement() == ShadowStackEnforcement::Enforced)
+        SKIP("this process runs on a shadow stack, which a made-up region cannot stand in for");
+    auto& backend = backendOf(FiberBackend::Switch);
+    auto memory = SystemVirtualMemory {};
+    auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Enforced };
+    auto allocator = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
+    auto allocated = allocator.allocate(FiberStackConfig { .usableBytes = 65'536 });
+    REQUIRE(allocated.has_value());
+
+    auto unstarted = Fiber::create(backend, std::move(*allocated), [](Fiber&) {});
+    REQUIRE(unstarted.has_value());
+    auto fresh = Fiber::retire(std::move(*unstarted));
+    CHECK(fresh.shadowStackToken() == ShadowStackToken::Fresh);
+
+    auto runs = 0;
+    auto run = Fiber::create(backend, std::move(fresh), [&runs](Fiber&) { ++runs; });
+    REQUIRE(run.has_value());
+    CHECK(shadow.mapped().size() == 1);
+    CHECK((*run)->resume(ResumeSignal::Continue) == FiberState::Finished);
+    CHECK(runs == 1);
+    auto spent = Fiber::retire(std::move(*run));
+    CHECK(spent.shadowStackToken() == ShadowStackToken::Spent);
+
+    auto const next = Fiber::create(backend, std::move(spent), [](Fiber&) {});
+    REQUIRE(next.has_value());
+    CHECK(shadow.mapped().size() == 2);
 }
 
 TEST_CASE("FiberBackend.ucontextPrepareRefusesAStackWithAShadowStack")

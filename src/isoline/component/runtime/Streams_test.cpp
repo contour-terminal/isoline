@@ -1228,6 +1228,74 @@ TEST_CASE("Streams.chunkedGenericCopyPollsAsItGoes")
           == TrapCode::Interrupted);
 }
 
+TEST_CASE("Streams.byteCopyPollsAsItGoes")
+{
+    // As the generic path, the byte copy of a run longer than a poll's granule ends Interrupted.
+    constexpr auto Count = uint64_t { 100'000 };
+    auto harness = Harness { memoryComponent(4) };
+    auto& store = *harness.store;
+    auto const invocation = store.coreStore().openInvocation();
+    auto const instance = harness.instance();
+    auto const& grow = liftedExport(store, instance, "grow");
+    auto const u8 =
+        ElementType { .arena = grow.side.arena, .element = grow.side.arena->primitive(ValueKind::U8) };
+    auto table = EndTable { *store.liveBytes() };
+    auto pair = newPair(table, WaitableKind::ReadableStream, u8, instance, instance);
+    REQUIRE(copyOf(pair.writer,
+                   guestBuffer(store, instance, grow, u8, CopyDirection::Write, 0, Count),
+                   CopyDirection::Write)
+                .has_value());
+    store.coreStore().interrupter()->interrupt();
+    CHECK(trapCodeIn(copyOf(pair.reader,
+                            guestBuffer(store, instance, grow, u8, CopyDirection::Read, 131'072, Count),
+                            CopyDirection::Read))
+          == TrapCode::Interrupted);
+}
+
+TEST_CASE("Streams.hostReadWithoutRoomTraps")
+{
+    // A host's read of a guest's elements lifts them, charged to the store's live bytes.
+    auto harness = Harness { memoryComponent() };
+    auto& store = *harness.store;
+    auto const instance = harness.instance();
+    auto const& grow = liftedExport(store, instance, "grow");
+    auto const u32 =
+        ElementType { .arena = grow.side.arena, .element = grow.side.arena->primitive(ValueKind::U32) };
+    auto table = EndTable { *store.liveBytes() };
+    auto pair = newPair(table, WaitableKind::ReadableStream, u32, instance, instance);
+    REQUIRE(copyOf(pair.writer,
+                   guestBuffer(store, instance, grow, u32, CopyDirection::Write, 0, 64),
+                   CopyDirection::Write)
+                .has_value());
+    auto out = std::vector<uint32_t> {};
+    auto& budget = *store.liveBytes();
+    auto const taken = budget.available() - 64;
+    auto receiving = EndsFixture::receiving(64, out);
+    REQUIRE(budget.charge(taken).has_value());
+    auto const copied = copyOf(pair.reader, std::move(receiving), CopyDirection::Read);
+    budget.release(taken);
+    CHECK(trapCodeIn(copied) == TrapCode::LiveValueBytes);
+    CHECK(out.empty());
+}
+
+TEST_CASE("Streams.buffersOfNoPayloadCarryOnlyACount")
+{
+    auto harness = Harness { memoryComponent() };
+    auto& store = *harness.store;
+    auto const instance = harness.instance();
+    auto const& grow = liftedExport(store, instance, "grow");
+    auto const none = ElementType { .arena = grow.side.arena, .element = std::nullopt };
+    auto const buffer = guestBuffer(store, instance, grow, none, CopyDirection::Write, 0, 5);
+    CHECK(buffer->directBytes().empty());
+    auto* const readable = dynamic_cast<IReadableBuffer*>(buffer.get());
+    REQUIRE(readable != nullptr);
+    auto const read = readable->read(3);
+    REQUIRE(read.has_value());
+    CHECK(read->rootCount() == 0);
+    CHECK(buffer->progress() == 3);
+    CHECK(buffer->remain() == 2);
+}
+
 TEST_CASE("Streams.zeroLengthCopiesGiveWay")
 {
     // definitions.py's End.copy: a zero-length copy pending on the other side is a readiness probe; a copy

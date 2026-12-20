@@ -462,8 +462,10 @@ std::expected<uint32_t, Trap> threadNewIndirect(ComponentStore& store,
         if (function.error() == isoline::api::FunctionRefError::Null)
             return std::unexpected { canonical::fromCore(isoline::api::Trap {
                 isoline::api::TrapCode::UninitializedElement, static_cast<int64_t>(element) }) };
+        // uncovered-begin(defence)
         return std::unexpected { canonical::fromCore(
-            isoline::api::Trap { isoline::api::TrapCode::IndirectCallTypeMismatch }) }; // uncovered(defence)
+            isoline::api::Trap { isoline::api::TrapCode::IndirectCallTypeMismatch }) };
+        // uncovered-end(defence)
     }
     if (function->type() != *binding.startType)
         return std::unexpected { canonical::fromCore(
@@ -552,8 +554,10 @@ ISOLINE_FIBER_SWITCH_SITE std::expected<uint32_t, Trap> threadSwitch(IBuiltinHos
             case Switch::SuspendThenPromote: return thread.suspendThenPromote(**target, Cancellable::No);
             case Switch::YieldThenPromote: return thread.yieldThenPromote(**target, Cancellable::No);
         }
+        // uncovered-begin(exhaustive-switch)
         std::unreachable();
     }();
+    // uncovered-end(exhaustive-switch)
     // A built-in's wait is never cancellable, so it only ever resumes.
     return switched.transform([](WaitOutcome) { return uint32_t { 0 }; });
 }

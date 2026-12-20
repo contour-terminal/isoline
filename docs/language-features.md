@@ -702,6 +702,7 @@ and one that deletes a registered table's row, which must fail.
 - `object/Structure.cpp`: `LandingPadEntries`, indexed by compiler::machine::Architecture; the instruction a landing pad starts with, which only the structure checks read
 - `object/Structure.cpp`: `CountdownRows`, indexed by compiler::machine::FaultSiteLocationKind; where the fault handler may read a step countdown, which only the structure checks ask
 - `cli/FileAccess.cpp`: `OpenErrors`, keyed by core::fs::FsErrorCode, a subset; what opening an input failed with, read by SystemFileAccess::read alone
+- `component/runtime/ComponentPlan.cpp`: `StoredImmediates`, keyed by Immediate, a subset: the immediates a decoded built-in stores, read only by the file's isStoredImmediate()
 - `component/runtime/Forwarding.cpp`: `SortsOfKinds`, the two core kinds a forwarded import follows (its function, its table), read only by the file's followed()
 - `reference/Aggregates.cpp`: `AggregateTable`, one row per GC instruction, a subset of Opcode keyed by opcode; its rows hold the reference interpreter's own executions, which only the file's executeAggregate() reads
 - `runtime/Forwarders.cpp`: `TableWrites`, the table instructions that change a table and where they name it, read only by the file's writtenTable()

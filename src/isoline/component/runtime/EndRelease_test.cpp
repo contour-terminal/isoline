@@ -10,6 +10,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <string_view>
 #include <tuple>
 #include <utility>
@@ -519,6 +520,234 @@ class IdleEndpoint final: public isoline::component::runtime::IHostEndpoint
 };
 
 } // namespace
+
+namespace
+{
+
+/// A host's side whose answers a test scripts.
+class ScriptedEndpoint final: public isoline::component::runtime::IHostEndpoint
+{
+  public:
+    using Answer = std::expected<isoline::component::runtime::HostProgress, isoline::api::HostFailure>;
+
+    explicit ScriptedEndpoint(std::function<Answer()> answer): _answer { std::move(answer) } {}
+
+    [[nodiscard]] Answer serve(IElementBuffer&,
+                               isoline::component::runtime::HostFinish,
+                               isoline::component::runtime::CompletionHandle const& record) noexcept override
+    {
+        ++serves;
+        wake = record;
+        return _answer();
+    }
+
+    [[nodiscard]] bool accepts(isoline::component::types::TypeArena const&,
+                               std::optional<isoline::component::types::TypeId>) const noexcept override
+    {
+        return true;
+    }
+
+    int serves = 0;                                                    ///< How often it was asked.
+    std::optional<isoline::component::runtime::CompletionHandle> wake; ///< What wakes it, once asked.
+
+  private:
+    std::function<Answer()> _answer;
+};
+
+/// A reader's buffer of one element nothing is ever written to.
+class EmptyBuffer final: public isoline::component::runtime::IWritableBuffer
+{
+  public:
+    [[nodiscard]] uint32_t remain() const noexcept override { return 1; }
+    [[nodiscard]] uint32_t progress() const noexcept override { return 0; }
+    [[nodiscard]] std::expected<void, isoline::component::canonical::Trap> write(
+        isoline::component::canonical::Values const&, uint32_t) override
+    {
+        return {};
+    }
+};
+
+/// A guest's readable end whose writer @p endpoint is, held by the root.
+[[nodiscard]] isoline::component::runtime::End& readerOfHost(EndsRig& rig,
+                                                             std::shared_ptr<ScriptedEndpoint> endpoint)
+{
+    auto& ends = rig.store.ends();
+    auto const type = rig.elementOf("site", 0);
+    auto const made = ends.newPair(WaitableKind::ReadableStream, type, rig.root);
+    REQUIRE(made.has_value());
+    ends.find(made->second)->release();
+    REQUIRE(ends.attachHost(made->second, std::move(endpoint), rig.store.completions()).has_value());
+    auto& reader = *ends.find(made->first);
+    reader.rekey(rig.root, rig.hold(WaitableEntry { .kind = reader.kind(), .waitable = &reader }), type);
+    return reader;
+}
+
+/// @p reader's asynchronous read of one element.
+[[nodiscard]] std::expected<void, isoline::component::canonical::Trap> readOne(
+    isoline::component::runtime::End& reader)
+{
+    return reader.copy(
+        isoline::component::binary::Asyncness::Async, isoline::component::runtime::CopyDirection::Read, [] {
+            return std::expected<std::unique_ptr<IElementBuffer>, isoline::component::canonical::Trap> {
+                std::make_unique<EmptyBuffer>()
+            };
+        });
+}
+
+} // namespace
+
+TEST_CASE("Streams.hostAnswersNobodyAskedForTrap")
+{
+    // A host that reports a cancellation nobody asked for, or a copy completed with nothing moved, fails the
+    // guest's copy, at once or when a wake asks it again.
+    using isoline::component::runtime::HostProgress;
+    auto const answer = GENERATE(HostProgress::Cancelled, HostProgress::Completed);
+    auto rig = EndsRig {};
+
+    SECTION("at once")
+    {
+        auto const endpoint = std::make_shared<ScriptedEndpoint>([answer] { return answer; });
+        auto const read = readOne(readerOfHost(rig, endpoint));
+        REQUIRE_FALSE(read.has_value());
+        CHECK(read.error().code == TrapCode::HostEndFailed);
+        CHECK(endpoint->serves == 1);
+    }
+
+    SECTION("after a wake")
+    {
+        auto next = HostProgress::Pending;
+        auto const endpoint = std::make_shared<ScriptedEndpoint>([&next] { return next; });
+        REQUIRE(readOne(readerOfHost(rig, endpoint)).has_value());
+        REQUIRE(endpoint->wake.has_value());
+        next = answer;
+        endpoint->wake->post();
+        auto const invocation = rig.store.coreStore().openInvocation();
+        auto const drained = rig.store.completions().drain(rig.store);
+        REQUIRE_FALSE(drained.has_value());
+        CHECK(isoline::component::runtime::testing::trapCodeOf(drained.error()) == TrapCode::HostEndFailed);
+        CHECK(endpoint->serves == 2);
+    }
+}
+
+TEST_CASE("Streams.aStoreReleasedUnderAServeEndsIt")
+{
+    // The host's answer may come after a lockdown's release freed both ends: the serve touches neither.
+    auto rig = EndsRig {};
+    auto const endpoint = std::make_shared<ScriptedEndpoint>([&rig]() -> ScriptedEndpoint::Answer {
+        rig.store.lockDown();
+        rig.store.unwindIfLockedDown();
+        return isoline::component::runtime::HostProgress::Completed;
+    });
+    CHECK(readOne(readerOfHost(rig, endpoint)).has_value());
+    CHECK(rig.store.ends().live() == 0);
+}
+
+TEST_CASE("Streams.wakesOfAnEndWithoutAHostDoNothing")
+{
+    auto rig = EndsRig {};
+    auto const ends = rig.pairOf(WaitableKind::ReadableStream, rig.elementOf("site", 0));
+    CHECK(ends.reader->wakeHost().has_value());
+    // Nor does one of an end that is gone.
+    auto const gone = ends.readerRef;
+    ends.reader->dropUnchecked();
+    CHECK(isoline::component::runtime::makeHostWake(gone)->complete(rig.store).has_value());
+}
+
+TEST_CASE("Streams.forwardServesAPendingReadFromTheHost")
+{
+    // A host's stream forwarded into one whose reader waits already: the host is asked for that read.
+    using isoline::component::runtime::HostProgress;
+    auto rig = EndsRig {};
+    auto const endpoint = std::make_shared<ScriptedEndpoint>([] { return HostProgress::Pending; });
+    auto& source = readerOfHost(rig, endpoint);
+    auto const waiting = rig.pairOf(WaitableKind::ReadableStream, rig.elementOf("site", 0));
+    REQUIRE(readOne(*waiting.reader).has_value());
+    CHECK(endpoint->serves == 0);
+    REQUIRE(End::forward(source, *waiting.writer).has_value());
+    CHECK(endpoint->serves == 1);
+    CHECK(waiting.reader->otherHostPeer() != nullptr);
+}
+
+TEST_CASE("Streams.forwardOfTwoHostsIsRefused")
+{
+    // End::forward() itself refuses two hosts, and leaves all four ends as they were.
+    auto rig = EndsRig {};
+    auto const idle = [] {
+        return isoline::component::runtime::HostProgress::Pending;
+    };
+    auto& source = readerOfHost(rig, std::make_shared<ScriptedEndpoint>(idle));
+    auto const type = rig.elementOf("site", 0);
+    auto const made = rig.store.ends().newPair(WaitableKind::ReadableStream, type, rig.root);
+    REQUIRE(made.has_value());
+    rig.store.ends().find(made->first)->release();
+    REQUIRE(rig.store.ends().attachHost(
+        made->first, std::make_shared<ScriptedEndpoint>(idle), rig.store.completions()));
+    auto const live = rig.store.ends().live();
+    auto const forwarded = End::forward(source, *rig.store.ends().find(made->second));
+    REQUIRE_FALSE(forwarded.has_value());
+    CHECK(forwarded.error().code == TrapCode::ForwardHostToHost);
+    CHECK(rig.store.ends().live() == live);
+}
+
+TEST_CASE("Streams.anEndRolledBackIsTheHostsAgain")
+{
+    // A lowering gives a guest an end the host holds, and rolls back: the host's hold counts again.
+    auto rig = EndsRig {};
+    auto const type = rig.elementOf("site", 0);
+    auto const ends = rig.pairOf(WaitableKind::ReadableStream, type);
+    ends.reader->release();
+    auto const before = rig.store.ends().hostHeld();
+    ends.reader->holdForHost(7);
+    CHECK(rig.store.ends().hostHeld() == before + 1);
+    ends.reader->rekey(rig.root, 1, type);
+    CHECK(rig.store.ends().hostHeld() == before);
+    ends.reader->release();
+    CHECK(rig.store.ends().hostHeld() == before + 1);
+    CHECK(ends.reader->hostHold() == 7U);
+}
+
+TEST_CASE("Streams.streamNewWithoutRoomMakesNothing")
+{
+    // Whichever of the pair and its two handles the budget has no room for, the built-in traps.
+    auto rig = EndsRig {};
+    auto& store = rig.store;
+    auto const type = rig.elementOf("site", 0);
+    auto& budget = *store.liveBytes();
+    auto refusals = 0;
+    for (auto const room: std::views::iota(uint64_t { 0 }, uint64_t { 4096 }))
+    {
+        auto const taken = budget.available() - std::min(budget.available(), room);
+        REQUIRE(budget.charge(taken).has_value());
+        auto const made =
+            isoline::component::runtime::streamNew(store, rig.root, WaitableKind::ReadableStream, type);
+        budget.release(taken);
+        if (made)
+            break;
+        ++refusals;
+        CHECK((made.error().code == TrapCode::LiveValueBytes || made.error().code == TrapCode::Handles));
+    }
+    CHECK(refusals > 1);
+}
+
+TEST_CASE("Streams.streamNewWithoutHandlesTraps")
+{
+    auto options = asyncOptions(isoline::api::ExecutionEngine::Reference);
+    options.limits.maxHandles = 64;
+    auto rig = EndsRig { options };
+    auto& store = rig.store;
+    auto const type = rig.elementOf("site", 0);
+    // Each pair takes two handles of the root's table: the cap ends them.
+    auto refused = std::optional<TrapCode> {};
+    for ([[maybe_unused]] auto const pair: std::views::iota(0, 64))
+        if (auto const made =
+                isoline::component::runtime::streamNew(store, rig.root, WaitableKind::ReadableStream, type);
+            !made)
+        {
+            refused = made.error().code;
+            break;
+        }
+    CHECK(refused == TrapCode::Handles);
+}
 
 TEST_CASE("Streams.refusedForwardKeepsItsHandles")
 {

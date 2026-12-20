@@ -237,6 +237,22 @@ TEST_CASE("Strings.overLongTraps")
     CHECK(side.budget().live() == 0);
 }
 
+TEST_CASE("Strings.checkedLengthIsCapped")
+{
+    // checkString(), the typed route's check, caps the length before it looks at the memory, as the lift
+    // does.
+    auto memory = ZeroGuestMemory { uint64_t { 1 } << 30U, 0 };
+    auto side = Side {};
+    auto context = side.contextOver(memory, StringEncoding::Utf8);
+    auto const trap = trapIn(isoline::component::canonical::checkString(
+        context, 0, static_cast<uint32_t>(MaxStringByteLength) + 1));
+    CHECK(trap.code == TrapCode::OutOfBounds);
+    CHECK(memory.readBytes() == 0);
+    auto const most =
+        isoline::component::canonical::checkString(context, 0, static_cast<uint32_t>(MaxStringByteLength));
+    CHECK(most == uint64_t { MaxStringByteLength });
+}
+
 TEST_CASE("Strings.bounds")
 {
     // test/values/strings.wast: an empty string may sit at the memory's end, not past it; a string one

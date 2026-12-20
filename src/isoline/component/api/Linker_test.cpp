@@ -581,6 +581,8 @@ TEST_CASE("Linker.definitionsAreChecked")
     CHECK(refusedWith(define(std::string { "\xff\xfe" })) == LinkerErrorCode::InvalidPath);
     CHECK(refusedWith(linker.defineFunction("n", functionSpec({}, u32), nullptr))
           == LinkerErrorCode::NullDefinition);
+    CHECK(refusedWith(linker.defineAsyncFunction("n", functionSpec({}, u32), nullptr))
+          == LinkerErrorCode::NullDefinition);
     CHECK(refusedWith(linker.defineFunction(
               "p", FunctionTypeSpec { .params = { { "Bad", u32 } }, .result = u32 }, constantFunction(1)))
           == LinkerErrorCode::InvalidParameterName);

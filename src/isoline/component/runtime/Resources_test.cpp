@@ -785,6 +785,17 @@ TEST_CASE("Handles.borrowIntoImplementorOfAWideRep")
     CHECK(resources.tasks().find(taskScope.id())->borrowCount == 0);
 }
 
+TEST_CASE("Resources.hostRepresentationsAreI32")
+{
+    using isoline::component::binary::CoreValueKind;
+    using isoline::component::runtime::representationOf;
+    using isoline::component::runtime::ResourceImplementor;
+    CHECK(representationOf(ResourceImplementor { hostImplementor("r", nullptr) }) == CoreValueKind::I32);
+    CHECK(representationOf(
+              ResourceImplementor { GuestImplementor { .componentInstance = 0, .rep = CoreValueKind::I64 } })
+          == CoreValueKind::I64);
+}
+
 TEST_CASE("Resources.repI64RoundTrip")
 {
     // A `(rep i64)` resource (🐘): resource.new takes an i64 and resource.rep returns it, all 64 bits of it.

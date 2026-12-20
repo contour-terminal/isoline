@@ -40,7 +40,7 @@ std::expected<FiberStack, FiberError> SystemFiberStackAllocator::allocate(FiberS
             // call rounds its reservation up to the allocation granularity (64 KiB on Windows).
             return FiberStack::systemPlaced(config.usableBytes);
     }
-    return std::unexpected { FiberError::Unsupported };
+    return std::unexpected { FiberError::Unsupported }; // uncovered(exhaustive-switch)
 }
 
 std::expected<FiberStack, FiberError> SystemFiberStackAllocator::reserve(uint64_t usableBytes)
