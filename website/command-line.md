@@ -76,10 +76,13 @@ In scripts, the exit status tells you what happened:
 | Status | Meaning |
 |---|---|
 | 0 | it worked |
-| 3 | the guest trapped |
+| 134 | the guest trapped, on every OS |
 | 125 | Isoline couldn't do what you asked: a wrong option, say, or a file it can't read |
 | 126 | the file was found, but it can't be run or converted |
 | 127 | there is no such file |
+
+A WASI component's own exit status passes through as it is, even one of 125 to 127, so for a component these
+numbers are a hint, not proof: the [reference](https://github.com/contour-terminal/isoline/blob/master/docs/cli.md#exit-status) has the details.
 
 ## Find every option
 
