@@ -1554,7 +1554,7 @@ namespace
                                         { type },
                                         type);
                     return;
-                }
+                } // uncovered(case-return-brace)
                 case Opcode::ArrayNew:
                     lowerAllocationOver(operation,
                                         2,
@@ -1694,11 +1694,11 @@ namespace
                     push(Entry { .type = type });
                     return;
                 }
-                default: break;
+                default: break; // uncovered(aggregate-without-case)
             }
             // Every row of AggregateOperationTable has a case above.
             core::unreachable(); // uncovered(aggregate-without-case)
-        }
+        } // uncovered(aggregate-without-case)
 
         /// Lowers an allocation that keeps its @p operands operands, @p slots slots, on the stack across it:
         /// struct.new's fields, array.new's value and length, array.new_fixed's values. They are homed from

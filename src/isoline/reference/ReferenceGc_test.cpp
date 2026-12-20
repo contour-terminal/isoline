@@ -410,7 +410,7 @@ TEST_CASE("ReferenceGc.arrayFillPollsPerGranule")
                            localGet(0),
                            gc(0x10, { 0x00 }) }));
     // Functions 3 and 4: array.copy of n elements up by 2 and down by 2, within an array of n + 2.
-    for (auto const [destination, source]: { std::pair { 2, 0 }, std::pair { 0, 2 } })
+    for (auto const& [destination, source]: { std::pair { 2, 0 }, std::pair { 0, 2 } })
         module.function(2,
                         { arrayLocal },
                         code({ localGet(0),

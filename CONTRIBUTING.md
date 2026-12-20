@@ -84,7 +84,7 @@ Everything needed to take a task lives on GitHub and in this repository; nothing
    list.
 
 Setting up a machine: CMake 3.25 or newer, Ninja, and a C++23 compiler. CI builds with Clang 22 and GCC 14;
-README.md's [Building](README.md#building) has the full requirements. The presets in
+[docs/building.md](docs/building.md) has the full requirements. The presets in
 [CMakePresets.json](CMakePresets.json) are the only build configurations, so there is nothing else to set.
 [scripts/tools.lock](scripts/tools.lock) is where every pinned external tool lives: its version, its download
 URL and checksum, and the flags pinned for it (such as `wasmtime.flags.*`, the Wasmtime command-line flags a

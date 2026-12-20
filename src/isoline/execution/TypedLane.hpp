@@ -87,7 +87,9 @@ class TypedLane
     TypedLane& operator=(TypedLane&&) = delete;
     ~TypedLane() = default;
 
-    /// Whether a call from @p stack may take the lane now. Reads alone.
+    /// Whether a call from @p stack may take the lane now. Reads alone. A lead in the store's root sources
+    /// is a typed call in progress (begin() links it with the invocation depth set, end() unlinks it), so
+    /// the depth's check covers it and only the registrations made by construction are read.
     /// @param stack The caller's stack pointer (stackPointerNow()).
     /// @return Whether it may.
     [[nodiscard]] ISOLINE_ALWAYS_INLINE bool admits(std::uintptr_t stack) const noexcept
@@ -98,7 +100,7 @@ class TypedLane
                && store._callableGeneration == _generation
                && std::bit_cast<uint16_t>(store._frameAdmission) == 0 && store._context == &context
                && context._invocationDepth == 0 && !context._heldDepth.has_value()
-               && !store.isStepBudgetHeld() && *_invocations == 0 && store._rootSources.empty();
+               && !store.isStepBudgetHeld() && *_invocations == 0 && store._rootSources.emptyButForTheLead();
     }
 
     /// Begins a call from @p stack that admits() let through: the budget lent, the floor set, the invocation

@@ -293,7 +293,8 @@ DifferentialSelection selectionFor(FuzzRowOptions const& options, EngineSet engi
     auto selection = DifferentialSelection { .lanes = options.lanes,
                                              .engines = engines,
                                              .modes = featureSetRow(options.features).modes,
-                                             .participants = {} };
+                                             .participants = {},
+                                             .collector = options.collector };
     auto const stressed = options.collector == differential::ParticipantCollector::Stress;
     if (options.participants.empty())
     {

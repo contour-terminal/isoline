@@ -194,6 +194,8 @@ class ExceptionArena final: public IExceptionSpace
         return RootWalk::Continue;
     }
 
+    [[nodiscard]] std::size_t slotCount() const noexcept override { return ArenaSlots; }
+
     void reclaimUnreached() noexcept override
     {
         for (auto const& [address, payload]: payloads)

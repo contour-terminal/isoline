@@ -1591,7 +1591,8 @@ template <OperationId Id>
         waitOnStore,
         base,
         AtomicWaitRequest { .memory = memory.shared().get(),
-                            .address = runtime::maskedAtomicAddress(*effective, view, width),
+                            .effective = *effective,
+                            .checkedLength = view.length,
                             .expected = runtime::ExpectedValue { .value = fp[base + 1],
                                                                  .widthBytes = static_cast<uint8_t>(width) },
                             .timeoutNanoseconds = static_cast<int64_t>(fp[base + 2]) });

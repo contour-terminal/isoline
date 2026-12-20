@@ -223,6 +223,24 @@ class NamedSource final: public IRootSource
     std::vector<std::string>* _log;
 };
 
+/// A source whose cells lie in the bytes it was given: what an interpreter frame answers for its slots.
+class CellHolder final: public IRootSource
+{
+  public:
+    explicit CellHolder(std::span<std::byte const> cells) noexcept: _cells { cells } {}
+
+    [[nodiscard]] RootWalk visitRoots(RootVisitor& visitor) override { return visitor.visitOpaque(1); }
+
+    [[nodiscard]] bool holdsCellIn(std::span<std::byte const> bytes) const noexcept override
+    {
+        return !_cells.empty() && _cells.data() >= bytes.data()
+               && _cells.data() + _cells.size() <= bytes.data() + bytes.size();
+    }
+
+  private:
+    std::span<std::byte const> _cells;
+};
+
 } // namespace
 
 TEST_CASE("Roots.everyEncodingRoundTrips")
@@ -405,16 +423,19 @@ TEST_CASE("Roots.leadIsVisitedBeforeTheRegistrationsMadeWhileItIsLinked")
 
     auto leadRegistration = RootSourceRegistration { list, lead, RootSourceRegistration::Detached {} };
     CHECK(list.empty());
+    CHECK(list.emptyButForTheLead());
     CHECK(visitAll() == 0);
 
     list.linkAlone(leadRegistration);
     CHECK_FALSE(list.empty());
+    CHECK(list.emptyButForTheLead()); // the lead alone: what the typed lane's admission reads
     CHECK(list.size() == 1);
     CHECK(visitAll() == 1);
     CHECK(log == std::vector<std::string> { "lead" });
     {
         auto const nestedRegistration = RootSourceRegistration { list, nested };
         CHECK(list.size() == 2);
+        CHECK_FALSE(list.emptyButForTheLead());
         CHECK(visitAll() == 2);
         CHECK(log == std::vector<std::string> { "lead", "nested" });
     }
@@ -422,6 +443,7 @@ TEST_CASE("Roots.leadIsVisitedBeforeTheRegistrationsMadeWhileItIsLinked")
 
     list.unlinkAlone(leadRegistration);
     CHECK(list.empty());
+    CHECK(list.emptyButForTheLead());
     CHECK(visitAll() == 0);
     CHECK(log.empty());
 }
@@ -615,4 +637,79 @@ TEST_CASE("Contract.Roots.listOutlivesItsRegistrations", "[.contract]")
     registration.emplace(*list, source);
     list.reset();
     FAIL("SURVIVED: a root source list destroyed under a live registration");
+}
+
+TEST_CASE("Roots.leadStopsTheWalkAndAnswersForItsCells")
+{
+    // The typed lane's lead registration is a source like any other: its Stop ends the list's walk before
+    // the registrations after it, and the list holds a cell within some bytes once the lead or a later
+    // registration does. A source that says nothing of its cells holds none.
+    auto collecting = CollectingHeap {};
+    auto poll = ScriptedPoll { 1 };
+    auto pacer = CollectionPacer { poll };
+    auto tracer = RecordingTracer { collecting.to };
+    auto visitor = RootVisitor { collecting.heap, tracer, pacer };
+    auto values = std::vector<Value>(CollectionPollItems + 10, Value { structAt(collecting.from) });
+    auto span = ValueSpanRoots { values };
+    auto log = std::vector<std::string> {};
+    auto later = NamedSource { "later", log };
+    auto list = RootSourceList {};
+    auto lead = RootSourceRegistration { list, span, RootSourceRegistration::Detached {} };
+    list.linkAlone(lead);
+    {
+        auto const registration = RootSourceRegistration { list, later };
+        CHECK(list.visitRoots(visitor) == RootWalk::Stop);
+        CHECK(log.empty());
+    }
+    list.unlinkAlone(lead);
+
+    auto const bytes = std::array<std::byte, 8> {};
+    CHECK_FALSE(later.holdsCellIn(bytes));
+    auto holding = CellHolder { bytes };
+    auto other = CellHolder { std::span<std::byte const> {} };
+    auto byLead = RootSourceRegistration { list, holding, RootSourceRegistration::Detached {} };
+    list.linkAlone(byLead);
+    CHECK(list.holdsCellIn(bytes));
+    CHECK(list.holdsAlone(byLead));
+    list.unlinkAlone(byLead);
+    auto byOther = RootSourceRegistration { list, other, RootSourceRegistration::Detached {} };
+    list.linkAlone(byOther);
+    CHECK_FALSE(list.holdsCellIn(bytes));
+    CHECK_FALSE(list.holdsAlone(byLead));
+    {
+        auto const after = RootSourceRegistration { list, later };
+        CHECK_FALSE(list.holdsAlone(byOther));
+    }
+    list.unlinkAlone(byOther);
+    {
+        auto const only = RootSourceRegistration { list, later };
+        CHECK_FALSE(list.empty());
+    }
+    {
+        auto const first = RootSourceRegistration { list, other };
+        auto const second = RootSourceRegistration { list, holding };
+        CHECK(list.holdsCellIn(bytes));
+    }
+    {
+        auto const only = RootSourceRegistration { list, other };
+        CHECK_FALSE(list.holdsCellIn(bytes));
+    }
+}
+
+TEST_CASE("Roots.valueSpanHoldsTheCellsItSpans")
+{
+    // A span of values holds a cell within some bytes when the two overlap, as addresses: not bytes wholly
+    // before or after it; an empty span, or no bytes, never does.
+    auto values = std::vector<Value>(8, Value { isoline::runtime::I32 {} });
+    auto const middle = std::span { values }.subspan(2, 4);
+    auto const span = ValueSpanRoots { middle };
+    auto const all = std::as_bytes(std::span { values });
+    auto const valueBytes = sizeof(Value);
+    CHECK(span.holdsCellIn(all));
+    CHECK(span.holdsCellIn(all.subspan(3 * valueBytes, valueBytes)));
+    CHECK_FALSE(span.holdsCellIn(all.first(2 * valueBytes)));
+    CHECK_FALSE(span.holdsCellIn(all.last(2 * valueBytes)));
+    CHECK_FALSE(span.holdsCellIn({}));
+    auto const empty = ValueSpanRoots { std::span<Value> {} };
+    CHECK_FALSE(empty.holdsCellIn(all));
 }

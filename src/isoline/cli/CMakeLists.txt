@@ -110,7 +110,7 @@ if(ISOLINE_TESTING)
     target_link_libraries(isoline_cli_test PRIVATE isoline::cli isoline_cache_testing isoline_file_testing core::testing
                           Catch2::Catch2WithMain)
     # Where SystemFileAccess's tests write their files, under the build tree, and the source tree, whose
-    # README.md the exit status table is checked in.
+    # docs/cli.md the exit status table is checked in.
     # The small thread's stack is the build's host-stack row, as isoline_test's is.
     get_property(isolineCliSmallStackBytes GLOBAL PROPERTY ISOLINE_SMALL_STACK_BYTES)
     target_compile_definitions(isoline_cli_test PRIVATE

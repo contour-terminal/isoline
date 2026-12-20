@@ -51,3 +51,5 @@ input differential/timeout-reentry-fanout.bin p5
 input differential/timeout-sweep-per-throw-a.bin p5
 input differential/timeout-sweep-per-throw-b.bin p5
 input differential/timeout-wide-functions-production.bin p5
+input differential/timeout-stress-global-roots.bin p5b-c
+input differential/timeout-stress-every-allocation.bin p5b-c

@@ -1167,7 +1167,8 @@ class Store
     /// @return Nothing; or Interrupted when a poll stopped the collection.
     [[nodiscard]] std::expected<void, Trap> hostReturnSafepoint()
     {
-        // Inline, a compare of the schedule read once at construction: every generic host call's return.
+        // Inline, a compare of the schedule the store keeps (_collectionSchedule): every generic host call's
+        // return.
         if (_collectionSchedule != garbagecollection::CollectionSchedule::EverySafepoint) [[likely]]
             return {};
         return stressSafepoint({});
@@ -1581,7 +1582,8 @@ class Store
     /// single allocation that either happens or does not.
     struct ExceptionEntry
     {
-        ExceptionInstance instance; ///< The exception; empty when Free.
+        /// The exception; empty when Free, from the end of the collection that reclaimed it.
+        ExceptionInstance instance;
         ExceptionSlot slot = ExceptionSlot::Held;
     };
 
@@ -1612,6 +1614,11 @@ class Store
     [[nodiscard]] std::expected<void, Trap> collectWith(garbagecollection::CollectionCause cause,
                                                         std::span<Value> pending,
                                                         uint64_t pendingBytes);
+
+    /// Reads _collector's schedule again, after it collected or resumed: a StressCollector's turns from
+    /// EverySafepoint to Trigger once its stress collections spent their budget, and the safepoints must then
+    /// stop asking it, as a plain run's do, or each would count a completed collection that did nothing.
+    void rereadCollectionSchedule() noexcept;
 
     /// Counts a completed collection of @p cause, and tells the trigger (D5).
     void recordCompletedCollection(garbagecollection::CollectionCause cause) noexcept;
@@ -1692,7 +1699,8 @@ class Store
     garbagecollection::Heap _heap; ///< The GC heap, of at most maxGcHeapBytes (D4).
     /// The collector of _heap and the exception arena (D8); never null.
     std::unique_ptr<garbagecollection::ICollector> _collector;
-    /// When _collector is asked to collect: its traits' schedule, which a collector keeps for good.
+    /// When _collector is asked to collect: its traits' schedule, read at construction and again after each
+    /// collection (rereadCollectionSchedule()), the one point where a collector may change it.
     garbagecollection::CollectionSchedule _collectionSchedule;
     /// The root sources registered with the store (RootCategory::Registrations): the executors' invocations.
     garbagecollection::RootSourceList _rootSources;

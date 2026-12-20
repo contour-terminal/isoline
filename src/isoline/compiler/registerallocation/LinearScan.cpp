@@ -2423,7 +2423,7 @@ namespace
         if (auto const carrier = occupancy.freeAround(gap, carriers, taken))
             return carrier;
         if (move.from.width != machine::ValueWidth::Word)
-            return std::nullopt;
+            return std::nullopt; // uncovered(general-is-word)
         return occupancy.freeAround(gap, floatCarriers, taken);
     }
 

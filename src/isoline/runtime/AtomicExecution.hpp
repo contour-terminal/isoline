@@ -64,6 +64,19 @@ class MemoryInstance;
     return effective & rangeMask<uint64_t>(effective, width, memory.length);
 }
 
+/// maskedAtomicAddress() of a memory whose length the check read as @p length: for a caller that carries the
+/// checked address to where the access runs, and masks it there, next to its use.
+/// @param effective The checked effective address.
+/// @param length The memory's length as the check read it.
+/// @param width The bytes accessed.
+/// @return The address the access runs at: @p effective wherever the check passed.
+[[nodiscard]] constexpr uint64_t maskedAtomicAddress(uint64_t effective,
+                                                     uint64_t length,
+                                                     uint64_t width) noexcept
+{
+    return effective & rangeMask<uint64_t>(effective, width, length);
+}
+
 /// The effective address of a threads instruction of @p width bytes at @p address + @p offset in @p memory,
 /// checked in @p use's AtomicTrapOrderTable order: alignment on the effective address (base plus offset, as
 /// the spec text and Wasmtime check it), sharing where @p use checks it, and bounds.

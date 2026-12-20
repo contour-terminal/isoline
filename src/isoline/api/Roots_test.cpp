@@ -2,9 +2,12 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstdint>
+#include <deque>
 #include <expected>
 #include <memory>
 #include <optional>
+#include <ranges>
+#include <set>
 #include <span>
 #include <utility>
 #include <variant>
@@ -282,4 +285,60 @@ TEST_CASE("RootScope.globalsAndTablesHandOutHandles")
     CHECK(fixture.markOf(store.tableGet(*table, 0).value()) == 8);
     CHECK(refusalOf(store.setGlobal(*global, released)) == isoline::api::GlobalAccessError::ValueMismatch);
     CHECK(refusalOf(store.tableSet(*table, 0, released)) == isoline::api::TableAccessError::ValueMismatch);
+}
+
+TEST_CASE("RootScope.tableRefusals")
+{
+    // A root table holds handles for objects only: a scoped non-object is held as itself, an owned one is
+    // refused. Its handles carry its tag. Slots retired before their generation wraps are never reused, so a
+    // table that retired every slot its handles can address refuses the next one, though it holds none.
+    auto table = HostRootTable { 7, 1, RetiredGeneration - 1 };
+    CHECK(table.tag() == 7);
+    auto const null = Ref {};
+    CHECK(table.scoped(null, nullptr).value() == null);
+    CHECK(refusalOf(table.owned(null)) == RefError::NotAnObject);
+    for ([[maybe_unused]] auto const slot: std::views::iota(0U, 1U << isoline::runtime::HandleSlotBits))
+        table.release(table.owned(objectAt(8)).value());
+    CHECK(table.used() == 0);
+    CHECK(refusalOf(table.owned(objectAt(8))) == RefError::LimitExceeded);
+}
+
+TEST_CASE("OwnedRoot.moveAssignment")
+{
+    // A move-assigned owned handle releases the one it held and takes the other's slot; assigned to itself,
+    // it keeps its own.
+    auto fixture = RootFixture {};
+    auto first = std::optional<OwnedRoot> {};
+    auto second = std::optional<OwnedRoot> {};
+    {
+        auto const scope = RootScope { fixture.store };
+        first = fixture.store.own(fixture.newBox(1)).value();
+        second = fixture.store.own(fixture.newBox(2)).value();
+    }
+    CHECK(std::as_const(isoline::api::testing::runtimeOf(fixture.store)).hostRoots().used() == 2);
+    *first = std::move(*second);
+    CHECK(fixture.store.used(Limit::HostRoots) == 1);
+    CHECK(fixture.markOf(first->ref()) == 2);
+    auto& self = *first;
+    *first = std::move(self);
+    CHECK(fixture.markOf(first->ref()) == 2);
+    first.reset();
+    CHECK(fixture.store.used(Limit::HostRoots) == 0);
+}
+
+TEST_CASE("RootScope.storeTagsSharedOnceAllLeased")
+{
+    // D9: every store leases a tag of its own while one is free; past MaxStoreTag of them, tags are shared,
+    // round robin, every one still from 1 to MaxStoreTag.
+    auto leases = std::deque<isoline::api::detail::StoreTagLease> {};
+    for ([[maybe_unused]] auto const lease: std::views::iota(0U, isoline::runtime::MaxStoreTag + 2U))
+        leases.emplace_back();
+    auto tags = std::set<isoline::runtime::StoreTag> {};
+    for (auto const& lease: leases)
+    {
+        CHECK(lease.tag() >= 1);
+        CHECK(lease.tag() <= isoline::runtime::MaxStoreTag);
+        tags.insert(lease.tag());
+    }
+    CHECK(tags.size() < leases.size());
 }

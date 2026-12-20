@@ -1384,6 +1384,52 @@ TEST_CASE("Translator.refusesAtEveryCapItReaches")
     }
 }
 
+TEST_CASE("Translator.refusesAtAnElsesReservation")
+{
+    // An else of a reachable then-arm ends that arm with a jump that passes the if's results, which it
+    // reserves first. Sixty-four results taken from a local add nothing to the pools before it, so every cap
+    // between what the instructions before need and what the jump does is refused at the else: the sweep
+    // passes through those caps, each refused at a reservation, and the largest translate. Each reservation
+    // holds a constant part of 1'024 entries (FixedEmission) besides what it names.
+    auto results = std::string {};
+    auto gets = std::string {};
+    auto drops = std::string {};
+    for ([[maybe_unused]] auto const index: std::views::iota(0, 64))
+    {
+        results += " i32";
+        gets += " (local.get 0)";
+        drops += " drop";
+    }
+    auto const wat = std::format(
+        "(module (func (param i32) (if (result{0}) (local.get 0) (then{1}) (else unreachable)){2}))",
+        results,
+        gets,
+        drops);
+    auto const bytes = isoline::text::compileText(wat, isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    REQUIRE(translateOf(*bytes)->function.has_value());
+    auto refused = 0;
+    auto translated = 0;
+    for (auto const cap: std::views::iota(uint64_t { 0 }, uint64_t { 1'300 }))
+    {
+        auto limits = CompileLimits {};
+        limits.maxPoolEntries = cap;
+        auto const result = translateOf(*bytes, Options { .limits = limits });
+        if (result->function)
+        {
+            ++translated;
+            continue;
+        }
+        INFO("cap " << cap);
+        ++refused;
+        CHECK(result->error->code == CompileErrorCode::PoolTooLarge);
+        CHECK(result->error->poolCheck == PoolCheck::Reservation);
+    }
+    // The else's reservation alone asks for the constant part and the sixty-four results.
+    CHECK(refused >= 1'024 + 64);
+    CHECK(translated > 0);
+}
+
 TEST_CASE("Translator.callRefChecksNullOnly")
 {
     // call_ref (P5b Decision D8): checkFunctionReference traps NullFunctionReference on a null reference and

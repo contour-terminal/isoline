@@ -3060,6 +3060,29 @@ TEST_CASE("Store.stressCollectionsLeaveTheTriggerAlone")
     CHECK(collectionsPerAllocation(isoline::garbagecollection::testing::makeStressCollector) == expected);
 }
 
+TEST_CASE("Store.spentStressBudgetEndsTheStressSafepoints")
+{
+    // A StressCollector's schedule turns to Trigger once its budget is spent: the store reads it again after
+    // each collection, so that its safepoints ask for no stress collection past the budget, and none is
+    // counted as completed. Read once at construction, every safepoint counted one that collected nothing.
+    auto allocating =
+        AllocatingStore { uint64_t { 1 } << 30, [] {
+                             return isoline::garbagecollection::testing::makeStressCollectorWithin(
+                                 isoline::garbagecollection::testing::StressBudget {
+                                     .units = 3 * isoline::garbagecollection::CollectionPollItems });
+                         } };
+    auto plain = AllocatingStore { uint64_t { 1 } << 30, CopyingFactory };
+    auto const invocation = InvocationScope { allocating.store };
+    auto const plainInvocation = InvocationScope { plain.store };
+    for ([[maybe_unused]] auto const index: std::views::iota(0, 600))
+    {
+        REQUIRE(allocating.store.allocateArray(AllocatingStore::ArrayType, 1'000, {}, {}).has_value());
+        REQUIRE(plain.store.allocateArray(AllocatingStore::ArrayType, 1'000, {}, {}).has_value());
+    }
+    CHECK(plain.store.completedCollections() > 0);
+    CHECK(allocating.store.completedCollections() == plain.store.completedCollections() + 3);
+}
+
 namespace
 {
 

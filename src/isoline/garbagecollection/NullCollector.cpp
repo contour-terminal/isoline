@@ -34,6 +34,8 @@ namespace
                                                                   CollectionContext& context) override
         {
             _reached.clear();
+            // Its worklist's room for every exception it may reach, so that the walk allocates nothing.
+            _reached.reserve(context.exceptions.get().slotCount());
             auto pacer = CollectionPacer { context.poll.get() };
             auto tracer = Tracer { *this, context.exceptions.get() };
             auto visitor = RootVisitor { context.heap.get(), tracer, pacer };

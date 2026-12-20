@@ -85,8 +85,8 @@ namespace
         DifferentialInput const& input,
         std::span<std::byte const> seed)
     {
-        auto const module =
-            differentialModule(input, row, selection.engines, selection.modes, selection.compiledFeatures);
+        auto const module = differentialModule(
+            input, row, selection.engines, selection.modes, selection.compiledFeatures, selection.collector);
         // Loaded once: the limits are sized from the same module the participants observe.
         auto const loaded = differential::loadForComparison(module);
         if (!loaded)
@@ -186,7 +186,19 @@ std::vector<std::byte> differentialModule(DifferentialInput const& input,
                                           std::span<GeneratorMode const> modes,
                                           FeatureSet compiledFeatures)
 {
+    return differentialModule(
+        input, row, engines, modes, compiledFeatures, differential::ParticipantCollector::Copying);
+}
+
+std::vector<std::byte> differentialModule(DifferentialInput const& input,
+                                          DifferentialLaneRow const& row,
+                                          EngineSet engines,
+                                          std::span<GeneratorMode const> modes,
+                                          FeatureSet compiledFeatures,
+                                          differential::ParticipantCollector collector)
+{
     auto limits = DifferentialGeneratorLimits;
+    limits.maxExtraGlobals = CollectorGenerations[std::to_underlying(collector)].maxExtraGlobals;
     limits.nans = row.nans;
     limits.compiledFeatures = compiledFeatures;
     limits.accessEdges = EngineSetGenerations[std::to_underlying(engines)].accessEdges;

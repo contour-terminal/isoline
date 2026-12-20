@@ -119,6 +119,13 @@ std::size_t stackDepthOf(std::function<void()> const& work)
     return PaintBytes - lowest + PaintMargin;
 }
 
+/// What a measured stub call finds in the exception arena.
+enum class ArenaBefore : uint8_t
+{
+    AsLeft,  ///< What the calls before it left.
+    Escaped, ///< Its exceptions escaped: a collection reaches each, and reclaims none.
+};
+
 /// One stub call measured: the stub and its operand words.
 struct PaintedStub
 {
@@ -126,6 +133,7 @@ struct PaintedStub
     std::vector<uint64_t> operands;
     /// How it ends: a throw leaves its exception or its trap pending.
     isoline::execution::StubStatus status = isoline::execution::StubStatus::Continue;
+    ArenaBefore arena = ArenaBefore::AsLeft; ///< What the exception arena holds when it runs.
 };
 
 /// A store with a memory of 2 pages, a table of 4 slots, a passive data and a passive element segment: what
@@ -224,8 +232,11 @@ TEST_CASE("StackBounds.stubReserveCoversEveryStub")
     constexpr auto Budget = isoline::HostArchitecture
                                 ? isoline::compiler::machine::stubStackBudgetBytes(*isoline::HostArchitecture)
                                 : isoline::compiler::machine::LargestStubStackBudgetBytes;
-    // One tag of a payload of two, and room for one exception: the second throw sweeps the arena first.
+    // One tag of a payload of two, and room for one exception: the second throw collects the arena first,
+    // reclaiming the first throw's exception; the third collects it with that one escaped, which the
+    // collection reaches (its worklist) and reclaims not, and so traps.
     auto tag = isoline::runtime::TagAddr { 0 };
+    constexpr auto UnthrownBits = uint32_t { 0x5EED };
     auto options = isoline::execution::testing::InstanceOptions {};
     options.limits.maxExceptions = 1;
     options.imports = [&tag](isoline::runtime::Store& store) {
@@ -264,6 +275,7 @@ TEST_CASE("StackBounds.stubReserveCoversEveryStub")
         { RuntimeStub::AtomicNotify, { 0, 0, 0, 1 } },
         { RuntimeStub::Throw, { 0 }, Pending },
         { RuntimeStub::Throw, { 0 }, Pending },
+        { RuntimeStub::Throw, { 0 }, Pending, ArenaBefore::Escaped },
         { RuntimeStub::ThrowReference, { 0 }, Pending },
         { RuntimeStub::TypedHostFailed, {}, Pending },
     });
@@ -279,16 +291,22 @@ TEST_CASE("StackBounds.stubReserveCoversEveryStub")
     });
     auto measured = std::vector<RuntimeStub> {};
     auto deepest = std::size_t { 0 };
-    for (auto const& [stub, operands, expected]: painted)
+    for (auto const& [stub, operands, expected, arena]: painted)
     {
         auto status = uint64_t { 0 };
         auto depth = std::size_t { 0 };
+        if (arena == ArenaBefore::Escaped)
+            instance.store().markEscaped(isoline::runtime::Ref {
+                .kind = isoline::runtime::RefKind::Exn, .heap = isoline::binary::ExnRef.heap, .address = 0 });
         instance.lent([&](isoline::compiler::ExecutionState& state,
                           isoline::compiler::InstanceContext const& context) {
             // The instance's tag index space, which the module itself cannot declare (it compiles no tag).
             auto withTag = context;
             withTag.tags = &tag;
             // A typed leaf's abrupt end, which its thunk left in the frame before TypedHostFailed runs.
+            // A payload no throw before it carried: the escaped exception keeps its own once the throw traps.
+            if (arena == ArenaBefore::Escaped)
+                state.hostScratch[0] = isoline::runtime::encodeValue(isoline::runtime::I32 { UnthrownBits });
             if (stub == RuntimeStub::TypedHostFailed)
                 *state.typedHostFrame.abrupt = isoline::runtime::Abrupt { isoline::runtime::Trap {
                     isoline::runtime::TrapCode::HostTrap } };
@@ -297,6 +315,10 @@ TEST_CASE("StackBounds.stubReserveCoversEveryStub")
         });
         INFO(rowOf(stub).name << " took " << depth << " bytes");
         CHECK(status == std::to_underlying(expected));
+        // The collection reached the escaped exception and kept it: the throw found no room, and trapped.
+        if (arena == ArenaBefore::Escaped)
+            CHECK(instance.store().exception(0).payload.front()
+                  != isoline::runtime::Value { isoline::runtime::I32 { UnthrownBits } });
         deepest = std::max(deepest, depth);
         CHECK(depth <= Budget);
         measured.push_back(stub);
