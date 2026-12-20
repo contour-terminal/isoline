@@ -79,10 +79,14 @@ if(NOT CMAKE_CROSSCOMPILING AND TARGET isoline)
     if(TARGET isoline_wasi_test)
         string(TOLOWER "${CMAKE_SYSTEM_NAME}" isolineWasiCoverageSystem)
         set(isolineWasiCoverageJunit "${isolineWasiSuiteWork}/junit-${isolineWasiCoverageSystem}.xml")
+        # Catch2 writes no report into a directory that does not exist, and the groups make it only when the
+        # suite is fetched: without the suite (CI's coverage and sanitizer lanes) the report needs it all the same.
+        add_test(NAME wasi-coverage-work COMMAND "${CMAKE_COMMAND}" -E make_directory "${isolineWasiSuiteWork}")
+        set_tests_properties(wasi-coverage-work PROPERTIES LABELS "wasi-suite" FIXTURES_SETUP wasi-coverage-work)
         add_test(NAME wasi-coverage-junit
                  COMMAND isoline_wasi_test --reporter "junit::out=${isolineWasiCoverageJunit}")
         set_tests_properties(wasi-coverage-junit PROPERTIES LABELS "wasi-suite" TIMEOUT 300
-                             FIXTURES_SETUP wasi-coverage-junit)
+                             FIXTURES_SETUP wasi-coverage-junit FIXTURES_REQUIRED wasi-coverage-work)
         add_test(NAME wasi-coverage
                  COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/wasi-coverage.py"
                          --bound "${PROJECT_SOURCE_DIR}/src/isoline/wasi/generated/BoundFunctions.cpp"
