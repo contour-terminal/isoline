@@ -233,7 +233,16 @@ panic (its message through `get-stderr`, `check-write`, `write` and `blocking-fl
 own hosts: wasi:io's streams and error and the standard-stream and terminal getters over core-cpp's native streams on
 files of a temporary directory (`testing/NativeStandardStreams.hpp`; a file is a blocking handle on every OS, its reads
 and writes run on the fixture's loop, and a standard output opened for reading only gives the OS's own write failure),
-and the monotonic clock and the environment over the fixture's doubles.
+and the monotonic clock and the environment over the fixture's doubles. Two dummy worlds (`tests/wasi/worlds/dummy.wit`:
+P14a's WASI 0.3.2 packages without `wasi:sockets`, and the 14 interfaces of the 0.2.9 layer) are checked in as
+components made by the pinned wasm-tools (`tests/wasi/worlds/make-dummy-worlds.sh`, reproducible byte for byte), and
+`Coverage.linkerSatisfiesEveryImport` holds the host's linker to satisfying every import of each. Across operating
+systems, the workflow `.github/workflows/wasi-coverage.yml` runs the groups and `isoline_wasi_test` on Linux, macOS and
+Windows, uploads each OS's call logs and JUnit report, and merges them with `wasi-coverage.py`, which fails on a
+function some OS neither reached nor covered by a passed substitute. The merged table, `docs/wasi-coverage.md`, is that
+job's artifact and is not checked in: a local run holds one OS's results, and a copy in the tree would go stale with
+every test renamed or row added, with no gate to notice; the CTest writes this OS's table to
+`out/<preset>/wasi-suite/wasi-coverage.md`.
 
 #### D13's exception: the WASI 0.2 interfaces wasip3 toolchains still link
 

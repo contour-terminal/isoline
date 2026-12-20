@@ -1,0 +1,43 @@
+// The dummy worlds of the mechanical 100 % check (P14a D11, Task 19): what a guest of each implemented WASI package
+// imports, so that Coverage.linkerSatisfiesEveryImport holds the host's linker to satisfying every import of them.
+// make-dummy-worlds.sh turns each world into `<world>.dummy.wasm` with wasm-tools's dummy core module.
+package isoline:dummy;
+
+// WASI 0.3.2's packages in P14a's scope (wasi:cli, wasi:clocks, wasi:filesystem, wasi:random): wasi:cli/command
+// without wasi:sockets, which P14b serves.
+world p14a {
+    include wasi:clocks/imports@0.3.2;
+    include wasi:filesystem/imports@0.3.2;
+    include wasi:random/imports@0.3.2;
+
+    import wasi:cli/environment@0.3.2;
+    import wasi:cli/exit@0.3.2;
+    import wasi:cli/stdin@0.3.2;
+    import wasi:cli/stdout@0.3.2;
+    import wasi:cli/stderr@0.3.2;
+    import wasi:cli/terminal-input@0.3.2;
+    import wasi:cli/terminal-output@0.3.2;
+    import wasi:cli/terminal-stdin@0.3.2;
+    import wasi:cli/terminal-stdout@0.3.2;
+    import wasi:cli/terminal-stderr@0.3.2;
+
+    export wasi:cli/run@0.3.2;
+}
+
+// The WASI 0.2.9 interfaces D13's exception serves (docs/conformance.md), every one of them.
+world wasi029 {
+    import wasi:io/error@0.2.9;
+    import wasi:io/poll@0.2.9;
+    import wasi:io/streams@0.2.9;
+    import wasi:clocks/monotonic-clock@0.2.9;
+    import wasi:cli/environment@0.2.9;
+    import wasi:cli/exit@0.2.9;
+    import wasi:cli/stdin@0.2.9;
+    import wasi:cli/stdout@0.2.9;
+    import wasi:cli/stderr@0.2.9;
+    import wasi:cli/terminal-input@0.2.9;
+    import wasi:cli/terminal-output@0.2.9;
+    import wasi:cli/terminal-stdin@0.2.9;
+    import wasi:cli/terminal-stdout@0.2.9;
+    import wasi:cli/terminal-stderr@0.2.9;
+}

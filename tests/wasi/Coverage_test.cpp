@@ -12,15 +12,24 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <filesystem>
+#include <fstream>
 #include <iterator>
 #include <set>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
+#include <vector>
 
 #include "Substitutes.hpp"
+#include <isoline/component/api/Linker.hpp>
+#include <isoline/component/api/testing/ApiFixtures.hpp>
+#include <isoline/component/runtime/testing/StoreFixtures.hpp>
+#include <isoline/wasi/WasiHost.hpp>
 #include <isoline/wasi/compat/Wasi029.hpp>
 #include <isoline/wasi/generated/BoundFunctions.hpp>
+#include <isoline/wasi/testing/WasiFixture.hpp>
 #include <isoline/wit/Functions.hpp>
 #include <isoline/wit/Resolve.hpp>
 #include <isoline/wit/WitLimits.hpp>
@@ -98,7 +107,49 @@ using Obligation = std::pair<std::string, BindingDirection>;
     });
 }
 
+/// The bytes of the checked-in dummy world @p name (tests/wasi/worlds/make-dummy-worlds.sh).
+[[nodiscard]] std::vector<std::byte> dummyWorld(std::string_view name)
+{
+    auto const path = std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "wasi" / "worlds"
+                      / (std::string { name } + ".dummy.wasm");
+    auto file = std::ifstream { path, std::ios::binary };
+    REQUIRE(file.good());
+    auto bytes = std::vector<std::byte> {};
+    for (auto const character: std::vector<char> { std::istreambuf_iterator<char> { file }, {} })
+        bytes.push_back(static_cast<std::byte>(character));
+    return bytes;
+}
+
 } // namespace
+
+TEST_CASE("Coverage.linkerSatisfiesEveryImport")
+{
+    // Each dummy world imports every interface of what Isoline implements: P14a's WASI 0.3.2 packages, and
+    // the 0.2.9 layer. The host's linker satisfies every import of each, by a definition or by types alone.
+    namespace api = isoline::component::api;
+    auto fixture = isoline::wasi::testing::WasiFixture {};
+    auto host = isoline::wasi::WasiHost { fixture.services(), isoline::wasi::WasiLimits {} };
+    auto linker = api::Linker { api::ComponentConfig {} };
+    REQUIRE(host.define(linker).has_value());
+    auto harness = api::testing::ApiHarness {};
+    auto const config = api::ComponentConfig {
+        .features =
+            isoline::component::runtime::testing::asyncOptions(isoline::api::ExecutionEngine::Reference)
+                .features.with(isoline::component::ComponentFeature::MoreAsyncBuiltins)
+    };
+    for (auto const world: { "p14a", "wasi029" })
+    {
+        auto const component = harness.load(dummyWorld(world), config);
+        auto const resolutions = linker.resolve(component);
+        CHECK_FALSE(resolutions.empty());
+        for (auto const& resolution: resolutions)
+        {
+            INFO(world << ": " << resolution.name);
+            CHECK((std::holds_alternative<api::Satisfied>(resolution.outcome)
+                   || std::holds_alternative<api::SatisfiedByTypes>(resolution.outcome)));
+        }
+    }
+}
 
 TEST_CASE("Coverage.witEqualsBound")
 {
