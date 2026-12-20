@@ -84,7 +84,8 @@ constexpr auto RowWord = uint64_t { 0x0000'0020'0000'0004 };
 struct Cells
 {
     Value value;
-    RawValue raw;
+    /// Held apart: RawValue's 16-byte alignment would pad this struct, which MSVC reports (C4324).
+    std::unique_ptr<RawValue> raw;
     std::array<uint64_t, 2> slots;
     uint64_t word;
     std::array<uint64_t, 2> twoWords;
@@ -94,8 +95,8 @@ struct Cells
     /// Cells holding @p reference.
     explicit Cells(Ref const& reference):
         value { reference },
-        raw { isoline::runtime::encodeValue(reference) },
-        slots { raw.words },
+        raw { std::make_unique<RawValue>(isoline::runtime::encodeValue(reference)) },
+        slots { raw->words },
         word { refWordOf(reference) },
         twoWords { refWordOf(reference), CodeWord },
         ref { reference },
@@ -109,7 +110,7 @@ struct Cells
         switch (encoding)
         {
             case RootEncoding::ValueCell: return &value;
-            case RootEncoding::RawValueCell: return &raw;
+            case RootEncoding::RawValueCell: return raw.get();
             case RootEncoding::SlotPair: return slots.data();
             case RootEncoding::ReferenceWord: return &word;
             case RootEncoding::TwoWordReference: return twoWords.data();
@@ -126,7 +127,7 @@ struct Cells
         switch (encoding)
         {
             case RootEncoding::ValueCell: return value == expected.value;
-            case RootEncoding::RawValueCell: return raw == expected.raw;
+            case RootEncoding::RawValueCell: return *raw == *expected.raw;
             case RootEncoding::SlotPair: return slots == expected.slots;
             case RootEncoding::ReferenceWord: return word == expected.word;
             case RootEncoding::TwoWordReference: return twoWords == expected.twoWords;
