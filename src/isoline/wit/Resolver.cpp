@@ -604,6 +604,9 @@ class Resolver
         };
         auto stack = std::vector<Frame> { Frame { .expression = root, .nextChild = 0 } };
         auto resolved = std::vector<TypeId> {};
+        // The root is resolved last (post-order): kept apart, so as not to read it back from `resolved`,
+        // which GCC 14's release build takes for a null dereference (-Werror=null-dereference).
+        auto last = TypeId {};
         while (!stack.empty())
         {
             auto& frame = stack.back();
@@ -621,10 +624,11 @@ class Resolver
             auto type = resolveNode(expression, std::move(children), document, scope);
             if (!type)
                 return type;
-            resolved.push_back(*type);
+            last = *type;
+            resolved.push_back(last);
             stack.pop_back();
         }
-        return resolved.back();
+        return last;
     }
 
     /// Resolves one type expression whose children are resolved.
