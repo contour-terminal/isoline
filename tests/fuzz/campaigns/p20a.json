@@ -1,32 +1,36 @@
 {
     "campaign": "p20a",
     "plan": "P20 D17: the fuzz campaign is a merge gate of P20a (Task 19 Step 2): at least 100 CPU-hours each of the reference against the fast interpreter (all three dispatches) and against Wasmtime, with the GC generator, plus 25 CPU-hours of the stress lane, with no open finding",
-    "commit": null,
-    "status": "planned",
+    "commit": {
+        "gc-interpreter": "a74f45b6",
+        "gc-wasmtime": "a74f45b6",
+        "gc-stress": "f1096dc9"
+    },
+    "status": "met",
     "gates": [
         {
             "run": "gc-interpreter",
             "lane": "both (deterministic and production)",
             "budgetCpuHours": 100,
             "what": "reference x fast interpreter on GC modules (-isoline_features=gc); the interpreter participant runs every input under switch, threaded and tail call",
-            "cpuHoursCounted": 0,
-            "status": "planned"
+            "cpuHoursCounted": 112.0,
+            "status": "met"
         },
         {
             "run": "gc-wasmtime",
             "lane": "-",
             "budgetCpuHours": 100,
             "what": "reference x Wasmtime on GC modules (isoline_garbage_collection_oracle_fuzzer, ISOLINE_WASMTIME the pinned Wasmtime, -W gc=y)",
-            "cpuHoursCounted": 0,
-            "status": "planned"
+            "cpuHoursCounted": 112.0,
+            "status": "met"
         },
         {
             "run": "gc-stress",
             "lane": "both (deterministic and production)",
             "budgetCpuHours": 25,
             "what": "the stress lane (-isoline_collector=stress): the reference as it is, then the reference and the fast interpreter on every dispatch under StressCollector",
-            "cpuHoursCounted": 0,
-            "status": "planned"
+            "cpuHoursCounted": 32.0,
+            "status": "met"
         }
     ],
     "dispatch": {
@@ -41,7 +45,188 @@
         ],
         "arithmetic": "each run: 4 processes on the runner's 4 cores for 14400 s, 16 CPU-hours; gc-interpreter 7 runs 112, gc-wasmtime 7 runs 112, gc-stress 2 runs 32; 16 jobs, 256 CPU-hours, about 4.5 hours of wall time when they run side by side (fuzz.yml sets no concurrency group)"
     },
-    "runs": [],
-    "findings": [],
+    "runs": [
+        {
+            "run": 50556369527,
+            "gate": "gc-interpreter",
+            "runner": "ubuntu-24.04",
+            "ref": "p20a/campaign",
+            "processes": 4,
+            "cpuHours": 16.0,
+            "inputs": 806769,
+            "conclusion": "success"
+        },
+        {
+            "run": 50556372656,
+            "gate": "gc-interpreter",
+            "runner": "ubuntu-24.04",
+            "ref": "p20a/campaign",
+            "processes": 4,
+            "cpuHours": 16.0,
+            "inputs": 1102753,
+            "conclusion": "success"
+        },
+        {
+            "run": 50556375540,
+            "gate": "gc-interpreter",
+            "runner": "ubuntu-24.04",
+            "ref": "p20a/campaign",
+            "processes": 4,
+            "cpuHours": 16.0,
+            "inputs": 1526090,
+            "conclusion": "success"
+        },
+        {
+            "run": 50556378228,
+            "gate": "gc-interpreter",
+            "runner": "ubuntu-24.04",
+            "ref": "p20a/campaign",
+            "processes": 4,
+            "cpuHours": 16.0,
+            "inputs": 845607,
+            "conclusion": "success"
+        },
+        {
+            "run": 50556380790,
+            "gate": "gc-interpreter",
+            "runner": "ubuntu-24.04-arm",
+            "ref": "p20a/campaign",
+            "processes": 4,
+            "cpuHours": 16.0,
+            "inputs": 2146676,
+            "conclusion": "success"
+        },
+        {
+            "run": 50556383269,
+            "gate": "gc-interpreter",
+            "runner": "ubuntu-24.04-arm",
+            "ref": "p20a/campaign",
+            "processes": 4,
+            "cpuHours": 16.0,
+            "inputs": 1978819,
+            "conclusion": "success"
+        },
+        {
+            "run": 50556385880,
+            "gate": "gc-interpreter",
+            "runner": "ubuntu-24.04-arm",
+            "ref": "p20a/campaign",
+            "processes": 4,
+            "cpuHours": 16.0,
+            "inputs": 1431104,
+            "conclusion": "success"
+        },
+        {
+            "run": 50556388627,
+            "gate": "gc-wasmtime",
+            "runner": "ubuntu-24.04",
+            "ref": "p20a/campaign",
+            "processes": 4,
+            "cpuHours": 16.0,
+            "inputs": 84282,
+            "conclusion": "success",
+            "wasmtimeOracleCompared": true
+        },
+        {
+            "run": 50556391060,
+            "gate": "gc-wasmtime",
+            "runner": "ubuntu-24.04",
+            "ref": "p20a/campaign",
+            "processes": 4,
+            "cpuHours": 16.0,
+            "inputs": 88691,
+            "conclusion": "success",
+            "wasmtimeOracleCompared": true
+        },
+        {
+            "run": 50556394051,
+            "gate": "gc-wasmtime",
+            "runner": "ubuntu-24.04",
+            "ref": "p20a/campaign",
+            "processes": 4,
+            "cpuHours": 16.0,
+            "inputs": 87090,
+            "conclusion": "success",
+            "wasmtimeOracleCompared": true
+        },
+        {
+            "run": 50556397039,
+            "gate": "gc-wasmtime",
+            "runner": "ubuntu-24.04",
+            "ref": "p20a/campaign",
+            "processes": 4,
+            "cpuHours": 16.0,
+            "inputs": 131563,
+            "conclusion": "success",
+            "wasmtimeOracleCompared": true
+        },
+        {
+            "run": 50556399569,
+            "gate": "gc-wasmtime",
+            "runner": "ubuntu-24.04-arm",
+            "ref": "p20a/campaign",
+            "processes": 4,
+            "cpuHours": 16.0,
+            "inputs": 107682,
+            "conclusion": "success",
+            "wasmtimeOracleCompared": true
+        },
+        {
+            "run": 50556402155,
+            "gate": "gc-wasmtime",
+            "runner": "ubuntu-24.04-arm",
+            "ref": "p20a/campaign",
+            "processes": 4,
+            "cpuHours": 16.0,
+            "inputs": 99766,
+            "conclusion": "success",
+            "wasmtimeOracleCompared": true
+        },
+        {
+            "run": 50556404446,
+            "gate": "gc-wasmtime",
+            "runner": "ubuntu-24.04-arm",
+            "ref": "p20a/campaign",
+            "processes": 4,
+            "cpuHours": 16.0,
+            "inputs": 126732,
+            "conclusion": "success",
+            "wasmtimeOracleCompared": true
+        },
+        {
+            "run": 50575884988,
+            "gate": "gc-stress",
+            "runner": "ubuntu-24.04",
+            "ref": "p20a/campaign-stress",
+            "processes": 4,
+            "cpuHours": 16.0,
+            "inputs": 250059,
+            "conclusion": "success"
+        },
+        {
+            "run": 50575894367,
+            "gate": "gc-stress",
+            "runner": "ubuntu-24.04-arm",
+            "ref": "p20a/campaign-stress",
+            "processes": 4,
+            "cpuHours": 16.0,
+            "inputs": 339956,
+            "conclusion": "success"
+        }
+    ],
+    "findings": [
+        {
+            "runs": [
+                50556406618,
+                50556409024
+            ],
+            "gate": "gc-stress",
+            "ref": "p20a/campaign (a74f45b6)",
+            "kind": "timeout (8 inputs)",
+            "cause": "stress collections charged no steps (D5), so generated modules of 18,639-32,774 globals were collected thousands of times per input, each walking every global; no hang",
+            "fix": "e1c4be28 (a per-store StressBudget), f1096dc9 (stress-lane cap of 2,048 extra globals, an eighth of the timeout); regression inputs tests/fuzz/regressions/differential/timeout-stress-*.bin",
+            "status": "fixed; the two runs count no hours, gc-stress reran on f1096dc9"
+        }
+    ],
     "notes": "cpuHours are the sum of each process's 'Done N runs in S second(s)' line, in seconds over 3600, as p5b's records count them; a run counts toward its gate's budget only once it ended green. A gc-wasmtime run counts only where its log says 'stat::wasmtime_oracle_compared: yes'."
 }
