@@ -32,8 +32,15 @@ enum class RefError : uint8_t
 /// The last RefError enumerator; it must name whichever enumerator is listed last above.
 inline constexpr auto LastRefError = RefError::LimitExceeded;
 
-/// A store's tag in its handles (D9): 12 bits, never 0, assigned by its engine, reused only after the store
-/// holding it is gone.
+/// A store's tag in its handles (D9): 12 bits, never 0, leased from the process's pool (api::detail::
+/// StoreTagLease) and given back when its store is gone. A tag is not unique, though: once all 4,095 are
+/// leased, live stores share them round robin, and a tag given back may be leased again while a sharer of it
+/// lives. So a dead store's handle may resolve in a later store of the same tag, and two live stores' handles
+/// may pass each other's tag check: the tag catches a wrong store only when the tags differ (WrongStore).
+/// That stays memory-safe, because a handle is never trusted as a pointer: a store resolves it through its
+/// own HostRootTable (its slot bounds-checked, its generation matched, else Released) to a value that table
+/// holds, an object of the store's own heap, and type-checks that object for every access, so a stray
+/// handle names some object of this store or none, never another store's memory.
 using StoreTag = uint16_t;
 
 /// The bits of a handle's address that hold its slot index: StoreLimits::maxHostRoots is at most 2^20.
