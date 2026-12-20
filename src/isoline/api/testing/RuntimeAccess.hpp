@@ -32,7 +32,22 @@ struct RuntimeAccess
         IMemoryAllocator& allocator,
         std::unique_ptr<garbagecollection::ICollector> (*collector)())
     {
-        return std::unique_ptr<Store> { new Store { engine, allocator, StoreOptions {}, collector } };
+        return storeWithCollector(engine, allocator, collector, StoreOptions {});
+    }
+
+    /// A store of @p engine and @p options whose collector @p collector builds.
+    /// @param engine Its engine.
+    /// @param allocator Allocates its memories; outlives it.
+    /// @param collector Builds its collector.
+    /// @param options Its limits, its poll observer and the rest.
+    /// @return The store.
+    [[nodiscard]] static std::unique_ptr<Store> storeWithCollector(
+        Engine const& engine,
+        IMemoryAllocator& allocator,
+        std::unique_ptr<garbagecollection::ICollector> (*collector)(),
+        StoreOptions const& options)
+    {
+        return std::unique_ptr<Store> { new Store { engine, allocator, options, collector } };
     }
 
     /// The executor that runs @p store's code.

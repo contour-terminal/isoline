@@ -37,13 +37,13 @@ namespace isoline::runtime
             return I32 { extension == binary::Extension::Sign
                              ? static_cast<uint32_t>(static_cast<int32_t>(static_cast<int8_t>(bits)))
                              : uint32_t { bits } };
-        }
+        } // uncovered(case-return-brace)
         case StorageKind::I16: {
             auto const bits = load(uint16_t {});
             return I32 { extension == binary::Extension::Sign
                              ? static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>(bits)))
                              : uint32_t { bits } };
-        }
+        } // uncovered(case-return-brace)
         case StorageKind::I32: return I32 { load(uint32_t {}) };
         case StorageKind::I64: return I64 { load(uint64_t {}) };
         case StorageKind::F32: return F32 { load(uint32_t {}) };
