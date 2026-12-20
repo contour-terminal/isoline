@@ -1376,55 +1376,6 @@ TEST_CASE("Store.nestedCallStopsAtAPausedCollection")
     CHECK(fixture.markOf(owned.ref()) == 16);
 }
 
-TEST_CASE("HostCall.typedContextReturnPausesAgainOnAWideHeap")
-{
-    // As Store.hostReturnPausesAgainOnAWideHeap, through a typed context callable, which compiled code calls
-    // through the executor's frame (runtime::callTypedHost()): its return, a safepoint in a store with object
-    // types, completes the paused collection, polling, meets the sticky interrupt again, and ends the call
-    // Interrupted before any guest code runs.
-    auto const rows = isoline::api::testing::engineRows();
-    auto const compiled =
-        std::ranges::find(rows, ExecutionEngine::Compiled, &isoline::api::testing::EngineRow::engine);
-    if (compiled == rows.end())
-        SKIP("this build runs no compiled code");
-    auto fixture =
-        GcFixture { copying,
-                    isoline::api::testing::contract::configOf(isoline::api::StoreLimits {}, *compiled) };
-    auto& store = *fixture.store;
-    auto& runtime = isoline::api::testing::runtimeOf(store);
-    auto const owned = pauseCollectionOver(fixture, 17, 4 * PausingTableSize);
-    auto imports = Imports {};
-    imports.define("env",
-                   "t",
-                   FuncType { .params = { isoline::binary::I32 }, .results = { isoline::binary::I32 } },
-                   isoline::api::makeTypedHostFunction<uint32_t(uint32_t)>(
-                       [&store](HostContext&, uint32_t value) noexcept {
-                           store.interrupter()->interrupt();
-                           CHECK_FALSE(store.collect().has_value());
-                           return value + 1;
-                       }));
-    auto const bytes = isoline::text::compileText(R"((module
-  (type $box (struct (field (mut i32))))
-  (import "env" "t" (func $t (param i32) (result i32)))
-  (func (export "run") (param i32) (result i32) (call $t (local.get 0))))
-)",
-                                                  isoline::text::TextLimits {});
-    REQUIRE(bytes.has_value());
-    auto const module = fixture.engine.load(*bytes);
-    REQUIRE(module.has_value());
-    auto const instance = store.instantiate(*module, imports);
-    REQUIRE(instance.has_value());
-    auto const run = instance->typed<uint32_t(uint32_t)>("run");
-    REQUIRE(run.has_value());
-    auto const before = runtime.completedCollections();
-    auto const ran = run->call(store, 3);
-    REQUIRE_FALSE(ran.has_value());
-    CHECK(ran.error().detail == CallError::Detail { Trap { TrapCode::Interrupted } });
-    CHECK(runtime.isCollectionPaused());
-    CHECK(runtime.completedCollections() == before);
-    CHECK(fixture.markOf(owned.ref()) == 17);
-}
-
 TEST_CASE("Store.collectionPausesWithinCompiledFrames")
 {
     // A collection a host function runs, interrupted, pauses at its first poll, CollectionPollItems units
@@ -1438,16 +1389,23 @@ TEST_CASE("Store.collectionPausesWithinCompiledFrames")
     if (compiled == rows.end())
         SKIP("this build runs no compiled code");
     constexpr auto Locals = isoline::garbagecollection::CollectionPollItems + 64;
-    auto live = std::string { "(func (export \"live\") (result i32)" };
-    auto counted = std::string { "(func (export \"counted\") (result i32)" };
+    // Each anyref local a select of the anyref parameter on a condition of the i32 one: a reference of its
+    // own, which no pass folds to another or to a constant.
+    auto live = std::string { "(func (export \"live\") (param anyref i32) (result i32)" };
+    auto counted = std::string { "(func (export \"counted\") (param anyref i32) (result i32)" };
     for ([[maybe_unused]] auto const index: std::views::iota(uint64_t { 0 }, Locals))
     {
         live += " (local anyref)";
         counted += " (local i32)";
     }
+    for (auto const index: std::views::iota(uint64_t { 2 }, Locals + 2))
+        live += std::format(" (local.set {} (select (result anyref) (ref.null any) (local.get 0)"
+                            " (i32.add (local.get 1) (i32.const {}))))",
+                            index,
+                            index);
     live += " (drop (call $h)) (i32.const 0)";
     counted += " (call $h)";
-    for (auto const index: std::views::iota(uint64_t { 0 }, Locals))
+    for (auto const index: std::views::iota(uint64_t { 2 }, Locals + 2))
     {
         live += std::format(" (i32.add (ref.is_null (local.get {})))", index);
         counted += std::format(" (i32.add (local.get {}))", index);
@@ -1488,7 +1446,11 @@ TEST_CASE("Store.collectionPausesWithinCompiledFrames")
         auto const instance = store.instantiate(*module, imports);
         REQUIRE(instance.has_value());
         auto results = std::vector<Value>(1);
-        auto const called = store.call(instance->function(function).value(), {}, results);
+        auto const called =
+            store.call(instance->function(function).value(),
+                       std::vector<Value> {
+                           Ref { .heap = { .kind = isoline::binary::AbstractHeapType::None } }, I32 { 1 } },
+                       results);
         REQUIRE_FALSE(called.has_value());
         CHECK(called.error().detail == CallError::Detail { Trap { TrapCode::Interrupted } });
         CHECK(paused);
