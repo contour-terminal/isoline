@@ -780,6 +780,11 @@ namespace
             // A harness fault: a participant of other choices beside a first one that computes only its own.
             Require(participants.front().atRelaxedChoices != nullptr);
             auto atChoices = participants.front().atRelaxedChoices(relaxed);
+            // It stands in for the first, so it takes the lane's settings the first was given: on the stress
+            // lane, its collector and its naming of exceptions by content (underStressCollector()), without
+            // which it names them by address where the one compared with it names them by position.
+            atChoices.collector = participants.front().collector;
+            atChoices.exceptionNaming = participants.front().exceptionNaming;
             expectedOf[index] = participants.size();
             expectedOf.push_back(participants.size());
             participants.push_back(std::move(atChoices));

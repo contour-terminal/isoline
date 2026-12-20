@@ -1754,18 +1754,27 @@ TEST_CASE("Differential.stressLaneOfARow")
 TEST_CASE("Differential.compiledJoinsGcLanes")
 {
     // P20b (D17): the compiled engine runs GC, so a gc row may name its explicit participant, and its runs
-    // over GC modules agree with the reference in every active lane: lane 1 exactly, lane 2 by D6's verdict.
-    // The P20b campaign's gc-compiled-x86-64 and gc-compiled-arm64 rows (tests/fuzz/targets.txt) are this
-    // case under libFuzzer.
+    // over GC modules agree with the reference in every active lane, on either collector: lane 1 exactly,
+    // lane 2 by D6's verdict. The P20b campaign's gc-compiled-x86-64, gc-compiled-arm64 and
+    // gc-compiled-stress rows (tests/fuzz/targets.txt) are this case under libFuzzer. On the stress lane,
+    // lane 2 compares the compiled engine with the reference at its relaxed SIMD choices, which names
+    // exceptions by content as the first one does (finding A of campaigns/p20b.json: it named them by
+    // address, so that 14 of these inputs differed in the exception a call threw).
     if (!differential::hasCompiledEngine())
         return;
+    auto const collector = GENERATE(std::string_view { "copying" }, std::string_view { "stress" });
+    CAPTURE(collector);
+    auto const collectorFlag = std::format("-isoline_collector={}", collector);
     auto const options = fuzz::parseFuzzRowOptions(std::to_array<std::string_view>(
-        { "-isoline_participants=reference,compiled-explicit", "-isoline_features=gc" }));
+        { "-isoline_participants=reference,compiled-explicit", "-isoline_features=gc", collectorFlag }));
     REQUIRE(options.has_value());
     REQUIRE(fuzz::checkParticipants(*options, fuzz::thisParticipantHost(differential::EngineSet::Explicit))
                 .has_value());
     auto const selection = fuzz::selectionFor(*options, differential::EngineSet::Explicit);
-    CHECK(selection.participants(differential::Lane::Deterministic).size() == 2);
+    // The reference and the compiled engine; on the stress lane, the reference first, then each under the
+    // stress collector.
+    auto const stressed = options->collector == differential::ParticipantCollector::Stress;
+    CHECK(selection.participants(differential::Lane::Deterministic).size() == (stressed ? 3U : 2U));
 
     constexpr auto Seeds = uint32_t { 40 };
     auto agreed = uint32_t { 0 };

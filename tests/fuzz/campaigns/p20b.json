@@ -45,9 +45,9 @@
             "id": "A",
             "row": "gc-compiled-stress",
             "lane": "production",
-            "status": "open",
+            "status": "fixed in this branch",
             "found": "before the campaign, by replaying Differential.compiledJoinsGcLanes's 40 inputs under the row's flags (entropy 7, 9, 12, 13, 17, 19, 22-25, 28, 29, 36, 41)",
-            "what": "compiled.production.stress names a thrown exception @1 where the reference names it @0 (f4 of entropy 7); the deterministic lane and the copying collector agree"
+            "what": "compiled.production.stress names a thrown exception @1 where the reference names it @0 (f4 of entropy 7); the deterministic lane and the copying collector agree. A harness fault, not the engine's: lane 2 compares the compiled engine with reference.relaxed, the reference at its relaxed SIMD choices, which the runner adds without the stress lane's naming of exceptions by content, so it named them by address. The added participant now takes the first one's collector and naming; Differential.compiledJoinsGcLanes runs the stress collector too"
         },
         {
             "id": "B",
