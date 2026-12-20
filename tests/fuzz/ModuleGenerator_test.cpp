@@ -1656,6 +1656,38 @@ TEST_CASE("ModuleGenerator.gcModulesValidate")
     CHECK(withGcTypes + 1 >= static_cast<uint64_t>(count));
 }
 
+TEST_CASE("ModuleGenerator.gcModulesCapTheirGlobals")
+{
+    // The stress collector walks every global at each of its collections (P20b's campaign timed out on
+    // modules of 12,463 to 32,766 of them), so a GC module's tail of extra globals stays within
+    // maxGcExtraGlobals; a module of another mode keeps maxExtraGlobals. The extra globals are the immutable
+    // ones: the module's own are mutable.
+    constexpr auto Seeds = uint32_t { 200 };
+    constexpr auto Cap = uint32_t { 64 };
+    auto const limits = GeneratorLimits { .maxGcExtraGlobals = Cap };
+    auto const extraGlobalsOf = [](validate::ValidatedModule const& module) {
+        return std::ranges::count_if(module.module().globals, [](binary::Global const& global) {
+            return global.type.mutability == binary::Mutability::Const;
+        });
+    };
+    auto gcTails = 0;
+    auto widestHarness = std::ptrdiff_t { 0 };
+    for (auto const index: std::views::iota(uint32_t { 0 }, Seeds))
+    {
+        auto const entropy = randomBytes(std::size_t { 8 } << 10, 1'000 + index);
+        auto const gc = loaded(generateModule(entropy, limits, GeneratorMode::GarbageCollection), index);
+        auto const gcGlobals = extraGlobalsOf(*gc);
+        INFO("entropy " << index);
+        CHECK(gcGlobals <= std::ptrdiff_t { Cap });
+        gcTails += gcGlobals > 0 ? 1 : 0;
+        auto const harness = loaded(generateModule(entropy, limits, GeneratorMode::Harness), index);
+        widestHarness = std::max(widestHarness, extraGlobalsOf(*harness));
+    }
+    INFO("GC tails " << gcTails << ", widest harness tail " << widestHarness);
+    CHECK(gcTails > 0);                            // The GC modules reach the tail.
+    CHECK(widestHarness > std::ptrdiff_t { Cap }); // The other modes keep theirs.
+}
+
 TEST_CASE("ModuleGenerator.forcesCollections")
 {
     // A GC module's calls collect: at least one completed collection in at least 30 % of the seeds, under

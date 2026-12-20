@@ -51,6 +51,27 @@ inline constexpr auto FunctionMicroseconds = uint64_t { 2'700 };
                                  / (TimeoutShare * FunctionMicroseconds));
 }
 
+/// What one global a GC module defines costs an input past its steps on the stress lane
+/// (underStressCollector()), in microseconds, on the slowest host the differential target is fuzzed on:
+/// StressCollector collects at every allocation, and each collection walks every global of the store, work no
+/// step charges. Measured on P20b's campaign (gc-compiled-stress, runs 50595184573 and 50595186953): four
+/// inputs of 12,463 to 32,766 globals timed out on either host, and took 0.31 to 0.92 ms per global under
+/// ASan on an x86-64 workstation, which the runners match on that lane (3 to 4 inputs a second on either);
+/// the worst, times 1.6 for a loaded runner, rounded up.
+inline constexpr auto StressGlobalMicroseconds = uint64_t { 1'500 };
+
+/// The most extra globals a GC module (GeneratorMode::GarbageCollection) defines, so that walking them at
+/// every stress collection takes at most FuzzTimeoutSeconds / TimeoutShare on the slowest host
+/// (StressGlobalMicroseconds): what fuzz::GeneratorLimits::maxGcExtraGlobals is for the differential target
+/// in every build and on either collector, so that an input builds the same module on each.
+/// @return The globals.
+[[nodiscard]] constexpr uint32_t budgetedGcGlobals() noexcept
+{
+    constexpr auto MicrosecondsPerSecond = uint64_t { 1'000'000 };
+    return static_cast<uint32_t>(FuzzTimeoutSeconds * MicrosecondsPerSecond
+                                 / (TimeoutShare * StressGlobalMicroseconds));
+}
+
 /// How much slower a build runs an input than the plain one, and why.
 struct BuildCostRow
 {

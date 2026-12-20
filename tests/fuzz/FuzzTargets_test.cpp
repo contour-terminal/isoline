@@ -468,6 +468,19 @@ TEST_CASE("DifferentialFuzzer.boundsTheWideFunctionTail")
           <= differential::FuzzTimeoutSeconds * 1'000'000 / differential::TimeoutShare);
 }
 
+TEST_CASE("DifferentialFuzzer.boundsTheGcGlobalsTail")
+{
+    // P20b's campaign timed out on the stress lane, on both hosts, with GC modules of 12,463 to 32,766 extra
+    // globals: StressCollector walks every global at each of its collections, work no step charges. A GC
+    // module's tail of globals is capped at what fits the timeout's share (ModuleGenerator.
+    // gcModulesCapTheirGlobals holds the generator to it); every other mode keeps the default's.
+    CHECK(fuzz::DifferentialGeneratorLimits.maxGcExtraGlobals == differential::budgetedGcGlobals());
+    CHECK(fuzz::DifferentialGeneratorLimits.maxExtraGlobals == fuzz::GeneratorLimits {}.maxExtraGlobals);
+    CHECK(differential::budgetedGcGlobals() < fuzz::GeneratorLimits {}.maxGcExtraGlobals);
+    CHECK(uint64_t { differential::budgetedGcGlobals() } * differential::StressGlobalMicroseconds
+          <= differential::FuzzTimeoutSeconds * 1'000'000 / differential::TimeoutShare);
+}
+
 TEST_CASE("CompileFuzzer.compilesGeneratedModules")
 {
     // Every flag combination of the first byte, over entropy of a few lengths: a generated module always
