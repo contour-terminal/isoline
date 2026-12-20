@@ -724,7 +724,8 @@ TEST_CASE("Arm64Memory.tableSlotsByField")
 {
     // table.get and table.set: the slot pointer clamped (csel lo), then the slot's word read whole, and
     // written whole with its row beside it (RefSlot's offsets): the row the kind's select left (csel eq), the
-    // address of which was clamped against the rows' capacity (csel lo) first; never a 16-byte copy.
+    // address of which was clamped against the rows' capacity (csel hi: capacity above it) first; never a
+    // 16-byte copy.
     using isoline::compiler::RefSlotField;
     auto const offsetOf = [](RefSlotField field) {
         return static_cast<int64_t>(isoline::compiler::layoutOf(field).offset);
@@ -735,6 +736,7 @@ TEST_CASE("Arm64Memory.tableSlotsByField")
     auto const names = namesOf(*selection.selected->function);
     INFO(joined(names));
     auto clamps = std::vector<RegisterName> {};
+    auto rowClamps = std::vector<RegisterName> {};
     auto kinds = std::vector<RegisterName> {};
     for (auto const& instruction: instructions)
         if (instruction.name == "CselX")
@@ -742,6 +744,8 @@ TEST_CASE("Arm64Memory.tableSlotsByField")
             CHECK(isZero(registerAt(instruction, 2)));
             if (immediateAt(instruction, 3) == std::to_underlying(ConditionCode::Equal))
                 kinds.push_back(registerAt(instruction, 0));
+            else if (immediateAt(instruction, 3) == std::to_underlying(ConditionCode::Higher))
+                rowClamps.push_back(registerAt(instruction, 0));
             else
             {
                 CHECK(immediateAt(instruction, 3) == std::to_underlying(ConditionCode::CarryClear));
@@ -749,7 +753,8 @@ TEST_CASE("Arm64Memory.tableSlotsByField")
             }
         }
     // Two slot pointers, and the row's address.
-    REQUIRE(clamps.size() == 3);
+    REQUIRE(clamps.size() == 2);
+    REQUIRE(rowClamps.size() == 1);
     REQUIRE(kinds.size() == 1);
     // The slot's address: data + index << log2(sizeof(RefSlot)), the index a W move's.
     auto const element = instructions[positionOf(instructions, "AddShiftedX")];
@@ -773,6 +778,47 @@ TEST_CASE("Arm64Memory.tableSlotsByField")
     });
     REQUIRE(row != instructions.end());
     CHECK(registerAt(*row, 0) == kinds.front());
+}
+
+TEST_CASE("Arm64Memory.referenceRowByOneShiftedAdd")
+{
+    // #396: a reference's row is rows + (word >> 27), one add of the word shifted right, the bytes between
+    // its heap's kind and its address being zero (runtime::wordOf()): no ubfx of the address before it. The
+    // clamp compares the capacity with the word shifted right by 32, the address, and keeps the row where
+    // the capacity is above it (csel hi); without the guard there is neither.
+    for (auto const spectre: { SpectreGuard::Enabled, SpectreGuard::Disabled })
+    {
+        INFO("spectre " << std::to_underlying(spectre));
+        auto const selection = selectionOf(R"((module (type $t (func))
+  (func (param (ref null $t)) (call_ref $t (local.get 0)))))",
+                                           SelectionOptions { .spectre = spectre });
+        auto const& instructions = selection.instructions;
+        auto const names = namesOf(*selection.selected->function);
+        INFO(joined(names));
+        CHECK_FALSE(std::ranges::contains(names, std::string_view { "UbfmX" }));
+        constexpr auto ShiftRight = 1;
+        auto const row = instructions[positionOf(instructions, "AddShiftedX")];
+        CHECK(immediateAt(row, 3) == ShiftRight);
+        CHECK(immediateAt(row, 4)
+              == isoline::runtime::RefWordAddressShift
+                     - std::countr_zero(sizeof(isoline::runtime::FunctionDispatch)));
+        auto const clamps = std::ranges::count(names, std::string_view { "CselX" });
+        if (spectre == SpectreGuard::Disabled)
+        {
+            CHECK(clamps == 0);
+            CHECK_FALSE(std::ranges::contains(names, std::string_view { "SubsShiftedX" }));
+            continue;
+        }
+        REQUIRE(clamps == 1);
+        auto const compare = instructions[positionOf(instructions, "SubsShiftedX")];
+        CHECK(isZero(registerAt(compare, 0)));
+        CHECK(registerAt(compare, 2) == registerAt(row, 2));
+        CHECK(immediateAt(compare, 3) == ShiftRight);
+        CHECK(immediateAt(compare, 4) == isoline::runtime::RefWordAddressShift);
+        auto const clamp = instructions[positionOf(instructions, "CselX")];
+        CHECK(registerAt(clamp, 1) == registerAt(row, 0));
+        CHECK(immediateAt(clamp, 3) == std::to_underlying(ConditionCode::Higher));
+    }
 }
 
 TEST_CASE("Arm64Memory.callIndirectChecksInTheReferenceOrder")

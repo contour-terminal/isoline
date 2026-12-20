@@ -483,17 +483,31 @@ namespace
                                                        SpectreGuard spectre,
                                                        SpeculationBarrier barrier)
     {
-        auto const address = writer.create(RegisterClass::General);
-        writer.emit(Mnemonic::UbfmX,
-                    { writer.def(address),
+        // The word's bits between its heap's kind and its address are zero (runtime::wordOf()), so one add
+        // of the word shifted right by 27 is the address times a row's 32 bytes: no ubfx before it, which is
+        // one instruction less on the path from the element's load to the call's target, the path a
+        // mispredicted dispatch waits on (#396). The clamp compares the address the same way, off that path.
+        constexpr auto ShiftRight = int64_t { 1 }; // ArithmeticShiftType: lsl 0, lsr 1, asr 2.
+        constexpr auto RowShift = std::countr_zero(sizeof(runtime::FunctionDispatch));
+        static_assert(intermediate::RefWordAddressShift - RowShift >= intermediate::RefWordHeapKindShift + 8,
+                      "the bits a row's address shifts in from below the address are the word's zero bytes");
+        auto const pointer = writer.create(RegisterClass::General);
+        writer.emit(Mnemonic::AddShiftedX,
+                    { writer.def(pointer),
+                      writer.use(rows),
                       writer.use(reference),
-                      immediate(intermediate::RefWordAddressShift),
-                      immediate(63) });
-        auto const pointer = dispatchRowOf(writer, rows, address);
+                      immediate(ShiftRight),
+                      immediate(intermediate::RefWordAddressShift - RowShift) });
         if (spectre == SpectreGuard::Disabled)
             return pointer;
-        compare(writer, address, capacity);
-        return clamped(writer, pointer, ConditionCode::CarryClear, barrier);
+        // capacity − address: hi where the address is below the capacity.
+        writer.emit(Mnemonic::SubsShiftedX,
+                    { zeroRegister(machine::OperandRole::Def),
+                      writer.use(capacity),
+                      writer.use(reference),
+                      immediate(ShiftRight),
+                      immediate(intermediate::RefWordAddressShift) });
+        return clamped(writer, pointer, ConditionCode::Higher, barrier);
     }
 } // namespace
 

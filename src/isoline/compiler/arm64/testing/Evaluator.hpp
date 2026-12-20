@@ -231,10 +231,9 @@ class Evaluator
                     ++_evaluation.misunderstood;
                 write(operands[0], valueOf(operands[1]) + (valueOf(operands[2]) & 0xFFFF'FFFFU));
                 return;
-            case Mnemonic::AddShiftedX:
-                if (valueOf(operands[3]) != 0)
-                    ++_evaluation.misunderstood;
-                write(operands[0], valueOf(operands[1]) + (valueOf(operands[2]) << valueOf(operands[4])));
+            case Mnemonic::AddShiftedX: write(operands[0], valueOf(operands[1]) + shifted(operands)); return;
+            case Mnemonic::SubsShiftedX:
+                setFlags(operands[0], valueOf(operands[1]), ~shifted(operands), 1);
                 return;
             case Mnemonic::AddsX:
                 setFlags(operands[0], valueOf(operands[1]), valueOf(operands[2]), 0);
@@ -284,6 +283,20 @@ class Evaluator
         auto const [sum, set] = addWithFlags(a, b, carryIn);
         write(destination, sum);
         _flags = set;
+    }
+
+    /// A shifted-register form's second source, shifted: lsl (0) or lsr (1), the two the lowerings take;
+    /// asr is counted misunderstood.
+    [[nodiscard]] uint64_t shifted(std::span<machine::MachineOperand const> operands)
+    {
+        auto const value = valueOf(operands[2]);
+        auto const amount = valueOf(operands[4]);
+        switch (valueOf(operands[3]))
+        {
+            case 0: return value << amount;
+            case 1: return value >> amount;
+            default: ++_evaluation.misunderstood; return 0;
+        }
     }
 
     /// ubfm: ubfx where imms ≥ immr, ubfiz (a left shift of the low bits) otherwise.

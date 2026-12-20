@@ -582,8 +582,8 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::LoadTableRow: return { { "LdurX" }, { "TrapIfZeroSubject" } };
         case EmitterKind::CheckFunctionReference:
             return {
-                { "AndsImmediateX" }, { "TrapIf", "TrapIfSubject" }, { "UbfmX" }, { "AddShiftedX" }
-            }; // the null test, then the row of the address: rows + address * 24
+                { "AndsImmediateX" }, { "TrapIf", "TrapIfSubject" }, { "AddShiftedX" }
+            }; // the null test, then the row of the address: rows + (word >> 27), the address * 32
         case EmitterKind::LoadDispatchType:
         case EmitterKind::TypeId: return { { "LdrW", "LdrWRegister" } };
         case EmitterKind::RefNull: return { { "MoveConstant" } };
