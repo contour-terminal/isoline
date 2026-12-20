@@ -2,7 +2,9 @@
 #pragma once
 
 // The garbage-collection module both backends' GC suites select and run (P20b Tasks 23 and 24): every GC
-// instruction in functions that each take an i32 and return one. Test support, linked into no shipped binary.
+// instruction in functions that each take an i32 and return one, over fields and elements of v128 too (a
+// 16-byte element's scaled index, a vector field at a displacement each addressing form of arm64 reaches,
+// and a struct past the inline allocation's bytes). Test support, linked into no shipped binary.
 
 #include <array>
 #include <cstdint>
@@ -20,7 +22,22 @@ inline constexpr auto GcModule = std::string_view { R"((module
   (type $w (array (mut i16)))
   (type $fa (array (mut funcref)))
   (type $f (func (result i32)))
+  (type $vs (struct (field (mut v128))))
+  (type $va (array (mut v128)))
+  (type $b1 (struct
+    (field i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64)
+    (field i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64)
+    (field (mut v128))))
+  (type $b2 (struct
+    (field i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64)
+    (field i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64)
+    (field i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64)
+    (field i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64)
+    (field i64)
+    (field (mut v128))))
   (data $d "\01\00\00\00\02\00\00\00\03\00\00\00")
+  (data $d16 "\01\02\03\04\05\06\07\08\09\0a\0b\0c\0d\0e\0f\10"
+             "\11\12\13\14\15\16\17\18\19\1a\1b\1c\1d\1e\1f\20")
   (elem $e func $f0)
   (func $f0 (type $f) (i32.const 7))
   (func (param i32) (result i32)
@@ -72,10 +89,44 @@ inline constexpr auto GcModule = std::string_view { R"((module
     (struct.get $s 0
       (block $l (result (ref $s))
         (drop (br_on_cast $l anyref (ref $s) (struct.new $s (local.get 0) (ref.null $s))))
-        (unreachable)))))
+        (unreachable))))
+  (func (param i32) (result i32)
+    (local $v (ref null $vs))
+    (local $q (ref null $va))
+    (local $r (ref null $va))
+    (local.set $v (struct.new $vs (i32x4.splat (local.get 0))))
+    (struct.set $vs 0 (local.get $v)
+      (i32x4.add (struct.get $vs 0 (local.get $v)) (v128.const i32x4 1 2 3 4)))
+    (local.set $q (array.new $va (struct.get $vs 0 (local.get $v)) (i32.const 3)))
+    (local.set $r (array.new_default $va (i32.const 3)))
+    (array.set $va (local.get $r) (i32.const 1) (v128.const i32x4 5 6 7 8))
+    (array.fill $va (local.get $r) (i32.const 2) (v128.const i32x4 9 10 11 12) (i32.const 1))
+    (array.init_data $va $d16 (local.get $r) (i32.const 0) (i32.const 16) (i32.const 1))
+    (array.copy $va $va (local.get $q) (i32.const 0) (local.get $r) (i32.const 1) (i32.const 2))
+    (i32.add
+      (i32.add (i32x4.extract_lane 0 (array.get $va (local.get $q) (i32.const 0)))
+               (i32x4.extract_lane 3 (array.get $va (local.get $q) (i32.const 1))))
+      (i32.add
+        (i32.add (i32x4.extract_lane 1 (array.get $va (local.get $q) (i32.const 2)))
+                 (i32x4.extract_lane 2 (array.get $va (local.get $r) (i32.const 0))))
+        (i32.add
+          (i32x4.extract_lane 1 (array.get $va (array.new_data $va $d16 (i32.const 0) (i32.const 2))
+                                                (i32.const 1)))
+          (i32x4.extract_lane 2 (array.get $va (array.new_fixed $va 2 (v128.const i32x4 13 14 15 16)
+                                                                   (i32x4.splat (local.get 0)))
+                                                (i32.const 1)))))))
+  (func (param i32) (result i32)
+    (local $b (ref null $b1))
+    (local $c (ref null $b2))
+    (local.set $b (struct.new_default $b1))
+    (local.set $c (struct.new_default $b2))
+    (struct.set $b1 32 (local.get $b) (i32x4.splat (local.get 0)))
+    (struct.set $b2 65 (local.get $c) (i32x4.splat (i32.add (local.get 0) (i32.const 1))))
+    (i32.add (i32x4.extract_lane 1 (struct.get $b1 32 (local.get $b)))
+             (i32x4.extract_lane 2 (struct.get $b2 65 (local.get $c))))))
 )" };
 
 /// The code indices of GcModule's functions under test, past $f0.
-inline constexpr auto GcFunctions = std::to_array<uint32_t>({ 1, 2, 3, 4, 5, 6 });
+inline constexpr auto GcFunctions = std::to_array<uint32_t>({ 1, 2, 3, 4, 5, 6, 7, 8 });
 
 } // namespace isoline::compiler::testing
