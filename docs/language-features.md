@@ -778,8 +778,6 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/x86_64/Selector.cpp`: `LoadFormTable`, keyed by the IR Type of a load's result, with its width and extension; its rows name the instruction only the selector emits
 - `compiler/x86_64/Selector.cpp`: `StoreFormTable`, keyed by the IR Type of a stored value, with its width; its rows name the instruction only the selector emits
 - `compiler/x86_64/Selector.cpp`: `StoredOperationTable`, keyed by Operation, the add, sub, and, or and xor a store folds with the load of its first operand; read by the selector's storedReadModifyWriteOf() alone
-- `compiler/x86_64/Selector.cpp`: `ArraySourceOpcodeTable`, indexed by ArraySource; its rows name the array.new instruction only the selector hands the AllocateObject stub
-- `compiler/x86_64/Selector.cpp`: `BulkArrayOpcodeTable`, indexed by BulkArrayKind; its rows name the bulk array instruction only the selector hands the BulkArray stub
 - `compiler/x86_64/Selector.cpp`: `created`, not a table: emitVectorSequence()'s registers of one sequence, per SequenceSlot, created as its steps first name them
 - `compiler/x86_64/Selector.cpp`: `constants`, not a table: emitVectorSequence()'s and operandConstantsOf()'s V128 constants of one sequence, per SequenceSlot, the module pool's memory operands of its steps
 - `compiler/x86_64/LoweringAtomics.cpp`: `Columns`, indexed by Locking, then InMemoryOperand; member pointers to AtomicReadModifyWriteRow's in-memory columns, read by the file's inMemoryFormOf() alone

@@ -83,6 +83,7 @@ target_sources(isoline_core
             FunctionArena.hpp
             LiveInCharge.hpp
             FrameDescription.hpp
+            GcSelection.hpp
             HostScratch.hpp
             IndirectTargets.hpp
             RootPolicy.hpp

@@ -932,6 +932,7 @@ if(ISOLINE_TESTING)
         "Arm64Exceptions|300"
         "Arm64Executed|600"
         "Arm64Frame|300"
+        "Arm64Gc|300"
         "Arm64GuardMode|300"
         "Arm64Hardening"
         "Arm64Hostile"

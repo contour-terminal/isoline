@@ -1346,6 +1346,173 @@ struct RefStore
 /// storeTableElement: the word written in one store (stur x), then the slot's row (slotRowOf()).
 void storeRef(Writer const& writer, RefStore const& store);
 
+// --- Garbage collection (P20b Task 24; LoweringAggregates.cpp)
+// ---------------------------------------------------------------------------------------------------
+//
+// Task 23's x86-64 sequences on P6's forms. An object's offset is its Ref word's address (lsr #32), and every
+// access of it is [base + uxtw(offset), #field]: one add extended, the field's displacement folded into the
+// access where it encodes. Each is checked against the active half's bound first (D12); an array's element
+// address is formed from its index clamped by csel of the zero register, then csdb under
+// SpeculationBarrier::AfterClamp, as checkTable's pointer is.
+
+/// The GC heap as one heapBase loads it (runtime::GcHeapView, through ExecutionState::gcHeap): its base, and
+/// the active half's start and bound its accesses are checked against (D12). Every field is read again at
+/// every heapBase, which translation emits anew after every collection site.
+struct HeapRegisters
+{
+    machine::VirtualRegister view {}; ///< The view's address.
+    /// The active half's first byte less its first offset: heapBase's value.
+    machine::VirtualRegister base {};
+    machine::VirtualRegister start {}; ///< The active half's first offset, zero-extended.
+    machine::VirtualRegister bound {}; ///< The active half's region size.
+};
+
+/// Loads the GC heap's view: four loads, the view's address (through x28) first.
+/// @param writer Where the instructions go.
+/// @return Its registers.
+[[nodiscard]] HeapRegisters loadHeap(Writer const& writer);
+
+/// The heap offset of the object @p reference names: its Ref word's address (D2), by lsr #32.
+/// @param writer Where the instructions go.
+/// @param reference The Ref's word.
+/// @return The offset, zero-extended.
+[[nodiscard]] machine::VirtualRegister objectOffsetOf(Writer const& writer,
+                                                      machine::VirtualRegister reference);
+
+/// The heap offset of the object @p reference names, checked against the heap's bound (D12): a trap
+/// (HeapCorrupted, which valid code never meets) unless offset - start + @p reach <= bound, the subtraction a
+/// W one, so that an offset below the active half fails too.
+/// @param writer Where the instructions go.
+/// @param heap The heap's registers.
+/// @param reference The Ref's word.
+/// @param reach The bytes past the object's start the access reaches: a field's offset and size.
+/// @return The offset, zero-extended.
+[[nodiscard]] machine::VirtualRegister checkedObjectOffset(Writer const& writer,
+                                                           HeapRegisters const& heap,
+                                                           machine::VirtualRegister reference,
+                                                           uint64_t reach);
+
+/// @p base + uxtw(@p offset): `add x, base, w, uxtw`, an object's first byte off heapBase (or an element's
+/// off checkArrayIndex's address).
+/// @param writer Where the instructions go.
+/// @param base heapBase, or an element's address.
+/// @param offset An object's offset.
+/// @return The pointer.
+[[nodiscard]] machine::VirtualRegister objectPointer(Writer const& writer,
+                                                     machine::VirtualRegister base,
+                                                     machine::VirtualRegister offset);
+
+/// A field access's memory operand and the column of its LoadForm or StoreForm that encodes it.
+struct FieldOperand
+{
+    machine::MachineOperand operand {};     ///< [pointer, #displacement].
+    AccessForm form = AccessForm::Unscaled; ///< Unscaled or Scaled.
+};
+
+/// The operand of an access of @p size bytes at @p pointer + @p displacement: unscaled up to 255 bytes, else
+/// scaled where it is a multiple of the size within 4095 of them, else the displacement added first.
+/// @param writer Where the instructions go.
+/// @param pointer objectPointer()'s.
+/// @param displacement The field's offset in its object.
+/// @param size The access's bytes: 1, 2, 4, 8 or 16.
+/// @return The operand and its form.
+[[nodiscard]] FieldOperand fieldOperand(Writer const& writer,
+                                        machine::VirtualRegister pointer,
+                                        uint64_t displacement,
+                                        uint8_t size);
+
+/// An array's length (arrayLength): its header checked against the heap's bound, then its u32 length.
+/// @param writer Where the instructions go.
+/// @param heap The heap's registers.
+/// @param array The array's Ref word.
+/// @return The length, an I32.
+[[nodiscard]] machine::VirtualRegister arrayLength(Writer const& writer,
+                                                   HeapRegisters const& heap,
+                                                   machine::VirtualRegister array);
+
+/// checkArrayIndex's operands.
+struct ArrayIndexCheck
+{
+    HeapRegisters heap {};             ///< The heap's registers.
+    machine::VirtualRegister array {}; ///< The array's Ref word.
+    machine::VirtualRegister index {}; ///< The index, an I32 (its register's upper half unknown).
+    uint64_t elementBytes = 0;         ///< An element's size: 1, 2, 4, 8 or 16.
+    runtime::TrapCode code {};         ///< The trap of an index at or past the length.
+    SpectreGuard spectre {};           ///< Whether the index is clamped to 0 under misspeculation.
+    SpeculationBarrier barrier {};     ///< Whether its clamp is followed by csdb.
+};
+
+/// checkArrayIndex: the array's header checked against the heap's bound, the index against its length
+/// (`cmp wIndex, wLength; b.hs trap`, check.code), then under SpectreGuard::Enabled `csel wIndex', wIndex,
+/// wzr, lo` (and csdb under SpeculationBarrier::AfterClamp), else the index zero-extended by a W move; the
+/// element's end against the heap's bound (D12); and the element's address formed from that index.
+/// @param writer Where the instructions go.
+/// @param check The check.
+/// @return heapBase + index << log2(elementBytes): the address the element's loadField and storeField take.
+[[nodiscard]] machine::VirtualRegister checkArrayIndex(Writer const& writer, ArrayIndexCheck const& check);
+
+/// What a defined-type cast reads its referent's TypeId from (D11).
+enum class CastReferent : uint8_t
+{
+    Object,   ///< A struct or an array: its header's TypeId.
+    Function, ///< A function: its dispatch row's TypeId.
+};
+
+/// A cast to a defined type: testCast of a concrete heap.
+struct DefinedCast
+{
+    HeapRegisters heap {};                            ///< The heap's registers.
+    machine::VirtualRegister reference {};            ///< The Ref's word.
+    machine::VirtualRegister target {};               ///< The target type's TypeId.
+    uint32_t depth = 0;                               ///< The target type's depth: its declared supertypes.
+    CastReferent referent = CastReferent::Object;     ///< What the referent's TypeId lies in.
+    binary::Nullable nullable = binary::Nullable::No; ///< Whether a null passes.
+    machine::VirtualRegister rows {};     ///< The store's dispatch rows, for CastReferent::Function.
+    machine::VirtualRegister capacity {}; ///< Their capacity, read under SpectreGuard::Enabled alone.
+    SpectreGuard spectre {};              ///< Whether a function's row is clamped.
+    SpeculationBarrier barrier {};        ///< Whether that clamp is followed by csdb.
+};
+
+/// testCast of an abstract heap: 1 where the reference's kind is one of @p kinds (bit k for RefKind k, bit 0
+/// a null's), else 0: the mask shifted right by the kind (lsrv), and #1.
+/// @param writer Where the instructions go.
+/// @param reference The Ref's word.
+/// @param kinds The kinds that pass.
+/// @return 1 or 0, an I32.
+[[nodiscard]] machine::VirtualRegister testKinds(Writer const& writer,
+                                                 machine::VirtualRegister reference,
+                                                 uint32_t kinds);
+
+/// testCast of a defined type, without a branch: the referent's TypeId is read where its kind keeps it (a
+/// header, or a dispatch row), from the view's zero word for any other kind (csel), and passes where the
+/// target is in its supertype display at the target's depth (D11), the display's index 0 where the display
+/// is shallower, so that it is never read past its end; a null passes where @p cast.nullable says.
+/// @param writer Where the instructions go.
+/// @param cast The cast.
+/// @return 1 or 0, an I32.
+[[nodiscard]] machine::VirtualRegister testDefinedCast(Writer const& writer, DefinedCast const& cast);
+
+/// ref.eq: 1 where both words are equal but for their views' bytes (D2), else 0: eor, then tst of every
+/// other bit.
+[[nodiscard]] machine::VirtualRegister referencesEqual(Writer const& writer,
+                                                       machine::VirtualRegister lhs,
+                                                       machine::VirtualRegister rhs);
+
+/// ref.i31: the Ref word of an i31 whose payload is @p value's low 31 bits (ubfiz), viewed by any (D2).
+[[nodiscard]] machine::VirtualRegister boxI31(Writer const& writer, machine::VirtualRegister value);
+
+/// i31.get_s or i31.get_u (@p extension): the payload of the i31 @p reference, sign-extended from bit 30
+/// (sbfx of the W register) or not, an I32.
+[[nodiscard]] machine::VirtualRegister unboxI31(Writer const& writer,
+                                                machine::VirtualRegister reference,
+                                                intermediate::Extension extension);
+
+/// convertView: @p reference with its view's byte @p top, or @p bottom for a null (D2).
+[[nodiscard]] machine::VirtualRegister convertView(Writer const& writer,
+                                                   machine::VirtualRegister reference,
+                                                   binary::AbstractHeapType top,
+                                                   binary::AbstractHeapType bottom);
+
 // --- Atomics (P21 Task 17)
 // ---------------------------------------------------------------------------------------------------
 //

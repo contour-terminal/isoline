@@ -22,6 +22,7 @@
 #include <isoline/binary/Module.hpp>
 #include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
+#include <isoline/compiler/GcSelection.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/intermediate/FrameAccounting.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
@@ -31,8 +32,6 @@
 #include <isoline/compiler/x86_64/LoweringVector.hpp>
 #include <isoline/compiler/x86_64/ShufflePatterns.hpp>
 #include <isoline/meta/Check.hpp>
-#include <isoline/meta/EnumRows.hpp>
-#include <isoline/runtime/ValueCheckTables.hpp>
 #include <isoline/validate/Subtyping.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
@@ -189,79 +188,6 @@ namespace
         { Type::F32, 4, intermediate::Extension::Zero, Mnemonic::MovssRM },
         { Type::F64, 8, intermediate::Extension::Zero, Mnemonic::MovsdRM },
     });
-
-    /// One ArraySource: the array.new instruction the AllocateObject stub executes for it (P20b).
-    struct ArraySourceOpcode
-    {
-        intermediate::ArraySource source; ///< The source; equal to the row's index.
-        binary::Opcode opcode;            ///< Its instruction.
-    };
-
-    /// Every ArraySource's instruction, in enumerator order.
-    constexpr auto ArraySourceOpcodeTable = std::to_array<ArraySourceOpcode>({
-        { intermediate::ArraySource::Default, binary::Opcode::ArrayNewDefault },
-        { intermediate::ArraySource::Fill, binary::Opcode::ArrayNew },
-        { intermediate::ArraySource::Fixed, binary::Opcode::ArrayNewFixed },
-        { intermediate::ArraySource::Data, binary::Opcode::ArrayNewData },
-        { intermediate::ArraySource::Element, binary::Opcode::ArrayNewElem },
-    });
-
-    static_assert(meta::firstMisplacedRow<intermediate::LastArraySource>(ArraySourceOpcodeTable,
-                                                                         &ArraySourceOpcode::source)
-                      == meta::NoMisplacedRow,
-                  "ArraySourceOpcodeTable has one row per ArraySource, at its enumerator's index");
-
-    /// One BulkArrayKind: the instruction the BulkArray stub executes for it (P20b).
-    struct BulkArrayOpcode
-    {
-        intermediate::BulkArrayKind kind; ///< The kind; equal to the row's index.
-        binary::Opcode opcode;            ///< Its instruction.
-    };
-
-    /// Every BulkArrayKind's instruction, in enumerator order.
-    constexpr auto BulkArrayOpcodeTable = std::to_array<BulkArrayOpcode>({
-        { intermediate::BulkArrayKind::Fill, binary::Opcode::ArrayFill },
-        { intermediate::BulkArrayKind::Copy, binary::Opcode::ArrayCopy },
-        { intermediate::BulkArrayKind::InitData, binary::Opcode::ArrayInitData },
-        { intermediate::BulkArrayKind::InitElement, binary::Opcode::ArrayInitElem },
-    });
-
-    static_assert(meta::firstMisplacedRow<intermediate::LastBulkArrayKind>(BulkArrayOpcodeTable,
-                                                                           &BulkArrayOpcode::kind)
-                      == meta::NoMisplacedRow,
-                  "BulkArrayOpcodeTable has one row per BulkArrayKind, at its enumerator's index");
-
-    /// The reference kinds a cast to the abstract heap @p heap passes (testKinds()): bit k for RefKind k, a
-    /// null's bit 0 where @p nullable says. Its hierarchy's top passes every non-null reference, a bottom
-    /// none, an abstract heap between them the kinds runtime::CastTable lists for it (D2).
-    [[nodiscard]] constexpr uint32_t kindsAcceptedBy(binary::AbstractHeapType heap,
-                                                     binary::Nullable nullable) noexcept
-    {
-        auto const bitOf = [](runtime::RefKind kind) {
-            return uint32_t { 1 } << std::to_underlying(kind);
-        };
-        auto kinds = nullable == binary::Nullable::Yes ? bitOf(runtime::RefKind::Null) : uint32_t { 0 };
-        switch (validate::HeapTable[static_cast<std::size_t>(heap)].rank)
-        {
-            case validate::HeapRank::Top:
-                return kinds | ((bitOf(runtime::LastRefKind) << 1) - 1 - bitOf(runtime::RefKind::Null));
-            case validate::HeapRank::Abstract:
-                for (auto const& row: runtime::CastTable)
-                    if (row.heap == heap)
-                        kinds |= bitOf(row.kind);
-                return kinds;
-            case validate::HeapRank::Defined:
-            case validate::HeapRank::Bottom:
-            case validate::HeapRank::BelowAll: break;
-        }
-        return kinds;
-    }
-
-    static_assert(kindsAcceptedBy(binary::AbstractHeapType::Eq, binary::Nullable::No)
-                      == ((1U << std::to_underlying(runtime::RefKind::Struct))
-                          | (1U << std::to_underlying(runtime::RefKind::Array))
-                          | (1U << std::to_underlying(runtime::RefKind::I31))),
-                  "eq passes every GC object and i31");
 
     /// One store form: a store of @p size bytes of a @p type.
     /// What a store's immediate form holds of a constant value.
@@ -2489,7 +2415,6 @@ namespace
         void emitAggregate(SelectionRow const& row, uint32_t index);
         void emitStubbedAggregate(RuntimeStub stub, uint64_t opcode, uint64_t a, uint64_t b, uint32_t index);
         [[nodiscard]] HeapRegisters const& heapOf(ValueId base);
-        [[nodiscard]] uint32_t depthOf(uint32_t typeIndex) const;
         void emitSequence(Sequence sequence, uint32_t index);
         void emitVectorSequence(VectorSequence sequence,
                                 VectorEncoding encoding,
@@ -2754,16 +2679,6 @@ namespace
         return *_heaps[position];
     }
 
-    uint32_t FunctionSelection::depthOf(uint32_t typeIndex) const
-    {
-        // A type's display is as deep as its declared supertypes (D11): the store interns the same chain.
-        auto const& types = _context.module.module().types;
-        auto depth = uint32_t { 0 };
-        for (auto type = types.at(typeIndex).supertype; type; type = types.at(*type).supertype)
-            ++depth;
-        return depth;
-    }
-
     void FunctionSelection::emitStubbedAggregate(
         RuntimeStub stub, uint64_t opcode, uint64_t a, uint64_t b, uint32_t index)
     {
@@ -2889,7 +2804,7 @@ namespace
                                        DefinedCast { .heap = heapOf(operands[0]),
                                                      .reference = reference,
                                                      .target = target,
-                                                     .depth = depthOf(typeIndex),
+                                                     .depth = supertypeDepthOf(_context.module.module(), typeIndex),
                                                      .referent = isFunction ? CastReferent::Function
                                                                             : CastReferent::Object,
                                                      .nullable = nullable,
