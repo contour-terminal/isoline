@@ -80,6 +80,22 @@
             "status": "fixed in this branch",
             "found": "before the campaign, by ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2 (entropy 332)",
             "what": "after round 2's f5 (128 throws caught by catch_all, two collections of the exception arena) the compiled engine holds 7 exceptions, the reference 5, and f6 names its exception @8 for @6. D's cause: a re-entry through a typed import that threw had its exception pinned for the host's frame (pinBorrowed()) in the store-lifetime scope, so it was never reclaimed. The same fix and tests"
+        },
+        {
+            "id": "F",
+            "row": "gc-compiled-x86-64, gc-compiled-arm64",
+            "lane": "deterministic",
+            "status": "fixed in this branch",
+            "found": "by the campaign at de921d531: runs 50595154425 (crash-98ee13bc, crash-51d7af30), 50595163459 (four inputs), 50595165997 (crash-f1a5e027), 50595172376 (crash-2ebc90cf) and 50595176825 (crash-71d28fc4), all one bug",
+            "what": "compiled.deterministic refused to lower (FrameTooLarge, 624 bytes where the frame rule allows 608) a function the reference runs: a loop of struct.new and array.new_default into two locals. Every root took a cell of its own for the whole function (P5b D16's cells), so the cells grew with the definitions of a reference local (72 roots, 576 of the 624 bytes), not with the stack values the frame rule charges. A root's cell is now its own only where it may be written or read for it (its live ranges, and every block on a way from its definition to a safepoint that lists it, dead roots kept by the abstract stack included), as ranges, and roots whose ranges do not meet share a cell (LinearScan's rootCellLifetimes(), packRootCells()); the assignment checker holds every listed root in its cell at each safepoint (RootCellLost). LinearScan.rootsOneAfterAnotherShareACell, rootKeptAroundALoopKeepsItsCell, rootKeptPastAColdBlockKeepsItsCell, CompiledGc.shortLivedReferencesKeepTheFrameRule; regressions/differential-gc/lowering-short-lived-roots-frame-rule.bin (crash-51d7af30 minimized)"
+        },
+        {
+            "id": "G",
+            "row": "gc-compiled-stress",
+            "lane": "both (deterministic and production)",
+            "status": "fixed in this branch (a generator cap: the harness's limit, no engine bug)",
+            "found": "by the campaign at de921d531: runs 50595184573 (x86-64: timeout-f62b8fa9, timeout-70b1bcd4, timeout-0b2285b4) and 50595186953 (arm64: timeout-d93168a7)",
+            "what": "slow but bounded, every result agreeing: modules of 12,463 to 32,766 extra globals (the generator's maxExtraGlobals tail), on which StressCollector collects at every allocation and walks every global of the store each time, work no step charges. They took 11 to 25 s on one core under ASan on an x86-64 workstation, 1.6 to 5.0 s of it without the globals (0.31 to 0.92 ms a global). A GC module's extra globals are now capped at differential::budgetedGcGlobals(), 1,666 (StressGlobalMicroseconds, 1,500, the worst measured times 1.6), through GeneratorLimits::maxGcExtraGlobals; with exactly 1,666 globals the four inputs take 2.1 to 6.4 s there. Under the cap they build other modules (the count is drawn from fewer bytes), which take 2.0 to 5.3 s. ModuleGenerator.gcModulesCapTheirGlobals, DifferentialFuzzer.boundsTheGcGlobalsTail"
         }
     ],
     "notes": "cpuHours are the sum of each process's 'Done N runs in S second(s)' line, in seconds over 3600, as p5b's and p20a's records count them; a run counts toward its gate's budget only once it ended green, and only on the host its row names (the arm64 row natively, never under qemu)."

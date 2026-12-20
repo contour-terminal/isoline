@@ -130,9 +130,12 @@ enum class LaneSelection : uint8_t
 /// The generator limits the differential target builds its modules with: the defaults, with each lane's
 /// NanPolicy and its engine set's AccessEdges, but the extra functions its work budget has room for
 /// (differential::budgetedFunctions()): every participant compiles or lowers each, which no step charges, so
-/// the default's 8,192 took an input past libFuzzer's timeout on the arm64 runner under ASan.
+/// the default's 8,192 took an input past libFuzzer's timeout on the arm64 runner under ASan; and the extra
+/// globals of a GC module the stress lane has room for (differential::budgetedGcGlobals()): it walks each at
+/// every collection, so the default's 32,768 took inputs past it on both hosts (P20b's campaign).
 inline constexpr auto DifferentialGeneratorLimits =
-    GeneratorLimits { .maxExtraFunctions = differential::budgetedFunctions() };
+    GeneratorLimits { .maxExtraFunctions = differential::budgetedFunctions(),
+                      .maxGcExtraGlobals = differential::budgetedGcGlobals() };
 
 /// Which engines the differential target compares: differential::EngineSets.
 using differential::EngineSet;

@@ -1710,6 +1710,347 @@ namespace
         mutable uint64_t _steps = 0; ///< The work counter, bumped by the const walks too.
     };
 
+    /// Where each root is defined, the store into its root cell running in the gap after (P5b Decision D16):
+    /// at its instruction's write; at the instruction a fixed register defines it at, which the copy out of
+    /// that register follows; or at its block's entry, a block's parameter. Found by the definition itself,
+    /// never by the first live range, which the layout may put before it (a cold landing pad's parameter
+    /// lives on in the label block laid out before it, P5b Decision D15).
+    class RootDefinitions
+    {
+      public:
+        RootDefinitions(MachineFunction const& function,
+                        Facts const& facts,
+                        Layout const& layout,
+                        BlockOrder const& order,
+                        std::pmr::memory_resource& memory):
+            _facts { facts },
+            _layout { layout },
+            _order { order },
+            _parameterBlocks(function.virtualRegisterCount(), None, &memory)
+        {
+            for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
+                for (auto const parameter: function.parameters(BlockId { block }))
+                    _parameterBlocks[std::to_underlying(parameter)] = block;
+        }
+
+        /// The position @p reg is defined at; none for a block's parameter the layout leaves out, or a
+        /// register defined nowhere.
+        [[nodiscard]] std::optional<uint32_t> positionOf(uint32_t reg) const
+        {
+            auto const uses = _facts.uses.of(reg);
+            if (auto const write =
+                    std::ranges::find(uses, UseKind::Write, [](UseSite const& use) { return use.kind; });
+                write != uses.end())
+                return write->position;
+            if (auto const fixedOut = std::ranges::equal_range(_facts.copiesOut, reg, {}, &FixedCopy::reg);
+                !fixedOut.empty())
+                return fixedOut.front().gap - 1;
+            if (auto const block = parameterBlockOf(reg))
+                if (auto const slot = _order.position(*block))
+                    return _layout.start(*slot);
+            return std::nullopt;
+        }
+
+        /// The block whose parameter @p reg is; none for any other register.
+        [[nodiscard]] std::optional<BlockId> parameterBlockOf(uint32_t reg) const noexcept
+        {
+            if (_parameterBlocks[reg] == None)
+                return std::nullopt;
+            return BlockId { _parameterBlocks[reg] };
+        }
+
+      private:
+        Facts const& _facts;
+        Layout const& _layout;
+        BlockOrder const& _order;
+        std::pmr::vector<uint32_t>
+            _parameterBlocks; ///< Per virtual register, the block it is a parameter of.
+    };
+
+    /// What rootCellLifetimes() reads: the function after its scan, and where its blocks were laid out.
+    struct RootCellFacts
+    {
+        MachineFunction const& function;             ///< The function.
+        Facts const& facts;                          ///< Its values' live ranges, uses and fixed copies.
+        Layout const& layout;                        ///< The positions of its blocks.
+        LiveIntervals const& live;                   ///< Its instructions' and blocks' positions.
+        BlockOrder const& order;                     ///< Its blocks' order.
+        intermediate::ControlFlowGraph const& graph; ///< Its blocks' predecessors.
+    };
+
+    /// Gathers per root, by its index among the roots (per virtual register, or None), where its cell must be
+    /// its own: the layout positions, sorted, disjoint and not adjacent, from where the cell may be written
+    /// for it to where it may be read. Its writes are the store after its definition and, for a block's
+    /// parameter, the moves of the edges into the block (at a predecessor's end, or at the block's entry).
+    /// Its reads are every live range of the value, and every safepoint that lists it, with every block on a
+    /// way from the definition to that safepoint: a root dead past its definition but kept in the maps
+    /// (DeadRoots::Kept) has no live range there, yet its cell must hold it wherever the way runs, through a
+    /// cold block laid out far away or around a loop. Kept as ranges, not one span: an allocation's slow
+    /// path, a cold block laid out at the function's end, lists the roots of the block it came from. So two
+    /// roots whose ranges do not meet never need the one cell at once, and share it (packRootCells()).
+    class RootCellRanges
+    {
+      public:
+        RootCellRanges(RootCellFacts const& in,
+                       std::span<uint32_t const> roots,
+                       uint32_t rootCount,
+                       CancellationPoll& poll,
+                       std::pmr::memory_resource& memory):
+            _in { in },
+            _roots { roots },
+            _poll { poll },
+            _lifetimes(rootCount, &memory),
+            _definedAt(rootCount, None, &memory),
+            _definedIn(rootCount, None, &memory),
+            _walked(in.function.blockCount(), None, &memory),
+            _pending(&memory),
+            _memory { memory }
+        {
+        }
+
+        /// The ranges of every root, sorted and joined; or Cancelled.
+        [[nodiscard]] std::expected<std::pmr::vector<std::pmr::vector<LiveRange>>, CompileError> gather() &&
+        {
+            if (auto covered = coverDefinitions().and_then([&] { return coverListings(); }); !covered)
+                return std::unexpected { covered.error() };
+            for (auto& ranges: _lifetimes)
+            {
+                if (auto polled = _poll.step(1 + ranges.size()); !polled)
+                    return std::unexpected { polled.error() };
+                join(ranges);
+            }
+            return std::move(_lifetimes);
+        }
+
+      private:
+        void cover(uint32_t root, uint32_t from, uint32_t to)
+        {
+            _lifetimes[root].push_back(LiveRange { .start = from, .end = to });
+        }
+
+        /// Each root's live ranges, its definition's store, and a parameter's edge moves.
+        [[nodiscard]] std::expected<void, CompileError> coverDefinitions()
+        {
+            auto const& layout = _in.layout;
+            auto const definitions = RootDefinitions { _in.function, _in.facts, layout, _in.order, _memory };
+            for (auto const reg: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(_roots.size())))
+            {
+                auto const root = _roots[reg];
+                if (root == None)
+                    continue;
+                auto const ranges = _in.facts.ranges.of(reg);
+                if (auto polled = _poll.step(1 + ranges.size()); !polled)
+                    return polled;
+                for (auto const& range: ranges)
+                    cover(root, range.start, range.end);
+                auto const position = definitions.positionOf(reg);
+                if (!position)
+                {
+                    cover(root, 0, layout.end()); // defined nowhere laid out: the whole function
+                    continue;
+                }
+                _definedAt[root] = *position;
+                _definedIn[root] = std::to_underlying(layout.block(layout.slotOf(*position)));
+                cover(root, *position, *position + 2); // the store, in the gap after the definition
+                if (auto const block = definitions.parameterBlockOf(reg))
+                    if (auto covered = coverEdgesInto(root, *block); !covered)
+                        return covered;
+            }
+            return {};
+        }
+
+        /// The moves of the edges into @p block, whose parameter @p root is: in the gap before each laid-out
+        /// predecessor's terminator, up to its end (or at the block's entry, which its definition covers).
+        [[nodiscard]] std::expected<void, CompileError> coverEdgesInto(uint32_t root, BlockId block)
+        {
+            auto const& layout = _in.layout;
+            for (auto const predecessor: _in.graph.predecessors(block))
+            {
+                if (auto polled = _poll.step(1); !polled)
+                    return polled;
+                auto const slot = _in.order.position(predecessor);
+                if (!slot)
+                    continue; // left out: it never runs
+                auto const terminator = layout.terminator(*slot);
+                cover(root,
+                      terminator > layout.start(*slot) ? terminator - 1 : terminator,
+                      _in.live.blockRanges[std::to_underlying(predecessor)].end);
+            }
+            return {};
+        }
+
+        /// Every safepoint's listing of a root, with the blocks on every way to it from the root's
+        /// definition.
+        [[nodiscard]] std::expected<void, CompileError> coverListings()
+        {
+            auto const& function = _in.function;
+            // By root, so that each root's walks take a block once.
+            auto listings = std::pmr::vector<std::pair<uint32_t, uint32_t>> { &_memory };
+            for (auto const& safepoint: function.safepoints())
+                if (auto const position = _in.live.instructionPositions[safepoint.instruction];
+                    position != intermediate::Unnumbered)
+                    for (auto const root: function.roots(safepoint))
+                    {
+                        if (auto polled = _poll.step(1); !polled)
+                            return polled;
+                        listings.emplace_back(_roots[std::to_underlying(root)], position);
+                    }
+            if (auto polled = _poll.step(listings.size()); !polled)
+                return polled;
+            std::ranges::sort(listings);
+            for (auto const& [root, position]: listings)
+            {
+                cover(root, position, position + 2);
+                auto const defined = _definedAt[root];
+                if (defined == None)
+                    continue;
+                auto const block = _in.layout.block(_in.layout.slotOf(position));
+                if (std::to_underlying(block) == _definedIn[root] && defined <= position)
+                    continue; // within the block, from the definition on
+                cover(root, _in.live.blockRanges[std::to_underlying(block)].start, position + 2);
+                if (auto walked = walkBack(root, block); !walked)
+                    return walked;
+            }
+            return {};
+        }
+
+        /// Every block on a way from @p root's definition to @p block's entry: walked back over the
+        /// predecessors to the definition's block, each taken once per root; a block left out never runs.
+        [[nodiscard]] std::expected<void, CompileError> walkBack(uint32_t root, BlockId block)
+        {
+            auto const predecessors = _in.graph.predecessors(block);
+            _pending.assign(predecessors.begin(), predecessors.end());
+            while (!_pending.empty())
+            {
+                auto const at = std::to_underlying(_pending.back());
+                _pending.pop_back();
+                if (auto polled = _poll.step(1); !polled)
+                    return polled;
+                auto const range = _in.live.blockRanges[at];
+                if (range.start == range.end || _walked[at] == root)
+                    continue;
+                if (at == _definedIn[root])
+                {
+                    cover(root, _definedAt[root], range.end);
+                    continue;
+                }
+                _walked[at] = root;
+                cover(root, range.start, range.end);
+                for (auto const predecessor: _in.graph.predecessors(BlockId { at }))
+                    _pending.push_back(predecessor);
+            }
+            return {};
+        }
+
+        /// Sorts @p ranges and joins those that meet or touch.
+        static void join(std::pmr::vector<LiveRange>& ranges)
+        {
+            std::ranges::sort(ranges, {}, &LiveRange::start);
+            auto joined = std::size_t { 0 };
+            for (auto const& range: ranges)
+            {
+                if (joined != 0 && range.start <= ranges[joined - 1].end)
+                    ranges[joined - 1].end = std::max(ranges[joined - 1].end, range.end);
+                else
+                    ranges[joined++] = range;
+            }
+            ranges.resize(joined);
+        }
+
+        RootCellFacts const& _in;
+        std::span<uint32_t const> _roots; ///< Per virtual register, its index among the roots, or None.
+        CancellationPoll& _poll;
+        std::pmr::vector<std::pmr::vector<LiveRange>> _lifetimes; ///< Per root, its ranges as gathered.
+        /// Per root, its definition's position and block; None for one the layout places nowhere, whose
+        /// cell is its own for the whole function.
+        std::pmr::vector<uint32_t> _definedAt;
+        std::pmr::vector<uint32_t> _definedIn;
+        std::pmr::vector<uint32_t> _walked; ///< Per block, the root whose walk last took it.
+        std::pmr::vector<BlockId> _pending; ///< The blocks a walk is still to take.
+        std::pmr::memory_resource& _memory;
+    };
+
+    /// Per root, by its index among @p roots, where its cell must be its own (RootCellRanges).
+    /// @return The ranges; or Cancelled.
+    [[nodiscard]] std::expected<std::pmr::vector<std::pmr::vector<LiveRange>>, CompileError>
+    rootCellLifetimes(RootCellFacts const& in,
+                      std::span<uint32_t const> roots,
+                      uint32_t rootCount,
+                      CancellationPoll& poll,
+                      std::pmr::memory_resource& memory)
+    {
+        return RootCellRanges { in, roots, rootCount, poll, memory }.gather();
+    }
+
+    /// The cells packRootCells() gives the roots.
+    struct RootCells
+    {
+        std::pmr::vector<uint32_t> cells; ///< Per root, its cell's index.
+        uint32_t count = 0;               ///< How many cells there are.
+    };
+
+    /// The cells a root may try before it takes a new one: the most recently opened, so that the search stays
+    /// linear in the roots whatever their ranges, and a function of many roots alive at once keeps a cell per
+    /// root, as before cells were shared.
+    constexpr auto RootCellCandidates = uint32_t { 64 };
+
+    /// A cell for each root of @p lifetimes (rootCellLifetimes()), shared by roots whose ranges do not meet:
+    /// the roots taken by their first position, then by index, each into the first of the last
+    /// RootCellCandidates cells that none of its ranges meets there, else into a new one. Deterministic.
+    /// @return The cells; or Cancelled.
+    [[nodiscard]] std::expected<RootCells, CompileError> packRootCells(
+        std::span<std::pmr::vector<LiveRange> const> lifetimes,
+        CancellationPoll& poll,
+        std::pmr::memory_resource& memory)
+    {
+        auto const count = static_cast<uint32_t>(lifetimes.size());
+        auto order = std::pmr::vector<uint32_t>(count, &memory);
+        for (auto const root: std::views::iota(uint32_t { 0 }, count))
+            order[root] = root;
+        if (auto polled = poll.step(1 + count); !polled)
+            return std::unexpected { polled.error() };
+        auto const firstOf = [&](uint32_t root) {
+            return lifetimes[root].empty() ? uint32_t { 0 } : lifetimes[root].front().start;
+        };
+        std::ranges::stable_sort(order, {}, firstOf);
+        // Per cell, the ranges its roots take: start to end, disjoint.
+        using Taken = std::pmr::map<uint32_t, uint32_t>;
+        auto taken = std::pmr::vector<Taken>(&memory);
+        auto result = RootCells { .cells = std::pmr::vector<uint32_t>(count, None, &memory), .count = 0 };
+        auto const meets = [](Taken const& cell, LiveRange range) {
+            auto const after = cell.upper_bound(range.start);
+            if (after != cell.end() && after->first < range.end)
+                return true;
+            return after != cell.begin() && std::prev(after)->second > range.start;
+        };
+        for (auto const root: order)
+        {
+            auto const& ranges = lifetimes[root];
+            auto chosen = None;
+            auto const first = taken.size() > RootCellCandidates ? taken.size() - RootCellCandidates : 0;
+            for (auto const cell: std::views::iota(first, taken.size()))
+            {
+                if (auto polled = poll.step(1 + ranges.size()); !polled)
+                    return std::unexpected { polled.error() };
+                if (std::ranges::none_of(ranges, [&](LiveRange range) { return meets(taken[cell], range); }))
+                {
+                    chosen = static_cast<uint32_t>(cell);
+                    break;
+                }
+            }
+            if (chosen == None)
+            {
+                chosen = static_cast<uint32_t>(taken.size());
+                taken.emplace_back();
+            }
+            for (auto const& range: ranges)
+                taken[chosen].emplace(range.start, range.end);
+            result.cells[root] = chosen;
+        }
+        result.count = static_cast<uint32_t>(taken.size());
+        return result;
+    }
+
     /// The scan's result as locations: per virtual register its children in order, and their places.
     class Placements
     {
@@ -1717,6 +2058,8 @@ namespace
         /// The placements of @p children, @p registers virtual registers' under @p facts, their spill slots
         /// from @p slotsFrom on.
         /// @param positions What the layout's positions lie below.
+        /// @param roots Per virtual register, its index among the roots, or None.
+        /// @param rootCells Per root, its cell (packRootCells()).
         /// @param poll The allocation's cancellation: each child, register and lifetime is counted on it, and
         ///             so is the count that orders the children.
         /// @return The placements; or Cancelled.
@@ -1726,6 +2069,7 @@ namespace
                                                                         uint32_t slotsFrom,
                                                                         uint64_t positions,
                                                                         std::span<uint32_t const> roots,
+                                                                        RootCells const& rootCells,
                                                                         CancellationPoll& poll,
                                                                         std::pmr::memory_resource& memory)
         {
@@ -1786,17 +2130,14 @@ namespace
             placements._slotBytes = packing->bytes;
             for (auto const index: std::views::iota(std::size_t { 0 }, spilled.size()))
                 placements._slots[spilled[index]] = slotsFrom + packing->offsets[index];
-            // Every root keeps its own cell for the whole function, which no other value reuses (P5b Decision
-            // D16): one word each, past the packed slots, in the roots' order.
-            auto rootCount = uint64_t { 0 };
+            // The roots' cells, one word each, past the packed slots, which no other value reuses (P5b
+            // Decision D16): a root's cell is its own wherever it may be written or read for it, and shared
+            // with another root's only where their ranges do not meet (rootCellLifetimes(), packRootCells()).
             for (auto const reg: std::views::iota(uint32_t { 0 }, registers))
                 if (roots[reg] != None)
-                {
-                    placements._slots[reg] = static_cast<uint32_t>(slotsFrom + packing->bytes
-                                                                   + (uint64_t { roots[reg] } * SlotBytes));
-                    ++rootCount;
-                }
-            placements._slotBytes += rootCount * SlotBytes;
+                    placements._slots[reg] = static_cast<uint32_t>(
+                        slotsFrom + packing->bytes + (uint64_t { rootCells.cells[roots[reg]] } * SlotBytes));
+            placements._slotBytes += uint64_t { rootCells.count } * SlotBytes;
             return placements;
         }
 
@@ -2092,14 +2433,7 @@ namespace
         /// its fixed register into its cell, by that copy alone.
         [[nodiscard]] std::expected<void, CompileError> rootStores()
         {
-            // Each block parameter's block: where a parameter is defined, which need not be its first live
-            // range in the layout (a cold landing pad's parameter lives on in the label block laid out before
-            // it, P5b Decision D15).
-            auto parameterBlocks =
-                std::pmr::vector<uint32_t>(_function.virtualRegisterCount(), None, &_memory);
-            for (auto const block: std::views::iota(uint32_t { 0 }, _function.blockCount()))
-                for (auto const parameter: _function.parameters(BlockId { block }))
-                    parameterBlocks[std::to_underlying(parameter)] = block;
+            auto const definitions = RootDefinitions { _function, _facts, _layout, _order, _memory };
             for (auto const reg: std::views::iota(uint32_t { 0 }, _function.virtualRegisterCount()))
             {
                 auto const cell = _placements.cellOf(reg);
@@ -2109,26 +2443,16 @@ namespace
                     return polled;
                 // A definition at an instruction p (its one write; an early one's range starts at the gap
                 // before it), or a block's parameter at the block's entry: the store runs in the gap after.
-                // Found by the definition itself, never by the first live range, which the layout may put
-                // before it.
-                auto const uses = _facts.uses.of(reg);
-                auto const write =
-                    std::ranges::find(uses, UseKind::Write, [](UseSite const& use) { return use.kind; });
                 auto const fixedOut = std::ranges::equal_range(_facts.copiesOut, reg, {}, &FixedCopy::reg);
                 // A root no instruction reads has no live range but its definition's; a fixed definition's
                 // (a call's result, dead but for the safepoints that list it) has none at all once its copy
                 // out trims it: it is stored from its fixed register, in the gap of that copy.
                 if (_facts.ranges.of(reg).empty() && fixedOut.empty())
                     return refused(); // uncovered(allocator-invariant)
-                auto start = uint32_t { 0 };
-                if (write != uses.end())
-                    start = write->position;
-                else if (!fixedOut.empty())
-                    start = fixedOut.front().gap - 1; // a definition fixed to a register, copied out after
-                else if (auto const block = parameterBlocks[reg]; block != None)
-                    start = _layout.start(*_order.position(BlockId { block }));
-                else                  // uncovered(allocator-invariant)
+                auto const defined = definitions.positionOf(reg);
+                if (!defined)
                     return refused(); // uncovered(allocator-invariant)
+                auto const start = *defined;
                 auto const gap = start + 1U;
                 if (!_layout.isGap(gap))
                     return refused(); // uncovered(allocator-invariant)
@@ -2678,17 +3002,18 @@ namespace
     /// What the allocation reads from its scan on: the function and what was computed of it.
     struct AfterScan
     {
-        MachineFunction& function;          ///< The function allocated.
-        machine::ITarget const& target;     ///< Its target.
-        CompileLimits const& limits;        ///< The compile's caps (maxRootCells).
-        uint64_t frameCost = 0;             ///< The Wasm stack values its frame is bounded by.
-        Facts const& facts;                 ///< What the scan read.
-        Layout const& layout;               ///< The positions of its blocks.
-        machine::LiveIntervals const& live; ///< Its live intervals.
-        machine::BlockOrder const& order;   ///< Its blocks' order.
-        CancellationPoll& poll;             ///< The count of the work, polled.
-        std::pmr::memory_resource& memory;  ///< What the temporaries allocate from.
-        ScanWork* work = nullptr;           ///< Where the phase is reported, if anywhere.
+        MachineFunction& function;                   ///< The function allocated.
+        machine::ITarget const& target;              ///< Its target.
+        CompileLimits const& limits;                 ///< The compile's caps (maxRootCells).
+        uint64_t frameCost = 0;                      ///< The Wasm stack values its frame is bounded by.
+        Facts const& facts;                          ///< What the scan read.
+        Layout const& layout;                        ///< The positions of its blocks.
+        machine::LiveIntervals const& live;          ///< Its live intervals.
+        machine::BlockOrder const& order;            ///< Its blocks' order.
+        intermediate::ControlFlowGraph const& graph; ///< Its blocks' predecessors.
+        CancellationPoll& poll;                      ///< The count of the work, polled.
+        std::pmr::memory_resource& memory;           ///< What the temporaries allocate from.
+        ScanWork* work = nullptr;                    ///< Where the phase is reported, if anywhere.
     };
 
     /// The allocation after its scan: the children placed, the gap moves collected and made sequential, the
@@ -2745,12 +3070,28 @@ namespace
             return std::unexpected { CompileError { .code = CompileErrorCode::TooManyRootCells,
                                                     .requested = rootCount,
                                                     .limit = in.limits.maxRootCells } };
+        auto const rootLifetimes = rootCellLifetimes(RootCellFacts { .function = function,
+                                                                     .facts = facts,
+                                                                     .layout = layout,
+                                                                     .live = live,
+                                                                     .order = order,
+                                                                     .graph = in.graph },
+                                                     roots,
+                                                     rootCount,
+                                                     poll,
+                                                     memory);
+        if (!rootLifetimes)
+            return std::unexpected { rootLifetimes.error() };
+        auto const rootCells = packRootCells(*rootLifetimes, poll, memory);
+        if (!rootCells)
+            return std::unexpected { rootCells.error() };
         auto const placed = Placements::of(scan.children(),
                                            facts,
                                            function.virtualRegisterCount(),
                                            static_cast<uint32_t>(outgoing),
                                            uint64_t { layout.end() } + 1,
                                            roots,
+                                           *rootCells,
                                            poll,
                                            memory);
         if (!placed)
@@ -2899,6 +3240,7 @@ std::expected<FrameLayout, CompileError> LinearScanAllocator::allocate(
                                            .layout = layout,
                                            .live = live,
                                            .order = *order,
+                                           .graph = graph,
                                            .poll = poll,
                                            .memory = memory,
                                            .work = _work });

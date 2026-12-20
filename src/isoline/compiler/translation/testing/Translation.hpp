@@ -164,7 +164,7 @@ inline ModuleBuilder oneFunction(FuncType const& type, std::vector<ValueType> lo
     return builder;
 }
 
-/// The lines of @p text.
+/// The lines of @p text, as views into it: it must outlive them.
 inline std::vector<std::string_view> linesOf(std::string const& text)
 {
     auto lines = std::vector<std::string_view> {};
@@ -173,7 +173,7 @@ inline std::vector<std::string_view> linesOf(std::string const& text)
     return lines;
 }
 
-/// No lines of a temporary text: they would view it after it is gone.
+/// linesOf() of a temporary: its views would dangle once the full expression ends.
 std::vector<std::string_view> linesOf(std::string&& text) = delete;
 
 /// The index of the first line of @p lines at or after @p from that contains @p needle; none if none.

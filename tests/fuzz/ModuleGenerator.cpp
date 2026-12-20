@@ -2938,8 +2938,10 @@ std::vector<std::byte> generateModule(std::span<std::byte const> entropyBytes,
     }
     if (!entropy.isExhausted() && entropy.isOneIn(8))
     {
-        for ([[maybe_unused]] auto const index:
-             std::views::iota(uint32_t { 0 }, entropy.below(limits.maxExtraGlobals + 1)))
+        auto const maxGlobals = garbageCollection ? std::min(limits.maxExtraGlobals, limits.maxGcExtraGlobals)
+                                                  : limits.maxExtraGlobals;
+        auto const extraGlobals = entropy.below(maxGlobals + 1);
+        for ([[maybe_unused]] auto const index: std::views::iota(uint32_t { 0 }, extraGlobals))
             builder.global(
                 binary::GlobalType { .type = binary::I32, .mutability = binary::Mutability::Const },
                 { 0x41, 0x00 });

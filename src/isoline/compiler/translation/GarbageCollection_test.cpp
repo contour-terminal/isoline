@@ -154,6 +154,7 @@ TEST_CASE("Translation.fieldReadTrapsOnNullFirst")
     // struct.get: the heap base, then the field's load, a null reference trapped on before the load.
     auto const translated = translatedRow(Opcode::StructGet);
     REQUIRE(translated->function.has_value());
+    // The lines view the text, which outlives them.
     auto const text = translated->text();
     auto const lines = isoline::compiler::translation::testing::linesOf(text);
     auto const base = isoline::compiler::translation::testing::lineWith(lines, "heap_base");

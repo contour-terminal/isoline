@@ -612,7 +612,10 @@ A file name instead of a directory runs that input once and exits. Then decide w
   hang or a cost a poll does not account for, and a finding: fix the engine or the charge, not the budget.
   Work no step can charge, as compiling and lowering each function the module defines, is bounded in the
   generator instead: `budgetedFunctions()` caps the extra functions at what fits the same share on the
-  slowest runner (`timeout-wide-functions-production.bin`).
+  slowest runner (`timeout-wide-functions-production.bin`), and `budgetedGcGlobals()` caps a GC module's extra
+  globals (`GeneratorLimits::maxGcExtraGlobals`) at what fits it on the stress lane, whose collector walks every
+  global at each of its collections (`StressGlobalMicroseconds`; P20b's campaign timed out on modules of 12,463
+  to 32,766 of them).
   When the input's work is legal and a factor is just wrong for a new runner or build, measure it and correct
   that row. An out-of-memory within the other limits (`FuzzLimits` in `tests/differential/Observation.hpp`: a
   million stack values, 64 MiB per memory, eight nested invocations), or one that only ASan's quarantine
