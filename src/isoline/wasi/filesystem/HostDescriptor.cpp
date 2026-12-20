@@ -3,6 +3,8 @@
 #include <isoline/wasi/filesystem/HostDescriptor.hpp>
 
 #include <array>
+#include <cstdint>
+#include <limits>
 #include <new>
 #include <optional>
 #include <string>
@@ -36,6 +38,16 @@ namespace
         if (!result)
             return std::expected<typed::Unit, ErrorCode> { std::unexpect, fsErrorOf(result.error()) };
         return std::expected<typed::Unit, ErrorCode> { typed::Unit {} };
+    }
+
+    /// The largest offset a file can have: POSIX's `off_t` and Windows' `LARGE_INTEGER` are signed 64-bit.
+    constexpr auto MaxFileOffset = static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
+
+    /// The error of a descriptor that is not one the call can act on: POSIX's `EBADF`.
+    [[nodiscard]] typed::HostResult<std::expected<typed::Unit, ErrorCode>> badDescriptor()
+    {
+        return std::expected<typed::Unit, ErrorCode> { std::unexpect,
+                                                       fsErrorOf(core::fs::FsErrorCode::BadDescriptor) };
     }
 
     /// One row of DescriptorTypeRows.
@@ -118,6 +130,10 @@ DescriptorEnvironment descriptorEnvironment(WasiServices const& services,
 
 core::async::Task<std::expected<ByteChunk, ErrorCode>> FileSource::read(std::size_t maxBytes)
 {
+    // read-via-stream is `pread`, which refuses an offset its signed `off_t` cannot hold (`EINVAL`): the
+    // stream ends with `invalid` rather than reading nothing.
+    if (_offset > MaxFileOffset)
+        co_return std::unexpected { fsErrorOf(core::fs::FsErrorCode::Invalid) };
     auto chunk = co_await _descriptor->read(maxBytes, _offset);
     if (!chunk)
         co_return std::unexpected { fsErrorOf(chunk.error()) };
@@ -270,6 +286,10 @@ core::async::Task<typed::HostResult<std::expected<typed::Unit, ErrorCode>>> Host
     typed::HostCall /*call*/, types::Filesize offset, types::Filesize length, types::Advice advice)
 {
     auto const descriptor = _descriptor;
+    // advise is advice on a range of a file's data, which a directory has none of: its descriptor is not one
+    // the call can act on (`bad-descriptor`, as wasmtime answers it too).
+    if (auto const type = co_await descriptor->type(); type && *type == core::fs::DescriptorType::Directory)
+        co_return badDescriptor();
     co_return unitOf(co_await descriptor->advise(offset, length, adviceOf(advice)));
 }
 
@@ -300,6 +320,10 @@ core::async::Task<typed::HostResult<std::expected<typed::Unit, ErrorCode>>> Host
     typed::HostCall /*call*/, types::Filesize size)
 {
     auto const descriptor = _descriptor;
+    // set-size is `ftruncate`, whose answer for a descriptor not open for writing is `EBADF` (or `EINVAL`),
+    // never `EPERM`, which core-cpp's missing right would be.
+    if (!core::fs::hasFlag(descriptor->flags(), core::fs::DescriptorFlags::Write))
+        co_return badDescriptor();
     co_return unitOf(co_await descriptor->setSize(size));
 }
 

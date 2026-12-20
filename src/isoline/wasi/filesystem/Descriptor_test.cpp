@@ -46,6 +46,9 @@ namespace
 /// The case index of `not-permitted`.
 constexpr auto NotPermittedCase = filesystem::caseIndexOf("not-permitted");
 
+/// The case index of `bad-descriptor`.
+constexpr auto BadDescriptorCase = filesystem::caseIndexOf("bad-descriptor");
+
 /// The value of a call that returned one (REQUIREd).
 [[nodiscard]] uint32_t valueOf(isoline::wasi::testing::DrivenCall const& call)
 {
@@ -233,6 +236,55 @@ TEST_CASE("Descriptor.readOnlyRefusesWrite")
     CHECK(statusOf(world.write("x")) == CopyStatus::Dropped);
     CHECK(valueOf(world.rig.call("future")) == fsFutureError(NotPermittedCase));
     CHECK(world.contents("f") == "keep");
+}
+
+TEST_CASE("Descriptor.readPastLargestOffsetIsInvalid")
+{
+    // read-via-stream is `pread`: an offset no signed 64-bit file offset holds is `invalid`, not an empty
+    // file (the suite's `filesystem-io`). The largest one that is held reads nothing and ends well.
+    auto world = World {};
+    world.makeFile("f", "abc");
+    world.give(world.open("f", fs::DescriptorFlags::Read));
+    // The largest held offset first: the guest's `future` reads its answer into memory the second one reuses.
+    runWith64(world.rig, "read-open", INT64_MAX);
+    CHECK(statusOf(valueOf(world.rig.call("read", { 10 }))) == CopyStatus::Dropped);
+    CHECK(valueOf(world.rig.call("future")) == 0);
+    runWith64(world.rig, "read-open", UINT64_MAX);
+    CHECK(statusOf(valueOf(world.rig.call("read", { 10 }))) == CopyStatus::Dropped);
+    CHECK(valueOf(world.rig.call("future")) == fsFutureError(filesystem::caseIndexOf("invalid")));
+}
+
+TEST_CASE("Descriptor.adviseOnDirectoryIsBadDescriptor")
+{
+    // advise is advice on a file's data (the suite's `filesystem-advise`); a file takes it.
+    auto world = World {};
+    world.makeFile("f", "abc");
+    auto context = api::HostComponentContext { world.rig.store() };
+    auto directory = world.hostDescriptor(world.fixture.files().root());
+    auto const refused =
+        world.await(directory->advise(typed::HostCall { context }, 0, 0, filesystem::types::Advice::Normal));
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().index() == BadDescriptorCase);
+    auto file = world.hostDescriptor(world.open("f", fs::DescriptorFlags::Read));
+    CHECK(world.await(file->advise(typed::HostCall { context }, 0, 10, filesystem::types::Advice::Sequential))
+              .has_value());
+}
+
+TEST_CASE("Descriptor.setSizeReadOnlyIsBadDescriptor")
+{
+    // set-size is `ftruncate`: a descriptor not open for writing is `EBADF`, not `EPERM` (the suite's
+    // `filesystem-set-size`), and the file keeps its size. A writable one resizes.
+    auto world = World {};
+    world.makeFile("f", "abc");
+    auto context = api::HostComponentContext { world.rig.store() };
+    auto readOnly = world.hostDescriptor(world.open("f", fs::DescriptorFlags::Read));
+    auto const refused = world.await(readOnly->setSize(typed::HostCall { context }, 100));
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().index() == BadDescriptorCase);
+    CHECK(world.contents("f") == "abc");
+    auto writable = world.hostDescriptor(world.open("f", fs::DescriptorFlags::Write));
+    REQUIRE(world.await(writable->setSize(typed::HostCall { context }, 1)).has_value());
+    CHECK(world.contents("f") == "a");
 }
 
 TEST_CASE("Descriptor.statAndTimes")
