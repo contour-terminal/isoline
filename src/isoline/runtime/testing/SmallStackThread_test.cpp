@@ -2,7 +2,11 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <thread>
 
+#include <isoline/execution/StackBounds.hpp>
 #include <isoline/runtime/testing/SmallStackThread.hpp>
 
 using isoline::runtime::testing::runOnSmallStack;
@@ -45,4 +49,25 @@ TEST_CASE("SmallStackThread.runsOnAStackOffThePageGrid")
         CHECK(outcome.has_value());
         CHECK(ran);
     }
+}
+
+TEST_CASE("SmallStackThread.isNoLargerThanAskedAfterALargerThreadEnded")
+{
+    // glibc hands a thread that asks for a stack size a cached stack of an exited thread of up to four times
+    // that size: after a thread of the default 8 MiB ended, one asking for 3 MiB ran on 8 MiB, and a store
+    // fitted to it nested deeper than the test bounds (Store.fittedNestingsTrapOnASmallStack overflowed
+    // under ASan once its fake stack ran out). The thread's stack is the size asked for, whatever ran before.
+    std::thread([] {}).join();
+    constexpr auto Asked = std::size_t { 3 } << 20U;
+    auto reported = std::optional<std::uintptr_t> {};
+    auto const outcome = runOnSmallStack(Asked, [&] {
+        auto const bounds = isoline::execution::ThreadStackBounds {};
+        auto const lowest = bounds.lowestUsableAddress();
+        auto const highest = bounds.highestAddress();
+        if (lowest && highest)
+            reported = *highest - *lowest;
+    });
+    REQUIRE(outcome.has_value());
+    REQUIRE(reported.has_value());
+    CHECK(*reported <= Asked);
 }
