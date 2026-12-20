@@ -200,6 +200,7 @@ ISOLINE_LAST_ENUMERATOR(api::LastInvalidTypeReason, "sizes the C API's EnumError
 ISOLINE_LAST_ENUMERATOR(api::LastMemoryAccessError, "sizes the C API's EnumErrorRows (c/detail/ErrorRows.hpp)")
 ISOLINE_LAST_ENUMERATOR(api::LastInvalidSharedMemory, "sizes the C API's EnumErrorRows (c/detail/ErrorRows.hpp)")
 ISOLINE_LAST_ENUMERATOR(api::LastFunctionRefError, "sizes the C API's EnumErrorRows (c/detail/ErrorRows.hpp)")
+ISOLINE_LAST_ENUMERATOR(runtime::LastRefError, "RefError indexes no table: the host-root and aggregate accessors (api/Roots.hpp, api/Aggregates.hpp) return it as a value, and the C API refuses GC values until P17b")
 ISOLINE_LAST_ENUMERATOR(api::LastGlobalAccessError, "sizes the C API's EnumErrorRows (c/detail/ErrorRows.hpp)")
 ISOLINE_LAST_ENUMERATOR(api::LastTableAccessError, "sizes the C API's EnumErrorRows (c/detail/ErrorRows.hpp)")
 ISOLINE_LAST_ENUMERATOR(api::LastExportAccessError, "sizes the C API's EnumErrorRows (c/detail/ErrorRows.hpp)")
