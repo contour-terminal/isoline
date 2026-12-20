@@ -1309,8 +1309,8 @@ if(isolineHostCompiledUnavailable)
                            COMMAND $<TARGET_FILE:isoline> run "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat" --engine compiled
                                    --no-cache --invoke fib 10)
 endif()
-# A trap exits 3 (ExitCode::Trapped), its message on standard error.
-isoline_cli_expect_run(cli-run-trap EXIT 3 STDOUT "^$" STDERR "fib\\.wat: trap: unreachable\n$"
+# A trap exits 134 (ExitCode::Trapped, on every OS), its message on standard error.
+isoline_cli_expect_run(cli-run-trap EXIT 134 STDOUT "^$" STDERR "fib\\.wat: trap: unreachable\n$"
                        COMMAND $<TARGET_FILE:isoline> run "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat" --no-cache --invoke crash)
 # Results that cannot be written fail the run: /dev/full refuses every write (Linux and FreeBSD have it). The
 # shell redirects standard output, so the host's alone, not a cross build's.
@@ -1378,6 +1378,28 @@ if(isolineHostRunsCompiledCode AND Python3_Interpreter_FOUND)
                          ${isolineCacheCase})
         # TIMEOUT: each case is one CTest; a process is bounded by 60 s inside the script, and eviction runs twenty.
         set_tests_properties(cache.${isolineCacheCase} PROPERTIES LABELS "cli;cache" TIMEOUT 600
+                             SKIP_RETURN_CODE 77)
+    endforeach()
+endif()
+# `run` for wasi:cli/command components (P14a Task 17), end to end in real processes (cli/component_run.py): each
+# case writes its guests as component text and runs the real tool in a home of its own. Not under an emulator: the
+# cases spawn the tool with POSIX paths.
+if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cli/component_run.py")
+    execute_process(COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/cli/component_run.py" --list-cases
+                    OUTPUT_VARIABLE isolineComponentCaseNames RESULT_VARIABLE isolineComponentCasesStatus)
+    if(NOT isolineComponentCasesStatus EQUAL 0)
+        message(FATAL_ERROR "component_run.py --list-cases failed (${isolineComponentCasesStatus})")
+    endif()
+    string(REGEX REPLACE "\n+$" "" isolineComponentCaseNames "${isolineComponentCaseNames}")
+    string(REPLACE "\n" ";" isolineComponentCases "${isolineComponentCaseNames}")
+    foreach(isolineComponentCase IN LISTS isolineComponentCases)
+        add_test(NAME RunComponent.${isolineComponentCase}
+                 COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/cli/component_run.py"
+                         --isoline "$<TARGET_FILE:isoline>"
+                         --scratch "${CMAKE_CURRENT_BINARY_DIR}/cli-component/${isolineComponentCase}"
+                         ${isolineComponentCase})
+        set_tests_properties(RunComponent.${isolineComponentCase} PROPERTIES LABELS "cli;unit" TIMEOUT 600
                              SKIP_RETURN_CODE 77)
     endforeach()
 endif()

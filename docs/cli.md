@@ -81,13 +81,43 @@ the lower limit rather than being refused.
 - A module that imports anything is refused before it is compiled: `run` provides no host functions yet.
   An object that imports is refused the same way (exit 126, with the same words), once it has verified and
   loaded, since `aot` seals any module.
-  A component is refused (it runs with WASI 0.3, not yet).
+- **A component** (binary or text) runs as a `wasi:cli/command` with WASI 0.3.2: see below.
 - Cache options: `--no-cache` neither reads nor writes; `--cache-dir <path>` names another directory (a
   relative path is taken below the working directory; a missing last component is created owner-only);
   `--cache-max-bytes <n>` is the size past which the least recently used entries go (default 268435456, 256
   MiB; at least 1). A cache that cannot be opened or written costs one `warning:` line, never the run. That
   includes a cache directory that is, or contains, the key directory (also by a link or a `..`): it is
   refused, and the run goes on uncached.
+
+### Components: `wasi:cli/command`
+
+`isoline run app.wasm [grants] [-- arguments]` instantiates a component over the WASI 0.3.2 host (wasi:cli,
+wasi:clocks, wasi:random and wasi:filesystem; wasi:sockets and wasi:http are not in this build) and calls its
+`wasi:cli/run@0.3.2#run`. A component gets its arguments (the first is the component file's name, without
+its directory), the standard streams, the clocks and randomness, and **nothing else unless granted**:
+
+| Option | Grants |
+| --- | --- |
+| `--dir HOST[::GUEST]` | the directory HOST, read-write, as GUEST (by default the same path); repeatable |
+| `--read-only-dir HOST[::GUEST]` | the directory HOST, read-only; repeatable |
+| `--env NAME[=VALUE]` | the variable NAME with VALUE, or with the tool's own value (none if it has none); repeatable |
+| `--cwd GUEST` | the initial working directory the component is told |
+
+Every path a component opens resolves beneath one of its granted directories, by the opened handles. No grant
+may be, contain or lie inside the directory that holds the tool's key (`cache.key`, see below), through a
+symbolic link on either path too, and with `--read-only-dir` as with `--dir`: such a grant is refused with exit
+125, naming the grant, the key directory and the reason. The key directory is created before any grant is
+checked, under `--no-cache` too. `--invoke` is refused for a component (126); so is a component without
+`wasi:cli/run` (126, "not a wasi:cli/command component") and one importing what this build does not provide
+(126, naming the import). `--prepare-only` loads the component and exits 0, running nothing.
+`--wasi-call-log FILE` writes every WASI function the component reached to FILE, one `<path> import|export`
+per line.
+
+The component's exit status passes through: `exit(ok)` is 0, `exit(err)` 1, `exit-with-code(n)` n, `run`
+returning `ok` 0 and `err` 1. A trap is 134, and a failure of the host (not the guest) 125 with an
+`isoline: host failure: …` line. Standard output and error are written through, never buffered by the tool, and
+a write to a closed pipe (`isoline run app.wasm | head -c1`) is the component's `pipe` error, not the tool's
+death by SIGPIPE. Components' core modules are compiled on every run: they do not go through the cache yet.
 
 ## Inputs, outputs and diagnostics
 
@@ -129,10 +159,12 @@ must be made again. [cache.md](cache.md#key-custody) has the details and the thr
 ## Exit status
 
 The tool's own failures live in a band of their own, 125 to 127 (docker's convention), so that the codes
-below the band are free for a guest's own exit status once `run` runs WASI commands. A guest that traps ends
-`run` with status 3 until that mapping is defined. **From then on, the codes 0 to 124 belong to the guest**:
-a trap will no longer be 3, and a guest status in 125 to 127 is the tool's to clamp or document. A failure of
-the cache inside `run` never changes the exit status: it is one warning and the run goes on uncached.
+below the band are free for a component's own exit status. A guest that traps ends `run` with status 134 on
+every OS (wasmtime's Unix value; wasmtime exits 3 on Windows, Isoline does not). A component's own exit status
+passes through unchanged, 125 to 127 included: so a status in the band is not proof of a tool failure, and
+neither is an `isoline:` line on standard error, which a guest can write as well; the exit code together with
+the table below decides. A failure of the cache inside `run` never changes the exit status: it is one warning
+and the run goes on uncached.
 
 The table is generated from the tool's own refusal rows (`cli::Refusals`) and checked against them by the
 lint `cache-doc-current`:
@@ -156,13 +188,16 @@ lint `cache-doc-current`:
 | 126 | the module's text would be too large |
 | 126 | a page size the text format cannot say |
 | 126 | the engine cannot run the module |
-| 126 | the input is a component, which run and aot do not take yet |
-| 126 | the module imports what run does not provide |
+| 126 | the input is a component, which aot does not take and run does not --invoke |
+| 126 | the module or component imports what run does not provide |
 | 127 | the input does not exist |
-| 3 | the guest trapped |
+| 134 | the guest trapped |
 | 126 | the input is an object, which aot does not take |
 | 125 | the per-user key cannot be opened or is exposed |
 | 126 | the module compiles to an object larger than an object may be |
+| 126 | the component is not a wasi:cli/command component |
+| 125 | a granted directory cannot be opened or holds the key |
+| 125 | the WASI host failed |
 <!-- /generated:exit-codes -->
 
 The tool used to exit with 1 for a rejected input and 2 for a usage or I/O error; those are 126 and 125 now,

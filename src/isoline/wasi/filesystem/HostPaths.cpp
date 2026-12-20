@@ -11,6 +11,7 @@
 #include <utility>
 
 #include <isoline/wasi/HostFailures.hpp>
+#include <isoline/wasi/StoreThread.hpp>
 #include <isoline/wasi/filesystem/HostDescriptor.hpp>
 
 namespace isoline::wasi::filesystem
@@ -135,14 +136,17 @@ HostDescriptor::openAt(typed::HostCall call,
     using Result = std::expected<typed::Own<types::IDescriptor>, ErrorCode>;
     auto const descriptor = _descriptor;
     auto const environment = _environment;
+    // The adoption after the open resumes on the loop's thread, which must be the store's (Task 17 ruling):
+    // checked here, on the store's thread, before the first suspension.
+    requireStoreOnLoopThread(*environment.loop);
     // The call's context is the store's, which stays where it is: kept for the adoption after the open.
     auto context = call.context();
     auto opened = co_await descriptor->openAt(
         policyOf(pathFlags), std::move(path), openFlagsOf(openFlags), coreDescriptorFlagsOf(flags));
     if (!opened)
         co_return Result { std::unexpect, fsErrorOf(opened.error()) };
-    // Ruling (Task 15): the store runs on the event loop's thread, so the child is adopted there; a store
-    // that let go of the call meanwhile requested its stop, and is not touched.
+    // Ruling (Tasks 15, 17): the store runs on the event loop's thread, so the child is adopted there; a
+    // store that let go of the call meanwhile requested its stop, and is not touched.
     co_await core::async::ResumeOn { *environment.loop };
     if ((co_await core::async::thisCoroStopToken()).stop_requested())
         throw core::async::OperationCancelled {};

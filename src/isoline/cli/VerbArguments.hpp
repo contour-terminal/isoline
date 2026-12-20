@@ -26,26 +26,34 @@ namespace isoline::cli
 /// (VerbRow::options).
 enum class VerbOption : uint8_t
 {
-    Output,         ///< `-o`/`--output`: where the result goes.
-    Features,       ///< `--features`: the proposals the input may use.
-    Engine,         ///< `--engine`: the engine that runs the input (D14).
-    Bounds,         ///< `--bounds`: how memory accesses are bounds-checked (D14).
-    Mode,           ///< `--mode`: production or deterministic execution (D14).
-    CpuFeatures,    ///< `--cpu-features`: the CPU features compiled code may use (D14).
-    Invoke,         ///< `--invoke`: the export to call (D14).
-    NoCache,        ///< `--no-cache`: neither read nor write the cache (D14).
-    CacheDirectory, ///< `--cache-dir`: where the cache lies instead of the user's cache directory (D14).
-    CacheMaxBytes,  ///< `--cache-max-bytes`: the most bytes the cache holds (D14).
+    Output,            ///< `-o`/`--output`: where the result goes.
+    Features,          ///< `--features`: the proposals the input may use.
+    Engine,            ///< `--engine`: the engine that runs the input (D14).
+    Bounds,            ///< `--bounds`: how memory accesses are bounds-checked (D14).
+    Mode,              ///< `--mode`: production or deterministic execution (D14).
+    CpuFeatures,       ///< `--cpu-features`: the CPU features compiled code may use (D14).
+    Invoke,            ///< `--invoke`: the export to call (D14).
+    NoCache,           ///< `--no-cache`: neither read nor write the cache (D14).
+    CacheDirectory,    ///< `--cache-dir`: where the cache lies instead of the user's cache directory (D14).
+    CacheMaxBytes,     ///< `--cache-max-bytes`: the most bytes the cache holds (D14).
+    Directory,         ///< `--dir`: a directory granted to a component, read-write (P14a D9).
+    ReadOnlyDirectory, ///< `--read-only-dir`: a directory granted to a component, read-only (P14a D9).
+    Environment,       ///< `--env`: an environment variable granted to a component (P14a D9).
+    WorkingDirectory,  ///< `--cwd`: a component's initial working directory (P14a).
+    WasiCallLog,       ///< `--wasi-call-log`: where the WASI functions a component reached are listed (D11).
+    PrepareOnly,       ///< `--prepare-only`: load a component and exit, running nothing (D12).
 };
 
 /// The last VerbOption enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastVerbOption = VerbOption::CacheMaxBytes;
+inline constexpr auto LastVerbOption = VerbOption::PrepareOnly;
 
 /// Whether an option takes a value.
 enum class OptionKind : uint8_t
 {
     Value, ///< It is given a value: `--name VALUE` or `--name=VALUE`.
     Flag,  ///< It is given or not, with no value: `--name`.
+    /// It is given a value, and may be given again: every value is kept, in order (`--dir A --dir B`).
+    Repeated,
 };
 
 /// The `--engine` values (D14).
@@ -173,6 +181,61 @@ inline constexpr auto VerbOptions = std::to_array<VerbOptionRow>({
       .help = "The most bytes the cache holds: 268435456 (256 MiB) by default; at least 1, --no-cache "
               "turns the cache off.",
       .minimum = 1 },
+    { .option = VerbOption::Directory,
+      .shortName = '\0',
+      .name = "dir",
+      .kind = OptionKind::Repeated,
+      .placeholder = "HOST[::GUEST]",
+      .defaultValue = {},
+      .choices = {},
+      .choiceName = {},
+      .help = "Grants a component the directory HOST, read-write, as GUEST (by default, the same path). "
+              "Repeatable." },
+    { .option = VerbOption::ReadOnlyDirectory,
+      .shortName = '\0',
+      .name = "read-only-dir",
+      .kind = OptionKind::Repeated,
+      .placeholder = "HOST[::GUEST]",
+      .defaultValue = {},
+      .choices = {},
+      .choiceName = {},
+      .help = "Grants a component the directory HOST, read-only, as GUEST. Repeatable." },
+    { .option = VerbOption::Environment,
+      .shortName = '\0',
+      .name = "env",
+      .kind = OptionKind::Repeated,
+      .placeholder = "NAME[=VALUE]",
+      .defaultValue = {},
+      .choices = {},
+      .choiceName = {},
+      .help = "Passes a component the variable NAME, with VALUE, or the tool's own value. Repeatable." },
+    { .option = VerbOption::WorkingDirectory,
+      .shortName = '\0',
+      .name = "cwd",
+      .kind = OptionKind::Value,
+      .placeholder = "GUEST",
+      .defaultValue = {},
+      .choices = {},
+      .choiceName = {},
+      .help = "A component's initial working directory, by its guest path: none by default." },
+    { .option = VerbOption::WasiCallLog,
+      .shortName = '\0',
+      .name = "wasi-call-log",
+      .kind = OptionKind::Value,
+      .placeholder = "FILE",
+      .defaultValue = {},
+      .choices = {},
+      .choiceName = {},
+      .help = "Writes every WASI function a component reached to FILE, one per line (diagnostics)." },
+    { .option = VerbOption::PrepareOnly,
+      .shortName = '\0',
+      .name = "prepare-only",
+      .kind = OptionKind::Flag,
+      .placeholder = {},
+      .defaultValue = {},
+      .choices = {},
+      .choiceName = {},
+      .help = "Loads a component and exits, running nothing." },
 });
 
 static_assert(meta::firstMisplacedRow<LastVerbOption>(VerbOptions, &VerbOptionRow::option)
@@ -193,11 +256,18 @@ static_assert(std::ranges::all_of(VerbOptions,
               "VerbOptions' defaults must be among their choices");
 static_assert(std::ranges::all_of(VerbOptions,
                                   [](VerbOptionRow const& row) {
-                                      return row.kind == OptionKind::Value
+                                      return row.kind != OptionKind::Flag
                                              || (row.placeholder.empty() && row.defaultValue.empty()
                                                  && row.choices.empty());
                                   }),
               "VerbOptions' flags take no value: no placeholder, default or choices");
+static_assert(std::ranges::all_of(VerbOptions,
+                                  [](VerbOptionRow const& row) {
+                                      return row.kind != OptionKind::Repeated
+                                             || (row.shortName == '\0' && row.defaultValue.empty()
+                                                 && row.choices.empty() && row.minimum == 0);
+                                  }),
+              "VerbOptions' repeated options have a long name alone, and no default, choices or minimum");
 
 /// The row of @p option.
 /// @param option The option.
@@ -223,6 +293,16 @@ struct VerbArguments
     std::array<std::optional<std::string>, VerbOptions.size()> options {};
     /// The tokens after the input, for a verb whose trailing arguments are Allowed; else empty.
     std::vector<std::string> trailing;
+    /// Each Repeated row's values, by index, in the order given; empty for every other row.
+    std::array<std::vector<std::string>, VerbOptions.size()> repeated {};
+
+    /// The values of the Repeated @p option, in the order given.
+    /// @param option The option.
+    /// @return Them; empty when it was not given.
+    [[nodiscard]] std::vector<std::string> const& values(VerbOption option) const
+    {
+        return repeated[static_cast<std::size_t>(option)];
+    }
 
     /// The value of @p option as given.
     /// @param option The option.
@@ -289,10 +369,11 @@ struct VerbSyntax
 /// ::core::cli also reads a bare option name as the option (its Natural style), so an input named `o`,
 /// `output` or `features` must follow `--`.
 /// @param syntax The verb.
-/// @param tokens The tokens after the verb's name.
+/// A Repeated option (`--dir`) is taken out first, every value kept in order (VerbArguments::values()).
+/// @param given The tokens after the verb's name.
 /// @return The arguments, or a sentence saying what is wrong.
 [[nodiscard]] std::expected<VerbArguments, std::string> parseVerbArguments(
-    VerbSyntax const& syntax, std::span<std::string_view const> tokens);
+    VerbSyntax const& syntax, std::span<std::string_view const> given);
 
 namespace detail
 {

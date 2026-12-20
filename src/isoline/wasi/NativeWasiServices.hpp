@@ -40,10 +40,24 @@ class NativeWasiServices
     /// @param recorder Sees every bound call; none when null.
     [[nodiscard]] WasiServices services(ICallRecorder* recorder = nullptr) noexcept;
 
+    /// The services over a file system the caller owns, which outlives them: the CLI's, which opens the key
+    /// directory too, so that the key-directory guard compares handles of one file system (D9).
+    /// @param loop Where host tasks run and every operation resumes.
+    /// @param blocking Where blocking calls run; at least two threads (core::net::openStandardStreams()).
+    /// @param fileSystem The descriptor file system; borrowed.
+    /// @param streams The process's standard streams, made over @p loop and @p blocking.
+    /// @param terminals Which of them are terminals.
+    NativeWasiServices(core::net::EventLoop& loop,
+                       core::async::IExecutor& blocking,
+                       core::fs::IDescriptorFileSystem& fileSystem,
+                       core::net::StandardStreams streams,
+                       TerminalPresence terminals) noexcept;
+
   private:
     core::net::EventLoop* _loop;
     core::async::IExecutor* _blocking;
-    std::unique_ptr<core::fs::IDescriptorFileSystem> _fileSystem;
+    std::unique_ptr<core::fs::IDescriptorFileSystem> _ownedFileSystem;
+    core::fs::IDescriptorFileSystem* _fileSystem;
     core::net::StandardStreams _streams;
     TerminalPresence _terminals;
 };
@@ -55,5 +69,15 @@ class NativeWasiServices
 ///         cannot be made.
 [[nodiscard]] std::expected<std::unique_ptr<NativeWasiServices>, WasiSetupError> makeNativeWasiServices(
     core::net::EventLoop& loop, core::async::IExecutor& blocking);
+
+/// The native services over @p loop and @p blocking and the caller's @p fileSystem (D8, D9).
+/// @param loop Where host tasks run; outlives the services.
+/// @param blocking Where blocking calls run, at least two threads; outlives the services.
+/// @param fileSystem The descriptor file system the preopens are opened by; outlives the services.
+/// @return The services.
+[[nodiscard]] std::unique_ptr<NativeWasiServices> makeNativeWasiServices(
+    core::net::EventLoop& loop,
+    core::async::IExecutor& blocking,
+    core::fs::IDescriptorFileSystem& fileSystem);
 
 } // namespace isoline::wasi

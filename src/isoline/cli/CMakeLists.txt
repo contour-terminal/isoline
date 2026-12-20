@@ -32,9 +32,11 @@ add_library(isoline::cli ALIAS isoline_cli)
 target_sources(isoline_cli
     PRIVATE
         AotVerb.cpp
+        ComponentRun.cpp
         EngineChoice.cpp
         FaultHandlerProvider.cpp
         FileAccess.cpp
+        GrantOptions.cpp
         IsolineApp.cpp
         RunFailures.cpp
         RunVerb.cpp
@@ -49,10 +51,12 @@ target_sources(isoline_cli
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
+            ComponentRun.hpp
             EngineChoice.hpp
             FaultHandlerProvider.hpp
             FeatureChoices.hpp
             FileAccess.hpp
+            GrantOptions.hpp
             IsolineApp.hpp
             RunFailures.hpp
             ToolCache.hpp
@@ -64,8 +68,9 @@ target_sources(isoline_cli
             VerbSupport.hpp
             Verbs.hpp)
 # The verbs are coroutines (D13): they read through core::fs, and the tool runs them on a core::net loop; the
-# per-user key and cache they open are isoline::cache's (ToolCache.hpp).
-target_link_libraries(isoline_cli PUBLIC isoline::text isoline::component_text isoline::cache core::cli core::platform core::async core::fs core::net)
+# per-user key and cache they open are isoline::cache's (ToolCache.hpp); `run` serves a component with the WASI host
+# (isoline::wasi, ComponentRun.hpp).
+target_link_libraries(isoline_cli PUBLIC isoline::text isoline::component_text isoline::cache isoline::wasi core::cli core::platform core::async core::fs core::net)
 isoline_apply_target_policy(isoline_cli)
 
 add_executable(isoline main.cpp ${isolineCliEntry} ${isolineCliHost})

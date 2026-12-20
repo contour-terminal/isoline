@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <core/Environment.hpp>
 #include <core/Random.hpp>
 #include <core/fs/Descriptor.hpp>
+#include <core/net/EventLoop.hpp>
 #include <core/platform/Clock.hpp>
 
 #include <filesystem>
@@ -39,6 +41,12 @@ struct ToolEnvironment
     /// composition root without throwing. None (it was removed, or is unreadable): a relative `--cache-dir`
     /// is refused, nothing else needs it.
     std::optional<std::filesystem::path> workingDirectory;
+    /// The loop the verbs' tasks run on, where `run` drives a component's store and its WASI host (P14a);
+    /// none where no verb runs a component (a test's environment): `run` then refuses one as an internal
+    /// error.
+    core::net::EventLoop* loop = nullptr;
+    /// The process's environment, which `--env NAME` reads a value from (P14a); none: no value is read.
+    ::core::Environment const* processEnvironment = nullptr;
 };
 
 } // namespace isoline::cli

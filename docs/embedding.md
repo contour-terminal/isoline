@@ -1600,6 +1600,15 @@ destroys it last. Generated bindings (`isoline-wit-generator`) reach both throug
 (`api/Bindings.hpp`): `state<T>()`, `adopt()`, `object()` and `release()`, in the typed `Own<R>` and `Borrow<R>`
 handles.
 
+### The WASI host and its store's thread
+
+The WASI 0.3 host (`isoline::wasi`, `wasi/WasiHost.hpp`) runs its host tasks on the `core::net::EventLoop` of its
+`WasiServices`, and some of its calls come back to the store after a suspension: `wasi:filesystem`'s `open-at`
+adopts the descriptor it opened on the loop's thread. **Drive the store on the loop's thread** (tick it from a task
+of that loop, as `isoline run` does, or drive both in turn on one thread while the loop runs nowhere else): a call
+that suspends checks it (`wasi::requireStoreOnLoopThread()`), and a store driven from another thread while the
+loop runs ends the process there rather than race. This holds until P12 gains a hop back to the store's thread.
+
 ### Generating bindings for a world
 
 `isoline-wit-generator` turns a WIT world into C++ host bindings: per interface a header and a source (its types,

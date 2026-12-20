@@ -93,6 +93,23 @@ static_assert(rowOf(VerbOption::CacheMaxBytes).minimum <= ToolCacheOptions {}.ma
 [[nodiscard]] core::async::Task<std::expected<cache::MacKey, ToolCacheFailure>> openToolKey(
     ToolEnvironment& environment);
 
+/// The key directory, opened: what the WASI host's key-directory guard compares every grant with (P14a D9).
+struct ToolKeyDirectory
+{
+    std::unique_ptr<core::fs::IDescriptor> base;  ///< The directory the key directory lies beneath.
+    std::unique_ptr<core::fs::IDescriptor> owned; ///< The key directory, where it is not @c base itself.
+    core::fs::IDescriptor const* handle;          ///< The key directory: @c owned's, or @c base's.
+    std::filesystem::path path;                   ///< Its host path, for a message.
+};
+
+/// Opens the key directory, creating it and the key owner-only where missing (D6), so that it exists before
+/// any grant is checked against it: under `--no-cache` too (P14a D9).
+/// @param environment The file system, randomness, clock and user directories it is opened with; borrowed,
+///        it outlives the returned task.
+/// @return The directory; or NoUserDirectories, or KeyUnavailable with the path and the reason.
+[[nodiscard]] core::async::Task<std::expected<ToolKeyDirectory, ToolCacheFailure>> openToolKeyDirectory(
+    ToolEnvironment& environment);
+
 /// Opens the per-user key (key directory) and the cache (cache directory, or @p options.cacheDirectory
 /// when given), creating each owner-only where it is missing (D6, D12). The key always lies in the key
 /// directory: a `--cache-dir` moves the entries, never the key that seals them.

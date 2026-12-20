@@ -7,6 +7,7 @@
 #include <expected>
 #include <format>
 #include <memory>
+#include <optional>
 #include <ostream>
 #include <ranges>
 #include <span>
@@ -30,6 +31,7 @@
 #include <isoline/cache/CacheKey.hpp>
 #include <isoline/cache/Envelope.hpp>
 #include <isoline/cache/ObjectError.hpp>
+#include <isoline/cli/ComponentRun.hpp>
 #include <isoline/cli/EngineChoice.hpp>
 #include <isoline/cli/RunFailures.hpp>
 #include <isoline/cli/ToolCache.hpp>
@@ -46,12 +48,12 @@ namespace isoline::cli
 
 namespace
 {
-    /// The core module a run's input holds: a binary as read, or text compiled to one.
+    /// The binary a run's input holds: a core module's or a component's as read, or text compiled to one.
     /// @param bytes What was read.
     /// @param context The limits.
     /// @param input The input's path.
-    /// @return The module's binary; or the text's error, or ComponentInput.
-    std::expected<std::vector<std::byte>, Failure> moduleOf(std::vector<std::byte> bytes,
+    /// @return The binary; or the text's error.
+    std::expected<std::vector<std::byte>, Failure> binaryOf(std::vector<std::byte> bytes,
                                                             VerbContext const& context,
                                                             std::string_view input)
     {
@@ -65,9 +67,6 @@ namespace
                 return std::unexpected { std::move(compiled).error() };
             bytes = std::move(*compiled);
         }
-        if (formatOf(bytes).kind == BinaryKind::Component)
-            return fail(Refusal::ComponentInput,
-                        std::format("{}: error: components run with WASI 0.3 (not yet)", input));
         return bytes;
     }
 
@@ -394,8 +393,9 @@ namespace
     /// Runs @p arguments' input.
     /// @param context The files, the streams, the CPU probe, the features and the limits.
     /// @param arguments The input, the engine, the export and its arguments.
+    /// @param status Where a component's own exit status goes (runComponent()); borrowed.
     /// @return Nothing, or the failure.
-    Work run(VerbContext context, VerbArguments arguments)
+    Work run(VerbContext context, VerbArguments arguments, std::optional<ExitCode>* status)
     {
         auto const& input = arguments.input;
         auto const cacheOptions = toolCacheOptionsFrom(arguments);
@@ -407,9 +407,11 @@ namespace
             co_return std::unexpected { std::move(read).error() };
         if (isObject(*read))
             co_return co_await runObject(context, std::move(arguments), std::move(*read));
-        auto bytes = moduleOf(std::move(*read), context, input);
+        auto bytes = binaryOf(std::move(*read), context, input);
         if (!bytes)
             co_return std::unexpected { bytes.error() };
+        if (formatOf(*bytes).kind == BinaryKind::Component)
+            co_return co_await runComponent(context, std::move(arguments), std::move(*bytes), status);
         auto const choice =
             engineConfigFrom(arguments, context.features, context.limits, context.environment);
         if (!choice)
@@ -440,7 +442,12 @@ namespace
 core::async::Task<ExitCode> runVerb(VerbContext context, VerbArguments arguments)
 {
     auto subject = arguments.input;
-    co_return reported(context, co_await guarded(run(context, std::move(arguments)), std::move(subject)));
+    auto status = std::optional<ExitCode> {};
+    auto const outcome = co_await guarded(run(context, std::move(arguments), &status), std::move(subject));
+    // A component's own exit status passes through unchanged, whatever its value (P14a D10).
+    if (outcome && status)
+        co_return *status;
+    co_return reported(context, outcome);
 }
 
 } // namespace isoline::cli

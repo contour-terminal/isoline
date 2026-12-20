@@ -20,6 +20,7 @@ target_sources(isoline_wasi
     PRIVATE
         CallRecorder.cpp
         NativeWasiServices.cpp
+        StoreThread.cpp
         WasiContext.cpp
         WasiHost.cpp
         cli/ErrorMapping.cpp
@@ -47,6 +48,7 @@ target_sources(isoline_wasi
             policy/KeyDirectoryGuard.hpp
             random/HostRandom.hpp
             NativeWasiServices.hpp
+            StoreThread.hpp
             WasiContext.hpp
             WasiHost.hpp
             WasiLimits.hpp
