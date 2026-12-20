@@ -50,9 +50,24 @@ struct World
 {
     World(): rig { fixture, FilesystemGuest }, context { rig.store() } {}
 
-    /// Drives @p task, which may hop onto the event loop, to its end.
+    /// A world whose store is of @p config.
+    explicit World(api::ComponentConfig const& config):
+        rig { fixture, FilesystemGuest, {}, WasiLimits {}, config }, context { rig.store() }
+    {
+    }
+
+    /// Drives @p task, which may hop onto the event loop, to its end, and REQUIREs its host result.
     template <typename T>
     [[nodiscard]] T drive(core::async::Task<typed::HostResult<T>> task)
+    {
+        auto result = attempt(std::move(task));
+        REQUIRE(result.has_value());
+        return std::move(*result);
+    }
+
+    /// Drives @p task, which may hop onto the event loop, to its end.
+    template <typename T>
+    [[nodiscard]] typed::HostResult<T> attempt(core::async::Task<typed::HostResult<T>> task)
     {
         task.handle().resume();
         for ([[maybe_unused]] auto const round: std::views::iota(0, 10'000))
@@ -66,9 +81,7 @@ struct World
                 break;
         }
         REQUIRE(task.done());
-        auto result = task.result();
-        REQUIRE(result.has_value());
-        return std::move(*result);
+        return task.result();
     }
 
     /// The environment of descriptors over @p policy.
@@ -480,4 +493,44 @@ TEST_CASE("Directories.guestDropsStream")
     // The listing's coroutine let go of the descriptor and the directory stream; the future resolved.
     CHECK(listing.watch.expired());
     CHECK(listing.call("future") == 0);
+}
+
+TEST_CASE("Directories.zeroLengthReadTakesNothing")
+{
+    auto limits = WasiLimits {};
+    limits.maxDirectoryEntriesPerRead = 10;
+    auto listing = Listing { 50, limits };
+    std::ignore = listing.call("dir-open");
+    CHECK((listing.call("dir-read", { 5 }) >> 4U) == 5);
+    auto const empty = listing.call("dir-read", { 0 });
+    CHECK((empty & 0xFU) == 0);
+    CHECK((empty >> 4U) == 0);
+    CHECK(listing.call("dir-count", { 8 }) == 45);
+}
+
+TEST_CASE("Paths.openPastTheHostOwnCapFailsTheCall")
+{
+    // The store has room for few host owns: an open-at whose child it cannot adopt fails the call, and the
+    // child's file is closed again.
+    auto config = api::ComponentConfig {};
+    config.limits.maxHostOwns = 4;
+    auto world = World { config };
+    world.fixture.files().model().addFile("f", "abc");
+    auto root = world.own(world.root());
+    auto& host = world.host(root);
+    auto opened = std::vector<typed::Own<types::IDescriptor>> {};
+    for ([[maybe_unused]] auto const attempt: std::views::iota(0, 16))
+    {
+        auto result = world.attempt(host.openAt(world.call(),
+                                                flags<types::PathFlags>(0),
+                                                "f",
+                                                flags<types::OpenFlags>(0),
+                                                flags<types::DescriptorFlags>(types::DescriptorFlags::Read)));
+        if (!result)
+            break;
+        REQUIRE(result->has_value());
+        opened.push_back(std::move(**result));
+    }
+    CHECK_FALSE(opened.empty());
+    CHECK(opened.size() < 16);
 }

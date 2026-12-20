@@ -7,9 +7,12 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -20,6 +23,7 @@
 
 #include <isoline/component/api/Bindings.hpp>
 #include <isoline/component/api/ComponentStore.hpp>
+#include <isoline/wasi/HostFailures.hpp>
 #include <isoline/wasi/filesystem/ErrorMapping.hpp>
 #include <isoline/wasi/filesystem/HostDescriptor.hpp>
 #include <isoline/wasi/testing/CliGuest.hpp>
@@ -381,4 +385,321 @@ TEST_CASE("FsErrorRows.complete")
     REQUIRE(wouldBlock.index() == other);
     CHECK(std::get<36>(wouldBlock).value == std::optional<std::string> { "would-block" });
     CHECK(filesystem::fsErrorOf(fs::FsErrorCode::NotPermitted).index() == NotPermittedCase);
+}
+
+namespace
+{
+
+/// The case index of `io`.
+constexpr auto IoCase = filesystem::caseIndexOf("io");
+
+/// What a BrokenDescriptor's read-directory does.
+enum class BrokenListing : uint8_t
+{
+    Refused,     ///< It fails.
+    FailsOnNext, ///< It opens a stream whose first next() fails.
+};
+
+/// A directory stream whose every next() fails with `io`.
+class BrokenDirectoryStream final: public fs::IDirectoryStream
+{
+  public:
+    [[nodiscard]] core::async::Task<fs::FsResult<std::optional<fs::DirectoryEntry>>> next() override
+    {
+        co_return std::unexpected { fs::FsError {} };
+    }
+};
+
+/// A descriptor whose every operation fails with `io` (a lost mount's), but read-directory as @p listing
+/// says: the faults no in-memory file gives.
+class BrokenDescriptor final: public fs::IDescriptor
+{
+  public:
+    explicit BrokenDescriptor(BrokenListing listing) noexcept: _listing { listing } {}
+
+    template <typename T>
+    using Answer = core::async::Task<fs::FsResult<T>>;
+
+    [[nodiscard]] Answer<fs::ReadChunk> read(std::size_t /*maxBytes*/, uint64_t /*offset*/) override
+    {
+        co_return std::unexpected { fs::FsError {} };
+    }
+    [[nodiscard]] Answer<std::size_t> write(std::vector<std::byte> /*bytes*/, uint64_t /*offset*/) override
+    {
+        co_return std::unexpected { fs::FsError {} };
+    }
+    [[nodiscard]] Answer<std::size_t> append(std::vector<std::byte> /*bytes*/) override
+    {
+        co_return std::unexpected { fs::FsError {} };
+    }
+    [[nodiscard]] Answer<void> advise(uint64_t /*offset*/,
+                                      uint64_t /*length*/,
+                                      fs::Advice /*advice*/) override
+    {
+        co_return std::unexpected { fs::FsError {} };
+    }
+    [[nodiscard]] Answer<void> syncData() override { co_return std::unexpected { fs::FsError {} }; }
+    [[nodiscard]] Answer<void> sync() override { co_return std::unexpected { fs::FsError {} }; }
+    [[nodiscard]] fs::DescriptorFlags flags() const noexcept override
+    {
+        return fs::DescriptorFlags::Read | fs::DescriptorFlags::Write;
+    }
+    [[nodiscard]] Answer<fs::DescriptorType> type() override { co_return std::unexpected { fs::FsError {} }; }
+    [[nodiscard]] Answer<void> setSize(uint64_t /*size*/) override
+    {
+        co_return std::unexpected { fs::FsError {} };
+    }
+    [[nodiscard]] Answer<void> setTimes(fs::NewTimestamp /*accessed*/, fs::NewTimestamp /*modified*/) override
+    {
+        co_return std::unexpected { fs::FsError {} };
+    }
+    [[nodiscard]] Answer<fs::DescriptorStat> stat() override { co_return std::unexpected { fs::FsError {} }; }
+    [[nodiscard]] Answer<fs::MetadataHash> metadataHash() override
+    {
+        co_return std::unexpected { fs::FsError {} };
+    }
+    [[nodiscard]] Answer<std::unique_ptr<fs::IDirectoryStream>> readDirectory() override
+    {
+        if (_listing == BrokenListing::Refused)
+            co_return std::unexpected { fs::FsError {} };
+        co_return std::make_unique<BrokenDirectoryStream>();
+    }
+    [[nodiscard]] Answer<std::unique_ptr<fs::IDescriptor>> openAt(fs::SymlinkPolicy /*policy*/,
+                                                                  std::string /*path*/,
+                                                                  fs::OpenFlags /*open*/,
+                                                                  fs::DescriptorFlags /*flags*/) override
+    {
+        co_return std::unexpected { fs::FsError {} };
+    }
+    [[nodiscard]] Answer<void> createDirectoryAt(std::string /*path*/, fs::CreationAccess /*access*/) override
+    {
+        co_return std::unexpected { fs::FsError {} };
+    }
+    [[nodiscard]] Answer<fs::DescriptorStat> statAt(fs::SymlinkPolicy /*policy*/,
+                                                    std::string /*path*/) override
+    {
+        co_return std::unexpected { fs::FsError {} };
+    }
+    [[nodiscard]] Answer<void> setTimesAt(fs::SymlinkPolicy /*policy*/,
+                                          std::string /*path*/,
+                                          fs::NewTimestamp /*accessed*/,
+                                          fs::NewTimestamp /*modified*/) override
+    {
+        co_return std::unexpected { fs::FsError {} };
+    }
+    [[nodiscard]] Answer<void> linkAt(fs::SymlinkPolicy /*policy*/,
+                                      std::string /*oldPath*/,
+                                      IDescriptor* /*newDirectory*/,
+                                      std::string /*newPath*/) override
+    {
+        co_return std::unexpected { fs::FsError {} };
+    }
+    [[nodiscard]] Answer<std::string> readlinkAt(std::string /*path*/) override
+    {
+        co_return std::unexpected { fs::FsError {} };
+    }
+    [[nodiscard]] Answer<void> removeDirectoryAt(std::string /*path*/) override
+    {
+        co_return std::unexpected { fs::FsError {} };
+    }
+    [[nodiscard]] Answer<void> renameAt(std::string /*oldPath*/,
+                                        IDescriptor* /*newDirectory*/,
+                                        std::string /*newPath*/) override
+    {
+        co_return std::unexpected { fs::FsError {} };
+    }
+    [[nodiscard]] Answer<void> symlinkAt(std::string /*target*/, std::string /*newPath*/) override
+    {
+        co_return std::unexpected { fs::FsError {} };
+    }
+    [[nodiscard]] Answer<void> unlinkFileAt(std::string /*path*/) override
+    {
+        co_return std::unexpected { fs::FsError {} };
+    }
+    [[nodiscard]] Answer<fs::MetadataHash> metadataHashAt(fs::SymlinkPolicy /*policy*/,
+                                                          std::string /*path*/) override
+    {
+        co_return std::unexpected { fs::FsError {} };
+    }
+    [[nodiscard]] Answer<bool> isSameObject(IDescriptor* /*other*/) override
+    {
+        co_return std::unexpected { fs::FsError {} };
+    }
+
+  private:
+    BrokenListing _listing;
+};
+
+/// The case index of the error-code @p result failed with (REQUIREd to have failed).
+template <typename T>
+[[nodiscard]] std::size_t errorCaseOf(std::expected<T, filesystem::ErrorCode> const& result)
+{
+    REQUIRE_FALSE(result.has_value());
+    return result.error().index();
+}
+
+/// A call of a host descriptor whose answer is an error-code or a value: the error's case index.
+using DescriptorCall = std::size_t (*)(World& world,
+                                       filesystem::HostDescriptor& descriptor,
+                                       typed::HostCall call);
+
+/// One host descriptor call a broken descriptor fails.
+struct FailedCallRow
+{
+    std::string_view name; ///< The WIT method.
+    DescriptorCall call;   ///< It, made.
+};
+
+/// A timestamp of `now`.
+[[nodiscard]] filesystem::types::NewTimestamp now()
+{
+    return filesystem::types::NewTimestamp { std::in_place_index<1> };
+}
+
+/// Every descriptor method that answers an error-code of its own descriptor's, but advise and set-size, which
+/// Descriptor.adviseOnDirectoryIsBadDescriptor and Descriptor.setSizeReadOnlyIsBadDescriptor cover.
+constexpr auto FailedCallRows = std::to_array<FailedCallRow>({
+    { .name = "sync-data",
+      .call = [](World& world,
+                 filesystem::HostDescriptor& descriptor,
+                 typed::HostCall call) { return errorCaseOf(world.await(descriptor.syncData(call))); } },
+    { .name = "sync",
+      .call = [](World& world,
+                 filesystem::HostDescriptor& descriptor,
+                 typed::HostCall call) { return errorCaseOf(world.await(descriptor.sync(call))); } },
+    { .name = "get-type",
+      .call = [](World& world,
+                 filesystem::HostDescriptor& descriptor,
+                 typed::HostCall call) { return errorCaseOf(world.await(descriptor.getType(call))); } },
+    { .name = "stat",
+      .call = [](World& world,
+                 filesystem::HostDescriptor& descriptor,
+                 typed::HostCall call) { return errorCaseOf(world.await(descriptor.stat(call))); } },
+    { .name = "metadata-hash",
+      .call = [](World& world,
+                 filesystem::HostDescriptor& descriptor,
+                 typed::HostCall call) { return errorCaseOf(world.await(descriptor.metadataHash(call))); } },
+    { .name = "set-times",
+      .call =
+          [](World& world, filesystem::HostDescriptor& descriptor, typed::HostCall call) {
+              return errorCaseOf(world.await(descriptor.setTimes(call, now(), now())));
+          } },
+    { .name = "metadata-hash-at",
+      .call =
+          [](World& world, filesystem::HostDescriptor& descriptor, typed::HostCall call) {
+              return errorCaseOf(world.await(
+                  descriptor.metadataHashAt(call, filesystem::types::PathFlags {}, std::string { "f" })));
+          } },
+});
+
+} // namespace
+
+TEST_CASE("Descriptor.failuresAreTheirErrorCodes")
+{
+    auto world = World {};
+    auto context = api::HostComponentContext { world.rig.store() };
+    auto broken = world.hostDescriptor(std::make_shared<BrokenDescriptor>(BrokenListing::Refused));
+    for (auto const& row: FailedCallRows)
+    {
+        INFO(row.name);
+        CHECK(row.call(world, *broken, typed::HostCall { context }) == IoCase);
+    }
+}
+
+TEST_CASE("Descriptor.metadataHashOfAFile")
+{
+    auto world = World {};
+    world.makeFile("f", "abc");
+    auto context = api::HostComponentContext { world.rig.store() };
+    auto file = world.hostDescriptor(world.open("f", fs::DescriptorFlags::Read));
+    auto const hash = world.await(file->metadataHash(typed::HostCall { context }));
+    REQUIRE(hash.has_value());
+    auto const again = world.await(file->metadataHash(typed::HostCall { context }));
+    REQUIRE(again.has_value());
+    CHECK(hash->lower == again->lower);
+    CHECK(hash->upper == again->upper);
+}
+
+TEST_CASE("Descriptor.readFailureEndsTheStream")
+{
+    auto world = World {};
+    world.give(std::make_shared<BrokenDescriptor>(BrokenListing::Refused));
+    runWith64(world.rig, "read-open", 0);
+    CHECK(statusOf(valueOf(world.rig.call("read", { 10 }))) == CopyStatus::Dropped);
+    CHECK(valueOf(world.rig.call("future")) == fsFutureError(IoCase));
+}
+
+TEST_CASE("Directories.listingFailureEndsTheStream")
+{
+    // The directory's stream refused, or failing at its first entry: the guest's stream ends, the future
+    // answers the error.
+    for (auto const listing: { BrokenListing::Refused, BrokenListing::FailsOnNext })
+    {
+        auto world = World {};
+        world.give(std::make_shared<BrokenDescriptor>(listing));
+        run(world.rig, "dir-open");
+        CHECK(statusOf(valueOf(world.rig.call("dir-read", { 4 }))) == CopyStatus::Dropped);
+        CHECK(valueOf(world.rig.call("future")) == fsFutureError(IoCase));
+    }
+}
+
+TEST_CASE("Paths.handleOfNoDescriptorFailsTheCall")
+{
+    // A borrow naming no live descriptor of the store: the host fails the call NoObject.
+    auto world = World {};
+    world.makeFile("f", "abc");
+    auto context = api::HostComponentContext { world.rig.store() };
+    auto root = world.hostDescriptor(world.fixture.files().root());
+    auto const nothing = typed::detail::HandleAccess::borrow<filesystem::types::IDescriptor>(
+        isoline::component::canonical::ResourceValue {
+            .type = {}, .rep = 777, .ownership = isoline::component::canonical::Ownership::Borrow });
+    CHECK_FALSE(world.fixture
+                    .run(root->linkAt(
+                        typed::HostCall { context }, filesystem::types::PathFlags {}, "f", nothing, "g"))
+                    .has_value());
+    CHECK_FALSE(
+        world.fixture.run(root->renameAt(typed::HostCall { context }, "f", nothing, "g")).has_value());
+    CHECK_FALSE(world.fixture.run(root->isSameObject(typed::HostCall { context }, nothing)).has_value());
+    CHECK(world.contents("f") == "abc");
+}
+
+TEST_CASE("FsErrorRows.unknownCodeIsIo")
+{
+    CHECK(filesystem::rowsNameCases());
+    CHECK(filesystem::fsErrorOf(static_cast<fs::FsErrorCode>(0xFF)).index() == IoCase);
+}
+
+TEST_CASE("Descriptor.sourceForgetsWhatItUnreads")
+{
+    // The file keeps what a stream did not take: a new stream reads it at its own offset.
+    auto source = filesystem::FileSource { std::make_shared<BrokenDescriptor>(BrokenListing::Refused), 0 };
+    source.unread({ std::byte { 1 } });
+    auto world = World {};
+    CHECK_FALSE(world.fixture.run(source.read(1)).has_value());
+}
+
+TEST_CASE("Descriptor.refusedEndsFailTheCall")
+{
+    // A store with no room for the stream (no host own at all) or for its future (one): read-via-stream and
+    // read-directory fail the call HostEndRefused.
+    for (auto const owns: { 0U, 1U })
+    {
+        INFO(owns);
+        auto fixture = WasiFixture {};
+        auto config = api::ComponentConfig {};
+        config.limits.maxHostOwns = owns;
+        auto rig = GuestRig { fixture, FilesystemGuest, {}, WasiLimits {}, config };
+        auto context = api::HostComponentContext { rig.store() };
+        auto call = typed::HostCall { context };
+        auto descriptor = filesystem::HostDescriptor {
+            fixture.files().root(),
+            filesystem::descriptorEnvironment(fixture.services(), WasiLimits {}, rig.host().resourceTypes())
+        };
+        auto const read = descriptor.readViaStream(call, 0);
+        REQUIRE_FALSE(read.has_value());
+        CHECK(read.error().code == static_cast<uint32_t>(WasiHostFailure::HostEndRefused));
+        auto const listed = descriptor.readDirectory(call);
+        REQUIRE_FALSE(listed.has_value());
+        CHECK(listed.error().code == static_cast<uint32_t>(WasiHostFailure::HostEndRefused));
+    }
 }
