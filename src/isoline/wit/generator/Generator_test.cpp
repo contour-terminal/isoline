@@ -186,6 +186,87 @@ TEST_CASE("Generator.unionWorldEmitsEachInterfaceOnce")
     CHECK(handler->contents.contains("class Exports"));
     auto const rows = std::ranges::find(files, "BoundFunctions.cpp", &GeneratedFile::path)->contents;
     auto const count = std::ranges::count(rows, '\n');
-    CHECK(rows.contains("std::array<BoundFunction, 128>"));
-    CHECK(count > 128);
+    // 128 of WASI 0.3.2, 33 of the 0.2.9 interfaces wasip3 toolchains still link.
+    CHECK(rows.contains("std::array<BoundFunction, 161>"));
+    CHECK(count > 161);
+}
+
+namespace
+{
+
+/// The union world's files, generated with @p blocking.
+[[nodiscard]] std::vector<GeneratedFile> unionFiles(std::vector<std::string> blocking)
+{
+    auto const packages = testing::vendoredWasi(sourceRoot(), testing::HostWorld::Included);
+    auto const graph = resolve(packages, GateConfig {}, WitLimits {});
+    REQUIRE(graph.has_value());
+    return generated(*graph,
+                     "isoline:host/wasi",
+                     GeneratorOptions { .cppNamespace = "isoline::wasi::generated",
+                                        .includePrefix = "isoline/wasi/generated",
+                                        .headerComment = "// test",
+                                        .blockingFunctions = std::move(blocking) });
+}
+
+/// The contents of @p path among @p files (REQUIREd).
+[[nodiscard]] std::string const& contentsOf(std::vector<GeneratedFile> const& files, std::string_view path)
+{
+    auto const found = std::ranges::find(files, path, &GeneratedFile::path);
+    REQUIRE(found != files.end());
+    return found->contents;
+}
+
+} // namespace
+
+TEST_CASE("Generator.olderVersionKeepsItsVersion")
+{
+    auto const files = unionFiles({});
+    // The newest version of wasi:cli keeps the plain namespace; 0.2.9's is cliV029, in files, resource
+    // members and BoundFunctions paths. wasi:io has one version, its newest.
+    CHECK(contentsOf(files, "cli/stdoutInterface.hpp").contains("namespace isoline::wasi::generated::cli::"));
+    CHECK(contentsOf(files, "cliV029/stdoutInterface.hpp")
+              .contains("namespace isoline::wasi::generated::cliV029::stdoutInterface"));
+    auto const& types = contentsOf(files, "ResourceTypes.hpp");
+    CHECK(types.contains("cliTerminalInputTerminalInput;"));
+    CHECK(types.contains("cliV029TerminalInputTerminalInput;"));
+    auto const& rows = contentsOf(files, "BoundFunctions.cpp");
+    CHECK(rows.contains("\"wasi:cli/stdout#write-via-stream\""));
+    CHECK(rows.contains("\"wasi:cli/stdout@0.2.9#get-stdout\""));
+    CHECK(rows.contains("\"wasi:clocks/monotonic-clock@0.2.9#subscribe-duration\""));
+    CHECK(rows.contains("\"wasi:clocks/monotonic-clock#wait-for\""));
+    CHECK(rows.contains("\"wasi:io/poll#poll\""));
+}
+
+TEST_CASE("Generator.blockingRowsAreTasksOfSyncTypes")
+{
+    auto const files = unionFiles({ "wasi:io/poll@0.2.9#[method]pollable.block" });
+    auto const& header = contentsOf(files, "io/poll.hpp");
+    CHECK(header.contains(
+        "virtual ::core::async::Task<typed::HostResult<void>> block(typed::HostCall call) = 0;"));
+    CHECK(header.contains("virtual typed::HostResult<bool> ready(typed::HostCall& call) noexcept = 0;"));
+    auto const& source = contentsOf(files, "io/poll.cpp");
+    // Its type stays synchronous; its body is a task.
+    CHECK(source.contains(
+        "typed::functionType<void(typed::Borrow<::isoline::wasi::generated::io::poll::IPollable>)>"));
+    CHECK(source.contains(
+        "linker.defineAsyncFunction(\n        \"wasi:io/poll@0.2.9#[method]pollable.block\""));
+    CHECK(contentsOf(files, "BoundFunctions.cpp")
+              .contains("\"wasi:io/poll#pollable.block\", BindingDirection::Import, BindingAsyncness::Sync"));
+}
+
+TEST_CASE("Generator.unknownBlockingRowRefused")
+{
+    auto const packages = testing::vendoredWasi(sourceRoot(), testing::HostWorld::Included);
+    auto const graph = resolve(packages, GateConfig {}, WitLimits {});
+    REQUIRE(graph.has_value());
+    auto const files =
+        generate(*graph,
+                 *graph->findWorld("isoline:host/wasi"),
+                 GeneratorOptions { .cppNamespace = "n",
+                                    .includePrefix = "p",
+                                    .headerComment = "// test",
+                                    .blockingFunctions = { "wasi:io/poll@0.2.9#[method]pollable.wait" } });
+    REQUIRE_FALSE(files.has_value());
+    CHECK(files.error().code == WitErrorCode::UnknownName);
+    CHECK(files.error().subject == "blocking function wasi:io/poll@0.2.9#[method]pollable.wait");
 }

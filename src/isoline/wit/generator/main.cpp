@@ -3,7 +3,8 @@
 // core::fs (isoline_wit_loader), resolves them, and writes the generated files below an output directory.
 //
 //   isoline-wit-generator --world <ns:pkg/world@ver> --namespace <ns> --include-prefix <p> --output <dir>
-//                         [--features <a,b>] [--header-comment <line>] [--single-source <name>] <wit-dir>...
+//                         [--features <a,b>] [--blocking <path,path>] [--header-comment <line>]
+//                         [--single-source <name>] <wit-dir>...
 //
 // Exit status: 0 written, 1 a WIT error (printed `file:line:column: message: subject`) or an unwritable
 // output, 2 a malformed command line.
@@ -91,6 +92,11 @@ constexpr auto DefaultHeaderComment =
                      .v = std::string {},
                      .helpText = "The @unstable features to enable, separated by commas.",
                      .placeholder = "LIST" },
+            Option { .name = "blocking",
+                     .v = std::string {},
+                     .helpText = "The imported functions of a synchronous type to implement as tasks, which block "
+                                 "the guest's thread: linker paths, separated by commas.",
+                     .placeholder = "LIST" },
             Option { .name = "header-comment",
                      .v = std::string { DefaultHeaderComment },
                      .helpText = "The comment line every generated file starts with.",
@@ -106,7 +112,7 @@ constexpr auto DefaultHeaderComment =
     };
 }
 
-/// The features of a comma-separated list, empty items left out.
+/// The items of a comma-separated list (features, blocking functions), empty items left out.
 [[nodiscard]] std::vector<std::string> featuresOf(std::string_view list)
 {
     auto features = std::vector<std::string> {};
@@ -273,6 +279,7 @@ void appendUnseenIncludes(std::string& joined,
         .cppNamespace = flags->str(optionKey("namespace")),
         .includePrefix = flags->str(optionKey("include-prefix")),
         .headerComment = flags->str(optionKey("header-comment")),
+        .blockingFunctions = featuresOf(flags->str(optionKey("blocking"))),
     };
     auto files = isoline::wit::generator::generate(*graph, *world, options);
     if (!files)

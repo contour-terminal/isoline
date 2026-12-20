@@ -389,6 +389,15 @@ wasi-wit.commit = bdadbbb8cadd287cc5014c4b5a0bf76efc60291c
 wasi-wit.source.url = https://github.com/WebAssembly/WASI/archive/{commit}.tar.gz
 wasi-wit.source.sha256 = 2c574ac360c3694cdf6a1047dcff6295e299dc60f694bfa6c9f0b4614700dd94
 
+# WASI 0.2.9's WIT, narrowed to the interfaces Rust's wasm32-wasip3 target still links (D13's exception,
+# docs/conformance.md): wit/wasi/0.2.9/, the files scripts/vendor-wasi-wit.py's RELEASES row lists, verbatim from
+# proposals/<package>/wit/ at the commit the tag v0.2.9 names. The SHA-256 is of GitHub's archive of that commit,
+# fetched on 2026-12-20.
+wasi-wit-p2.release = 0.2.9
+wasi-wit-p2.commit = 34c0258951fbd31b2e7591c5d4cdc5ebc760bcfc
+wasi-wit-p2.source.url = https://github.com/WebAssembly/WASI/archive/{commit}.tar.gz
+wasi-wit-p2.source.sha256 = 71e20c53303a6b8bdcf1a402db4dd34be649ca205f5ef09e44bc941db79c0ae9
+
 # The wasi-testsuite (tests/wasi/, label wasi-suite), fetched by scripts/fetch-wasi-testsuite.py into the build tree,
 # never committed. Its sources (the runner, the tests' .json configurations and fs-tests.dir): the head of main on
 # 2026-11-20 (the repository has no tags). Its prebuilt guests: the commit of the branch prod/testsuite-base that merges

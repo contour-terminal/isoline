@@ -236,7 +236,10 @@ TEST_CASE("Functions.obligationsByDirection")
     auto obligations = std::set<std::pair<std::string, Direction>> {};
     for (auto const& function: functionsOf(graph, *world))
         obligations.emplace(function.path, function.direction);
-    CHECK(obligations.size() == 128);
+    // 128 of WASI 0.3.2; D13's 0.2.9 interfaces add 33 functions, 7 of them on a path 0.3.2 has too
+    // (functionsOf() spells no version: get-environment, get-arguments, exit, now and the three
+    // get-terminal-*).
+    CHECK(obligations.size() == 154);
     CHECK(obligations.contains({ "wasi:http/handler#handle", Direction::Import }));
     CHECK(obligations.contains({ "wasi:http/handler#handle", Direction::Export }));
     CHECK(obligations.contains({ "wasi:cli/run#run", Direction::Export }));

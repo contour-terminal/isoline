@@ -4,6 +4,7 @@
 #include <core/Utils.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <cstddef>
 #include <format>
 #include <map>
@@ -43,6 +44,13 @@ namespace
                                                                        "tuple",
                                                                        "variant",
                                                                        "vector" });
+
+    /// How the host implements an imported function.
+    enum class HostBody : uint8_t
+    {
+        Immediate, ///< A synchronous host function, which returns its result.
+        Task,      ///< A core::async::Task: an `async` function's, or a blocking row's (GeneratorOptions).
+    };
 
     /// One interface the world binds.
     struct InterfacePlan
@@ -181,18 +189,100 @@ namespace
                     {
                         _resources.push_back(typeId);
                         auto const& owner = _resolve.interfaceAt(interface.id);
-                        _resourceMembers.emplace(
-                            typeId,
-                            cppName(std::format("{}-{}-{}", owner.package->name, owner.name, type.name),
-                                    NamePosition::Field));
+                        _resourceMembers.emplace(typeId, resourceMemberOf(interface, owner, type.name));
                         _resourcePaths.emplace(typeId, std::format("{}#{}", interface.witPath, type.name));
                     }
                 }
             }
+            // The linker path of each function an interface plan holds: its blocking rows, and the
+            // BoundFunctions path of an interface of a package's older version, which carries the version
+            // (functionsOf() spells none, and two versions of one interface would share a path otherwise).
+            auto linkerPaths = std::map<std::string, FunctionId> {};
+            auto versionedPrefix = std::map<FunctionId, std::string> {};
+            for (auto const& interface: _interfaces)
+            {
+                auto const& declared = _resolve.interfaceAt(interface.id);
+                auto const isOlder =
+                    interface.packageWord != cppName(declared.package->name, NamePosition::Namespace);
+                for (auto const id: functionsOfInterface(declared))
+                {
+                    linkerPaths.emplace(std::format("{}#{}", interface.witPath, linkerNameOf(id)), id);
+                    if (isOlder)
+                        versionedPrefix.emplace(id, interface.witPath + "#");
+                }
+            }
+            for (auto const& path: _options.blockingFunctions)
+            {
+                auto const found = linkerPaths.find(path);
+                if (found == linkerPaths.end())
+                    return std::unexpected { WitError { .code = WitErrorCode::UnknownName,
+                                                        .file = {},
+                                                        .position = {},
+                                                        .subject = "blocking function " + path } };
+                _blocking.insert(found->second);
+            }
             for (auto const& [index, function]: core::views::enumerate(functionsOf(_resolve, _world)))
+            {
+                auto row = function;
+                if (auto const prefix = versionedPrefix.find(function.function);
+                    prefix != versionedPrefix.end())
+                    row.path = prefix->second + row.path.substr(row.path.find('#') + 1);
                 _rows.emplace(std::pair { function.function, function.direction },
-                              std::pair { static_cast<std::size_t>(index), function });
+                              std::pair { static_cast<std::size_t>(index), std::move(row) });
+            }
             return {};
+        }
+
+        /// The ResourceTypes member of @p owner's resource @p name: `<package><Interface><Resource>`, the
+        /// package word of an older version carrying it (`cliV029TerminalInputTerminalInput`).
+        [[nodiscard]] static std::string resourceMemberOf(InterfacePlan const& plan,
+                                                          Interface const& owner,
+                                                          std::string_view name)
+        {
+            auto plain =
+                cppName(std::format("{}-{}-{}", owner.package->name, owner.name, name), NamePosition::Field);
+            if (plan.packageWord == cppName(owner.package->name, NamePosition::Namespace))
+                return plain;
+            auto rest = cppName(std::format("{}-{}", owner.name, name), NamePosition::Field);
+            rest.front() = static_cast<char>(std::toupper(static_cast<unsigned char>(rest.front())));
+            return plan.packageWord + rest;
+        }
+
+        /// Every function of @p interface: its freestanding ones, then its resources' in declaration order.
+        [[nodiscard]] std::vector<FunctionId> functionsOfInterface(Interface const& interface) const
+        {
+            auto functions =
+                std::vector<FunctionId> { interface.functions.begin(), interface.functions.end() };
+            for (auto const typeId: interface.types)
+                if (auto const& type = _resolve.typeAt(typeId); type.kind == TypeKind::Resource)
+                    functions.insert(functions.end(), type.functions.begin(), type.functions.end());
+            return functions;
+        }
+
+        /// The name of @p id in its instance, as the linker spells it: `f`, `[method]r.f`, ….
+        [[nodiscard]] std::string linkerNameOf(FunctionId id) const
+        {
+            auto const& function = _resolve.functionAt(id);
+            auto const resourceName =
+                function.resource ? _resolve.typeAt(*function.resource).name : std::string {};
+            switch (function.kind)
+            {
+                case ast::FunctionKind::Freestanding: break;
+                case ast::FunctionKind::Method:
+                    return std::format("[method]{}.{}", resourceName, function.name);
+                case ast::FunctionKind::Static:
+                    return std::format("[static]{}.{}", resourceName, function.name);
+                case ast::FunctionKind::Constructor: return "[constructor]" + resourceName;
+            }
+            return function.name;
+        }
+
+        /// How the host implements @p id: as a task when it is `async`, or a blocking row of the options.
+        [[nodiscard]] HostBody bodyOf(FunctionId id) const
+        {
+            return _resolve.functionAt(id).asyncness == ast::Asyncness::Async || _blocking.contains(id)
+                       ? HostBody::Task
+                       : HostBody::Immediate;
         }
 
         // ---- names -----------------------------------------------------------------------------------
@@ -411,7 +501,8 @@ namespace
             std::vector<std::string> arguments;  ///< How each is passed on: moved, unless trivially copyable.
             std::vector<std::string> witNames;   ///< Their WIT names.
             std::string linkerName;              ///< Its name in the instance: `f`, `[method]r.f`, ….
-            ast::Asyncness asyncness = ast::Asyncness::Sync; ///< Whether it is `async`.
+            ast::Asyncness asyncness = ast::Asyncness::Sync; ///< Whether it is `async`: its type's asyncness.
+            HostBody body = HostBody::Immediate;             ///< How the host implements it (bodyOf()).
         };
 
         [[nodiscard]] WitResult<FunctionPieces> piecesOf(FunctionId id,
@@ -421,24 +512,17 @@ namespace
             auto const& function = _resolve.functionAt(id);
             auto pieces = FunctionPieces {};
             pieces.asyncness = function.asyncness;
+            pieces.body = direction == Direction::Import || function.asyncness == ast::Asyncness::Async
+                              ? bodyOf(id)
+                              : HostBody::Immediate;
             auto const resourceName =
                 function.resource ? _resolve.typeAt(*function.resource).name : std::string {};
             auto witName = function.name;
-            switch (function.kind)
-            {
-                case ast::FunctionKind::Freestanding: pieces.linkerName = function.name; break;
-                case ast::FunctionKind::Method:
-                    pieces.linkerName = std::format("[method]{}.{}", resourceName, function.name);
-                    break;
-                case ast::FunctionKind::Static:
-                    pieces.linkerName = std::format("[static]{}.{}", resourceName, function.name);
-                    witName = std::format("{}-{}", resourceName, function.name);
-                    break;
-                case ast::FunctionKind::Constructor:
-                    pieces.linkerName = "[constructor]" + resourceName;
-                    witName = "make-" + resourceName;
-                    break;
-            }
+            pieces.linkerName = linkerNameOf(id);
+            if (function.kind == ast::FunctionKind::Static)
+                witName = std::format("{}-{}", resourceName, function.name);
+            else if (function.kind == ast::FunctionKind::Constructor)
+                witName = "make-" + resourceName;
             auto name = scope.claim(witName, NamePosition::Function, function.position);
             if (!name)
                 return std::unexpected { name.error() };
@@ -538,7 +622,7 @@ namespace
         /// The declaration of a host function in IHost or a resource class.
         [[nodiscard]] static std::string virtualOf(FunctionPieces const& pieces, std::string_view hostResult)
         {
-            if ((pieces.asyncness == ast::Asyncness::Async))
+            if (pieces.body == HostBody::Task)
                 return std::format(
                     "[[nodiscard]] virtual ::core::async::Task<typed::HostResult<{}>> {}({}) = 0;",
                     hostResult,
@@ -570,7 +654,7 @@ namespace
         {
             auto const& interface = _resolve.interfaceAt(id);
             auto const isAsync = [&](FunctionId function) {
-                return _resolve.functionAt(function).asyncness == ast::Asyncness::Async;
+                return bodyOf(function) == HostBody::Task;
             };
             if (std::ranges::any_of(interface.functions, isAsync))
                 return true;
@@ -849,22 +933,19 @@ namespace
                     ? std::format("{}::HostComponentContext& context, typed::Borrow<{}> self", Api, resource)
                     : std::format("{}::HostComponentContext& context", Api));
             auto const returned = std::format("typed::HostResult<{}>", pieces.result);
-            out.line(std::format("auto defined = linker.{}(",
-                                 (pieces.asyncness == ast::Asyncness::Async) ? "defineAsyncFunction"
-                                                                             : "defineFunction"));
+            // A blocking row is a task over a synchronous type: the guest's lower of it waits on its thread.
+            auto const isTask = pieces.body == HostBody::Task;
+            out.line(
+                std::format("auto defined = linker.{}(", isTask ? "defineAsyncFunction" : "defineFunction"));
             out.line(std::format("    \"{}#{}\",", plan.witPath, pieces.linkerName));
             out.line("    *spec,");
-            out.line(std::format("    typed::{}<{}>(",
-                                 (pieces.asyncness == ast::Asyncness::Async) ? "makeTaskHostFunction"
-                                                                             : "makeTypedHostFunction",
-                                 signature));
+            out.line(std::format(
+                "    typed::{}<{}>(", isTask ? "makeTaskHostFunction" : "makeTypedHostFunction", signature));
             out.line(std::format("        {}({}){} -> {}",
                                  captures,
                                  parameters,
-                                 (pieces.asyncness == ast::Asyncness::Async) ? "" : " noexcept",
-                                 (pieces.asyncness == ast::Asyncness::Async)
-                                     ? std::format("::core::async::Task<{}>", returned)
-                                     : returned));
+                                 isTask ? "" : " noexcept",
+                                 isTask ? std::format("::core::async::Task<{}>", returned) : returned));
             out.line("        {");
             out.line("            " + observe(id, Direction::Import, "observer"));
             out.line("            auto call = typed::HostCall { context };");
@@ -873,13 +954,12 @@ namespace
                 out.line(
                     std::format("            auto* const object = call.object<{}>(type, self);", resource));
                 out.line("            if (object == nullptr)");
-                out.line((pieces.asyncness == ast::Asyncness::Async)
-                             ? std::format("                return "
-                                           "typed::failedTask<{}>(typed::bindingFailure(typed::"
-                                           "BindingFailureCode::NoObject));",
-                                           pieces.result)
-                             : "                return std::unexpected { "
-                               "typed::bindingFailure(typed::BindingFailureCode::NoObject) };");
+                out.line(isTask ? std::format("                return "
+                                              "typed::failedTask<{}>(typed::bindingFailure(typed::"
+                                              "BindingFailureCode::NoObject));",
+                                              pieces.result)
+                                : "                return std::unexpected { "
+                                  "typed::bindingFailure(typed::BindingFailureCode::NoObject) };");
                 out.line(std::format(
                     "            return object->{}({});", pieces.cppName, movedArguments(pieces, "call")));
             }
@@ -1257,6 +1337,7 @@ namespace
         std::map<TypeId, std::string> _resourceMembers {};
         std::map<TypeId, std::string> _resourcePaths {};
         std::map<std::pair<FunctionId, Direction>, std::pair<std::size_t, QualifiedFunction>> _rows {};
+        std::set<FunctionId> _blocking {}; ///< The imports implemented as tasks over a synchronous type.
     };
 
 } // namespace

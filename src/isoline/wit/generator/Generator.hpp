@@ -20,6 +20,10 @@ struct GeneratorOptions
     std::string cppNamespace;  ///< The root namespace, `isoline::wasi::generated`.
     std::string includePrefix; ///< The include path of the output directory, `isoline/wasi/generated`.
     std::string headerComment; ///< The comment every file starts with.
+    /// The imported functions of a synchronous type the host implements as a task, which blocks the guest's
+    /// thread until it completes: each by its linker path, `ns:package/interface@version#[method]r.f`. A path
+    /// no function of the world has is UnknownName.
+    std::vector<std::string> blockingFunctions {};
 };
 
 /// One generated file.
@@ -32,8 +36,10 @@ struct GeneratedFile
 /// The bindings of @p world: `<package>/<interface>.hpp` and `.cpp` per interface it imports or exports (each
 /// once), `ResourceTypes.hpp`/`.cpp` and `BoundFunctions.hpp`/`.cpp`, sorted by path. Deterministic. Of a
 /// package present in two versions, the newest is `<package>`, another `<package>V<major><minor><patch>`.
+/// A function of an older version's interface is listed in BoundFunctions with its version
+/// (`ns:package/interface@version#f`), the newest's without.
 /// @return The files; or NameCollision, UnsupportedFeature (a world's own functions or types, an
-///         `error-context`).
+///         `error-context`), UnknownName (a blocking function the world does not have).
 [[nodiscard]] WitResult<std::vector<GeneratedFile>> generate(Resolve const& resolve,
                                                              WorldId world,
                                                              GeneratorOptions const& options);
