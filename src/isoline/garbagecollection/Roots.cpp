@@ -48,20 +48,6 @@ namespace detail
         std::memcpy(cell, words.data(), sizeof(words));
     }
 
-    runtime::Ref readReferenceWord(void const* cell) noexcept
-    {
-        auto word = uint64_t { 0 };
-        std::memcpy(&word, cell, sizeof(word));
-        return runtime::referenceOfWord(word);
-    }
-
-    void writeReferenceWord(void* cell, runtime::Ref const& reference) noexcept
-    {
-        ISOLINE_PRECONDITION(reference.heap.typeIndex == 0);
-        auto const word = runtime::referenceWord(reference);
-        std::memcpy(cell, &word, sizeof(word));
-    }
-
     runtime::Ref readRefCell(void const* cell) noexcept
     {
         return *static_cast<runtime::Ref const*>(cell);
@@ -107,24 +93,7 @@ RootWalk RootVisitor::advance(uint64_t units)
 
 void traceCell(Heap const& heap, IRootTracer& tracer, RootEncoding encoding, void* cell)
 {
-    auto const& row = RootEncodingTable[std::to_underlying(encoding)];
-    auto reference = row.read(cell);
-    // A cell that holds no reference, or a corrupt one, would index past TracingTable.
-    Require(reference.kind <= runtime::LastRefKind);
-    // Tests rather than a switch, whose hidden default no kind takes: the assert names the cases instead. It
-    // counts the enumerators up to LastTracing, so a new one fails here once LastTracing names it, as its
-    // declaration asks of whoever appends one.
-    static_assert(std::to_underlying(LastTracing) == 2,
-                  "traceCell() traces None, Object and Exception: no other");
-    auto const tracing = TracingTable[std::to_underlying(reference.kind)].tracing;
-    if (tracing == Tracing::Exception)
-        tracer.reachException(reference.address);
-    // One compare decides an object's (D18): a cell already forwarded holds a to-space offset and is left.
-    else if (tracing == Tracing::Object && !heap.isInToSpace(reference.address))
-    {
-        reference.address = tracer.forward(reference.address);
-        row.write(cell, reference);
-    }
+    traceCellWith(heap, tracer, encoding, cell);
 }
 
 RootWalk RootVisitor::visit(RootEncoding encoding, void* cell)

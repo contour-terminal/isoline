@@ -4,11 +4,14 @@
 #include <core/Assert.hpp>
 
 #include <array>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <isoline/garbagecollection/CollectionPoll.hpp>
@@ -16,6 +19,7 @@
 #include <isoline/garbagecollection/ObjectLayout.hpp>
 #include <isoline/meta/EnumRows.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/ValueWords.hpp>
 
 namespace isoline::garbagecollection
 {
@@ -56,8 +60,22 @@ namespace detail
     void writeValueCell(void* cell, runtime::Ref const& reference) noexcept;
     [[nodiscard]] runtime::Ref readWordPair(void const* cell) noexcept;
     void writeWordPair(void* cell, runtime::Ref const& reference) noexcept;
-    [[nodiscard]] runtime::Ref readReferenceWord(void const* cell) noexcept;
-    void writeReferenceWord(void* cell, runtime::Ref const& reference) noexcept;
+    /// A reference word's codec, inline: a collection reads and writes every reference field of every object
+    /// it scans through it.
+    [[nodiscard]] inline runtime::Ref readReferenceWord(void const* cell) noexcept
+    {
+        auto word = uint64_t { 0 };
+        std::memcpy(&word, cell, sizeof(word));
+        return runtime::referenceOfWord(word);
+    }
+
+    inline void writeReferenceWord(void* cell, runtime::Ref const& reference) noexcept
+    {
+        Require(reference.heap.typeIndex == 0);
+        auto const word = runtime::referenceWord(reference);
+        std::memcpy(cell, &word, sizeof(word));
+    }
+
     [[nodiscard]] runtime::Ref readRefCell(void const* cell) noexcept;
     void writeRefCell(void* cell, runtime::Ref const& reference) noexcept;
 } // namespace detail
@@ -145,6 +163,38 @@ class IRootTracer
 /// @param encoding The cell's shape.
 /// @param cell The cell; written in place when its object moves.
 void traceCell(Heap const& heap, IRootTracer& tracer, RootEncoding encoding, void* cell);
+
+/// traceCell() through a tracer whose type is known here: a collector that passes its own final tracer has
+/// its forward() called directly, and inlined with the codec of a constant @p encoding, where traceCell()
+/// dispatches both. What a collector's scan of an object does with each of its reference fields.
+///
+/// Precondition (checked): the reference's kind is a RefKind, as it is in a cell that holds a reference.
+/// @param heap The heap being collected.
+/// @param tracer The collector's side.
+/// @param encoding The cell's shape.
+/// @param cell The cell; written in place when its object moves.
+template <std::derived_from<IRootTracer> TracerType>
+void traceCellWith(Heap const& heap, TracerType& tracer, RootEncoding encoding, void* cell)
+{
+    auto const& row = RootEncodingTable[std::to_underlying(encoding)];
+    auto reference = row.read(cell);
+    // A cell that holds no reference, or a corrupt one, would index past TracingTable.
+    Require(reference.kind <= runtime::LastRefKind);
+    // Tests rather than a switch, whose hidden default no kind takes: the assert names the cases instead. It
+    // counts the enumerators up to LastTracing, so a new one fails here once LastTracing names it, as its
+    // declaration asks of whoever appends one.
+    static_assert(std::to_underlying(LastTracing) == 2,
+                  "traceCellWith() traces None, Object and Exception: no other");
+    auto const tracing = TracingTable[std::to_underlying(reference.kind)].tracing;
+    if (tracing == Tracing::Exception)
+        tracer.reachException(reference.address);
+    // One compare decides an object's (D18): a cell already forwarded holds a to-space offset and is left.
+    else if (tracing == Tracing::Object && !heap.isInToSpace(reference.address))
+    {
+        reference.address = tracer.forward(reference.address);
+        row.write(cell, reference);
+    }
+}
 
 /// Whether a walk of the roots goes on: what a visit tells the source that made it.
 enum class RootWalk : uint8_t
