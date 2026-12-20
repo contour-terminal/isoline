@@ -614,7 +614,8 @@ runtime/Store.cpp | Store::growMemory | 1 | a throwing interface
 runtime/Store.cpp | Store::importSharedMemory | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::addTag | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::addException | 3 | allocates (std::bad_alloc reaches the P17 boundary)
-runtime/Store.cpp | Store::collectWith | 1 | calls a function that may throw
+runtime/Store.cpp | Store::collectWith | 2 | calls a function that may throw
+runtime/Store.cpp | Store::resumePausedCollection | 1 | calls a function that may throw
 runtime/Store.cpp | Store::reserveObject | 2 | calls a function that may throw
 runtime/Store.cpp | Store::allocateStruct | 2 | calls a function that may throw
 runtime/Store.cpp | Store::allocateDefaultStruct | 2 | calls a function that may throw
