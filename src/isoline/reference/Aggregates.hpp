@@ -56,4 +56,30 @@ struct AggregateMachine
 [[nodiscard]] std::expected<AggregateFlow, runtime::Trap> executeAggregate(
     AggregateMachine const& machine, binary::Instruction const& instruction);
 
+/// array.copy's operands, in the order its rule pops them last to first (P20b): what a caller holding them
+/// apart from an operand stack passes copyArray().
+struct ArrayCopyOperands
+{
+    runtime::Ref destination {};    ///< The destination array.
+    uint32_t destinationOffset = 0; ///< Its first element written.
+    runtime::Ref source {};         ///< The source array.
+    uint32_t sourceOffset = 0;      ///< Its first element read.
+    uint32_t count = 0;             ///< The elements copied.
+};
+
+/// Executes array.copy @p instruction (its a the destination's type, its b the source's) on @p operands, as
+/// executeAggregate() executes it from an operand stack. It allocates nothing, so it needs no root source.
+///
+/// Precondition (checked): @p instruction is an array.copy, and the operands are of the types validation
+/// gave them.
+/// @param store The store holding the heap.
+/// @param instance The instance whose code executes.
+/// @param instruction The instruction.
+/// @param operands Its operands.
+/// @return Nothing; or its trap: a null reference, a range out of bounds, or a granule poll's.
+[[nodiscard]] std::expected<void, runtime::Trap> copyArray(runtime::Store& store,
+                                                           runtime::ModuleInstance const& instance,
+                                                           binary::Instruction const& instruction,
+                                                           ArrayCopyOperands const& operands);
+
 } // namespace isoline::reference

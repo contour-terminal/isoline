@@ -1294,10 +1294,52 @@ StubResult allocateObject(
     return executeAggregateStub(call, *state, *context, opcode, a, b);
 }
 
+namespace
+{
+    /// array.copy of immediates @p a and @p b on its five operands in the host scratch, as
+    /// executeAggregateStub() would execute it, without its operand stack: it allocates nothing, so it roots
+    /// nothing (reference::copyArray()).
+    /// @return 0; or its trap pending.
+    [[nodiscard]] StubResult copyArrayStub(StubCall const& call,
+                                           ExecutionState const& state,
+                                           InstanceContext const& context,
+                                           uint64_t a,
+                                           uint64_t b) noexcept
+    {
+        auto const reference = binary::ValueType { .kind = binary::ValueKind::Ref,
+                                                   .heap = { .kind = binary::AbstractHeapType::Any } };
+        auto const scratch = std::span { state.hostScratch, state.hostScratchCapacity };
+        // The executor covered array.copy's operands (compiler::aggregateScratchCellsOf()).
+        ISOLINE_INVARIANT(scratch.size() >= 5);
+        auto const word = [&](std::size_t cell) {
+            return std::get<runtime::I32>(runtime::decodeValue(scratch[cell], binary::I32)).bits;
+        };
+        auto const ref = [&](std::size_t cell) {
+            return std::get<runtime::Ref>(runtime::decodeValue(scratch[cell], reference));
+        };
+        auto const copied = reference::copyArray(call.store(),
+                                                 call.instance(context),
+                                                 binary::Instruction { .opcode = binary::Opcode::ArrayCopy,
+                                                                       .a = static_cast<uint32_t>(a),
+                                                                       .b = static_cast<uint32_t>(b) },
+                                                 reference::ArrayCopyOperands { .destination = ref(0),
+                                                                                .destinationOffset = word(1),
+                                                                                .source = ref(2),
+                                                                                .sourceOffset = word(3),
+                                                                                .count = word(4) });
+        if (!copied)
+            return call.pending(runtime::Abrupt { copied.error() });
+        return StubCall::done(0);
+    }
+} // namespace
+
 StubResult bulkArray(
     ExecutionState* state, InstanceContext const* context, uint64_t opcode, uint64_t a, uint64_t b) noexcept
 {
     auto const call = StubCall { *state, RuntimeStub::BulkArray };
+    // array.copy, which allocates nothing, without the operand stack and its root source.
+    if (static_cast<binary::Opcode>(opcode) == binary::Opcode::ArrayCopy)
+        return copyArrayStub(call, *state, *context, a, b);
     return executeAggregateStub(call, *state, *context, opcode, a, b);
 }
 

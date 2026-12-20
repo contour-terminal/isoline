@@ -645,26 +645,26 @@ namespace
     /// array.copy: the popped count of elements of the source array of type b from the popped offset to the
     /// destination array of type a from its popped offset, in granules, downwards when the destination lies
     /// above the source (runtime::copyOrder()), so that a copy within one array overlaps correctly.
-    [[nodiscard]] Flow arrayCopy(Execution& execution, Instruction const& instruction)
+    [[nodiscard]] std::expected<void, Trap> copyArrayOf(Execution& execution,
+                                                        Instruction const& instruction,
+                                                        ArrayCopyOperands const& operands)
     {
-        auto const count = execution.popI32();
-        auto const sourceOffset = execution.popI32();
-        auto const source = execution.popRef();
-        auto const destinationOffset = execution.popI32();
-        auto const destination = execution.popRef();
+        auto const& [destination, destinationOffset, source, sourceOffset, count] = operands;
         if (destination.kind == RefKind::Null || source.kind == RefKind::Null)
-            return trapWith(TrapCode::NullArrayReference);
-        if (!runtime::fits(destinationOffset, count, execution.lengthOf(destination))
-            || !runtime::fits(sourceOffset, count, execution.lengthOf(source)))
-            return trapWith(TrapCode::ArrayOutOfBounds);
+            return std::unexpected { Trap { TrapCode::NullArrayReference } };
+        auto* const to = execution.objectOf(destination);
+        auto const* const from = execution.objectOf(source);
+        if (!runtime::fits(
+                destinationOffset, count, load<uint32_t>(to + garbagecollection::ArrayLengthOffset))
+            || !runtime::fits(
+                sourceOffset, count, load<uint32_t>(from + garbagecollection::ArrayLengthOffset)))
+            return std::unexpected { Trap { TrapCode::ArrayOutOfBounds } };
         auto const destinationType = execution.typeOf(instruction.a);
         auto const sourceType = execution.typeOf(instruction.b);
         auto const kind = elementKindOf(execution, destinationType);
         auto const order = runtime::copyOrder(sourceOffset, destinationOffset);
-        auto* const to = execution.objectOf(destination);
         auto* const target = execution.elementOf(to, destinationType, destinationOffset);
-        auto const* const origin =
-            execution.objectOf(source) + execution.elementOffset(sourceType, sourceOffset);
+        auto const* const origin = from + execution.elementOffset(sourceType, sourceOffset);
         auto const size = bytesOf(kind);
         auto const barrier =
             kind == StorageKind::Ref ? execution.barrierKind() : garbagecollection::BarrierKind::None;
@@ -686,6 +686,23 @@ namespace
                 else
                     std::ranges::for_each(indices | std::views::reverse, tell);
             });
+        return copied;
+    }
+
+    [[nodiscard]] Flow arrayCopy(Execution& execution, Instruction const& instruction)
+    {
+        auto const count = execution.popI32();
+        auto const sourceOffset = execution.popI32();
+        auto const source = execution.popRef();
+        auto const destinationOffset = execution.popI32();
+        auto const destination = execution.popRef();
+        auto const copied = copyArrayOf(execution,
+                                        instruction,
+                                        ArrayCopyOperands { .destination = destination,
+                                                            .destinationOffset = destinationOffset,
+                                                            .source = source,
+                                                            .sourceOffset = sourceOffset,
+                                                            .count = count });
         if (!copied)
             return std::unexpected { copied.error() };
         return AggregateFlow::Next;
@@ -874,6 +891,20 @@ std::expected<AggregateFlow, Trap> executeAggregate(AggregateMachine const& mach
     Require(row != nullptr);
     auto execution = Execution { machine };
     return row->execute(execution, instruction);
+}
+
+std::expected<void, Trap> copyArray(runtime::Store& store,
+                                    runtime::ModuleInstance const& instance,
+                                    Instruction const& instruction,
+                                    ArrayCopyOperands const& operands)
+{
+    Require(instruction.opcode == binary::Opcode::ArrayCopy);
+    // array.copy allocates nothing, so no operand stack, a root source, is needed: an empty one never
+    // allocates either.
+    auto none = std::vector<Value> {};
+    auto execution =
+        Execution { AggregateMachine { .store = store, .instance = instance, .operands = none } };
+    return copyArrayOf(execution, instruction, operands);
 }
 
 } // namespace isoline::reference
