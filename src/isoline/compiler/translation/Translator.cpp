@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -38,6 +39,7 @@
 #include <isoline/garbagecollection/ObjectLayout.hpp>
 #include <isoline/garbagecollection/StorageTypes.hpp>
 #include <isoline/meta/Check.hpp>
+#include <isoline/runtime/GcHeapView.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/RefSlot.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -249,6 +251,18 @@ namespace
     /// The pool entries an allocation's inline fast path takes beyond a store of each operand: reserveObject
     /// and its test, the branch around it, the heap's base, the header's stores, and both jumps to the join.
     constexpr auto InlineAllocationValues = uint64_t { 32 };
+
+    /// The pool entries the inline fast path of array.new or array.new_default takes beyond
+    /// InlineAllocationValues: its bytes worked out from the length, and the loop that fills its elements.
+    constexpr auto InlineFillValues = uint64_t { 32 };
+
+    // An array whose reference allocation polls at PollSite::BulkGranule, of a length past one granule
+    // (BulkPollBytes / its element's bytes, D5), takes at least BulkPollBytes plus an element plus its
+    // header: more than the window the heap's view ever leaves past its bump pointer, so reserveArray never
+    // takes one.
+    static_assert(runtime::InlineAllocationWindowBytes
+                      <= runtime::BulkPollBytes + garbagecollection::ArrayHeaderBytes,
+                  "an array that fits the inline window is one granule's at most");
 
     /// The operand pool entries a loop's edge block emits before its jump: the interrupt flag's address, its
     /// poll's two operands (the countdown and that address) and the countdown it returns (emitPoll()).
@@ -589,13 +603,23 @@ namespace
         [[nodiscard]] std::optional<uint64_t> inlineBytesOf(Operation operation,
                                                             uint32_t operands,
                                                             std::span<uint64_t const> immediates) const;
-        /// The header and the fields of the object @p reserved, which reserveObject placed in a window of
-        /// zeroes: its TypeId, an array's length, and every field or element the operands give or whose
-        /// default is no zero (a null's word).
+        /// The inline fast path of allocation @p operation of @p immediates, @p operands its values, where it
+        /// has one: reserveObject of the bytes inlineBytesOf() gives, or reserveArray of an array.new's or
+        /// array.new_default's bytes, worked out from its length; none for any other allocation.
+        [[nodiscard]] std::optional<ValueId> reserveInline(Operation operation,
+                                                           uint32_t operands,
+                                                           std::span<uint64_t const> immediates);
+        /// The header and the fields of the object @p reserved, which reserveObject or reserveArray placed in
+        /// a window of zeroes: its TypeId, an array's length, and every field or element the operands give or
+        /// whose default is no zero (a null's word).
         void initializeInline(ValueId reserved,
                               Operation operation,
                               uint32_t operands,
                               std::span<uint64_t const> immediates);
+        /// Stores @p value into each of the @p length elements of the array @p reserved (@p element their
+        /// access), which reserveArray placed and whose header is written: a loop without a poll, as the
+        /// reference interpreter polls no granule within one (D5).
+        void fillInline(ValueId reserved, ValueId length, ValueId value, FieldAccess const& element);
         /// struct.get (_s, _u) and array.get (_s, _u) of @p field through @p address, @p extension for a
         /// packed one.
         void loadField(ValueId address,
@@ -3369,6 +3393,70 @@ namespace
         return bytes;
     }
 
+    std::optional<ValueId> Translation::reserveInline(Operation operation,
+                                                      uint32_t operands,
+                                                      std::span<uint64_t const> immediates)
+    {
+        if (auto const bytes = inlineBytesOf(operation, operands, immediates))
+            return emitValue(Operation::ReserveObject, Type::Ref, {}, std::array { immediates[0], *bytes });
+        if (operation != Operation::AllocateArray
+            || (immediates[1] != immediateOf(intermediate::ArraySource::Fill)
+                && immediates[1] != immediateOf(intermediate::ArraySource::Default)))
+            return std::nullopt;
+        // align8(header + length * element bytes) (arrayBytes()), in an i64 that a u32 length cannot wrap.
+        auto const layout = garbagecollection::layoutOf(_module.types[immediates[0]].composite);
+        Require(std::has_single_bit(layout.elementBytes));
+        auto const length = emitValue(Operation::I64ExtendI32U, Type::I64, top(operands).last(1));
+        auto const elements =
+            layout.elementBytes == 1
+                ? length
+                : emitValue(
+                      Operation::I64Shl,
+                      Type::I64,
+                      std::array { length,
+                                   constant(Type::I64,
+                                            static_cast<uint64_t>(std::countr_zero(layout.elementBytes))) });
+        constexpr auto Alignment = uint64_t { garbagecollection::ObjectAlignment };
+        auto const isAligned = layout.fixedBytes % Alignment == 0 && layout.elementBytes % Alignment == 0;
+        auto bytes = emitValue(
+            Operation::I64Add,
+            Type::I64,
+            std::array { elements,
+                         constant(Type::I64, layout.fixedBytes + (isAligned ? 0 : Alignment - 1)) });
+        if (!isAligned)
+            bytes = emitValue(
+                Operation::I64And, Type::I64, std::array { bytes, constant(Type::I64, ~(Alignment - 1)) });
+        return emitValue(
+            Operation::ReserveArray, Type::Ref, std::array { bytes }, std::array { immediates[0] });
+    }
+
+    void Translation::fillInline(ValueId reserved, ValueId length, ValueId value, FieldAccess const& element)
+    {
+        // for (index = 0; index < length; ++index): the index always within the length the header holds, so
+        // checkArrayIndex never traps here, and nothing in the loop is a safepoint. The body loads the heap's
+        // base itself, as every block does (switchTo()): a base is good only within its stretch, which a
+        // block's merge of edges may end (MemoryStretches).
+        auto const header = createBlock();
+        auto const body = createBlock();
+        auto const done = createBlock();
+        auto const index = _builder.addParameter(header, Type::I32);
+        _builder.jump(header, std::array { constant(Type::I32, 0) });
+        switchTo(header);
+        _builder.branch(
+            emitValue(Operation::I32LtU, Type::I32, std::array { index, length }), body, {}, done, {});
+        switchTo(body);
+        auto const address = emitValue(
+            Operation::CheckArrayIndex,
+            Type::Pointer,
+            std::array { heapBase(), reserved, index },
+            std::array { uint64_t { element.size }, immediateOf(runtime::TrapCode::ArrayOutOfBounds) });
+        storeField(address, reserved, value, element);
+        _builder.jump(header,
+                      std::array { emitValue(
+                          Operation::I32Add, Type::I32, std::array { index, constant(Type::I32, 1) }) });
+        switchTo(done);
+    }
+
     void Translation::initializeInline(ValueId reserved,
                                        Operation operation,
                                        uint32_t operands,
@@ -3384,18 +3472,42 @@ namespace
         word(garbagecollection::ObjectTypeIdOffset,
              emitValue(Operation::TypeId, Type::I32, {}, std::array { uint64_t { type } }));
         auto const values = top(operands);
+        if (operation == Operation::AllocateArray
+            && immediates[1] != immediateOf(intermediate::ArraySource::Fixed))
+        {
+            // array.new (value, length) and array.new_default (length): the window is zero, so a default
+            // element needs no store unless it is a reference, whose null is its bottom's word (D2).
+            auto const length = values.back();
+            word(garbagecollection::ArrayLengthOffset, length);
+            auto const& storage = std::get<binary::ArrayType>(_module.types[type].composite).element.storage;
+            auto const element = fieldAccessOf(storage, garbagecollection::ArrayHeaderBytes);
+            if (immediates[1] == immediateOf(intermediate::ArraySource::Fill))
+                fillInline(reserved, length, values.front(), element);
+            else if (element.reference == FieldReference::Yes)
+            {
+                auto const bottom =
+                    runtime::bottomOf(element.value.heap, runtime::SectionKinds { .types = _module.types })
+                        .kind;
+                fillInline(reserved,
+                           length,
+                           emitValue(Operation::RefNull, Type::Ref, {}, std::array { immediateOf(bottom) }),
+                           element);
+            }
+            return;
+        }
         if (operation == Operation::AllocateArray)
         {
             word(garbagecollection::ArrayLengthOffset, constant(Type::I32, operands));
             auto const& element = std::get<binary::ArrayType>(_module.types[type].composite).element;
             for (auto const [index, value]: core::views::enumerate(values))
             {
-                auto const access = fieldAccessOf(
-                    element.storage,
-                    garbagecollection::ArrayHeaderBytes
-                        + (static_cast<uint64_t>(index) * garbagecollection::storageRowOf(
-                                                              garbagecollection::storageKindOf(element.storage))
-                                                              .bytes));
+                auto const access =
+                    fieldAccessOf(element.storage,
+                                  garbagecollection::ArrayHeaderBytes
+                                      + (static_cast<uint64_t>(index)
+                                         * garbagecollection::storageRowOf(
+                                               garbagecollection::storageKindOf(element.storage))
+                                               .bytes));
                 storeField(base, reserved, value, access);
             }
             return;
@@ -3414,7 +3526,8 @@ namespace
             {
                 // struct.new_default: a numeric default is the window's zero, a null its bottom's word (D2).
                 auto const bottom =
-                    runtime::bottomOf(access.value.heap, runtime::SectionKinds { .types = _module.types }).kind;
+                    runtime::bottomOf(access.value.heap, runtime::SectionKinds { .types = _module.types })
+                        .kind;
                 storeField(base,
                            reserved,
                            emitValue(Operation::RefNull, Type::Ref, {}, std::array { immediateOf(bottom) }),
@@ -3436,24 +3549,27 @@ namespace
             return std::unexpected { site.error() };
         // Its operands, its result, a root each and its immediates, the site's four among them; and its
         // inline path's: a store of each operand, its header's, and the branch around it.
-        if (auto reserved = reserve((2 * uint64_t { operands }) + 1 + _roots.size() + InlineAllocationValues,
-                                    immediates.size() + 4 + (2 * uint64_t { operands }) + InlineAllocationValues);
+        auto const inlineValues =
+            InlineAllocationValues
+            + (operation == Operation::AllocateArray ? InlineFillValues : uint64_t { 0 });
+        if (auto reserved = reserve((2 * uint64_t { operands }) + 1 + _roots.size() + inlineValues,
+                                    immediates.size() + 4 + (2 * uint64_t { operands }) + inlineValues);
             !reserved)
             return reserved;
         // The inline fast path (P20b): where the heap's view has room, reserveObject places the object and
-        // charges its steps, and its header and fields are written here; elsewhere the allocation's stub runs,
-        // the safepoint, as it would without one. Both join with the object's Ref.
+        // charges its steps, and its header and fields are written here; elsewhere the allocation's stub
+        // runs, the safepoint, as it would without one. Both join with the object's Ref.
         auto join = std::optional<BlockId> {};
         auto joined = ValueId {};
-        if (auto const bytes = inlineBytesOf(operation, operands, immediates))
+        if (auto const inlined = reserveInline(operation, operands, immediates))
         {
-            auto const reserved =
-                emitValue(Operation::ReserveObject, Type::Ref, {}, std::array { immediates[0], *bytes });
+            auto const reserved = *inlined;
             auto const fast = createBlock();
             auto const slow = createBlock(Hotness::Cold);
             join = createBlock();
             joined = _builder.addParameter(*join, Type::Ref);
-            _builder.branch(emitValue(Operation::RefIsNull, Type::I32, std::array { reserved }), slow, {}, fast, {});
+            _builder.branch(
+                emitValue(Operation::RefIsNull, Type::I32, std::array { reserved }), slow, {}, fast, {});
             switchTo(fast);
             initializeInline(reserved, operation, operands, immediates);
             _builder.jump(*join, std::array { reserved });

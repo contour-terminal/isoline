@@ -48,6 +48,7 @@ constexpr auto GcRows = std::to_array<SelectionRowId>({
     SelectionRowId::AllocateStruct,
     SelectionRowId::AllocateArray,
     SelectionRowId::ReserveObject,
+    SelectionRowId::ReserveArray,
     SelectionRowId::LoadField,
     SelectionRowId::StoreField,
     SelectionRowId::WriteBarrier,
@@ -145,4 +146,3 @@ TEST_CASE("CompiledGc.arrayIndexClampedUnderSpectre")
     CHECK(isoline::compiler::x86_64::testing::findRun(enabled, clamped).has_value());
     CHECK_FALSE(std::ranges::contains(disabled, std::string_view { "Cmovcc64RM" }));
 }
-

@@ -2799,17 +2799,18 @@ namespace
                                at(Gpr::R14, layoutOf(InstanceContextField::TypeIds).offset) });
                 auto const target = fieldOf(
                     identifiers, uint64_t { typeIndex } * sizeof(runtime::TypeId), IntegerWidth::Bits32);
-                define(index,
-                       testDefinedCast(_writer,
-                                       DefinedCast { .heap = heapOf(operands[0]),
-                                                     .reference = reference,
-                                                     .target = target,
-                                                     .depth = supertypeDepthOf(_context.module.module(), typeIndex),
-                                                     .referent = isFunction ? CastReferent::Function
-                                                                            : CastReferent::Object,
-                                                     .nullable = nullable,
-                                                     .rows = isFunction ? dispatchRows() : VirtualRegister {},
-                                                     .spectre = spectre }));
+                define(
+                    index,
+                    testDefinedCast(
+                        _writer,
+                        DefinedCast { .heap = heapOf(operands[0]),
+                                      .reference = reference,
+                                      .target = target,
+                                      .depth = supertypeDepthOf(_context.module.module(), typeIndex),
+                                      .referent = isFunction ? CastReferent::Function : CastReferent::Object,
+                                      .nullable = nullable,
+                                      .rows = isFunction ? dispatchRows() : VirtualRegister {},
+                                      .spectre = spectre }));
             }
                 return;
             case EmitterKind::AllocateObject: {
@@ -2833,8 +2834,18 @@ namespace
                 return;
             case EmitterKind::ReserveObject: {
                 auto const typeIndex = static_cast<uint32_t>(immediates[0]);
+                if (_function.instruction(index).operation == Operation::ReserveArray)
+                {
+                    // An array of a length the guest computes: its bytes an operand, its steps worked out.
+                    define(index,
+                           reserveArray(_writer,
+                                        registerOf(ownOperandsOf(index)[0]),
+                                        reservationOf(_context.module.module(), typeIndex, 0).kindBits));
+                    return;
+                }
                 define(index,
-                       reserveObject(_writer, reservationOf(_context.module.module(), typeIndex, immediates[1])));
+                       reserveObject(_writer,
+                                     reservationOf(_context.module.module(), typeIndex, immediates[1])));
             }
                 return;
             case EmitterKind::BulkArray: {

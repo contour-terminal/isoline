@@ -2060,7 +2060,19 @@ struct DefinedCast
 /// @param writer Where the instructions go.
 /// @param reservation The object's bytes, steps and word bits.
 /// @return The Ref word, or 0.
-[[nodiscard]] machine::VirtualRegister reserveObject(Writer const& writer, ObjectReservation const& reservation);
+[[nodiscard]] machine::VirtualRegister reserveObject(Writer const& writer,
+                                                     ObjectReservation const& reservation);
+
+/// reserveArray (P20b): reserveObject's fast path for an array of a length the guest computes, its bytes in
+/// @p bytes and its steps worked out from them, ⌈bytes / runtime::AllocationStepBytes⌉ (D5), as the runtime's
+/// poll at PollSite::Allocation charges them.
+/// @param writer Where the instructions go.
+/// @param bytes The array's bytes, an i64 translation keeps from wrapping.
+/// @param kindBits The Ref word's kind and view (ObjectReservation::kindBits).
+/// @return The Ref word, or 0.
+[[nodiscard]] machine::VirtualRegister reserveArray(Writer const& writer,
+                                                    machine::VirtualRegister bytes,
+                                                    uint64_t kindBits);
 
 /// ref.eq: 1 where both words are equal but for their views' bytes (D2), else 0.
 [[nodiscard]] machine::VirtualRegister referencesEqual(Writer const& writer,

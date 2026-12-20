@@ -340,7 +340,11 @@ ISOLINE_OPERATION(CaughtValue, "caught_value", None, FromImmediate, ReadsContext
 // the view's bump pointer past them, charges the steps to the countdown the execution state holds, and is the
 // new object's Ref word, its header and fields not yet written (the window it lands in is zero); elsewhere it
 // is a null and changes nothing, and translation's allocation takes its runtime path. It never collects, so
-// it is no collection site. loadField(address, object) [offset, size, extension, type]
+// it is no collection site. reserveArray(bytes) [type_index] is the same for an array of a length the guest
+// computes (array.new, array.new_default): its bytes an i64 operand, its steps worked out from them; translation
+// computes the bytes only where they cannot wrap, and a length past one granule never fits the window
+// (runtime::InlineAllocationWindowBytes), so an array whose reference allocation polls at BulkGranule always
+// takes the runtime. loadField(address, object) [offset, size, extension, type]
 // reads the field at address + object's offset + offset, storeField(address, object, value) [offset, size]
 // writes it; the address is heapBase's for a struct's field, checkArrayIndex's for an array's element, whose
 // header the offset then skips. Both check the object's offset against the heap's bound (D12, HeapCorrupted,
@@ -363,6 +367,7 @@ ISOLINE_OPERATION(HeapBase, "heap_base", None, Pointer, ReadsContext, None)
 ISOLINE_OPERATION(AllocateStruct, "allocate_struct", Variadic, Ref, Call, TypeIndex)
 ISOLINE_OPERATION(AllocateArray, "allocate_array", Variadic, Ref, Call, ArrayAllocation)
 ISOLINE_OPERATION(ReserveObject, "reserve_object", None, Ref, Poll, Reservation)
+ISOLINE_OPERATION(ReserveArray, "reserve_array", I64, Ref, Poll, TypeIndex)
 ISOLINE_OPERATION(LoadField, "load_field", PointerRef, FromImmediate, ReadsMemory, FieldLoad)
 ISOLINE_OPERATION(StoreField, "store_field", PointerRefWasm, None, WritesMemory, FieldStore)
 ISOLINE_OPERATION(WriteBarrier, "write_barrier", Ref, None, WritesMemory, None)

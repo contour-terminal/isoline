@@ -309,6 +309,7 @@ ISOLINE_ARM64_SELECTION(HeapBase,          HeapBase,          Any,              
 ISOLINE_ARM64_SELECTION(AllocateStruct,    AllocateStruct,    Any,                    Baseline, 12, special(AllocateObject))
 ISOLINE_ARM64_SELECTION(AllocateArray,     AllocateArray,     Any,                    Baseline, 12, special(AllocateObject))
 ISOLINE_ARM64_SELECTION(ReserveObject,     ReserveObject,     Any,                    Baseline, 24, special(ReserveObject))
+ISOLINE_ARM64_SELECTION(ReserveArray,      ReserveArray,      Any,                    Baseline, 28, special(ReserveObject))
 ISOLINE_ARM64_SELECTION(LoadField,         LoadField,         Any,                    Baseline, 7,  special(LoadField))
 ISOLINE_ARM64_SELECTION(StoreField,        StoreField,        Any,                    Baseline, 7,  special(StoreField))
 ISOLINE_ARM64_SELECTION(WriteBarrier,      WriteBarrier,      Any,                    Baseline, 0,  nothing())

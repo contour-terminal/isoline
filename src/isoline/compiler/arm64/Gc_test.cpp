@@ -59,6 +59,7 @@ constexpr auto GcRows = std::to_array<SelectionRowId>({
     SelectionRowId::AllocateStruct,
     SelectionRowId::AllocateArray,
     SelectionRowId::ReserveObject,
+    SelectionRowId::ReserveArray,
     SelectionRowId::LoadField,
     SelectionRowId::StoreField,
     SelectionRowId::WriteBarrier,
@@ -190,8 +191,13 @@ TEST_CASE("Arm64Gc.encodingsMatchLlvmMc")
             Architecture::Arm64, isoline::runtime::ExecutionMode::Deterministic, {});
         config.features = isoline::compiler::compiledFeatures().with(Feature::GarbageCollection);
         config.speculationBarrier = barrier;
-        auto const compiled = isoline::execution::testing::compileModule(
-            *isoline::execution::testing::moduleOf(GcModule), config, nullptr, nullptr, {}, loweredWithGarbageCollection());
+        auto const compiled =
+            isoline::execution::testing::compileModule(*isoline::execution::testing::moduleOf(GcModule),
+                                                       config,
+                                                       nullptr,
+                                                       nullptr,
+                                                       {},
+                                                       loweredWithGarbageCollection());
         if (!compiled)
             UNSCOPED_INFO("refused: " << isoline::compiler::describe(compiled.error()));
         CHECK(compiled.has_value());

@@ -318,7 +318,7 @@ compiler/arm64/LoweringAggregates.cpp | compareWord | 1 | allocates (std::bad_al
 compiler/arm64/LoweringAggregates.cpp | flagOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringAggregates.cpp | fieldOperand | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringAggregates.cpp | checkArrayIndex | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/LoweringAggregates.cpp | reserveObject | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/LoweringAggregates.cpp | reserve | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringAggregates.cpp | referencesEqual | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringAggregates.cpp | convertView | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringMemory.cpp | loadField | 1 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -420,6 +420,7 @@ compiler/translation/Translator.cpp | Translation::checkTruncation | 1 | a throw
 compiler/translation/Translator.cpp | Translation::endCall | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/translation/Translator.cpp | Translation::safepointCall | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/translation/Translator.cpp | Translation::collectRoots | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/translation/Translator.cpp | Translation::reserveInline | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/translation/Translator.cpp | Translation::prepareLandings | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/translation/Translator.cpp | Translation::fillLanding | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/translation/Translator.cpp | Translation::memoryInstruction | 1 | a throwing interface
@@ -457,7 +458,7 @@ compiler/x86_64/Lowering.cpp | FunctionEmitter::enterBlock | 1 | calls a functio
 compiler/x86_64/Lowering.cpp | moveThunkArguments | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/LoweringAggregates.cpp | checkedObjectOffset | 1 | calls a function that may throw
 compiler/x86_64/LoweringAggregates.cpp | checkArrayIndex | 1 | calls a function that may throw
-compiler/x86_64/LoweringAggregates.cpp | reserveObject | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/LoweringAggregates.cpp | reserve | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/LoweringVector.cpp | shuffleWords | 1 | calls a function that may throw
 compiler/x86_64/LoweringAtomics.cpp | checkAlignment | 1 | calls a function that may throw
 compiler/x86_64/LoweringAtomics.cpp | readModifyWriteInMemory | 1 | calls a function that may throw

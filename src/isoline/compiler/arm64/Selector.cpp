@@ -4444,7 +4444,8 @@ namespace
             for (auto const [cell, value]: core::views::enumerate(operands))
             {
                 auto const [base, displacement] = scratchCellOf(cells, static_cast<uint64_t>(cell));
-                transferCell(registerOf(value), _function.typeOf(value), base, displacement, SaveTransfer::Save);
+                transferCell(
+                    registerOf(value), _function.typeOf(value), base, displacement, SaveTransfer::Save);
             }
         }
         // The execution state and the instance context, then the instruction and its two immediates, each one
@@ -4495,9 +4496,11 @@ namespace
         auto const definition = definitionOf(address);
         Require(definition.has_value());
         auto const isElement = _function.instruction(*definition).operation == Operation::CheckArrayIndex;
-        auto const offset = isElement ? objectOffsetOf(_writer, object)
-                                      : checkedObjectOffset(_writer, heapOf(address), object, fieldOffset + size);
-        auto const field = fieldOperand(_writer, objectPointer(_writer, registerOf(address), offset), fieldOffset, size);
+        auto const offset = isElement
+                                ? objectOffsetOf(_writer, object)
+                                : checkedObjectOffset(_writer, heapOf(address), object, fieldOffset + size);
+        auto const field =
+            fieldOperand(_writer, objectPointer(_writer, registerOf(address), offset), fieldOffset, size);
         if (kind == EmitterKind::StoreField)
         {
             // A Ref field is its word, stored as an I64's; a vector's 16 bytes by stur q or str q.
@@ -4519,7 +4522,8 @@ namespace
         auto extension = static_cast<intermediate::Extension>(immediates[2]);
         if (size == intermediate::typeRow(type).bytes)
             extension = intermediate::Extension::Zero;
-        _writer.emit(mnemonicOf(loadFormOf(type, size, extension), field.form), { _writer.def(result), field.operand });
+        _writer.emit(mnemonicOf(loadFormOf(type, size, extension), field.form),
+                     { _writer.def(result), field.operand });
     }
 
     void FunctionSelection::emitAggregate(Emission const& emitter, uint32_t index)
@@ -4545,15 +4549,16 @@ namespace
                 define(index, arrayLength(_writer, heapOf(operands[0]), registerOf(operands[1])));
                 return;
             case EmitterKind::CheckArrayIndex:
-                define(index,
-                       checkArrayIndex(_writer,
-                                       ArrayIndexCheck { .heap = heapOf(operands[0]),
-                                                         .array = registerOf(operands[1]),
-                                                         .index = registerOf(operands[2]),
-                                                         .elementBytes = immediates[0],
-                                                         .code = static_cast<runtime::TrapCode>(immediates[1]),
-                                                         .spectre = spectre,
-                                                         .barrier = _context.config.speculationBarrier }));
+                define(
+                    index,
+                    checkArrayIndex(_writer,
+                                    ArrayIndexCheck { .heap = heapOf(operands[0]),
+                                                      .array = registerOf(operands[1]),
+                                                      .index = registerOf(operands[2]),
+                                                      .elementBytes = immediates[0],
+                                                      .code = static_cast<runtime::TrapCode>(immediates[1]),
+                                                      .spectre = spectre,
+                                                      .barrier = _context.config.speculationBarrier }));
                 return;
             case EmitterKind::TestCast: {
                 auto const heapType = static_cast<binary::AbstractHeapType>(immediates[0]);
@@ -4566,32 +4571,37 @@ namespace
                 }
                 auto const typeIndex = static_cast<uint32_t>(immediates[1]);
                 auto const& module = _context.module.module();
-                auto const isFunction = std::holds_alternative<binary::FuncType>(module.types.at(typeIndex).composite);
+                auto const isFunction =
+                    std::holds_alternative<binary::FuncType>(module.types.at(typeIndex).composite);
                 auto const target = loadField(_writer,
                                               contextPointer(InstanceContextField::TypeIds),
                                               uint64_t { typeIndex } * sizeof(runtime::TypeId),
                                               sizeof(runtime::TypeId));
-                define(index,
-                       testDefinedCast(_writer,
-                                       DefinedCast { .heap = heapOf(operands[0]),
-                                                     .reference = reference,
-                                                     .target = target,
-                                                     .depth = supertypeDepthOf(module, typeIndex),
-                                                     .referent = isFunction ? CastReferent::Function
-                                                                            : CastReferent::Object,
-                                                     .nullable = nullable,
-                                                     .rows = isFunction ? dispatchRows() : VirtualRegister {},
-                                                     .capacity = isFunction ? dispatchCapacity() : VirtualRegister {},
-                                                     .spectre = spectre,
-                                                     .barrier = _context.config.speculationBarrier }));
+                define(
+                    index,
+                    testDefinedCast(
+                        _writer,
+                        DefinedCast { .heap = heapOf(operands[0]),
+                                      .reference = reference,
+                                      .target = target,
+                                      .depth = supertypeDepthOf(module, typeIndex),
+                                      .referent = isFunction ? CastReferent::Function : CastReferent::Object,
+                                      .nullable = nullable,
+                                      .rows = isFunction ? dispatchRows() : VirtualRegister {},
+                                      .capacity = isFunction ? dispatchCapacity() : VirtualRegister {},
+                                      .spectre = spectre,
+                                      .barrier = _context.config.speculationBarrier }));
             }
                 return;
             case EmitterKind::AllocateObject: {
                 auto const typeIndex = immediates[0];
                 if (_function.instruction(index).operation == Operation::AllocateStruct)
                 {
-                    emitStubbedAggregate(
-                        RuntimeStub::AllocateObject, std::to_underlying(Opcode::StructNew), typeIndex, 0, index);
+                    emitStubbedAggregate(RuntimeStub::AllocateObject,
+                                         std::to_underlying(Opcode::StructNew),
+                                         typeIndex,
+                                         0,
+                                         index);
                     return;
                 }
                 auto const& source = ArraySourceOpcodeTable[immediates[1]];
@@ -4604,15 +4614,28 @@ namespace
                 return;
             case EmitterKind::ReserveObject: {
                 auto const typeIndex = static_cast<uint32_t>(immediates[0]);
+                if (_function.instruction(index).operation == Operation::ReserveArray)
+                {
+                    // An array of a length the guest computes: its bytes an operand, its steps worked out.
+                    define(index,
+                           reserveArray(_writer,
+                                        registerOf(ownOperandsOf(index)[0]),
+                                        reservationOf(_context.module.module(), typeIndex, 0).kindBits));
+                    return;
+                }
                 define(index,
-                       reserveObject(_writer, reservationOf(_context.module.module(), typeIndex, immediates[1])));
+                       reserveObject(_writer,
+                                     reservationOf(_context.module.module(), typeIndex, immediates[1])));
             }
                 return;
             case EmitterKind::BulkArray: {
                 auto const& bulk = BulkArrayOpcodeTable[immediates[0]];
                 Require(std::to_underlying(bulk.kind) == immediates[0]);
-                emitStubbedAggregate(
-                    RuntimeStub::BulkArray, std::to_underlying(bulk.opcode), immediates[1], immediates[2], index);
+                emitStubbedAggregate(RuntimeStub::BulkArray,
+                                     std::to_underlying(bulk.opcode),
+                                     immediates[1],
+                                     immediates[2],
+                                     index);
             }
                 return;
             case EmitterKind::RefEq:

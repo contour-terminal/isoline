@@ -30,6 +30,7 @@
 #include <isoline/compiler/testing/GcModule.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/runtime/HostFunction.hpp>
+#include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Value.hpp>
 
 using isoline::Feature;
@@ -77,7 +78,8 @@ void skipUnlessRunnable()
     InstanceOptions options = gcOptions(),
     isoline::execution::testing::IrRewrite rewrite = {})
 {
-    auto created = CompiledInstance::create(moduleOf(wat), gcConfig(), std::move(options), std::move(rewrite));
+    auto created =
+        CompiledInstance::create(moduleOf(wat), gcConfig(), std::move(options), std::move(rewrite));
     if (!created)
         UNSCOPED_INFO("refused: " << isoline::compiler::describe(created.error()));
     REQUIRE(created.has_value());
@@ -419,4 +421,144 @@ TEST_CASE("CompiledGc.collectionMidLoopMatchesTheReference")
     CHECK(instance->store().completedCollections() != 0);
     CHECK(instance->store().completedCollections() == expected.collections);
     CHECK(instance->store().inlineAllocatedBytes() != 0);
+}
+
+namespace
+{
+
+/// array.new and array.new_default of a length the guest passes, (length, value) each function's parameters,
+/// over an i32 array, a packed i8 one and one of references: what each made, read back.
+constexpr auto ArrayNewModule = std::string_view { R"((module
+  (type $w (array (mut i32)))
+  (type $b (array (mut i8)))
+  (type $r (array (mut (ref null $w))))
+  ;; 0: array.new $w: the sum of its elements, plus its length.
+  (func (param i32 i32) (result i32)
+    (local $a (ref $w)) (local $i i32) (local $s i32)
+    (local.set $a (array.new $w (local.get 1) (local.get 0)))
+    (block $done
+      (loop $next
+        (br_if $done (i32.ge_u (local.get $i) (array.len (local.get $a))))
+        (local.set $s (i32.add (local.get $s) (array.get $w (local.get $a) (local.get $i))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $next)))
+    (i32.add (local.get $s) (array.len (local.get $a))))
+  ;; 1: array.new $b: its length plus its first and last elements, unsigned.
+  (func (param i32 i32) (result i32)
+    (local $a (ref $b))
+    (local.set $a (array.new $b (local.get 1) (local.get 0)))
+    (if (result i32) (i32.eqz (local.get 0))
+      (then (i32.const 0))
+      (else
+        (i32.add (array.len (local.get $a))
+          (i32.add (array.get_u $b (local.get $a) (i32.const 0))
+                   (array.get_u $b (local.get $a) (i32.sub (local.get 0) (i32.const 1))))))))
+  ;; 2: array.new_default $r: its null elements, times 3, plus its length.
+  (func (param i32 i32) (result i32)
+    (local $a (ref $r)) (local $i i32) (local $s i32)
+    (local.set $a (array.new_default $r (local.get 0)))
+    (block $done
+      (loop $next
+        (br_if $done (i32.ge_u (local.get $i) (array.len (local.get $a))))
+        (local.set $s (i32.add (local.get $s) (ref.is_null (array.get $r (local.get $a) (local.get $i)))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $next)))
+    (i32.add (i32.mul (local.get $s) (i32.const 3)) (array.len (local.get $a))))
+  ;; 3: array.new_default $w: the sum of its elements, plus its length.
+  (func (param i32 i32) (result i32)
+    (local $a (ref $w)) (local $i i32) (local $s i32)
+    (local.set $a (array.new_default $w (local.get 0)))
+    (block $done
+      (loop $next
+        (br_if $done (i32.ge_u (local.get $i) (array.len (local.get $a))))
+        (local.set $s (i32.add (local.get $s) (array.get $w (local.get $a) (local.get $i))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $next)))
+    (i32.add (local.get $s) (array.len (local.get $a))))
+  ;; 4: array.new $r of one shared array holding the value: the sum of each element's first, plus its length.
+  (func (param i32 i32) (result i32)
+    (local $a (ref $r)) (local $i i32) (local $s i32)
+    (local.set $a (array.new $r (array.new $w (local.get 1) (i32.const 1)) (local.get 0)))
+    (block $done
+      (loop $next
+        (br_if $done (i32.ge_u (local.get $i) (array.len (local.get $a))))
+        (local.set $s (i32.add (local.get $s)
+          (array.get $w (ref.as_non_null (array.get $r (local.get $a) (local.get $i))) (i32.const 0))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $next)))
+    (i32.add (local.get $s) (array.len (local.get $a)))))
+)" };
+
+/// The functions of ArrayNewModule, and the bytes of one element of the array each makes.
+struct ArrayNewFunction
+{
+    uint32_t codeIndex = 0;
+    uint64_t elementBytes = 0;
+};
+
+constexpr auto ArrayNewFunctions = std::to_array<ArrayNewFunction>({
+    { .codeIndex = 0, .elementBytes = 4 },
+    { .codeIndex = 1, .elementBytes = 1 },
+    { .codeIndex = 2, .elementBytes = 8 },
+    { .codeIndex = 3, .elementBytes = 4 },
+    { .codeIndex = 4, .elementBytes = 8 },
+});
+
+/// Checks that @p function of ArrayNewModule, called twice with @p length and @p value, returns and charges
+/// what the reference interpreter does each time. A fresh store's first allocation takes the stub, which sets
+/// the heap up; the second call's are the ones that may be placed inline.
+/// @return The bytes the second compiled call placed inline.
+[[nodiscard]] uint64_t inlineBytesOfArrayNew(ArrayNewFunction const& function,
+                                             uint32_t length,
+                                             uint32_t value)
+{
+    INFO("function " << function.codeIndex << ", length " << length);
+    auto instance = gcInstance(ArrayNewModule);
+    auto const arguments = std::array<Value, 2> { I32 { length }, I32 { value } };
+    auto const expected =
+        isoline::execution::testing::runReference(moduleOf(ArrayNewModule), function.codeIndex, arguments);
+    CHECK(i32Of(instance->call(function.codeIndex, arguments)) == i32Of(expected.outcome));
+    CHECK(instance->store().used(isoline::runtime::Limit::Steps) == expected.steps);
+    auto const before = instance->store().inlineAllocatedBytes();
+    CHECK(i32Of(instance->call(function.codeIndex, arguments)) == i32Of(expected.outcome));
+    CHECK(instance->store().used(isoline::runtime::Limit::Steps) == expected.steps);
+    return instance->store().inlineAllocatedBytes() - before;
+}
+
+} // namespace
+
+TEST_CASE("CompiledGc.inlineArrayNewOfRunTimeLength")
+{
+    // array.new and array.new_default of a length the guest computes are placed inline (reserveArray) up to
+    // the window, their elements filled by a loop without a poll or, for array.new_default, a reference
+    // array's null words stored alone: the result and the steps are the reference's (⌈bytes / 64⌉, D5), and
+    // the array was placed inline, once the store's heap is set up.
+    skipUnlessRunnable();
+    for (auto const& function: ArrayNewFunctions)
+        for (auto const length: { 0U, 1U, 5U, 7U, 8U, 63U, 64U, 1'000U })
+        {
+            auto const bytes = inlineBytesOfArrayNew(function, length, 0x1'0203U);
+            CHECK(bytes != 0);
+            CHECK(bytes % 8 == 0);
+            CHECK(bytes >= 16 + (length * function.elementBytes));
+        }
+}
+
+TEST_CASE("CompiledGc.arrayPastOneGranuleTakesTheStub")
+{
+    // An array past one granule of elements (BulkPollBytes / its element's bytes), whose reference allocation
+    // polls at PollSite::BulkGranule, never fits the inline window: it takes the AllocateObject stub, and its
+    // steps are the reference's; so does an array of exactly one granule, whose header takes it past the
+    // window.
+    skipUnlessRunnable();
+    for (auto const& function: ArrayNewFunctions)
+    {
+        auto const granule = static_cast<uint32_t>(isoline::runtime::BulkPollBytes / function.elementBytes);
+        for (auto const length: { granule, granule + 1 })
+        {
+            auto const bytes = inlineBytesOfArrayNew(function, length, 3);
+            // Function 4's inner one-element array is inline; its outer array of references is not.
+            CHECK(bytes == (function.codeIndex == 4 ? 24U : 0U));
+        }
+    }
 }
