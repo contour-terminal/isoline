@@ -126,7 +126,8 @@ class TypedLane
         store._rootSources.linkAlone(_registration);
     }
 
-    /// Ends a call whose entry returned: settles it where nothing is pending.
+    /// Ends a call whose entry returned: adopts what it allocated inline (runtime::GcHeapView), and settles
+    /// it where nothing is pending.
     /// @return Whether it returned; else abandon() ends it and says how it ended.
     [[nodiscard]] ISOLINE_ALWAYS_INLINE bool end() noexcept
     {
@@ -135,6 +136,11 @@ class TypedLane
         auto& context = store._threadContext;
         Require(store._context == &context);
         store._rootSources.unlinkAlone(_registration); // checks that it held the registration alone
+        // What the call allocated inline is the heap's before anything of the store's reads it, as
+        // PollGate::settle() adopts it: else the heap's bytes and the collection trigger lag behind until a
+        // later call settles through the store (finding B of tests/fuzz/campaigns/p20b.json).
+        if (store._gcHeapView.bump != store._heap.bumpOffset())
+            store.adoptInlineAllocations();
         state.exitFramePointer = 0;
         state.exitReturnAddress = 0;
         *_invocations = 0;

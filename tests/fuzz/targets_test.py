@@ -128,13 +128,11 @@ class Columns(unittest.TestCase):
               "feature-set": "gc", "participants": "reference,interpreter", "max-len": "8192"}
         self.assertEqual(len(fuzzTables.loadTargets(text=fixture(gc))), 1)
         self.assertRefused(fixture(dict(gc, participants="every")), "line 3", "gc", "every")
-        # The compiled engine's explicit and guard-page participants run GC since P20b; the typed one defers.
-        for participant in ("compiled-explicit", "compiled-guard"):
+        # The compiled engine's explicit, guard-page and typed participants run GC since P20b.
+        for participant in ("compiled-explicit", "compiled-guard", "compiled-typed"):
             with self.subTest(participant=participant):
                 named = dict(gc, participants=f"reference,{participant}", milestone="p20b")
                 self.assertEqual(len(fuzzTables.loadTargets(text=fixture(named))), 1)
-        self.assertRefused(fixture(dict(gc, participants="reference,compiled-typed")), "line 3",
-                           "compiled-typed", "gc")
 
     def test_numbers_are_numbers(self):
         for column in ("max-len", "timeout-s", "rss-mb", "budget-cpu-hours", "asan-share", "plateau-edges"):

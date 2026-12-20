@@ -51,11 +51,11 @@
         },
         {
             "id": "B",
-            "row": "- (participant compiled-typed, which defers GC for it)",
+            "row": "- (participant compiled-typed, which deferred GC for it)",
             "lane": "deterministic",
-            "status": "open",
+            "status": "fixed in this branch",
             "found": "before the campaign, as A (entropy 6-11, 14, 15, 18, 20, 23, 26, 28-30, 32, 42 on the copying collector)",
-            "what": "compiled.deterministic.typed holds 36888 live GC bytes after f12 of entropy 6 where the reference holds 36992; compiled-explicit agrees"
+            "what": "compiled.deterministic.typed holds 36888 live GC bytes after f12 of entropy 6 where the reference holds 36992; compiled-explicit agrees. f12 allocates 104 bytes inline and returns: TypedLane::end() settled the call without adopting the inline allocations (Store::adoptInlineAllocations(), as PollGate::settle() does), so the heap took them only at a later call that settled through the store. end() adopts them now; TypedCall.theHeapHoldsWhatTheCallAllocatedInline, and compiled-typed runs GC again (Differential.compiledJoinsGcLanes)"
         },
         {
             "id": "C",

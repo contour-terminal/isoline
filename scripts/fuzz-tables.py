@@ -54,9 +54,9 @@ FEATURE_SETS = {
     "full": None,
     "m-contour": None,
     # GC modules (GeneratorMode::GarbageCollection): the engines whose ParticipantNameRow::garbageCollection is
-    # Runs, the reference, the fast interpreter on every dispatch (P20 Task 17) and the compiled engine's explicit
-    # and guard-page participants (P20b); the typed one defers.
-    "gc": ("reference", "interpreter", "compiled-explicit", "compiled-guard"),
+    # Runs, the reference, the fast interpreter on every dispatch (P20 Task 17) and the compiled engine's explicit,
+    # guard-page and typed participants (P20b).
+    "gc": ("reference", "interpreter", "compiled-explicit", "compiled-guard", "compiled-typed"),
 }
 
 # The values each enumerated column may hold.

@@ -67,9 +67,8 @@ struct ParticipantNameRow
     /// Its participants in a lane.
     std::vector<differential::Participant> (*make)(differential::Lane);
     /// Whether it runs GC bodies, which a row of feature set gc needs of every participant: the reference's
-    /// and the fast interpreter's (P20 Task 17) do, and the compiled engine's explicit and guard-page ones
-    /// (P20b Task 27). The typed one defers: its typed entries leave a GC module's live bytes other than the
-    /// reference's (P20b Task 27's finding B).
+    /// and the fast interpreter's (P20 Task 17) do, and the compiled engine's explicit, guard-page and typed
+    /// ones (P20b Task 27).
     GarbageCollectionSupport garbageCollection = GarbageCollectionSupport::Defers;
 };
 
@@ -133,7 +132,7 @@ inline constexpr auto ParticipantNames = std::to_array<ParticipantNameRow>({
       .need = ParticipantNeed::CompiledCode,
       .peer = std::nullopt,
       .make = &compiledTypedParticipants,
-      .garbageCollection = GarbageCollectionSupport::Defers },
+      .garbageCollection = GarbageCollectionSupport::Runs },
 });
 
 static_assert(meta::firstMisplacedRow<LastParticipantName>(ParticipantNames, &ParticipantNameRow::name)

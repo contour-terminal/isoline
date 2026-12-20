@@ -1735,20 +1735,14 @@ TEST_CASE("Differential.stressLaneOfARow")
     CHECK(participants[0].collector == differential::ParticipantCollector::Copying);
     CHECK(participants[1].collector == differential::ParticipantCollector::Stress);
     CHECK(participants[1].name == "reference.stress");
-    // A participant that defers GC (the compiled engine's typed one) is refused for a gc row, on any host,
-    // and so is `every`.
-    for (auto const participants: { std::string_view { "-isoline_participants=reference,compiled-typed" },
-                                    std::string_view { "-isoline_participants=every" } })
-    {
-        CAPTURE(participants);
-        auto const deferring = fuzz::parseFuzzRowOptions(
-            std::to_array<std::string_view>({ participants, "-isoline_features=gc" }));
-        REQUIRE(deferring.has_value());
-        auto const refused =
-            fuzz::checkParticipants(*deferring, fuzz::thisParticipantHost(differential::EngineSet::Explicit));
-        REQUIRE_FALSE(refused.has_value());
-        CHECK(refused.error().kind == fuzz::FuzzRowOptionsErrorKind::GarbageCollectionDeferred);
-    }
+    // A gc row names its participants: `every` is refused, on any host.
+    auto const every = fuzz::parseFuzzRowOptions(
+        std::to_array<std::string_view>({ "-isoline_participants=every", "-isoline_features=gc" }));
+    REQUIRE(every.has_value());
+    auto const refused =
+        fuzz::checkParticipants(*every, fuzz::thisParticipantHost(differential::EngineSet::Explicit));
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().kind == fuzz::FuzzRowOptionsErrorKind::GarbageCollectionDeferred);
 }
 
 TEST_CASE("Differential.compiledJoinsGcLanes")
@@ -1760,13 +1754,19 @@ TEST_CASE("Differential.compiledJoinsGcLanes")
     // lane 2 compares the compiled engine with the reference at its relaxed SIMD choices, which names
     // exceptions by content as the first one does (finding A of campaigns/p20b.json: it named them by
     // address, so that 14 of these inputs differed in the exception a call threw).
+    // The typed entries' participant joins them too: its calls return through the typed lane, whose end
+    // adopts what they allocated inline (finding B: it left them to a later call, so that the heap's bytes
+    // differed from the reference's in lane 1 on 17 of these inputs).
     if (!differential::hasCompiledEngine())
         return;
+    auto const participant =
+        GENERATE(std::string_view { "compiled-explicit" }, std::string_view { "compiled-typed" });
     auto const collector = GENERATE(std::string_view { "copying" }, std::string_view { "stress" });
-    CAPTURE(collector);
+    CAPTURE(participant, collector);
+    auto const participantsFlag = std::format("-isoline_participants=reference,{}", participant);
     auto const collectorFlag = std::format("-isoline_collector={}", collector);
-    auto const options = fuzz::parseFuzzRowOptions(std::to_array<std::string_view>(
-        { "-isoline_participants=reference,compiled-explicit", "-isoline_features=gc", collectorFlag }));
+    auto const options = fuzz::parseFuzzRowOptions(
+        std::to_array<std::string_view>({ participantsFlag, "-isoline_features=gc", collectorFlag }));
     REQUIRE(options.has_value());
     REQUIRE(fuzz::checkParticipants(*options, fuzz::thisParticipantHost(differential::EngineSet::Explicit))
                 .has_value());

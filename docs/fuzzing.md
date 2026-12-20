@@ -692,9 +692,8 @@ other function:
 
 A lane opts into GC by feature set `gc` (`-isoline_features=gc`). Only participants whose
 `ParticipantNameRow::garbageCollection` is `Runs` may take part: the reference, the fast interpreter on every
-dispatch (P20 Task 17) and, since P20b, the compiled engine's explicit and guard-page participants. `every` is
-refused, and so is a participant that defers GC: the compiled engine's typed one, whose typed entries leave a GC
-module's live bytes other than the reference's.
+dispatch (P20 Task 17) and, since P20b, the compiled engine's explicit, guard-page and typed participants. `every`
+is refused, and so is a participant that defers GC (none does now).
 
 What a GC reference shows (`tests/differential/ObservedReference.hpp`) is never its offset. Each struct and array
 that a result, a global, a table, or an exception payload refers to is observed once (`Observation::references`):
