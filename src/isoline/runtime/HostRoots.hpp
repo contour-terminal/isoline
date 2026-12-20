@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <core/Assert.hpp>
+
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -171,8 +173,14 @@ class HostRootScope
     }
 
     /// Releases every slot taken in it, and gives the stack its outer scope back. Precondition (checked): it
-    /// is its stack's innermost scope.
-    ~HostRootScope();
+    /// is its stack's innermost scope. Inline, as every generic host call opens one, mostly taking nothing.
+    ~HostRootScope()
+    {
+        Require(*_innermost == this);
+        if (!_slots.empty())
+            releaseSlots();
+        *_innermost = _outer;
+    }
 
     HostRootScope(HostRootScope const&) = delete;
     HostRootScope(HostRootScope&&) = delete;
@@ -181,6 +189,9 @@ class HostRootScope
 
   private:
     friend class HostRootTable;
+
+    /// Releases every slot taken in it.
+    void releaseSlots() noexcept;
 
     HostRootTable* _table;           ///< The table.
     HostRootScope** _innermost;      ///< Its stack's innermost scope.

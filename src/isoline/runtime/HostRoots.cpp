@@ -115,12 +115,10 @@ void HostRootTable::free(uint32_t slot) noexcept
     _freeSlots.push_back(slot);
 }
 
-HostRootScope::~HostRootScope()
+void HostRootScope::releaseSlots() noexcept
 {
-    ISOLINE_PRECONDITION(*_innermost == this);
     for (auto const slot: _slots)
         _table->free(slot);
-    *_innermost = _outer;
 }
 
 garbagecollection::RootWalk HostRootTable::visitRoots(garbagecollection::RootVisitor& visitor)

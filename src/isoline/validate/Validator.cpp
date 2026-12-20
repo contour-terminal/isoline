@@ -21,6 +21,7 @@
 #include <vector>
 
 #include <isoline/Features.hpp>
+#include <isoline/Inline.hpp>
 #include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/Decoder.hpp>
 #include <isoline/binary/MemoryAccess.hpp>
@@ -492,6 +493,11 @@ namespace
         {
             if (observer != nullptr)
                 observer->typeCompared();
+            // Numbers and vectors, nearly every operand a body pops, match when their kinds are equal:
+            // decided here, so that only a reference pays for the type context and subtyping's call
+            // (isSubtype() decides the same way).
+            if (sub.kind != binary::ValueKind::Ref || super.kind != binary::ValueKind::Ref) [[likely]]
+                return sub.kind == super.kind;
             return isSubtype(sub, super, typeContext());
         }
 
@@ -1463,6 +1469,28 @@ namespace
                         })
                         .transform([&] { push(_context.functionReference(instruction.a)); });
 
+                default: break;
+            }
+            // The GC instructions are typed apart (aggregate()), out of line, so that this switch stays the
+            // size it is without them and its hot cases inline as they would: a module without GC never
+            // reaches them.
+            if (binary::opcodeInfo(instruction.opcode).proposal == Feature::GarbageCollection)
+                return aggregate(instruction);
+            // uncovered-begin(special-default)
+            // Every Special opcode has a case above or in aggregate(), a row in MemoryAccessTable, or atomic
+            // operands (atomicMemoryOperandsOf: AtomicAccessTable or AtomicSynchronizationTable).
+            core::todo(binary::opcodeInfo(instruction.opcode).text);
+        }
+        // uncovered-end(special-default)
+
+        /// Types a GC instruction of the Special signature (special()'s, apart): out of line, and laid out
+        /// apart from the hot code, which a module without GC never leaves for it.
+        /// @param instruction A GC instruction.
+        /// @return Whether it is well typed here.
+        [[nodiscard]] ISOLINE_COLD Check aggregate(Instruction const& instruction)
+        {
+            switch (instruction.opcode)
+            {
                 case Opcode::RefEq:
                 case Opcode::RefI31:
                 case Opcode::I31GetS:
@@ -1557,14 +1585,13 @@ namespace
                         });
                 }
 
-                default: break; // uncovered(special-default)
+                default: break; // uncovered(aggregate-default)
             }
-            // uncovered-begin(special-default)
-            // Every Special opcode has a case above, a row in MemoryAccessTable, or atomic operands
-            // (atomicMemoryOperandsOf: AtomicAccessTable or AtomicSynchronizationTable).
+            // uncovered-begin(aggregate-default)
+            // Every GC instruction special() hands here has a case above.
             core::todo(binary::opcodeInfo(instruction.opcode).text);
         }
-        // uncovered-end(special-default)
+        // uncovered-end(aggregate-default)
 
         // --- GC ---
 

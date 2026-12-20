@@ -386,6 +386,46 @@ TEST_CASE("Roots.orderIsStoreThenRegistrationsThenHost")
     CHECK(RootOrderTable.back().category == RootCategory::Pending);
 }
 
+TEST_CASE("Roots.leadIsVisitedBeforeTheRegistrationsMadeWhileItIsLinked")
+{
+    // The typed lane's registration (RootSourceList::linkAlone()): one store links it, it counts as a
+    // registration, and the walk reaches it before every registration made while it is linked.
+    auto collecting = CollectingHeap {};
+    auto tracer = RecordingTracer { collecting.to };
+    auto log = std::vector<std::string> {};
+    auto lead = NamedSource { "lead", log };
+    auto nested = NamedSource { "nested", log };
+    auto list = RootSourceList {};
+    auto const visitAll = [&] {
+        log.clear();
+        auto visitor = RootVisitor { collecting.heap, tracer, collecting.pacer };
+        CHECK(list.visitRoots(visitor) == RootWalk::Continue);
+        return visitor.logicalRoots();
+    };
+
+    auto leadRegistration = RootSourceRegistration { list, lead, RootSourceRegistration::Detached {} };
+    CHECK(list.empty());
+    CHECK(visitAll() == 0);
+
+    list.linkAlone(leadRegistration);
+    CHECK_FALSE(list.empty());
+    CHECK(list.size() == 1);
+    CHECK(visitAll() == 1);
+    CHECK(log == std::vector<std::string> { "lead" });
+    {
+        auto const nestedRegistration = RootSourceRegistration { list, nested };
+        CHECK(list.size() == 2);
+        CHECK(visitAll() == 2);
+        CHECK(log == std::vector<std::string> { "lead", "nested" });
+    }
+    CHECK(list.size() == 1);
+
+    list.unlinkAlone(leadRegistration);
+    CHECK(list.empty());
+    CHECK(visitAll() == 0);
+    CHECK(log.empty());
+}
+
 TEST_CASE("Roots.everyTracingRowExercised")
 {
     // Each kind traced as its row says, through a visitor: an object forwarded, an exception reached, the

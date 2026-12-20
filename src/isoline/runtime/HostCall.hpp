@@ -19,13 +19,15 @@ namespace isoline::runtime
 /// into IHostFunction::call(), so that every engine charges, escapes, scopes, checks and polls a host
 /// call alike.
 ///
-/// In order, it opens a root scope of the call's own (HostRootScope) and hands each GC object among the
-/// arguments to the host as a handle in it (D9), charges the frame's static cost (hostFrameCost()) to the
-/// store, escapes every argument (Store::markEscaped(): an exnref handed to a host may be kept past its
+/// In order, where the store has object types (Store::hasObjectTypes(); without one no GC object exists, and
+/// neither is done), it opens a root scope of the call's own (HostRootScope) and hands each GC object among
+/// the arguments to the host as a handle in it (D9); it charges the frame's static cost (hostFrameCost()) to
+/// the store, escapes every argument (Store::markEscaped(): an exnref handed to a host may be kept past its
 /// frame), fills @p results with the default of each result type, calls the host function under a
-/// HostCallScope, checks how it ended abruptly (checkHostAbrupt()), gives the charge back, completes a
-/// paused collection and polls at PollSite::HostReturn whatever the host returned: an interrupt there
-/// replaces the outcome, so a host that absorbed a nested Interrupted cannot extend the call. Then it meets
+/// HostCallScope, checks how it ended abruptly (checkHostAbrupt()), gives the charge back, and polls at
+/// PollSite::HostReturn whatever the host returned: an interrupt there replaces the outcome, so a host that
+/// absorbed a nested Interrupted cannot extend the call, and only there can a collection be paused, which it
+/// completes first. Then it meets
 /// the host's return as a safepoint (Store::hostReturnSafepoint()), its results still handles, and only past
 /// it resolves them and checks them against the result types (checkHostOutcome()). A Thrown it returns is an
 /// exception the store holds, which the executor throws on in the Wasm caller; unwinding it is the

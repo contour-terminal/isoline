@@ -269,7 +269,7 @@ Abrupt checkHostAbrupt(Store const& store, Abrupt abrupt) noexcept
 
 std::expected<void, Abrupt> checkHostOutcome(Store const& store,
                                              binary::FuncType const& type,
-                                             std::expected<void, Abrupt> outcome,
+                                             std::expected<void, Abrupt> const& outcome,
                                              std::span<Value const> results) noexcept
 {
     if (!outcome)
