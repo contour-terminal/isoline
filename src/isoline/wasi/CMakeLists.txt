@@ -25,6 +25,9 @@ target_sources(isoline_wasi
         cli/ErrorMapping.cpp
         cli/HostCli.cpp
         clocks/HostClocks.cpp
+        filesystem/ErrorMapping.cpp
+        filesystem/HostDescriptor.cpp
+        filesystem/HostPaths.cpp
         random/HostRandom.cpp
         ${isolineWasiGeneratedSources}
     PUBLIC FILE_SET HEADERS
@@ -37,6 +40,8 @@ target_sources(isoline_wasi
             cli/ErrorMapping.hpp
             cli/HostCli.hpp
             clocks/HostClocks.hpp
+            filesystem/ErrorMapping.hpp
+            filesystem/HostDescriptor.hpp
             random/HostRandom.hpp
             NativeWasiServices.hpp
             WasiContext.hpp

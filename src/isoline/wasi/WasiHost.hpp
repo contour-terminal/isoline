@@ -23,7 +23,8 @@ class WasiHost
     WasiHost(WasiServices services, WasiLimits limits);
 
     /// Defines every interface of the union world this build implements on @p linker (P14a: wasi:random,
-    /// wasi:clocks and wasi:cli so far; never wasi:sockets or wasi:http, whose imports stay unsatisfied,
+    /// wasi:clocks, wasi:cli and
+    /// wasi:filesystem; never wasi:sockets or wasi:http, whose imports stay unsatisfied,
     /// D13). Every definition reaches the host's implementations through shares, so @p linker may outlive the
     /// host.
     /// @return Nothing; or the linker's refusal (a name defined twice).

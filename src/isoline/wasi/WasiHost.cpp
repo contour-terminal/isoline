@@ -5,6 +5,7 @@
 
 #include <isoline/wasi/cli/HostCli.hpp>
 #include <isoline/wasi/clocks/HostClocks.hpp>
+#include <isoline/wasi/filesystem/HostDescriptor.hpp>
 #include <isoline/wasi/generated/clocks/monotonicClock.hpp>
 #include <isoline/wasi/generated/clocks/systemClock.hpp>
 #include <isoline/wasi/generated/clocks/types.hpp>
@@ -38,7 +39,16 @@ std::expected<void, component::api::LinkerError> WasiHost::define(component::api
         .and_then(
             [&] { return generated::clocks::monotonicClock::define(linker, types, monotonic, recorder); })
         .and_then([&] { return generated::clocks::systemClock::define(linker, types, system, recorder); })
-        .and_then([&] { return defineCli(linker); });
+        .and_then([&] { return defineCli(linker); })
+        .and_then([&] { return generated::filesystem::types::define(linker, types, nullptr, recorder); })
+        .and_then([&] {
+            return generated::filesystem::preopens::define(
+                linker,
+                types,
+                std::make_shared<filesystem::HostPreopens>(
+                    filesystem::descriptorEnvironment(_services, _limits, types)),
+                recorder);
+        });
 }
 
 std::expected<void, component::api::LinkerError> WasiHost::defineCli(component::api::Linker& linker) const
