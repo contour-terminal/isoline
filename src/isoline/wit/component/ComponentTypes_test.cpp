@@ -253,3 +253,91 @@ TEST_CASE("ComponentTypes.asyncFunctionsAreAsync")
     REQUIRE(readViaStream.has_value());
     CHECK(readViaStream->asyncness == isoline::component::binary::Asyncness::Sync);
 }
+
+namespace
+{
+
+/// One function of `x:y/i` (ComponentTypesSource) built under limits too small for it.
+struct CappedFunctionRow
+{
+    std::string_view function; ///< Its name in the P13 map's spelling, without the interface.
+    ComponentLimits limits;    ///< The arena's limits.
+};
+
+constexpr auto ComponentTypesSource = std::string_view { "package x:y;\n"
+                                                         "interface i {\n"
+                                                         "  resource r { constructor(); m: func(); }\n"
+                                                         "  deep: func(x: list<list<list<u32>>>);\n"
+                                                         "  deep-result: func() -> list<list<list<u32>>>;\n"
+                                                         "  bare: func() -> future;\n"
+                                                         "}\n" };
+
+/// Limits with no resource type at all.
+[[nodiscard]] ComponentLimits noResources()
+{
+    auto limits = ComponentLimits {};
+    limits.maxResourceTypes = 0;
+    return limits;
+}
+
+/// Limits under which a list of a list is too deep.
+[[nodiscard]] ComponentLimits shallow()
+{
+    auto limits = ComponentLimits {};
+    limits.maxTypeDepth = 2;
+    return limits;
+}
+
+/// The function of `x:y/i` named @p name: a freestanding one, or a resource's as `r.name`.
+[[nodiscard]] isoline::wit::FunctionId functionOf(Resolve const& graph, std::string_view name)
+{
+    auto const& interface = graph.interfaceAt(*graph.findInterface("x:y/i"));
+    for (auto const id: interface.functions)
+        if (graph.functionAt(id).name == name)
+            return id;
+    for (auto const type: interface.types)
+        for (auto const id: graph.typeAt(type).functions)
+            if (std::string { "r." } + graph.functionAt(id).name == name)
+                return id;
+    FAIL(name);
+    return isoline::wit::FunctionId { 0 };
+}
+
+} // namespace
+
+TEST_CASE("ComponentTypes.capsRefuseWhatExceedsThem")
+{
+    auto const packages = std::vector { isoline::wit::testing::packageOf("a.wit", ComponentTypesSource) };
+    auto const graph = isoline::wit::resolve(packages, {}, isoline::wit::WitLimits {});
+    REQUIRE(graph.has_value());
+    auto const rows = std::to_array<CappedFunctionRow>({
+        { .function = "deep", .limits = shallow() },
+        { .function = "deep-result", .limits = shallow() },
+        { .function = "r.constructor", .limits = noResources() },
+        { .function = "r.m", .limits = noResources() },
+    });
+    for (auto const& row: rows)
+    {
+        INFO(row.function);
+        auto arena = types::TypeArena { row.limits };
+        auto builder = ComponentTypeBuilder { *graph, arena };
+        auto const built = builder.function(functionOf(*graph, row.function));
+        REQUIRE_FALSE(built.has_value());
+        CHECK(built.error().code == isoline::wit::WitErrorCode::UnsupportedFeature);
+        CHECK(built.error().subject.starts_with("a type past the component limit"));
+    }
+}
+
+TEST_CASE("ComponentTypes.futureWithoutPayloadHasNoChild")
+{
+    auto const packages = std::vector { isoline::wit::testing::packageOf("a.wit", ComponentTypesSource) };
+    auto const graph = isoline::wit::resolve(packages, {}, isoline::wit::WitLimits {});
+    REQUIRE(graph.has_value());
+    auto arena = types::TypeArena { ComponentLimits {} };
+    auto builder = ComponentTypeBuilder { *graph, arena };
+    auto const bare = builder.function(functionOf(*graph, "bare"));
+    REQUIRE(bare.has_value());
+    REQUIRE(bare->result.has_value());
+    CHECK(arena[*bare->result].kind == types::ValueKind::Future);
+    CHECK(arena[*bare->result].children.empty());
+}
