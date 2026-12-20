@@ -353,6 +353,7 @@ Store::Store(StoreLimits limits, StoreServices services):
     _limits { limits },
     _heap { requireHeapMemory(services.heapMemory), checkedGcHeapBytes() },
     _collector { requireCollectorFactory(services.collector)() },
+    _collectionSchedule { _collector->traits().schedule },
     _hostRoots { services.storeTag, limits.maxHostRoots, services.firstHostRootGeneration },
     _dispatchRows { std::move(services.dispatchRows) },
     _threadContext { *this },
@@ -1085,6 +1086,7 @@ std::expected<void, Trap> Store::collectWith(garbagecollection::CollectionCause 
         recordCompletedCollection(cause);
     else if (_collector->isPaused())
         _pausedCause = cause;
+    ISOLINE_INVARIANT(_pausedCause.has_value() == _collector->isPaused());
     return collection.outcome(collected);
 }
 
@@ -1094,21 +1096,22 @@ void Store::recordCompletedCollection(garbagecollection::CollectionCause cause) 
     _trigger.recordCollection(cause, _heap.usedBytes());
 }
 
-std::expected<void, Trap> Store::completePausedCollection(garbagecollection::PollMode mode)
+std::expected<void, Trap> Store::resumePausedCollection(garbagecollection::PollMode mode)
 {
-    if (!_collector->isPaused())
-        return {};
+    ISOLINE_INVARIANT(_pausedCause.has_value() && _collector->isPaused());
     requireUnobserved();
     auto collection = Collection { *this, {}, 0 };
     auto const resumed = _collector->resumeCollection(collection.context(), mode);
     if (resumed)
-        recordCompletedCollection(_pausedCause);
+        recordCompletedCollection(*_pausedCause);
+    if (!_collector->isPaused())
+        _pausedCause.reset();
     return collection.outcome(resumed);
 }
 
 std::expected<void, Trap> Store::stressSafepoint(std::span<Value> pending)
 {
-    if (_collector->traits().schedule != garbagecollection::CollectionSchedule::EverySafepoint)
+    if (_collectionSchedule != garbagecollection::CollectionSchedule::EverySafepoint)
         return {};
     return collectWith(garbagecollection::CollectionCause::Stress, pending, 0);
 }

@@ -868,7 +868,7 @@ class Store
     }
 
     /// Whether a collection is paused (D7): any heap access must complete it first.
-    [[nodiscard]] bool isCollectionPaused() const noexcept { return _collector->isPaused(); }
+    [[nodiscard]] bool isCollectionPaused() const noexcept { return _pausedCause.has_value(); }
 
     /// Completes a paused collection (D7), re-visiting every current root; nothing when none is paused. Every
     /// entry into guest code calls it first with PollMode::Polls, every host accessor that touches the roots
@@ -876,7 +876,14 @@ class Store
     /// @param mode Whether it polls: a guest entry polls, and may pause it again; a host accessor completes
     /// it.
     /// @return Nothing once none is paused; Interrupted when a poll paused it again.
-    [[nodiscard]] std::expected<void, Trap> completePausedCollection(garbagecollection::PollMode mode);
+    [[nodiscard]] std::expected<void, Trap> completePausedCollection(garbagecollection::PollMode mode)
+    {
+        // Every host call's return and every instantiation asks: inline, a load and a branch where nothing
+        // is paused, as nothing ever is in a store whose code allocates no object.
+        if (!_pausedCause.has_value()) [[likely]]
+            return {};
+        return resumePausedCollection(mode);
+    }
 
     /// Collects the GC heap and the exception arena (D4, D8), under a host function too: what the host holds
     /// is a handle in the root table (hostRoots(), D9), the arguments of every host call in progress
@@ -1132,7 +1139,13 @@ class Store
     /// nothing otherwise. The results are still the host's handles then, rooted in the call's scope
     /// (callHostFunction()), so a collection here proves them rooted.
     /// @return Nothing; or Interrupted when a poll stopped the collection.
-    [[nodiscard]] std::expected<void, Trap> hostReturnSafepoint() { return stressSafepoint({}); }
+    [[nodiscard]] std::expected<void, Trap> hostReturnSafepoint()
+    {
+        // Inline, a compare of the schedule read once at construction: every generic host call's return.
+        if (_collectionSchedule != garbagecollection::CollectionSchedule::EverySafepoint) [[likely]]
+            return {};
+        return stressSafepoint({});
+    }
 
     /// How many root sources are registered with the store (rootSources(), RootSourceRegistration): one per
     /// invocation of guest code in progress, of whichever engine, nested ones included.
@@ -1558,6 +1571,11 @@ class Store
     /// @return Nothing; or Interrupted when a poll stopped the collection.
     [[nodiscard]] std::expected<void, Trap> stressSafepoint(std::span<Value> pending);
 
+    /// Completes the collection paused (completePausedCollection(), which checks that one is).
+    /// @param mode Whether it polls.
+    /// @return Nothing once none is paused; Interrupted when a poll paused it again.
+    [[nodiscard]] std::expected<void, Trap> resumePausedCollection(garbagecollection::PollMode mode);
+
     /// Collects, with @p pending as the roots of the allocation that collects.
     ///
     /// Precondition (checked): no collection is paused.
@@ -1605,6 +1623,8 @@ class Store
     garbagecollection::Heap _heap; ///< The GC heap, of at most maxGcHeapBytes (D4).
     /// The collector of _heap and the exception arena (D8); never null.
     std::unique_ptr<garbagecollection::ICollector> _collector;
+    /// When _collector is asked to collect: its traits' schedule, which a collector keeps for good.
+    garbagecollection::CollectionSchedule _collectionSchedule;
     /// The root sources registered with the store (RootCategory::Registrations): the executors' invocations.
     garbagecollection::RootSourceList _rootSources;
     /// The GC references the host holds (RootCategory::Host, D9).
@@ -1612,8 +1632,10 @@ class Store
     uint64_t _completedCollections = 0; ///< The collections that ran to completion (completedCollections()).
     /// When a real collection is due (D5): bytes allocated since the last, against the live bytes it left.
     garbagecollection::CollectionTrigger _trigger { garbagecollection::GcTriggerMinimumBytes };
-    /// The cause of the collection paused, if one is: what its completion records with the trigger.
-    garbagecollection::CollectionCause _pausedCause = garbagecollection::CollectionCause::HeapFull;
+    /// The cause of the collection paused, none where none is (as _collector->isPaused() says, mirrored
+    /// where the store starts and resumes collections, so that the hot paths ask without a virtual call):
+    /// what its completion records with the trigger.
+    std::optional<garbagecollection::CollectionCause> _pausedCause;
     uint64_t _exceptionValues = 0;  ///< The payload values of every exception held.
     uint64_t _memoryBytes = 0;      ///< The bytes of every memory, charged against maxMemoryBytes.
     uint64_t _memoryGeneration = 0; ///< Every successful growth of a memory (memoryGeneration()).

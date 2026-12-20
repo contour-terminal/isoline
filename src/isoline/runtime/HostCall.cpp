@@ -102,8 +102,8 @@ std::expected<void, Abrupt> callHostFunction(Store& store,
     if (auto const safe = store.hostReturnSafepoint(); !safe)
         return std::unexpected { Abrupt { safe.error() } };
     // Past the last collection before the guest reads them, they are resolved, then checked (checkValues()
-    // reads an object's type through its offset).
-    if (!resolveFromHost(roots, results))
+    // reads an object's type through its offset). Only results that hold an object have one to resolve.
+    if (std::ranges::any_of(results, holdsObject) && !resolveFromHost(roots, results))
         return std::unexpected { Abrupt {
             HostFailure { .kind = HostFailureKind::ResultMismatch, .code = 0, .mismatch = std::nullopt } } };
     if (auto const checked = checkHostOutcome(store, type, {}, results); !checked)
