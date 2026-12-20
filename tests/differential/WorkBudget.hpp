@@ -124,15 +124,22 @@ inline constexpr auto PlainCollectionUnitsPerSecond = uint64_t { 100'000'000 };
 /// gc-stress row's, the reference and the fast interpreter under each of its three dispatches.
 inline constexpr auto StressedParticipants = uint64_t { 4 };
 
+/// The share of FuzzTimeoutSeconds a stress-lane input's stress collections are sized to take: half the
+/// steps' (TimeoutShare), since the same input also runs its steps and its instantiations, on one participant
+/// more than a plain lane; with TimeoutShare's, P20a's stress inputs took up to 2.3 s under ASan on a
+/// workstation, past a quarter of the timeout.
+inline constexpr auto StressTimeoutShare = TimeoutShare * 2;
+
 /// The collection work one store of the stress lane may spend in stress collections, which charge no steps
-/// (D5): FuzzTimeoutSeconds / TimeoutShare at PlainCollectionUnitsPerSecond, over @p slowdown, shared by
-/// every lane, observation mode and stressed participant, as laneInstructionBudget() shares the steps' time.
+/// (D5): FuzzTimeoutSeconds / StressTimeoutShare at PlainCollectionUnitsPerSecond, over @p slowdown, shared
+/// by every lane, observation mode and stressed participant, as laneInstructionBudget() shares the steps'
+/// time.
 /// @param slowdown The build's BuildCostRow::slowdown.
 /// @return The units.
 [[nodiscard]] constexpr uint64_t stressCollectionBudget(uint64_t slowdown) noexcept
 {
     return FuzzTimeoutSeconds * PlainCollectionUnitsPerSecond
-           / (TimeoutShare * slowdown * EveryLane.size() * ObservationModeCount * StressedParticipants);
+           / (StressTimeoutShare * slowdown * EveryLane.size() * ObservationModeCount * StressedParticipants);
 }
 
 } // namespace isoline::differential

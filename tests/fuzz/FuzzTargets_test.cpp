@@ -472,7 +472,16 @@ TEST_CASE("DifferentialFuzzer.boundsTheStressLanesCollections")
         fuzz::differentialModule(split,
                                  deterministic,
                                  fuzz::EngineSet::Explicit,
-                                 fuzz::featureSetRow(fuzz::FeatureSetName::GarbageCollection).modes);
+                                 fuzz::featureSetRow(fuzz::FeatureSetName::GarbageCollection).modes,
+                                 fuzz::CompiledGeneratorFeatures,
+                                 differential::ParticipantCollector::Stress);
+    // The stress lane's modules define at most its CollectorGenerations row's extra globals.
+    auto const loaded = differential::loadForComparison(module);
+    REQUIRE(loaded.has_value());
+    CHECK((*loaded)->module().globals.size()
+          <= fuzz::CollectorGenerations[std::to_underlying(differential::ParticipantCollector::Stress)]
+                     .maxExtraGlobals
+                 + 16);
     auto const participants =
         differential::underStressCollector(std::to_array({ differential::referenceParticipant() }));
     auto const runner = differential::DifferentialRunner {
