@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <ranges>
 #include <span>
 #include <string_view>
@@ -11,6 +12,7 @@
 #include "DifferentialRunner.hpp"
 #include "Observation.hpp"
 #include <isoline/binary/Module.hpp>
+#include <isoline/garbagecollection/testing/StressCollector.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
@@ -34,6 +36,12 @@ namespace
 BuildCostRow const& thisBuild() noexcept
 {
     return *ThisBuildRow;
+}
+
+std::unique_ptr<garbagecollection::ICollector> makeBudgetedStressCollector()
+{
+    return garbagecollection::testing::makeStressCollectorWithin(
+        garbagecollection::testing::StressBudget { .units = stressCollectionBudget(thisBuild().slowdown) });
 }
 
 runtime::StoreLimits laneLimitsFor(std::span<std::byte const> module,

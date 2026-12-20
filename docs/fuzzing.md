@@ -704,11 +704,20 @@ in lane 1.
 
 **The stress lane** (`-isoline_collector=stress`, `differential::underStressCollector()`) runs the reference as it
 is, then every participant again under `StressCollector`, which collects and moves at every safepoint. Results,
-traps and steps must be equal (D5). The collector-dependent fields (`CollectorDependence::Dependent`: `gcLiveBytes`,
-`collections`, `collectionPolls`, and the live `exceptions`, whose garbage a collection sweeps) are not compared
-across collectors. Exceptions are named by content (`ExceptionNaming::ByContent`), as the arena reuses its slots at
-other times. An interrupted call's planned poll (`InterruptionPlan`) does not count the collection polls, so the
-interrupt lands at the same point on either collector.
+traps and steps must be equal (D5). The collector-dependent fields (`CollectorDependence::Dependent`:
+`gcLiveBytes`, `collections`, `collectionPolls`, and the live `exceptions`, whose garbage a collection sweeps) are
+not compared across collectors. Exceptions are named by content (`ExceptionNaming::ByContent`), as the arena reuses
+its slots at other times. An interrupted call's planned poll (`InterruptionPlan`) does not count the collection
+polls, so the interrupt lands at the same point on either collector. Stress collections charge no steps, so the
+steps do not bound their work: a store's stress collections stop at `stressCollectionBudget()`
+(`tests/differential/WorkBudget.hpp`), units of collection work sized as the steps are, but to `StressTimeoutShare`
+(an eighth) of the timeout, at `PlainCollectionUnitsPerSecond`: `CollectionPollItems` per collection, and as many
+again at each of its polls (one per 4,096 roots visited or 64-byte granules copied). Past it, the collector
+collects only where a plain run's does. Without the bound, P20a's campaign timed out on modules of 32,774 globals,
+each walked at every safepoint (`timeout-stress-global-roots.bin`), and on one that collected 77,200 times
+(`timeout-stress-every-allocation.bin`). The stress lane's modules also define at most 2,048 extra globals, not
+32,768 (`CollectorGenerations` in `tests/fuzz/FuzzTargets.hpp`), so that such an input takes a quarter of the
+timeout at most; each selection names its collector (`DifferentialSelection::collector`).
 
 **The reference × Wasmtime lane** is `GeneratedOracle.gcAgreesWithWasmtime` (ctest `isoline_fuzz_oracle_gc`, label
 `oracle-nightly`), which needs `ISOLINE_WASMTIME`. It runs `ISOLINE_FUZZ_ORACLE_MODULES` modules (200 by default),
