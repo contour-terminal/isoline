@@ -423,16 +423,19 @@ TEST_CASE("Roots.leadIsVisitedBeforeTheRegistrationsMadeWhileItIsLinked")
 
     auto leadRegistration = RootSourceRegistration { list, lead, RootSourceRegistration::Detached {} };
     CHECK(list.empty());
+    CHECK(list.emptyButForTheLead());
     CHECK(visitAll() == 0);
 
     list.linkAlone(leadRegistration);
     CHECK_FALSE(list.empty());
+    CHECK(list.emptyButForTheLead()); // the lead alone: what the typed lane's admission reads
     CHECK(list.size() == 1);
     CHECK(visitAll() == 1);
     CHECK(log == std::vector<std::string> { "lead" });
     {
         auto const nestedRegistration = RootSourceRegistration { list, nested };
         CHECK(list.size() == 2);
+        CHECK_FALSE(list.emptyButForTheLead());
         CHECK(visitAll() == 2);
         CHECK(log == std::vector<std::string> { "lead", "nested" });
     }
@@ -440,6 +443,7 @@ TEST_CASE("Roots.leadIsVisitedBeforeTheRegistrationsMadeWhileItIsLinked")
 
     list.unlinkAlone(leadRegistration);
     CHECK(list.empty());
+    CHECK(list.emptyButForTheLead());
     CHECK(visitAll() == 0);
     CHECK(log.empty());
 }

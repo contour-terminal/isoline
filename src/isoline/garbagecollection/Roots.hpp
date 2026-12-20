@@ -364,6 +364,11 @@ class RootSourceList final: public IRootSource
     /// Whether no source is registered.
     [[nodiscard]] bool empty() const noexcept { return _lead == nullptr && _first == nullptr; }
 
+    /// Whether no source is registered but, perhaps, the lead (linkAlone()): one load where empty() takes
+    /// two. The typed lane's admission asks this alone (execution::TypedLane::admits()): its lead is linked
+    /// only while one of its calls is in progress, which the thread context's invocation depth already shows.
+    [[nodiscard]] bool emptyButForTheLead() const noexcept { return _first == nullptr; }
+
     /// How many sources are registered.
     /// @return Their count.
     [[nodiscard]] std::size_t size() const noexcept;
