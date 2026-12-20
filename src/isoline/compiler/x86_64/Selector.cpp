@@ -1519,12 +1519,21 @@ namespace
                                                         .limit = X64PoppedBytesLimit } };
             auto const graph = intermediate::controlFlowGraphOf(_function, _memory);
             auto const order = machine::reversePostorderOf(graph, _memory);
+            // The objects a block's immediate dominator checked, as its walk left them, are checked on every
+            // path into the block (P20b): a block starts from them, so that a loop free of collection sites
+            // reuses the checks of the arrays before it under the heapBase it keeps (ShareHeapBases). Blocks
+            // are walked in reverse postorder, so a dominator's walk has ended before its blocks' begin.
+            auto const dominators = intermediate::DominatorTree { graph, _memory };
+            auto exits = std::pmr::vector<std::pmr::vector<CheckedAccess>>(
+                _function.blockCount(), std::pmr::vector<CheckedAccess> { &_memory }, &_memory);
             for (auto const block: order)
             {
                 auto const id = BlockId { block };
                 _writer.moveTo(blockOf(id));
                 _writer.trapsStore(std::nullopt); // what a trapCountdown names ends with its block
                 _checkedAccesses.clear();
+                if (auto const dominator = dominators.immediateDominator(id))
+                    _checkedAccesses = exits[std::to_underlying(*dominator)];
                 auto parameters = std::pmr::vector<VirtualRegister> { &_memory };
                 for (auto const parameter: _function.operands(_function.block(id).parameters))
                     parameters.push_back(registerOf(parameter));
@@ -1559,6 +1568,7 @@ namespace
                     if (safepoint)
                         recordSafepoint(index, *safepoint, before);
                 }
+                exits[block] = _checkedAccesses;
             }
             return {};
         }
@@ -2671,11 +2681,11 @@ namespace
             ValueId object;        ///< The object's Ref.
             CheckedObject checked; ///< Its offset and the reach checked so far.
         };
-        /// The objects this block's struct accesses checked, so that a later access of one under the same
-        /// heapBase reuses its offset and checks only a further reach (P20b). A heapBase lives within one
-        /// stretch between safepoints (Translation::heapBase()), so an object a safepoint may have moved is
-        /// never found under it; the list is emptied at every block's start all the same, so that every
-        /// reuse is dominated by its check.
+        /// The objects this block and the blocks that dominate it checked, so that a later access of one
+        /// under the same heapBase reuses its offset and checks only a further reach (P20b). A heapBase
+        /// lives within one stretch between collection sites (the verifier's heap-address rule), so an
+        /// object a collection may have moved is never found under it. Each block starts from its immediate
+        /// dominator's list as that block's walk left it, so that every reuse is dominated by its check.
         std::pmr::vector<CheckedAccess> _checkedAccesses;
         uint32_t _entryInstruction = 0;            ///< The Entry pseudo-instruction.
         uint64_t _handled = 0;                     ///< The work done, every phase's (poll()).

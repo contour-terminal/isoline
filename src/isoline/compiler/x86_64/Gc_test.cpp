@@ -16,6 +16,7 @@
 #include <ranges>
 #include <span>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include <isoline/Features.hpp>
@@ -145,6 +146,47 @@ TEST_CASE("CompiledGc.arrayIndexClampedUnderSpectre")
     auto const clamped = std::vector<std::string_view> { "Cmp32RR", "trap-if", "Cmovcc64RM" };
     CHECK(isoline::compiler::x86_64::testing::findRun(enabled, clamped).has_value());
     CHECK_FALSE(std::ranges::contains(disabled, std::string_view { "Cmovcc64RM" }));
+}
+
+TEST_CASE("X86_64Gc.arrayCheckedOnceAheadOfALoop")
+{
+    // An array whose length is read ahead of a loop free of collection sites is checked there only: the
+    // loop's heapBase is the one before it (ShareHeapBases) and its blocks start from their dominator's
+    // checks, so the loop forms no offset of its own and checks no header, only each index against the
+    // length and each element's end against the bound (D12). A call in the loop, a collection site, keeps
+    // the loop's own heapBase and check.
+    constexpr auto Wat = std::string_view { R"((module
+      (type $a (array (mut i32)))
+      (func $f)
+      (func (param (ref $a)) (result i32)
+        (local $i i32) (local $s i32) (local $n i32)
+        (local.set $n (array.len (local.get 0)))
+        (block $done (loop $next
+          (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+          (local.set $s (i32.add (local.get $s) (array.get $a (local.get 0) (local.get $i))))
+          (local.set $i (i32.add (local.get $i) (i32.const 1)))
+          (br $next)))
+        (local.get $s))
+      (func (param (ref $a)) (result i32)
+        (local $i i32) (local $s i32) (local $n i32)
+        (local.set $n (array.len (local.get 0)))
+        (block $done (loop $next
+          (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+          (call $f)
+          (local.set $s (i32.add (local.get $s) (array.get $a (local.get 0) (local.get $i))))
+          (local.set $i (i32.add (local.get $i) (i32.const 1)))
+          (br $next)))
+        (local.get $s)))
+    )" };
+    for (auto const [codeIndex, offsets, boundChecks]: { std::tuple { 1U, 1, 2 }, std::tuple { 2U, 2, 3 } })
+    {
+        auto options = gcSelection(codeIndex);
+        options.optimization = isoline::compiler::x86_64::testing::Optimization::Passes;
+        auto const names = namesOf(*selectOf(bytesOf(Wat), options)->function);
+        INFO("function " << codeIndex << ": " << isoline::compiler::x86_64::testing::joined(names));
+        CHECK(std::ranges::count(names, std::string_view { "Shr64RI8" }) == offsets);
+        CHECK(std::ranges::count(names, std::string_view { "Cmp64RR" }) == boundChecks);
+    }
 }
 
 TEST_CASE("X86_64Gc.arrayCheckedOncePerBlock")

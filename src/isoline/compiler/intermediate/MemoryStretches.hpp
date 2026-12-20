@@ -45,8 +45,13 @@ enum class StretchBoundary : uint8_t
 /// Whether @p operation ends a stretch of @p boundary.
 [[nodiscard]] bool endsStretch(StretchBoundary boundary, Operation operation) noexcept;
 
-/// The entry stretch of every block of a function: a forward walk from the entry that changes each block's
-/// at most twice (unreached, one stretch, its own), so it visits each block at most three times.
+/// The entry stretch of every block of a function. Under MemoryMotion, a forward walk from the entry that
+/// changes each block's at most twice (unreached, one stretch, its own), so it visits each block at most
+/// three times; a block one stretch reaches first and another later takes its own, even where its edges then
+/// all arrive in one. Under Collection, rounds over reverse postorder until no exit changes, each block's
+/// entry the meet of its predecessors' exits: a block every edge reaches in one stretch is in it (P20b: what
+/// ShareHeapBases' heap bases need past merges no collection site reaches, and through loops); a block whose
+/// entry changed more often than there are blocks takes its own for good, which bounds the rounds.
 class MemoryStretches
 {
   public:
@@ -83,6 +88,12 @@ class MemoryStretches
                                        StretchBoundary boundary = StretchBoundary::MemoryMotion) noexcept;
 
   private:
+    /// Collection's entries: rounds over reverse postorder (the class's comment).
+    void collectionEntries(Function const& function,
+                           ControlFlowGraph const& graph,
+                           InterruptionPoll& poll,
+                           std::pmr::memory_resource& memory);
+
     std::pmr::vector<Stretch> _entries;
 };
 

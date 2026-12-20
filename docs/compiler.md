@@ -1061,6 +1061,29 @@ bytes that neither polls nor fails. Elsewhere it copies nothing (the bytes it pa
 granule, an observed store, whose code is lent no step, and an interrupt. Step counts are therefore the
 reference's. A reference array keeps the stub, which tells the barrier of each element (D4).
 
+**Heap bases across blocks and loops.** A `heapBase`, and every address derived from it, is good until a
+collection site (`CollectionSiteTable`: a call, an allocation, a throw, a stub that may suspend), never past one:
+the verifier holds every use to the stretch of collection sites its definition ran in
+(`HeapBaseAcrossSafepoint`, `DerivedAddressAcrossSafepoint`). A poll is no collection site (D5): its slow path
+may run the store's observer, which must not change the store (`IPollObserver`, checked), interrupts, or traps
+on a spent budget, and none of these collects or moves the heap. So the back edge's poll does not end a loop's
+stretch, and a loop free of collection sites keeps one heap base throughout. Translation loads one ahead of every
+loop of a function that reaches the heap; `ShareHeapBases`, a pass before dead code, replaces each `heapBase`
+that every path from the entry reaches through one `heapBase` and no collection site after it by that one (a
+forward must-availability over reverse postorder), and dead code removes the loads ahead of loops that kept
+their own. The selector then carries what it checked of the objects (offset, half-relative offset, reach,
+array length; arm64's object pointer too) from a block's immediate dominator into the block, keyed by the
+`heapBase` value and the object's: an array read in a loop whose length was read ahead of it is checked
+there once, and each iteration checks only its index against the length and its element's end against the
+bound. A loop with a call keeps its own `heapBase` after the call, as before. A collection never happens at a
+poll, so nothing needs reloading on the poll's slow path: the rule is the verifier's. What changed is
+translation's habit of loading the base again in every block, and the stretch numbering under
+`StretchBoundary::Collection` (`MemoryStretches`): rounds over reverse postorder until no exit changes, a block's
+entry the meet of its predecessors' exits, so that a block every edge reaches in one stretch is in it, where the
+forward walk memory motion still uses gives a block its own stretch once a second stretch reached it, even if its
+edges later agree. `ShareHeapBases` replaces a `heapBase` only within the stretch the one reaching it was loaded in,
+by that numbering, so every rewrite is one the verifier accepts.
+
 **Safepoints.** A collection starts only in the runtime: at the `AllocateObject` stub, a throw, a call (whose
 callee may collect) and the atomic wait that may suspend a fiber. Each records its exit frame first. `BulkArray`
 (`array.fill`, `array.copy`, `array.init_data`, `array.init_elem`) polls per granule and may trap but never

@@ -194,6 +194,24 @@ namespace
         return binary::opcodeInfo(opcode).proposal == Feature::GarbageCollection;
     }
 
+    /// Whether a function's code reaches the GC heap.
+    enum class HeapUse : uint8_t
+    {
+        None,    ///< No garbage-collection instruction.
+        Reaches, ///< Some garbage-collection instruction.
+    };
+
+    /// Whether @p body holds a garbage-collection instruction.
+    [[nodiscard]] HeapUse heapUseOf(std::span<binary::Instruction const> body) noexcept
+    {
+        return std::ranges::any_of(body,
+                                   [](binary::Instruction const& instruction) {
+                                       return isGarbageCollectionInstruction(instruction.opcode);
+                                   })
+                   ? HeapUse::Reaches
+                   : HeapUse::None;
+    }
+
     /// The access of a field or element stored as @p storage at @p offset.
     [[nodiscard]] FieldAccess fieldAccessOf(binary::StorageType const& storage, uint64_t offset) noexcept
     {
@@ -824,6 +842,9 @@ namespace
         std::array<std::optional<ValueId>, std::to_underlying(binary::AbstractHeapType::None) + 1> _nulls {};
         /// The GC heap's base in the current block, since its last safepoint (heapBase()).
         std::optional<ValueId> _heapBase;
+        /// Whether the function reaches the GC heap: then every loop has the heap's base loaded ahead of it
+        /// (openLoop()).
+        HeapUse _heapUse = heapUseOf(_body);
         /// Per struct type index, its fields' offsets, worked out once (fieldOf()).
         std::pmr::map<uint32_t, std::pmr::vector<uint32_t>> _fieldOffsets;
         std::span<binary::BranchHint const> _hints;
@@ -2469,6 +2490,11 @@ namespace
         // The jump's arguments, then the header's parameters in a run sized once to hold exactly them.
         if (auto reserved = reserve(2 * width, 2); !reserved)
             return reserved;
+        // The heap's base ahead of the loop, where the function reaches the heap: where no collection site
+        // lies in the loop, the loop's own heapBases become this one (ShareHeapBases), and with it the
+        // selector's checks of the arrays it reads; elsewhere dead code removes it.
+        if (_heapUse == HeapUse::Reaches)
+            std::ignore = heapBase();
         auto const header = createBlock();
         _builder.reserveParameters(header, width);
         _builder.jump(header, loopArguments(frame));
