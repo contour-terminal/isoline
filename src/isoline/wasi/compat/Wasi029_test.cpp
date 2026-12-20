@@ -2,14 +2,17 @@
 // D13's exception (P14a, the WASI 0.2.9 layer): exactly the interfaces wasip3 toolchains link, served from
 // the 0.3 host, its blocking calls suspending the guest's thread; and the context's standard streams they
 // share.
+#include <core/async/AsyncQueue.hpp>
 #include <core/async/Task.hpp>
 #include <core/net/NetError.hpp>
+#include <core/net/StandardStreams.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -233,4 +236,121 @@ TEST_CASE("Wasi029.exitIsTheContexts")
     CHECK(rig.call("exit-err").end == CallEnd::Failed);
     REQUIRE(rig.context().exitRequest().has_value());
     CHECK(rig.context().exitRequest()->code == 1);
+}
+
+namespace
+{
+
+/// Standard input whose every read fails.
+class FailingInput final: public core::net::IInputStream
+{
+  public:
+    [[nodiscard]] core::async::Task<std::expected<core::net::StreamRead, core::net::NetError>> read(
+        std::size_t /*maxBytes*/) override
+    {
+        co_return std::unexpected { core::net::makeNetError(core::net::NetErrorCode::SystemError, 5) };
+    }
+};
+
+/// Standard input whose reads wait until the test opens its gate, then give "x".
+class GatedInput final: public core::net::IInputStream
+{
+  public:
+    /// @param loop The loop the reads wait on.
+    explicit GatedInput(core::net::EventLoop& loop):
+        _gate { loop, core::async::AsyncQueueOptions { .capacity = 1 } }
+    {
+    }
+
+    [[nodiscard]] core::async::Task<std::expected<core::net::StreamRead, core::net::NetError>> read(
+        std::size_t /*maxBytes*/) override
+    {
+        std::ignore = co_await _gate.pop();
+        co_return core::net::StreamRead { .bytes = { std::byte { 'x' } }, .end = core::net::InputEnd::More };
+    }
+
+    /// Lets one read through.
+    void open() { std::ignore = _gate.push(uint8_t { 1 }); }
+
+  private:
+    core::async::AsyncQueue<uint8_t> _gate;
+};
+
+/// Runs @p fill on @p loop, setting @p done when it completes.
+[[nodiscard]] core::async::Task<void> filled(std::shared_ptr<StandardInputReader> reader, bool* done)
+{
+    co_await reader->fill();
+    *done = true;
+}
+
+} // namespace
+
+TEST_CASE("StandardInputReader.claimedInputFails")
+{
+    // A wasi:cli/stdin stream holds the input: the 0.2.9 reader fails rather than read under it.
+    auto fixture = WasiFixture { "hello" };
+    auto const state = std::make_shared<StandardInputState>(64);
+    REQUIRE(state->claim() == StdinClaim::Claimed);
+    auto const reader =
+        std::make_shared<StandardInputReader>(fixture.loop(), state, fixture.services().standardInput, 16);
+    auto done = false;
+    fixture.loop().spawn(filled(reader, &done));
+    std::ignore = fixture.loop().drain();
+    CHECK(done);
+    CHECK(reader->phase() == InputPhase::Failed);
+    REQUIRE(reader->failure().has_value());
+    CHECK(reader->failure()->code == core::net::NetErrorCode::BadHandle);
+}
+
+TEST_CASE("StandardInputReader.readFailureStands")
+{
+    auto fixture = WasiFixture {};
+    auto input = FailingInput {};
+    auto const reader = std::make_shared<StandardInputReader>(
+        fixture.loop(), std::make_shared<StandardInputState>(64), input, 16);
+    auto done = false;
+    fixture.loop().spawn(filled(reader, &done));
+    std::ignore = fixture.loop().drain();
+    CHECK(done);
+    CHECK(reader->isSettled());
+    CHECK(reader->phase() == InputPhase::Failed);
+    REQUIRE(reader->failure().has_value());
+    CHECK(reader->failure()->systemCode == 5);
+}
+
+TEST_CASE("StandardInputReader.secondFillWaitsForTheFirst")
+{
+    auto fixture = WasiFixture {};
+    auto input = GatedInput { fixture.loop() };
+    auto const reader = std::make_shared<StandardInputReader>(
+        fixture.loop(), std::make_shared<StandardInputState>(64), input, 16);
+    auto first = false;
+    auto second = false;
+    fixture.loop().spawn(filled(reader, &first));
+    fixture.loop().spawn(filled(reader, &second));
+    std::ignore = fixture.loop().drain();
+    // One read is in flight; the second fill waits for it rather than read again.
+    CHECK_FALSE(first);
+    CHECK_FALSE(second);
+    input.open();
+    std::ignore = fixture.loop().drain();
+    CHECK(first);
+    CHECK(second);
+    CHECK(reader->take(16).size() == 1);
+}
+
+TEST_CASE("OrderedOutput.roomWaitsForTheWriter")
+{
+    auto fixture = WasiFixture {};
+    auto const output = std::make_shared<OrderedOutput>(fixture.loop(), fixture.standardOutput(), 2);
+    std::ignore = output->enqueue(bytesOf("abc"));
+    CHECK_FALSE(output->hasRoom());
+    auto roomy = false;
+    fixture.loop().spawn([](std::shared_ptr<OrderedOutput> out, bool* done) -> core::async::Task<void> {
+        co_await out->room();
+        *done = true;
+    }(output, &roomy));
+    std::ignore = fixture.loop().drain();
+    CHECK(roomy);
+    CHECK(fixture.standardOutput().text() == "abc");
 }

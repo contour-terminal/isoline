@@ -4,11 +4,16 @@
 // over core-cpp's native streams on files of a temporary directory; the monotonic clock and the environment
 // over the fixture's doubles.
 #include <core/async/Task.hpp>
+#include <core/net/NetError.hpp>
+#include <core/net/StandardStreams.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <expected>
+#include <memory>
 #include <optional>
 #include <ranges>
 #include <string>
@@ -20,6 +25,8 @@
 
 #include <isoline/component/api/ComponentStore.hpp>
 #include <isoline/wasi/Grants.hpp>
+#include <isoline/wasi/StandardStreams.hpp>
+#include <isoline/wasi/WasiContext.hpp>
 #include <isoline/wasi/compat/HostIo.hpp>
 #include <isoline/wasi/compat/Wasi029.hpp>
 #include <isoline/wasi/testing/NativeStandardStreams.hpp>
@@ -271,4 +278,216 @@ TEST_CASE("Wasi029Layer.environmentIsTheContexts")
     CHECK(valueOf(layer.hosts.cli->initialCwd(made)) == std::optional<std::string> { "/w" });
     CHECK(valueOf(layer.hosts.cli->getEnvironment(made))
           == std::vector<std::tuple<std::string, std::string>> { { "A", "1" } });
+}
+
+namespace
+{
+
+/// stream-error's `last-operation-failed`.
+using LastOperationFailed = typed::Case<"last-operation-failed", typed::Own<io::error::IError>>;
+
+/// Whether @p result failed `last-operation-failed`.
+template <typename T>
+[[nodiscard]] bool isLastOperationFailed(compat::StreamResult<T> const& result)
+{
+    return !result.has_value() && std::holds_alternative<LastOperationFailed>(result.error());
+}
+
+/// Standard input whose every read fails.
+class FailingInput final: public core::net::IInputStream
+{
+  public:
+    [[nodiscard]] core::async::Task<std::expected<core::net::StreamRead, core::net::NetError>> read(
+        std::size_t /*maxBytes*/) override
+    {
+        co_return std::unexpected { core::net::makeNetError(core::net::NetErrorCode::SystemError, 5) };
+    }
+};
+
+/// The 0.2.9 streams of a layer, made over outputs and inputs of the test's own: each with a report of its
+/// own, so a failure is reported once per stream.
+struct OwnStreams
+{
+    explicit OwnStreams(Layer& over): layer { &over } {}
+
+    /// The shares of a new stream.
+    [[nodiscard]] compat::StreamShares shares() const
+    {
+        return compat::StreamShares { .types = &layer->types(),
+                                      .loop = &layer->fixture.loop(),
+                                      .limits = {} };
+    }
+
+    /// An output-stream over @p output.
+    [[nodiscard]] std::unique_ptr<compat::HostOutputStream> output(
+        std::shared_ptr<OrderedOutput> output) const
+    {
+        return std::make_unique<compat::HostOutputStream>(std::move(output), shares());
+    }
+
+    /// An input-stream over @p input, adopted by the store.
+    [[nodiscard]] typed::Own<io::streams::IInputStream> input(core::net::IInputStream& input) const
+    {
+        auto reader = std::make_shared<StandardInputReader>(
+            layer->fixture.loop(), std::make_shared<StandardInputState>(64), input, 64);
+        auto made = layer->call();
+        auto own = made.adopt<io::streams::IInputStream>(
+            layer->types().ioStreamsInputStream,
+            std::make_unique<compat::HostInputStream>(std::move(reader), shares()));
+        REQUIRE(own.has_value());
+        return std::move(*own);
+    }
+
+    /// The fixture's standard output, as an output of @p capacity bytes.
+    [[nodiscard]] std::shared_ptr<OrderedOutput> standardOutput(std::size_t capacity = 64) const
+    {
+        return std::make_shared<OrderedOutput>(
+            layer->fixture.loop(), layer->fixture.standardOutput(), capacity);
+    }
+
+    Layer* layer;
+};
+
+/// Drives @p task, which was started, to its end over the layer's loop, and REQUIREs its host result.
+template <typename T>
+[[nodiscard]] T finished(Layer& layer, core::async::Task<typed::HostResult<T>>& task)
+{
+    for ([[maybe_unused]] auto const round: std::views::iota(0, 10'000))
+    {
+        if (task.done())
+            break;
+        if (layer.fixture.loop().drain() == 0)
+            break;
+    }
+    REQUIRE(task.done());
+    auto result = task.result();
+    REQUIRE(result.has_value());
+    return std::move(*result);
+}
+
+/// A borrow that names no object of the store.
+template <typename R>
+[[nodiscard]] typed::Borrow<R> noObject()
+{
+    return typed::detail::HandleAccess::borrow<R>(isoline::component::canonical::ResourceValue {
+        .type = {}, .rep = 777, .ownership = isoline::component::canonical::Ownership::Borrow });
+}
+
+} // namespace
+
+TEST_CASE("Wasi029Layer.contractsTrap")
+{
+    // What wasi:io traps on: a blocking write past 4096 bytes, zeroes past the permit, a poll of nothing, and
+    // handles that name nothing.
+    auto layer = Layer {};
+    auto streams = OwnStreams { layer };
+    auto made = layer.call();
+    auto out = streams.output(streams.standardOutput(8));
+    CHECK_FALSE(
+        layer.drive(out->blockingWriteAndFlush(layer.call(), std::vector<uint8_t>(4097))).has_value());
+    CHECK_FALSE(layer.drive(out->blockingWriteZeroesAndFlush(layer.call(), 1 << 20)).has_value());
+    CHECK_FALSE(out->writeZeroes(made, 9).has_value());
+    CHECK_FALSE(out->splice(made, noObject<io::streams::IInputStream>(), 1).has_value());
+    CHECK_FALSE(
+        layer.drive(out->blockingSplice(layer.call(), noObject<io::streams::IInputStream>(), 1)).has_value());
+    CHECK_FALSE(layer.drive(layer.hosts.poll->poll(layer.call(), {})).has_value());
+    CHECK_FALSE(
+        layer.drive(layer.hosts.poll->poll(layer.call(), { noObject<io::poll::IPollable>() })).has_value());
+    CHECK(layer.fixture.standardOutput().text().empty());
+}
+
+TEST_CASE("Wasi029Layer.outputFailureReportedOncePerStream")
+{
+    // The output failed before any of these streams asked: each reports it once, as last-operation-failed,
+    // through whichever call comes first, and is closed from then on.
+    auto layer = Layer {};
+    auto streams = OwnStreams { layer };
+    auto made = layer.call();
+    auto const output = streams.standardOutput();
+    layer.fixture.standardOutput().failWith(
+        core::net::makeNetError(core::net::NetErrorCode::SystemError, 32));
+    std::ignore = output->enqueue({ std::byte { 1 } });
+    std::ignore = layer.fixture.loop().drain();
+    REQUIRE(output->failure().has_value());
+    auto input = FailingInput {};
+    auto const source = streams.input(input);
+
+    auto writer = streams.output(output);
+    CHECK(isLastOperationFailed(valueOf(writer->write(made, listOf("x")))));
+    CHECK(isClosed(valueOf(writer->checkWrite(made))));
+    CHECK(isClosed(layer.value(writer->blockingFlush(layer.call()))));
+    CHECK(isClosed(valueOf(writer->splice(made, source.borrow(), 1))));
+    CHECK(isClosed(layer.value(writer->blockingSplice(layer.call(), source.borrow(), 1))));
+
+    auto checker = streams.output(output);
+    CHECK(isLastOperationFailed(valueOf(checker->checkWrite(made))));
+
+    auto splicer = streams.output(output);
+    CHECK(isLastOperationFailed(layer.value(splicer->blockingSplice(layer.call(), source.borrow(), 1))));
+}
+
+TEST_CASE("Wasi029Layer.inputFailureReportedOnceThenClosed")
+{
+    // Standard input failed: the input-stream reports it once, closed after; a splice from it passes its
+    // stream-error on.
+    auto layer = Layer {};
+    auto streams = OwnStreams { layer };
+    auto made = layer.call();
+    auto input = FailingInput {};
+    auto const source = streams.input(input);
+    auto& in = layer.object<io::streams::IInputStream>(layer.types().ioStreamsInputStream, source);
+    CHECK(isLastOperationFailed(layer.value(in.blockingRead(layer.call(), 4))));
+    CHECK(isClosed(valueOf(in.read(made, 4))));
+    auto out = streams.output(streams.standardOutput());
+    CHECK(isClosed(valueOf(out->splice(made, source.borrow(), 4))));
+    CHECK(isClosed(layer.value(out->blockingSplice(layer.call(), source.borrow(), 4))));
+    CHECK(layer.fixture.standardOutput().text().empty());
+}
+
+TEST_CASE("Wasi029Layer.concurrentFlushesShareOneReport")
+{
+    // Two blocking flushes wait when the output fails: one reports the failure, the other finds it reported.
+    auto layer = Layer {};
+    auto streams = OwnStreams { layer };
+    auto out = streams.output(streams.standardOutput());
+    layer.fixture.standardOutput().failWith(
+        core::net::makeNetError(core::net::NetErrorCode::SystemError, 32));
+    auto first = out->blockingWriteAndFlush(layer.call(), listOf("a"));
+    auto second = out->blockingWriteAndFlush(layer.call(), listOf("b"));
+    first.handle().resume();
+    second.handle().resume();
+    auto const firstResult = finished(layer, first);
+    auto const secondResult = finished(layer, second);
+    CHECK(isLastOperationFailed(firstResult) != isLastOperationFailed(secondResult));
+    CHECK(isClosed(firstResult) != isClosed(secondResult));
+}
+
+TEST_CASE("Wasi029Layer.pollWaitsForTheFirstReady")
+{
+    auto layer = Layer {};
+    auto made = layer.call();
+    auto& clock = *layer.hosts.clock;
+    auto const soon = valueOf(clock.subscribeInstant(made, valueOf(clock.now(made)) + 1'000));
+    auto const later = valueOf(clock.subscribeInstant(made, valueOf(clock.now(made)) + 2'000));
+    auto polled = layer.hosts.poll->poll(layer.call(), { soon.borrow(), later.borrow() });
+    polled.handle().resume();
+    std::ignore = layer.fixture.loop().drain();
+    CHECK_FALSE(polled.done());
+    layer.fixture.clock().advance(std::chrono::microseconds { 1 });
+    CHECK(finished(layer, polled) == std::vector<uint32_t> { 0 });
+}
+
+TEST_CASE("Wasi029Layer.blockOnAFullOutputWaitsForRoom")
+{
+    auto layer = Layer {};
+    auto streams = OwnStreams { layer };
+    auto made = layer.call();
+    auto out = streams.output(streams.standardOutput(2));
+    std::ignore = succeeded(valueOf(out->write(made, listOf("ab"))));
+    auto const pollable = valueOf(out->subscribe(made));
+    auto& room = layer.object<io::poll::IPollable>(layer.types().ioPollPollable, pollable);
+    CHECK_FALSE(valueOf(room.ready(made)));
+    REQUIRE(layer.drive(room.block(layer.call())).has_value());
+    CHECK(valueOf(room.ready(made)));
+    CHECK(layer.fixture.standardOutput().text() == "ab");
 }
