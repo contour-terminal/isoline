@@ -20,12 +20,15 @@ target_sources(isoline_wasi
     PRIVATE
         CallRecorder.cpp
         NativeWasiServices.cpp
+        StandardStreams.cpp
         StoreThread.cpp
         WasiContext.cpp
         WasiHost.cpp
         cli/ErrorMapping.cpp
         cli/HostCli.cpp
         clocks/HostClocks.cpp
+        compat/HostIo.cpp
+        compat/Wasi029.cpp
         filesystem/ErrorMapping.cpp
         filesystem/HostDescriptor.cpp
         filesystem/HostDirectories.cpp
@@ -43,11 +46,14 @@ target_sources(isoline_wasi
             cli/ErrorMapping.hpp
             cli/HostCli.hpp
             clocks/HostClocks.hpp
+            compat/HostIo.hpp
+            compat/Wasi029.hpp
             filesystem/ErrorMapping.hpp
             filesystem/HostDescriptor.hpp
             policy/KeyDirectoryGuard.hpp
             random/HostRandom.hpp
             NativeWasiServices.hpp
+            StandardStreams.hpp
             StoreThread.hpp
             WasiContext.hpp
             WasiHost.hpp

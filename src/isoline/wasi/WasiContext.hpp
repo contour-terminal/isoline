@@ -22,6 +22,7 @@
 #include <isoline/component/api/ComponentStore.hpp>
 #include <isoline/meta/EnumRows.hpp>
 #include <isoline/wasi/Grants.hpp>
+#include <isoline/wasi/StandardStreams.hpp>
 #include <isoline/wasi/WasiLimits.hpp>
 #include <isoline/wasi/WasiServices.hpp>
 
@@ -158,6 +159,9 @@ class StandardInputState
     /// Takes at most @p maxBytes of the bytes kept, the oldest first.
     [[nodiscard]] std::vector<std::byte> takeRemainder(std::size_t maxBytes);
 
+    /// Whether bytes are kept.
+    [[nodiscard]] bool hasRemainder() const;
+
     /// Keeps @p bytes, read but not taken, before those kept already; past maxRemainder the newest are lost.
     void giveBack(std::vector<std::byte> bytes);
 
@@ -165,7 +169,7 @@ class StandardInputState
     [[nodiscard]] std::size_t maxRemainder() const noexcept { return _maxRemainder; }
 
   private:
-    std::mutex _mutex;
+    mutable std::mutex _mutex;
     std::size_t _maxRemainder;
     std::vector<std::byte> _remainder {};
     bool _isClaimed = false;
@@ -176,8 +180,10 @@ class WasiContext final: public component::api::IEmbedderState
 {
   public:
     /// Opens every granted directory once (rights from its DirectoryAccess), passes each opened descriptor to
-    /// @p guard and keeps exactly that descriptor; checks the size limits first; draws the insecure seed.
-    /// @param services The services; its file system opens the grants.
+    /// @p guard and keeps exactly that descriptor; checks the size limits first; draws the insecure seed;
+    /// makes the context's standard streams over the services'.
+    /// @param services The services; its file system opens the grants. Its loop and standard streams outlive
+    ///        the context.
     /// @param grants What the guest is granted.
     /// @param limits The caps.
     /// @param guard Decides on each opened preopen; none when null. Outlives the task.
@@ -209,6 +215,24 @@ class WasiContext final: public component::api::IEmbedderState
     /// The insecure seed, drawn when the context was made.
     [[nodiscard]] InsecureSeed insecureSeed() const noexcept { return _insecureSeed; }
 
+    /// Standard output, as every interface that writes it shares it (StandardStreams.hpp).
+    [[nodiscard]] std::shared_ptr<OrderedOutput> const& standardOutput() const noexcept
+    {
+        return _standardOutput;
+    }
+
+    /// Standard error, as every interface that writes it shares it.
+    [[nodiscard]] std::shared_ptr<OrderedOutput> const& standardError() const noexcept
+    {
+        return _standardError;
+    }
+
+    /// Standard input as WASI 0.2.9's input-streams read it, over standardInput()'s state.
+    [[nodiscard]] std::shared_ptr<StandardInputReader> const& standardInputReader() const noexcept
+    {
+        return _standardInputReader;
+    }
+
   private:
     /// Only create() makes a context.
     struct Made
@@ -217,17 +241,25 @@ class WasiContext final: public component::api::IEmbedderState
     };
 
   public:
-    /// The context of @p grants with its opened @p preopens; create() makes one.
+    /// The context of @p grants with its opened @p preopens, its standard streams over @p services'; create()
+    /// makes one.
     WasiContext(Made /*made*/,
+                WasiServices const& services,
                 Grants grants,
                 WasiLimits limits,
                 std::vector<Preopen> preopens,
-                InsecureSeed seed) noexcept:
+                InsecureSeed seed):
         _grants { std::move(grants) },
         _limits { limits },
         _preopens { std::move(preopens) },
         _insecureSeed { seed },
-        _standardInput { std::make_shared<StandardInputState>(limits.maxStdinRemainder) }
+        _standardInput { std::make_shared<StandardInputState>(limits.maxStdinRemainder) },
+        _standardOutput { std::make_shared<OrderedOutput>(
+            services.loop, services.standardOutput, limits.maxOutputBacklog) },
+        _standardError { std::make_shared<OrderedOutput>(
+            services.loop, services.standardError, limits.maxOutputBacklog) },
+        _standardInputReader { std::make_shared<StandardInputReader>(
+            services.loop, _standardInput, services.standardInput, limits.maxReadChunk) }
     {
     }
 
@@ -237,6 +269,9 @@ class WasiContext final: public component::api::IEmbedderState
     std::vector<Preopen> _preopens;
     InsecureSeed _insecureSeed;
     std::shared_ptr<StandardInputState> _standardInput;
+    std::shared_ptr<OrderedOutput> _standardOutput;
+    std::shared_ptr<OrderedOutput> _standardError;
+    std::shared_ptr<StandardInputReader> _standardInputReader;
     std::optional<ExitRequest> _exitRequest {};
 };
 

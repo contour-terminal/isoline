@@ -18,18 +18,19 @@ namespace
         return hostFailure(WasiHostFailure::HostEndRefused);
     }
 
-    /// The pump of the stream the guest passed (@p data) into @p output.
+    /// The pump of the stream the guest passed (@p data) into the context's @p output.
     [[nodiscard]] typed::HostResult<CliFuture> pumpOutput(
         typed::HostCall& call,
         core::net::EventLoop& loop,
         component::api::typed::PassedStream<uint8_t> const& data,
-        core::net::IOutputStream& output,
+        ContextOutput output,
         std::size_t maxChunk) noexcept
     {
         try
         {
-            auto future = pumpFromGuest<ErrorCode>(
-                call.context().store(), loop, data, std::make_shared<OutputStreamSink>(output), maxChunk);
+            auto sink = std::make_shared<OutputStreamSink>((call.state<WasiContext>().*output)());
+            auto future =
+                pumpFromGuest<ErrorCode>(call.context().store(), loop, data, std::move(sink), maxChunk);
             if (!future)
                 return std::unexpected { endRefused() };
             return std::move(*future);
@@ -40,25 +41,6 @@ namespace
         }
     }
 
-    /// A handle of @p Object as an own of @p type when @p presence says Present; none otherwise.
-    template <typename Interface, typename Object>
-    [[nodiscard]] typed::HostResult<std::optional<typed::Own<Interface>>> terminalOf(
-        typed::HostCall& call, component::api::HostResourceType const& type, Terminal presence) noexcept
-    {
-        if (presence == Terminal::Absent)
-            return std::optional<typed::Own<Interface>> {};
-        try
-        {
-            return call.adopt<Interface>(type, std::make_unique<Object>())
-                .transform([](typed::Own<Interface> own) {
-                    return std::optional<typed::Own<Interface>> { std::move(own) };
-                });
-        }
-        catch (std::bad_alloc const&)
-        {
-            return std::unexpected { hostFailure(WasiHostFailure::HostMemoryExhausted) };
-        }
-    }
 } // namespace
 
 StandardInputSource::StandardInputSource(std::shared_ptr<StandardInputState> state,
@@ -101,10 +83,12 @@ void StandardInputSource::unread(std::vector<std::byte> bytes) noexcept
 
 core::async::Task<std::expected<std::size_t, ErrorCode>> OutputStreamSink::write(std::vector<std::byte> bytes)
 {
-    auto written = co_await _output->write(std::move(bytes));
+    auto const output = _output;
+    auto const size = bytes.size();
+    auto written = co_await output->written(output->enqueue(std::move(bytes)));
     if (!written)
         co_return std::unexpected { cliErrorOf(written.error()) };
-    co_return *written;
+    co_return size;
 }
 
 core::async::Task<std::expected<void, ErrorCode>> OutputStreamSink::finish()
@@ -192,25 +176,25 @@ typed::HostResult<std::tuple<component::api::HostStream<uint8_t>, CliFuture>> Ho
 }
 
 HostStdout::HostStdout(WasiServices const& services, WasiLimits const& limits) noexcept:
-    _loop { &services.loop }, _output { &services.standardOutput }, _maxChunk { limits.maxReadChunk }
+    _loop { &services.loop }, _maxChunk { limits.maxReadChunk }
 {
 }
 
 typed::HostResult<CliFuture> HostStdout::writeViaStream(
     typed::HostCall& call, component::api::typed::PassedStream<uint8_t> data) noexcept
 {
-    return pumpOutput(call, *_loop, data, *_output, _maxChunk);
+    return pumpOutput(call, *_loop, data, &WasiContext::standardOutput, _maxChunk);
 }
 
 HostStderr::HostStderr(WasiServices const& services, WasiLimits const& limits) noexcept:
-    _loop { &services.loop }, _output { &services.standardError }, _maxChunk { limits.maxReadChunk }
+    _loop { &services.loop }, _maxChunk { limits.maxReadChunk }
 {
 }
 
 typed::HostResult<CliFuture> HostStderr::writeViaStream(
     typed::HostCall& call, component::api::typed::PassedStream<uint8_t> data) noexcept
 {
-    return pumpOutput(call, *_loop, data, *_output, _maxChunk);
+    return pumpOutput(call, *_loop, data, &WasiContext::standardError, _maxChunk);
 }
 
 HostTerminals::HostTerminals(WasiServices const& services, generated::ResourceTypes const& types) noexcept:

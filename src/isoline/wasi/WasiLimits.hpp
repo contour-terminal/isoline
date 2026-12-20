@@ -19,6 +19,9 @@ struct WasiLimits
         std::size_t { 1 } << 20U; ///< The environment's names and values together.
     uint32_t maxPreopens = 256;   ///< The directories granted.
     std::size_t maxStdinRemainder = std::size_t { 64 } * 1024; ///< Standard input read but not yet taken.
+    /// A standard output or error stream's bytes queued and not yet written: a WASI 0.2.9 output-stream's
+    /// check-write permits no more.
+    std::size_t maxOutputBacklog = std::size_t { 1 } << 20U;
 };
 
 } // namespace isoline::wasi

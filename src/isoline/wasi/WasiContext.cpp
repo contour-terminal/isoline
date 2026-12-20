@@ -82,7 +82,8 @@ core::async::Task<std::expected<std::unique_ptr<WasiContext>, WasiSetupError>> W
             .descriptor = std::move(descriptor), .guestPath = grant.guestPath, .access = grant.access });
     }
     auto const seed = drawSeed(services.insecureRandom);
-    co_return std::make_unique<WasiContext>(Made {}, std::move(grants), limits, std::move(preopens), seed);
+    co_return std::make_unique<WasiContext>(
+        Made {}, services, std::move(grants), limits, std::move(preopens), seed);
 }
 
 StdinClaim StandardInputState::claim() noexcept
@@ -107,6 +108,12 @@ std::vector<std::byte> StandardInputState::takeRemainder(std::size_t maxBytes)
         std::vector<std::byte>(_remainder.begin(), _remainder.begin() + static_cast<std::ptrdiff_t>(count));
     _remainder.erase(_remainder.begin(), _remainder.begin() + static_cast<std::ptrdiff_t>(count));
     return taken;
+}
+
+bool StandardInputState::hasRemainder() const
+{
+    auto const lock = std::scoped_lock { _mutex };
+    return !_remainder.empty();
 }
 
 void StandardInputState::giveBack(std::vector<std::byte> bytes)

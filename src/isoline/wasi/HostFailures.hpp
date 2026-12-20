@@ -16,6 +16,9 @@ enum class WasiHostFailure : uint8_t
     HostMemoryExhausted = 0xC1, ///< The host had no memory for the call's result.
     ExitRequested = 0xC2,  ///< The guest asked to exit (wasi:cli/exit): WasiContext::exitRequest() holds how.
     HostEndRefused = 0xC3, ///< The store refused a stream or a future the host made for the guest.
+    /// The guest broke a WASI 0.2.9 wasi:io precondition that traps: a write past check-write's permit, a
+    /// blocking write of more than 4096 bytes, a poll of no pollable.
+    IoContractBroken = 0xC4,
 };
 
 /// The failure of a call for @p code.

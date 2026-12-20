@@ -126,10 +126,11 @@ TEST_CASE("Pump.guestDropsStream")
     auto rig = GuestRig { fixture, CliGuest, Grants {}, limits };
     run(rig, "stdin-open");
     CHECK(countOf(valueOf(rig.call("stdin-read", { 100 }))) == 100);
-    // The source holds a share of standard input's state, and the claim on it.
-    CHECK(rig.context().standardInput().use_count() == 2);
+    // The source holds a share of standard input's state, and the claim on it; the context's WASI 0.2.9
+    // reader holds one for good.
+    CHECK(rig.context().standardInput().use_count() == 3);
     run(rig, "stdin-drop");
-    CHECK(rig.context().standardInput().use_count() == 1);
+    CHECK(rig.context().standardInput().use_count() == 2);
     CHECK(valueOf(rig.call("stdin-future")) == FutureOk);
     // The claim went with it: a new stream reads on, the 924 bytes the guest left first.
     run(rig, "stdin-open");

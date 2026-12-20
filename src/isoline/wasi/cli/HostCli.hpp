@@ -9,12 +9,15 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <new>
 #include <optional>
 #include <string>
 #include <tuple>
 #include <vector>
 
+#include <isoline/wasi/HostFailures.hpp>
 #include <isoline/wasi/Pump.hpp>
+#include <isoline/wasi/StandardStreams.hpp>
 #include <isoline/wasi/WasiContext.hpp>
 #include <isoline/wasi/WasiLimits.hpp>
 #include <isoline/wasi/WasiServices.hpp>
@@ -61,19 +64,23 @@ class StandardInputSource final: public IByteSource<ErrorCode>
     core::net::IInputStream* _input;
 };
 
-/// A standard output stream as a pump's sink: each chunk written through.
+/// A context's standard output or error as a pump's sink: each chunk queued behind every byte the context's
+/// other writers queued (WASI 0.2.9's output-streams among them), and written through before the write
+/// completes.
 class OutputStreamSink final: public IByteSink<ErrorCode>
 {
   public:
-    /// @param output The stream; outlives the sink.
-    explicit OutputStreamSink(core::net::IOutputStream& output) noexcept: _output { &output } {}
+    /// @param output The context's stream; the sink holds a share.
+    explicit OutputStreamSink(std::shared_ptr<OrderedOutput> output) noexcept: _output { std::move(output) }
+    {
+    }
 
     [[nodiscard]] core::async::Task<std::expected<std::size_t, ErrorCode>> write(
         std::vector<std::byte> bytes) override;
     [[nodiscard]] core::async::Task<std::expected<void, ErrorCode>> finish() override;
 
   private:
-    core::net::IOutputStream* _output;
+    std::shared_ptr<OrderedOutput> _output;
 };
 
 /// wasi:cli/environment: what the context's grants hold.
@@ -116,11 +123,14 @@ class HostStdin final: public generated::cli::stdinInterface::IHost
     std::size_t _maxChunk;
 };
 
-/// wasi:cli/stdout.
+/// The context's stream a standard output interface writes: WasiContext::standardOutput() or standardError().
+using ContextOutput = std::shared_ptr<OrderedOutput> const& (WasiContext::*) () const noexcept;
+
+/// wasi:cli/stdout: pumps into the context's standard output.
 class HostStdout final: public generated::cli::stdoutInterface::IHost
 {
   public:
-    /// @param services The services (their loop and standard output), which outlive the host.
+    /// @param services The services (their loop), which outlive the host.
     /// @param limits The caps.
     HostStdout(WasiServices const& services, WasiLimits const& limits) noexcept;
 
@@ -129,15 +139,14 @@ class HostStdout final: public generated::cli::stdoutInterface::IHost
 
   private:
     core::net::EventLoop* _loop;
-    core::net::IOutputStream* _output;
     std::size_t _maxChunk;
 };
 
-/// wasi:cli/stderr.
+/// wasi:cli/stderr: pumps into the context's standard error.
 class HostStderr final: public generated::cli::stderrInterface::IHost
 {
   public:
-    /// @param services The services (their loop and standard error), which outlive the host.
+    /// @param services The services (their loop), which outlive the host.
     /// @param limits The caps.
     HostStderr(WasiServices const& services, WasiLimits const& limits) noexcept;
 
@@ -146,9 +155,29 @@ class HostStderr final: public generated::cli::stderrInterface::IHost
 
   private:
     core::net::EventLoop* _loop;
-    core::net::IOutputStream* _output;
     std::size_t _maxChunk;
 };
+
+/// A handle of @p Object as an own of @p type when @p presence says Present; none otherwise: what a
+/// get-terminal-* function returns, of WASI 0.3.2's terminal types or 0.2.9's.
+template <typename Interface, typename Object>
+[[nodiscard]] typed::HostResult<std::optional<typed::Own<Interface>>> terminalOf(
+    typed::HostCall& call, component::api::HostResourceType const& type, Terminal presence) noexcept
+{
+    if (presence == Terminal::Absent)
+        return std::optional<typed::Own<Interface>> {};
+    try
+    {
+        return call.adopt<Interface>(type, std::make_unique<Object>())
+            .transform([](typed::Own<Interface> own) {
+                return std::optional<typed::Own<Interface>> { std::move(own) };
+            });
+    }
+    catch (std::bad_alloc const&)
+    {
+        return std::unexpected { hostFailure(WasiHostFailure::HostMemoryExhausted) };
+    }
+}
 
 /// A terminal-input handle: it carries nothing but its existence.
 class TerminalInput final: public generated::cli::terminalInput::ITerminalInput

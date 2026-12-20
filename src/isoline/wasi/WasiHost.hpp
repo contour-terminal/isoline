@@ -23,10 +23,9 @@ class WasiHost
     WasiHost(WasiServices services, WasiLimits limits);
 
     /// Defines every interface of the union world this build implements on @p linker (P14a: wasi:random,
-    /// wasi:clocks, wasi:cli and
-    /// wasi:filesystem; never wasi:sockets or wasi:http, whose imports stay unsatisfied,
-    /// D13). Every definition reaches the host's implementations through shares, so @p linker may outlive the
-    /// host.
+    /// wasi:clocks, wasi:cli and wasi:filesystem, and the WASI 0.2.9 interfaces of D13's exception,
+    /// compat::wasi029Rows(); never wasi:sockets or wasi:http, whose imports stay unsatisfied, D13). Every
+    /// definition reaches the host's implementations through shares, so @p linker may outlive the host.
     /// @return Nothing; or the linker's refusal (a name defined twice).
     [[nodiscard]] std::expected<void, component::api::LinkerError> define(
         component::api::Linker& linker) const;
