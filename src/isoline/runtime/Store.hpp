@@ -905,6 +905,13 @@ class Store
     /// interned.
     [[nodiscard]] GcHeapView const& gcHeapView() const noexcept { return _gcHeapView; }
 
+    /// gcHeapView(), lent to generated code (a compiled executor's binding): from this call on, every publish
+    /// opens an inline-allocation window past the bump pointer (GcHeapView::limit), zeroed ahead. A store no
+    /// generated code reads keeps its limit at the bump pointer and zeroes nothing ahead, so interpreters
+    /// allocate as they did before inline allocation existed.
+    /// @return The view, at its stable address.
+    [[nodiscard]] GcHeapView const& lendHeapViewToGeneratedCode() noexcept;
+
     /// Every interned type's display entry, by TypeId (D11): what GcHeapView::displays points at. Moved by
     /// every intern.
     [[nodiscard]] std::span<DisplayEntry const> displayEntries() const noexcept { return _displayEntries; }
@@ -1532,9 +1539,18 @@ class Store
         Moved, ///< A new region, or a new half: nothing past the bump pointer is known zero.
     };
 
+    /// Whether generated code reads the store's heap view (lendHeapViewToGeneratedCode()): only then does a
+    /// publish open, and zero, an inline-allocation window.
+    enum class InlineAllocation : uint8_t
+    {
+        Closed, ///< No generated code reads the view: its limit is the bump pointer.
+        Open,   ///< Generated code may allocate inline up to the view's limit.
+    };
+
     /// Writes the heap's and the displays' state into _gcHeapView, after anything that changed either: its
     /// limit the most inline allocation may reach (GcHeapView::limit), the bytes up to it zeroed first; the
-    /// bump pointer where the heap may not allocate inline (a stress collector's, a collection in progress).
+    /// bump pointer where the heap may not allocate inline (no generated code reads the view, a stress
+    /// collector's, a collection in progress).
     /// @param region Whether the heap's active region moved since the last publish.
     void publishHeapView(HeapRegion region) noexcept;
 
@@ -1666,6 +1682,8 @@ class Store
     GcHeapView _gcHeapView {}; ///< What generated code reads the heap through (gcHeapView()).
     /// The offset up to which the active half past its bump pointer is zero (publishHeapView()).
     uint64_t _zeroedEnd = 0;
+    /// Whether publishHeapView() opens an inline window (lendHeapViewToGeneratedCode()).
+    InlineAllocation _inlineAllocation = InlineAllocation::Closed;
     uint64_t _inlineAllocatedBytes = 0; ///< inlineAllocatedBytes().
 };
 

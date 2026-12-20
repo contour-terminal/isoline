@@ -1191,7 +1191,8 @@ void Store::publishHeapView(HeapRegion region) noexcept
     // anything but its own charge (D5): never under a collector that collects at every safepoint, nor while
     // a collection is in progress, and never past the bytes the trigger has left.
     auto limit = bump;
-    if (_heap.phase() == garbagecollection::HeapPhase::Allocating && !_collector->isPaused()
+    if (_inlineAllocation == InlineAllocation::Open
+        && _heap.phase() == garbagecollection::HeapPhase::Allocating && !_collector->isPaused()
         && _collector->traits().schedule == garbagecollection::CollectionSchedule::Trigger)
     {
         auto const room = std::min({ uint64_t { start } + _heap.bound() - bump,
@@ -1205,6 +1206,17 @@ void Store::publishHeapView(HeapRegion region) noexcept
         _zeroedEnd = limit;
     }
     _gcHeapView.limit = limit;
+}
+
+GcHeapView const& Store::lendHeapViewToGeneratedCode() noexcept
+{
+    if (_inlineAllocation == InlineAllocation::Closed)
+    {
+        _inlineAllocation = InlineAllocation::Open;
+        // Nothing allocated inline yet, so nothing to adopt: the window opens past the heap's bump pointer.
+        publishHeapView(HeapRegion::Kept);
+    }
+    return _gcHeapView;
 }
 
 void Store::adoptInlineAllocations() noexcept

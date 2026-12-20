@@ -146,7 +146,7 @@ CompiledExecutor::StoreBinding::StoreBinding(runtime::Store& store, CompiledExec
                                .fillBytes = runtime::hostUnsharedFillEntry(),
                                .sharedFillBytes = runtime::hostSharedFillEntry(),
                                .typedHostFrame = { .abrupt = &record.abrupt, .runContext = &runTypedContext },
-                               .gcHeap = &store.gcHeapView() }) },
+                               .gcHeap = &store.lendHeapViewToGeneratedCode() }) },
     stack { *executor._stackBounds }
 {
     coverHostScratch(*state, record);

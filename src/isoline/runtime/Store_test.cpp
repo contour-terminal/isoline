@@ -35,6 +35,7 @@
 #include <isoline/platform/testing/RecordingVirtualMemory.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/DispatchRows.hpp>
+#include <isoline/runtime/GcHeapView.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -2865,6 +2866,29 @@ TEST_CASE("Store.allocationWritesHeaderAndFields")
         AllocatingStore::ArrayType, 1, { .fill = isoline::runtime::ArrayFill::Bytes, .bytes = data }, {});
     REQUIRE(copied.has_value());
     CHECK(objectBits<uint8_t>(store, *copied, isoline::garbagecollection::ArrayHeaderBytes) == 1);
+}
+
+TEST_CASE("Store.inlineWindowOpensOnlyForGeneratedCode")
+{
+    // A store no generated code reads keeps the view's limit at the bump pointer, zeroing nothing ahead: the
+    // interpreters allocate as they did before inline allocation. Lending the view opens the window.
+    auto allocating = AllocatingStore {};
+    auto& store = allocating.store;
+    auto fields = std::vector<isoline::runtime::Value> {
+        I32 { 1 },
+        isoline::runtime::I64 { 2 },
+        Ref { .heap = { .kind = isoline::binary::AbstractHeapType::None } }
+    };
+    REQUIRE(store.allocateStruct(AllocatingStore::StructType, fields).has_value());
+    CHECK(store.gcHeapView().limit == store.gcHeapView().bump);
+
+    auto const& lent = store.lendHeapViewToGeneratedCode();
+    CHECK(&lent == &store.gcHeapView());
+    CHECK(lent.limit > lent.bump);
+    CHECK(lent.limit - lent.bump <= isoline::runtime::InlineAllocationWindowBytes);
+    // Every publish after keeps it open.
+    REQUIRE(store.allocateStruct(AllocatingStore::StructType, fields).has_value());
+    CHECK(lent.limit > lent.bump);
 }
 
 TEST_CASE("Store.allocationChargesStepsPerSixtyFourBytes")
