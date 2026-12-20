@@ -1495,7 +1495,7 @@ set(isolineContractRows
     "Contract.Heap.regionAligned|!region \\|\\| std::bit_cast<uintptr_t>\\(region->data\\(\\)\\) % ObjectAlignment == 0"
     "Contract.Roots.referenceWordHasNoTypeIndex|reference\\.heap\\.typeIndex == 0"
     "Contract.Roots.visitedCellHoldsAReference|reference\\.kind <= runtime::LastRefKind"
-    "Contract.Roots.listOutlivesItsRegistrations|_first == nullptr"
+    "Contract.Roots.listOutlivesItsRegistrations|_lead == nullptr && _first == nullptr"
     "Contract.Heap.fromSpaceOnlyInACollection|_phase == HeapPhase::Collecting"
     "Contract.CopyingCollector.collectOnlyWhenIdle|_phase == CollectionPhase::Idle"
     "Contract.CopyingCollector.resumeBeforeTheMutator|context\\.heap\\.get\\(\\)\\.usedBytes\\(\\) == _pausedUsedBytes"
