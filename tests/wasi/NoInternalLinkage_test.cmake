@@ -34,8 +34,9 @@ if(NOT NM STREQUAL "")
         foreach(symbol IN LISTS symbols)
             if(symbol MATCHES "^[0-9a-fA-F ]* ([tdbr]) (.*)$")
                 set(name "${CMAKE_MATCH_2}")
-                # What the sanitizers, coverage and the compiler's own bookkeeping add to any object.
-                if(name MATCHES "^(asan\\.|__asan|__ubsan|__sancov|__llvm|__profc|__profd|__covrec|\\.L|\\$)")
+                # What the sanitizers, coverage and the compiler's own bookkeeping add to any object; Mach-O prefixes
+                # each name with an underscore and labels a section's start ltmp<N>.
+                if(name MATCHES "^_?(asan\\.|__asan|__ubsan|__sancov|__llvm|__profc|__profd|__covrec|\\.L|\\$)" OR name MATCHES "^ltmp[0-9]+$")
                     continue()
                 endif()
                 string(APPEND findings "  ${object}: ${symbol}\n")
