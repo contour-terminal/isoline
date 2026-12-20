@@ -915,55 +915,75 @@ TEST_CASE("Arm64Memory.aBoundedIndexEndsWithOneWAdd")
 
 TEST_CASE("Arm64Memory.withinTheMinimumTheIndexIsClamped")
 {
-    // A 32-bit memory's check of offset 0 whose size its declared minimum holds clamps the index, not the
-    // pointer (intermediate::MemoryClamp::Index): the index zero-extended by a W move; base + it beside
-    // `cmp limit, index` (limit = bound − size, one sub for the block's checks of one bound and size); b.lo
-    // to the trap; `csel pointer, base, hs`, so that a misspeculated access reads the memory's first bytes;
-    // the access at [pointer], bias 0. No extended-register operation is on the access's path. A check of an
-    // offset keeps the pointer clamp, and a selection that knows no minimum keeps it for every check.
+    // A 32-bit memory's check of offset 0 whose size its declared minimum holds clamps the index, not the end
+    // (intermediate::MemoryClamp::Index): the index zero-extended by a W move; `cmp limit, index` (limit =
+    // bound − size, one sub for the block's checks of one bound and size); b.lo to the trap; then, for a
+    // load, which addresses [base, index] itself, `csel wIndex, wIndex, wzr, hs` and the load at [base, that,
+    // uxtw]; for a store, base + index beside the compare and `csel pointer, base, hs`, the store at
+    // [pointer], bias 0. Either reads the memory's first bytes under misspeculation, and no extended-register
+    // operation is on an access's path but the load's own offset. A check of an offset keeps the pointer
+    // clamp, and a selection that knows no minimum keeps it for every check.
     constexpr auto Wat = std::string_view {
         R"((module (memory 1)
-  (func (param i32 i32) (result i64)
+  (func (param i32 i32 i32) (result i64)
+    (i64.store (local.get 2) (i64.const 7))
     (i64.add (i64.add (i64.load (local.get 0)) (i64.load (local.get 1))) (i64.load offset=16 (local.get 0))))))"
     };
     auto const declared =
         selectionOf(Wat, SelectionOptions { .minimums = arm64::testing::MemoryMinimums::Declared });
     auto const names = namesOf(*declared.selected->function);
     INFO(joined(names));
-    auto const sequence =
-        std::vector<std::string_view> { "OrrW", "AddX", "SubsX", "TrapIf", "CselX", "LdurX" };
     auto const& instructions = declared.instructions;
-    auto clamped = std::size_t { 0 };
-    for (auto found = std::ranges::search(names, sequence); !found.empty();
-         found = std::ranges::search(std::ranges::subrange(found.end(), names.end()), sequence))
-    {
-        ++clamped;
-        auto const at = static_cast<std::size_t>(std::ranges::distance(names.begin(), found.begin()));
+    auto const matches = [&](std::vector<std::string_view> const& sequence, auto const& check) {
+        auto count = std::size_t { 0 };
+        for (auto found = std::ranges::search(names, sequence); !found.empty();
+             found = std::ranges::search(std::ranges::subrange(found.end(), names.end()), sequence))
+        {
+            ++count;
+            check(static_cast<std::size_t>(std::ranges::distance(names.begin(), found.begin())));
+        }
+        return count;
+    };
+    auto const loads = matches({ "OrrW", "SubsX", "TrapIf", "CselW", "LdrXRegister" }, [&](std::size_t at) {
         auto const& widened = instructions[at];
-        auto const& pointer = instructions[at + 1];
-        auto const& compare = instructions[at + 2];
-        auto const& trap = instructions[at + 3];
-        auto const& clamp = instructions[at + 4];
-        auto const& load = instructions[at + 5];
-        CHECK(registerAt(pointer, 2) == registerAt(widened, 0));
+        auto const& compare = instructions[at + 1];
+        auto const& trap = instructions[at + 2];
+        auto const& clamp = instructions[at + 3];
+        auto const& load = instructions[at + 4];
         CHECK(isZero(registerAt(compare, 0)));
         CHECK(registerAt(compare, 2) == registerAt(widened, 0));
         CHECK(immediateAt(trap, 0) == std::to_underlying(ConditionCode::CarryClear));
+        CHECK(registerAt(clamp, 1) == registerAt(widened, 0));
+        CHECK(isZero(registerAt(clamp, 2)));
+        CHECK(immediateAt(clamp, 3) == std::to_underlying(ConditionCode::CarrySet));
+        CHECK(memoryOf(load).index == registerAt(clamp, 0));
+        CHECK(memoryOf(load).extension == isoline::compiler::machine::IndexExtension::ZeroExtend32);
+        CHECK(memoryOf(load).displacement == 0);
+    });
+    CHECK(loads == 2);
+    auto const stores = matches({ "OrrW", "AddX", "SubsX", "TrapIf", "CselX", "SturX" }, [&](std::size_t at) {
+        auto const& widened = instructions[at];
+        auto const& pointer = instructions[at + 1];
+        auto const& compare = instructions[at + 2];
+        auto const& clamp = instructions[at + 4];
+        auto const& store = instructions[at + 5];
+        CHECK(registerAt(pointer, 2) == registerAt(widened, 0));
+        CHECK(registerAt(compare, 2) == registerAt(widened, 0));
         CHECK(registerAt(clamp, 1) == registerAt(pointer, 0));
         CHECK(registerAt(clamp, 2) == registerAt(pointer, 1)); // the base
         CHECK(immediateAt(clamp, 3) == std::to_underlying(ConditionCode::CarrySet));
-        CHECK(memoryOf(load).base == registerAt(clamp, 0));
-        CHECK(memoryOf(load).displacement == 0);
-    }
-    CHECK(clamped == 2);
+        CHECK(memoryOf(store).base == registerAt(clamp, 0));
+        CHECK(memoryOf(store).displacement == 0);
+    });
+    CHECK(stores == 1);
     CHECK(std::ranges::count(names, std::string_view { "SubImmediateX" }) == 1); // one limit, bound − 8
-    CHECK(std::ranges::count(names, std::string_view { "CselX" }) == 3); // offset 16 clamps its pointer
+    CHECK(std::ranges::count(names, std::string_view { "CselX" }) == 2); // the store's, and offset 16's
     auto const unknown = selectionOf(Wat);
     auto const unknownNames = namesOf(*unknown.selected->function);
     INFO(joined(unknownNames));
     CHECK(std::ranges::count(unknownNames, std::string_view { "SubImmediateX" }) == 0);
-    CHECK(std::ranges::count(unknownNames, std::string_view { "CselX" }) == 3);
-    CHECK(std::ranges::search(unknownNames, sequence).empty());
+    CHECK(std::ranges::count(unknownNames, std::string_view { "CselX" }) == 4);
+    CHECK(std::ranges::count(unknownNames, std::string_view { "CselW" }) == 0);
 }
 
 TEST_CASE("Arm64Memory.theIndexClampNeedsTheSpanWithinTheMinimum")
@@ -999,9 +1019,16 @@ TEST_CASE("Arm64Memory.anIndexClampedCheckHoldsOnEveryEdgeRow")
 {
     // checkMemory32's index-clamped form (indexClampsOf()) on every edge row of offset 0 whose size the
     // bound holds (as a declared minimum does): it traps exactly where the row does, and a trapped check's
-    // pointer is the base, a fitting one's base + the index's low 32 bits, whatever its high bits hold.
+    // pointer is the base, a fitting one's base + the index's low 32 bits, whatever its high bits hold. Where
+    // its access folds the address (under SpectreGuard::Enabled alone), its result is the index clamped
+    // instead: 0 where it trapped, the low 32 bits where it fits, which the access adds to the base.
     constexpr auto Base = uint64_t { 0x10'0000 };
     constexpr auto Ones32 = uint64_t { std::numeric_limits<uint32_t>::max() };
+    struct Form
+    {
+        SpectreGuard spectre;
+        arm64::AddressUse address;
+    };
     auto rows = 0;
     for (auto const& edge: isoline::compiler::intermediate::testing::MemoryGuardEdges)
     {
@@ -1009,8 +1036,13 @@ TEST_CASE("Arm64Memory.anIndexClampedCheckHoldsOnEveryEdgeRow")
             continue;
         ++rows;
         INFO("index " << edge.index << " size " << edge.size << " bound " << edge.bound);
-        for (auto const spectre: { SpectreGuard::Enabled, SpectreGuard::Disabled })
+        for (auto const form:
+             std::to_array<Form>({ { SpectreGuard::Enabled, arm64::AddressUse::Formed },
+                                   { SpectreGuard::Disabled, arm64::AddressUse::Formed },
+                                   { SpectreGuard::Enabled, arm64::AddressUse::FoldedIntoUser } }))
         {
+            auto const folded = form.address == arm64::AddressUse::FoldedIntoUser;
+            INFO("folded " << folded);
             auto scratch = Scratch {};
             auto const create = [&] {
                 return scratch.writer.create(isoline::compiler::machine::RegisterClass::General);
@@ -1026,7 +1058,8 @@ TEST_CASE("Arm64Memory.anIndexClampedCheckHoldsOnEveryEdgeRow")
                                      .bound = bound,
                                      .offset = 0,
                                      .size = edge.size,
-                                     .spectre = spectre,
+                                     .spectre = form.spectre,
+                                     .address = form.address,
                                      .clamp = isoline::compiler::intermediate::MemoryClamp::Index,
                                      .limit = limit });
             REQUIRE(pointer.has_value());
@@ -1037,16 +1070,17 @@ TEST_CASE("Arm64Memory.anIndexClampedCheckHoldsOnEveryEdgeRow")
                                                { std::to_underlying(bound), edge.bound },
                                                { std::to_underlying(limit), edge.bound - edge.size } });
             CHECK(evaluation.misunderstood == 0);
+            auto const start = folded ? uint64_t { 0 } : Base;
             if (edge.outcome == EdgeOutcome::Traps)
             {
                 CHECK(evaluation.trap == TrapCode::OutOfBoundsMemoryAccess);
-                if (spectre == SpectreGuard::Enabled)
-                    CHECK(evaluation.valueOf(*pointer) == Base);
+                if (form.spectre == SpectreGuard::Enabled)
+                    CHECK(evaluation.valueOf(*pointer) == start);
             }
             else
             {
                 CHECK_FALSE(evaluation.trap.has_value());
-                CHECK(evaluation.valueOf(*pointer) == Base + edge.fits);
+                CHECK(evaluation.valueOf(*pointer) == start + edge.fits);
             }
         }
     }

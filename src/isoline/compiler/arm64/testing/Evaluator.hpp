@@ -265,6 +265,10 @@ class Evaluator
             case Mnemonic::CselX:
                 write(operands[0], holds(operands[3]) ? valueOf(operands[1]) : valueOf(operands[2]));
                 return;
+            case Mnemonic::CselW:
+                write(operands[0],
+                      (holds(operands[3]) ? valueOf(operands[1]) : valueOf(operands[2])) & 0xFFFF'FFFFU);
+                return;
             case Mnemonic::CsinvX:
                 write(operands[0], holds(operands[3]) ? valueOf(operands[1]) : ~valueOf(operands[2]));
                 return;

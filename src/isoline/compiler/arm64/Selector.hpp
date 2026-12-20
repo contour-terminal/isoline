@@ -74,8 +74,10 @@ enum class Pattern : uint8_t
     /// The function's entry: the FunctionEntry poll first in the entry block, or the frame's charge first or
     /// right after it, which the prologue runs (Pseudo::Entry).
     FunctionEntry,
-    /// A load's or store's address a checkMemory of offset 0 and one use, in the block, leaves to it under
-    /// SpectreGuard::Disabled: [base, index], uxtw for a 32-bit memory.
+    /// A load's or store's address a checkMemory of offset 0 and one use, in the block, leaves to it:
+    /// [base, index], uxtw for a 32-bit memory, under SpectreGuard::Disabled; and a load's (Load, LoadVector)
+    /// under SpectreGuard::Enabled too where the check clamps the index (MemoryClamp::Index): [base, the
+    /// clamped index, uxtw]. A loadVector of no register-offset form (a splat's ld1r) leaves none.
     RegisterOffsetAccess,
     /// A load's or store's address a guard-page guard (checkMemoryIndex, clampAddress, unguardedAddress)
     /// gives it: register-offset, unscaled or scaled by its offset.

@@ -822,6 +822,8 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/arm64/Selector.cpp`: `SelectFormTable`, indexed by the IR Type of a select's result; its rows name the csel, fcsel or bsl only the selector emits
 - `compiler/arm64/Selector.cpp`: `ShiftedRegisterRootTable`, keyed by Operation, the roots a shifted-register operand folds into; read by the selector's RhsShiftedRegister match alone
 - `compiler/arm64/Selector.cpp`: `SplatOperandTable`, keyed by Operation, the products a splat folds into as fmul by lane 0; read by the selector's SplatOperand match alone
+- `compiler/arm64/Selector.cpp`: `RegisterOffsetClampedAccesses`, keyed by Operation, a subset: the loads an index-clamped check leaves its address to; read by the selector's RegisterOffsetAccess match alone
+- `compiler/arm64/Selector.cpp`: `VectorLoadForms`, indexed by VectorLoad; its rows name the loads and widenings only the selector's loadVector emits
 - `compiler/arm64/Selector.hpp`: `ranges`, the working copy of a constexpr grouping that becomes rowsByOperation()'s result
 - `compiler/arm64/Target.cpp`: `RegisterCopies`, a set of Mnemonic, not indexed by it: the forms only Arm64Target::copiesRegister() reads
 - `execution/RuntimeStubs.cpp`: `addresses`, indexed by RuntimeStub; the stubs' entry addresses, which only a run-time initializer can take

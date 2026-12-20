@@ -11,8 +11,8 @@
 // - Pattern: what it asks of the operands (Pattern): Any, RhsArithmeticImmediate, RhsLogicalImmediate,
 //   RhsShiftImmediate, RhsNonZeroConstant, RhsShiftedRegister, MultiplyAccumulate, BitTestIntoBranch,
 //   ZeroTestIntoBranch, CompareIntoBranch, FloatCompareIntoBranch, CompareIntoSelect, FunctionEntry (the
-//   entry's poll or charge, which the prologue runs before the frame), RegisterOffsetAccess (an unclamped
-//   access at offset 0), GuardPageAccess (an access of a guard-page address), ShuffleOfShuffle (a shuffle of
+//   entry's poll or charge, which the prologue runs before the frame), RegisterOffsetAccess (an access at
+//   offset 0, unclamped, or a load's whose check clamps the index), GuardPageAccess (an access of a guard-page address), ShuffleOfShuffle (a shuffle of
 //   a single-use shuffle, composed into one), CheckedOnlyFrame (a function whose frame is checked, never
 //   charged), ZeroSecondHigh (a 128-bit add's or sub's second high half 0),
 //   IntoTailCall (a leaveFrame its block's tail call leaves to the callee), SplatOperand
@@ -325,6 +325,7 @@ ISOLINE_ARM64_SELECTION(ShuffleOfShuffle, Shuffle, ShuffleOfShuffle, Baseline, 2
 ISOLINE_ARM64_SELECTION(Shuffle, Shuffle, Any, Baseline, 2, special(Shuffle))
 ISOLINE_ARM64_SELECTION(ExtractLane, ExtractLane, Any, Baseline, 1, special(ExtractLane))
 ISOLINE_ARM64_SELECTION(ReplaceLane, ReplaceLane, Any, Baseline, 2, special(ReplaceLane))
+ISOLINE_ARM64_SELECTION(LoadVectorRegisterOffset, LoadVector, RegisterOffsetAccess, Baseline, 1, special(VectorLoad))
 ISOLINE_ARM64_SELECTION(LoadVector, LoadVector, Any, Baseline, 2, special(VectorLoad))
 ISOLINE_ARM64_SELECTION(LoadLane, LoadLane, Any, Baseline, 3, special(LaneLoad))
 ISOLINE_ARM64_SELECTION(StoreLane, StoreLane, Any, Baseline, 2, special(LaneStore))

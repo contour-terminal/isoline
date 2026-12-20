@@ -493,6 +493,9 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
             return { { "LdurQ",
                        "LdurS",
                        "LdurD",
+                       "LdrQRegister",
+                       "LdrSRegister",
+                       "LdrDRegister",
                        "Ld1rSixteenBytes",
                        "Ld1rEightHalfwords",
                        "Ld1rFourWords",
@@ -537,9 +540,10 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::CallStub: return { { "CallStub" }, { "TrapIfPending" } };
         case EmitterKind::TrapIf: return { { "TrapIf" } };
         case EmitterKind::CheckMemory:
-            // The reach, or the index widened for the block's checks of it (MemoryCheck::widenedIndex).
+            // The reach, or the index widened for the block's checks of it (MemoryCheck::widenedIndex); the
+            // end, or the index an index-clamped check clamps for the load that folds its address.
             return { { "MoveConstant", "OrrW" },
-                     { "AddExtendedX", "AddsX", "AddImmediateX" },
+                     { "AddExtendedX", "AddsX", "AddImmediateX", "CselW" },
                      { "SubsX" },
                      { "TrapIf" } };
         case EmitterKind::GuardAddress:
@@ -1106,6 +1110,14 @@ std::vector<Example> memoryExamples()
                        R"((module (memory 1) (func (param i32) (i32.store (local.get 0) (i32.const 1)))))" });
     result.push_back({ "every access", {}, {}, EveryAccess });
     result.push_back({ "accesses at offset 0, unclamped", {}, unclamped, AtOffsetZero });
+    // Within the declared minimum a load's check clamps the index, which the load adds to the base itself;
+    // a vector load's too, but a splat's, which has no register offset.
+    result.push_back(
+        { "loads at offset 0, index-clamped",
+          {},
+          SelectionOptions { .minimums = isoline::compiler::arm64::testing::MemoryMinimums::Declared },
+          R"((module (memory 1) (func (param i32 i32 i32)
+  (drop (i32.load (local.get 0))) (drop (v128.load (local.get 1))) (drop (v128.load32_splat (local.get 2))))))" });
     result.push_back({ "an extend of a loaded i32", {}, {}, ExtendedLoad });
     result.push_back(
         { "a memory64 access",

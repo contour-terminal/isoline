@@ -905,8 +905,9 @@ struct Division
 enum class AddressUse : uint8_t
 {
     Formed, ///< The pointer: the end, base + it, clamped under SpectreGuard::Enabled.
-    /// None: its access addresses [base, index] itself (offset 0, unclamped: SpectreGuard::Disabled, or a
-    /// check that needs no select).
+    /// None: its access addresses [base, index] itself (offset 0), unclamped (SpectreGuard::Disabled, or a
+    /// check that needs no select), or, index-clamped under SpectreGuard::Enabled (indexClampsOf()), of the
+    /// index the check clamped.
     FoldedIntoUser,
 };
 
@@ -940,15 +941,20 @@ struct MemoryCheck
     std::optional<machine::VirtualRegister> limit {};
 };
 
-/// Whether @p check takes MemoryClamp::Index's form in checkMemory32(): `cmp limit, wIndex, uxtw; b.lo trap`,
-/// the index clamped by a W csel (zero under misspeculation, which reads the memory's own first bytes), then
-/// base + it: a pointer of bias 0. Its clamp must be Index and its offset 0, so that no guest offset is added
-/// past the clamp, and its pointer formed (no register-offset access folds it).
+/// Whether @p check takes MemoryClamp::Index's form in checkMemory32(): `cmp limit, xIndex; b.lo trap`, the
+/// index zero-extended, then, where its pointer is formed, base + it beside the compare, clamped to the base
+/// under SpectreGuard::Enabled: a pointer of bias 0; or, where its access addresses [base, index] itself,
+/// the index clamped by a W csel, 0 under misspeculation, which the access adds to the base. Either reads the
+/// memory's own first bytes under misspeculation. Its clamp must be Index and its offset 0, so that no guest
+/// offset is added past the clamp; an access that folds an address with the Spectre guard off keeps the
+/// end's compare, which clamps nothing.
 [[nodiscard]] constexpr bool indexClampsOf(intermediate::MemoryClamp clamp,
                                            uint64_t offset,
-                                           AddressUse address) noexcept
+                                           AddressUse address,
+                                           SpectreGuard spectre) noexcept
 {
-    return clamp == intermediate::MemoryClamp::Index && offset == 0 && address == AddressUse::Formed;
+    return clamp == intermediate::MemoryClamp::Index && offset == 0
+           && (address == AddressUse::Formed || spectre == SpectreGuard::Enabled);
 }
 
 /// Whether checkMemory32() would form @p check's end of a widened index: no W add of its index forms it, and
@@ -961,10 +967,10 @@ struct MemoryCheck
 /// index and an encodable offset + size, `add xEnd, xWidened, #(offset + size)`; `cmp end, bound; b.hi
 /// trap`; then, when the pointer is formed, base + end, and under SpectreGuard::Enabled `csel …, xzr, ls;
 /// csdb`. An index-clamped check (indexClampsOf()) compares the index with check.limit instead (bound − size,
-/// which the memory's minimum keeps from wrapping) and clamps the index, not the pointer: base + uxtw(index),
-/// of bias 0.
-/// @return The pointer, of bias check.size (0 when index-clamped); none when its address is folded into its
-///         user.
+/// which the memory's minimum keeps from wrapping) and clamps the index, not the end: the pointer base +
+/// uxtw(index), of bias 0, or, where its access folds the address, the index alone.
+/// @return The pointer, of bias check.size (0 when index-clamped); the clamped index, zero-extended, of an
+///         index-clamped check whose address is folded into its user; none when an unclamped one's is.
 [[nodiscard]] std::optional<machine::VirtualRegister> checkMemory32(Writer const& writer,
                                                                     MemoryCheck const& check);
 

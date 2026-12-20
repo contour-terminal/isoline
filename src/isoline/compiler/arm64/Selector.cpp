@@ -580,6 +580,75 @@ namespace
         Zero,    ///< Zero: W forms alone wrote it.
     };
 
+    /// The accesses whose address an index-clamped check leaves to them (Pattern::RegisterOffsetAccess):
+    /// the loads, [base, clamped index] in place of the check's add. Not a store: on Apple's cores a store's
+    /// register offset costs more than the add it saves (shootout-sieve's inner loop, one strb, ran 8 %
+    /// slower).
+    constexpr auto RegisterOffsetClampedAccesses = std::to_array<Operation>({
+        Operation::Load,
+        Operation::LoadVector,
+    });
+
+    /// How a loadVector reads its bytes: one row per intermediate::VectorLoad, in its order.
+    struct VectorLoadForm
+    {
+        intermediate::VectorLoad load; ///< The load.
+        Mnemonic unscaled;             ///< Its form at [pointer, #−bias]: ldur, or a splat's ld1r of [base].
+        /// Its form at [base, index] (Pattern::RegisterOffsetAccess); none for a splat, ld1r having none.
+        std::optional<Mnemonic> registerOffset;
+        /// The widening of an extending load's eight bytes into wider lanes; none for the others, whose load
+        /// is the vector (a scalar load writes the register's other bits 0).
+        std::optional<Mnemonic> extension;
+    };
+
+    constexpr auto VectorLoadForms = std::to_array<VectorLoadForm>({
+        { intermediate::VectorLoad::Plain, Mnemonic::LdurQ, Mnemonic::LdrQRegister, std::nullopt },
+        { intermediate::VectorLoad::Splat8, Mnemonic::Ld1rSixteenBytes, std::nullopt, std::nullopt },
+        { intermediate::VectorLoad::Splat16, Mnemonic::Ld1rEightHalfwords, std::nullopt, std::nullopt },
+        { intermediate::VectorLoad::Splat32, Mnemonic::Ld1rFourWords, std::nullopt, std::nullopt },
+        { intermediate::VectorLoad::Splat64, Mnemonic::Ld1rTwoDoublewords, std::nullopt, std::nullopt },
+        { intermediate::VectorLoad::Zero32, Mnemonic::LdurS, Mnemonic::LdrSRegister, std::nullopt },
+        { intermediate::VectorLoad::Zero64, Mnemonic::LdurD, Mnemonic::LdrDRegister, std::nullopt },
+        { intermediate::VectorLoad::Extend8x8S,
+          Mnemonic::LdurD,
+          Mnemonic::LdrDRegister,
+          Mnemonic::SshllEightHalfwords },
+        { intermediate::VectorLoad::Extend8x8U,
+          Mnemonic::LdurD,
+          Mnemonic::LdrDRegister,
+          Mnemonic::UshllEightHalfwords },
+        { intermediate::VectorLoad::Extend16x4S,
+          Mnemonic::LdurD,
+          Mnemonic::LdrDRegister,
+          Mnemonic::SshllFourWords },
+        { intermediate::VectorLoad::Extend16x4U,
+          Mnemonic::LdurD,
+          Mnemonic::LdrDRegister,
+          Mnemonic::UshllFourWords },
+        { intermediate::VectorLoad::Extend32x2S,
+          Mnemonic::LdurD,
+          Mnemonic::LdrDRegister,
+          Mnemonic::SshllTwoDoublewords },
+        { intermediate::VectorLoad::Extend32x2U,
+          Mnemonic::LdurD,
+          Mnemonic::LdrDRegister,
+          Mnemonic::UshllTwoDoublewords },
+    });
+
+    static_assert(VectorLoadForms.size() == std::to_underlying(intermediate::LastVectorLoad) + 1
+                      && std::ranges::all_of(std::views::iota(std::size_t { 0 }, VectorLoadForms.size()),
+                                             [](std::size_t position) {
+                                                 return std::to_underlying(VectorLoadForms[position].load)
+                                                        == position;
+                                             }),
+                  "VectorLoadForms must hold one row per VectorLoad, in its order");
+
+    /// The form of @p load (VectorLoadForms).
+    [[nodiscard]] constexpr VectorLoadForm const& vectorLoadFormOf(intermediate::VectorLoad load) noexcept
+    {
+        return VectorLoadForms[std::to_underlying(load)];
+    }
+
     /// The ands a bit test folds: a single-bit mask of the value.
     constexpr auto BitTestAnds = std::to_array<Operation>({ Operation::I32And, Operation::I64And });
 
@@ -1160,14 +1229,20 @@ namespace
                 case Pattern::RegisterOffsetAccess: {
                     // The pointer an unclamped check of offset 0 forms is base + index + size, which the
                     // access takes back by −size; [base, index] is the same address in one instruction. A
-                    // check is unclamped with the Spectre guard off, or where it needs no select.
+                    // check is unclamped with the Spectre guard off, or where it needs no select. An
+                    // index-clamped one's pointer is base + its clamped index: [base, clamped index] saves
+                    // the add, for a load (RegisterOffsetClampedAccesses).
                     // GuardedUseTable: an access's pointer comes from its guard, through guardAddress only.
                     auto const check = definitionOf(operands[0]);
                     Require(check.has_value());
                     auto const operation = _function.instruction(*check).operation;
                     if ((operation != Operation::CheckMemory && operation != Operation::CheckMemoryContained)
-                        || spectreOf(operation) != SpectreGuard::Disabled || immediatesOf(*check)[1] != 0
-                        || _uses[std::to_underlying(operands[0])] != 1 || _blockOf[*check] != _blockOf[index])
+                        || immediatesOf(*check)[1] != 0 || _uses[std::to_underlying(operands[0])] != 1
+                        || _blockOf[*check] != _blockOf[index] || !hasRegisterOffsetForm(index))
+                        return std::nullopt;
+                    if (spectreOf(operation) != SpectreGuard::Disabled
+                        && (clampOf(*check) != intermediate::MemoryClamp::Index
+                            || !std::ranges::contains(RegisterOffsetClampedAccesses, instruction.operation)))
                         return std::nullopt;
                     return Match { .address = check };
                 }
@@ -2837,8 +2912,10 @@ namespace
             auto const check = definitionOf(pointer);
             Require(check.has_value() && _coverage[*check] == Coverage::AddressFolded);
             auto const checked = operandsOf(*check);
+            // An index-clamped check's result is the index it clamped, zero-extended (checkMemory32()).
+            auto const offset = isIndexClamped(*check) ? registerOf(pointer) : registerOf(checked[0]);
             return machine::MemoryOperand { .base = _machine.name(registerOf(checked[1])),
-                                            .index = _machine.name(registerOf(checked[0])),
+                                            .index = _machine.name(offset),
                                             .extension = _function.typeOf(checked[0]) == Type::I32
                                                              ? machine::IndexExtension::ZeroExtend32
                                                              : machine::IndexExtension::None };
@@ -3192,63 +3269,54 @@ namespace
         {
             if (_indexed[std::to_underlying(operandsOf(index)[0])])
                 return vectorAccessBaseOf(index, bytes);
-            return accessAddressOf(index, AccessAddress::Unscaled);
+            return accessAddressOf(index, vectorAccessAddressOf(index));
+        }
+
+        /// How the vector access at @p index addresses its pointer: [base, index] where its row folded its
+        /// check's address (Pattern::RegisterOffsetAccess), [pointer, #−bias] otherwise.
+        [[nodiscard]] AccessAddress vectorAccessAddressOf(uint32_t index) const
+        {
+            return _table[_rows[index]].pattern == Pattern::RegisterOffsetAccess
+                       ? AccessAddress::RegisterOffset
+                       : AccessAddress::Unscaled;
+        }
+
+        /// Whether the access at @p index has a register-offset form: a load's or a store's of every width,
+        /// a loadVector's but a splat's (VectorLoadForms).
+        [[nodiscard]] bool hasRegisterOffsetForm(uint32_t index) const
+        {
+            if (_function.instruction(index).operation != Operation::LoadVector)
+                return true;
+            return vectorLoadFormOf(static_cast<intermediate::VectorLoad>(immediatesOf(index)[2]))
+                .registerOffset.has_value();
         }
 
         /// loadVector at @p index: [memory, size, vector_load] (EmitterKind::VectorLoad).
         void emitVectorLoad(uint32_t index)
         {
-            using intermediate::VectorLoad;
             auto const immediates = immediatesOf(index);
-            auto const load = static_cast<VectorLoad>(immediates[2]);
+            auto const& form = vectorLoadFormOf(static_cast<intermediate::VectorLoad>(immediates[2]));
             auto const result = resultOf(index);
-            /// The extension each extending load's eight bytes take into wider lanes.
-            auto const extension = [&]() -> std::optional<Mnemonic> {
-                switch (load)
-                {
-                    case VectorLoad::Extend8x8S: return Mnemonic::SshllEightHalfwords;
-                    case VectorLoad::Extend8x8U: return Mnemonic::UshllEightHalfwords;
-                    case VectorLoad::Extend16x4S: return Mnemonic::SshllFourWords;
-                    case VectorLoad::Extend16x4U: return Mnemonic::UshllFourWords;
-                    case VectorLoad::Extend32x2S: return Mnemonic::SshllTwoDoublewords;
-                    case VectorLoad::Extend32x2U: return Mnemonic::UshllTwoDoublewords;
-                    default: return std::nullopt;
-                }
-            }();
-            if (extension)
+            if (!form.registerOffset)
             {
-                auto const half = _writer.createVector();
-                _writer.emit(Mnemonic::LdurD, { _writer.def(half), vectorAccessOperandOf(index, 8) });
-                _writer.emit(*extension, { _writer.def(result), _writer.use(half) });
+                // A splat: one element into every lane, ld1r of its address.
+                _writer.emit(
+                    form.unscaled,
+                    { _writer.def(result), vectorAccessBaseOf(index, static_cast<uint8_t>(immediates[1])) });
                 return;
             }
-            switch (load)
+            auto const mnemonic = vectorAccessAddressOf(index) == AccessAddress::RegisterOffset
+                                      ? *form.registerOffset
+                                      : form.unscaled;
+            auto const operand = vectorAccessOperandOf(index, static_cast<uint8_t>(immediates[1]));
+            if (!form.extension)
             {
-                case VectorLoad::Plain:
-                    _writer.emit(Mnemonic::LdurQ, { _writer.def(result), vectorAccessOperandOf(index, 16) });
-                    return;
-                // A scalar load writes the register's other bits 0.
-                case VectorLoad::Zero32:
-                    _writer.emit(Mnemonic::LdurS, { _writer.def(result), vectorAccessOperandOf(index, 4) });
-                    return;
-                case VectorLoad::Zero64:
-                    _writer.emit(Mnemonic::LdurD, { _writer.def(result), vectorAccessOperandOf(index, 8) });
-                    return;
-                default: break;
+                _writer.emit(mnemonic, { _writer.def(result), operand });
+                return;
             }
-            // Every other VectorLoad is a splat: one element into every lane, ld1r of its address.
-            auto const splat = [&] {
-                switch (load)
-                {
-                    case VectorLoad::Splat8: return Mnemonic::Ld1rSixteenBytes;
-                    case VectorLoad::Splat16: return Mnemonic::Ld1rEightHalfwords;
-                    case VectorLoad::Splat32: return Mnemonic::Ld1rFourWords;
-                    default: return Mnemonic::Ld1rTwoDoublewords;
-                }
-            }();
-            _writer.emit(
-                splat,
-                { _writer.def(result), vectorAccessBaseOf(index, static_cast<uint8_t>(immediates[1])) });
+            auto const half = _writer.createVector();
+            _writer.emit(mnemonic, { _writer.def(half), operand });
+            _writer.emit(*form.extension, { _writer.def(result), _writer.use(half) });
         }
 
         /// loadLane or storeLane at @p index: [memory, size, lane] (EmitterKind::LaneLoad, LaneStore).
@@ -3463,7 +3531,8 @@ namespace
             return indexClampsOf(clampOf(index),
                                  immediatesOf(index)[1],
                                  _coverage[index] == Coverage::AddressFolded ? AddressUse::FoldedIntoUser
-                                                                             : AddressUse::Formed);
+                                                                             : AddressUse::Formed,
+                                 spectreOf(_function.instruction(index).operation));
         }
 
         /// Notes on each bound the sizes of the index-clamped checks of it (isIndexClamped()), whose limit,
