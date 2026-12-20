@@ -380,3 +380,21 @@ mull-ir-frontend.url = https://github.com/mull-project/mull/releases/download/{v
 mull-ir-frontend.archive.aarch64-macos = Mull-23-{version}-LLVM-23.1.4-macOS-aarch64-26.7.2.zip
 mull-ir-frontend.executable.aarch64-macos = lib/mull-ir-frontend-23
 mull-ir-frontend.sha256.aarch64-macos = 73521db507f6483b01cb72a263f7c3079164b34c77a771fbc873d87df7ba04bd
+
+# The fuzz campaigns' crash custody (P15a D5; scripts/fuzz-campaign.py seal): every fuzzer output leaves a runner
+# only as an age bundle to .github/fuzzing-recipients.txt. The SHA-256 are the digests GitHub reports for the release
+# assets (2026-12-20); each archive holds age/age and age/age-keygen.
+age.version = 1.4.0
+age.url = https://github.com/FiloSottile/age/releases/download/v{version}/{archive}
+age.archive.x86_64-linux = age-v{version}-linux-amd64.tar.gz
+age.archive.aarch64-linux = age-v{version}-linux-arm64.tar.gz
+age.archive.aarch64-macos = age-v{version}-darwin-arm64.tar.gz
+age.archive.x86_64-windows = age-v{version}-windows-amd64.zip
+age.executable.x86_64-linux = age/age
+age.executable.aarch64-linux = age/age
+age.executable.aarch64-macos = age/age
+age.executable.x86_64-windows = age/age.exe
+age.sha256.x86_64-linux = 63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd
+age.sha256.aarch64-linux = 2d6f8a8c3eb30f365103993601a71fce71e57eeccf6a4c43c42192f899eab436
+age.sha256.aarch64-macos = 4df1e454ac5385da12332df159e74c1c834cd59aac80dc084d0dcac3a9ce4876
+age.sha256.x86_64-windows = 127128b0b996b289f83515cf623665c720260cbfbb3546fbf5954e5f50b7b45f

@@ -405,6 +405,120 @@ them rather than counting AVX2 hours as AVX-512 ones.
   `$B/isoline_load_fuzzer -merge=1 out/fuzz/load-min out/fuzz/load`, and then replace `out/fuzz/load` with
   `out/fuzz/load-min`.
 
+## A milestone's campaign
+
+A milestone's fuzzing gate (M-Contour's: at least 100 CPU-hours per engine pair with no open finding, spec §2) is
+measured, not claimed. `scripts/fuzz-campaign.py` (P15a D3–D5) runs the rows of the fuzz-target table whose
+`milestone` column names it, keeps a ledger of what they did, and says per row whether it is done. Its subcommands,
+which its docstring lists in full, are the only way campaign hours are counted:
+
+| Subcommand | What it does |
+|---|---|
+| `run --row R --build-kind K --hours H [--jobs J] [--deadline EPOCH]` | One `-fork=J` run (J ≤ 8) under `nice -n 19 ionice -c 3`, the kind's cap (`build-kinds.txt`) and, with `--scope user` or `system`, a systemd scope of J × `rss-mb` + headroom with no swap; `-ignore_crashes=1 -ignore_timeouts=1 -ignore_ooms=1`, so a finding does not stop it; with `--deadline`, it ends by that epoch second. Prints one counts line. |
+| `merge --row R [--delta DIR]` | Replays the run's new corpus entries under `asan` (a guard row through its explicit-bounds peer row), moves a failing one to `artifacts/quarantine/`, merges the rest with `-merge=1` into the corpora checkout, and records the corpus size; past `corpus-limit-mb` it writes no delta and fails |
+| `measure --row R` | Records the size of the row's corpus, after the owner minimized one past its limit |
+| `ingest FILE... --deltas DIR...` | Appends campaign jobs' counts to the ledger (only `run`, `merge`, `checkpoint` and `replay` records; a file with any other or invalid line is refused whole; a line already in the ledger is skipped) and their corpus deltas to the corpora (a row's all together within `corpus-limit-mb`, or none of them, recorded either way); exits 1 when it refused anything |
+| `checkpoint --row R [--if-due]` | Replays the row's merged corpus through the `coverage` build kind (`clang-fuzz-coverage`) and records the covered branches (`llvm-cov export -summary-only`): the row's edges |
+| `replay --row R --preset P` | The merged corpus and the row's regressions through one preset; `campaign-policy.txt`'s `replay-presets` must all be clean |
+| `finding open` / `finding fix` | A finding by the SHA-256 of its minimized input and its size, or with `--security yes` by an HMAC-SHA-256 keyed by `ISOLINE_FUZZ_FINDING_KEY` and no size; `fix` needs that input committed in `tests/fuzz/regressions/<inputs>/` and names an existing unit test |
+| `waive --row R --reference URL` | The owner's written plateau waiver: the URL of the line |
+| `status [--json] [--milestone M] [--commit SHA]` | D4 per row, per engine pair and overall |
+
+Runs on a workstation are local hours (`--host-kind local`, Linux: the wrappers are `nice`, `ionice`, `prlimit` and
+`systemd-run`); emulated arm64 never counts. Build the row's trees first, then, for instance:
+
+```sh
+cmake --preset clang-fuzz-asan && cmake --build --preset clang-fuzz-asan --target isoline_differential_fuzzer
+scripts/fuzz-campaign.py run --row interpreter-deterministic --build-kind asan --hours 1 --jobs 8
+scripts/fuzz-campaign.py merge --row interpreter-deterministic
+scripts/fuzz-campaign.py checkpoint --row interpreter-deterministic --if-due
+scripts/fuzz-campaign.py status
+```
+
+`--corpora` (or `ISOLINE_FUZZ_CORPORA`; by default `~/.cache/isoline/isoline-fuzz-corpora`) is a checkout of the
+corpora repository: one directory per row, `ledger.jsonl` and `findings.jsonl`. It is public, so every line the
+driver appends is checked against a schema of counts, names, commits and fingerprints; an input's bytes or a
+report's text fit no field, and a count is a finite number below 2^53. Every `run`, `merge`, `checkpoint`, `replay` and
+`corpus` line names the job that wrote it in `run_id` (`--run-id`, or `ISOLINE_FUZZ_RUN_ID`; `local` by default; the
+workflow's is `<run id>-<attempt>-<job>`), so a counts line is ingested once however often `collect` runs.
+
+**When a row is done** (D4). All of these hold:
+
+1. **Hours.** The ledger's CPU-hours, from the children's `getrusage` (never processes × wall time), reach the
+   required hours, and the `asan` ones the row's `asan-share` of them. An hour counts toward the one engine pair its
+   row compares (`campaign-policy.txt`'s `hour-credit per-pair`); with `every-pair`, an owner's choice, an hour of a
+   row of more engines counts toward each pair it holds in its lane and feature set.
+2. **Plateau.** The last checkpoint added fewer than `plateau-edges` edges over the latest checkpoint at least a
+   window (`checkpoint-percent` of the budget) before it. Until it has, the required hours grow by
+   `extension-percent` of the budget at a time, unless the owner waives the plateau in writing.
+3. **No open finding** of the row.
+4. **Fixes covered.** The runs and checkpoints of the plateau window ran on commits that hold every fix commit.
+5. **Clean replay** under each of `replay-presets`, after the last checkpoint, on a commit that holds every fix.
+6. **Corpus within its limit.** The row's latest corpus size (a `merge` or a `corpus` line) is at most
+   `corpus-limit-mb`; past it, the blocker is `corpus-limit` until the owner minimizes the corpus and `measure`s it.
+
+`status --json` is the contract P9 reads (schema 1; pre-1.0, so it may change, and P9 pins the Isoline commit it
+reads). `--commit SHA` is done only if every fixed finding's fix commit is an ancestor of `SHA`:
+
+```json
+{"schema": 1, "milestone": "m-contour", "commit": "<sha>", "hour_credit": "per-pair", "done": false,
+ "rows": [{"row": "interpreter-deterministic", "pair": "interpreter/reference@x86-64", "cpu_hours": 12.5,
+           "budget": 50.0, "required_cpu_hours": 50.0, "asan_share": 25, "asan_cpu_hours": 12.5,
+           "edges_last_window": null, "plateaued": false, "open_findings": 0, "fixes_covered": true,
+           "clean_replay": false, "waived": false, "done": false, "blockers": ["hours", "plateau", "replay"]}],
+ "pairs": [{"pair": "interpreter/reference@x86-64", "rows": ["interpreter-deterministic", "interpreter-production"],
+            "cpu_hours": 12.5, "budget": 100.0, "done": false}]}
+```
+
+### On hosted runners
+
+`.github/workflows/fuzz-campaign.yml` runs a milestone's campaign on GitHub's hosted runners, dispatched
+(`gh workflow run fuzz-campaign.yml -f milestone=m-contour -f hours-per-job=5`) or nightly while a row of it is not
+done. Its `matrix` job asks `fuzz-campaign.py matrix` for the jobs still needed: the canary, then for each row that is
+not done and has no open finding enough jobs of `hours-per-job` hours on four cores for its missing hours and asan
+share (`ubuntu-24.04` for x86-64 rows, `ubuntu-24.04-arm` for arm64 ones), or one replay job where only the replay is
+missing. Each `campaign` job builds what its entry names, runs, merges and seals within 345 minutes: the fuzzer ends
+at a deadline that leaves `TAIL_MINUTES` for the merge, the seal and the upload. Then one `checkpoint` job per fuzzed
+row ingests every shard's counts and delta into its own clone and measures the row when due, so its CPU-hours and edges
+are the whole run's; `collect` appends the jobs' counts (the checkpoints after the runs) to the ledger and their corpus
+deltas to the corpora and pushes both with the deploy key, rebasing and retrying up to five times when another
+milestone's run pushed first (the JSON-lines files merge as a union); and `custody-check` runs last. A refused counts
+file or delta fails `collect` after the push, so the rest of the run is kept. The jobs of one run start from the same
+corpora, so keep `hours-per-job` × 4 near a checkpoint window (5 CPU-hours for a 50-hour row) when a row nears its
+plateau.
+
+### Crash custody
+
+A finding in a sandbox is a vulnerability until it is fixed, and the repository is public (spec §4). So:
+
+- **Every fuzzer output stays on the runner** in `out/fuzz/campaign/<row>/{corpus,artifacts,logs}` and leaves it
+  only inside one `age` bundle per job (`fuzz-campaign.py seal`), encrypted to `.github/fuzzing-recipients.txt`.
+  `seal` refuses while that file names no real recipient, as the committed placeholder does.
+- **Logs carry counts only.** The driver prints a counts line and never a line of fuzzer output; no campaign step
+  traces its commands (`set -x` is refused by `tests/ci/fuzz_campaign_workflow_test.py`).
+- **A corpus entry becomes public only after an ASan replay**, and the ledger and findings hold counts and SHA-256
+  fingerprints only; a security finding's is keyed and has no size, so a tiny crasher cannot be brute-forced from it.
+- **No credential where a fuzzed binary runs.** The `campaign` and `checkpoint` jobs check out without persisting the
+  token; the deploy key is a secret of the `fuzz-corpora` environment, which only `collect` uses, and its file is
+  removed on every path out of the step.
+- **The custody check reads what GitHub stored**: every job's log of the run and every artifact. The canary
+  (`isoline_canary_crash_fuzzer`) crashes on `ISOLINE-CANARY-1` in every run, and the check fails if that marker shows
+  outside a `.age` file raw, in hex, as libFuzzer's `0x49,0x53,…` byte list or in Base64 at any alignment, if the
+  canary found nothing or sealed no `canary.age`, or if it read fewer job logs than the plan's jobs (a check of nothing
+  would pass). It cannot read the step summaries: GitHub's API does not serve them. So no step writes fuzzer output to
+  one; `collect`'s summary is the `status` table, counts only.
+- **A security finding** (one that touches a §4 anti-goal or corrupts memory from untrusted bytes) is fixed through
+  a private advisory, never a public issue: decrypt its bundle locally (`age --decrypt -i <identity> <run>.age | tar
+  -xz`), minimize it, and record only its fingerprint with `finding open --security yes`.
+
+What the owner provides before the first campaign (#186's owner inputs): the public corpora repository (the
+repository variable `ISOLINE_FUZZ_CORPORA_REPOSITORY`, by default `contour-terminal/isoline-fuzz-corpora`); the
+environment `fuzz-corpora`, restricted to the `master` branch (Settings → Environments → Deployment branches), holding
+a deploy key with write access to that repository alone (the environment secret `ISOLINE_FUZZ_CORPORA_DEPLOY_KEY`); one
+or more age public keys in `.github/fuzzing-recipients.txt`; a finding key of their own for security fingerprints
+(`ISOLINE_FUZZ_FINDING_KEY` where they run `finding`, never committed); whether `hour-credit` stays `per-pair`; and
+any plateau waiver, as a written line whose URL `waive` records.
+
 ## Reading the output
 
 These lines are from real runs. Each section shows what one fuzzer printed for a smoke run of 30 s under

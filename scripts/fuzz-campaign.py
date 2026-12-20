@@ -1,0 +1,1231 @@
+#!/usr/bin/env -S python3 -I
+# SPDX-License-Identifier: Apache-2.0
+"""The fuzz campaign driver and its ledger (P15a D3-D5; docs/fuzzing.md, "A milestone's campaign").
+
+Every subcommand reads the fuzz tables through scripts/fuzz-tables.py: tests/fuzz/targets.txt (the rows),
+scripts/build-kinds.txt (each kind's preset, cap and timeout factor) and tests/fuzz/campaign-policy.txt (the hour
+credit, the checkpoint window, the extension, the replay presets, the corpus limit).
+
+    run --row R --build-kind K --hours H [--jobs J] [--host-kind local|hosted] [--scope none|user|system]
+        [--deadline EPOCH]
+        One fork-mode run, niced and capped per build kind, ending by the deadline when one is given. Every byte
+        the fuzzer prints goes to out/fuzz/campaign/<row>/logs/, every file it writes to corpus/ and artifacts/
+        beside it; the driver prints only a counts line and appends one to the ledger.
+    checkpoint --row R [--if-due]     replays the row's merged corpus through the coverage build; appends its edges
+    merge --row R [--delta DIR]       replays the run's new entries under asan, quarantines what fails, then
+                                      merges the rest into the corpora checkout (-merge=1); writes the delta only
+                                      within corpus-limit-mb
+    measure --row R                   records the size of the row's corpus (after the owner minimized it)
+    replay --row R|all --preset P     replays a row's merged corpus and its regressions; appends the failures count
+    seal DIR --recipients FILE --output RUN.age
+                                      one age bundle of a run's logs and artifacts; refuses without a real recipient
+    finding open --row R --input F --kind crash|timeout|oom|leak|other [--security yes|no]
+    finding fix --fingerprint SHA256 --commit C --regression PATH --unit-test NAME
+    waive --row R --reference URL     the owner's written plateau waiver (D4.2)
+    ingest [FILE...] [--deltas DIR...]
+                                      appends counts lines (a campaign job's run, merge, checkpoint and replay
+                                      records, each file all or none, each line once) to the ledger and the corpus
+                                      deltas (DIR/<row>/<sha1>) to the corpora, a row's all or none within its limit;
+                                      exits 1 when it refused anything
+    status [--json] [--milestone M] [--commit SHA]
+                                      D4 per row and overall: the contract P9 reads (schema 1)
+    matrix --milestone M --hours-per-job H
+                                      the campaign workflow's plan, as JSON: its fuzz matrix, its checkpoint matrix
+                                      (a job per fuzzed row) and the number of job logs the custody check expects
+    check-recipients FILE             exits 0 when FILE names at least one real age recipient
+    custody-check DIR --marker-file F [--canary-counts FILE] [--logs DIR --expected-logs N]
+                                      fails when the marker appears outside a .age file under DIR, in any spelling,
+                                      when the canary's bundle is missing, or when fewer than N job logs are in
+
+The ledger (ledger.jsonl) and the findings (findings.jsonl) live in the corpora checkout (--corpora, or
+ISOLINE_FUZZ_CORPORA, or ~/.cache/isoline/isoline-fuzz-corpora), which is public: every line is checked against
+a schema of counts, names, commits and SHA-256 fingerprints, never an input or a report. --counts FILE copies
+each line a subcommand appends to FILE as well (a campaign job's upload). Every ledger line names the job that wrote
+it (--run-id, or ISOLINE_FUZZ_RUN_ID: the workflow's run id, attempt and job), so ingest takes it once. A security
+finding's fingerprint is an HMAC-SHA-256 keyed by ISOLINE_FUZZ_FINDING_KEY, the owner's secret."""
+
+import argparse
+import base64
+import dataclasses
+import hashlib
+import hmac
+import importlib.util
+import io
+import json
+import math
+import os
+import pathlib
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+import zipfile
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+def loadFuzzTables():
+    """Loads fuzz-tables.py by path: its name is not an importable module name."""
+    spec = importlib.util.spec_from_file_location("fuzz_tables", ROOT / "scripts" / "fuzz-tables.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+fuzzTables = loadFuzzTables()
+
+
+class CampaignError(Exception):
+    """A refused request, by name. Its text never holds fuzzer output."""
+
+
+# The most -fork a run may ask for: the cap counts across every engine on the box (P15a global constraints).
+MAX_FORK = 8
+# Every campaign process runs at the lowest CPU and I/O priority.
+PRIORITY_WRAPPERS = (("nice", "-n", "19"), ("ionice", "-c", "3"))
+# The variables a campaign process never inherits: a terminal multiplexer's.
+UNSET_ENVIRONMENT = ("CONTOUR_PANE", "CONTOUR_DAEMON", "CONTOUR_MUX")
+# A finding does not stop the campaign (D4).
+FORK_FLAGS = ("-ignore_crashes=1", "-ignore_timeouts=1", "-ignore_ooms=1", "-print_final_stats=1")
+# The files libFuzzer writes into -artifact_prefix, each a finding.
+ARTIFACT_PREFIXES = ("crash-", "timeout-", "oom-", "leak-", "slow-unit-")
+# A log line that opens a report: the target's, a sanitizer's, libFuzzer's.
+REPORT_LINE = re.compile(rb"ERROR:")
+# libFuzzer's status lines: "#1234: cov: ..." under -fork, "#1234\tNEW ..." without. The log is the fuzzer's text,
+# so a count of more than 15 digits (past 2^53, a ledger count's bound) is no status line.
+EXECUTIONS_LINE = re.compile(rb"^#(\d{1,15})[:\s]", re.M)
+
+# The outer memory scope of a run (D2): none, the user's systemd, or the system's (hosted runners), each a prefix
+# that takes the scope's properties.
+SCOPES = {
+    "none": None,
+    "user": ("systemd-run", "--user", "--scope", "--quiet"),
+    "system": ("sudo", "--preserve-env", "systemd-run", "--scope", "--quiet"),
+}
+
+# The hosted runners (D6): the label and the cores of each host's. Emulated arm64 never counts.
+HOSTED_RUNNERS = {"x86-64": ("ubuntu-24.04", 4), "arm64": ("ubuntu-24.04-arm", 4)}
+# A hosted job ends at six hours; its fuzzing and its builds, merge and checkpoint stay within 5.5.
+JOB_WALL_LIMIT_HOURS = 5.5
+JOB_OVERHEAD_HOURS = 0.5
+# GitHub's largest matrix.
+MATRIX_LIMIT = 256
+# The jobs of a campaign run besides its fuzz and checkpoint matrices whose logs the custody check reads (it is the
+# last job, unfinished while it reads).
+FIXED_JOBS = ("matrix", "collect")
+# The custody check's canary (targets.txt's row canary): a minute and a bit in every campaign run.
+CANARY_ROW = "canary"
+CANARY_HOURS = 0.02
+
+HOST_KINDS = ("local", "hosted")
+FINDING_KINDS = ("crash", "timeout", "oom", "leak", "other")
+
+DEFAULT_CORPORA = pathlib.Path.home() / ".cache" / "isoline" / "isoline-fuzz-corpora"
+LEDGER = "ledger.jsonl"
+FINDINGS = "findings.jsonl"
+
+# What a ledger or findings value may be: counts, names, commits and fingerprints. A field that could carry
+# an input's bytes, or a report's text, has no pattern that admits it.
+VALUE_PATTERNS = {
+    "row": r"[a-z0-9][a-z0-9-]{0,63}",
+    "target": r"isoline_[a-z0-9_]{1,64}",
+    "word": r"[a-z0-9][a-z0-9.-]{0,31}",
+    "commit": r"[0-9a-f]{7,40}",
+    "fingerprint": r"[0-9a-f]{64}",
+    "time": r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ",
+    "url": r"https://[A-Za-z0-9./_#?=&%:~-]{1,300}",
+    "regression": r"tests/fuzz/regressions/[a-z0-9_]{1,64}/[A-Za-z0-9._-]{1,128}",
+    "test": r"[A-Za-z0-9_.:]{1,128}",
+    "host_kind": "|".join(HOST_KINDS),
+    "arch": "|".join(fuzzTables.HOSTS),
+    "finding_kind": "|".join(FINDING_KINDS),
+    "yesno": "yes|no",
+    # The job that wrote a line: GitHub's run id, its attempt and the job's name, or a local run's name.
+    "run_id": r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}",
+}
+NUMBER = "number"
+# A count is a JSON number every reader holds exactly: finite, and below 2^53.
+COUNT_LIMIT = 1 << 53
+COMMON = {"type": "word", "time": "time"}
+RECORD_SCHEMAS = {
+    "run": {"row": "row", "target": "target", "build_kind": "word", "commit": "commit", "host_kind": "host_kind",
+            "arch": "arch", "cpu_seconds": NUMBER, "wall_seconds": NUMBER, "jobs": NUMBER, "executions": NUMBER,
+            "corpus_files": NUMBER, "new_corpus_files": NUMBER, "findings": NUMBER, "reports": NUMBER,
+            "run_id": "run_id"},
+    "checkpoint": {"row": "row", "commit": "commit", "cpu_hours": NUMBER, "edges": NUMBER, "corpus_files": NUMBER,
+                   "run_id": "run_id"},
+    "merge": {"row": "row", "commit": "commit", "replayed": NUMBER, "quarantined": NUMBER, "added": NUMBER,
+              "corpus_files": NUMBER, "corpus_bytes": NUMBER, "run_id": "run_id"},
+    "replay": {"row": "row", "preset": "word", "commit": "commit", "inputs": NUMBER, "failures": NUMBER,
+               "run_id": "run_id"},
+    # The size of a row's corpus in the corpora repository: ingest's, after the jobs' deltas, or measure's.
+    "corpus": {"row": "row", "corpus_bytes": NUMBER, "run_id": "run_id"},
+    "waiver": {"row": "row", "reference": "url"},
+    "finding": {"state": "word", "fingerprint": "fingerprint", "row": "row", "target": "target",
+                "kind": "finding_kind", "size": NUMBER, "security": "yesno"},
+}
+# The fields a fixed finding adds.
+FIXED_FINDING = {"fix_commit": "commit", "regression": "regression", "unit_test": "test"}
+# The records a campaign job writes, the only ones ingest takes from its counts: a waiver or a finding is the owner's.
+JOB_RECORDS = ("run", "merge", "checkpoint", "replay")
+# The records that carry a row's corpus size: the latest one past corpus-limit-mb blocks the row (D5).
+CORPUS_SIZE_RECORDS = ("merge", "corpus")
+FINDING_STATES = ("open", "fixed")
+
+
+def validateRecord(record):
+    """Refuses @p record unless it is a ledger or findings line of its type's schema, every value of its pattern."""
+    if not isinstance(record, dict) or record.get("type") not in RECORD_SCHEMAS:
+        raise CampaignError(f"a record of an unknown type: {str(record.get('type'))[:32]!r}"
+                            if isinstance(record, dict) else "a record that is no object")
+    schema = {**COMMON, **RECORD_SCHEMAS[record["type"]]}
+    if record["type"] == "finding":
+        if record.get("state") not in FINDING_STATES:
+            raise CampaignError("a finding's state is open or fixed")
+        if record["state"] == "fixed":
+            schema.update(FIXED_FINDING)
+        if record.get("security") == "yes":
+            # A security finding's size would narrow a brute force of its fingerprint.
+            del schema["size"]
+    if set(record) != set(schema):
+        unknown = sorted(set(record) - set(schema))
+        missing = sorted(set(schema) - set(record))
+        raise CampaignError(f"a {record['type']} record's fields: unknown {[name[:32] for name in unknown]},"
+                            f" missing {missing}")
+    for field, kind in schema.items():
+        value = record[field]
+        if kind == NUMBER:
+            if (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
+                    or not 0 <= value < COUNT_LIMIT):
+                raise CampaignError(f"a {record['type']} record's {field} is no count")
+        elif not isinstance(value, str) or not re.fullmatch(VALUE_PATTERNS[kind], value):
+            raise CampaignError(f"a {record['type']} record's {field} is no {kind}")
+
+
+def readRecords(path):
+    """The records of a JSON-lines file, each validated; none when it does not exist."""
+    if not path.exists():
+        return []
+    records = []
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            raise CampaignError(f"{path.name}: line {number} is no JSON") from None
+        validateRecord(record)
+        records.append(record)
+    return records
+
+
+def currentFindings(findings):
+    """Each finding's latest record: fingerprint -> record (findings.jsonl only appends)."""
+    current = {}
+    for finding in findings:
+        current[finding["fingerprint"]] = finding
+    return current
+
+
+@dataclasses.dataclass(frozen=True)
+class Command:
+    """A process to run: @p prefix (the wrappers: scope, priority, cap) and then @p argv, in @p environment."""
+    prefix: list
+    argv: list
+    environment: dict
+
+
+@dataclasses.dataclass(frozen=True)
+class Outcome:
+    """How a process ended: its exit status, and its children's CPU-seconds (getrusage) and wall seconds."""
+    status: int
+    cpuSeconds: float
+    wallSeconds: float
+
+
+class RunPaths:
+    """Where a row's run keeps what it makes, runner-local and never committed (D5)."""
+
+    def __init__(self, out, row):
+        self.out = pathlib.Path(out)
+        self.directory = self.out / "fuzz" / "campaign" / row
+        self.corpus = self.directory / "corpus"
+        self.artifacts = self.directory / "artifacts"
+        self.logs = self.directory / "logs"
+        self.coverage = self.directory / "coverage"
+
+    def binary(self, preset, target):
+        return self.out / preset / "tests" / "fuzz" / target
+
+
+class RusageRunner:
+    """Runs a command with its output in a file and reads the CPU time of it and every child it waited for
+    (wait4's rusage: a fork-mode parent waits for each of its children)."""
+
+    def run(self, command, outputPath, errorPath=None):
+        outputPath.parent.mkdir(parents=True, exist_ok=True)
+        start = time.monotonic()
+        with open(outputPath, "ab") as output:
+            error = open(errorPath, "ab") if errorPath else output
+            try:
+                try:
+                    process = subprocess.Popen([*command.prefix, *command.argv], stdin=subprocess.DEVNULL,
+                                               stdout=output, stderr=error, env=command.environment)
+                except OSError as failure:
+                    raise CampaignError(f"cannot start {pathlib.Path(command.argv[0]).name}:"
+                                        f" {failure.strerror}") from None
+                _, waitStatus, usage = os.wait4(process.pid, 0)
+                process.returncode = os.waitstatus_to_exitcode(waitStatus)
+            finally:
+                if errorPath:
+                    error.close()
+        return Outcome(status=process.returncode, cpuSeconds=usage.ru_utime + usage.ru_stime,
+                       wallSeconds=time.monotonic() - start)
+
+
+class SystemClock:
+    def now(self):
+        return time.time()
+
+
+class Git:
+    """The source tree's commits: HEAD, and whether one commit is an ancestor of another."""
+
+    def __init__(self, source):
+        self._source = source
+
+    def head(self):
+        return subprocess.run(["git", "-C", str(self._source), "rev-parse", "HEAD"], check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def isAncestor(self, ancestor, descendant):
+        return subprocess.run(["git", "-C", str(self._source), "merge-base", "--is-ancestor", ancestor, descendant],
+                              capture_output=True).returncode == 0
+
+
+class AgeSealer:
+    """Encrypts a payload to age recipients with the age executable (scripts/tools.lock pins it)."""
+
+    def __init__(self, age):
+        self._age = age
+
+    def seal(self, payload, recipients, output):
+        arguments = [self._age, "--encrypt", "--output", str(output)]
+        for recipient in recipients:
+            arguments += ["--recipient", recipient]
+        result = subprocess.run(arguments, input=payload, capture_output=True)
+        if result.returncode != 0:
+            raise CampaignError(f"age failed with exit status {result.returncode}")
+
+
+# A real age recipient: an X25519 key (age1 and 58 bech32 characters), a post-quantum or a plugin's one
+# (age1pq1..., age1yubikey1..., what age-keygen 1.4 makes by default), or an SSH public key.
+RECIPIENT = re.compile(r"age1(?:[a-z0-9]+1)?[02-9ac-hj-np-z]{58,4000}|(ssh-ed25519|ssh-rsa) [A-Za-z0-9+/=]+( \S+)?")
+
+
+def readRecipients(path):
+    """The recipients of @p path, one per line with `#` comments; refuses a line that is none, and a file with
+    none (the committed placeholder, until the owner adds keys)."""
+    recipients = []
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    for number, line in enumerate(text.splitlines(), start=1):
+        content = line.split("#", 1)[0].strip()
+        if not content:
+            continue
+        if not RECIPIENT.fullmatch(content):
+            raise CampaignError(f"{path.name}: line {number} is no age recipient (an age1... or ssh- public key)")
+        recipients.append(content)
+    if not recipients:
+        raise CampaignError(f"{path.name} names no age recipient: nothing leaves a runner unsealed, so nothing is"
+                            f" sealed until the owner adds a public key")
+    return recipients
+
+
+def markerSpellings(marker):
+    """@p marker as a report or a log may spell it: raw, hex in either case, libFuzzer's byte list, and Base64 at
+    each of the three alignments it may have inside a longer input."""
+    spellings = [marker, marker.hex().encode(), marker.hex().upper().encode(),
+                 ("0x" + ",0x".join(format(byte, "x") for byte in marker) + ",").encode()]
+    for offset in range(3):
+        encoded = base64.b64encode(bytes(offset) + marker)
+        first = math.ceil(offset * 8 / 6)
+        last = (offset + len(marker)) * 8 // 6
+        spellings.append(encoded[first:last])
+    return spellings
+
+
+def custodyCheck(directory, marker):
+    """The files under @p directory, but .age bundles, that hold @p marker in any spelling (a zip's members too:
+    GitHub serves a run's logs as one)."""
+    spellings = markerSpellings(marker)
+    offenders = []
+    for path in sorted(pathlib.Path(directory).rglob("*")):
+        if not path.is_file() or path.suffix == ".age":
+            continue
+        contents = [path.read_bytes()]
+        if zipfile.is_zipfile(path):
+            with zipfile.ZipFile(path) as archive:
+                contents += [archive.read(member) for member in archive.namelist() if not member.endswith(".age")]
+        if any(spelling in content for content in contents for spelling in spellings):
+            offenders.append(path)
+    return offenders
+
+
+def environmentFor(row, kind, environment):
+    """A run's environment: @p environment without a multiplexer's variables, with the kind's sanitizer cap and
+    the row's ASAN_OPTIONS, and the row's lane."""
+    result = {name: value for name, value in environment.items() if name not in UNSET_ENVIRONMENT}
+    result.pop("ASAN_OPTIONS", None)
+    result.pop("TSAN_OPTIONS", None)
+    if kind["cap-mechanism"] == "environment":
+        name, value = kind["cap-value"].split("=", 1)
+        if name == "ASAN_OPTIONS" and row["asan-options"] != "-":
+            value += ":" + row["asan-options"]
+        result[name] = value
+    if row["lane"] != "-":
+        result["ISOLINE_FUZZ_LANE"] = row["lane"]
+    return result
+
+
+def rowFlags(row):
+    """@p row's libFuzzer flags but its -timeout: its own and its row selection (fuzz-tables.py's)."""
+    return [flag for flag in fuzzTables.libFuzzerFlags(row) if not flag.startswith("-timeout=")]
+
+
+def inputDirectories(row, source, out, preset, corpora):
+    """The directories a row's run reads beside its corpus: its regressions, its seeds (a `build:` one is written
+    by the build of @p preset), its merged corpus."""
+    directories = [source / "tests" / "fuzz" / "regressions" / row["inputs"]]
+    if row["seeds"] != "-":
+        for seed in row["seeds"].split("|"):
+            if seed.startswith("build:"):
+                directories.append(out / preset / "tests" / "fuzz" / seed.removeprefix("build:"))
+            else:
+                directories.append(source / seed)
+    merged = corpora / row["row"]
+    if merged.is_dir():
+        directories.append(merged)
+    return [directory for directory in directories if directory.is_dir()]
+
+
+def kindsOf(row):
+    return row["build-kinds"].split("|")
+
+
+def commandFor(row, kind, source, corpora, paths, hours, jobs, scope, environment):
+    """The command line of a campaign run of @p row in build kind @p kind (D2, D4): the scope, nice and ionice,
+    the kind's cap, then libFuzzer in fork mode with the row's limits and flags."""
+    if not 1 <= jobs <= MAX_FORK:
+        raise CampaignError(f"--jobs {jobs}: a run forks 1 to {MAX_FORK} processes")
+    if kind["kind"] not in (*kindsOf(row), "coverage"):
+        raise CampaignError(f"row {row['row']} runs in {', '.join(kindsOf(row))}, not in {kind['kind']}")
+    if scope not in SCOPES:
+        raise CampaignError(f"--scope {scope} is none of {', '.join(SCOPES)}")
+    prefix = []
+    if SCOPES[scope] is not None:
+        memoryMax = jobs * int(row["rss-mb"]) + int(kind["outer-headroom-mb"])
+        prefix += [*SCOPES[scope], "-p", f"MemoryMax={memoryMax}M", "-p", "MemorySwapMax=0"]
+        if scope == "system":
+            prefix += [f"--uid={os.getuid()}", f"--gid={os.getgid()}"]
+    for wrapper in PRIORITY_WRAPPERS:
+        prefix += wrapper
+    if kind["cap-mechanism"] == "prlimit":
+        prefix += ["prlimit", kind["cap-value"], "--"]
+    timeout = int(row["timeout-s"]) * int(kind["timeout-factor"])
+    argv = [str(paths.binary(kind["preset"], row["target"])), f"-fork={jobs}", *FORK_FLAGS,
+            f"-max_total_time={max(1, round(hours * 3600))}", f"-rss_limit_mb={row['rss-mb']}", f"-timeout={timeout}",
+            f"-max_len={row['max-len']}", f"-artifact_prefix={paths.artifacts}/", *rowFlags(row)]
+    if row["dictionary"] != "-":
+        argv.append(f"-dict={source / 'tests' / 'fuzz' / 'dictionaries' / (row['dictionary'] + '.dict')}")
+    argv.append(str(paths.corpus))
+    argv += [str(directory) for directory in inputDirectories(row, source, paths.out, kind["preset"], corpora)]
+    return Command(prefix=prefix, argv=argv, environment=environmentFor(row, kind, environment))
+
+
+def asanReplayRow(row, rows):
+    """The row whose asan build replays @p row's corpus (D5): itself, or for a guard row, which runs only without a
+    sanitizer, the row of its milestone, lane and feature set that compares the explicit-bounds engine instead."""
+    if "asan" in kindsOf(row):
+        return row
+    participants = row["participants"].replace("compiled-guard", "compiled-explicit")
+    for candidate in rows:
+        if (candidate["participants"] == participants and "asan" in kindsOf(candidate)
+                and all(candidate[column] == row[column] for column in ("milestone", "lane", "feature-set", "hosts"))):
+            return candidate
+    raise CampaignError(f"row {row['row']} has no asan build and no row that replays its corpus under asan")
+
+
+def pairOf(row):
+    """The engine pair a row's hours count toward: its engines but the reference, against it, on its hosts."""
+    others = [participant for participant in row["participants"].split(",") if participant != "reference"]
+    return f"{'+'.join(others) or row['target']}/reference@{row['hosts']}"
+
+
+def credits(record, row, rowsByName, policy):
+    """Whether run @p record counts toward @p row (D3): its own row's, or with every-pair a run of more engines
+    that holds the row's pair, in its lane and feature set, on its host."""
+    if record["row"] == row["row"]:
+        return True
+    if policy["hour-credit"] != "every-pair":
+        return False
+    source = rowsByName.get(record["row"])
+    if source is None or source["participants"] in ("-", "every"):
+        return False
+    if any(source[column] != row[column] for column in ("target", "lane", "feature-set")):
+        return False
+    return (set(row["participants"].split(",")) <= set(source["participants"].split(","))
+            and record["arch"] in row["hosts"].split("|"))
+
+
+EPSILON = 1e-9
+
+
+def corpusLimit(policy):
+    """The most bytes a row's corpus may hold (campaign-policy.txt's corpus-limit-mb)."""
+    return int(policy["corpus-limit-mb"]) << 20
+
+
+def plateauOf(checkpoints, window, plateauEdges):
+    """(plateaued, edges added in the last window, the index of the window's base checkpoint) of a row's
+    checkpoints in ledger order (D4.2): the last against the latest one at least a window of hours before it."""
+    if not checkpoints:
+        return False, None, None
+    last = checkpoints[-1]
+    bases = [index for index, checkpoint in enumerate(checkpoints[:-1])
+             if checkpoint["cpu_hours"] <= last["cpu_hours"] - window + EPSILON]
+    if not bases:
+        return False, None, None
+    added = last["edges"] - checkpoints[bases[-1]]["edges"]
+    return added < plateauEdges, added, bases[-1]
+
+
+def rowStatus(row, rowsByName, policy, records, findings, isAncestor, commit):
+    """D4 for one row: its hours, its share, its plateau, its findings, its fixes and its replay."""
+    budget = float(row["budget-cpu-hours"])
+    share = 0 if row["asan-share"] == "-" else int(row["asan-share"])
+    plateauEdges = int(policy["default-plateau-edges"] if row["plateau-edges"] == "-" else row["plateau-edges"])
+    window = budget * int(policy["checkpoint-percent"]) / 100
+    extension = budget * int(policy["extension-percent"]) / 100
+    runs = [record for record in records if record["type"] == "run" and credits(record, row, rowsByName, policy)]
+    hours = sum(record["cpu_seconds"] for record in runs) / 3600
+    asanHours = sum(record["cpu_seconds"] for record in runs if record["build_kind"] == "asan") / 3600
+    own = [record for record in records if record.get("row") == row["row"]]
+    checkpointIndices = [index for index, record in enumerate(own) if record["type"] == "checkpoint"]
+    checkpoints = [own[index] for index in checkpointIndices]
+    waived = any(record["type"] == "waiver" for record in own)
+    plateaued, added, base = plateauOf(checkpoints, window, plateauEdges)
+    if waived or plateaued or hours < budget:
+        required = budget
+    else:
+        required = budget + extension * (math.floor((hours - budget) / extension + EPSILON) + 1)
+
+    rowFindings = [finding for finding in findings.values() if finding["row"] == row["row"]]
+    openFindings = sum(1 for finding in rowFindings if finding["state"] == "open")
+    fixes = [finding["fix_commit"] for finding in rowFindings if finding["state"] == "fixed"]
+
+    # D4.4: every run and checkpoint of the plateau window ran on a commit that holds every fix.
+    if base is not None:
+        windowRecords = own[checkpointIndices[base] + 1:checkpointIndices[-1] + 1]
+    else:
+        windowRecords = own[checkpointIndices[-1]:] if checkpointIndices else []
+    windowCommits = {record["commit"] for record in windowRecords if record["type"] in ("run", "checkpoint")}
+    fixesCovered = bool(windowCommits) and all(isAncestor(fix, windowCommit) for fix in fixes
+                                               for windowCommit in windowCommits) if fixes else True
+
+    # D4.5: the latest replay of each preset, after the last checkpoint, is clean and holds every fix.
+    after = own[checkpointIndices[-1] + 1:] if checkpointIndices else own
+    cleanReplay = True
+    for preset in policy["replay-presets"].split("|"):
+        replays = [record for record in after if record["type"] == "replay" and record["preset"] == preset]
+        if not replays or replays[-1]["failures"] != 0 or not all(isAncestor(fix, replays[-1]["commit"])
+                                                                   for fix in fixes):
+            cleanReplay = False
+
+    blockers = []
+    if hours + EPSILON < required:
+        blockers.append("hours")
+    if asanHours + EPSILON < share * required / 100:
+        blockers.append("asan-share")
+    if not (plateaued or waived):
+        blockers.append("plateau")
+    if openFindings:
+        blockers.append("open-findings")
+    if not fixesCovered:
+        blockers.append("fixes-not-covered")
+    if not all(isAncestor(fix, commit) for fix in fixes):
+        blockers.append("fix-not-in-commit")
+    if not cleanReplay:
+        blockers.append("replay")
+    sizes = [record for record in own if record["type"] in CORPUS_SIZE_RECORDS]
+    if sizes and sizes[-1]["corpus_bytes"] > corpusLimit(policy):
+        blockers.append("corpus-limit")
+    return {"row": row["row"], "pair": pairOf(row), "cpu_hours": round(hours, 6), "budget": budget,
+            "required_cpu_hours": round(required, 6), "asan_share": share, "asan_cpu_hours": round(asanHours, 6),
+            "edges_last_window": added, "plateaued": plateaued, "open_findings": openFindings,
+            "fixes_covered": fixesCovered, "clean_replay": cleanReplay, "waived": waived, "done": not blockers,
+            "blockers": blockers}
+
+
+def computeStatus(rows, policy, records, findings, isAncestor, commit, milestone):
+    """D4 for every budgeted row of @p milestone, per engine pair, and overall (schema 1, the contract P9 reads)."""
+    rowsByName = {row["row"]: row for row in rows}
+    current = currentFindings(findings)
+    selected = [row for row in rows if row["milestone"] == milestone and row["budget-cpu-hours"] != "-"]
+    statuses = [rowStatus(row, rowsByName, policy, records, current, isAncestor, commit) for row in selected]
+    pairs = {}
+    for status in statuses:
+        pair = pairs.setdefault(status["pair"], {"pair": status["pair"], "rows": [], "cpu_hours": 0.0,
+                                                 "budget": 0.0, "done": True})
+        pair["rows"].append(status["row"])
+        pair["cpu_hours"] = round(pair["cpu_hours"] + status["cpu_hours"], 6)
+        pair["budget"] += status["budget"]
+        pair["done"] = pair["done"] and status["done"]
+    return {"schema": 1, "milestone": milestone, "commit": commit, "hour_credit": policy["hour-credit"],
+            "done": bool(statuses) and all(status["done"] for status in statuses), "rows": statuses,
+            "pairs": list(pairs.values())}
+
+
+def buildsOf(row, rows, kinds, kindName):
+    """The preset:target pairs a campaign job of @p row in @p kindName builds: its own, its asan merge's, and the
+    coverage build its checkpoint replays through."""
+    peer = asanReplayRow(row, rows)
+    builds = [f"{kinds[kindName]['preset']}:{row['target']}", f"{kinds['asan']['preset']}:{peer['target']}",
+              f"{kinds['coverage']['preset']}:{row['target']}"]
+    return list(dict.fromkeys(builds))
+
+
+def replayBuilds(row, rows, kinds, policy):
+    builds = []
+    for preset in policy["replay-presets"].split("|"):
+        target = asanReplayRow(row, rows)["target"] if preset == kinds["asan"]["preset"] else row["target"]
+        builds.append(f"{preset}:{target}")
+    return builds
+
+
+def matrixFor(status, rows, kinds, policy, hoursPerJob):
+    """The campaign workflow's matrix (D6): the canary, then shards of every row that is not done, sized to the
+    hours and asan share it still needs, or a replay where only the replay is missing. A row with an open finding
+    waits for its fix."""
+    if not 0 < hoursPerJob <= JOB_WALL_LIMIT_HOURS - JOB_OVERHEAD_HOURS:
+        raise CampaignError(f"--hours-per-job {hoursPerJob}: a hosted job fuzzes at most"
+                            f" {JOB_WALL_LIMIT_HOURS - JOB_OVERHEAD_HOURS} hours beside its builds")
+    rowsByName = {row["row"]: row for row in rows}
+    canary = rowsByName[CANARY_ROW]
+    entries = [{"task": "canary", "name": "canary", "row": CANARY_ROW, "build-kind": "asan",
+                "runner": HOSTED_RUNNERS[canary["hosts"].split("|")[0]][0], "hours": CANARY_HOURS, "jobs": 1,
+                "builds": [f"{kinds['asan']['preset']}:{canary['target']}"]}]
+    for rowState in status["rows"]:
+        if rowState["done"] or rowState["open_findings"]:
+            continue
+        row = rowsByName[rowState["row"]]
+        runner, cores = HOSTED_RUNNERS[row["hosts"].split("|")[0]]
+        perJob = hoursPerJob * cores
+        required = rowState["required_cpu_hours"]
+        remaining = max(0.0, required - rowState["cpu_hours"])
+        if remaining <= EPSILON and "fixes-not-covered" in rowState["blockers"]:
+            remaining = rowState["budget"] * int(policy["checkpoint-percent"]) / 100
+        asanNeeded = 0.0
+        if "asan" in kindsOf(row):
+            asanNeeded = max(0.0, rowState["asan_share"] * required / 100 - rowState["asan_cpu_hours"])
+        asanJobs = math.ceil(asanNeeded / perJob - EPSILON) if asanNeeded > EPSILON else 0
+        otherKinds = [kind for kind in kindsOf(row) if kind != "asan"] or ["asan"]
+        other = max(0.0, remaining - asanJobs * perJob)
+        otherJobs = math.ceil(other / perJob - EPSILON) if other > EPSILON else 0
+        shards = [("asan", index) for index in range(asanJobs)] + [(otherKinds[0], index) for index in
+                                                                    range(otherJobs)]
+        for kindName, shard in shards:
+            entries.append({"task": "fuzz", "name": f"{row['row']}-{kindName}-{shard}", "row": row["row"],
+                            "build-kind": kindName, "runner": runner, "hours": hoursPerJob, "jobs": cores,
+                            "builds": buildsOf(row, rows, kinds, kindName)})
+        if not shards and "replay" in rowState["blockers"]:
+            entries.append({"task": "replay", "name": f"{row['row']}-replay", "row": row["row"], "build-kind": "-",
+                            "runner": runner, "hours": 0, "jobs": 1, "builds": replayBuilds(row, rows, kinds, policy)})
+    return entries[:MATRIX_LIMIT]
+
+
+def checkpointMatrix(entries, rows, kinds):
+    """The checkpoint jobs of a campaign run (D4.2): one per row it fuzzes, after every shard of the row, on the
+    row's host with its coverage build, so its hours and edges are the whole run's."""
+    rowsByName = {row["row"]: row for row in rows}
+    names = dict.fromkeys(entry["row"] for entry in entries if entry["task"] == "fuzz")
+    return [{"name": f"{name}-checkpoint", "row": name,
+             "runner": HOSTED_RUNNERS[rowsByName[name]["hosts"].split("|")[0]][0],
+             "builds": [f"{kinds['coverage']['preset']}:{rowsByName[name]['target']}"]} for name in names]
+
+
+def campaignPlan(entries, checkpoints):
+    """The campaign workflow's plan: its two matrices and the job logs the custody check must find."""
+    return {"fuzz": {"include": entries}, "checkpoints": {"include": checkpoints},
+            "expected_logs": len(entries) + len(checkpoints) + len(FIXED_JOBS)}
+
+
+def isoTime(seconds):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
+
+
+def filesIn(directory):
+    return sorted(path for path in directory.iterdir() if path.is_file()) if directory.is_dir() else []
+
+
+@dataclasses.dataclass(frozen=True)
+class Config:
+    """What a campaign works on: the source tree, the build trees' root, the corpora checkout, the tables, and the
+    LLVM coverage tools."""
+    source: pathlib.Path
+    out: pathlib.Path
+    corpora: pathlib.Path
+    rows: list
+    kinds: dict
+    policy: dict
+    llvmProfdata: str = "llvm-profdata"
+    llvmCov: str = "llvm-cov"
+    environment: dict = dataclasses.field(default_factory=lambda: dict(os.environ))
+    # The job every ledger line it writes names (RECORD_SCHEMAS' run_id).
+    runId: str = "local"
+    # The owner's key of a security finding's fingerprint (ISOLINE_FUZZ_FINDING_KEY); none refuses one.
+    findingKey: bytes | None = None
+
+
+class Campaign:
+    """The subcommands, over an injected runner, clock, git and sealer; @p stdout takes the counts lines."""
+
+    def __init__(self, config, runner, clock, git, sealer, stdout):
+        self._config = config
+        self._runner = runner
+        self._clock = clock
+        self._git = git
+        self._sealer = sealer
+        self._stdout = stdout
+        self._rowsByName = {row["row"]: row for row in config.rows}
+
+    def row(self, name):
+        if name not in self._rowsByName:
+            raise CampaignError(f"no row '{name}' in targets.txt")
+        return self._rowsByName[name]
+
+    def kind(self, name):
+        if name not in self._config.kinds:
+            raise CampaignError(f"no build kind '{name}' in build-kinds.txt")
+        return self._config.kinds[name]
+
+    def say(self, line):
+        print(line, file=self._stdout)
+
+    def append(self, record, counts=None, name=LEDGER):
+        record = {"type": record.pop("type"), **record}
+        if "run_id" in RECORD_SCHEMAS[record["type"]]:
+            record["run_id"] = self._config.runId
+        record["time"] = isoTime(self._clock.now())
+        validateRecord(record)
+        line = json.dumps(record, sort_keys=False) + "\n"
+        self._config.corpora.mkdir(parents=True, exist_ok=True)
+        targets = [self._config.corpora / name] + ([counts] if counts else [])
+        for path in targets:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "a", encoding="utf-8") as file:
+                file.write(line)
+        return record
+
+    def records(self):
+        return readRecords(self._config.corpora / LEDGER)
+
+    def findings(self):
+        return readRecords(self._config.corpora / FINDINGS)
+
+    def status(self, milestone, commit=None):
+        return computeStatus(self._config.rows, self._config.policy, self.records(), self.findings(),
+                             self._git.isAncestor, commit or self._git.head(), milestone)
+
+    def run(self, rowName, kindName, hours, jobs, hostKind, scope, arch=None, counts=None, deadline=None):
+        """One campaign run; with @p deadline (epoch seconds) it fuzzes at most until then, so what follows it in
+        a hosted job (the merge, the seal, the upload) still fits."""
+        row = self.row(rowName)
+        if deadline is not None:
+            remaining = deadline - self._clock.now()
+            if remaining < 1:
+                raise CampaignError(f"row {rowName}: the job's deadline has passed, no time is left to fuzz")
+            hours = min(hours, remaining / 3600)
+        kind = self.kind(kindName)
+        arch = arch or fuzzTables.hostNamed(platform.machine())
+        if arch not in row["hosts"].split("|"):
+            raise CampaignError(f"row {rowName} runs on {row['hosts'].replace('|', ', ')}, not on {arch}")
+        if hostKind not in HOST_KINDS:
+            raise CampaignError(f"--host-kind {hostKind} is none of {', '.join(HOST_KINDS)}")
+        paths = RunPaths(self._config.out, rowName)
+        for directory in (paths.corpus, paths.artifacts, paths.logs):
+            directory.mkdir(parents=True, exist_ok=True)
+        before = {path.name for path in filesIn(paths.corpus)}
+        command = commandFor(row, kind, self._config.source, self._config.corpora, paths, hours, jobs, scope,
+                             self._config.environment)
+        log = paths.logs / f"run-{kindName}-{int(self._clock.now())}.log"
+        outcome = self._runner.run(command, log)
+        after = filesIn(paths.corpus)
+        data = log.read_bytes() if log.exists() else b""
+        executions = [int(match) for match in EXECUTIONS_LINE.findall(data)]
+        findings = sum(1 for path in filesIn(paths.artifacts) if path.name.startswith(ARTIFACT_PREFIXES))
+        reports = len(REPORT_LINE.findall(data))
+        record = self.append({"type": "run", "row": rowName, "target": row["target"], "build_kind": kindName,
+                              "commit": self._git.head(), "host_kind": hostKind, "arch": arch,
+                              "cpu_seconds": round(outcome.cpuSeconds, 3),
+                              "wall_seconds": round(outcome.wallSeconds, 3), "jobs": jobs,
+                              "executions": max(executions, default=0), "corpus_files": len(after),
+                              "new_corpus_files": len([path for path in after if path.name not in before]),
+                              "findings": findings, "reports": reports}, counts)
+        self.say(f"{rowName} {kindName} cpu_seconds={record['cpu_seconds']:.0f} executions={record['executions']}"
+                 f" new_corpus_files={record['new_corpus_files']} findings={findings} reports={reports}"
+                 f" exit_status={outcome.status}")
+        return record
+
+    def replayCommand(self, row, preset, inputs, libFuzzer):
+        """A replay of @p inputs by @p row's target in @p preset's tree: libFuzzer's executes them once (-runs=0
+        for a directory), the replay main takes only the row's -isoline_ flags (FuzzReplayMain.cpp)."""
+        paths = RunPaths(self._config.out, row["row"])
+        flags = rowFlags(row)
+        if libFuzzer:
+            kind = next(kind for kind in self._config.kinds.values() if kind["preset"] == preset)
+            timeout = int(row["timeout-s"]) * int(kind["timeout-factor"])
+            flags = [f"-rss_limit_mb={row['rss-mb']}", f"-timeout={timeout}", "-runs=0", *flags]
+            environment = environmentFor(row, kind, self._config.environment)
+        else:
+            flags = [flag for flag in flags if flag.startswith("-isoline_")]
+            environment = environmentFor(row, {"cap-mechanism": "-"}, self._config.environment)
+        return Command(prefix=[], argv=[str(paths.binary(preset, row["target"])), *flags, *map(str, inputs)],
+                       environment=environment)
+
+    def merge(self, rowName, delta=None, counts=None):
+        row = self.row(rowName)
+        peer = asanReplayRow(row, self._config.rows)
+        preset = self.kind("asan")["preset"]
+        paths = RunPaths(self._config.out, rowName)
+        destination = self._config.corpora / rowName
+        destination.mkdir(parents=True, exist_ok=True)
+        known = {path.name for path in filesIn(destination)}
+        quarantine = paths.artifacts / "quarantine"
+        entries = [path for path in filesIn(paths.corpus) if path.name not in known]
+        quarantined = 0
+        log = paths.logs / f"merge-{int(self._clock.now())}.log"
+        for entry in entries:
+            if self._runner.run(self.replayCommand(peer, preset, [entry], libFuzzer=True), log).status != 0:
+                quarantine.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(entry), str(quarantine / entry.name))
+                quarantined += 1
+        if len(entries) > quarantined:
+            command = self.replayCommand(peer, preset, [], libFuzzer=True)
+            argv = [argument for argument in command.argv if argument != "-runs=0"]
+            argv += ["-merge=1", str(destination), str(paths.corpus)]
+            if self._runner.run(dataclasses.replace(command, argv=argv), log).status != 0:
+                raise CampaignError(f"the merge of row {rowName} failed: see its log under {paths.logs}")
+        added = [path for path in filesIn(destination) if path.name not in known]
+        corpusBytes = sum(path.stat().st_size for path in filesIn(destination))
+        limit = corpusLimit(self._config.policy)
+        # The record either way, so the ledger shows a row past its limit (a blocker); the delta only within it.
+        self.append({"type": "merge", "row": rowName, "commit": self._git.head(), "replayed": len(entries),
+                     "quarantined": quarantined, "added": len(added), "corpus_files": len(filesIn(destination)),
+                     "corpus_bytes": corpusBytes}, counts)
+        if corpusBytes > limit:
+            raise CampaignError(f"row {rowName}'s corpus holds {corpusBytes} bytes, past the {limit} of"
+                                f" corpus-limit-mb: minimize it (-merge=1 into an empty directory), then measure it")
+        if delta is not None:
+            delta.mkdir(parents=True, exist_ok=True)
+            for path in added:
+                shutil.copy2(path, delta / path.name)
+        self.say(f"{rowName} merge replayed={len(entries)} quarantined={quarantined} added={len(added)}")
+
+    def checkpoint(self, rowName, ifDue=False, counts=None):
+        row = self.row(rowName)
+        if row["budget-cpu-hours"] == "-":
+            raise CampaignError(f"row {rowName} has no budget, so no plateau to measure")
+        state = rowStatus(row, self._rowsByName, self._config.policy, self.records(), {}, self._git.isAncestor,
+                          self._git.head())
+        hours = state["cpu_hours"]
+        window = float(row["budget-cpu-hours"]) * int(self._config.policy["checkpoint-percent"]) / 100
+        checkpoints = [record for record in self.records() if record["type"] == "checkpoint"
+                       and record["row"] == rowName]
+        if ifDue and checkpoints and math.floor(hours / window + EPSILON) <= math.floor(
+                checkpoints[-1]["cpu_hours"] / window + EPSILON):
+            self.say(f"{rowName} checkpoint not due at {hours:.2f} CPU-hours")
+            return None
+        kind = self.kind("coverage")
+        paths = RunPaths(self._config.out, rowName)
+        shutil.rmtree(paths.coverage, ignore_errors=True)
+        paths.coverage.mkdir(parents=True)
+        corpus = self._config.corpora / rowName
+        inputs = [directory for directory in (corpus, self._config.source / "tests" / "fuzz" / "regressions" /
+                                              row["inputs"]) if directory.is_dir()]
+        command = self.replayCommand(row, kind["preset"], inputs, libFuzzer=True)
+        command.environment["LLVM_PROFILE_FILE"] = str(paths.coverage / "%p-%m.profraw")
+        stamp = int(self._clock.now())
+        log = paths.logs / f"checkpoint-{stamp}.log"
+        self._runner.run(command, log)
+        profiles = sorted(str(path) for path in paths.coverage.glob("*.profraw"))
+        merged = paths.coverage / "merged.profdata"
+        tools = Command(prefix=[], argv=[self._config.llvmProfdata, "merge", "-sparse", *profiles, "-o", str(merged)],
+                        environment=dict(self._config.environment))
+        if not profiles or self._runner.run(tools, log).status != 0:
+            raise CampaignError(f"row {rowName}: the coverage replay wrote no profile: see {log}")
+        export = paths.coverage / "export.json"
+        exporting = Command(prefix=[], argv=[self._config.llvmCov, "export", "-summary-only",
+                                             f"-instr-profile={merged}", command.argv[0]],
+                            environment=dict(self._config.environment))
+        if self._runner.run(exporting, export, log).status != 0:
+            raise CampaignError(f"row {rowName}: llvm-cov export failed: see {log}")
+        try:
+            edges = json.loads(export.read_text(encoding="utf-8"))["data"][0]["totals"]["branches"]["covered"]
+        except (ValueError, KeyError, IndexError):
+            raise CampaignError(f"row {rowName}: llvm-cov export wrote no branch summary") from None
+        self.append({"type": "checkpoint", "row": rowName, "commit": self._git.head(), "cpu_hours": hours,
+                     "edges": edges, "corpus_files": len(filesIn(corpus))}, counts)
+        self.say(f"{rowName} checkpoint cpu_hours={hours:.2f} edges={edges}")
+        return edges
+
+    def replay(self, rowName, preset, counts=None):
+        names = [rowName] if rowName != "all" else sorted(
+            path.name for path in self._config.corpora.iterdir() if path.is_dir() and path.name in self._rowsByName)
+        failed = 0
+        for name in names:
+            row = self.row(name)
+            libFuzzer = any(kind["preset"] == preset for kind in self._config.kinds.values())
+            target = asanReplayRow(row, self._config.rows) if preset == self.kind("asan")["preset"] else row
+            inputs = filesIn(self._config.corpora / name) + filesIn(
+                self._config.source / "tests" / "fuzz" / "regressions" / row["inputs"])
+            log = RunPaths(self._config.out, name).logs / f"replay-{preset}-{int(self._clock.now())}.log"
+            failures = sum(1 for entry in inputs
+                           if self._runner.run(self.replayCommand(target, preset, [entry], libFuzzer), log).status)
+            self.append({"type": "replay", "row": name, "preset": preset, "commit": self._git.head(),
+                         "inputs": len(inputs), "failures": failures}, counts)
+            self.say(f"{name} replay {preset} inputs={len(inputs)} failures={failures}")
+            failed += failures
+        return failed
+
+    def seal(self, directory, recipientsPath, output):
+        recipients = readRecipients(recipientsPath)
+        directory = pathlib.Path(directory)
+        buffer = io.BytesIO()
+        sealed = 0
+        with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+            for part in ("logs", "artifacts"):
+                for path in sorted((directory / part).rglob("*")) if (directory / part).is_dir() else []:
+                    if path.is_file():
+                        archive.add(path, arcname=str(path.relative_to(directory.parent)))
+                        sealed += 1
+        output.parent.mkdir(parents=True, exist_ok=True)
+        staging = output.with_name(output.name + ".partial")
+        try:
+            self._sealer.seal(buffer.getvalue(), recipients, staging)
+            staging.rename(output)
+        finally:
+            staging.unlink(missing_ok=True)
+        self.say(f"sealed {sealed} files for {len(recipients)} recipients into {output.name}")
+
+    def fingerprintOf(self, data, security):
+        """A finding's fingerprint: the SHA-256 of its minimized input, or for a security finding an HMAC-SHA-256
+        keyed by the owner's secret, so that nobody can brute-force a tiny crasher from the public ledger."""
+        if security != "yes":
+            return hashlib.sha256(data).hexdigest()
+        if not self._config.findingKey:
+            raise CampaignError("a security finding's fingerprint is keyed: set ISOLINE_FUZZ_FINDING_KEY to the"
+                                " owner's finding key")
+        return hmac.new(self._config.findingKey, data, hashlib.sha256).hexdigest()
+
+    def openFinding(self, rowName, inputPath, kind, security):
+        row = self.row(rowName)
+        data = pathlib.Path(inputPath).read_bytes()
+        fingerprint = self.fingerprintOf(data, security)
+        if fingerprint in currentFindings(self.findings()):
+            raise CampaignError(f"finding {fingerprint} is already recorded")
+        record = {"type": "finding", "state": "open", "fingerprint": fingerprint, "row": rowName,
+                  "target": row["target"], "kind": kind, "size": len(data), "security": security}
+        if security == "yes":
+            del record["size"]
+        self.append(record, name=FINDINGS)
+        self.say(f"finding {fingerprint} open")
+        return fingerprint
+
+    def unitTestExists(self, name):
+        needle = f'"{name}"'
+        for base in ("src", "tests"):
+            for path in (self._config.source / base).rglob("*_test.cpp"):
+                if needle in path.read_text(encoding="utf-8", errors="replace"):
+                    return True
+        return False
+
+    def fixFinding(self, fingerprint, commit, regression, unitTest):
+        finding = currentFindings(self.findings()).get(fingerprint)
+        if finding is None or finding["state"] != "open":
+            raise CampaignError(f"no open finding {fingerprint}")
+        row = self.row(finding["row"])
+        expected = f"tests/fuzz/regressions/{row['inputs']}/"
+        if not regression.startswith(expected):
+            raise CampaignError(f"the regression of a {finding['row']} finding lives in {expected}")
+        path = self._config.source / regression
+        if not path.is_file():
+            raise CampaignError(f"no regression file {regression}: commit the minimized input first")
+        if self.fingerprintOf(path.read_bytes(), finding["security"]) != fingerprint:
+            raise CampaignError(f"{regression} is not the minimized input of finding {fingerprint}")
+        if not self.unitTestExists(unitTest):
+            raise CampaignError(f"no unit test '{unitTest}' in a _test.cpp")
+        self.append({**{key: value for key, value in finding.items() if key != "time"}, "state": "fixed",
+                     "fix_commit": commit, "regression": regression, "unit_test": unitTest}, name=FINDINGS)
+        self.say(f"finding {fingerprint} fixed")
+
+    def waive(self, rowName, reference):
+        self.row(rowName)
+        if not re.fullmatch(VALUE_PATTERNS["url"], reference):
+            raise CampaignError("a waiver's reference is the URL of the owner's written line")
+        self.append({"type": "waiver", "row": rowName, "reference": reference})
+        self.say(f"{rowName} plateau waived")
+
+    def measure(self, rowName, extra=0):
+        """Records the size of @p rowName's corpus in the corpora checkout, plus @p extra bytes."""
+        self.row(rowName)
+        size = sum(path.stat().st_size for path in filesIn(self._config.corpora / rowName)) + extra
+        self.append({"type": "corpus", "row": rowName, "corpus_bytes": size})
+        self.say(f"{rowName} corpus_bytes={size}")
+        return size
+
+    def readCounts(self, path):
+        """A job's counts file: its records, refused whole when one is invalid or no job's record."""
+        records = readRecords(path)
+        for record in records:
+            if record["type"] not in JOB_RECORDS:
+                raise CampaignError(f"a {record['type']} record is the owner's, never a job's")
+        return records
+
+    def ingest(self, paths, deltas=()):
+        """Appends campaign jobs' counts lines to the ledger and their corpus deltas (each a directory of
+        <row>/<libFuzzer's SHA-1 name> files, already ASan-replayed) to the corpora; returns what it refused.
+
+        A counts file goes in whole or not at all, and a line already in the ledger is skipped (each names its job,
+        so a collect run again takes nothing twice). A row's deltas go in together within corpus-limit-mb, or none
+        of them; either way the row's corpus size is recorded, and one past the limit blocks the row."""
+        refusals = []
+        ledger = self._config.corpora / LEDGER
+        seen = {json.dumps(record, sort_keys=True) for record in readRecords(ledger)}
+        records = []
+        for path in map(pathlib.Path, paths):
+            try:
+                accepted = self.readCounts(path)
+            except CampaignError as error:
+                refusals.append(f"{path.name}: {error}")
+                continue
+            for record in accepted:
+                key = json.dumps(record, sort_keys=True)
+                if key not in seen:
+                    seen.add(key)
+                    records.append(record)
+
+        copies = {}
+        for delta in map(pathlib.Path, deltas):
+            for directory in sorted(path for path in delta.iterdir() if path.is_dir()) if delta.is_dir() else []:
+                if directory.name not in self._rowsByName:
+                    refusals.append(f"{directory}: no row '{directory.name[:64]}' in targets.txt")
+                    continue
+                entries = filesIn(directory)
+                misnamed = [entry.name for entry in entries if not re.fullmatch(r"[0-9a-f]{40}", entry.name)]
+                if misnamed:
+                    refusals.append(f"{directory}: a corpus entry is named by its SHA-1, not {misnamed[0][:48]}")
+                    continue
+                copies.setdefault(directory.name, []).extend(entries)
+
+        limit = corpusLimit(self._config.policy)
+        merged = {}
+        for record in records:
+            if record["type"] == "merge":
+                merged[record["row"]] = max(merged.get(record["row"], 0), record["corpus_bytes"])
+        sizes = {}
+        for row in sorted({*copies, *merged}):
+            existing = {path.name: path.stat().st_size for path in filesIn(self._config.corpora / row)}
+            for entry in copies.get(row, []):
+                existing[entry.name] = entry.stat().st_size
+            size = max(sum(existing.values()), merged.get(row, 0))
+            sizes[row] = size
+            if size > limit:
+                refusals.append(f"row {row}'s corpus would hold {size} bytes, past the {limit} of corpus-limit-mb:"
+                                f" its delta is not taken; minimize it (-merge=1 into an empty directory), then"
+                                f" `measure --row {row}`")
+                copies.pop(row, None)
+        for row, entries in copies.items():
+            for entry in entries:
+                target = self._config.corpora / row / entry.name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(entry, target)
+
+        self._config.corpora.mkdir(parents=True, exist_ok=True)
+        with open(ledger, "a", encoding="utf-8") as file:
+            for record in records:
+                file.write(json.dumps(record) + "\n")
+        for row, size in sizes.items():
+            self.append({"type": "corpus", "row": row, "corpus_bytes": size})
+        self.say(f"ingested {len(records)} records and {sum(map(len, copies.values()))} corpus entries;"
+                 f" refused {len(refusals)}")
+        return refusals
+
+
+def printStatus(status, stdout):
+    for row in status["rows"]:
+        print(f"{row['row']:30} {row['pair']:40} {row['cpu_hours']:8.2f}/{row['required_cpu_hours']:6.2f} CPU-h"
+              f" asan {row['asan_cpu_hours']:6.2f} edges {row['edges_last_window']}"
+              f" open {row['open_findings']} {'done' if row['done'] else ' '.join(row['blockers'])}", file=stdout)
+    print(f"{status['milestone']}: {'done' if status['done'] else 'not done'} at {status['commit']}", file=stdout)
+
+
+def parseArguments(argv):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--corpora", type=pathlib.Path,
+                        default=pathlib.Path(os.environ.get("ISOLINE_FUZZ_CORPORA", DEFAULT_CORPORA)))
+    common.add_argument("--out", type=pathlib.Path, default=ROOT / "out")
+    common.add_argument("--counts", type=pathlib.Path, help="also append each new ledger line here")
+    common.add_argument("--run-id", default=os.environ.get("ISOLINE_FUZZ_RUN_ID", "local"),
+                        help="the job every new ledger line names")
+    commands = parser.add_subparsers(dest="command", required=True)
+    run = commands.add_parser("run", parents=[common])
+    run.add_argument("--row", required=True)
+    run.add_argument("--build-kind", required=True)
+    run.add_argument("--hours", type=float, required=True)
+    run.add_argument("--jobs", type=int, default=min(MAX_FORK, os.cpu_count() or 1))
+    run.add_argument("--host-kind", default="local", choices=HOST_KINDS)
+    run.add_argument("--scope", default="user", choices=tuple(SCOPES))
+    run.add_argument("--deadline", type=float, help="the epoch second by which the run ends")
+    checkpoint = commands.add_parser("checkpoint", parents=[common])
+    checkpoint.add_argument("--row", required=True)
+    checkpoint.add_argument("--if-due", action="store_true")
+    merge = commands.add_parser("merge", parents=[common])
+    merge.add_argument("--row", required=True)
+    merge.add_argument("--delta", type=pathlib.Path)
+    measure = commands.add_parser("measure", parents=[common])
+    measure.add_argument("--row", required=True)
+    replay = commands.add_parser("replay", parents=[common])
+    replay.add_argument("--row", required=True)
+    replay.add_argument("--preset", required=True)
+    seal = commands.add_parser("seal", parents=[common])
+    seal.add_argument("directory", type=pathlib.Path)
+    seal.add_argument("--recipients", type=pathlib.Path, default=ROOT / ".github" / "fuzzing-recipients.txt")
+    seal.add_argument("--output", type=pathlib.Path, required=True)
+    seal.add_argument("--age", default=os.environ.get("ISOLINE_AGE", "age"))
+    finding = commands.add_parser("finding", parents=[common])
+    findingCommands = finding.add_subparsers(dest="action", required=True)
+    opening = findingCommands.add_parser("open", parents=[common])
+    opening.add_argument("--row", required=True)
+    opening.add_argument("--input", type=pathlib.Path, required=True, help="the minimized input")
+    opening.add_argument("--kind", required=True, choices=FINDING_KINDS)
+    opening.add_argument("--security", default="no", choices=("yes", "no"))
+    fixing = findingCommands.add_parser("fix", parents=[common])
+    fixing.add_argument("--fingerprint", required=True)
+    fixing.add_argument("--commit", required=True)
+    fixing.add_argument("--regression", required=True)
+    fixing.add_argument("--unit-test", required=True)
+    waive = commands.add_parser("waive", parents=[common])
+    waive.add_argument("--row", required=True)
+    waive.add_argument("--reference", required=True)
+    ingest = commands.add_parser("ingest", parents=[common])
+    ingest.add_argument("files", nargs="*", type=pathlib.Path)
+    ingest.add_argument("--deltas", nargs="*", type=pathlib.Path, default=[])
+    status = commands.add_parser("status", parents=[common])
+    status.add_argument("--json", action="store_true")
+    status.add_argument("--milestone", default="m-contour")
+    status.add_argument("--commit")
+    matrix = commands.add_parser("matrix", parents=[common])
+    matrix.add_argument("--milestone", default="m-contour")
+    matrix.add_argument("--host-kind", default="hosted", choices=("hosted",))
+    matrix.add_argument("--hours-per-job", type=float, required=True)
+    recipients = commands.add_parser("check-recipients")
+    recipients.add_argument("file", type=pathlib.Path)
+    custody = commands.add_parser("custody-check")
+    custody.add_argument("directory", type=pathlib.Path)
+    custody.add_argument("--marker-file", type=pathlib.Path, required=True)
+    custody.add_argument("--canary-counts", type=pathlib.Path)
+    custody.add_argument("--logs", type=pathlib.Path, help="the directory of the run's job logs")
+    custody.add_argument("--expected-logs", type=int, default=0, help="the job logs the run must have stored")
+    return parser.parse_args(argv)
+
+
+def main(argv):
+    arguments = parseArguments(argv)
+    try:
+        if arguments.command == "check-recipients":
+            print(f"{len(readRecipients(arguments.file))} recipients")
+            return 0
+        if arguments.command == "custody-check":
+            return custodyMain(arguments)
+        kinds = fuzzTables.loadBuildKinds()
+        config = Config(source=ROOT, out=arguments.out, corpora=arguments.corpora,
+                        rows=fuzzTables.loadTargets(kinds=kinds), kinds=kinds, policy=fuzzTables.loadPolicy(),
+                        llvmProfdata=os.environ.get("LLVM_PROFDATA", "llvm-profdata"),
+                        llvmCov=os.environ.get("LLVM_COV", "llvm-cov"), runId=arguments.run_id,
+                        findingKey=os.environ.get("ISOLINE_FUZZ_FINDING_KEY", "").encode() or None)
+        if not re.fullmatch(VALUE_PATTERNS["run_id"], arguments.run_id):
+            raise CampaignError("--run-id is letters, digits, '.', '_' and '-'")
+        sealer = AgeSealer(getattr(arguments, "age", "age"))
+        driver = Campaign(config, RusageRunner(), SystemClock(), Git(ROOT), sealer, sys.stdout)
+        command = arguments.command
+        if command == "run":
+            driver.run(arguments.row, arguments.build_kind, arguments.hours, arguments.jobs, arguments.host_kind,
+                       arguments.scope, counts=arguments.counts, deadline=arguments.deadline)
+        elif command == "checkpoint":
+            driver.checkpoint(arguments.row, arguments.if_due, arguments.counts)
+        elif command == "merge":
+            driver.merge(arguments.row, arguments.delta, arguments.counts)
+        elif command == "measure":
+            driver.measure(arguments.row)
+        elif command == "replay":
+            return 1 if driver.replay(arguments.row, arguments.preset, arguments.counts) else 0
+        elif command == "seal":
+            driver.seal(arguments.directory, arguments.recipients, arguments.output)
+        elif command == "finding" and arguments.action == "open":
+            driver.openFinding(arguments.row, arguments.input, arguments.kind, arguments.security)
+        elif command == "finding":
+            driver.fixFinding(arguments.fingerprint, arguments.commit, arguments.regression, arguments.unit_test)
+        elif command == "waive":
+            driver.waive(arguments.row, arguments.reference)
+        elif command == "ingest":
+            refusals = driver.ingest(arguments.files, arguments.deltas)
+            for refusal in refusals:
+                print(f"fuzz-campaign.py: ingest refused {refusal}", file=sys.stderr)
+            return 1 if refusals else 0
+        elif command == "status":
+            status = driver.status(arguments.milestone, arguments.commit)
+            if arguments.json:
+                print(json.dumps(status, indent=2))
+            else:
+                printStatus(status, sys.stdout)
+        elif command == "matrix":
+            status = driver.status(arguments.milestone, arguments.commit if hasattr(arguments, "commit") else None)
+            entries = matrixFor(status, config.rows, kinds, config.policy, arguments.hours_per_job)
+            print(json.dumps(campaignPlan(entries, checkpointMatrix(entries, config.rows, kinds))))
+    except (CampaignError, fuzzTables.TableError) as error:
+        print(f"fuzz-campaign.py: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def custodyMain(arguments):
+    """custody-check: the files that hold the canary's marker outside a bundle, and whether the canary found it."""
+    marker = arguments.marker_file.read_bytes()
+    offenders = custodyCheck(arguments.directory, marker)
+    for path in offenders:
+        print(f"custody-check: the marker is outside a .age bundle in {path.relative_to(arguments.directory)}")
+    bundles = list(arguments.directory.rglob("*.age"))
+    if not list(arguments.directory.rglob(f"{CANARY_ROW}.age")):
+        print(f"custody-check: no {CANARY_ROW}.age bundle: the canary's output never reached the check")
+        return 1
+    if arguments.logs is not None or arguments.expected_logs:
+        logs = len(list(arguments.logs.glob("*.log"))) if arguments.logs and arguments.logs.is_dir() else 0
+        if logs < arguments.expected_logs:
+            print(f"custody-check: {logs} job logs of the {arguments.expected_logs} the run's jobs wrote: the check"
+                  f" would pass on what it never read")
+            return 1
+    if arguments.canary_counts is not None:
+        counts = readRecords(arguments.canary_counts)
+        if not any(record["type"] == "run" and record["findings"] + record["reports"] > 0 for record in counts):
+            print("custody-check: the canary found nothing, so the check had nothing to find")
+            return 1
+    print(f"custody-check: {len(offenders)} files hold the marker unsealed; {len(bundles)} bundles")
+    return 1 if offenders else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

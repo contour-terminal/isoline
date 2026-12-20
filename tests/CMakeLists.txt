@@ -772,6 +772,16 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME fuzz-build-kinds-table
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/build-kinds_test.py")
     set_tests_properties(fuzz-targets-table fuzz-build-kinds-table PROPERTIES LABELS lint)
+    # The fuzz campaign driver (P15a D3-D5; docs/fuzzing.md, "A milestone's campaign"): D4's arithmetic, the hour
+    # credit, the findings, the matrix, and the crash custody against a fake fuzzer that prints a marker.
+    add_test(NAME fuzz-campaign-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/fuzz-campaign_test.py")
+    set_tests_properties(fuzz-campaign-selftest PROPERTIES LABELS lint)
+    # The fuzz campaign workflow (P15a Task 4): its matrix from the table, sealed uploads only, the custody check after
+    # every campaign job, the deploy key in collect alone, no traced fuzz step.
+    add_test(NAME fuzz-campaign-workflow
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tests/ci/fuzz_campaign_workflow_test.py")
+    set_tests_properties(fuzz-campaign-workflow PROPERTIES LABELS lint)
     # The self-hosted runners' watchdog (docs/ci.md): when it turns the switch off, and that it never turns it on.
     add_test(NAME drop-unused-apt-sources-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/drop-unused-apt-sources_test.py")

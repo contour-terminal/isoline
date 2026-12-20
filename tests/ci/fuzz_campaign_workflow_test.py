@@ -1,0 +1,266 @@
+#!/usr/bin/env -S python3 -I
+# SPDX-License-Identifier: Apache-2.0
+"""Lint of .github/workflows/fuzz-campaign.yml (P15a Task 4, D5, D6): its matrix comes from the fuzz-target table
+through scripts/fuzz-campaign.py, it uploads only sealed bundles, counts and ASan-replayed corpus deltas, the custody
+check runs after every campaign job and always has the canary to find, the corpora deploy key reaches the collect
+job alone, and no fuzz step traces its commands. The custody-check job is the primary check: it inspects what GitHub
+stored of the run; this lint holds the YAML to the rules that check relies on."""
+
+import importlib.util
+import pathlib
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
+WORKFLOW = ROOT / ".github" / "workflows" / "fuzz-campaign.yml"
+RECIPIENTS = ROOT / ".github" / "fuzzing-recipients.txt"
+
+
+def loadScript(name, moduleName):
+    spec = importlib.util.spec_from_file_location(moduleName, ROOT / "scripts" / name)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+campaign = loadScript("fuzz-campaign.py", "fuzz_campaign")
+TEXT = WORKFLOW.read_text(encoding="utf-8")
+
+
+def jobs():
+    """The workflow's jobs: name -> its text (the lines under `jobs:` indented by two spaces and below)."""
+    body = TEXT.split("\njobs:\n", 1)[1]
+    found = {}
+    current = None
+    for line in body.splitlines():
+        header = re.match(r"^  ([a-z][a-z0-9-]*):\s*$", line)
+        if header:
+            current = header.group(1)
+            found[current] = []
+        elif current is not None:
+            found[current].append(line)
+    return {name: "\n".join(lines) for name, lines in found.items()}
+
+
+def withoutComments(text):
+    return "\n".join(line.split(" #", 1)[0] for line in text.splitlines() if not line.lstrip().startswith("#"))
+
+
+def needsOf(job):
+    match = re.search(r"^    needs: \[([^\]]*)\]", job, re.M) or re.search(r"^    needs: (\S+)", job, re.M)
+    return [name.strip() for name in match.group(1).split(",")] if match else []
+
+
+JOBS = jobs()
+
+
+def steps(job):
+    """A job's steps, each its text (from its `      - ` line to the next one)."""
+    found = []
+    for line in job.splitlines():
+        if line.startswith("      - "):
+            found.append([line])
+        elif found and (line.startswith("        ") or not line.strip()):
+            found[-1].append(line)
+        elif found and not line.startswith("      "):
+            break
+    return ["\n".join(lines) for lines in found]
+
+
+def stepNamed(job, name):
+    [step] = [step for step in steps(job) if re.search(rf"name: {re.escape(name)}\b", step)]
+    return step
+
+
+def timeoutOf(text, indent):
+    match = re.search(rf"(?m)^{' ' * indent}timeout-minutes: (\d+)$", text)
+    return int(match.group(1)) if match else None
+
+
+def envOf(job, name):
+    match = re.search(rf"(?m)^      {name}: (\d+)$", job)
+    return int(match.group(1)) if match else None
+
+
+class Workflow(unittest.TestCase):
+    def test_matrix_comes_from_the_table(self):
+        self.assertIn("scripts/fuzz-campaign.py matrix", JOBS["matrix"])
+        self.assertIn("fromJSON(needs.matrix.outputs.matrix)", JOBS["campaign"])
+        rows = campaign.fuzzTables.loadTargets()
+        # The campaign rows (the differential ones, whose names are no common word: `load` is also json.load).
+        for row in rows:
+            if row["milestone"] != "-" and row["kind"] == "differential":
+                self.assertNotRegex(withoutComments(TEXT), rf"\b{re.escape(row['row'])}\b",
+                                    f"row {row['row']} is hand-listed in the workflow")
+
+    def test_uploads_are_age_or_counts_only(self):
+        lines = TEXT.splitlines()
+        uploads = [index for index, line in enumerate(lines) if "uses: actions/upload-artifact@" in line]
+        self.assertTrue(uploads, "the campaign jobs upload their bundles")
+        for index in uploads:
+            paths = []
+            for line in lines[index + 1:]:
+                if re.match(r"^\s*- ", line) or re.match(r"^  \S", line):
+                    break
+                paths.append(line)
+            block = "\n".join(paths)
+            listed = re.search(r"path: \|\n((?:\s{12,}\S.*\n?)+)", block)
+            self.assertIsNotNone(listed, "each upload lists its paths")
+            for path in [line.strip() for line in listed.group(1).splitlines() if line.strip()]:
+                with self.subTest(path=path):
+                    self.assertRegex(path, r"^\$\{\{ env\.UPLOAD \}\}/(\*\.age|\*\.counts\.jsonl|delta/)$")
+
+    def test_custody_check_runs_after_every_campaign_job(self):
+        custody = JOBS["custody-check"]
+        self.assertEqual(set(needsOf(custody)), {"matrix", "campaign", "checkpoint", "collect"})
+        self.assertRegex(custody, r"(?m)^    if: always\(\)", "it runs when a campaign job fails too")
+        self.assertIn("actions/jobs/", custody, "it reads the job logs GitHub stored")
+        self.assertIn("actions/download-artifact", custody, "and every artifact")
+        self.assertIn("fuzz-campaign.py custody-check", custody)
+        self.assertIn("tests/fuzz/seeds/canary/marker", custody)
+        self.assertIn("--canary-counts", custody)
+        for name, job in JOBS.items():
+            if name != "custody-check":
+                self.assertNotIn("custody-check", needsOf(job), f"{name} runs after the custody check")
+
+    def test_canary_entry_is_always_present(self):
+        rows = campaign.fuzzTables.loadTargets()
+        kinds = campaign.fuzzTables.loadBuildKinds()
+        policy = campaign.fuzzTables.loadPolicy()
+        status = {"rows": []}
+        entries = campaign.matrixFor(status, rows, kinds, policy, hoursPerJob=1.0)
+        self.assertEqual([entry["task"] for entry in entries], ["canary"])
+        self.assertIn("matrix.task", JOBS["campaign"], "the campaign job runs each entry's task")
+        self.assertIn("canary", JOBS["campaign"])
+
+    def test_collect_pushes_with_a_bounded_rebase_retry(self):
+        # Every milestone pushes to one corpora repository; a concurrent push is retried, never lost.
+        collect = withoutComments(JOBS["collect"])
+        self.assertRegex(collect, r"for attempt in (\d+ ){2,}\d+; do", "a bounded retry")
+        self.assertRegex(collect, r"push --quiet; then\n(.*\n){1,6}.*pull --rebase", "rebase, then push again")
+        self.assertRegex(collect, r"sleep \$\(\(", "with a growing backoff")
+        self.assertIn("'*.jsonl merge=union'", collect)
+        self.assertIn(".git/info/attributes", collect, "the union merge, whatever the corpora repository holds")
+
+    @unittest.skipUnless(shutil.which("git"), "no git")
+    def test_ledger_appends_rebase_cleanly(self):
+        # Two collect jobs append to the ledger at once: the second rebases onto the first and keeps both lines.
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+
+            def git(*arguments, cwd=root):
+                subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@invalid", "-c", "init.defaultBranch=m",
+                                *arguments], cwd=cwd, check=True, capture_output=True)
+
+            git("init", "--bare", "origin.git")
+            git("clone", "origin.git", "seed")
+            (root / "seed" / "ledger.jsonl").write_text('{"line": 0}\n', encoding="utf-8")
+            git("add", "ledger.jsonl", cwd=root / "seed")
+            git("commit", "-m", "seed", cwd=root / "seed")
+            git("push", "origin", "HEAD", cwd=root / "seed")
+            for name in ("first", "second"):
+                git("clone", "origin.git", name)
+                with open(root / name / ".git" / "info" / "attributes", "a", encoding="utf-8") as attributes:
+                    attributes.write("*.jsonl merge=union\n")
+                with open(root / name / "ledger.jsonl", "a", encoding="utf-8") as ledger:
+                    ledger.write(f'{{"line": "{name}"}}\n')
+                git("commit", "-am", name, cwd=root / name)
+            git("push", "origin", "HEAD", cwd=root / "first")
+            git("pull", "--rebase", cwd=root / "second")
+            git("push", "origin", "HEAD", cwd=root / "second")
+            lines = (root / "second" / "ledger.jsonl").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(sorted(lines), sorted(['{"line": 0}', '{"line": "first"}', '{"line": "second"}']))
+
+    def test_checkpoints_run_once_per_row_on_every_shards_counts(self):
+        self.assertNotIn("fuzz-campaign.py checkpoint", JOBS["campaign"], "a shard sees only its own hours")
+        checkpoint = JOBS["checkpoint"]
+        self.assertEqual(set(needsOf(checkpoint)), {"matrix", "campaign"})
+        self.assertIn("fromJSON(needs.matrix.outputs.checkpoints)", checkpoint)
+        code = withoutComments(checkpoint)
+        ingest = code.index("fuzz-campaign.py ingest")
+        self.assertLess(ingest, code.index("fuzz-campaign.py checkpoint"), "it ingests every shard first")
+        self.assertIn("checkpoint", needsOf(JOBS["collect"]))
+        collect = withoutComments(JOBS["collect"])
+        self.assertRegex(collect, r'ingest "\$\{counts\[@\]\}" "\$\{checkpoints\[@\]\}"',
+                         "the checkpoints after the runs they measure")
+
+    def test_campaign_job_fits_its_deadline(self):
+        campaign_ = JOBS["campaign"]
+        limit = timeoutOf(campaign_, 4)
+        self.assertIsNotNone(limit)
+        self.assertLessEqual(limit, 345, "below the hosted six hours")
+        self.assertEqual(envOf(campaign_, "JOB_MINUTES"), limit)
+        self.assertIn('--deadline "$DEADLINE"', stepNamed(campaign_, "Fuzz"))
+        tail = sum(timeoutOf(stepNamed(campaign_, name), 8) for name in ("Merge", "Seal", "Upload"))
+        self.assertGreaterEqual(envOf(campaign_, "TAIL_MINUTES"), tail, "what runs after the fuzzer fits")
+        for name in ("Build", "Merge", "Replay"):
+            self.assertIsNotNone(timeoutOf(stepNamed(campaign_, name), 8), name)
+        checkpoint = JOBS["checkpoint"]
+        self.assertIsNotNone(timeoutOf(checkpoint, 4))
+        for name in ("Build", "Checkpoint"):
+            self.assertIsNotNone(timeoutOf(stepNamed(checkpoint, name), 8), name)
+
+    def test_the_fuzzed_binaries_run_without_credentials(self):
+        for name in ("campaign", "checkpoint"):
+            checkouts = [step for step in steps(JOBS[name]) if "actions/checkout@" in step]
+            self.assertTrue(checkouts)
+            for step in checkouts:
+                self.assertIn("persist-credentials: false", step, name)
+
+    def test_custody_check_counts_the_logs_and_names_the_canary(self):
+        custody = JOBS["custody-check"]
+        self.assertIn("needs.matrix.outputs.expected-logs", custody)
+        self.assertIn("--expected-logs", custody)
+        self.assertIn('.conclusion != "skipped"', custody, "a skipped job has no log")
+        self.assertIn("expected-logs:", JOBS["matrix"])
+
+    def test_deploy_key_lives_in_an_environment_and_leaves_no_file(self):
+        for name, job in JOBS.items():
+            with self.subTest(job=name):
+                environment = re.search(r"(?m)^    environment: (\S+)$", job)
+                self.assertEqual(environment.group(1) if environment else None,
+                                 "fuzz-corpora" if name == "collect" else None)
+        self.assertIn("trap 'rm -f \"$key\"' EXIT", JOBS["collect"])
+
+    def test_deploy_key_is_used_only_in_collect(self):
+        for name, job in JOBS.items():
+            with self.subTest(job=name):
+                uses = "ISOLINE_FUZZ_CORPORA_DEPLOY_KEY" in job or "secrets." in job
+                self.assertEqual(uses, name == "collect", f"{name}: the deploy key belongs to collect alone")
+        header = TEXT.split("\njobs:\n", 1)[0]
+        self.assertNotIn("secrets.", header)
+
+    def test_no_set_x_in_fuzz_steps(self):
+        code = withoutComments(TEXT)
+        for pattern in (r"set -[a-wyz]*x", r"set -o xtrace", r"bash -x", r"shell: bash -\w*x"):
+            self.assertNotRegex(code, pattern)
+
+    def test_permissions_are_read_only_by_default(self):
+        header = TEXT.split("\njobs:\n", 1)[0]
+        self.assertRegex(header, r"\npermissions:\n  contents: read\n")
+        for name, job in JOBS.items():
+            with self.subTest(job=name):
+                self.assertNotRegex(job, r"(contents|actions|packages|id-token): write")
+
+    def test_the_committed_recipients_refuse_until_the_owner_adds_keys(self):
+        # The placeholder makes seal refuse; the owner's keys replace it (#186's owner input 2).
+        try:
+            recipients = campaign.readRecipients(RECIPIENTS)
+        except campaign.CampaignError:
+            recipients = []
+        self.assertTrue(RECIPIENTS.exists())
+        for recipient in recipients:
+            self.assertRegex(recipient, campaign.RECIPIENT.pattern)
+
+    def test_triggers_are_dispatch_and_schedule(self):
+        header = TEXT.split("\njobs:\n", 1)[0]
+        self.assertIn("workflow_dispatch:", header)
+        self.assertIn("schedule:", header)
+        self.assertNotRegex(header, r"\n  (push|pull_request|pull_request_target):", "never on a push or a PR")
+
+
+if __name__ == "__main__":
+    unittest.main()
