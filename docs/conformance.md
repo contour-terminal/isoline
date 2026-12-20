@@ -208,7 +208,14 @@ Wasmtime where the WIT is silent and POSIX differs, by the coordinator's ruling:
 for writing too (`open-at` with `create` and `read`, or with no flags, reports `read | write`; with `create` and
 `write`, `write`), as `filesystem-flags-and-type` expects. POSIX's `O_CREAT` grants no access mode, but the grant is no
 wider: `create` needs the base's `mutate-directory`, which is all an explicit `write` open needs
-(`Paths.createImpliesWrite`). A `directory` open is left as asked.
+(`Paths.createImpliesWrite`). A `directory` open is left as asked. A descriptor not open for writing answers two ways,
+by the coordinator's second ruling: `set-size` is `bad-descriptor` (`ftruncate`'s `EBADF`, which the suite's
+`filesystem-set-size` checks; `Descriptor.setSizeReadOnlyIsBadDescriptor`), while `write-via-stream` and
+`append-via-stream` keep P13 D10's `not-permitted` (`Descriptor.readOnlyRefusesWrite`), though `pwrite`'s answer would
+be `EBADF` too. `set-size` is a call on the descriptor, answered as the POSIX call it names; a stream's write is refused
+by the rights check core-cpp's descriptor makes for every operation a right it lacks (`fs::checkOpenRights`, P13 D10),
+whose answer is `not-permitted` everywhere, and the stream reports it through its future. No pinned guest expects
+otherwise: the filesystem group passes 14 of 14.
 
 #### The mechanical 100 % check (D11)
 
