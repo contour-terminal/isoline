@@ -1230,29 +1230,29 @@ Callgrind instruction count counted 2026-12-20 on x86_64, an iteration less none
 
 | cell | Wasmtime GC bar: isoline-compiled over wasmtime-gc |
 |---|---|
-| gc-binary-trees | met (0.0818) |
-| gc-linked-list | met (0.1967) |
-| gc-array-sum | met (0.3691) |
-| gc-casts | met (0.6908) |
-| gc-i31 | met (0.7861) |
-| gc-array-copy | met (0.9798) |
-| gc-struct-fields | met (0.8718) |
-| gc-vtable-dispatch | met (0.3445) |
-| gc-packed-strings | met (0.8556) |
-| gc-large-retained-heap | met (0.3652) |
+| gc-binary-trees | met (0.0795) |
+| gc-linked-list | met (0.1911) |
+| gc-array-sum | met (0.3692) |
+| gc-casts | met (0.6949) |
+| gc-i31 | met (0.7873) |
+| gc-array-copy | met (0.9738) |
+| gc-struct-fields | met (0.8721) |
+| gc-vtable-dispatch | met (0.3448) |
+| gc-packed-strings | met (0.8513) |
+| gc-large-retained-heap | met (0.3645) |
 
 | guest (callgrind instruction count) | isoline-compiled | wasmtime-gc |
 |---|---:|---:|
-| gc-binary-trees | 1'606'772 | 19'650'431 |
-| gc-linked-list | 1'758'581 | 8'942'532 |
-| gc-array-sum | 1'114'230 | 3'018'776 |
-| gc-casts | 3'040'122 | 4'400'699 |
-| gc-i31 | 5'177'385 | 6'586'480 |
-| gc-array-copy | 1'786'029 | 1'822'862 |
-| gc-struct-fields | 1'802'505 | 2'067'499 |
-| gc-vtable-dispatch | 3'984'648 | 11'565'718 |
-| gc-packed-strings | 2'088'426 | 2'440'960 |
-| gc-large-retained-heap | 5'610'730 | 15'363'903 |
+| gc-binary-trees | 1'560'923 | 19'623'725 |
+| gc-linked-list | 1'709'470 | 8'944'918 |
+| gc-array-sum | 1'114'230 | 3'017'774 |
+| gc-casts | 3'040'122 | 4'374'599 |
+| gc-i31 | 5'177'384 | 6'575'937 |
+| gc-array-copy | 1'777'667 | 1'825'561 |
+| gc-struct-fields | 1'802'505 | 2'066'842 |
+| gc-vtable-dispatch | 3'984'647 | 11'555'644 |
+| gc-packed-strings | 2'082'281 | 2'446'092 |
+| gc-large-retained-heap | 5'601'258 | 15'366'597 |
 
 <!-- benchmark:p20b-gc:end -->
 
