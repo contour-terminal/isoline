@@ -19,6 +19,7 @@
 #include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
+#include <isoline/compiler/machine/testing/ForwardingTarget.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
@@ -115,6 +116,29 @@ inline constexpr auto SimdModule = std::string_view { R"((module
     return config;
 }
 
+/// @p config with garbage collection among its features (P20b): every call and allocation a safepoint, its
+/// stack map the moving roots of the config's root policy.
+/// @param config The configuration.
+/// @return The same, with Feature::GarbageCollection.
+[[nodiscard]] inline compiler::CompileConfig withGarbageCollection(compiler::CompileConfig config)
+{
+    config.features = config.features.with(Feature::GarbageCollection);
+    return config;
+}
+
+/// A target that lowers garbage collection ahead of CompilerFeatureTable, whose row stays Deferred until P20b
+/// Task 26 (compiler::compiledFeaturesFor()), and forwards every other answer to its backend's.
+class GcLoweringTarget: public compiler::machine::testing::ForwardingTarget
+{
+  public:
+    using ForwardingTarget::ForwardingTarget;
+
+    [[nodiscard]] FeatureSet loweredFeatures() const noexcept override
+    {
+        return ForwardingTarget::loweredFeatures().with(Feature::GarbageCollection);
+    }
+};
+
 /// The targets code is compiled for: every operating system row of every backend.
 inline constexpr auto Targets =
     std::to_array<std::pair<compiler::machine::Architecture, compiler::machine::OperatingSystemAbi>>({
@@ -163,6 +187,24 @@ inline constexpr auto GuardPageLayout =
     auto arena = runtime::CountingArena { uint64_t { 1 } << 32, *std::pmr::new_delete_resource() };
     auto const cancellation = compiler::CompileCancellation {};
     auto code = compiler::Compiler { config, **target, arena, cancellation }.compile(module);
+    REQUIRE(code.has_value());
+    return std::move(*code);
+}
+
+/// The code of @p module compiled for @p config by a target that lowers garbage collection
+/// (GcLoweringTarget).
+/// @param module The module.
+/// @param config The configuration, garbage collection among its features (withGarbageCollection()).
+/// @return Its code, its bytes held.
+[[nodiscard]] inline compiler::CompiledCode compiledWithGc(validate::ValidatedModule const& module,
+                                                           compiler::CompileConfig const& config)
+{
+    auto const target = compiler::machine::createTarget(config.target);
+    REQUIRE(target.has_value());
+    auto const lowering = GcLoweringTarget { **target };
+    auto arena = runtime::CountingArena { uint64_t { 1 } << 32, *std::pmr::new_delete_resource() };
+    auto const cancellation = compiler::CompileCancellation {};
+    auto code = compiler::Compiler { config, lowering, arena, cancellation }.compile(module);
     REQUIRE(code.has_value());
     return std::move(*code);
 }

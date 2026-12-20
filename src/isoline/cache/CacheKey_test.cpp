@@ -23,9 +23,11 @@
 #include <isoline/cache/KeyId.hpp>
 #include <isoline/cache/detail/Hex.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
+#include <isoline/compiler/RootPolicy.hpp>
 #include <isoline/compiler/SpectreGuard.hpp>
 #include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/garbagecollection/CollectorTraits.hpp>
 #include <isoline/interpreter/DispatchKind.hpp>
 #include <isoline/runtime/MemoryLayoutTable.hpp>
 
@@ -142,6 +144,12 @@ constexpr auto FieldRows = std::to_array<FieldRow>({
       [](EngineIdentity& i) { i.speculationBarrier = isoline::compiler::SpeculationBarrier::AfterClamp; } },
     { "rowContextEntry",
       [](EngineIdentity& i) { i.rowContextEntry = isoline::compiler::RowContextEntry::AlwaysLoaded; } },
+    { "rootPolicy", [](EngineIdentity& i) { i.rootPolicy = isoline::compiler::RootPolicy::AbstractStack; } },
+    { "collectorMoves",
+      [](EngineIdentity& i) { i.collectorMoves = isoline::garbagecollection::MovesObjects::No; } },
+    { "collectorBarrier",
+      [](EngineIdentity& i) { i.collectorBarrier = isoline::garbagecollection::BarrierKind::Recording; } },
+    { "objectLayoutVersion", [](EngineIdentity& i) { ++i.objectLayoutVersion; } },
 });
 
 } // namespace
@@ -233,6 +241,47 @@ TEST_CASE("CacheKey.everyIdentityFieldChangesTheKey")
             CHECK(keyOf(identity) != baseKey);
         }
     }
+}
+
+TEST_CASE("CacheKey.flippingRootPolicyChangesKey")
+{
+    // P20 D6, §14 rule 4: the root policy decides a compile's spills and stack maps, so code compiled under
+    // one is another entry than code compiled under the other. A compiled engine's identity takes its mode's
+    // (Production keeps only live roots), and the key keys the policy itself, not only the mode.
+    auto const production = baseIdentity();
+    REQUIRE(production.rootPolicy == isoline::compiler::RootPolicy::Live);
+    auto abstractStack = production;
+    abstractStack.rootPolicy = isoline::compiler::RootPolicy::AbstractStack;
+    CHECK(keyOf(abstractStack) != keyOf(production));
+
+    auto deterministic = isoline::api::IdentityInputs { .engine = isoline::api::ExecutionEngine::Compiled,
+                                                        .mode = isoline::api::ExecutionMode::Deterministic,
+                                                        .features = isoline::FeatureSet::wasm3() };
+    CHECK(isoline::api::identityOf(deterministic).rootPolicy == isoline::compiler::RootPolicy::AbstractStack);
+}
+
+TEST_CASE("CacheKey.flippingCollectorChangesKey")
+{
+    // P20 D4, §14 rule 4: what compiled code assumes of the collector (whether it moves objects, the barrier
+    // its reference stores perform) and the object layout it bakes in are key rows: code made for another
+    // collector or layout is another entry.
+    auto const base = baseIdentity();
+    REQUIRE(base.collectorMoves == isoline::garbagecollection::MovesObjects::Yes);
+    REQUIRE(base.collectorBarrier == isoline::garbagecollection::BarrierKind::None);
+    REQUIRE(base.objectLayoutVersion == isoline::garbagecollection::ObjectLayoutVersion);
+    auto stays = base;
+    stays.collectorMoves = isoline::garbagecollection::MovesObjects::No;
+    auto recording = base;
+    recording.collectorBarrier = isoline::garbagecollection::BarrierKind::Recording;
+    auto relaid = base;
+    ++relaid.objectLayoutVersion;
+    auto const keys = std::set { keyOf(base), keyOf(stays), keyOf(recording), keyOf(relaid) };
+    CHECK(keys.size() == 4);
+    // The interpreters' code assumes none of it.
+    auto const interpreted = isoline::api::identityOf(isoline::api::IdentityInputs {
+        .engine = isoline::api::ExecutionEngine::Interpreter, .features = isoline::FeatureSet::wasm3() });
+    CHECK(interpreted.objectLayoutVersion == 0);
+    CHECK(interpreted.collectorMoves == isoline::garbagecollection::MovesObjects::No);
 }
 
 TEST_CASE("CacheKey.flippingFeaturesChangesKey")
@@ -450,10 +499,11 @@ TEST_CASE("CacheKey.isAKnownAnswer")
     // SHA-256("isoline-cache-key-v1" ‖ 01..08 ‖ 00 ‖ 32 × 00 ‖ 32 × 22 ‖ encodeIdentity(EngineIdentity {})),
     // computed apart from Isoline (Python's hashlib over the hand-written encoding of
     // IdentityEncoding.isTheWrittenFormat). It changes only with that format, and with the default identity:
-    // last with field 24's default, the row context entry (ruling 2026-12-17, the context kept by default).
+    // last with fields 25 to 28, the root policy, the collector's rows and the object layout's version (P20b
+    // Task 25).
     auto const key = deriveKey(countingKeyId(),
                                CoreModuleSource { .moduleHash = isoline::cache::Digest {} },
                                BuildIdentity { .value = filledDigest(0x22) },
                                EngineIdentity {});
-    CHECK(toHex(key) == "60042f37ce21d2b268b1fc46a814565544a745ca669df95d916f5d4c41138bde");
+    CHECK(toHex(key) == "41f8360a7914c2fc506c72f9398d7ca0c4f8df0aa30fbabb48a8fd7b7463c8c7");
 }

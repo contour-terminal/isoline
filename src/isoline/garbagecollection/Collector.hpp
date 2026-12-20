@@ -10,6 +10,7 @@
 #include <string_view>
 
 #include <isoline/garbagecollection/CollectionPoll.hpp>
+#include <isoline/garbagecollection/CollectorTraits.hpp>
 #include <isoline/garbagecollection/Heap.hpp>
 #include <isoline/garbagecollection/ObjectLayout.hpp>
 #include <isoline/garbagecollection/Roots.hpp>
@@ -114,37 +115,6 @@ class CollectionTrigger
     uint64_t _minimumBytes;
     uint64_t _thresholdBytes;
     uint64_t _allocatedBytes = 0;
-};
-
-/// Whether a collector moves the objects it keeps.
-enum class MovesObjects : uint8_t
-{
-    No,  ///< Objects stay where they were allocated.
-    Yes, ///< Objects move: every root and field referring to one is rewritten.
-};
-
-/// The write barrier a collector needs at every reference store (D4).
-enum class BarrierKind : uint8_t
-{
-    None,      ///< None: no store is recorded.
-    Recording, ///< Test-only: records every reference store, so that tests see the hook fire at every site.
-};
-
-/// When a store asks a collector to collect (D5).
-enum class CollectionSchedule : uint8_t
-{
-    Trigger,        ///< When the trigger is due, the heap is full, or the host asks (CollectionTrigger).
-    EverySafepoint, ///< Test-only: also at every safepoint, with CollectionCause::Stress (StressCollector).
-};
-
-/// What engines must know of a collector.
-struct CollectorTraits
-{
-    MovesObjects moves;          ///< Whether it moves objects.
-    BarrierKind barrier;         ///< The barrier it needs.
-    CollectionSchedule schedule; ///< When the store asks it to collect.
-
-    [[nodiscard]] bool operator==(CollectorTraits const&) const = default;
 };
 
 /// Whether a collection resumed from outside guest code polls.

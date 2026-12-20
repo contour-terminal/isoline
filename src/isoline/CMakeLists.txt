@@ -229,6 +229,7 @@ target_sources(isoline_identity
             compiler/CompileLimits.hpp
             compiler/CompilerFeatureTable.hpp
             compiler/ObserverPolls.hpp
+            compiler/RootPolicy.hpp
             compiler/RowContextEntry.hpp
             compiler/SpeculationBarrier.hpp
             compiler/SpectreGuard.hpp
@@ -237,6 +238,7 @@ target_sources(isoline_identity
             execution/CpuFeatureCap.hpp
             execution/CpuFeatureProbe.hpp
             execution/PageSizeProbe.hpp
+            garbagecollection/CollectorTraits.hpp
             interpreter/DispatchKind.hpp
             meta/EnumRows.hpp
             platform/Platform.hpp

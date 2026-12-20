@@ -24,11 +24,13 @@
 #include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/CompilerFeatureTable.hpp>
+#include <isoline/compiler/RootPolicy.hpp>
 #include <isoline/compiler/SpectreGuard.hpp>
 #include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/execution/PageSizeProbe.hpp>
+#include <isoline/garbagecollection/CollectorTraits.hpp>
 #include <isoline/interpreter/DispatchKind.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/MemoryLayoutTable.hpp>
@@ -296,6 +298,13 @@ constexpr auto EmptyModule = std::to_array<std::byte>({ std::byte { 0x00 },
         .target = row.expectedTarget == Target::Host ? host : interpreted,
         .guardLayout = row.expectedLayout,
         .dispatch = row.expectedDispatch,
+        .rootPolicy = row.engine == ExecutionEngine::Compiled ? isoline::compiler::rootPolicyOf(row.mode)
+                                                              : isoline::compiler::RootPolicy::AbstractStack,
+        .collectorMoves = row.engine == ExecutionEngine::Compiled
+                              ? isoline::garbagecollection::MovesObjects::Yes
+                              : isoline::garbagecollection::MovesObjects::No,
+        .objectLayoutVersion =
+            row.engine == ExecutionEngine::Compiled ? isoline::garbagecollection::ObjectLayoutVersion : 0,
     };
 }
 
@@ -476,6 +485,17 @@ TEST_CASE("Identity.rowContextEntryIsPartOfTheIdentity")
     CHECK(isoline::cache::encodeIdentity(kept) != isoline::cache::encodeIdentity(loaded));
     config.engine = ExecutionEngine::Interpreter;
     CHECK(config.identity().rowContextEntry == RowContextEntry::SameInstanceKept);
+}
+
+TEST_CASE("Identity.rootPolicyReachesTheCompile")
+{
+    // P20b Task 25: the compile a payload is decoded under takes its identity's root policy, its key row.
+    auto identity = identityOf(IdentityInputs { .engine = ExecutionEngine::Compiled,
+                                                .mode = ExecutionMode::Production,
+                                                .features = isoline::FeatureSet::wasm3() });
+    CHECK(isoline::api::compileConfigOf(identity).rootPolicy == isoline::compiler::RootPolicy::Live);
+    identity.rootPolicy = isoline::compiler::RootPolicy::AbstractStack;
+    CHECK(isoline::api::compileConfigOf(identity).rootPolicy == isoline::compiler::RootPolicy::AbstractStack);
 }
 
 TEST_CASE("Identity.hostTargetIsTheBuildsHost")

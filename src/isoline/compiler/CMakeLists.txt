@@ -86,7 +86,6 @@ target_sources(isoline_core
             GcSelection.hpp
             HostScratch.hpp
             IndirectTargets.hpp
-            RootPolicy.hpp
             StackMapBuilder.hpp
             StackMaps.hpp
             intermediate/Dominators.hpp
