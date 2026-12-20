@@ -86,6 +86,7 @@ std::expected<void, AllocationFailure> Heap::grow(uint64_t bytes)
             _memory->release(active);
         }
         active = region;
+        refreshWindow();
     });
 }
 
@@ -98,6 +99,7 @@ std::expected<void, AllocationFailure> Heap::beginCollection(uint64_t bytes)
         _phase = HeapPhase::Collecting;
         _used = 0;
         _gap = 0;
+        refreshWindow();
     });
 }
 

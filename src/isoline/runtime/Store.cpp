@@ -354,6 +354,7 @@ Store::Store(StoreLimits limits, StoreServices services):
     _heap { requireHeapMemory(services.heapMemory), checkedGcHeapBytes() },
     _collector { requireCollectorFactory(services.collector)() },
     _collectionSchedule { _collector->traits().schedule },
+    _collectorBarrier { _collector->traits().barrier },
     _hostRoots { services.storeTag, limits.maxHostRoots, services.firstHostRootGeneration },
     _dispatchRows { std::move(services.dispatchRows) },
     _threadContext { *this },
@@ -636,6 +637,7 @@ FuncAddr Store::addFunction(FunctionInstance function)
 {
     requireUnobserved();
     Require(_functions.size() < _limits.maxFunctionInstances);
+    function.type = &type(function.typeId); // checks that it is a function type
     ++_callableGeneration;
     if (!_dispatchRows)
         return append(_functions, std::move(function));

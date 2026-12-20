@@ -116,7 +116,7 @@ struct Context
         gate { store },
         invocation { invocation },
         heap { store.heapWindow() },
-        barrier { store.collectorTraits().barrier },
+        barrier { store.collectorBarrier() },
         displays { store.displayIndex() }
     {
     }

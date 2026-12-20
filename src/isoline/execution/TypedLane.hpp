@@ -125,7 +125,7 @@ class TypedLane
         native.foreignStackValues = 0;
         *_invocations = 1;
         admit(runtime::BudgetState::Lent);
-        store._rootSources.linkAlone(_registration);
+        store._rootSources.linkAlone(_roots);
     }
 
     /// Ends a call whose entry returned: settles it where nothing is pending.
@@ -136,7 +136,7 @@ class TypedLane
         auto& state = *_state;
         auto& context = store._threadContext;
         Require(store._context == &context);
-        store._rootSources.unlinkAlone(_registration); // checks that it held the registration alone
+        store._rootSources.unlinkAlone(_roots); // checks that it held the roots alone
         state.exitFramePointer = 0;
         state.exitReturnAddress = 0;
         *_invocations = 0;
@@ -210,10 +210,9 @@ class TypedLane
     KnownStackBounds* _known;
     IStackBounds const* _bounds;
     runtime::ExecutionMode _mode;
-    CompiledRoots
-        _roots; ///< Those of an invocation at depth 1 of the thread's stack, the only one the lane opens.
-    garbagecollection::RootSourceRegistration
-        _registration; ///< Their place in the store's list, which it is off between calls.
+    /// Those of an invocation at depth 1 of the thread's stack, the only one the lane opens: the store's lead
+    /// root source during each call (RootSourceList::linkAlone()), off its list between calls.
+    CompiledRoots _roots;
 };
 
 /// A module function as a typed call reaches it: what the executor keeps for it, as long as the store lives.

@@ -150,11 +150,9 @@ class Heap
     /// The active half's first byte: the byte of activeHalfStart().
     [[nodiscard]] std::byte* base() noexcept { return _regions[std::to_underlying(_active)].data(); }
 
-    /// The active half as an engine reads objects through it.
-    [[nodiscard]] HeapWindow window() noexcept
-    {
-        return HeapWindow { .base = base(), .start = activeHalfStart(), .bound = bound() };
-    }
+    /// The active half as an engine reads objects through it: kept as the active half changes, since every
+    /// invocation of the interpreter reads it on entry, so that reading it is a copy.
+    [[nodiscard]] HeapWindow window() const noexcept { return _window; }
     /// The active half's region size: an offset is in it when offset - activeHalfStart() < bound() (D12).
     [[nodiscard]] uint64_t bound() const noexcept { return _regions[std::to_underlying(_active)].size(); }
 
@@ -213,6 +211,12 @@ class Heap
     [[nodiscard]] uint64_t halfLimit() const noexcept;
 
   private:
+    /// Makes _window the active half's again, after the active half or its region changed.
+    void refreshWindow() noexcept
+    {
+        _window = HeapWindow { .base = base(), .start = activeHalfStart(), .bound = bound() };
+    }
+
     /// The region @p bytes rounded up to ObjectAlignment, reserved for a half, or why not.
     [[nodiscard]] std::expected<std::span<std::byte>, AllocationFailure> reserveHalf(uint64_t bytes);
 
@@ -226,6 +230,10 @@ class Heap
     HeapPhase _phase = HeapPhase::Allocating;
     uint64_t _used = 0; ///< The active half's bump pointer, from its start.
     uint64_t _gap = 0;  ///< The bytes at the active half's start that hold no object.
+    /// The active half's base, start and bound (window()), as refreshWindow() last read them.
+    HeapWindow _window { .base = nullptr,
+                         .start = HeapHalfTable[std::to_underlying(HeapHalf::A)].start,
+                         .bound = 0 };
 };
 
 } // namespace isoline::garbagecollection

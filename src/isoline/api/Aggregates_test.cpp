@@ -414,6 +414,42 @@ void hostCallsCrossAsHandles(CollectorFactory collector)
     CHECK(refusalOf(store.structGet(*seen, 0)) == RefError::Released);
 }
 
+void genericCallRootsArgumentsAndResults(CollectorFactory collector)
+{
+    // A store with struct types takes Store::call()'s handle path (a store without one skips it, holding no
+    // object): its argument, a handle, enters resolved, and survives the struct.new that follows reading it,
+    // where the stress collector moves every object; both results, the argument and the new box, reach the
+    // host as handles in its scope, so they survive the host's own collection after the call.
+    auto fixture = GcFixture { collector };
+    auto& store = *fixture.store;
+    auto const scope = RootScope { store };
+    auto builder = ModuleBuilder {};
+    builder
+        .typeEntry({ 0x5F, 0x01, 0x7F, 0x01 }) // type 0: $box
+        .type(
+            FuncType { .params = { nullableRef(AbstractHeap::Struct) },
+                       .results = { nullableRef(AbstractHeap::Struct), nullableRef(AbstractHeap::Struct) } })
+        .function(1,
+                  {},
+                  code({ localGet(0),
+                         localGet(0),
+                         gc(0x16, { 0x00 }),       // ref.cast (ref $box)
+                         gc(0x02, { 0x00, 0x00 }), // struct.get $box 0
+                         isoline::binary::testing::i32Const(1),
+                         { 0x6A },              // i32.add
+                         gc(0x00, { 0x00 }) })) // struct.new $box
+        .exportFunction("next", 0);
+    auto const instance = fixture.instantiate(builder);
+    REQUIRE(isoline::api::testing::runtimeOf(store).hasObjectTypes());
+    auto const box = fixture.newBox(40);
+    auto results = std::vector<Value>(2);
+    REQUIRE(store.call(instance.function("next").value(), std::vector<Value> { box }, results).has_value());
+    REQUIRE(store.collect().has_value());
+    CHECK(fixture.markOf(std::get<Ref>(results[0])) == 40);
+    CHECK(fixture.markOf(std::get<Ref>(results[1])) == 41);
+    CHECK(fixture.markOf(box) == 40);
+}
+
 } // namespace
 
 TEST_CASE("ApiAggregates.structGetSetRoundTrip")
@@ -484,6 +520,16 @@ TEST_CASE("ApiAggregates.hostCallsCrossAsHandles")
 TEST_CASE("ApiAggregates.stress.hostCallsCrossAsHandles")
 {
     hostCallsCrossAsHandles(stress);
+}
+
+TEST_CASE("ApiAggregates.genericCallRootsArgumentsAndResults")
+{
+    genericCallRootsArgumentsAndResults(copying);
+}
+
+TEST_CASE("ApiAggregates.stress.genericCallRootsArgumentsAndResults")
+{
+    genericCallRootsArgumentsAndResults(stress);
 }
 
 TEST_CASE("ApiAggregates.definedTypeIsTheGuests")

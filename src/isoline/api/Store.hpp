@@ -38,6 +38,11 @@ class TypedLane;
 struct TypedTarget;
 } // namespace isoline::execution
 
+namespace isoline::runtime
+{
+struct InvocationResult;
+} // namespace isoline::runtime
+
 namespace isoline::api
 {
 
@@ -1086,6 +1091,30 @@ class Store
     [[nodiscard]] std::expected<void, CallError> callThrough(Function const& function,
                                                              std::span<Value const> const& args,
                                                              std::span<Value> const& results) noexcept;
+
+    /// callThrough() where the store has a struct or array type (runtime::Store::hasObjectTypes()), so an
+    /// argument may be a handle (D9): a paused collection is completed and every handle resolved before the
+    /// entry, so that no collection runs between the resolution and the entry. Out of line and cold: a store
+    /// without GC types never reaches it.
+    /// @return As callThrough().
+    [[nodiscard]] std::expected<void, CallError> callWithObjects(Function const& function,
+                                                                 std::span<Value const> args,
+                                                                 std::span<Value> results) noexcept;
+
+    /// Hands a returned call's @p results to the embedder: each exnref escaped, and, in a store with a struct
+    /// or array type, each object a handle in the innermost RootScope (toHandles()). Out of line: a call
+    /// whose results are numbers alone needs none of it.
+    /// @param results The call's results.
+    /// @param refusedGrowth The call's own first refused grows, for its error.
+    /// @return Nothing; AllocationLimitExceeded past maxHostRoots.
+    [[nodiscard]] std::expected<void, CallError> holdResults(std::span<Value> results,
+                                                             GrowthRecord const& refusedGrowth) noexcept;
+
+    /// The error of a call that @p invoked describes as failed: the mismatch of a refused call, else how it
+    /// ended (callError()).
+    /// @param invoked The failed invocation's outcome.
+    /// @return The error.
+    [[nodiscard]] CallError failedCall(runtime::InvocationResult const& invoked) noexcept;
 
     /// The host functions of the store, by implementation and type: empty while an instantiation or
     /// define() has reserved the entry and not yet added the function.

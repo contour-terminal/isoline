@@ -356,6 +356,37 @@ TEST_CASE("Heap.emptyCollectionReservesNothing")
     CHECK(memory.held() == 0);
 }
 
+TEST_CASE("Heap.windowFollowsTheActiveHalf")
+{
+    // The window an engine reads objects through is kept, not computed per read: it is the active half's
+    // base, start and bound after every change of either (a growth, a collection's flip), and a refused
+    // growth or collection leaves it as it was.
+    auto memory = RecordingHeapMemory { 3 * MinimumHalfBytes };
+    auto heap = Heap { memory, 8 * MinimumHalfBytes };
+    auto const isActive = [&] {
+        auto const window = heap.window();
+        return window.base == heap.base() && window.start == heap.activeHalfStart()
+               && window.bound == heap.bound();
+    };
+    CHECK(isActive());
+    CHECK(heap.window().bound == 0);
+    REQUIRE(heap.grow(8).has_value());
+    CHECK(isActive());
+    REQUIRE(heap.grow(2 * MinimumHalfBytes).has_value());
+    CHECK(isActive());
+    auto const before = heap.window();
+    CHECK_FALSE(heap.grow(4 * MinimumHalfBytes).has_value());
+    CHECK(heap.window().base == before.base);
+    CHECK(isActive());
+    REQUIRE(heap.beginCollection(MinimumHalfBytes).has_value());
+    CHECK(heap.activeHalf() == HeapHalf::B);
+    CHECK(isActive());
+    heap.finishCollection();
+    CHECK(isActive());
+    CHECK_FALSE(heap.beginCollection(3 * MinimumHalfBytes).has_value());
+    CHECK(isActive());
+}
+
 TEST_CASE("HeapMemory.hostRefusesWhatItCannotAddress")
 {
     auto memory = HostHeapMemory {};

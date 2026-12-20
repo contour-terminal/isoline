@@ -421,12 +421,11 @@ TEST_CASE("Roots.leadIsVisitedBeforeTheRegistrationsMadeWhileItIsLinked")
         return visitor.logicalRoots();
     };
 
-    auto leadRegistration = RootSourceRegistration { list, lead, RootSourceRegistration::Detached {} };
     CHECK(list.empty());
     CHECK(list.emptyButForTheLead());
     CHECK(visitAll() == 0);
 
-    list.linkAlone(leadRegistration);
+    list.linkAlone(lead);
     CHECK_FALSE(list.empty());
     CHECK(list.emptyButForTheLead()); // the lead alone: what the typed lane's admission reads
     CHECK(list.size() == 1);
@@ -441,7 +440,7 @@ TEST_CASE("Roots.leadIsVisitedBeforeTheRegistrationsMadeWhileItIsLinked")
     }
     CHECK(list.size() == 1);
 
-    list.unlinkAlone(leadRegistration);
+    list.unlinkAlone(lead);
     CHECK(list.empty());
     CHECK(list.emptyButForTheLead());
     CHECK(visitAll() == 0);
@@ -586,23 +585,20 @@ TEST_CASE("Roots.freshPacerAdvancesBeforeItsFirstPoll")
     CHECK(bulkPoll.calls == 1);
 }
 
-TEST_CASE("Roots.detachedRegistrationOutlivesItsList")
+TEST_CASE("Roots.leadOutlivesItsList")
 {
-    // A typed lane's registration is linked for each of its calls alone, and ends in no list: it reads none
-    // when it ends, so an executor may outlive the store it served (the differential harness's order). ASan
-    // reports the read of the freed list this case once made.
+    // A typed lane's roots are the lead for each of its calls alone, and need no registration to end: once
+    // unlinked, the list may end first, so an executor may outlive the store it served (the differential
+    // harness's order).
     auto log = std::vector<std::string> {};
     auto source = NamedSource { "source", log };
     auto list = std::make_unique<RootSourceList>();
-    auto registration = std::optional<RootSourceRegistration> {};
-    registration.emplace(*list, source, RootSourceRegistration::Detached {});
     CHECK(list->empty());
-    list->linkAlone(*registration);
-    CHECK(list->holdsAlone(*registration));
-    list->unlinkAlone(*registration);
+    list->linkAlone(source);
+    CHECK(list->holdsAlone(source));
+    list->unlinkAlone(source);
     CHECK(list->empty());
     list.reset();
-    registration.reset();
     CHECK(log.empty());
 }
 
@@ -654,33 +650,30 @@ TEST_CASE("Roots.leadStopsTheWalkAndAnswersForItsCells")
     auto log = std::vector<std::string> {};
     auto later = NamedSource { "later", log };
     auto list = RootSourceList {};
-    auto lead = RootSourceRegistration { list, span, RootSourceRegistration::Detached {} };
-    list.linkAlone(lead);
+    list.linkAlone(span);
     {
         auto const registration = RootSourceRegistration { list, later };
         CHECK(list.visitRoots(visitor) == RootWalk::Stop);
         CHECK(log.empty());
     }
-    list.unlinkAlone(lead);
+    list.unlinkAlone(span);
 
     auto const bytes = std::array<std::byte, 8> {};
     CHECK_FALSE(later.holdsCellIn(bytes));
     auto holding = CellHolder { bytes };
     auto other = CellHolder { std::span<std::byte const> {} };
-    auto byLead = RootSourceRegistration { list, holding, RootSourceRegistration::Detached {} };
-    list.linkAlone(byLead);
+    list.linkAlone(holding);
     CHECK(list.holdsCellIn(bytes));
-    CHECK(list.holdsAlone(byLead));
-    list.unlinkAlone(byLead);
-    auto byOther = RootSourceRegistration { list, other, RootSourceRegistration::Detached {} };
-    list.linkAlone(byOther);
+    CHECK(list.holdsAlone(holding));
+    list.unlinkAlone(holding);
+    list.linkAlone(other);
     CHECK_FALSE(list.holdsCellIn(bytes));
-    CHECK_FALSE(list.holdsAlone(byLead));
+    CHECK_FALSE(list.holdsAlone(holding));
     {
         auto const after = RootSourceRegistration { list, later };
-        CHECK_FALSE(list.holdsAlone(byOther));
+        CHECK_FALSE(list.holdsAlone(other));
     }
-    list.unlinkAlone(byOther);
+    list.unlinkAlone(other);
     {
         auto const only = RootSourceRegistration { list, later };
         CHECK_FALSE(list.empty());
