@@ -43,6 +43,10 @@ namespace
 core::async::Task<void> ProgressSignal::next()
 {
     auto const queue = std::make_shared<Queue>(*_loop, core::async::AsyncQueueOptions { .capacity = 1 });
+    // A waiter stopped before a wake() leaves its entry behind, which pins its queue's allocation: dropped
+    // here, so that a guest that polls a stalled output against a timer, again and again, holds no more
+    // entries than waiters.
+    std::erase_if(_waiters, [](std::weak_ptr<Queue> const& waiter) { return waiter.expired(); });
     _waiters.push_back(queue);
     std::ignore = co_await queue->pop();
 }
