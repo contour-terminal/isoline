@@ -4,8 +4,8 @@
 // from its clamped index, csdb between them where the barrier is asked for; and the displays read anew from
 // the heap's view after a call. The code they make runs against the reference interpreter in
 // execution/CompiledGc_test.cpp on an arm64 host (natively, or under qemu-user: scripts/arm64-cross.sh).
-// Garbage collection stays out of compiledFeatures() until Task 26, so selection lowers it ahead of
-// CompilerFeatureTable (SelectionOptions::lowered; compiledFeaturesFor()).
+// Garbage collection was out of compiledFeatures() until Task 26, so selection lowers it through
+// SelectionOptions::lowered, which now names what CompilerFeatureTable does.
 
 #include <core/Utils.hpp>
 

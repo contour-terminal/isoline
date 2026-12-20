@@ -71,8 +71,8 @@ constexpr auto GarbageCollectionRows = std::to_array<GarbageCollectionRow>({
     { .opcode = Opcode::I31GetU, .operation = Operation::I31Get },
 });
 
-/// What a GC test translates with: the compile's features and garbage collection, which no target selects
-/// yet (compiledFeatures() leaves it out until P20b Task 26), the opcode row module's function under test.
+/// What a GC test translates with: the compile's features and garbage collection (compiledFeatures() holds it
+/// since P20b Task 26), the opcode row module's function under test.
 Options garbageCollectionOptions()
 {
     auto options = Options {};
@@ -121,10 +121,11 @@ TEST_CASE("Translation.everyGcOpcodeTranslated")
 TEST_CASE("Translation.gcOpcodesNeedTheirFeature")
 {
     // Without garbage collection among translation's features, a GC instruction is refused, as a compile's
-    // translation refuses it until P20b Task 26 offers the feature.
+    // translation refused it until P20b Task 26 offered the feature.
     auto const translated = translatedRow(Opcode::StructNewDefault, [] {
         auto options = garbageCollectionOptions();
-        options.features = isoline::compiler::translatedFeatures();
+        options.features =
+            isoline::compiler::translatedFeatures().without(isoline::Feature::GarbageCollection);
         return options;
     }());
     REQUIRE(translated->error.has_value());

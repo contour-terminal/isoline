@@ -71,13 +71,16 @@ namespace
 /// The features P21b compiles: threads.
 constexpr auto P21bFeatures = FeatureSet::none().with(Feature::Threads);
 
+/// The features P20b compiles: garbage collection, flipped to Compiled by its Task 26.
+constexpr auto P20bFeatures = FeatureSet::none().with(Feature::GarbageCollection);
+
 /// The features P5b compiles and offers, each flipped to Compiled by its sub-phase's gate task (Decision D2):
 /// exception handling, by Task 17 (P5b-b); SIMD and relaxed SIMD, by Task 28 (P5b-c).
 constexpr auto P5bFeatures =
     FeatureSet::none().with(Feature::ExceptionHandling).with(Feature::Simd).with(Feature::RelaxedSimd);
 
-/// The features the compiler defers: garbage collection, to P20b (P5's to P5b all compile now).
-constexpr auto DeferredFeatures = FeatureSet::none().with(Feature::GarbageCollection);
+/// The features the compiler defers: none (P5's to P5b all compile now, and garbage collection since P20b).
+constexpr auto DeferredFeatures = FeatureSet::none();
 
 /// The features P5b translates but no target lowers yet (Task 5's ruling, CompilerSupport::Intermediate):
 /// none since P5b Task 26 staged relaxed SIMD on arm64 (exception handling left the set when P5b Tasks 14 and
@@ -194,7 +197,7 @@ TEST_CASE("FeatureSupport.tableIsComplete")
         {
             case CompilerSupport::Deferred:
                 deferred = deferred.with(row.feature);
-                CHECK(row.plan == (row.feature == Feature::GarbageCollection ? "P20b" : "P5b"));
+                CHECK(row.plan == "P5b");
                 CHECK(row.lowered == isoline::compiler::NoTarget);
                 break;
             case CompilerSupport::Intermediate:
@@ -212,6 +215,7 @@ TEST_CASE("FeatureSupport.tableIsComplete")
                 compiled = compiled.with(row.feature);
                 CHECK(row.plan
                       == (P21bFeatures.has(row.feature)                                   ? "P21b"
+                          : P20bFeatures.has(row.feature)                                 ? "P20b"
                           : P5bFeatures.has(row.feature) || P5bAFeatures.has(row.feature) ? "P5b"
                                                                                           : "P5"));
                 CHECK(row.lowered == EveryTarget);
@@ -313,12 +317,16 @@ TEST_CASE("FeatureSupport.refusesAnExceptionHeapInAnImportedGlobal")
 TEST_CASE("FeatureSupport.refusesGarbageCollectionTypes")
 {
     // A type only GC declares, though no instruction uses it: a struct, an array, a function type open to
-    // subtypes, and a final one declaring a supertype, whose call_indirect would need the subtype check.
+    // subtypes, and a final one declaring a supertype, whose call_indirect would need the subtype check. A
+    // walk without garbage collection refuses each; every target admits it since P20b compiles the feature.
     auto const checkTypes = [](std::initializer_list<std::vector<uint8_t>> entries) {
         auto builder = ModuleBuilder {};
         for (auto const& entry: entries)
             builder.typeEntry(entry);
-        return checkModule(*validated(builder), ArchitectureTable.front().architecture);
+        auto const module = validated(builder);
+        CHECK(checkOnEveryTarget(*module).has_value());
+        return isoline::compiler::checkModuleWithin(*module,
+                                                    moduleFeatures().without(Feature::GarbageCollection));
     };
     auto const garbageCollection = std::unexpected { unsupported(Feature::GarbageCollection, std::nullopt) };
     CHECK(checkTypes({ { 0x5F, 0x00 } }) == garbageCollection);                   // (struct)
@@ -617,8 +625,8 @@ TEST_CASE("FeatureSupport.compiledFeaturesIgnoreStaging")
 TEST_CASE("FeatureSupport.compiledPartLeavesOutWhatIsNotCompiled")
 {
     // compiledPartOf() narrows a choice to the table's Compiled rows: every row as it is keeps the compiled
-    // part of the choice (all of it but the rows short of Compiled, garbage collection's deferred to P20b),
-    // and a row staged, for one target or for both, takes its feature, and it alone, out of it.
+    // part of the choice (all of it but the rows short of Compiled, none since P20b compiled garbage
+    // collection), and a row staged, for one target or for both, takes its feature, and it alone, out of it.
     auto const chosen = FeatureSet::all();
     CHECK(compiledPartOf(CompilerFeatureTable, chosen) == compiledFeatures());
     CHECK(compiledPartOf(CompilerFeatureTable, FeatureSet::none()) == FeatureSet::none());

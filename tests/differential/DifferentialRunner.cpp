@@ -33,8 +33,10 @@
 #include "WorkBudget.hpp"
 #include <isoline/Features.hpp>
 #include <isoline/HostTarget.hpp>
+#include <isoline/api/ExecutionEngines.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/binary/Module.hpp>
+#include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
@@ -75,6 +77,8 @@
 #include <isoline/runtime/testing/DispatchRows.hpp>
 #include <isoline/runtime/testing/SmallStackThread.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
+#include <isoline/validate/ValidationError.hpp>
+#include <isoline/validate/Validator.hpp>
 
 namespace isoline::differential
 {
@@ -525,11 +529,29 @@ namespace
         return {};
     }
 
+    /// Whether a function body of @p module holds an instruction of a proposal the fast interpreter does not
+    /// run yet (its engine row's unrunnable proposals: garbage collection until P20 Task 17), which its
+    /// engine refuses at validation, before any lowering.
+    [[nodiscard]] bool holdsUnrunnableInstruction(binary::Module const& module) noexcept
+    {
+        auto const unrunnable = api::engines::rowOf(runtime::ExecutionEngine::Interpreter)->unrunnable;
+        return std::ranges::any_of(module.code, [&](binary::Function const& function) {
+            return std::ranges::any_of(function.body, [&](binary::Instruction const& instruction) {
+                auto const proposal = binary::opcodeInfo(instruction.opcode).proposal;
+                return proposal && unrunnable.has(*proposal);
+            });
+        });
+    }
+
     [[nodiscard]] LoweredCode lowerForInterpreter(
         interpreter::Dispatch dispatch,
         std::shared_ptr<validate::ValidatedModule const> const& module,
         runtime::ExecutionMode mode)
     {
+        // The comparison loads a module with every proposal runnable (loadForComparison()): one the fast
+        // interpreter's engine would refuse is a feature it defers.
+        if (holdsUnrunnableInstruction(module->module()))
+            return std::unexpected { LoweringRefusal::DeferredFeature };
         auto lowered = interpreter::lower(
             *module,
             interpreter::LoweringConfig { .mode = mode, .dispatch = dispatch },
@@ -937,7 +959,14 @@ Verdict verdictOf(std::expected<Verdict, Divergence> const& outcome) noexcept
 std::expected<std::shared_ptr<validate::ValidatedModule const>, Applicability> loadForComparison(
     std::span<std::byte const> module)
 {
-    auto loaded = validate::ValidatedModule::load(module, FeatureSet::all(), binary::DecodeLimits {});
+    // Garbage collection runnable: the reference interpreter and the compiled engine run it (P20 Task 12,
+    // P20b Task 26); a participant that does not defers such a module (lowerForInterpreter()).
+    auto loaded =
+        validate::ValidatedModule::load(module,
+                                        FeatureSet::all(),
+                                        binary::DecodeLimits {},
+                                        validate::BodyOrder::InSectionOrder,
+                                        validate::UnrunnableProposals.without(Feature::GarbageCollection));
     if (!loaded)
         return std::unexpected { Applicability::Invalid };
     if (!checkImports((*loaded)->module()))
@@ -1132,7 +1161,7 @@ std::expected<Verdict, Divergence> DifferentialRunner::comparePair(LoadedModule&
     // stored: each such call's digest is taken as agreeing, and the comparison goes on past it.
     auto pairVerdict = Verdict::Agree;
     auto tolerated = *actual.observation;
-    auto compared = differential::compare(*expected.observation, tolerated, rule);
+    auto compared = differential::compare(*expected.observation, tolerated, rule, rootRuleOf(_lane));
     auto const participantNamed = [this](std::string_view name) {
         return std::ranges::find(_participants, name, &Participant::name);
     };
@@ -1183,7 +1212,7 @@ std::expected<Verdict, Divergence> DifferentialRunner::comparePair(LoadedModule&
         toleratedCall.memoryHashes = call == 0 ? expected.observation->instantiated.memoryHashes
                                                : expected.observation->calls[call - 1].memoryHashes;
         pairVerdict = std::max(pairVerdict, Verdict::NanPayload);
-        compared = differential::compare(*expected.observation, tolerated, rule);
+        compared = differential::compare(*expected.observation, tolerated, rule, rootRuleOf(_lane));
     }
     if (compared)
         return std::max(pairVerdict, *compared);

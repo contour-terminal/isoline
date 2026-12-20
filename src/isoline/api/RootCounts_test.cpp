@@ -99,9 +99,10 @@ struct ProbedRoots
 [[nodiscard]] ProbedRoots probedOn(EngineRow const& row)
 {
     auto config = isoline::api::testing::contract::configOf(StoreLimits {}, row);
-    // Production: without garbage collection in the compiled engine's features its roots are Fixed, the
-    // abstract stack whatever the mode (SafepointRoots), and its Deterministic engine traps the guest's
-    // caught throw with CallStackExhausted, a finding outside this test's question (P20b Task 22's report).
+    // Production: the compiled engine's Deterministic engine traps the guest's caught throw with
+    // CallStackExhausted under the default limits, a finding outside this test's question (P20b Task 22's
+    // report). Since P20b compiles garbage collection, its Production roots are the live references alone
+    // (RootPolicy::Live, P20 D6).
     config.mode = ExecutionMode::Production;
     auto engine = Engine { config };
     auto const allocator = engine.defaultMemoryAllocator();
@@ -149,12 +150,14 @@ struct ProbedRoots
 TEST_CASE("StackMaps.opaqueCountMatchesTheInterpreters")
 {
     // At the probe's call the Wasm state is three locals and three operands below the call: six logical
-    // roots on every engine, the exnref's cells read twice (its local and its operand). The compiled
-    // engine's stack map counts what it does not read as opaque items,
-    // where an interpreter visits a null reference: the split may differ, the count may not (D18).
+    // roots on every engine, the exnref's cells read twice (its local and its operand) by the interpreters.
+    // The compiled engine's stack map counts what it does not read as opaque items, where an interpreter
+    // visits a null reference: the split may differ, the count may not (D18).
     auto const row = GENERATE(from_range(engineRows()));
     INFO(row.name);
     auto const probed = probedOn(row);
     CHECK(probed.logicalRoots == 6);
-    CHECK(probed.exceptions == 2);
+    // The compiled engine's Production code keeps neither of the exnref's cells, dead past the call (the
+    // operand is dropped, the local never read again): it counts both among the opaque items (D6).
+    CHECK(probed.exceptions == (row.engine == isoline::api::ExecutionEngine::Compiled ? 0U : 2U));
 }

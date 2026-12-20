@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // x86-64's lowering of garbage collection (P20b Task 23): its selection rows, read (X86_64Gc), and its
 // array index clamp (CompiledGc.arrayIndexClampedUnderSpectre); the code they make runs against the reference
-// interpreter in execution/CompiledGc_test.cpp, on this host's backend. Garbage collection stays out of
-// compiledFeatures() until Task 26, so selection lowers it ahead of CompilerFeatureTable
-// (SelectionOptions::lowered; compiledFeaturesFor()).
+// interpreter in execution/CompiledGc_test.cpp, on this host's backend. Garbage collection was out of
+// compiledFeatures() until Task 26, so selection lowers it through SelectionOptions::lowered, which now names
+// what CompilerFeatureTable does.
 
 #include <core/Utils.hpp>
 

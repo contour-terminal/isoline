@@ -126,8 +126,8 @@ inline constexpr auto SimdModule = std::string_view { R"((module
     return config;
 }
 
-/// A target that lowers garbage collection ahead of CompilerFeatureTable, whose row stays Deferred until P20b
-/// Task 26 (compiler::compiledFeaturesFor()), and forwards every other answer to its backend's.
+/// A target that lowers garbage collection, as CompilerFeatureTable's row has since P20b Task 26 (before it,
+/// ahead of the table: compiler::compiledFeaturesFor()), and forwards every other answer to its backend's.
 class GcLoweringTarget: public compiler::machine::testing::ForwardingTarget
 {
   public:

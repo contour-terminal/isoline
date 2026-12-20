@@ -3073,13 +3073,16 @@ TEST_CASE("Comparison.vectorNanLanesOnlyAreNanPayload")
              { std::pair { observedResult(row.expected), observedResult(row.actual) },
                std::pair { observedGlobal(row.expected), observedGlobal(row.actual) } })
         {
-            auto const lane2 = compare(expectedObservation, actualObservation, NanRule::NanValuesTolerated);
+            auto const lane2 =
+                compare(expectedObservation, actualObservation, NanRule::NanValuesTolerated, RootRule::Exact);
             CHECK((lane2.has_value() ? *lane2 : Verdict::Finding) == row.lane2);
-            CHECK_FALSE(compare(expectedObservation, actualObservation, NanRule::Exact).has_value());
+            CHECK_FALSE(
+                compare(expectedObservation, actualObservation, NanRule::Exact, RootRule::Exact).has_value());
         }
         CHECK(agreeUpToNanValues(row.expected, row.actual) == (row.lane2 == Verdict::NanPayload));
     }
-    CHECK(compare(observedResult(nans), observedResult(nans), NanRule::Exact) == Verdict::Agree);
+    CHECK(compare(observedResult(nans), observedResult(nans), NanRule::Exact, RootRule::Exact)
+          == Verdict::Agree);
 }
 
 TEST_CASE("Differential.typedAndGenericImportsAgree")
@@ -3106,4 +3109,170 @@ TEST_CASE("Differential.typedAndGenericImportsAgree")
         requireAgreement(first, seedBytes(seed), InterruptionPlan {}, "the first module");
         requireAgreement(second, seedBytes(seed), InterruptionPlan {}, "the second module");
     }
+}
+
+namespace
+{
+
+/// A call of export "f" that ended as @p outcome after @p steps.
+[[nodiscard]] Observation callOf(CallOutcome outcome, uint64_t steps)
+{
+    auto call = Observation {};
+    call.exportName = "f";
+    call.outcome = std::move(outcome);
+    call.steps = steps;
+    return call;
+}
+
+/// A call that returned @p value after @p steps.
+[[nodiscard]] Observation returned(uint32_t value, uint64_t steps)
+{
+    return callOf(std::vector<runtime::Value> { runtime::I32 { value } }, steps);
+}
+
+/// A call that ran out of GC heap after @p steps.
+[[nodiscard]] Observation outOfHeap(uint64_t steps)
+{
+    return callOf(runtime::Abrupt { runtime::Trap { runtime::TrapCode::AllocationLimitExceeded } }, steps);
+}
+
+/// A module observation of @p calls.
+[[nodiscard]] ModuleObservation observed(std::vector<Observation> calls)
+{
+    return ModuleObservation { .instantiation = {}, .instantiated = {}, .calls = std::move(calls) };
+}
+
+/// @p expected and @p actual compared as @p lane compares a module whose floats are canonical.
+[[nodiscard]] std::expected<Verdict, FieldDifference> laneCompare(ModuleObservation const& expected,
+                                                                  ModuleObservation const& actual,
+                                                                  Lane lane)
+{
+    return differential::compare(expected, actual, ruleOf(lane, ModuleNans::Canonical), rootRuleOf(lane));
+}
+
+/// Two exports, called in order: "fill" allocates a few hundred small arrays and returns their count, then
+/// "dead" makes an array of 700 KiB, reads its length, and makes another as large while the first is dead
+/// (P20 D6). Under a heap of 2 MiB, whose active half holds 1 MiB, the second fits only where the first is
+/// not a root: compiled code in Production roots live references alone, the interpreters and Deterministic
+/// code the whole abstract stack.
+constexpr auto DeadArrayModule = std::string_view { R"((module
+  (type $small (array (mut i32)))
+  (type $big (array (mut i64)))
+  (func (export "fill") (result i32)
+    (local $i i32) (local $kept (ref null $small))
+    (loop $next
+      (local.set $kept (array.new $small (local.get $i) (i32.const 6)))
+      (br_if $next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 300))))
+    (i32.add (local.get $i) (array.get $small (local.get $kept) (i32.const 5))))
+  (func (export "dead") (result i32)
+    (local $first (ref null $big))
+    (local.set $first (array.new_default $big (i32.const 89600)))
+    (drop (array.len (local.get $first)))
+    (array.len (array.new_default $big (i32.const 89600))))
+  (func (export "after") (result i32)
+    (array.len (array.new_default $small (i32.const 4)))))
+)" };
+
+/// The store limits DeadArrayModule runs under: the fuzzer's, with a GC heap of 2 MiB.
+[[nodiscard]] runtime::StoreLimits deadArrayLimits()
+{
+    auto limits = FuzzLimits;
+    limits.maxGcHeapBytes = uint64_t { 2 } << 20;
+    return limits;
+}
+
+} // namespace
+
+TEST_CASE("Differential.productionMayOnlySucceedMore")
+{
+    // Lane 2 (D6): production code roots a subset of what the reference roots, so at the first call that
+    // differs the reference must be the one out of heap. Lane 1 compares that call like any other.
+    auto const limited = observed({ returned(1, 10), outOfHeap(7) });
+    auto const succeeded = observed({ returned(1, 10), returned(2, 12) });
+    CHECK(laneCompare(limited, succeeded, Lane::Production) == Verdict::FewerRootsSucceeded);
+    auto const exact = laneCompare(limited, succeeded, Lane::Deterministic);
+    REQUIRE_FALSE(exact.has_value());
+    CHECK(exact.error().field == "outcome");
+    CHECK(exact.error().call == 2);
+
+    // The reverse direction, production out of heap where the reference was not, is a finding.
+    auto const reversed = laneCompare(succeeded, limited, Lane::Production);
+    REQUIRE_FALSE(reversed.has_value());
+    CHECK(reversed.error().field == "outcome");
+    CHECK(reversed.error().call == 2);
+    // So is a first difference at a call the reference ended any other way.
+    auto const trapped = observed(
+        { returned(1, 10), callOf(runtime::Abrupt { runtime::Trap { runtime::TrapCode::Unreachable } }, 7) });
+    CHECK_FALSE(laneCompare(trapped, succeeded, Lane::Production).has_value());
+    // The exception arena's limit is one its roots decide too (RootDecidedTraps, P20 D8).
+    auto const arenaFull = observed(
+        { returned(1, 10),
+          callOf(runtime::Abrupt { runtime::Trap { runtime::TrapCode::ExceptionLimitExceeded } }, 7) });
+    CHECK(laneCompare(arenaFull, succeeded, Lane::Production) == Verdict::FewerRootsSucceeded);
+    // Both out of heap at the same step agree.
+    CHECK(laneCompare(limited, limited, Lane::Production) == Verdict::Agree);
+}
+
+TEST_CASE("Differential.laneTwoStopsAfterFirstLimitDivergence")
+{
+    // Past the call the reference ran out of heap in, the two instances' states legitimately differ: nothing
+    // after it is compared, a later call's result, its steps and the number of calls included.
+    auto const expected = observed({ returned(1, 10), outOfHeap(7), returned(3, 5) });
+    auto const actual = observed({ returned(1, 10), returned(2, 12), returned(4, 9), returned(5, 1) });
+    CHECK(laneCompare(expected, actual, Lane::Production) == Verdict::FewerRootsSucceeded);
+    // A difference before it is a finding all the same.
+    auto const earlier = observed({ returned(9, 10), returned(2, 12), returned(4, 9) });
+    auto const found = laneCompare(expected, earlier, Lane::Production);
+    REQUIRE_FALSE(found.has_value());
+    CHECK(found.error().field == "outcome");
+    CHECK(found.error().call == 1);
+}
+
+TEST_CASE("Differential.laneTwoStepCountsAgree")
+{
+    // The root policy changes no step count (D5 charges GC work at allocation): a call before the limit's
+    // that took other steps is a finding in lane 2 too.
+    auto const expected = observed({ returned(1, 10), outOfHeap(7) });
+    auto const stepped = observed({ returned(1, 11), returned(2, 12) });
+    auto const found = laneCompare(expected, stepped, Lane::Production);
+    REQUIRE_FALSE(found.has_value());
+    CHECK(found.error().field == "steps");
+    CHECK(found.error().call == 1);
+    // When the collections run is what the roots decide (the trigger reads the live bytes after the last
+    // one): lane 2 takes another count of collections, or of their polls, as agreeing; lane 1 does not.
+    auto collected = observed({ returned(1, 10), returned(2, 12) });
+    collected.calls.front().collections = 3;
+    collected.calls.front().polls[std::to_underlying(runtime::PollSite::Collection)] = 2;
+    auto const uncollected = observed({ returned(1, 10), returned(2, 12) });
+    CHECK(laneCompare(collected, uncollected, Lane::Production) == Verdict::Agree);
+    CHECK_FALSE(laneCompare(collected, uncollected, Lane::Deterministic).has_value());
+
+    // And on real code: "fill"'s steps, and everything else of it, are the reference's in both lanes; "dead"
+    // runs out of heap on the reference and in Deterministic code, which root its dead array, and succeeds in
+    // Production code, which does not, after which "after" is not compared.
+    if (!hasCompiledEngine())
+        SKIP("this host has no compiled engine");
+    auto const module = compiled(DeadArrayModule);
+    auto const limits = deadArrayLimits();
+    for (auto const lane: EveryLane)
+    {
+        INFO("lane " << nameOf(lane));
+        auto const runner = DifferentialRunner {
+            participantsOf(Engines::Compiled, lane), lane, limits, InterruptionPlan {}, EveryRunObserved
+        };
+        auto const outcome = runner.run(module, seedBytes(1));
+        requireNoFinding(outcome, "the dead array module");
+        CHECK(verdictOf(outcome)
+              == (lane == Lane::Production ? Verdict::FewerRootsSucceeded : Verdict::Agree));
+    }
+    // With heap enough for both arrays, every call agrees in lane 2, steps included, though the reference's
+    // collections, which keep the dead array, may come at other calls than Production code's.
+    auto const roomy = DifferentialRunner { participantsOf(Engines::Compiled, Lane::Production),
+                                            Lane::Production,
+                                            FuzzLimits,
+                                            InterruptionPlan {},
+                                            EveryRunObserved };
+    auto const roomyOutcome = roomy.run(module, seedBytes(1));
+    requireNoFinding(roomyOutcome, "the dead array module with room");
+    CHECK(verdictOf(roomyOutcome) == Verdict::Agree);
 }

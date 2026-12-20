@@ -1,26 +1,8 @@
 # The commands the compiled engine skips beyond files.txt's pins, per imported .wast file: those on a module
-# whose compiler refuses garbage collection, deferred to P20b, and
+# whose compiler refuses a feature it defers (none since P20b Task 26 compiled garbage collection), and
 # on every module importing from one. A row is the suite source,
 # the file's path within it, the count, and optionally an architecture (X64 or Arm64, as
 # compiler::machine::Architecture spells it): a row naming one counts on that target alone, for a feature staged
 # for the other target first (CompilerFeatureTable's lowered column); a file may have a row for every target and
 # one per architecture, which add up. A file without a row skips none. tests/spec/CMakeLists.txt adds the rows of
 # the host's target to the file's pin for spec.compiled.*; docs/conformance.md pins the totals per target.
-wasm3 core/gc/array 48
-wasm3 core/gc/array_copy 31
-wasm3 core/gc/array_fill 14
-wasm3 core/gc/array_init_data 44
-wasm3 core/gc/array_init_elem 20
-wasm3 core/gc/array_new_data 28
-wasm3 core/gc/array_new_elem 22
-wasm3 core/gc/br_on_cast 31
-wasm3 core/gc/br_on_cast_fail 31
-wasm3 core/gc/extern 18
-wasm3 core/gc/i31 71
-wasm3 core/gc/ref_cast 45
-wasm3 core/gc/ref_eq 83
-wasm3 core/gc/ref_test 71
-wasm3 core/gc/struct 25
-wasm3 core/gc/type-subtyping 93
-wasm3 core/ref_null 34
-wasm3 core/type-rec 15

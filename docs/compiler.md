@@ -1089,6 +1089,12 @@ The published constants (checked against the code by `PublishedLimits.compilerCo
 - `CompileWeights vector rounding (arm64)`: 6034 bytes per unit, the compile memory a unit of the class reserves, measured on chains of 1'024 of each of its SIMD opcodes, on x86-64 without SSE4.1.
 - `CompileWeights vector memory access (x86-64)`: 7794 bytes per unit, the compile memory a unit of the class reserves, measured on chains of 1'024 of each SIMD load and store, on x86-64 without SSSE3.
 - `CompileWeights vector memory access (arm64)`: 5888 bytes per unit, the compile memory a unit of the class reserves, measured on chains of 1'024 of each SIMD load and store, on x86-64 without SSSE3.
+- `CompileWeights gc allocation (x86-64)`: 63107 bytes per unit, the compile memory a unit of the class reserves, measured on chains of 5'000 struct.new, 5'000 array.new and array.new_default of a run-time length, and 5'000 array.new_fixed of four values.
+- `CompileWeights gc allocation (arm64)`: 70728 bytes per unit, the compile memory a unit of the class reserves, measured on chains of 5'000 struct.new, 5'000 array.new and array.new_default of a run-time length, and 5'000 array.new_fixed of four values.
+- `CompileWeights gc access (x86-64)`: 8604 bytes per unit, the compile memory a unit of the class reserves, measured on chains of 5'000 struct.get and struct.set, and of 5'000 array.get, array.set and array.len, of a global's object.
+- `CompileWeights gc access (arm64)`: 9578 bytes per unit, the compile memory a unit of the class reserves, measured on chains of 5'000 struct.get and struct.set, and of 5'000 array.get, array.set and array.len, of a global's object.
+- `CompileWeights gc cast (x86-64)`: 34644 bytes per unit, the compile memory a unit of the class reserves, measured on chains of 5'000 ref.test and ref.cast, and of 5'000 br_on_cast and br_on_cast_fail, of an anyref global.
+- `CompileWeights gc cast (arm64)`: 37070 bytes per unit, the compile memory a unit of the class reserves, measured on chains of 5'000 ref.test and ref.cast, and of 5'000 br_on_cast and br_on_cast_fail, of an anyref global.
 - `CompileWeightsWithFeature vector shuffle (x86-64, SSSE3)`: 3354 bytes per unit, the compile memory a unit of the class reserves on a target with the tier's features, measured on 4'096 distinct i8x16.shuffles of two operands, with SSSE3's pshufb.
 - `CompileWeightsWithFeature long vector sequence (x86-64, AVX2)`: 18678 bytes per unit, the compile memory a unit of the class reserves on a target with the tier's features, measured on chains of 1'024 of each of its SIMD opcodes, with AVX2 and FMA.
 - `CompileWeightsWithFeature long vector sequence (x86-64, AVX-512 full)`: 13654 bytes per unit, the compile memory a unit of the class reserves on a target with the tier's features, measured on chains of 1'024 of each of its SIMD opcodes, with AVX-512, VBMI, BITALG and VNNI.
@@ -1168,6 +1174,9 @@ and Deterministic alike, Spectre guard on (2026-11-29):
 | long vector sequence | a chain of 1'024 of each of its SIMD opcodes | 12'601 (`f32x4.relaxed_madd` without FMA) | 25'200 |
 | vector rounding | a chain of 1'024 of each of `f32x4` and `f64x2` `ceil`, `floor`, `trunc` and `nearest`, without SSE4.1 | 20'631 (`f32x4.ceil`) | 41'260 |
 | vector memory access | a chain of 1'024 of each SIMD load and store, each of an offset of its own | 3'898 (`v128.load8_splat`) | 7'794 |
+| gc allocation | 5'000 each of `struct.new`, `array.new` with `array.new_default` of a run-time length, and `array.new_fixed` of four (P20b Task 26, 2026-12-20) | 42'071 (`array.new_fixed`) | 63'107 |
+| gc access | 5'000 each of `struct.get` with `struct.set`, and `array.get`, `array.set` and `array.len`, of a global's object | 5'736 (the arrays') | 8'604 |
+| gc cast | 5'000 each of `ref.test` with `ref.cast`, and `br_on_cast` with `br_on_cast_fail`, of an `anyref` global | 23'096 (the branches) | 34'644 |
 
 A class whose lowering takes a sequence of its own without a CPU feature is measured without it, its column's
 weight, and on an x86-64 SIMD tier that has it (`x86_64::SimdTierTable`) as a row of `CompileWeightsWithFeature`,
@@ -1244,6 +1253,9 @@ allocated does not depend on the sanitizer):
 | long vector sequence | 1'869 (`f32x4.min`) | 3'736 |
 | vector rounding | 3'018 (`f32x4.ceil`) | 6'034 |
 | vector memory access | 2'945 (`v128.load8x8_s`) | 5'888 |
+| gc allocation | 47'152 (`array.new_fixed`, P20b Task 26, 2026-12-20) | 70'728 |
+| gc access | 6'385 (the arrays') | 9'578 |
+| gc cast | 24'713 (the branches) | 37'070 |
 
 arm64's overhead is the most any spec selftest function allocated past its units' weights on arm64, 107'763
 bytes (`Arm64Hostile.specFunctionsStayWithinTheirReservation`), with half again of headroom: 161'645. Under

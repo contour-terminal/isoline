@@ -19,6 +19,7 @@
 #include <vector>
 
 #include <isoline/HostTarget.hpp>
+#include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
@@ -29,6 +30,7 @@
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/RawValue.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/testing/SmallStackThread.hpp>
 #include <isoline/runtime/testing/StackAddress.hpp>
@@ -131,7 +133,15 @@ constexpr auto StubModule = std::string_view { R"((module
   (table 4 funcref)
   (data "abcdefgh")
   (elem func $f)
-  (func $f))
+  (type $array (array (mut i32)))
+  (type $wide (struct (field i32) (field i32) (field i32) (field i32) (field i32) (field i32)))
+  (func $f)
+  ;; array.new_default, array.fill and a struct.new of six fields: what makes the executor cover the GC
+  ;; stubs' operands (compiler::aggregateScratchCellsOf()).
+  (func (param i32)
+    (array.fill $array (array.new_default $array (local.get 0)) (i32.const 0) (i32.const 7) (local.get 0))
+    (drop (struct.new $wide (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0)
+                            (local.get 0)))))
 )" };
 
 } // namespace
@@ -264,11 +274,6 @@ TEST_CASE("StackBounds.stubReserveCoversEveryStub")
         RuntimeStub::SharedMemoryFill,
         RuntimeStub::SharedMemoryCopy,
         RuntimeStub::SharedMemoryInit,
-        // The GC stubs: the module compiles no GC type to run them on. P20b's executed tests run them; their
-        // depth is measured once garbage collection is compiled (P20b Task 26).
-        RuntimeStub::AllocateObject,
-        RuntimeStub::BulkArray,
-        RuntimeStub::CastSlow,
     });
     auto measured = std::vector<RuntimeStub> {};
     auto deepest = std::size_t { 0 };
@@ -344,6 +349,54 @@ TEST_CASE("StackBounds.stubReserveCoversEveryStub")
         deepest = std::max(deepest, depth);
         CHECK(depth <= Budget);
     }
+    // The GC stubs (P20b Task 26), whose operands are host scratch cells: AllocateObject's array.new_default
+    // of 64 elements, BulkArray's array.fill of them, and CastSlow's subtype check of the array's type
+    // against itself. Each runs the reference interpreter's executeAggregate() or the store's display.
+    // A call of the GC function first, which covers the host scratch for its instructions
+    // (coverHostScratch()).
+    auto const length = std::array<isoline::runtime::Value, 1> { isoline::runtime::I32 { 4 } };
+    REQUIRE(instance.call(1, length).has_value());
+    auto array = uint64_t { 0 };
+    for (auto const stub: { RuntimeStub::AllocateObject, RuntimeStub::BulkArray, RuntimeStub::CastSlow })
+    {
+        auto result = isoline::compiler::StubResult {};
+        auto depth = std::size_t { 0 };
+        instance.lent(
+            [&](isoline::compiler::ExecutionState& state, isoline::compiler::InstanceContext const& context) {
+                auto const cell = [&](std::size_t index, isoline::runtime::Value const& value) {
+                    REQUIRE(index < state.hostScratchCapacity);
+                    state.hostScratch[index] = isoline::runtime::encodeValue(value);
+                };
+                auto operands = std::vector<uint64_t> {};
+                switch (stub)
+                {
+                    case RuntimeStub::AllocateObject:
+                        cell(0, isoline::runtime::I32 { 64 });
+                        operands = { std::to_underlying(isoline::binary::Opcode::ArrayNewDefault), 0, 0 };
+                        break;
+                    case RuntimeStub::BulkArray:
+                        cell(0, isoline::execution::decodeReferenceWord(array));
+                        cell(1, isoline::runtime::I32 { 0 });
+                        cell(2, isoline::runtime::I32 { 7 });
+                        cell(3, isoline::runtime::I32 { 64 });
+                        operands = { std::to_underlying(isoline::binary::Opcode::ArrayFill), 0, 0 };
+                        break;
+                    default: operands = { context.typeIds[0], context.typeIds[0] }; break;
+                }
+                depth = stackDepthOf([&] { result = callStub(rowOf(stub).entry, state, context, operands); });
+            });
+        INFO(rowOf(stub).name << " took " << depth << " bytes");
+        CHECK(result.status == isoline::compiler::StubSucceeded);
+        if (stub == RuntimeStub::AllocateObject)
+            array = result.value;
+        if (stub == RuntimeStub::CastSlow)
+            CHECK(result.value == 1);
+        deepest = std::max(deepest, depth);
+        CHECK(depth <= Budget);
+        measured.push_back(stub);
+        std::cout << std::format("stub stack: {} took {} bytes\n", rowOf(stub).name, depth);
+    }
+    CHECK(array != 0);
     // The painting sees frames below its margin: a recursion known to take CalibrationBytesPerLevel a level
     // at the least measures at least that, far past the margin. (A stub need not: an optimized arm64 build
     // runs every one within the margin.)

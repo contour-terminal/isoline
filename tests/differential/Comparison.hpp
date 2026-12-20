@@ -18,8 +18,10 @@
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/Instantiate.hpp>
+#include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/Store.hpp>
+#include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 
 namespace isoline::differential
@@ -164,6 +166,12 @@ struct ObservationField
     /// float values (results, globals); null for every other field, which NanRule::NanValuesTolerated
     /// compares exactly too.
     bool (*agreeUpToNans)(Observation const& expected, Observation const& actual) = nullptr;
+    /// Whether two observations agree on it as far as their participants' roots let them (P20 D6), for a
+    /// field what a collection keeps alive decides: when the collections run (the trigger reads the live
+    /// bytes after the last one), the polls they make at PollSite::Collection, and the exceptions they leave
+    /// live. A participant rooting fewer references (RootRule::FewerRootsMaySucceed) may differ in those
+    /// alone; null for every other field, which that rule compares exactly too.
+    bool (*agreeAcrossRoots)(Observation const& expected, Observation const& actual) = nullptr;
 };
 
 /// Every field of an Observation but its export's name (the runner's, the same in every participant), in
@@ -195,11 +203,21 @@ inline constexpr auto ObservationFields = std::to_array<ObservationField>({
     { .name = "polls",
       .agree = [](Observation const& expected,
                   Observation const& actual) { return expected.polls == actual.polls; },
-      .show = [](Observation const& observation) { return describePolls(observation.polls); } },
+      .show = [](Observation const& observation) { return describePolls(observation.polls); },
+      .agreeAcrossRoots =
+          [](Observation const& expected, Observation const& actual) {
+              auto expectedPolls = expected.polls;
+              auto actualPolls = actual.polls;
+              expectedPolls[std::to_underlying(runtime::PollSite::Collection)] = 0;
+              actualPolls[std::to_underlying(runtime::PollSite::Collection)] = 0;
+              return expectedPolls == actualPolls;
+          } },
     { .name = "collections",
       .agree = [](Observation const& expected,
                   Observation const& actual) { return expected.collections == actual.collections; },
-      .show = [](Observation const& observation) { return std::to_string(observation.collections); } },
+      .show = [](Observation const& observation) { return std::to_string(observation.collections); },
+      .agreeAcrossRoots = [](Observation const& /*expected*/,
+                             Observation const& /*actual*/) { return true; } },
     { .name = "memoryHashes",
       .agree = [](Observation const& expected,
                   Observation const& actual) { return expected.memoryHashes == actual.memoryHashes; },
@@ -235,7 +253,9 @@ inline constexpr auto ObservationFields = std::to_array<ObservationField>({
       .show =
           [](Observation const& observation) {
               return describe(std::span<LiveException const> { observation.exceptions });
-          } },
+          },
+      .agreeAcrossRoots = [](Observation const& /*expected*/,
+                             Observation const& /*actual*/) { return true; } },
     { .name = "segments",
       .agree = [](Observation const& expected,
                   Observation const& actual) { return expected.segments == actual.segments; },
@@ -320,6 +340,62 @@ static_assert(
     }(),
     "LaneRules holds one row per lane and ModuleNans, lane-major, in enumerator order");
 
+/// What a lane makes of a call at which the first participant ran out of GC heap and another did not.
+enum class RootRule : uint8_t
+{
+    Exact, ///< Nothing: it is a difference like any other, and every call is compared.
+    /// Lane 2's verdict (P20 D6): compiled code in Production roots only the live references
+    /// (RootPolicy::Live), a subset of the abstract stack the first participant roots, so it may only succeed
+    /// more. Where the first call that differs is one at which the first participant stopped on a limit its
+    /// roots decide (RootDecidedTraps), the verdict is FewerRootsSucceeded and no later call is compared, the
+    /// two instances' states having legitimately diverged; any other first difference is a finding, the
+    /// reverse direction (the other participant out of heap where the first was not) among them.
+    FewerRootsMaySucceed,
+};
+
+/// The traps whether a call meets depends on what its collections keep alive (P20 D6, D8): the GC heap's
+/// limit, and the exception arena's, which one collection traces with the heap, so that a dead exnref
+/// Production code drops frees its exception as a dead object's reference frees the object. Where the first
+/// participant ends a call on one of these, a participant rooting fewer references may not
+/// (RootRule::FewerRootsMaySucceed).
+inline constexpr auto RootDecidedTraps = std::to_array({
+    runtime::TrapCode::AllocationLimitExceeded,
+    runtime::TrapCode::ExceptionLimitExceeded,
+});
+
+/// One row of LaneRootRules: how @p lane takes a call at which only the first participant ran out of heap.
+struct LaneRootRow
+{
+    Lane lane;     ///< The lane.
+    RootRule rule; ///< How it takes it.
+};
+
+/// How each lane takes a GC heap limit only its first participant met: lane 1 exactly, since compiled code in
+/// Deterministic mode roots the abstract stack as the interpreters do (RootPolicy::AbstractStack); lane 2 by
+/// D6's verdict.
+inline constexpr auto LaneRootRules = std::to_array<LaneRootRow>({
+    { .lane = Lane::Deterministic, .rule = RootRule::Exact },
+    { .lane = Lane::Production, .rule = RootRule::FewerRootsMaySucceed },
+});
+
+static_assert(
+    [] {
+        auto index = std::size_t { 0 };
+        for (auto const& row: LaneRootRules)
+            if (std::to_underlying(row.lane) != index++)
+                return false;
+        return index == 2;
+    }(),
+    "LaneRootRules holds one row per lane, in enumerator order");
+
+/// The rule @p lane takes a heap limit only its first participant met by: its LaneRootRules row.
+/// @param lane The lane.
+/// @return The rule.
+[[nodiscard]] constexpr RootRule rootRuleOf(Lane lane) noexcept
+{
+    return LaneRootRules[std::to_underlying(lane)].rule;
+}
+
 /// The rule @p lane compares a module of @p nans by: its LaneRules row.
 /// @param lane The lane.
 /// @param nans What the module's floats may carry.
@@ -331,11 +407,14 @@ static_assert(
 /// @param expected The first participant's observation.
 /// @param actual Another participant's observation of the same module, lane and observation mode.
 /// @param rule How: exactly, or up to the NaN values of the fields with an agreeUpToNans row.
+/// @param roots What a first difference at a call where only @p expected ran out of GC heap is.
 /// @return Agree when every field is equal; NanPayload when the only differences are ones @p rule
-///         tolerates; or the first difference it does not.
+///         tolerates; FewerRootsSucceeded when the first other one is at a call @p roots tolerates, nothing
+///         after it compared; or the first difference neither tolerates.
 [[nodiscard]] std::expected<Verdict, FieldDifference> compare(ModuleObservation const& expected,
                                                               ModuleObservation const& actual,
-                                                              NanRule rule);
+                                                              NanRule rule,
+                                                              RootRule roots);
 
 /// An observation as text, one field per line: what isoline-differential-replay prints.
 /// @param observation The observation.

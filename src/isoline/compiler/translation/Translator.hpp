@@ -253,7 +253,7 @@ inline constexpr auto TranslationCeilingCheck = CeilingCheck::Enforced;
 /// label as a branch from outside the try_table would. A call with edges ends its block with a jump. A
 /// try_table records its handler (Function::handlers()); throw and throw_ref end their blocks.
 ///
-/// Garbage collection (P20b), where features admit it (no compile's do before P20b Task 26): each GC
+/// Garbage collection (P20b), where features admit it (every compile's since P20b Task 26): each GC
 /// instruction is its Operations.def rows. An allocation stores the countdown, is a safepoint with the root
 /// set below its operands, no handler and no exception edges, and reloads the context; a field's or element's
 /// access traps on a null first (unless proved not null), then reaches the object through heapBase, which is

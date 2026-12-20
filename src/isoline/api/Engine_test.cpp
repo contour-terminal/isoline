@@ -832,8 +832,8 @@ TEST_CASE("Engine.compiledOffersEveryFeature")
 {
     // compiledFeatures() is the widest set the compiled engine is constructed with: every feature since P5b
     // Task 28, the P5b-c gate, flipped SIMD and relaxed SIMD, so a compiled engine loads what the other
-    // engines do with any feature set, a SIMD module included; all but garbage collection, P20b's.
-    constexpr auto Compiled = FeatureSet::all().without(isoline::Feature::GarbageCollection);
+    // engines do with any feature set, a SIMD module included; and garbage collection since P20b Task 26.
+    constexpr auto Compiled = FeatureSet::all();
     static_assert(isoline::api::compiledFeatures() == Compiled);
     auto const engine = Engine { compiledConfig() };
     CHECK(engine.config().features == Compiled);

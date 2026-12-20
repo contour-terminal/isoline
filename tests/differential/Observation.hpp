@@ -140,6 +140,11 @@ enum class Verdict : uint8_t
 {
     Agree,      ///< Every participant observed what the first one did, exactly.
     NanPayload, ///< They differ, solely in NaN-valued float results and globals, which the lane tolerates.
+    /// They agree up to the first call that differs, at which the first participant, which roots the whole
+    /// abstract stack, stopped on a limit its roots decide (RootDecidedTraps) where the other, rooting live
+    /// references alone, did not: lane 2's tolerated divergence (P20 D6), after which nothing was compared
+    /// (RootRule).
+    FewerRootsSucceeded,
     /// A participant refused a feature its engine defers (LoweringRefusal::DeferredFeature), or the module
     /// was not compared at all (DifferentialRunner::run() of a module observe() refuses).
     Inconclusive,

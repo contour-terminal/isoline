@@ -280,9 +280,15 @@ TEST_CASE("StackMaps.everyDispatchedCallIsMapped")
         if (x64::testing::opcodeName(function.instruction(index).opcode) == "call-dispatched")
             dispatched.push_back(index);
     REQUIRE(dispatched.size() == 2);
+    // Selection records a call's safepoint itself where the compile's roots move (garbage collection,
+    // compiled since P20b Task 26); one it left out is added here.
     for (auto const instruction: dispatched)
-        function.addSafepoint(isoline::compiler::machine::MachineSafepoint { .instruction = instruction },
-                              {});
+        if (std::ranges::none_of(function.safepoints(),
+                                 [&](isoline::compiler::machine::MachineSafepoint const& at) {
+                                     return at.instruction == instruction;
+                                 }))
+            function.addSafepoint(isoline::compiler::machine::MachineSafepoint { .instruction = instruction },
+                                  {});
     auto const encoding = x64::testing::encodingOf(*selected);
     REQUIRE(encoding.returnAddresses.size() == dispatched.size());
     // Each the byte after a `call r11`, never after a call through the stub table (CallHost's).
@@ -442,8 +448,10 @@ TEST_CASE("StackMaps.noTablesWithoutExceptionHandling")
             REQUIRE(compiled.has_value());
             return std::move(*compiled);
         };
-        auto const without =
-            compile(isoline::compiler::compiledFeatures().without(isoline::Feature::ExceptionHandling));
+        // Without garbage collection too, since P20b compiles it: with it, every externref is a root.
+        auto const without = compile(isoline::compiler::compiledFeatures()
+                                         .without(isoline::Feature::ExceptionHandling)
+                                         .without(isoline::Feature::GarbageCollection));
         CHECK(without.exceptionSites.empty());
         CHECK(without.handlers.empty());
         CHECK(without.catches.empty());
@@ -533,9 +541,14 @@ TEST_CASE("StackMaps.deadCallResultIsStoredToItsRootCell")
                 isoline::compiler::Compiler { config, **target, arena, cancellation }.compile(*module);
             INFO((compiled ? std::string { "compiled" } : isoline::compiler::describe(compiled.error())));
             REQUIRE(compiled.has_value());
-            // The throw's map holds the dead result, one slot.
-            CHECK(std::ranges::any_of(compiled->stackMaps,
-                                      [](StackMapEntry const& map) { return map.slotCount == 1; }));
+            // The throw's map holds the dead result, one slot, in Deterministic mode; Production code roots
+            // the live references alone (RootPolicy::Live, P20 D6), and keeps no slot of it.
+            if (mode == isoline::runtime::ExecutionMode::Deterministic)
+                CHECK(std::ranges::any_of(compiled->stackMaps,
+                                          [](StackMapEntry const& map) { return map.slotCount == 1; }));
+            else
+                CHECK(std::ranges::all_of(compiled->stackMaps,
+                                          [](StackMapEntry const& map) { return map.slotCount == 0; }));
         }
     }
 }
@@ -763,17 +776,11 @@ constexpr auto DeadAndLiveExternrefs = R"((module
     return compiled->stackMaps.front();
 }
 
-/// The compile's features with garbage collection: what makes an externref a root once the compiler compiles
-/// the feature (P20b Task 26). Until then its row is Deferred, and naming it changes no code.
-[[nodiscard]] isoline::FeatureSet withGarbageCollection()
+/// The compile's features without garbage collection: P5b's maps, in which no externref is a root. With it,
+/// as compiledFeatures() holds it since P20b Task 26, every externref is one.
+[[nodiscard]] isoline::FeatureSet withoutGarbageCollection()
 {
-    return isoline::compiler::compiledFeatures().with(isoline::Feature::GarbageCollection);
-}
-
-/// Whether the compiler compiles garbage collection, so that a configuration naming it roots objects.
-[[nodiscard]] bool compilesGarbageCollection()
-{
-    return isoline::compiler::compiledFeatures().has(isoline::Feature::GarbageCollection);
+    return isoline::compiler::compiledFeatures().without(isoline::Feature::GarbageCollection);
 }
 
 } // namespace
@@ -782,52 +789,36 @@ TEST_CASE("StackMaps.deterministicPolicyKeepsDeadLocals")
 {
     // Deterministic mode keeps the abstract stack (RootPolicy::AbstractStack, P20 Decision D6): both
     // externrefs are slots of the call's map, the dead one too, so a deterministic run keeps what the
-    // interpreters keep. Without garbage collection no externref is a root: P5b's map, every item opaque;
-    // and so it is while the compiler does not compile the feature, whatever the configuration names.
+    // interpreters keep. Without garbage collection no externref is a root: P5b's map, every item opaque.
     for (auto const architecture:
          { isoline::compiler::machine::Architecture::X64, isoline::compiler::machine::Architecture::Arm64 })
     {
         INFO(static_cast<int>(architecture));
         auto const mode = isoline::runtime::ExecutionMode::Deterministic;
-        auto const untraced = callMapOf(architecture, mode, isoline::compiler::compiledFeatures());
+        auto const untraced = callMapOf(architecture, mode, withoutGarbageCollection());
         CHECK(untraced.slotCount == 0);
         CHECK(untraced.opaqueCount == 3);
-        auto const traced = callMapOf(architecture, mode, withGarbageCollection());
-        if (!compilesGarbageCollection())
-        {
-            CHECK(traced == untraced);
-            continue;
-        }
+        auto const traced = callMapOf(architecture, mode, isoline::compiler::compiledFeatures());
         CHECK(traced.slotCount == 2);
         CHECK(traced.opaqueCount == 1);
     }
-    if (!compilesGarbageCollection())
-        SKIP("objects are roots once the compiler compiles garbage collection (P20b Task 26)");
 }
 
 TEST_CASE("StackMaps.productionPolicyOnlyLive")
 {
     // Production mode keeps only the references live past the call (RootPolicy::Live, P20 Decision D6): the
     // returned externref is the map's one slot, and the dead one is counted among the opaque items, so the
-    // logical root count is the abstract stack's still. Without garbage collection, P5b's map; and so while
-    // the compiler does not compile the feature, whatever the configuration names.
+    // logical root count is the abstract stack's still. Without garbage collection, P5b's map.
     for (auto const architecture:
          { isoline::compiler::machine::Architecture::X64, isoline::compiler::machine::Architecture::Arm64 })
     {
         INFO(static_cast<int>(architecture));
         auto const mode = isoline::runtime::ExecutionMode::Production;
-        auto const untraced = callMapOf(architecture, mode, isoline::compiler::compiledFeatures());
+        auto const untraced = callMapOf(architecture, mode, withoutGarbageCollection());
         CHECK(untraced.slotCount == 0);
         CHECK(untraced.opaqueCount == 3);
-        auto const traced = callMapOf(architecture, mode, withGarbageCollection());
-        if (!compilesGarbageCollection())
-        {
-            CHECK(traced == untraced);
-            continue;
-        }
+        auto const traced = callMapOf(architecture, mode, isoline::compiler::compiledFeatures());
         CHECK(traced.slotCount == 1);
         CHECK(traced.opaqueCount == 2);
     }
-    if (!compilesGarbageCollection())
-        SKIP("objects are roots once the compiler compiles garbage collection (P20b Task 26)");
 }
