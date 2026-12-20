@@ -20,6 +20,7 @@
 #include <isoline/compiler/arm64/Lowering.hpp>
 #include <isoline/garbagecollection/ObjectLayout.hpp>
 #include <isoline/meta/Check.hpp>
+#include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Value.hpp>
 
 namespace isoline::compiler::arm64
@@ -310,6 +311,103 @@ VirtualRegister checkArrayIndex(Writer const& writer, ArrayIndexCheck const& che
                          addShifted(writer, relative, index, shift),
                          garbagecollection::ArrayHeaderBytes + check.elementBytes));
     return addShifted(writer, heap.base, index, shift);
+}
+
+namespace
+{
+    /// The I32 in @p value zero-extended into a register of its own: its W write.
+    [[nodiscard]] VirtualRegister zeroExtended(Writer const& writer, VirtualRegister value)
+    {
+        auto const extended = writer.create(RegisterClass::General);
+        writer.emit(Mnemonic::OrrW,
+                    { writer.def(extended), zeroRegister(machine::OperandRole::Use), writer.use(value) });
+        return extended;
+    }
+
+    /// The heap offset of element @p index of @p array, of 2^@p shift bytes each: its offset, its header and
+    /// the elements before.
+    [[nodiscard]] VirtualRegister elementOffsetOf(Writer const& writer,
+                                                  CheckedObject const& array,
+                                                  VirtualRegister index,
+                                                  int shift)
+    {
+        return addConstant(
+            writer, addShifted(writer, array.offset, index, shift), garbagecollection::ArrayHeaderBytes);
+    }
+} // namespace
+
+ArrayCopyPlan checkArrayCopy(Writer const& writer, ArrayCopyCheck const& check)
+{
+    Require(std::has_single_bit(check.elementBytes) && check.elementBytes <= 16);
+    auto const& heap = check.heap;
+    auto const shift = std::countr_zero(check.elementBytes);
+    auto const& destination = *check.destination;
+    auto const& source = *check.source;
+    Require(destination.length.has_value() && source.length.has_value());
+    // Each array whole against the heap's bound (D12): its header and elements, which a valid heap holds.
+    for (auto const* array: { &destination, &source })
+        checkEnd(writer,
+                 heap,
+                 addConstant(writer,
+                             addShifted(writer, array->relative, *array->length, shift),
+                             garbagecollection::ArrayHeaderBytes));
+    // Offsets and count zero-extended: each end below 2^33, so no sum wraps.
+    auto const destinationOffset = zeroExtended(writer, check.destinationOffset);
+    auto const sourceOffset = zeroExtended(writer, check.sourceOffset);
+    auto const count = zeroExtended(writer, check.count);
+    // Both ranges within their lengths.
+    auto const within = [&](VirtualRegister offset, CheckedObject const& array) {
+        auto const end = writer.create(RegisterClass::General);
+        writer.emit(Mnemonic::AddX, { writer.def(end), writer.use(offset), writer.use(count) });
+        compare(writer, end, *array.length);
+        return flagOf(writer, ConditionCode::LowerOrSame);
+    };
+    auto const toWithin = within(destinationOffset, destination);
+    auto const fromWithin = within(sourceOffset, source);
+    // One granule: count - 1 below its elements (a count of 0 wraps past them).
+    auto const before = writer.create(RegisterClass::General);
+    writer.emit(Mnemonic::SubImmediateX,
+                { writer.def(before), writer.use(count), immediate(1), immediate(0) });
+    compare(writer, before, constantOf(writer, (runtime::BulkPollBytes / check.elementBytes) - 1));
+    auto const granule = flagOf(writer, ConditionCode::LowerOrSame);
+    // The granule's step in the stored countdown, and no interrupt flagged (D5): the BulkGranule poll's.
+    auto const state = [](ExecutionStateField field) {
+        return machine::MemoryOperand { .base = machine::RegisterName::of(physical(ExecutionStateRegister)),
+                                        .displacement = offsetOf(field) };
+    };
+    auto const steps = writer.create(RegisterClass::General);
+    writer.emit(Mnemonic::LdrX, { writer.def(steps), state(ExecutionStateField::StepsLeft) });
+    writer.emit(Mnemonic::SubsImmediateX,
+                { zeroRegister(machine::OperandRole::Def), writer.use(steps), immediate(0), immediate(0) });
+    auto const charged = flagOf(writer, ConditionCode::NotEqual);
+    auto const flagAddress = writer.create(RegisterClass::General);
+    writer.emit(Mnemonic::LdrX, { writer.def(flagAddress), state(ExecutionStateField::InterruptFlag) });
+    auto const flag = writer.create(RegisterClass::General);
+    writer.emit(Mnemonic::LdrB, { writer.def(flag), writer.at(flagAddress) });
+    compareWord(writer, flag, 0);
+    auto const quiet = flagOf(writer, ConditionCode::Equal);
+    auto copied = toWithin;
+    for (auto const each: { fromWithin, granule, charged, quiet })
+    {
+        auto const both = writer.create(RegisterClass::General);
+        writer.emit(Mnemonic::AndW, { writer.def(both), writer.use(copied), writer.use(each) });
+        copied = both;
+    }
+    // The step charged where the copy runs.
+    auto const left = writer.create(RegisterClass::General);
+    writer.emit(Mnemonic::SubX, { writer.def(left), writer.use(steps), writer.use(copied) });
+    writer.emit(Mnemonic::StrX, { writer.use(left), state(ExecutionStateField::StepsLeft) });
+    // count << shift, as ubfm #(64 - shift) % 64, #(63 - shift); the bytes 0 where the checks failed.
+    auto const scaled = writer.create(RegisterClass::General);
+    writer.emit(
+        Mnemonic::UbfmX,
+        { writer.def(scaled), writer.use(count), immediate((64 - shift) % 64), immediate(63 - shift) });
+    compareWord(writer, copied, 0);
+    auto const bytes = keptWhere(writer, scaled, ConditionCode::NotEqual);
+    return ArrayCopyPlan { .copied = copied,
+                           .destination = elementOffsetOf(writer, destination, destinationOffset, shift),
+                           .source = elementOffsetOf(writer, source, sourceOffset, shift),
+                           .bytes = bytes };
 }
 
 VirtualRegister testKinds(Writer const& writer, VirtualRegister reference, uint32_t kinds)

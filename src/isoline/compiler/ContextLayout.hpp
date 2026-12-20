@@ -268,10 +268,14 @@ enum class RuntimeStub : uint8_t
     /// declared below it, 0 otherwise (runtime::Store::isTypeSubtype()). call_indirect's, where the callee's
     /// type is not the expected one and the expected one is not final.
     CastSlow,
+    /// A numeric or packed array.copy's copy once its inline checks passed (P20b): (destination offset,
+    /// source offset, bytes), each offset the heap's (base + offset is its byte), copied as memmove copies.
+    /// It neither traps nor polls: the code charged the granule's step itself.
+    CopyElements,
 };
 
 /// The last RuntimeStub enumerator, for checking RuntimeStubTable's size.
-inline constexpr auto LastRuntimeStub = RuntimeStub::CastSlow;
+inline constexpr auto LastRuntimeStub = RuntimeStub::CopyElements;
 
 /// The stubs an exception starts unwinding from (P5b Decision D16): a throw's site is its call of one, keyed
 /// by that call's return address.

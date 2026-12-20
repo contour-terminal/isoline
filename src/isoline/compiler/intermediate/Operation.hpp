@@ -236,10 +236,13 @@ enum class OperandSignature : uint8_t
     PointerRefI32,
     /// A heap address, the GC object, then the value stored, a WebAssembly value: storeField (P20b).
     PointerRefWasm,
+    /// A heap base, the destination array, its I32 offset, the source array, its I32 offset, then the I32
+    /// count: copyArrayInline (P20b).
+    ArrayCopy,
 };
 
 /// The last OperandSignature enumerator, for checking OperandSignatureTable's size.
-inline constexpr auto LastOperandSignature = OperandSignature::PointerRefWasm;
+inline constexpr auto LastOperandSignature = OperandSignature::ArrayCopy;
 
 /// One operand list: its fixed operands' types, and whether further values follow.
 ///
@@ -247,7 +250,7 @@ inline constexpr auto LastOperandSignature = OperandSignature::PointerRefWasm;
 struct OperandSignatureRow
 {
     OperandSignature signature;            ///< The list; equal to the row's index.
-    std::array<OperandType, 4> types {};   ///< The fixed operands' types, first operand first.
+    std::array<OperandType, 6> types {};   ///< The fixed operands' types, first operand first.
     uint8_t count = 0;                     ///< How many of types are used.
     OperandTail tail = OperandTail::Fixed; ///< Whether further values follow them.
 
@@ -341,6 +344,14 @@ inline constexpr auto OperandSignatureTable = std::to_array<OperandSignatureRow>
     { .signature = OperandSignature::PointerRefWasm,
       .types = { OperandType::Pointer, OperandType::Ref, OperandType::Wasm },
       .count = 3 },
+    { .signature = OperandSignature::ArrayCopy,
+      .types = { OperandType::Pointer,
+                 OperandType::Ref,
+                 OperandType::I32,
+                 OperandType::Ref,
+                 OperandType::I32,
+                 OperandType::I32 },
+      .count = 6 },
 });
 
 /// What results an operation has.
@@ -1037,7 +1048,9 @@ inline constexpr auto ImmediateSchemaTable = std::to_array<ImmediateSchemaRow>({
     { .schema = ImmediateSchema::Cast, .fixed = detail::CastFields, .repeated = detail::NoFields },
     { .schema = ImmediateSchema::BulkArray, .fixed = detail::BulkArrayFields, .repeated = detail::NoFields },
     { .schema = ImmediateSchema::Extension, .fixed = detail::ExtensionFields, .repeated = detail::NoFields },
-    { .schema = ImmediateSchema::Reservation, .fixed = detail::ReservationFields, .repeated = detail::NoFields },
+    { .schema = ImmediateSchema::Reservation,
+      .fixed = detail::ReservationFields,
+      .repeated = detail::NoFields },
 });
 
 /// Every operation of the intermediate representation, generated from Operations.def. Two bytes: P5b's

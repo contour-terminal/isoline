@@ -1050,10 +1050,21 @@ budget. Where the window is used up, or for an array past one granule of element
 `AllocateObject` stub, which runs the reference interpreter's allocation over the operands it finds in the host
 scratch, rooted while it runs.
 
+**Inline `array.copy`.** An `array.copy` of numeric or packed elements copies inline where it can
+(`copyArrayInline`): translation traps on a null destination or source first, as the stub would, then the
+selector checks, without a branch, each array whole against the heap's bound (D12), both ranges within their
+lengths, a count of 1 to one granule of elements (`BulkPollBytes` / the element's bytes), a step in the countdown
+the execution state holds and no interrupt flagged; where all hold it charges the granule's step there, which is
+what the stub's one `BulkGranule` poll charges, and calls the `CopyElements` stub, a leaf `memmove` of the heap's
+bytes that neither polls nor fails. Elsewhere it copies nothing (the bytes it passes are 0) and is 0, and the
+`BulkArray` stub runs as before: every trap but a null's, an empty copy, a copy past one granule, which polls per
+granule, an observed store, whose code is lent no step, and an interrupt. Step counts are therefore the
+reference's. A reference array keeps the stub, which tells the barrier of each element (D4).
+
 **Safepoints.** A collection starts only in the runtime: at the `AllocateObject` stub, a throw, a call (whose
 callee may collect) and the atomic wait that may suspend a fiber. Each records its exit frame first. `BulkArray`
 (`array.fill`, `array.copy`, `array.init_data`, `array.init_elem`) polls per granule and may trap but never
-collects, and neither does `CastSlow`.
+collects, and neither do `CastSlow` and `CopyElements`.
 
 **Stack maps and root cells.** A compile whose features hold GC roots every reference of the `any` hierarchy and
 every `externref` beside the `exnref`s, whether its module uses the feature or not, since any frame of the store

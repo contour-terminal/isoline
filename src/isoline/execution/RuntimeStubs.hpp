@@ -510,6 +510,14 @@ compiler::StubResult castSlow(compiler::ExecutionState* state,
                               uint64_t sub,
                               uint64_t super) noexcept;
 
+/// CopyElements: memmove of @p bytes from the heap's offset @p source to its offset @p destination, an
+/// array.copy's copy whose checks and step the code took inline; it never fails.
+compiler::StubResult copyElements(compiler::ExecutionState* state,
+                                  compiler::InstanceContext const* context,
+                                  uint64_t destination,
+                                  uint64_t source,
+                                  uint64_t bytes) noexcept;
+
 /// Every runtime stub, in compiler::RuntimeStub's order.
 inline constexpr auto RuntimeStubTable = std::to_array<RuntimeStubRow>({
     { compiler::RuntimeStub::PollSlow, "PollSlow", Settles::Yes, StackSwitch::Never, &pollSlow },
@@ -581,6 +589,7 @@ inline constexpr auto RuntimeStubTable = std::to_array<RuntimeStubRow>({
       &allocateObject },
     { compiler::RuntimeStub::BulkArray, "BulkArray", Settles::Yes, StackSwitch::Never, &bulkArray },
     { compiler::RuntimeStub::CastSlow, "CastSlow", Settles::No, StackSwitch::Never, &castSlow },
+    { compiler::RuntimeStub::CopyElements, "CopyElements", Settles::No, StackSwitch::Never, &copyElements },
 });
 
 static_assert(

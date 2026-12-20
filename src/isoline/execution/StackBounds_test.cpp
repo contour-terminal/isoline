@@ -27,11 +27,13 @@
 #include <isoline/execution/RuntimeStubs.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/garbagecollection/ObjectLayout.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/RawValue.hpp>
 #include <isoline/runtime/Store.hpp>
+#include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/testing/SmallStackThread.hpp>
 #include <isoline/runtime/testing/StackAddress.hpp>
 
@@ -351,13 +353,17 @@ TEST_CASE("StackBounds.stubReserveCoversEveryStub")
     }
     // The GC stubs (P20b Task 26), whose operands are host scratch cells: AllocateObject's array.new_default
     // of 64 elements, BulkArray's array.fill of them, and CastSlow's subtype check of the array's type
-    // against itself. Each runs the reference interpreter's executeAggregate() or the store's display.
+    // against itself, and CopyElements' memmove of four bytes within the array. Each runs the reference
+    // interpreter's executeAggregate(), the store's display or the memmove.
     // A call of the GC function first, which covers the host scratch for its instructions
     // (coverHostScratch()).
     auto const length = std::array<isoline::runtime::Value, 1> { isoline::runtime::I32 { 4 } };
     REQUIRE(instance.call(1, length).has_value());
     auto array = uint64_t { 0 };
-    for (auto const stub: { RuntimeStub::AllocateObject, RuntimeStub::BulkArray, RuntimeStub::CastSlow })
+    for (auto const stub: { RuntimeStub::AllocateObject,
+                            RuntimeStub::BulkArray,
+                            RuntimeStub::CastSlow,
+                            RuntimeStub::CopyElements })
     {
         auto result = isoline::compiler::StubResult {};
         auto depth = std::size_t { 0 };
@@ -381,6 +387,13 @@ TEST_CASE("StackBounds.stubReserveCoversEveryStub")
                         cell(3, isoline::runtime::I32 { 64 });
                         operands = { std::to_underlying(isoline::binary::Opcode::ArrayFill), 0, 0 };
                         break;
+                    case RuntimeStub::CopyElements: {
+                        // The array's first element's four bytes onto its second's: heap offsets.
+                        auto const first = (array >> isoline::runtime::RefWordAddressShift)
+                                           + isoline::garbagecollection::ArrayHeaderBytes;
+                        operands = { first + 4, first, 4 };
+                    }
+                    break;
                     default: operands = { context.typeIds[0], context.typeIds[0] }; break;
                 }
                 depth = stackDepthOf([&] { result = callStub(rowOf(stub).entry, state, context, operands); });

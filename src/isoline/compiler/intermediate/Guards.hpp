@@ -789,8 +789,9 @@ struct MemoryMotionRow
 /// memory.grow is one) and every Poll one (a poll's slow path may run the store's observer, host code) may
 /// move a memory; of those, storeContext only writes a field of the execution state, trapCountdown writes
 /// nothing, and enterFrame and leaveFrame only charge and release the frame's depth and stack values (a
-/// failed charge traps; neither runs code), and reserveObject and reserveArray only advance the GC heap's
-/// bump pointer and the countdown, or leave both, and run no code either (P20b). The one column that says
+/// failed charge traps; neither runs code), reserveObject and reserveArray only advance the GC heap's
+/// bump pointer and the countdown, or leave both, and run no code either, and copyArrayInline's stub only
+/// moves GC heap bytes (P20b). The one column that says
 /// which Poll operations run no code: store forwarding reads it too (such an operation also leaves guest
 /// memory alone).
 inline constexpr auto MemoryMotionTable = std::to_array<MemoryMotionRow>({
@@ -800,6 +801,7 @@ inline constexpr auto MemoryMotionTable = std::to_array<MemoryMotionRow>({
     { .operation = Operation::LeaveFrame, .motion = MemoryMotion::None },
     { .operation = Operation::ReserveObject, .motion = MemoryMotion::None },
     { .operation = Operation::ReserveArray, .motion = MemoryMotion::None },
+    { .operation = Operation::CopyArrayInline, .motion = MemoryMotion::None },
 });
 
 static_assert(isInOperationOrder(MemoryMotionTable, &MemoryMotionRow::operation),

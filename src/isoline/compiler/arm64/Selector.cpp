@@ -15,9 +15,9 @@
 #include <map>
 #include <memory_resource>
 #include <optional>
-#include <tuple>
 #include <ranges>
 #include <span>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -38,6 +38,7 @@
 #include <isoline/compiler/intermediate/Verifier.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
+#include <isoline/garbagecollection/ObjectLayout.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Store.hpp>
@@ -2120,6 +2121,7 @@ namespace
                 case EmitterKind::AllocateObject:
                 case EmitterKind::ReserveObject:
                 case EmitterKind::BulkArray:
+                case EmitterKind::CopyArrayInline:
                 case EmitterKind::RefEq:
                 case EmitterKind::RefI31:
                 case EmitterKind::I31Get:
@@ -3150,6 +3152,10 @@ namespace
         void emitAggregate(Emission const& emitter, uint32_t index);
         void emitFieldAccess(EmitterKind kind, uint32_t index);
         void emitStubbedAggregate(RuntimeStub stub, uint64_t opcode, uint64_t a, uint64_t b, uint32_t index);
+        /// A call of stub @p stub on the execution state, the instance context and @p words, each one 64-bit
+        /// word, as CallStub's; a failed status to the trap exit.
+        /// @return The stub's value.
+        [[nodiscard]] VirtualRegister callStubOf(RuntimeStub stub, std::span<VirtualRegister const> words);
         [[nodiscard]] HeapRegisters const& heapOf(ValueId base);
         /// The object @p object as this block checked it under the heapBase @p base, for @p reach bytes at
         /// least: found, its reach extended where needed, or checked here (D12).
@@ -4439,6 +4445,7 @@ namespace
             case EmitterKind::AllocateObject:
             case EmitterKind::ReserveObject:
             case EmitterKind::BulkArray:
+            case EmitterKind::CopyArrayInline:
             case EmitterKind::RefEq:
             case EmitterKind::RefI31:
             case EmitterKind::I31Get:
@@ -4509,8 +4516,25 @@ namespace
                     registerOf(value), _function.typeOf(value), base, displacement, SaveTransfer::Save);
             }
         }
-        // The execution state and the instance context, then the instruction and its two immediates, each one
-        // 64-bit word, as CallStub's.
+        // The instruction and its two immediates, each one 64-bit word.
+        auto words = std::array<VirtualRegister, 3> {};
+        for (auto const [position, word]: core::views::enumerate(std::array { opcode, a, b }))
+        {
+            auto const reg = _writer.create(RegisterClass::General);
+            _writer.emit(Pseudo::MoveConstant,
+                         { _writer.def(reg),
+                           immediate(static_cast<int64_t>(word)),
+                           immediate(std::to_underlying(OperandWidth::X64)) });
+            words[static_cast<std::size_t>(position)] = reg;
+        }
+        auto const value = callStubOf(stub, words);
+        if (_function.instruction(index).results.count != 0)
+            define(index, value);
+    }
+
+    VirtualRegister FunctionSelection::callStubOf(RuntimeStub stub, std::span<VirtualRegister const> words)
+    {
+        // The execution state and the instance context, then the words, as CallStub's.
         auto arguments = std::pmr::vector<CallValue> { &_memory };
         for (auto const pinned: { ExecutionStateRegister, InstanceContextRegister })
         {
@@ -4521,15 +4545,8 @@ namespace
                            physicalOperand(physical(pinned), machine::OperandRole::Use) });
             arguments.push_back(CallValue { .reg = copy, .type = Type::Pointer });
         }
-        for (auto const word: { opcode, a, b })
-        {
-            auto const reg = _writer.create(RegisterClass::General);
-            _writer.emit(Pseudo::MoveConstant,
-                         { _writer.def(reg),
-                           immediate(static_cast<int64_t>(word)),
-                           immediate(std::to_underlying(OperandWidth::X64)) });
-            arguments.push_back(CallValue { .reg = reg, .type = Type::I64 });
-        }
+        for (auto const word: words)
+            arguments.push_back(CallValue { .reg = word, .type = Type::I64 });
         auto const lead = std::array { immediate(static_cast<int64_t>(std::to_underlying(stub))) };
         auto const resultTypes = std::array { Type::I64, Type::I64 };
         auto const results = emitCall(CallShape { .pseudo = Pseudo::CallStub,
@@ -4540,8 +4557,7 @@ namespace
                                                   .results = resultTypes });
         // The status is a uint32_t: its whole W register is tested (P5 amendment I8).
         _writer.emit(Pseudo::TrapIfPending, { _writer.use(results[0]) });
-        if (_function.instruction(index).results.count != 0)
-            define(index, results[1]);
+        return results[1];
     }
 
     void FunctionSelection::emitFieldAccess(EmitterKind kind, uint32_t index)
@@ -4710,6 +4726,28 @@ namespace
                                      immediates[1],
                                      immediates[2],
                                      index);
+            }
+                return;
+            case EmitterKind::CopyArrayInline: {
+                // Each array checked once per block under this heapBase (checkedArray()), copied out of the
+                // block's list, which the second check may grow.
+                auto const elementBytes =
+                    garbagecollection::layoutOf(_context.module.module().types.at(immediates[0]).composite)
+                        .elementBytes;
+                auto const destination = checkedArray(operands[0], operands[1]);
+                auto const source = checkedArray(operands[0], operands[3]);
+                auto const plan =
+                    checkArrayCopy(_writer,
+                                   ArrayCopyCheck { .heap = heapOf(operands[0]),
+                                                    .destination = &destination,
+                                                    .source = &source,
+                                                    .destinationOffset = registerOf(operands[2]),
+                                                    .sourceOffset = registerOf(operands[4]),
+                                                    .count = registerOf(operands[5]),
+                                                    .elementBytes = elementBytes });
+                std::ignore = callStubOf(RuntimeStub::CopyElements,
+                                         std::array { plan.destination, plan.source, plan.bytes });
+                define(index, plan.copied);
             }
                 return;
             case EmitterKind::RefEq:

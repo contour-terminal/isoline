@@ -354,6 +354,7 @@ ISOLINE_SELECTION(ArrayLength,       ArrayLength,       Any,               Basel
 ISOLINE_SELECTION(CheckArrayIndex,   CheckArrayIndex,   Any,               Baseline, 16, special(CheckArrayIndex))
 ISOLINE_SELECTION(TestCast,          TestCast,          Any,               Baseline, 20, special(TestCast))
 ISOLINE_SELECTION(BulkArray,         BulkArray,         Any,               Baseline, 12, special(BulkArray))
+ISOLINE_SELECTION(CopyArrayInline,   CopyArrayInline,   Any,               Baseline, 48, special(CopyArrayInline))
 ISOLINE_SELECTION(RefEq,             RefEq,             Any,               Baseline, 6,  special(RefEq))
 ISOLINE_SELECTION(RefI31,            RefI31,            Any,               Baseline, 4,  special(RefI31))
 ISOLINE_SELECTION(I31Get,            I31Get,            Any,               Baseline, 3,  special(I31Get))

@@ -258,7 +258,9 @@ enum class EmitterKind : uint8_t
     AllocateObject,
     /// reserveObject: the inline allocation's bump, its room, steps and interrupt tested without a branch.
     ReserveObject,
-    BulkArray,   ///< bulkArray: the operands to the host scratch, then the BulkArray stub.
+    BulkArray, ///< bulkArray: the operands to the host scratch, then the BulkArray stub.
+    /// copyArrayInline: both arrays' checks without a branch (checkArrayCopy()), then the CopyElements stub.
+    CopyArrayInline,
     RefEq,       ///< ref.eq: both words compared but for their views' bytes.
     RefI31,      ///< ref.i31: the low 31 bits moved into the address, the I31 kind beside them.
     I31Get,      ///< i31.get: the address shifted down, sign-extended from bit 30 for i31.get_s.

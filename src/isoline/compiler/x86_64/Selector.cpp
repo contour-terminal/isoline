@@ -13,9 +13,9 @@
 #include <limits>
 #include <memory_resource>
 #include <optional>
-#include <tuple>
 #include <ranges>
 #include <span>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -32,6 +32,7 @@
 #include <isoline/compiler/machine/Linearize.hpp>
 #include <isoline/compiler/x86_64/LoweringVector.hpp>
 #include <isoline/compiler/x86_64/ShufflePatterns.hpp>
+#include <isoline/garbagecollection/ObjectLayout.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/validate/Subtyping.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
@@ -2930,6 +2931,30 @@ namespace
                                      immediates[1],
                                      immediates[2],
                                      index);
+            }
+                return;
+            case EmitterKind::CopyArrayInline: {
+                // Each array checked once per block under this heapBase (checkedArray()), copied out of the
+                // block's list, which the second check may grow.
+                auto const elementBytes =
+                    garbagecollection::layoutOf(_context.module.module().types.at(immediates[0]).composite)
+                        .elementBytes;
+                auto const destination = checkedArray(operands[0], operands[1]);
+                auto const source = checkedArray(operands[0], operands[3]);
+                auto const plan =
+                    checkArrayCopy(_writer,
+                                   ArrayCopyCheck { .heap = heapOf(operands[0]),
+                                                    .destination = &destination,
+                                                    .source = &source,
+                                                    .destinationOffset = registerOf(operands[2]),
+                                                    .sourceOffset = registerOf(operands[4]),
+                                                    .count = registerOf(operands[5]),
+                                                    .elementBytes = elementBytes });
+                std::ignore = callStub(_writer,
+                                       _conventions,
+                                       RuntimeStub::CopyElements,
+                                       std::array { plan.destination, plan.source, plan.bytes });
+                define(index, plan.copied);
             }
                 return;
             case EmitterKind::RefEq:

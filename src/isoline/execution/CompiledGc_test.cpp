@@ -615,3 +615,173 @@ TEST_CASE("CompiledGc.arrayPastOneGranuleTakesTheStub")
         }
     }
 }
+
+namespace
+{
+
+/// array.copy of a numeric or packed array (i8, i16, i64): (length, destination offset, source offset, count,
+/// within one array) each function's parameters. The source's elements are 7i + 1; the result is a hash of
+/// the destination's after the copy, or the copy's trap. Function 3 copies from a null where its parameter is
+/// 0, else into one.
+constexpr auto ArrayCopyModule = std::string_view { R"((module
+  (type $b (array (mut i8)))
+  (type $h (array (mut i16)))
+  (type $q (array (mut i64)))
+  (func (param $len i32) (param $d i32) (param $s i32) (param $n i32) (param $same i32) (result i32)
+    (local $src (ref $b)) (local $dst (ref $b)) (local $i i32) (local $hash i32)
+    (local.set $src (array.new_default $b (local.get $len)))
+    (block $done (loop $fill
+      (br_if $done (i32.ge_u (local.get $i) (local.get $len)))
+      (array.set $b (local.get $src) (local.get $i) (i32.add (i32.mul (local.get $i) (i32.const 7)) (i32.const 1)))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br $fill)))
+    (local.set $dst (if (result (ref $b)) (local.get $same)
+      (then (local.get $src)) (else (array.new_default $b (local.get $len)))))
+    (array.copy $b $b (local.get $dst) (local.get $d) (local.get $src) (local.get $s) (local.get $n))
+    (local.set $i (i32.const 0))
+    (block $done (loop $hash
+      (br_if $done (i32.ge_u (local.get $i) (local.get $len)))
+      (local.set $hash (i32.add (i32.mul (local.get $hash) (i32.const 31))
+                                (array.get_u $b (local.get $dst) (local.get $i))))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br $hash)))
+    (local.get $hash))
+  (func (param $len i32) (param $d i32) (param $s i32) (param $n i32) (param $same i32) (result i32)
+    (local $src (ref $h)) (local $dst (ref $h)) (local $i i32) (local $hash i32)
+    (local.set $src (array.new_default $h (local.get $len)))
+    (block $done (loop $fill
+      (br_if $done (i32.ge_u (local.get $i) (local.get $len)))
+      (array.set $h (local.get $src) (local.get $i) (i32.add (i32.mul (local.get $i) (i32.const 7)) (i32.const 1)))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br $fill)))
+    (local.set $dst (if (result (ref $h)) (local.get $same)
+      (then (local.get $src)) (else (array.new_default $h (local.get $len)))))
+    (array.copy $h $h (local.get $dst) (local.get $d) (local.get $src) (local.get $s) (local.get $n))
+    (local.set $i (i32.const 0))
+    (block $done (loop $hash
+      (br_if $done (i32.ge_u (local.get $i) (local.get $len)))
+      (local.set $hash (i32.add (i32.mul (local.get $hash) (i32.const 31))
+                                (array.get_u $h (local.get $dst) (local.get $i))))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br $hash)))
+    (local.get $hash))
+  (func (param $len i32) (param $d i32) (param $s i32) (param $n i32) (param $same i32) (result i32)
+    (local $src (ref $q)) (local $dst (ref $q)) (local $i i32) (local $hash i32)
+    (local.set $src (array.new_default $q (local.get $len)))
+    (block $done (loop $fill
+      (br_if $done (i32.ge_u (local.get $i) (local.get $len)))
+      (array.set $q (local.get $src) (local.get $i)
+        (i64.add (i64.mul (i64.extend_i32_u (local.get $i)) (i64.const 0x100000007)) (i64.const 1)))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br $fill)))
+    (local.set $dst (if (result (ref $q)) (local.get $same)
+      (then (local.get $src)) (else (array.new_default $q (local.get $len)))))
+    (array.copy $q $q (local.get $dst) (local.get $d) (local.get $src) (local.get $s) (local.get $n))
+    (local.set $i (i32.const 0))
+    (block $done (loop $hash
+      (br_if $done (i32.ge_u (local.get $i) (local.get $len)))
+      (local.set $hash (i32.add (i32.mul (local.get $hash) (i32.const 31))
+        (i32.wrap_i64 (i64.rotl (array.get $q (local.get $dst) (local.get $i)) (i64.extend_i32_u (local.get $i))))))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br $hash)))
+    (local.get $hash))
+  (func (param i32) (result i32)
+    (local $a (ref null $h))
+    (local.set $a (array.new_default $h (i32.const 4)))
+    (if (local.get 0)
+      (then (array.copy $h $h (ref.null $h) (i32.const 0) (local.get $a) (i32.const 0) (i32.const 1)))
+      (else (array.copy $h $h (local.get $a) (i32.const 0) (ref.null $h) (i32.const 0) (i32.const 1))))
+    (i32.const 1))
+))" };
+
+/// One copy of ArrayCopyModule's: its parameters.
+struct ArrayCopyCase
+{
+    uint32_t length;      ///< Both arrays' length.
+    uint32_t destination; ///< The destination offset.
+    uint32_t source;      ///< The source offset.
+    uint32_t count;       ///< The elements copied.
+    uint32_t same;        ///< 1 for a copy within one array.
+};
+
+/// The copies: within one granule, overlapping either way, empty, out of bounds (a sum that would wrap
+/// 32 bits among them), and past one granule of i8 and i16 elements, which take the stub.
+constexpr auto ArrayCopyCases = std::to_array<ArrayCopyCase>({
+    { 10, 0, 0, 10, 0 },
+    { 10, 2, 0, 5, 1 },
+    { 10, 0, 2, 5, 1 },
+    { 10, 3, 3, 4, 1 },
+    { 10, 5, 5, 0, 0 },
+    { 10, 0, 0, 0, 1 },
+    { 10, 9, 0, 1, 0 },
+    { 10, 8, 0, 3, 0 },
+    { 10, 0, 8, 3, 0 },
+    { 10, 11, 0, 0, 0 },
+    { 10, 0xFFFF'FFFFU, 0, 1, 0 },
+    { 10, 0, 1, 0xFFFF'FFFFU, 0 },
+    { 70'000, 0, 0, 70'000, 0 },
+    { 70'000, 1, 0, 65'536, 1 },
+    { 70'000, 0, 1, 32'768, 1 },
+    { 70'000, 7, 3, 32'769, 1 },
+    { 70'000, 100, 0, 8'192, 0 },
+});
+
+} // namespace
+
+TEST_CASE("CompiledGc.inlineArrayCopyMatchesTheReference")
+{
+    // array.copy of numeric and packed elements copies inline where both ranges fit and it takes one granule
+    // (copyArrayInline), charging the granule's poll's step as the stub does, and through the BulkArray stub
+    // otherwise: each copy's result, or its trap, and its steps are the reference's, overlap in either
+    // direction included.
+    skipUnlessRunnable();
+    auto const module = moduleOf(ArrayCopyModule);
+    for (auto const codeIndex: { 0U, 1U, 2U })
+        for (auto const& copy: ArrayCopyCases)
+        {
+            INFO("function " << codeIndex << ": length " << copy.length << ", " << copy.destination << " <- "
+                             << copy.source << " x " << copy.count << (copy.same != 0 ? " within one" : ""));
+            auto const arguments = std::array<Value, 5> { I32 { copy.length },
+                                                          I32 { copy.destination },
+                                                          I32 { copy.source },
+                                                          I32 { copy.count },
+                                                          I32 { copy.same } };
+            auto instance = gcInstance(ArrayCopyModule);
+            auto const expected = isoline::execution::testing::runReference(module, codeIndex, arguments);
+            CHECK(i32Of(instance->call(codeIndex, arguments)) == i32Of(expected.outcome));
+            CHECK(instance->store().used(isoline::runtime::Limit::Steps) == expected.steps);
+        }
+    // A null destination or source traps before anything is checked or polled.
+    for (auto const which: { 0U, 1U })
+    {
+        auto instance = gcInstance(ArrayCopyModule);
+        auto const arguments = std::array<Value, 1> { I32 { which } };
+        auto const expected = isoline::execution::testing::runReference(module, 3, arguments);
+        CHECK(i32Of(expected.outcome) == std::unexpected { TrapCode::NullArrayReference });
+        CHECK(i32Of(instance->call(3, arguments)) == i32Of(expected.outcome));
+        CHECK(instance->store().used(isoline::runtime::Limit::Steps) == expected.steps);
+    }
+}
+
+TEST_CASE("CompiledGc.inlineArrayCopyMeetsTheStepLimit")
+{
+    // Every step budget short of the call's: one runs out at the copy's granule poll, where the inline copy
+    // finds no step in the countdown and takes the stub, which meets the limit where the reference does.
+    skipUnlessRunnable();
+    auto const module = moduleOf(ArrayCopyModule);
+    auto const arguments = std::array<Value, 5> { I32 { 3 }, I32 { 1 }, I32 { 0 }, I32 { 2 }, I32 { 1 } };
+    auto const unlimited = isoline::execution::testing::runReference(module, 1, arguments);
+    REQUIRE(unlimited.outcome.has_value());
+    for (auto const limit: std::views::iota(uint64_t { 1 }, unlimited.steps + 1))
+    {
+        INFO("limit " << limit);
+        auto limited = gcOptions();
+        auto reference = InstanceOptions {};
+        for (auto* options: { &limited, &reference })
+            options->limits.maxSteps = limit;
+        auto instance = gcInstance(ArrayCopyModule, limited);
+        auto const expected = isoline::execution::testing::runReference(module, 1, arguments, reference);
+        CHECK(i32Of(instance->call(1, arguments)) == i32Of(expected.outcome));
+        CHECK(instance->store().used(isoline::runtime::Limit::Steps) == expected.steps);
+    }
+}

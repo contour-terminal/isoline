@@ -76,6 +76,7 @@ inline constexpr auto HeapAccessTable = std::to_array<HeapAccessRow>({
     { .operation = Operation::ArrayLength, .operand = 0, .admits = HeapPointer::BaseOnly },
     { .operation = Operation::CheckArrayIndex, .operand = 0, .admits = HeapPointer::BaseOnly },
     { .operation = Operation::TestCast, .operand = 0, .admits = HeapPointer::BaseOnly },
+    { .operation = Operation::CopyArrayInline, .operand = 0, .admits = HeapPointer::BaseOnly },
 });
 
 static_assert(isInOperationOrder(HeapAccessTable, &HeapAccessRow::operation),

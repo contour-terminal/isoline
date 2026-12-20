@@ -3708,9 +3708,34 @@ namespace
             emitEffect(Operation::WriteBarrier, std::array { destination });
         auto const source =
             kind == intermediate::BulkArrayKind::Fill ? uint64_t { 0 } : uint64_t { instruction.b };
+        // A numeric or packed array.copy copies inline where both ranges fit and it takes one granule
+        // (copyArrayInline), charging the granule's step as the stub's poll would; the stub takes every
+        // other, and every trap but a null's, which is trapped on here first, as the stub would. A reference
+        // array keeps the stub, whose copy tells the barrier of each element (D4).
+        auto join = std::optional<BlockId> {};
+        if (kind == intermediate::BulkArrayKind::Copy && !references)
+        {
+            auto const copy = std::array { operands[0], operands[1], operands[2], operands[3], operands[4] };
+            checkNotNull(copy[0], runtime::TrapCode::NullArrayReference);
+            checkNotNull(copy[2], runtime::TrapCode::NullArrayReference);
+            auto const copied =
+                emitValue(Operation::CopyArrayInline,
+                          Type::I32,
+                          std::array { heapBase(), copy[0], copy[1], copy[2], copy[3], copy[4] },
+                          std::array { uint64_t { instruction.a } });
+            auto const slow = createBlock(Hotness::Cold);
+            join = createBlock();
+            _builder.branch(copied, *join, {}, slow, {});
+            switchTo(slow);
+        }
         emitEffect(Operation::BulkArray,
-                   operands,
+                   top(row.operands),
                    std::array { immediateOf(kind), uint64_t { instruction.a }, source });
+        if (join)
+        {
+            _builder.jump(*join, {});
+            switchTo(*join);
+        }
         _stack.resize(_stack.size() - row.operands);
         afterCall(CalleeCharge::Unknown);
     }

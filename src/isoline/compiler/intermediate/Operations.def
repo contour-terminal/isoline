@@ -359,7 +359,14 @@ ISOLINE_OPERATION(CaughtValue, "caught_value", None, FromImmediate, ReadsContext
 // br_on_cast and br_on_cast_fail test with it, then trap or branch with trapIf and branch. bulkArray [bulk,
 // type_index, source] is array.fill, array.copy, array.init_data or array.init_elem, its operands
 // BulkArrayTable's: a runtime stub that traps, polls at PollSite::BulkGranule (D5) and writes the heap, but
-// never collects. ref.eq compares two references' kind and address, never their views (D2); ref.i31 boxes an
+// never collects. copyArrayInline(base, destination, destination_offset, source, source_offset, count)
+// [type_index] is a numeric or packed array.copy's inline fast path (type_index the destination's): where both
+// ranges lie within their arrays' lengths, the count is 1 to one granule of elements, the countdown the
+// execution state holds has a step and no interrupt is flagged, it charges the granule's step there, copies
+// the elements as memmove does (overlap included) and is 1; elsewhere it is 0 and changes nothing, and
+// translation's bulkArray takes the stub. Both arrays are non-null (translation trapped on nulls before), and
+// each is checked against the heap's bound whole (D12, HeapCorrupted). It calls the CopyElements stub, which
+// never collects, so it is no collection site. ref.eq compares two references' kind and address, never their views (D2); ref.i31 boxes an
 // I32's low 31 bits, i31.get [extension] unboxes them, a null trapped on before; convertView [heap] rewrites
 // a reference's view to the hierarchy top `heap` names, a null's to that hierarchy's bottom
 // (any.convert_extern, extern.convert_any; D2).
@@ -375,6 +382,7 @@ ISOLINE_OPERATION(ArrayLength, "array_length", PointerRef, I32, ReadsMemory, Non
 ISOLINE_OPERATION(CheckArrayIndex, "check_array_index", PointerRefI32, Pointer, MayTrap, ArrayIndexCheck)
 ISOLINE_OPERATION(TestCast, "test_cast", PointerRef, I32, ReadsMemory, Cast)
 ISOLINE_OPERATION(BulkArray, "bulk_array", Variadic, None, Call, BulkArray)
+ISOLINE_OPERATION(CopyArrayInline, "copy_array_inline", ArrayCopy, I32, Call, TypeIndex)
 ISOLINE_OPERATION(RefEq, "ref.eq", RefRef, I32, Pure, None)
 ISOLINE_OPERATION(RefI31, "ref.i31", I32, Ref, Pure, None)
 ISOLINE_OPERATION(I31Get, "i31.get", Ref, I32, Pure, Extension)

@@ -1407,4 +1407,17 @@ StubResult castSlow(ExecutionState* state,
     return StubCall::done(isSubtype ? uint64_t { 1 } : uint64_t { 0 });
 }
 
+StubResult copyElements(ExecutionState* state,
+                        InstanceContext const* /*context*/,
+                        uint64_t destination,
+                        uint64_t source,
+                        uint64_t bytes) noexcept
+{
+    // A leaf of the code's own: no StubCall, as nothing here reads the store, polls or fails. The code
+    // checked both ranges against the arrays' lengths and the heap's bound, and charged the step.
+    auto* const base = state->gcHeap->base;
+    std::memmove(base + destination, base + source, static_cast<std::size_t>(bytes));
+    return StubCall::done();
+}
+
 } // namespace isoline::execution

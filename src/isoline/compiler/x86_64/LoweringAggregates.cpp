@@ -15,6 +15,7 @@
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/x86_64/Lowering.hpp>
 #include <isoline/garbagecollection/ObjectLayout.hpp>
+#include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Value.hpp>
 
 namespace isoline::compiler::x86_64
@@ -211,6 +212,126 @@ VirtualRegister checkArrayIndex(Writer const& writer, ArrayIndexCheck const& che
     auto const address = writer.general();
     writer.emit(Mnemonic::Lea64RM, { writer.def(address), writer.indexed(heap.base, index, scale) });
     return address;
+}
+
+namespace
+{
+    /// The array whose length @p array holds whole against the heap's bound (D12): its header and its
+    /// elements of @p elementBytes each, which a valid heap always holds.
+    void checkArrayExtent(Writer const& writer,
+                          HeapRegisters const& heap,
+                          CheckedObject const& array,
+                          uint64_t elementBytes)
+    {
+        auto length = *array.length;
+        auto scale = static_cast<uint8_t>(elementBytes);
+        // A 16-byte element has no scale: its length is shifted instead.
+        if (elementBytes == 16)
+        {
+            length = copyOf(writer, length);
+            writer.emit(Mnemonic::Shl64RI8, { writer.useDef(length), immediate(4) });
+            scale = 1;
+        }
+        checkReach(
+            writer,
+            heap,
+            writer.indexed(
+                array.relative, length, scale, static_cast<int64_t>(garbagecollection::ArrayHeaderBytes)));
+    }
+
+    /// The I32 in @p value zero-extended into a register of its own.
+    [[nodiscard]] VirtualRegister zeroExtended(Writer const& writer, VirtualRegister value)
+    {
+        auto const extended = writer.general();
+        writer.emit(Mnemonic::Mov32RR, { writer.def(extended), writer.use(value) });
+        return extended;
+    }
+
+    /// The heap offset of element @p index of @p array, of @p elementBytes each: its offset, its header and
+    /// the elements before.
+    [[nodiscard]] VirtualRegister elementOffsetOf(Writer const& writer,
+                                                  CheckedObject const& array,
+                                                  VirtualRegister index,
+                                                  uint64_t elementBytes)
+    {
+        auto scaled = index;
+        auto scale = static_cast<uint8_t>(elementBytes);
+        if (elementBytes == 16)
+        {
+            scaled = copyOf(writer, index);
+            writer.emit(Mnemonic::Shl64RI8, { writer.useDef(scaled), immediate(4) });
+            scale = 1;
+        }
+        auto const offset = writer.general();
+        writer.emit(
+            Mnemonic::Lea64RM,
+            { writer.def(offset),
+              writer.indexed(
+                  array.offset, scaled, scale, static_cast<int64_t>(garbagecollection::ArrayHeaderBytes)) });
+        return offset;
+    }
+} // namespace
+
+ArrayCopyPlan checkArrayCopy(Writer const& writer, ArrayCopyCheck const& check)
+{
+    Require(check.elementBytes == 1 || check.elementBytes == 2 || check.elementBytes == 4
+            || check.elementBytes == 8 || check.elementBytes == 16);
+    auto const& heap = check.heap;
+    auto const& destination = *check.destination;
+    auto const& source = *check.source;
+    Require(destination.length.has_value() && source.length.has_value());
+    checkArrayExtent(writer, heap, destination, check.elementBytes);
+    checkArrayExtent(writer, heap, source, check.elementBytes);
+    // Offsets and count zero-extended: each end below 2^33, so no sum wraps.
+    auto const destinationOffset = zeroExtended(writer, check.destinationOffset);
+    auto const sourceOffset = zeroExtended(writer, check.sourceOffset);
+    auto const count = zeroExtended(writer, check.count);
+    // Both ranges within their lengths.
+    auto const within = [&](VirtualRegister offset, CheckedObject const& array) {
+        auto const end = writer.general();
+        writer.emit(Mnemonic::Lea64RM, { writer.def(end), writer.indexed(offset, count, 1) });
+        writer.emit(Mnemonic::Cmp64RR, { writer.use(end), writer.use(*array.length) });
+        return flagOf(writer, ConditionCode::BelowOrEqual);
+    };
+    auto const copied = within(destinationOffset, destination);
+    auto const fromWithin = within(sourceOffset, source);
+    // One granule: count - 1 below its elements (a count of 0 wraps past them).
+    auto const before = writer.general();
+    writer.emit(Mnemonic::Lea64RM, { writer.def(before), writer.at(count, -1) });
+    writer.emit(Mnemonic::Cmp64RI,
+                { writer.use(before),
+                  immediate(static_cast<int64_t>((runtime::BulkPollBytes / check.elementBytes) - 1)) });
+    auto const granule = flagOf(writer, ConditionCode::BelowOrEqual);
+    // The granule's step in the stored countdown, and no interrupt flagged (D5): the BulkGranule poll's.
+    auto const steps = writer.general();
+    writer.emit(Mnemonic::Mov64RM,
+                { writer.def(steps), at(Gpr::R15, offsetOf(ExecutionStateField::StepsLeft)) });
+    writer.emit(Mnemonic::Test64RR, { writer.use(steps), writer.use(steps) });
+    auto const charged = flagOf(writer, ConditionCode::NotEqual);
+    auto const flagAddress = writer.general();
+    writer.emit(Mnemonic::Mov64RM,
+                { writer.def(flagAddress), at(Gpr::R15, offsetOf(ExecutionStateField::InterruptFlag)) });
+    auto const flag = writer.general();
+    writer.emit(Mnemonic::Movzx32M8, { writer.def(flag), writer.at(flagAddress) });
+    writer.emit(Mnemonic::Test32RR, { writer.use(flag), writer.use(flag) });
+    auto const quiet = flagOf(writer, ConditionCode::Equal);
+    for (auto const each: { fromWithin, granule, charged, quiet })
+        writer.emit(Mnemonic::And32RR, { writer.useDef(copied), writer.use(each) });
+    // The step charged where the copy runs.
+    writer.emit(Mnemonic::Sub64RR, { writer.useDef(steps), writer.use(copied) });
+    writer.emit(Mnemonic::Mov64MR,
+                { at(Gpr::R15, offsetOf(ExecutionStateField::StepsLeft)), writer.use(steps) });
+    auto const bytes = copyOf(writer, count);
+    if (check.elementBytes != 1)
+        writer.emit(Mnemonic::Shl64RI8,
+                    { writer.useDef(bytes), immediate(std::countr_zero(check.elementBytes)) });
+    writer.emit(Mnemonic::Test32RR, { writer.use(copied), writer.use(copied) });
+    zeroWhere(writer, ConditionCode::Equal, bytes);
+    return ArrayCopyPlan { .copied = copied,
+                           .destination =
+                               elementOffsetOf(writer, destination, destinationOffset, check.elementBytes),
+                           .source = elementOffsetOf(writer, source, sourceOffset, check.elementBytes),
+                           .bytes = bytes };
 }
 
 VirtualRegister testKinds(Writer const& writer, VirtualRegister reference, uint32_t kinds)

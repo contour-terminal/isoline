@@ -159,6 +159,7 @@ constexpr auto OwnOperandCounts = std::to_array<OwnOperands>({
     { .stub = RuntimeStub::AllocateObject, .operands = 3 },
     { .stub = RuntimeStub::BulkArray, .operands = 3 },
     { .stub = RuntimeStub::CastSlow, .operands = 2 },
+    { .stub = RuntimeStub::CopyElements, .operands = 3 },
 });
 
 } // namespace
