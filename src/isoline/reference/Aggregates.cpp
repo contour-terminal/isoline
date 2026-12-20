@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -95,6 +96,23 @@ namespace
             case StorageKind::Ref: break;
         }
         return I32 { static_cast<uint32_t>(raw) };
+    }
+
+    /// Writes @p value into the @p count elements of @p size bytes each from @p first on, as writeStored()
+    /// would one by one: the first written, its bytes then doubled into the rest.
+    void fillStored(std::byte* first, uint64_t count, uint32_t size, StorageKind kind, Value const& value)
+    {
+        if (count == 0)
+            return;
+        writeStored(first, kind, value);
+        auto const total = count * size;
+        auto filled = uint64_t { size };
+        while (filled < total)
+        {
+            auto const chunk = std::min(filled, total - filled);
+            std::memcpy(first + filled, first, static_cast<std::size_t>(chunk));
+            filled += chunk;
+        }
     }
 
     /// The bytes one element of @p kind takes.
@@ -222,8 +240,14 @@ namespace
         /// (D4): every reference store of struct.set, array.set, array.fill, array.copy and array.init_elem.
         void barrier(Ref const& reference, std::byte const* object, std::byte const* at)
         {
-            if (_store.collectorTraits().barrier != garbagecollection::BarrierKind::None)
+            if (barrierKind() != garbagecollection::BarrierKind::None)
                 _store.recordReferenceStore(reference.address, static_cast<uint32_t>(at - object));
+        }
+
+        /// The collector's write barrier (D4): a bulk instruction asks once, not at every element.
+        [[nodiscard]] garbagecollection::BarrierKind barrierKind() const noexcept
+        {
+            return _store.collectorTraits().barrier;
         }
 
         // --- Polls ---
@@ -365,15 +389,15 @@ namespace
         auto const length = execution.popI32();
         auto const value = execution.pop();
         auto const kind = elementKindOf(execution, type);
-        auto* const object = execution.objectOf(*made);
+        auto* const elements = execution.elementOf(execution.objectOf(*made), type, 0);
+        auto const size = bytesOf(kind);
         auto const filled =
             execution.inGranules(length,
-                                 bytesOf(kind),
+                                 size,
                                  runtime::GranuleOrder::Ascending,
                                  GranulePolls::WhenSeveral,
                                  [&](uint64_t first, uint64_t count) {
-                                     for (auto const index: std::views::iota(first, first + count))
-                                         writeStored(execution.elementOf(object, type, index), kind, value);
+                                     fillStored(elements + (first * size), count, size, kind, value);
                                  });
         if (!filled)
             return std::unexpected { filled.error() };
@@ -442,17 +466,24 @@ namespace
     {
         auto const kind = elementKindOf(execution, type);
         auto const size = bytesOf(kind);
-        auto* const object = execution.objectOf(reference);
+        auto* const elements = execution.elementOf(execution.objectOf(reference), type, destination);
         return execution.inGranules(
             count,
             size,
             runtime::GranuleOrder::Ascending,
             GranulePolls::Always,
             [&](uint64_t first, uint64_t items) {
-                for (auto const index: std::views::iota(first, first + items))
-                    writeStored(execution.elementOf(object, type, destination + index),
-                                kind,
-                                fromLittleEndian(data.subspan(source + (index * size), size), kind));
+                // The heap holds an element in host byte order, the segment little-endian: on a little-endian
+                // host the granule's bytes are the segment's, copied as they are.
+                if (std::endian::native == std::endian::little)
+                    std::memcpy(elements + (first * size),
+                                data.subspan(source + (first * size), items * size).data(),
+                                static_cast<std::size_t>(items * size));
+                else
+                    for (auto const index: std::views::iota(first, first + items))
+                        writeStored(elements + (index * size),
+                                    kind,
+                                    fromLittleEndian(data.subspan(source + (index * size), size), kind));
             });
     }
 
@@ -591,19 +622,20 @@ namespace
         auto const type = execution.typeOf(instruction.a);
         auto const kind = elementKindOf(execution, type);
         auto* const object = execution.objectOf(reference);
+        auto* const elements = execution.elementOf(object, type, offset);
+        auto const size = bytesOf(kind);
+        auto const barrier =
+            kind == StorageKind::Ref ? execution.barrierKind() : garbagecollection::BarrierKind::None;
         auto const filled =
             execution.inGranules(count,
-                                 bytesOf(kind),
+                                 size,
                                  runtime::GranuleOrder::Ascending,
                                  GranulePolls::Always,
                                  [&](uint64_t first, uint64_t items) {
-                                     for (auto const index: std::views::iota(first, first + items))
-                                     {
-                                         auto* const at = execution.elementOf(object, type, offset + index);
-                                         writeStored(at, kind, value);
-                                         if (kind == StorageKind::Ref)
-                                             execution.barrier(reference, object, at);
-                                     }
+                                     fillStored(elements + (first * size), items, size, kind, value);
+                                     if (barrier != garbagecollection::BarrierKind::None)
+                                         for (auto const index: std::views::iota(first, first + items))
+                                             execution.barrier(reference, object, elements + (index * size));
                                  });
         if (!filled)
             return std::unexpected { filled.error() };
@@ -630,22 +662,29 @@ namespace
         auto const kind = elementKindOf(execution, destinationType);
         auto const order = runtime::copyOrder(sourceOffset, destinationOffset);
         auto* const to = execution.objectOf(destination);
-        auto const* const from = execution.objectOf(source);
+        auto* const target = execution.elementOf(to, destinationType, destinationOffset);
+        auto const* const origin =
+            execution.objectOf(source) + execution.elementOffset(sourceType, sourceOffset);
+        auto const size = bytesOf(kind);
+        auto const barrier =
+            kind == StorageKind::Ref ? execution.barrierKind() : garbagecollection::BarrierKind::None;
         auto const copied = execution.inGranules(
-            count, bytesOf(kind), order, GranulePolls::Always, [&](uint64_t first, uint64_t items) {
+            count, size, order, GranulePolls::Always, [&](uint64_t first, uint64_t items) {
+                // The proposal's rule recurses element by element in the granules' direction; within a
+                // granule, which no poll interrupts, memmove's copy of the overlapping range is that
+                // recursion's result.
+                std::memmove(
+                    target + (first * size), origin + (first * size), static_cast<std::size_t>(items * size));
+                if (barrier == garbagecollection::BarrierKind::None)
+                    return;
                 auto const indices = std::views::iota(first, first + items);
-                // Element by element in the granules' direction, as the proposal's rule recurses.
-                auto const copyOne = [&](uint64_t index) {
-                    auto* const at = execution.elementOf(to, destinationType, destinationOffset + index);
-                    std::memmove(
-                        at, from + execution.elementOffset(sourceType, sourceOffset + index), bytesOf(kind));
-                    if (kind == StorageKind::Ref)
-                        execution.barrier(destination, to, at);
+                auto const tell = [&](uint64_t index) {
+                    execution.barrier(destination, to, target + (index * size));
                 };
                 if (order == runtime::GranuleOrder::Ascending)
-                    std::ranges::for_each(indices, copyOne);
+                    std::ranges::for_each(indices, tell);
                 else
-                    std::ranges::for_each(indices | std::views::reverse, copyOne);
+                    std::ranges::for_each(indices | std::views::reverse, tell);
             });
         if (!copied)
             return std::unexpected { copied.error() };
