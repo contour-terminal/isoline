@@ -26,8 +26,10 @@
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/garbagecollection/Collector.hpp>
 #include <isoline/garbagecollection/HeapMemory.hpp>
+#include <isoline/garbagecollection/StorageTypes.hpp>
 #include <isoline/garbagecollection/testing/RecordingBarrier.hpp>
 #include <isoline/garbagecollection/testing/StressCollector.hpp>
+#include <isoline/interpreter/AggregateOperations.hpp>
 #include <isoline/interpreter/AggregateTable.hpp>
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/testing/Engines.hpp>
@@ -1298,11 +1300,74 @@ TEST_CASE("InterpreterGc.vectorStorage")
     CHECK(harness.result(4) == Value { ofSegment });
 }
 
+namespace
+{
+
+/// The @p T at @p at, as the host stores one: what an element of its width reads.
+template <typename T>
+[[nodiscard]] uint64_t hostWordAt(std::byte const* at) noexcept
+{
+    auto value = T {};
+    std::memcpy(&value, at, sizeof(T));
+    return value;
+}
+
+} // namespace
+
+TEST_CASE("InterpreterGc.segmentBytesStoreInHostOrder")
+{
+    // What array.new_data and array.init_data store of a segment's little-endian bytes on a big-endian host
+    // (aggregates::storeLittleEndian(); a little-endian host copies them as they are), run on every host:
+    // each width composed byte by byte into its element in host order, a V128 as its two lanes, the low
+    // first.
+    using isoline::garbagecollection::StorageKind;
+    struct Width
+    {
+        StorageKind kind;
+        std::size_t bytes;
+        uint64_t (*read)(std::byte const*) noexcept; ///< The element's first word, of its own width.
+        uint64_t low;                                ///< What that word holds.
+        uint64_t high; ///< A V128's high lane, read as its second 8 bytes; 0 for a number.
+    };
+    auto const segment = std::to_array<uint8_t>({ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 });
+    for (auto const& width: std::to_array<Width>({
+             { .kind = StorageKind::I8, .bytes = 1, .read = &hostWordAt<uint8_t>, .low = 0x01, .high = 0 },
+             { .kind = StorageKind::I16,
+               .bytes = 2,
+               .read = &hostWordAt<uint16_t>,
+               .low = 0x0201,
+               .high = 0 },
+             { .kind = StorageKind::I32,
+               .bytes = 4,
+               .read = &hostWordAt<uint32_t>,
+               .low = 0x0403'0201,
+               .high = 0 },
+             { .kind = StorageKind::I64,
+               .bytes = 8,
+               .read = &hostWordAt<uint64_t>,
+               .low = 0x0807'0605'0403'0201,
+               .high = 0 },
+             { .kind = StorageKind::V128,
+               .bytes = 16,
+               .read = &hostWordAt<uint64_t>,
+               .low = 0x0807'0605'0403'0201,
+               .high = 0x100F'0E0D'0C0B'0A09 },
+         }))
+    {
+        INFO(width.bytes << " bytes");
+        auto element = std::array<std::byte, 16> {};
+        isoline::interpreter::aggregates::storeLittleEndian(
+            element.data(), width.kind, std::as_bytes(std::span { segment }).first(width.bytes));
+        CHECK(width.read(element.data()) == width.low);
+        CHECK(hostWordAt<uint64_t>(element.data() + 8) == width.high);
+    }
+}
+
 TEST_CASE("InterpreterGc.recordingBarrierSeesEveryReferenceStore")
 {
     // D4, as ReferenceGc.recordingBarrierSeesEveryReferenceStore: every engine tells a collector that needs
     // the barrier of each reference store, in the reference's order: struct.set, array.set, array.fill,
-    // array.copy and array.init_elem, eight stores.
+    // array.copy, up and down, and array.init_elem, ten stores.
     auto module = ModuleBuilder {};
     module.typeEntry({ 0x5F, 0x01, 0x7F, 0x01 });       // type 0: (struct (mut i32))
     module.typeEntry({ 0x5F, 0x01, 0x63, 0x00, 0x01 }); // type 1: (struct (mut (ref null 0)))
@@ -1337,6 +1402,12 @@ TEST_CASE("InterpreterGc.recordingBarrierSeesEveryReferenceStore")
                gc(0x11, { 0x02, 0x02 }), // array.copy up: elements 3, 2
                localGet(1),
                i32Const(0),
+               localGet(1),
+               i32Const(1),
+               i32Const(2),
+               gc(0x11, { 0x02, 0x02 }), // array.copy down: elements 0, 1
+               localGet(1),
+               i32Const(0),
                i32Const(0),
                i32Const(2),
                gc(0x13, { 0x02, 0x00 }) })); // array.init_elem: elements 0, 1
@@ -1350,9 +1421,9 @@ TEST_CASE("InterpreterGc.recordingBarrierSeesEveryReferenceStore")
     auto const& barrier = dynamic_cast<isoline::garbagecollection::testing::RecordingBarrier const&>(
         harness.store().collector());
     auto const stores = barrier.stores();
-    REQUIRE(stores.size() == 8);
+    REQUIRE(stores.size() == 10);
     auto const& array = harness.store().objectLayouts().layoutOf(harness.instance().types.at(2));
-    auto const expected = std::vector<uint32_t> { 0, 1, 2, 3, 2, 0, 1 };
+    auto const expected = std::vector<uint32_t> { 0, 1, 2, 3, 2, 0, 1, 0, 1 };
     for (auto const [index, element]: core::views::enumerate(expected))
     {
         INFO("store " << index + 1);
