@@ -6,7 +6,9 @@
 #include <chrono>
 #include <cstdint>
 #include <optional>
+#include <ranges>
 #include <string_view>
+#include <tuple>
 #include <variant>
 
 #include <isoline/component/api/ComponentStore.hpp>
@@ -19,10 +21,31 @@
 
 using namespace isoline::wasi;
 namespace api = isoline::component::api;
+namespace typed = isoline::component::api::typed;
 using isoline::wasi::testing::WasiFixture;
 
 namespace
 {
+
+/// Drives @p task, which waits on @p fixture's loop, until it ends: each turn advances the loop's clock by 1
+/// ms.
+/// @return How many milliseconds it waited.
+[[nodiscard]] int waitedMilliseconds(WasiFixture& fixture, core::async::Task<typed::HostResult<void>> task)
+{
+    task.handle().resume();
+    auto waited = 0;
+    for ([[maybe_unused]] auto const turn: std::views::iota(0, 1'000))
+    {
+        std::ignore = fixture.loop().drain();
+        if (task.done())
+            break;
+        fixture.clock().advance(std::chrono::milliseconds { 1 });
+        ++waited;
+    }
+    REQUIRE(task.done());
+    CHECK(task.result().has_value());
+    return waited;
+}
 
 /// Starts @p task on the calling thread; @p done is set when it ends.
 [[nodiscard]] core::async::Task<void> track(core::async::Task<void> task, bool* done)
@@ -104,4 +127,29 @@ TEST_CASE("Clocks.timezoneNotDefined")
     auto const instance = store.instantiate(component, linker);
     REQUIRE_FALSE(instance.has_value());
     CHECK(std::holds_alternative<api::UnsatisfiedImport>(instance.error()));
+}
+
+TEST_CASE("Clocks.hostsWaitOnTheLoopAndReadTheWallClock")
+{
+    auto fixture = WasiFixture {};
+    auto harness = api::testing::ApiHarness {};
+    auto store = harness.store();
+    auto context = api::HostComponentContext { store };
+    auto const call = typed::HostCall { context };
+    auto monotonic = clocks::HostMonotonicClock { fixture.services() };
+    auto const start = clocks::markOf(fixture.clock().now());
+    CHECK(waitedMilliseconds(fixture, monotonic.waitUntil(call, start + 3'000'000)) == 3);
+    CHECK(waitedMilliseconds(fixture, monotonic.waitFor(call, 2'000'000)) == 2);
+
+    auto system = clocks::HostSystemClock { fixture.services() };
+    auto mutableCall = typed::HostCall { context };
+    fixture.wallClock().advance(std::chrono::milliseconds { 2'250 });
+    auto const expected = clocks::instantOf(fixture.wallClock().now());
+    auto const now = system.now(mutableCall);
+    REQUIRE(now.has_value());
+    CHECK(now->seconds == expected.seconds);
+    CHECK(now->nanoseconds == expected.nanoseconds);
+    auto const resolution = system.getResolution(mutableCall);
+    REQUIRE(resolution.has_value());
+    CHECK(*resolution == clocks::clockResolutions().system);
 }

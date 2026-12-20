@@ -18,7 +18,9 @@
 #include <isoline/wasi/WasiContext.hpp>
 #include <isoline/wasi/WasiHost.hpp>
 #include <isoline/wasi/random/HostRandom.hpp>
+#include <isoline/wasi/testing/Wasi029Guest.hpp>
 #include <isoline/wasi/testing/WasiFixture.hpp>
+#include <isoline/wasi/testing/WasiGuest.hpp>
 
 using namespace isoline::wasi;
 namespace api = isoline::component::api;
@@ -119,4 +121,30 @@ TEST_CASE("Random.guestReachesTheHost")
     CHECK(call("insecure-u64") == 0x7c7b7a7978777675ULL);
     fixture.clock().advance(std::chrono::milliseconds { 5 });
     CHECK(call("now") == 5'000'000);
+}
+
+TEST_CASE("Random.hostDrawsEachSourceAndKeepsTheSeed")
+{
+    auto fixture = WasiFixture {};
+    auto rig = isoline::wasi::testing::GuestRig { fixture, isoline::wasi::testing::Wasi029Guest };
+    auto context = api::HostComponentContext { rig.store() };
+    auto call = api::typed::HostCall { context };
+    auto limits = WasiLimits {};
+    limits.maxRandomBytesPerCall = 8;
+    auto host = random::HostRandom { fixture.services(), limits };
+    auto const secureBefore = fixture.random().bytes();
+    auto const secure = host.getRandomBytes(call, 1'000);
+    REQUIRE(secure.has_value());
+    CHECK(secure->size() == 8);
+    CHECK(fixture.random().bytes() == secureBefore + 8);
+    auto const insecureBefore = fixture.insecureRandom().bytes();
+    auto const insecure = host.getInsecureRandomBytes(call, 3);
+    REQUIRE(insecure.has_value());
+    CHECK(insecure->size() == 3);
+    CHECK(fixture.insecureRandom().bytes() == insecureBefore + 3);
+    auto const seed = host.getInsecureSeed(call);
+    REQUIRE(seed.has_value());
+    auto const kept = call.state<WasiContext>().insecureSeed();
+    CHECK(std::get<0>(*seed) == kept.first);
+    CHECK(std::get<1>(*seed) == kept.second);
 }
