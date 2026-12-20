@@ -7,11 +7,13 @@
 #include <cstdint>
 #include <cstring>
 #include <expected>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <variant>
 #include <vector>
 
+#include <isoline/api/ExecutionEngines.hpp>
 #include <isoline/api/Store.hpp>
 #include <isoline/garbagecollection/ObjectLayout.hpp>
 #include <isoline/garbagecollection/StorageTypes.hpp>
@@ -49,11 +51,23 @@ namespace
     {
         return runtime::holdsObject(value) ? Value { Ref {} } : value;
     }
+    /// Why a store of @p engine defines no struct or array type: InvalidType{ObjectsUnrooted} where the
+    /// engine runs no GC (engines::runsObjects()), whose frames would hold the store's objects unrooted.
+    /// @param engine The store's engine; one with a row (its Engine's constructor checked).
+    /// @return The refusal; none where the store defines them.
+    [[nodiscard]] std::optional<DefineError> objectTypeRefusal(runtime::ExecutionEngine engine) noexcept
+    {
+        if (engines::runsObjects(*engines::rowOf(engine)))
+            return std::nullopt;
+        return DefineError { InvalidType { .reason = InvalidTypeReason::ObjectsUnrooted } };
+    }
 } // namespace
 
 std::expected<StructTypeHandle, DefineError> Store::defineStructType(StructType const& type)
 {
     completePausedCollection();
+    if (auto const refused = objectTypeRefusal(_identity.engine))
+        return std::unexpected { *refused };
     if (std::ranges::any_of(type.fields, namesConcreteHeap))
         return std::unexpected { DefineError {
             InvalidType { .reason = InvalidTypeReason::ConcreteTypeIndex } } };
@@ -66,6 +80,8 @@ std::expected<StructTypeHandle, DefineError> Store::defineStructType(StructType 
 std::expected<ArrayTypeHandle, DefineError> Store::defineArrayType(ArrayType const& type)
 {
     completePausedCollection();
+    if (auto const refused = objectTypeRefusal(_identity.engine))
+        return std::unexpected { *refused };
     if (namesConcreteHeap(type.element))
         return std::unexpected { DefineError {
             InvalidType { .reason = InvalidTypeReason::ConcreteTypeIndex } } };

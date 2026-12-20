@@ -39,6 +39,15 @@ open to subtypes, or a value type of the `any` hierarchy, is refused when it
 compiles, `CompileRefused` naming the feature (`compiler/FeatureSupport.cpp`). Nothing of it runs half-compiled.
 P20b gives both compilers safepoints and stack maps; until then a GC guest runs on an interpreter.
 
+**A compiled store holds no object until P20b.** Compiled frames root exnref alone, so an object the host made
+would reach compiled code unrooted, as an externref (`any.convert_extern`'s view of it passes an `externref`
+parameter), and a collection while a compiled frame held it would leave the frame a stale offset. So
+`Store::defineStructType()` and `defineArrayType()` refuse in a store whose engine runs no GC
+(`api::engines::runsObjects()`, from the engine row's unrunnable set) as `InvalidType { ObjectsUnrooted }`, and with
+no type no object can exist in it: a GC module is refused as above, constant expressions included, and another
+store's object by its handle's store tag. P20b's row runs GC, and compiled stores define object types again
+(`ApiAggregates.compiledStoreRefusesObjectTypesUntilP20b` flips with it).
+
 **The C API refuses GC values until P17b.** GC's heaps have rows (`ISOLINE_HEAP_ANY`, `_EQ`, `_I31`, `_STRUCT`,
 `_ARRAY`, `_NONE`), so a type naming one reads in C, but no constructor makes one: `isoline_tabletype_new()`
 refuses it with `ISOLINE_INVALID_TYPE_GARBAGE_COLLECTION_HEAP`, `wasm_globaltype_new()` and `wasm_functype_new()`

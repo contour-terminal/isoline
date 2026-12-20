@@ -225,6 +225,7 @@ TEST_CASE("ErrorDetails.InvalidTypeReasonIsPinned", "[c-api]")
                     { 4, api::InvalidTypeReason::NonReferenceElement },
                     { 5, api::InvalidTypeReason::Shared },
                     { 6, api::InvalidTypeReason::GarbageCollectionHeap },
+                    { 7, api::InvalidTypeReason::ObjectsUnrooted },
                 }));
     // error.h publishes this family as C constants too.
     CHECK(detailOf(ISOLINE_ERROR_INVALID_ARGUMENT, api::InvalidTypeReason::ConcreteTypeIndex)
@@ -239,6 +240,8 @@ TEST_CASE("ErrorDetails.InvalidTypeReasonIsPinned", "[c-api]")
           == ISOLINE_INVALID_TYPE_SHARED);
     CHECK(detailOf(ISOLINE_ERROR_INVALID_ARGUMENT, api::InvalidTypeReason::GarbageCollectionHeap)
           == ISOLINE_INVALID_TYPE_GARBAGE_COLLECTION_HEAP);
+    CHECK(detailOf(ISOLINE_ERROR_INVALID_ARGUMENT, api::InvalidTypeReason::ObjectsUnrooted)
+          == ISOLINE_INVALID_TYPE_OBJECTS_UNROOTED);
 }
 
 TEST_CASE("ErrorDetails.CallFailureIsPinned", "[c-api]")

@@ -341,6 +341,7 @@ using isoline::api::engines::loadErrorOf;
 using isoline::api::engines::profilerSinkOf;
 using isoline::api::engines::rowNamed;
 using isoline::api::engines::rowOf;
+using isoline::api::engines::runsObjects;
 using isoline::api::engines::targetRefusalOf;
 } // namespace isoline::api::engines
 

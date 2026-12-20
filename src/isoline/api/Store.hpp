@@ -138,11 +138,14 @@ enum class InvalidTypeReason : uint8_t
     /// It names a heap of GC's any hierarchy, whose values do not cross the C API until P17b: the C type
     /// constructors refuse it. The C++ api defines such entities, its objects held as handles (D9).
     GarbageCollectionHeap,
+    /// It is a struct or an array type, and the store's engine runs no GC (engines::runsObjects()): the
+    /// compiled engine until P20b, whose frames root no object, so no object may exist in its stores.
+    ObjectsUnrooted,
 };
 
 /// The last InvalidTypeReason enumerator; it must name whichever enumerator is listed last above. The C API's
 /// error rows (c/detail/ErrorRows.hpp) hold one row per enumerator up to it.
-inline constexpr auto LastInvalidTypeReason = InvalidTypeReason::GarbageCollectionHeap;
+inline constexpr auto LastInvalidTypeReason = InvalidTypeReason::ObjectsUnrooted;
 
 /// A type no entity the host defines may have (Store::define(), defineMemory(), defineTable(),
 /// defineGlobal()): nothing was added to the store.
@@ -961,8 +964,10 @@ class Store
     /// Interns @p type as a recursion group of its own, final and with no supertype: the type a module
     /// declaring `(type (struct ...))` alone in its group has, so the guest's objects of it are of it too.
     /// @param type The struct type; its fields name abstract heaps only.
-    /// @return Its handle; InvalidType{ConcreteTypeIndex} for a field of a concrete heap, which only a
-    ///         module's own types may name; LimitExceeded past StoreLimits::maxTypes.
+    /// @return Its handle; InvalidType{ObjectsUnrooted} in a store whose engine runs no GC (the compiled
+    ///         engine until P20b: its frames root no object, so none may exist in its stores);
+    ///         InvalidType{ConcreteTypeIndex} for a field of a concrete heap, which only a module's own types
+    ///         may name; LimitExceeded past StoreLimits::maxTypes.
     [[nodiscard]] std::expected<StructTypeHandle, DefineError> defineStructType(StructType const& type);
 
     /// Interns @p type as defineStructType() interns a struct type.

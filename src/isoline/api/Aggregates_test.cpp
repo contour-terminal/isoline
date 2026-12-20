@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/generators/catch_generators_range.hpp>
 
 #include <cstdint>
 #include <expected>
@@ -19,6 +21,7 @@
 #include <isoline/api/Store.hpp>
 #include <isoline/api/TypedCall.hpp>
 #include <isoline/api/Types.hpp>
+#include <isoline/api/testing/EngineRows.hpp>
 #include <isoline/api/testing/RuntimeAccess.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
@@ -877,6 +880,35 @@ TEST_CASE("ApiAggregates.heapLimitRefusesAllocation")
     auto const numbers =
         store.defineArrayType(ArrayType { .element = fieldOf(isoline::binary::I32) }).value();
     CHECK(refusalOf(store.newArray(numbers, 64, I32 { 0 })) == RefError::LimitExceeded);
+}
+
+TEST_CASE("ApiAggregates.compiledStoreRefusesObjectTypesUntilP20b")
+{
+    // Compiled frames root no object until P20b gives them stack maps for GC (their stack maps root exnref
+    // alone): an object the host made would reach compiled code as an externref (any.convert_extern's view,
+    // ViewTable's {Struct, Extern}), and a collection while a compiled frame holds it would leave the frame
+    // a from-space offset. So a store whose engine runs no GC defines no object type, and no object can
+    // exist in it; the interpreters' stores define them. P20b flips the compiled engine's row to run GC, and
+    // this case with it: every engine's store then defines object types.
+    auto const row = GENERATE(from_range(isoline::api::testing::engineRows()));
+    auto const engine =
+        Engine { isoline::api::testing::contract::configOf(isoline::api::StoreLimits {}, row) };
+    auto allocator = HeapMemoryAllocator {};
+    auto const store = Store::create(engine, allocator, isoline::api::StoreOptions {}).value();
+    auto const defined = store->defineStructType(boxType());
+    auto const array = store->defineArrayType(ArrayType { .element = fieldOf(isoline::binary::I32) });
+    if (row.engine == ExecutionEngine::Compiled)
+    {
+        auto const unrooted = isoline::api::DefineError { isoline::api::InvalidType {
+            .reason = isoline::api::InvalidTypeReason::ObjectsUnrooted } };
+        CHECK(refusalOf(defined) == unrooted);
+        CHECK(refusalOf(array) == unrooted);
+    }
+    else
+    {
+        CHECK(defined.has_value());
+        CHECK(array.has_value());
+    }
 }
 
 TEST_CASE("ApiAggregates.hostRootLimitRefusesReads")

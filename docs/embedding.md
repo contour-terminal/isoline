@@ -429,7 +429,8 @@ define is refused, with nothing added, as `InvalidType`: `ConcreteTypeIndex` whe
 type index (only a module's own types may), `BottomHeap` when it names the bot heap (the validator's
 own type, which no module may declare), `GarbageCollectionHeap`, the C API's alone, whose type constructors
 refuse a heap of GC's any hierarchy (any, eq, i31, struct, array, none) until P17b while the C++ api defines such
-entities (*Garbage collection*), `PageSize` for a memory whose page size custom-page-sizes
+entities (*Garbage collection*), `ObjectsUnrooted` for a struct or an array type in a store whose engine runs no
+garbage collection (the compiled engine until P20b, whose frames root no object), `PageSize` for a memory whose page size custom-page-sizes
 does not admit (1 byte and 64 KiB are the two it does). Each define adds its entity in one step that
 leaves the store unchanged when the host runs out of memory, which is then `HostMemoryExhausted`; a
 memory's bytes and a table's elements are allocated before that step, and their exhaustion is
