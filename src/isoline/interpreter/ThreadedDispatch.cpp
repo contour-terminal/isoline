@@ -56,7 +56,7 @@ ISOLINE_INTERPRETER_THREADED_FUNCTION Exit threadedDispatch(State const& entry,
     // The copy that published the header words, which are offsets from its base label (Backends.hpp).
     auto const* const base = static_cast<void const*>(__extension__ && dispatchBase);
     ISOLINE_INVARIANT(base == publishedBase);
-    auto const origin = threadedOrigin(base);
+    auto const origin = opaqueOrigin(threadedOrigin(base));
     // One for every operation, as the switch loop's: a local per label would take a slot each in an
     // unoptimized or sanitized build, hundreds of them in the frame a host re-entry nests.
     auto flow = Flow::Continue;

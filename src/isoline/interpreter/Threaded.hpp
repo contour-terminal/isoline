@@ -62,6 +62,23 @@ inline constexpr auto ThreadedHeaderBias = uint64_t { 1 } << 63;
     return labelWord(base) - ThreadedHeaderBias;
 }
 
+/// @p origin (threadedOrigin()) as a value the compiler cannot see through, so that every jump adds a header
+/// word to the one register that holds it. On x86-64 alone: no add there takes a 64-bit immediate, so Clang,
+/// seeing the origin as the base label less the bias, re-associates it per jump into a second add of the bias
+/// from a register of its own or, short of one, a movabs of it besides, in every operation. P20's GC labels
+/// tipped it into the movabs, +1.5 to +7.8 % on the threaded dispatch's non-GC guests (Clang 22,
+/// scripts/benchmark.py's flags); opaque, one add. AArch64 holds the origin in a register as it is, where the
+/// same barrier costs Apple Clang moves at the loop back-edge (micro-loop +0.7 %).
+/// @param origin The origin.
+/// @return The same origin.
+[[nodiscard]] inline uint64_t opaqueOrigin(uint64_t origin) noexcept
+{
+#ifdef __x86_64__
+    __asm__("" : "+r"(origin));
+#endif
+    return origin;
+}
+
 } // namespace isoline::interpreter
 
 /// Jumps to the label whose header word @p header is, in a dispatch of origin @p origin (threadedOrigin()),
