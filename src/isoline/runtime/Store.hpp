@@ -984,10 +984,6 @@ class Store
     /// @return The view, at its stable address.
     [[nodiscard]] GcHeapView const& lendHeapViewToGeneratedCode() noexcept;
 
-    /// Every interned type's display entry, by TypeId (D11): what GcHeapView::displays points at. Moved by
-    /// every intern.
-    [[nodiscard]] std::span<DisplayEntry const> displayEntries() const noexcept { return _displayEntries; }
-
     /// The bytes generated code allocated inline, past the runtime (GcHeapView::limit), as the store adopted
     /// them: a statistic, counted toward the collection trigger as every other allocation's bytes are.
     [[nodiscard]] uint64_t inlineAllocatedBytes() const noexcept { return _inlineAllocatedBytes; }
@@ -1855,7 +1851,8 @@ class Store
     StoreLayouts _objectLayouts { *this };        ///< _layouts as a collection reads them.
     /// The supertype display of every interned type, by TypeId (D11); store-wide, and stable in place.
     StableVector<TypeDisplay> _displays;
-    /// Each display as generated code reads it, by TypeId (displayEntries()): its ancestors are _displays'.
+    /// Each display as generated code reads it, by TypeId (GcHeapView::displays points at it; moved by every
+    /// intern): its ancestors are _displays'.
     std::vector<DisplayEntry> _displayEntries;
     GcHeapView _gcHeapView {}; ///< What generated code reads the heap through (gcHeapView()).
     /// The offset up to which the active half past its bump pointer is zero (publishHeapView()).

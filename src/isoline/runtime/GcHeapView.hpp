@@ -30,9 +30,9 @@ inline constexpr auto InlineFillElements = uint32_t { 64 };
 inline constexpr auto InlineAllocationMinimumWindowBytes = uint64_t { 1 } << 10;
 
 /// One type's supertype display as generated code reads it (P20 Decision D11): where its ancestors lie, the
-/// root of its chain first and the type itself last, and its depth. Store::displayEntries() holds one per
-/// TypeId; the ancestors are the store's own display's (Store::display()), which never move, but the entries
-/// themselves move when the store interns more types, so generated code reads them again after every call and
+/// root of its chain first and the type itself last, and its depth. The store holds one per TypeId; the
+/// ancestors are the store's own display's (Store::display()), which never move, but the entries themselves
+/// move when the store interns more types, so generated code reads them again after every call and
 /// allocation, through GcHeapView::displays.
 struct DisplayEntry
 {

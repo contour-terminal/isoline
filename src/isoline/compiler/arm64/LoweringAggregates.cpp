@@ -207,14 +207,6 @@ VirtualRegister objectOffsetOf(Writer const& writer, VirtualRegister reference)
     return offset;
 }
 
-VirtualRegister checkedObjectOffset(Writer const& writer,
-                                    HeapRegisters const& heap,
-                                    VirtualRegister reference,
-                                    uint64_t reach)
-{
-    return checkObject(writer, heap, reference, reach).offset;
-}
-
 CheckedObject checkObject(Writer const& writer,
                           HeapRegisters const& heap,
                           VirtualRegister reference,

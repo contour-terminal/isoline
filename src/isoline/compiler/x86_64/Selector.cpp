@@ -2849,8 +2849,8 @@ namespace
                 }
                 _writer.emit(form, { _writer.def(result), access });
                 define(index, result);
-            }
                 return;
+            }
             case EmitterKind::ArrayLength:
                 define(index, *checkedArray(operands[0], operands[1]).length);
                 return;
@@ -2895,8 +2895,8 @@ namespace
                                       .nullable = nullable,
                                       .rows = isFunction ? dispatchRows() : VirtualRegister {},
                                       .spectre = spectre }));
-            }
                 return;
+            }
             case EmitterKind::AllocateObject: {
                 auto const typeIndex = immediates[0];
                 if (_function.instruction(index).operation == Operation::AllocateStruct)
@@ -2915,8 +2915,8 @@ namespace
                                                                                  : immediates[2];
                 emitStubbedAggregate(
                     RuntimeStub::AllocateObject, std::to_underlying(source.opcode), typeIndex, b, index);
-            }
                 return;
+            }
             case EmitterKind::ReserveObject: {
                 auto const typeIndex = static_cast<uint32_t>(immediates[0]);
                 if (_function.instruction(index).operation == Operation::ReserveArray)
@@ -2931,8 +2931,8 @@ namespace
                 define(index,
                        reserveObject(_writer,
                                      reservationOf(_context.module.module(), typeIndex, immediates[1])));
-            }
                 return;
+            }
             case EmitterKind::BulkArray: {
                 auto const& bulk = BulkArrayOpcodeTable[immediates[0]];
                 Require(std::to_underlying(bulk.kind) == immediates[0]);

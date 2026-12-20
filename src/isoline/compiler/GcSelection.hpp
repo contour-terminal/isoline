@@ -88,9 +88,11 @@ static_assert(meta::firstMisplacedRow<intermediate::LastBulkArrayKind>(BulkArray
                 if (row.heap == heap)
                     kinds |= bitOf(row.kind);
             return kinds;
-        case validate::HeapRank::Defined:
+        // A bottom passes no kind but a null; a defined heap is never asked for (its casts are
+        // testDefinedCast()'s), so it shares their line.
         case validate::HeapRank::Bottom:
-        case validate::HeapRank::BelowAll: break;
+        case validate::HeapRank::BelowAll:
+        case validate::HeapRank::Defined: break;
     }
     return kinds;
 }
@@ -118,8 +120,8 @@ struct ObjectReservation
 /// @param bytes The object's size.
 /// @return The reservation.
 [[nodiscard]] inline ObjectReservation reservationOf(binary::Module const& module,
-                                                    uint32_t typeIndex,
-                                                    uint64_t bytes)
+                                                     uint32_t typeIndex,
+                                                     uint64_t bytes)
 {
     auto const kind = std::holds_alternative<binary::StructType>(module.types.at(typeIndex).composite)
                           ? runtime::RefKind::Struct

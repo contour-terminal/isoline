@@ -155,14 +155,6 @@ void extendObjectReach(Writer const& writer, HeapRegisters const& heap, CheckedO
     object.reach = reach;
 }
 
-VirtualRegister checkedObjectOffset(Writer const& writer,
-                                    HeapRegisters const& heap,
-                                    VirtualRegister reference,
-                                    uint64_t reach)
-{
-    return checkObject(writer, heap, reference, reach).offset;
-}
-
 VirtualRegister checkedArrayLength(Writer const& writer, HeapRegisters const& heap, CheckedObject& array)
 {
     extendObjectReach(writer, heap, array, garbagecollection::ArrayHeaderBytes);

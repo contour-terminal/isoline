@@ -1380,19 +1380,6 @@ struct HeapRegisters
 [[nodiscard]] machine::VirtualRegister objectOffsetOf(Writer const& writer,
                                                       machine::VirtualRegister reference);
 
-/// The heap offset of the object @p reference names, checked against the heap's bound (D12): a trap
-/// (HeapCorrupted, which valid code never meets) unless offset - start + @p reach <= bound, the subtraction a
-/// W one, so that an offset below the active half fails too.
-/// @param writer Where the instructions go.
-/// @param heap The heap's registers.
-/// @param reference The Ref's word.
-/// @param reach The bytes past the object's start the access reaches: a field's offset and size.
-/// @return The offset, zero-extended.
-[[nodiscard]] machine::VirtualRegister checkedObjectOffset(Writer const& writer,
-                                                           HeapRegisters const& heap,
-                                                           machine::VirtualRegister reference,
-                                                           uint64_t reach);
-
 /// An object's offset checked against the heap's bound (D12), as checkObject() left it: what a later access
 /// of the same object under the same heapBase reuses rather than checking again (P20b).
 struct CheckedObject
@@ -1406,8 +1393,9 @@ struct CheckedObject
     std::optional<machine::VirtualRegister> length;
 };
 
-/// The heap offset of the object @p reference names, checked as checkedObjectOffset() checks it, with the
-/// registers a later access reuses.
+/// The heap offset of the object @p reference names, checked against the heap's bound (D12): a trap
+/// (HeapCorrupted, which valid code never meets) unless offset - start + @p reach <= bound, the subtraction a
+/// W one, so that an offset below the active half fails too; with the registers a later access reuses.
 /// @param writer Where the instructions go.
 /// @param heap The heap's registers.
 /// @param reference The Ref's word.
