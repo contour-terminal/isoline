@@ -46,6 +46,10 @@ namespace
 /// The case index of `not-permitted`.
 constexpr auto NotPermittedCase = filesystem::caseIndexOf("not-permitted");
 
+/// The case index of `invalid`: a constant, as NotPermittedCase is, whose narrowing to the guest's u32 MSVC
+/// sees fits (C4267 otherwise).
+constexpr auto InvalidCase = filesystem::caseIndexOf("invalid");
+
 /// The case index of `bad-descriptor`.
 constexpr auto BadDescriptorCase = filesystem::caseIndexOf("bad-descriptor");
 
@@ -251,7 +255,7 @@ TEST_CASE("Descriptor.readPastLargestOffsetIsInvalid")
     CHECK(valueOf(world.rig.call("future")) == 0);
     runWith64(world.rig, "read-open", UINT64_MAX);
     CHECK(statusOf(valueOf(world.rig.call("read", { 10 }))) == CopyStatus::Dropped);
-    CHECK(valueOf(world.rig.call("future")) == fsFutureError(filesystem::caseIndexOf("invalid")));
+    CHECK(valueOf(world.rig.call("future")) == fsFutureError(InvalidCase));
 }
 
 TEST_CASE("Descriptor.adviseOnDirectoryIsBadDescriptor")
