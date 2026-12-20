@@ -87,9 +87,13 @@ if(ISOLINE_TESTING)
     else()
         set(isolineWasiSwapRows testing/SwapRowsRenames.cpp)
     endif()
-    add_executable(isoline_wasi_test ${isolineWasiTestSources} ${isolineWasiSwapRows})
-    target_link_libraries(isoline_wasi_test PRIVATE isoline::wasi isoline_file_testing isoline::component_text
-                                                    isoline::text core::net core::testing Catch2::Catch2WithMain)
+    # The mechanical 100 % check's static half (P14a D11, Task 19) reads the vendored WIT from the source tree.
+    add_executable(isoline_wasi_test ${isolineWasiTestSources} ${isolineWasiSwapRows}
+                                     "${PROJECT_SOURCE_DIR}/tests/wasi/Coverage_test.cpp")
+    target_link_libraries(isoline_wasi_test PRIVATE isoline::wasi isoline::wit isoline_file_testing
+                                                    isoline::component_text isoline::text core::net core::testing
+                                                    Catch2::Catch2WithMain)
+    target_compile_definitions(isoline_wasi_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
     isoline_apply_target_policy(isoline_wasi_test TEST)
     add_test(NAME isoline_wasi_test COMMAND isoline_wasi_test)
     set_tests_properties(isoline_wasi_test PROPERTIES LABELS unit TIMEOUT 300)

@@ -72,4 +72,25 @@ if(NOT CMAKE_CROSSCOMPILING AND TARGET isoline)
                      --check-skips ${isolineWasiSuiteReports})
     set_tests_properties(wasi-suite-skips-are-zero PROPERTIES LABELS "wasi-suite" TIMEOUT 60 SKIP_RETURN_CODE 77
                          FIXTURES_REQUIRED wasi-suite-reports)
+
+    # The mechanical 100 % check (P14a D11, Task 19) on this OS: every bound function in scope reached by the groups'
+    # runs (their call logs) or covered by a substitute (tests/wasi/Substitutes.hpp) that passed in isoline_wasi_test's
+    # JUnit report. It writes the table to the build tree; docs/wasi-coverage.md is CI's merge of every OS's.
+    if(TARGET isoline_wasi_test)
+        string(TOLOWER "${CMAKE_SYSTEM_NAME}" isolineWasiCoverageSystem)
+        set(isolineWasiCoverageJunit "${isolineWasiSuiteWork}/junit-${isolineWasiCoverageSystem}.xml")
+        add_test(NAME wasi-coverage-junit
+                 COMMAND isoline_wasi_test --reporter "junit::out=${isolineWasiCoverageJunit}")
+        set_tests_properties(wasi-coverage-junit PROPERTIES LABELS "wasi-suite" TIMEOUT 300
+                             FIXTURES_SETUP wasi-coverage-junit)
+        add_test(NAME wasi-coverage
+                 COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/wasi-coverage.py"
+                         --bound "${PROJECT_SOURCE_DIR}/src/isoline/wasi/generated/BoundFunctions.cpp"
+                         --substitutes "${CMAKE_CURRENT_SOURCE_DIR}/Substitutes.hpp"
+                         --logs "${isolineWasiCoverageSystem}=${isolineWasiSuiteWork}/call-logs"
+                         --junit "${isolineWasiCoverageSystem}=${isolineWasiCoverageJunit}"
+                         --output "${isolineWasiSuiteWork}/wasi-coverage.md")
+        set_tests_properties(wasi-coverage PROPERTIES LABELS "wasi-suite" TIMEOUT 60 SKIP_RETURN_CODE 77
+                             FIXTURES_REQUIRED "wasi-suite-reports;wasi-coverage-junit")
+    endif()
 endif()

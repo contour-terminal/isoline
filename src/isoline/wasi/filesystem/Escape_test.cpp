@@ -136,6 +136,23 @@ TEST_CASE("Escape.symlinkRows")
         }
 }
 
+TEST_CASE("Escape.readlinkAnswersInsideTheGrant")
+{
+    // readlink-at on the host's own file system: a relative target is the guest's to read, a rooted one would
+    // tell it where the host's files are (`not-permitted`, P13 Task 18b).
+    auto world = NativeDescriptorWorld {};
+    if (!canLink(world.granted()))
+        SKIP("symbolic links cannot be made here (SeCreateSymbolicLinkPrivilege)");
+    std::filesystem::create_symlink("a/b", world.granted() / "relative");
+    std::filesystem::create_symlink(world.outside() / "secret", world.granted() / "absolute");
+    auto const grant = world.grant();
+    auto const relative = world.drive(world.host(grant).readlinkAt(world.call(), "relative"));
+    REQUIRE(relative.has_value());
+    CHECK(*relative == "a/b");
+    CHECK(errorCaseOf(world.drive(world.host(grant).readlinkAt(world.call(), "absolute")))
+          == caseOf("not-permitted"));
+}
+
 TEST_CASE("Escape.hardLinkOutOfGrant")
 {
     auto world = NativeDescriptorWorld {};
