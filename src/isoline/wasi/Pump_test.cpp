@@ -181,3 +181,22 @@ TEST_CASE("Pump.fromGuestWritesThrough")
     // The future stays pending while the stream is open.
     CHECK(rig.call("stdout-future").end == CallEnd::Blocked);
 }
+
+TEST_CASE("Pump.zeroLengthReadTakesNothing")
+{
+    // Bytes are ready, but the guest asks for none: its read completes empty, and the bytes stay for the
+    // next.
+    auto fixture = WasiFixture {};
+    auto input = SpyInput { 1 << 20, 1 << 20 };
+    fixture.useInput(input);
+    auto limits = WasiLimits {};
+    limits.maxReadChunk = 1024;
+    auto rig = GuestRig { fixture, CliGuest, Grants {}, limits };
+    run(rig, "stdin-open");
+    CHECK(countOf(valueOf(rig.call("stdin-read", { 100 }))) == 100);
+    auto const empty = valueOf(rig.call("stdin-read", { 0 }));
+    CHECK(statusOf(empty) == CopyStatus::Completed);
+    CHECK(countOf(empty) == 0);
+    CHECK(countOf(valueOf(rig.call("stdin-read", { 2000 }))) == 924);
+    CHECK(input.asked.size() == 1);
+}

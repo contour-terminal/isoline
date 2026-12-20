@@ -11,13 +11,16 @@
 #include <optional>
 #include <ranges>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
 
 #include <isoline/component/api/Bindings.hpp>
+#include <isoline/component/api/ComponentStore.hpp>
 #include <isoline/wasi/HostFailures.hpp>
+#include <isoline/wasi/WasiContext.hpp>
 #include <isoline/wasi/cli/ErrorMapping.hpp>
 #include <isoline/wasi/cli/HostCli.hpp>
 #include <isoline/wasi/testing/CliGuest.hpp>
@@ -261,4 +264,59 @@ TEST_CASE("CliErrorRows.complete")
     CHECK(cli::cliErrorOf(core::net::NetError {
               .code = core::net::NetErrorCode::BadHandle, .systemCode = 0, .context = {} })
           == cli::ErrorCode::Io);
+}
+
+TEST_CASE("Stdio.refusedEndsFailTheCall")
+{
+    // A store with no room for the stream (no host own at all) or for its future (one): read-via-stream fails
+    // the call HostEndRefused, whether it pumps the input or, the input read by another stream, ends at once.
+    for (auto const owns: { 0U, 1U })
+    {
+        INFO(owns);
+        auto fixture = WasiFixture { "hello" };
+        auto config = api::ComponentConfig {};
+        config.limits.maxHostOwns = owns;
+        auto rig = GuestRig { fixture, CliGuest, {}, WasiLimits {}, config };
+        auto context = api::HostComponentContext { rig.store() };
+        auto call = typed::HostCall { context };
+        auto host = cli::HostStdin { fixture.services(), WasiLimits {} };
+        auto const pumped = host.readViaStream(call);
+        REQUIRE_FALSE(pumped.has_value());
+        CHECK(pumped.error().code == static_cast<uint32_t>(WasiHostFailure::HostEndRefused));
+        REQUIRE(rig.context().standardInput()->claim() == StdinClaim::Claimed);
+        auto const ended = host.readViaStream(call);
+        REQUIRE_FALSE(ended.has_value());
+        CHECK(ended.error().code == static_cast<uint32_t>(WasiHostFailure::HostEndRefused));
+    }
+}
+
+namespace
+{
+
+/// A guest that imports the terminal types, and nothing else: a store that may hold terminals.
+constexpr auto TerminalGuest = std::string_view { R"((component
+  (import "wasi:cli/terminal-input@0.3.2" (instance (export "terminal-input" (type (sub resource)))))
+  (import "wasi:cli/terminal-output@0.3.2" (instance (export "terminal-output" (type (sub resource)))))
+))" };
+
+} // namespace
+
+TEST_CASE("Terminals.presentTerminalIsAHandle")
+{
+    auto fixture = WasiFixture {};
+    fixture.useTerminals(TerminalPresence {
+        .input = Terminal::Present, .output = Terminal::Present, .error = Terminal::Absent });
+    auto rig = GuestRig { fixture, TerminalGuest };
+    auto context = api::HostComponentContext { rig.store() };
+    auto call = typed::HostCall { context };
+    auto terminals = cli::HostTerminals { fixture.services(), rig.host().resourceTypes() };
+    auto const input = terminals.getTerminalStdin(call);
+    REQUIRE(input.has_value());
+    CHECK(input->has_value());
+    auto const output = terminals.getTerminalStdout(call);
+    REQUIRE(output.has_value());
+    CHECK(output->has_value());
+    auto const error = terminals.getTerminalStderr(call);
+    REQUIRE(error.has_value());
+    CHECK_FALSE(error->has_value());
 }
