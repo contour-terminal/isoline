@@ -547,6 +547,42 @@ TEST_CASE("HostCall.resultsRootedPastTheHostReturn")
     CHECK(pass(store, instance, 0).value() == 31);
 }
 
+TEST_CASE("HostCall.firstObjectTypeInternedDuringTheCallResolvesItsResult")
+{
+    // A store without a struct or array type holds no object, so its host calls open no root scope and
+    // resolve nothing (Store::hasObjectTypes()). A host that interns the store's first such type while it
+    // runs and returns an object of it still hands back a handle: resolved past the host's return, where the
+    // stress collector moves every object, before the guest returns it.
+    auto fixture = GcFixture { stress };
+    auto& store = *fixture.store;
+    auto builder = ModuleBuilder {};
+    builder
+        .type(
+            FuncType { .params = { isoline::binary::I32 }, .results = { nullableRef(AbstractHeap::Struct) } })
+        .importFunction("env", "h", 0)
+        .function(0, {}, code({ localGet(0), isoline::binary::testing::call(0) }))
+        .exportFunction("make", 1);
+    auto imports = Imports {};
+    imports.define(
+        "env",
+        "h",
+        FuncType { .params = { isoline::binary::I32 }, .results = { nullableRef(AbstractHeap::Struct) } },
+        makeHostFunction([&](HostContext&, std::span<Value const> args, std::span<Value> results) noexcept {
+            results[0] = fixture.newBox(std::get<I32>(args[0]).bits);
+            return std::expected<void, isoline::api::Abrupt> {};
+        }));
+    auto const instance = fixture.instantiate(builder, imports);
+    CHECK_FALSE(isoline::api::testing::runtimeOf(store).hasObjectTypes());
+
+    auto const scope = RootScope { store };
+    auto results = std::vector<Value>(1);
+    auto const function = instance.function("make");
+    REQUIRE(function.has_value());
+    REQUIRE(store.call(*function, std::vector<Value> { I32 { 37 } }, results).has_value());
+    CHECK(isoline::api::testing::runtimeOf(store).hasObjectTypes());
+    CHECK(fixture.markOf(std::get<Ref>(results[0])) == 37);
+}
+
 TEST_CASE("HostCall.releasedResultRefused")
 {
     // A result handle the host released before returning (an OwnedRoot it destroyed) is refused, never read:

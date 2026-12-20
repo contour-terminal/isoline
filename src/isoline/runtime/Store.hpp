@@ -867,6 +867,11 @@ class Store
         return _collector->traits();
     }
 
+    /// Whether a struct or array type was ever interned in the store: until one is, no GC object can exist
+    /// in it (an object is of such a type), so neither a host call's arguments nor its results hold one.
+    /// @return Whether one was.
+    [[nodiscard]] bool hasObjectTypes() const noexcept { return _objectTypes == ObjectTypes::Interned; }
+
     /// Whether a collection is paused (D7): any heap access must complete it first.
     [[nodiscard]] bool isCollectionPaused() const noexcept { return _pausedCause.has_value(); }
 
@@ -1719,7 +1724,14 @@ class Store
     /// The object layout of every interned type by TypeId, pointing into _groups' layouts, which never move;
     /// null for a function type.
     std::vector<garbagecollection::ObjectLayout const*> _layouts;
-    StoreLayouts _objectLayouts { *this }; ///< _layouts as a collection reads them.
+    /// Whether a struct or array type was ever interned (hasObjectTypes()): set once, never cleared.
+    enum class ObjectTypes : uint8_t
+    {
+        None,     ///< Only function types: no GC object can exist.
+        Interned, ///< A struct or array type was interned.
+    };
+    ObjectTypes _objectTypes = ObjectTypes::None; ///< See ObjectTypes.
+    StoreLayouts _objectLayouts { *this };        ///< _layouts as a collection reads them.
     /// The supertype display of every interned type, by TypeId (D11); store-wide, and stable in place.
     StableVector<TypeDisplay> _displays;
 };

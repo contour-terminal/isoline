@@ -470,7 +470,11 @@ std::expected<TypeId, LimitExceeded> Store::internRecursionGroup(std::span<binar
     for (auto const& type: entry->second.types)
         _types.push_back(&type);
     for (auto const& layout: entry->second.layouts)
+    {
         _layouts.push_back(layout ? &*layout : nullptr);
+        if (layout)
+            _objectTypes = ObjectTypes::Interned;
+    }
     _typeUnits += units;
     return next;
 }
