@@ -31,6 +31,7 @@
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/arm64/Lowering.hpp>
@@ -50,6 +51,7 @@
 #include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
+#include <isoline/validate/Validator.hpp>
 
 using isoline::compiler::CompileErrorCode;
 using isoline::compiler::arm64::Arm64CodeLimit;
@@ -454,11 +456,12 @@ TEST_CASE("Arm64Target.compilesForEveryAbi")
 TEST_CASE("Arm64Target.compilesEveryGuestUnderEveryAbiAndMode")
 {
     // The benchmark guests are real programs the spec suite's modules are not: each compiles for arm64 under
-    // every ABI row and mode, on every host, or is refused for a feature the backend defers (SIMD).
-    // Under a sanitizer each of the three JavaScript engines' 1 MiB guests takes minutes a compile, so the
-    // compiles (guest by guest, ABI by ABI, mode by mode) are dealt round-robin into ISOLINE_TEST_PARTS parts
-    // and this run compiles part ISOLINE_TEST_PART, every compile when they are unset: CMake runs the parts
-    // as the entries isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.<part> side by side
+    // every ABI row and mode, on every host, or is refused for a feature the backend defers (SIMD, and GC
+    // until P20b). Under a sanitizer each of the three JavaScript engines' 1 MiB guests takes minutes a
+    // compile, so the compiles (guest by guest, ABI by ABI, mode by mode) are dealt round-robin into
+    // ISOLINE_TEST_PARTS parts and this run compiles part ISOLINE_TEST_PART, every compile when they are
+    // unset: CMake runs the parts as the entries
+    // isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.<part> side by side
     // (isolineTestAreaCases), the large guests' compiles spread over all of them.
     auto const parts = isoline::execution::testing::numberFromEnvironment("ISOLINE_TEST_PARTS", 1);
     auto const part = isoline::execution::testing::numberFromEnvironment("ISOLINE_TEST_PART", 0);
@@ -486,8 +489,14 @@ TEST_CASE("Arm64Target.compilesEveryGuestUnderEveryAbiAndMode")
         INFO(guest.filename().string());
         auto const text = core::platform::NativeFileSystem::instance().readFile(guest);
         REQUIRE(text.has_value());
-        auto const module = isoline::validate::ValidatedModule::load(
-            std::as_bytes(std::span { *text }), isoline::FeatureSet::all(), isoline::binary::DecodeLimits {});
+        // Loaded with no proposal unrunnable, so that a guest of one validate::UnrunnableProposals lists (a
+        // GC guest) reaches the compiler, whose feature table refuses it.
+        auto const module =
+            isoline::validate::ValidatedModule::load(std::as_bytes(std::span { *text }),
+                                                     isoline::FeatureSet::all(),
+                                                     isoline::binary::DecodeLimits {},
+                                                     isoline::validate::BodyOrder::InSectionOrder,
+                                                     isoline::FeatureSet::none());
         REQUIRE(module.has_value());
         for (auto const [abiIndex, abi]: core::views::enumerate(Abis))
             for (auto const [modeIndex, mode]: core::views::enumerate(Modes))
@@ -504,6 +513,9 @@ TEST_CASE("Arm64Target.compilesEveryGuestUnderEveryAbiAndMode")
                 {
                     INFO(describe(code.error()));
                     CHECK(code.error().code == CompileErrorCode::UnsupportedFeature);
+                    // Refused for a feature CompilerFeatureTable defers, not for one it claims to compile.
+                    REQUIRE(code.error().feature.has_value());
+                    CHECK_FALSE(isoline::compiler::compiledFeatures().has(*code.error().feature));
                 }
             }
     }
