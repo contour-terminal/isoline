@@ -472,3 +472,43 @@ TEST_CASE("Parser.errorsArePositioned")
     CHECK(document.error().position.line == 2);
     CHECK(document.error().position.column == 13);
 }
+
+TEST_CASE("Parser.everyItemCountedAgainstTheCap")
+{
+    // A document with an item of every kind the parser counts: under every cap below its count, the parse
+    // stops with TooManyItems at the item that crossed it, whichever kind that is.
+    constexpr auto Source = std::string_view { "package a:b;\n"
+                                               "use a:b/j as k;\n"
+                                               "interface i {\n"
+                                               "  use j.{t as u};\n"
+                                               "  record r { x: u32 }\n"
+                                               "  variant v { c(u32) }\n"
+                                               "  enum e { k }\n"
+                                               "  flags f { g }\n"
+                                               "  type a = list<u32>;\n"
+                                               "  resource res { constructor(p: u32); m: func(); }\n"
+                                               "  h: func(p: u32) -> u32;\n"
+                                               "}\n"
+                                               "interface j { type t = u32; }\n"
+                                               "world w {\n"
+                                               "  use j.{t};\n"
+                                               "  import n: func();\n"
+                                               "  import j;\n"
+                                               "  include v with { n as n2 }\n"
+                                               "}\n"
+                                               "world v { import n: func(); }\n" };
+    auto items = uint32_t { 0 };
+    while (true)
+    {
+        auto limits = WitLimits {};
+        limits.maxItems = items;
+        auto const document = parseDocument("test.wit", Source, limits);
+        if (document)
+            break;
+        INFO(isoline::wit::describe(document.error()));
+        REQUIRE(document.error().code == WitErrorCode::TooManyItems);
+        ++items;
+    }
+    // Every kind above is one item at least.
+    CHECK(items > 20);
+}

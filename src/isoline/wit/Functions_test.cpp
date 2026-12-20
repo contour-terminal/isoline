@@ -268,3 +268,19 @@ TEST_CASE("Functions.asyncnessAndKinds")
     CHECK(asyncPaths.contains("wasi:filesystem/types#descriptor.get-flags"));
     CHECK_FALSE(asyncPaths.contains("wasi:filesystem/types#descriptor.read-via-stream"));
 }
+
+TEST_CASE("Functions.worldsOwnFunctionsAndInlineInterfaces")
+{
+    // A world's own function is reached by its bare name, an inline interface's by its import name; a world's
+    // own type reaches no function.
+    auto const packages = std::vector { isoline::wit::testing::packageOf(
+        "a.wit",
+        "package x:y;\nworld w {\n  type t = u32;\n  import f: func(a: t);\n"
+        "  import inline: interface { g: func(); }\n}\n") };
+    auto const graph = isoline::wit::resolve(packages, GateConfig {}, WitLimits {});
+    REQUIRE(graph.has_value());
+    auto paths = std::vector<std::string> {};
+    for (auto const& function: functionsOf(*graph, *graph->findWorld("x:y/w")))
+        paths.push_back(function.path);
+    CHECK(paths == std::vector<std::string> { "f", "inline#g" });
+}

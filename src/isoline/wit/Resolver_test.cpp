@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -308,4 +309,56 @@ TEST_CASE("Resolver.limits")
     auto const packages = resolve(two, GateConfig {}, limits);
     REQUIRE_FALSE(packages.has_value());
     CHECK(packages.error().code == WitErrorCode::TooManyPackages);
+}
+
+TEST_CASE("Resolver.nestedPackagesCapped")
+{
+    // A file's nested package counts against the cap as a package of its own.
+    auto limits = WitLimits {};
+    limits.maxPackages = 1;
+    auto const packages = std::vector { packageOf("a.wit", "package a:b; package c:d {}") };
+    auto const nested = resolve(packages, GateConfig {}, limits);
+    REQUIRE_FALSE(nested.has_value());
+    CHECK(nested.error().code == WitErrorCode::TooManyPackages);
+}
+
+TEST_CASE("Resolver.gatedTopLevelUseDropped")
+{
+    // An `@unstable` top-level use of a disabled feature names nothing, so its alias does not exist.
+    auto const source = "package x:y;\n@unstable(feature = f)\nuse x:y/i as j;\ninterface i {}\n";
+    std::ignore = resolveOk({ packageOf("a.wit", source) });
+    std::ignore = resolveOk({ packageOf("a.wit", source) }, GateConfig { .enabledFeatures = { "f" } });
+}
+
+TEST_CASE("Resolver.constructorResultMayOwnItsResource")
+{
+    std::ignore = resolveOk({ packageOf(
+        "a.wit", "package x:y; interface i { resource r { constructor() -> result<own<r>, u8>; } }") });
+    CHECK(resolveError(
+              { packageOf("a.wit",
+                          "package x:y; interface i { resource r { constructor() -> result<u8, u8>; } }") })
+              .code
+          == WitErrorCode::InvalidType);
+}
+
+TEST_CASE("Resolver.worldUseCollidesWithAnImport")
+{
+    CHECK(resolveError({ packageOf("a.wit",
+                                   "package x:y; interface i { type t = u32; } "
+                                   "world w { import t: func(); use i.{t}; }") })
+              .code
+          == WitErrorCode::DuplicateName);
+}
+
+TEST_CASE("Resolver.malformedQualifiedNamesFindNothing")
+{
+    auto const graph = resolveOk({ packageOf("a.wit", "package x:y; interface i {} world w {}") });
+    CHECK(graph.findWorld("x:y/w").has_value());
+    CHECK(graph.findInterface("x:y/i").has_value());
+    for (auto const name: { "w", "x/y:w", "x:y/w@not-a-version" })
+    {
+        INFO(name);
+        CHECK_FALSE(graph.findWorld(name).has_value());
+        CHECK_FALSE(graph.findInterface(name).has_value());
+    }
 }
