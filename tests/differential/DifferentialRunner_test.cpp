@@ -3490,3 +3490,29 @@ TEST_CASE("Differential.observedReferenceDigestIsBounded")
     CHECK(call("numbers", 100'000).walk == ReferenceWalk::Truncated);
     CHECK(call("numbers", 100).walk == ReferenceWalk::Complete);
 }
+
+TEST_CASE("Differential.stressLaneKeepsExactPeers")
+{
+    // A participant compared bit for bit with an exact peer (a guard-page one with the compiled engine
+    // checking explicitly) runs on the stress lane beside its peer's stressed copy, which it names: the
+    // unstressed peer is not in the lane, and the runner requires the peer it names to be (the guard target's
+    // stress rows failed that precondition on every input).
+    auto peer = referenceParticipant();
+    peer.name = "peer";
+    auto checked = referenceParticipant();
+    checked.name = "checked";
+    checked.exactPeer = "peer";
+    auto const participants = std::to_array({ referenceParticipant(), peer, checked });
+    auto const lane = underStressCollector(participants);
+    for (auto const& participant: lane)
+    {
+        if (!participant.exactPeer)
+            continue;
+        INFO(participant.name);
+        CHECK(participant.exactPeer == std::string_view { "peer.stress" });
+        CHECK(std::ranges::contains(lane, *participant.exactPeer, &Participant::name));
+    }
+    CHECK(std::ranges::count_if(
+              lane, [](Participant const& participant) { return participant.exactPeer.has_value(); })
+          == 1);
+}

@@ -821,15 +821,20 @@ std::vector<Participant> underStressCollector(std::span<Participant const> parti
     lane.push_back(participants.front());
     lane.front().exceptionNaming = ExceptionNaming::ByContent;
     auto const lock = std::scoped_lock { mutex };
+    auto const stressedName = [](std::string_view name) -> std::string_view {
+        auto const spelled = std::format(
+            "{}.{}", name, ParticipantCollectors[std::to_underlying(ParticipantCollector::Stress)].name);
+        auto const known = std::ranges::find(names, spelled);
+        return known != names.end() ? *known : names.emplace_back(spelled);
+    };
     for (auto const& participant: participants)
     {
         auto stressed = participant;
-        auto const name =
-            std::format("{}.{}",
-                        participant.name,
-                        ParticipantCollectors[std::to_underlying(ParticipantCollector::Stress)].name);
-        auto const known = std::ranges::find(names, name);
-        stressed.name = known != names.end() ? *known : names.emplace_back(name);
+        stressed.name = stressedName(participant.name);
+        // Its exact peer runs in the lane stressed too, under its stressed name: the unstressed one does not
+        // run in it (a guard-page participant's, the compiled engine checking explicitly).
+        if (participant.exactPeer)
+            stressed.exactPeer = stressedName(*participant.exactPeer);
         stressed.collector = ParticipantCollector::Stress;
         stressed.exceptionNaming = ExceptionNaming::ByContent;
         lane.push_back(std::move(stressed));
