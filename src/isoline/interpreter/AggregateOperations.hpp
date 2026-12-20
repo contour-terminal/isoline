@@ -91,14 +91,14 @@ namespace aggregates
                                ? Slot { static_cast<uint32_t>(int32_t { static_cast<int8_t>(bits) }) }
                                : Slot { bits };
                 return;
-            }
+            } // uncovered(case-return-brace)
             case StorageKind::I16: {
                 auto const bits = loadBits<uint16_t>(at);
                 slots[0] = Extend == binary::Extension::Sign
                                ? Slot { static_cast<uint32_t>(int32_t { static_cast<int16_t>(bits) }) }
                                : Slot { bits };
                 return;
-            }
+            } // uncovered(case-return-brace)
             case StorageKind::I32:
             case StorageKind::F32: slots[0] = loadBits<uint32_t>(at); return;
             case StorageKind::I64:
@@ -465,7 +465,7 @@ namespace aggregates
                 return leave(state, copied.error());
             storeReference(*made, referenceSlots(fp, destination));
         }
-        return next<Id>(state);
+        return next<Id>(state); // uncovered(after-constexpr-else)
     }
 
     /// array.get, array.get_s, array.get_u, array.set and array.len: the element at the index, of the array
@@ -657,7 +657,7 @@ namespace aggregates
                                          ? static_cast<uint32_t>(static_cast<int32_t>(payload << 1U) >> 1U)
                                          : payload;
         }
-        return next<Id>(state);
+        return next<Id>(state); // uncovered(after-constexpr-else)
     }
 
     /// Whether @p reference is of the cast target @p cast names (castWord()) in the current frame's instance,
