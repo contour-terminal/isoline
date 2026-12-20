@@ -79,8 +79,9 @@ local packages' groups (cli, clocks, random, filesystem) imports `wasi:sockets`,
 ## Running the suite
 
 `run-wasi-testsuite.py` runs the fetched guests against `isoline run`, one CTest per group (label `wasi-suite`):
-`ctest --preset clang-asan -L wasi-suite`. It stages one directory per group from `SuiteGroups.py` (every guest listed
-once; `SuiteGroups.complete`), loads each guest once with `isoline run --prepare-only`, then runs the upstream runner
+`ctest --preset clang-asan -L wasi-suite`. It stages one directory per guest from `SuiteGroups.py` (every guest listed
+once; `SuiteGroups.complete`), each with its own copy of the guest's root, because the upstream runner shares a root
+between a directory's guests and its cleanup leaves the `*.cleanup` symbolic links they make; it loads each guest once with `isoline run --prepare-only`, then runs the upstream runner
 from the fetched venv with `isoline_adapter.py` (`isoline run [--env K=V]… [--dir <root>::/] [--wasi-call-log <log>]
 <test.wasm> -- <args…>`), each test's timeout 30 s times `ISOLINE_WASI_SUITE_TIMEOUT_SCALE`. The report
 (`out/<preset>/wasi-suite/report-<group>.json`) records every guest's outcome. A failure whose standard error carries

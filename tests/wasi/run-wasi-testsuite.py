@@ -8,13 +8,16 @@
     run-wasi-testsuite.py --check-groups --suite DIRECTORY
 
 --suite is what scripts/fetch-wasi-testsuite.py fetched (source/, prebuilt/, venv/). The wrapper stages one suite
-directory per group under --work from SuiteGroups.py (a guest no row lists, or a row without its guest, fails
-staging), warms the tool by loading each guest with `isoline run --prepare-only` (untimed), and runs the upstream
-runner from the fetched venv on each staged directory with this directory's adapter, its per-test timeout 30 s times
+directory per guest under --work/<group>/ from SuiteGroups.py (a guest no row lists, or a row without its guest, fails
+staging), each with its own copy of the root its JSON names: the upstream runner shares a root between the guests of
+a suite directory and leaves the `*.cleanup` symbolic links they make (its cleanup skips links), so one guest's
+`parent.cleanup` would be the next one's unexpected entry. It warms the tool by loading each guest with
+`isoline run --prepare-only` (untimed), and runs the upstream runner from the fetched venv once per group, on the
+group's staged directories, with this directory's adapter, its per-test timeout 30 s times
 ISOLINE_WASI_SUITE_TIMEOUT_SCALE. Each test's result is recorded in the report; a failure whose standard error
 carries every marker of a SKIP_REASONS row is held as a skip of that reason (NeedsWasi029Layer: the guest is blocked
-by a WASI 0.2 import outside D13's exception). It exits 1 on any other failure, 0 otherwise, and 77 when the suite was not fetched
-(CTest's SKIP_RETURN_CODE).
+by a WASI 0.2 import outside D13's exception). It exits 1 on any other failure, 0 otherwise, and 77 when the suite
+was not fetched (CTest's SKIP_RETURN_CODE).
 
 --check-skips exits 1 when a report holds any skip (`wasi-suite-skips-are-zero`), 77 when no report exists.
 --check-groups checks SuiteGroups.py against the fetched guests alone (`SuiteGroups.complete`).
@@ -65,22 +68,25 @@ def check_groups(suite):
 
 
 def stage(suite, work, group):
-    """The suite directory of one group: its guests, their JSON and what the JSON names, and the manifest."""
+    """The suite directories of one group, one per guest: the guest, its JSON and a copy of what the JSON names, and
+    the manifest. A guest's directory is named as the guest is."""
     prebuilt = suite / "prebuilt"
     directory = work / group
     shutil.rmtree(directory, ignore_errors=True)
     directory.mkdir(parents=True)
-    shutil.copy2(prebuilt / "manifest.json", directory / "manifest.json")
     rows = [row for row in SuiteGroups.SUITE_GROUPS if row.group == group]
     for row in rows:
-        shutil.copy2(prebuilt / f"{row.name}.wasm", directory / f"{row.name}.wasm")
+        own = directory / row.name
+        own.mkdir()
+        shutil.copy2(prebuilt / "manifest.json", own / "manifest.json")
+        shutil.copy2(prebuilt / f"{row.name}.wasm", own / f"{row.name}.wasm")
         config = prebuilt / f"{row.name}.json"
         if not config.exists():
             continue
-        shutil.copy2(config, directory / config.name)
+        shutil.copy2(config, own / config.name)
         root = json.loads(config.read_text(encoding="utf-8")).get("root")
-        if root and not (directory / root).exists():
-            shutil.copytree(prebuilt / root, directory / root, symlinks=True)
+        if root:
+            shutil.copytree(prebuilt / root, own / root, symlinks=True)
     return directory, rows
 
 
@@ -88,7 +94,7 @@ def warm(isoline, directory, rows, environment):
     """Loads every guest once (`--prepare-only`), untimed: what each refuses is kept for the report."""
     refusals = {}
     for row in rows:
-        result = subprocess.run([isoline, "run", "--prepare-only", str(directory / f"{row.name}.wasm")],
+        result = subprocess.run([isoline, "run", "--prepare-only", str(directory / row.name / f"{row.name}.wasm")],
                                 capture_output=True, text=True, env=environment, timeout=PREPARE_TIMEOUT_SECONDS,
                                 check=False)
         if result.returncode != 0:
@@ -96,8 +102,8 @@ def warm(isoline, directory, rows, environment):
     return refusals
 
 
-def run_runner(suite, directory, json_output, environment):
-    """The upstream runner, from the fetched venv, on one staged directory."""
+def run_runner(suite, directories, json_output, environment):
+    """The upstream runner, from the fetched venv, on the staged directories."""
     python = suite / "venv" / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
     source = suite / "source"
     adapter = Path(__file__).resolve().parent / "isoline_adapter.py"
@@ -105,8 +111,8 @@ def run_runner(suite, directory, json_output, environment):
     # the path explicitly.
     bootstrap = ("import runpy, sys; sys.path.insert(0, sys.argv[1]); sys.argv = sys.argv[1:]; "
                  "runpy.run_module('wasi_test_runner', run_name='__main__', alter_sys=True)")
-    command = [str(python), "-I", "-c", bootstrap, str(source), "-t", str(directory), "-r", str(adapter),
-               "--json-output-location", str(json_output), "--disable-colors"]
+    command = [str(python), "-I", "-c", bootstrap, str(source), "-t", *(str(path) for path in directories),
+               "-r", str(adapter), "--json-output-location", str(json_output), "--disable-colors"]
     return subprocess.run(command, env=environment, capture_output=True, text=True, check=False)
 
 
@@ -176,7 +182,7 @@ def run_groups(options):
         refusals = warm(environment["ISOLINE_PROGRAM"], directory, rows, environment)
         runner_json = work / f"{group}.runner.json"
         runner_json.unlink(missing_ok=True)
-        runner = run_runner(suite, directory, runner_json, environment)
+        runner = run_runner(suite, [directory / row.name for row in rows], runner_json, environment)
         (work / f"{group}.runner.log").write_text(runner.stdout + runner.stderr, encoding="utf-8")
         reports.append(summarize(group, runner_json, rows, refusals))
     report = {"groups": reports}
