@@ -284,6 +284,36 @@ def case_stdout_written_before_exit(context):
     require(len(result.stdout) == MEBIBYTE, f"{len(result.stdout)} bytes on stdout")
 
 
+
+def case_call_log_written(context):
+    log = context.scratch / "calls.log"
+    expect(context.run("--wasi-call-log", log, context.write_guest("hello", guest("hi"))), 0, stdout=b"hi")
+    lines = log.read_text(encoding="utf-8").splitlines()
+    require("wasi:cli/run#run export" in lines, f"no run export in {lines!r}")
+    require(any(line.endswith(" import") for line in lines), f"no import in {lines!r}")
+
+
+def case_call_log_unwritable(context):
+    log = context.scratch / "missing" / "calls.log"
+    expect(context.run("--wasi-call-log", log, context.write_guest("hello", guest("hi"))), 125,
+           stderr_contains=("cannot write the call log",))
+
+
+def case_missing_grant_refused(context):
+    missing = context.scratch / "missing"
+    expect(context.run("--dir", missing, context.write_guest("hello", guest("hi"))), 125, stdout=b"",
+           stderr_contains=("cannot open the granted directory", str(missing)))
+
+
+def case_malformed_grant_refused(context):
+    path = context.write_guest("hello", guest("hi"))
+    expect(context.run("--env", "=value", path), 125, stdout=b"", stderr_contains=("names no variable",))
+
+
+def case_invalid_component_refused(context):
+    text = "(component (core module (func (result i32))))"
+    expect(context.run(context.write_guest("invalid", text)), 126, stdout=b"")
+
 CASES = {
     "helloWorld": case_hello_world,
     "exitStatusPassThrough": case_exit_status_pass_through,
@@ -297,6 +327,11 @@ CASES = {
     "prepareOnly": case_prepare_only,
     "invokeRefused": case_invoke_refused,
     "stdoutWrittenBeforeExit": case_stdout_written_before_exit,
+    "callLogWritten": case_call_log_written,
+    "callLogUnwritable": case_call_log_unwritable,
+    "missingGrantRefused": case_missing_grant_refused,
+    "malformedGrantRefused": case_malformed_grant_refused,
+    "invalidComponentRefused": case_invalid_component_refused,
 }
 
 
