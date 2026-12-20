@@ -75,12 +75,11 @@ enum class Settles : uint8_t
 {
     No,  ///< A leaf: it neither polls nor charges, so the lease stays lent.
     Yes, ///< It settles the lease first and lends it again before it returns.
-    /// It polls, but charges nothing else and calls nothing that polls: it settles only on an observed store,
-    /// whose polls go through Store::poll(). On any other the poll counts down the lent countdown itself, as
-    /// generated code's own polls do (PollGate's Direct path), so the lease stays lent.
-    WhenObserved,
-    /// As WhenObserved, and it may suspend its stack's fiber on a store whose waits suspend
-    /// (runtime::WaitPolicy::Suspend), where it settles too: only a settled budget is switched. A wait.
+    /// It polls, but charges nothing else and calls nothing that polls, and it may suspend its stack's fiber
+    /// on a store whose waits suspend (runtime::WaitPolicy::Suspend): it settles only on an observed store,
+    /// whose polls go through Store::poll(), and on one whose waits suspend, as only a settled budget is
+    /// switched. On any other the poll counts down the lent countdown itself, as generated code's own polls
+    /// do (PollGate's Direct path), so the lease stays lent. A wait.
     WhenObservedOrSuspends,
 };
 

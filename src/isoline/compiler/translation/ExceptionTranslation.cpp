@@ -71,7 +71,7 @@ RootReference rootReferenceOf(binary::ValueType const& type,
                        ? RootReference::No
                        : RootReference::Yes;
     }
-    return RootReference::No;
+    return RootReference::No; // uncovered(traced-by-without-case)
 }
 
 ExceptionSites exceptionSitesOf(binary::Module const& module)

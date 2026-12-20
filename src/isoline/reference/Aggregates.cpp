@@ -78,6 +78,7 @@ namespace
     /// array.init_data read a data segment: composed byte by byte, so on a host of either byte order.
     /// Precondition: @p kind is numeric or a vector, as validation makes a data segment's array's elements.
     [[nodiscard]] Value fromLittleEndian(std::span<std::byte const> bytes, StorageKind kind) noexcept
+    // uncovered-begin(big-endian-host)
     {
         if (kind == StorageKind::V128)
             return runtime::v128FromBytes(bytes.first<16>());
@@ -97,13 +98,14 @@ namespace
         }
         return I32 { static_cast<uint32_t>(raw) };
     }
+    // uncovered-end(big-endian-host)
 
     /// Writes @p value into the @p count elements of @p size bytes each from @p first on, as writeStored()
     /// would one by one: the first written, its bytes then doubled into the rest.
     void fillStored(std::byte* first, uint64_t count, uint32_t size, StorageKind kind, Value const& value)
     {
         if (count == 0)
-            return;
+            return; // uncovered(speculative-empty-granule)
         writeStored(first, kind, value);
         auto const total = count * size;
         auto filled = uint64_t { size };
@@ -167,13 +169,6 @@ namespace
         [[nodiscard]] uint32_t popI32() { return std::get<I32>(pop()).bits; }
 
         [[nodiscard]] Ref popRef() { return std::get<Ref>(pop()); }
-
-        /// The i32 @p depth operands below the top, left where it is.
-        [[nodiscard]] uint32_t peekI32(std::size_t depth) const
-        {
-            Require(depth < _operands.size());
-            return std::get<I32>(_operands[_operands.size() - 1 - depth]).bits;
-        }
 
         /// The reference on top, left where it is.
         [[nodiscard]] Ref peekRef() const
@@ -475,11 +470,13 @@ namespace
                     std::memcpy(elements + (first * size),
                                 data.subspan(source + (first * size), items * size).data(),
                                 static_cast<std::size_t>(items * size));
+                // uncovered-begin(big-endian-host)
                 else
                     for (auto const index: std::views::iota(first, first + items))
                         writeStored(elements + (index * size),
                                     kind,
                                     fromLittleEndian(data.subspan(source + (index * size), size), kind));
+                // uncovered-end(big-endian-host)
             });
     }
 

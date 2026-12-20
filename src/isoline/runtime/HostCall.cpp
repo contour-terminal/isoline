@@ -244,7 +244,7 @@ std::expected<void, Abrupt> callTypedHost(Store& store,
     auto const scope = HostRootScope { store.hostRoots(), store.innermostRootScope() };
     return frame().and_then([&]() -> std::expected<void, Abrupt> {
         if (auto const safe = store.hostReturnSafepoint(); !safe)
-            return std::unexpected { Abrupt { safe.error() } };
+            return std::unexpected { Abrupt { safe.error() } }; // uncovered(typed-return-collection-stopped)
         return {};
     });
 }

@@ -571,7 +571,6 @@ interpreter/TailCallControl.cpp | tailCallHeaderWords | 2 | a throwing interface
 interpreter/ThreadedDispatch.cpp | publication | 3 | a throwing interface
 object/Payload.cpp | encodePayload | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 reference/Aggregates.cpp | Execution::pop | 1 | a throwing interface
-reference/Aggregates.cpp | Execution::peekI32 | 1 | a throwing interface
 reference/Aggregates.cpp | Execution::peekRef | 1 | a throwing interface
 reference/Aggregates.cpp | Execution::take | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 reference/Aggregates.cpp | executeAggregate | 1 | calls a function that may throw

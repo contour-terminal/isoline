@@ -127,7 +127,7 @@ void MemoryStretches::collectionEntries(Function const& function,
                     met = met == UnreachedStretch || met == arriving ? arriving : merged;
             }
             if (changes[index] > function.blockCount())
-                met = merged;
+                met = merged; // uncovered(rounds-backstop)
             if (met != _entries[index])
             {
                 ++changes[index];

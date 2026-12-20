@@ -3817,10 +3817,10 @@ namespace
         };
         switch (instruction.opcode)
         {
-            case Opcode::StructNew: {
-                auto const fields = static_cast<uint32_t>(structOf(instruction.a).fields.size());
-                return allocate(Operation::AllocateStruct, fields, std::array { uint64_t { instruction.a } });
-            }
+            case Opcode::StructNew:
+                return allocate(Operation::AllocateStruct,
+                                static_cast<uint32_t>(structOf(instruction.a).fields.size()),
+                                std::array { uint64_t { instruction.a } });
             case Opcode::StructNewDefault:
                 return allocate(Operation::AllocateStruct, 0, std::array { uint64_t { instruction.a } });
             case Opcode::ArrayNew:
@@ -3944,10 +3944,10 @@ namespace
                                            std::array { immediateOf(extension) }));
                 return {};
             }
-            default: break;
+            default: break; // uncovered(gc-opcode-without-case)
         }
         core::unreachable(); // uncovered(gc-opcode-without-case): every GC row has its case above
-    }
+    } // uncovered(gc-opcode-without-case)
 } // namespace
 
 void ReservationCeiling::check(PoolEntries pools) const noexcept

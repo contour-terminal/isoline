@@ -119,8 +119,8 @@ namespace
         }
 
         /// Polls at @p site through the gate: the store's own order, observer included. Settled, it polls the
-        /// store's budget; still lent (Settles::WhenObserved on an unobserved store), it counts down the lent
-        /// countdown, as generated code's own polls do.
+        /// store's budget; still lent (Settles::WhenObservedOrSuspends on an unobserved store whose waits
+        /// block), it counts down the lent countdown, as generated code's own polls do.
         [[nodiscard]] std::expected<void, runtime::Trap> poll(runtime::PollSite site) const noexcept
         {
             ISOLINE_PRECONDITION(_declared != Settles::No);
@@ -208,9 +208,9 @@ namespace
         }
 
       private:
-        /// Whether a stub whose row says @p declared settles on @p gate's store: Settles::WhenObserved
-        /// resolved to Yes on an observed store and to No on any other; WhenObservedOrSuspends to Yes on a
-        /// store whose waits suspend fibers too.
+        /// Whether a stub whose row says @p declared settles on @p gate's store:
+        /// Settles::WhenObservedOrSuspends resolved to Yes on an observed store and on one whose waits
+        /// suspend fibers, and to No on any other.
         [[nodiscard]] static Settles settlesOn(Settles declared,
                                                runtime::PollGate const& gate,
                                                runtime::Store const& store) noexcept
@@ -219,13 +219,10 @@ namespace
             {
                 case Settles::No:
                 case Settles::Yes: return declared;
-                case Settles::WhenObserved: return gate.isObserved() ? Settles::Yes : Settles::No;
-                case Settles::WhenObservedOrSuspends:
-                    return gate.isObserved() || store.waitPolicy() == runtime::WaitPolicy::Suspend
-                               ? Settles::Yes
-                               : Settles::No;
+                case Settles::WhenObservedOrSuspends: break;
             }
-            std::unreachable();
+            return gate.isObserved() || store.waitPolicy() == runtime::WaitPolicy::Suspend ? Settles::Yes
+                                                                                           : Settles::No;
         }
 
         /// Whether a stub whose row says @p declared may switch @p store's stack: StackSwitch::WhenSuspends
@@ -992,9 +989,9 @@ namespace
         if (!effective)
             return call.finish(std::unexpected { effective.error() });
         // D7 step 2: the AtomicWait poll, a wait's only one, stays on every wait. Its row settles only on an
-        // observed store (Settles::WhenObserved): the poll is all a wait charges, and on an unobserved store
-        // it counts down the lent countdown as generated code's polls do, so the settle and the lend are
-        // dropped.
+        // observed store or one whose waits suspend (Settles::WhenObservedOrSuspends): the poll is all a wait
+        // charges, and on any other store it counts down the lent countdown as generated code's polls do, so
+        // the settle and the lend are dropped.
         if (auto const polled = call.poll(runtime::PollSite::AtomicWait); !polled)
             return call.finish(std::unexpected { polled.error() });
         // The wait's checks trap on an unshared memory before this, so it has a shared one.
@@ -1213,28 +1210,29 @@ namespace
         auto const element = [&type] {
             return binary::unpackedType(std::get<binary::ArrayType>(type.composite).element.storage);
         };
+        auto const fields = [&type] {
+            auto operands = std::vector<binary::ValueType> {};
+            for (auto const& field: std::get<binary::StructType>(type.composite).fields)
+                operands.push_back(binary::unpackedType(field.storage));
+            return operands;
+        };
+        // array.new_data and array.copy take stubs of their own, without an operand stack
+        // (newDataArrayStub(), copyArrayStub()).
         switch (opcode)
         {
-            case Opcode::StructNew: {
-                auto operands = std::vector<binary::ValueType> {};
-                for (auto const& field: std::get<binary::StructType>(type.composite).fields)
-                    operands.push_back(binary::unpackedType(field.storage));
-                return operands;
-            }
+            case Opcode::StructNew: return fields();
             case Opcode::StructNewDefault: return {};
             case Opcode::ArrayNew: return { element(), binary::I32 };
             case Opcode::ArrayNewDefault: return { binary::I32 };
             case Opcode::ArrayNewFixed: return std::vector<binary::ValueType>(b, element());
-            case Opcode::ArrayNewData:
             case Opcode::ArrayNewElem: return { binary::I32, binary::I32 };
             case Opcode::ArrayFill: return { reference, binary::I32, element(), binary::I32 };
-            case Opcode::ArrayCopy: return { reference, binary::I32, reference, binary::I32, binary::I32 };
             case Opcode::ArrayInitData:
             case Opcode::ArrayInitElem: return { reference, binary::I32, binary::I32, binary::I32 };
-            default: break;
+            default: break; // uncovered(stub-of-another-opcode)
         }
         ISOLINE_INVARIANT(false); // uncovered(stub-of-another-opcode): translation calls these two alone
-        return {};
+        return {};                // uncovered(stub-of-another-opcode)
     }
 
     /// Executes the GC instruction @p opcode of immediates @p a and @p b as the reference interpreter does,
