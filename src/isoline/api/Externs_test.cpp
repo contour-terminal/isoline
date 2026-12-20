@@ -26,6 +26,7 @@
 #include <isoline/api/Imports.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/api/Store.hpp>
+#include <isoline/api/TypedCall.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/api/testing/EngineRows.hpp>
 #include <isoline/api/testing/RuntimeAccess.hpp>
@@ -505,6 +506,10 @@ TEST_CASE("Externs.instanceAfterStoreDeleteIsAnError", "[api]")
     CHECK(errorOf(instance.memoryRange(memory, 0, 1)) == MemoryAccessError::StoreDeleted);
     CHECK(errorOf(instance.memorySize(memory)) == MemoryAccessError::StoreDeleted);
     CHECK(errorOf(instance.exportAt(0)) == ExportAccessError::StoreDeleted);
+    // Nor is a typed call made of it: the store is asked for before the export, whatever the signature.
+    auto const typed = instance.typed<int32_t()>("f");
+    REQUIRE_FALSE(typed.has_value());
+    CHECK(typed.error().failure == isoline::api::TypedCallFailure::StoreDeleted);
     // A deleted store names no export.
     CHECK_FALSE(instance.function("f").has_value());
     CHECK_FALSE(instance.memory("m").has_value());

@@ -1,16 +1,31 @@
-# The command-line tool: `aot` and `run`
+# The command-line tool
 
-`isoline` is a thin client of the library; the README has a tour of every verb, this page is the reference
-for the two that use the compiled engine and its [cache](cache.md): `aot` compiles a module to an object, and
-`run` runs a module or an object, keeping what it compiles.
+`isoline` is a thin client of the library. This page is the reference of its verbs: `compile` and `disassemble`
+convert between WebAssembly text and binary, `aot` compiles a module to an object, and `run` runs a module or an
+object. `aot` and `run` use the compiled engine, and `run` keeps what it compiles in the [cache](cache.md). The
+build makes the tool at `out/<preset>/src/isoline/cli/isoline`.
 
 ```sh
+isoline compile app.wat -o app.wasm       # text to a binary
+isoline disassemble app.wasm -o app.wat   # a binary to text
 isoline aot app.wasm -o app.isoline       # compile once, to an object sealed under the per-user key
 isoline run app.isoline                   # load that code: no compile; runs _start
 isoline run app.wasm                      # compile and cache the first time, load from the cache after
 isoline run app.wasm --invoke add 2 3     # call an export with arguments, print its results
 isoline run app.wasm --no-cache           # neither read nor write the cache
 ```
+
+## `compile` and `disassemble`
+
+`compile` decodes and validates what it compiles; `disassemble` writes any module that decodes, valid or not.
+Both take components too: `compile` reads component text and validates the component under the WASI 0.3 features,
+and `disassemble` writes a component's text, its core modules nested.
+
+The inputs are bounded by the text format's published limits (`text::TextLimits`, see
+[docs/conformance.md](conformance.md#text-format-limits)): `compile` reads at most 1 GiB of text, nested at most
+10 000 lists deep, and refuses a module whose binary would pass 64 MiB; `disassemble` reads at most 64 MiB of
+binary and writes at most 1 GiB of text, so that what it writes reads back. Past a limit the run is refused,
+having held about the limit, never the whole input.
 
 ## `aot <input> -o <output> [options]`
 
@@ -34,10 +49,22 @@ created on first use, only once a module has compiled.
 ## `run <input> [options] [-- arguments]`
 
 Runs a module (`.wasm` or `.wat`) or an object (`.isoline`), calling `_start` (taking and returning nothing)
-unless `--invoke <export>` names another; the arguments after the export are its parameters, written as the
-text format writes constants. The options `--engine`, `--bounds`, `--mode`, `--cpu-features` and `--features`
-are `aot`'s, with `--engine`'s default the compiled engine where the host has a code generator and the
-interpreter elsewhere.
+unless `--invoke <export>` names another. The options `--engine`, `--bounds`, `--mode`, `--cpu-features` and
+`--features` are `aot`'s, with `--engine`'s default the compiled engine where the host has a code generator and
+the interpreter elsewhere. `reference` is the specification's semantics, and the slowest.
+
+The arguments after the export's name are its parameters, written as the text format writes constants: integers
+in decimal or `0x` hexadecimal, signed or unsigned within their type's range (`-1` and `4294967295` are the same
+i32), floats in decimal or hexadecimal, `inf`, `nan` and `nan:0x…`; a `v128` or reference parameter cannot be
+given. An argument that starts with `-` follows a `--`: `isoline run app.wasm --invoke f -- -1`. The results
+print one per line: integers in signed decimal, floats in the shortest decimal that reads back (`nan:0x…` for a
+NaN of another payload than the canonical one), a `v128` as `i32x4 a b c d`, a reference as `ref.null`,
+`ref.func`, `ref.extern` or `ref.exn`. A trap ends the run with `app.wasm: trap: <message>` and its own exit
+status.
+
+The store is fitted to the thread that runs it: where the thread's stack holds fewer nested calls between the
+guest and the host than the store's default limit (a debug build on Windows' 1 MiB main thread), the store takes
+the lower limit rather than being refused.
 
 - **A module** on the compiled engine goes through the cache: the key is the module's hash, the engine's
   identity, this build and the key's holder, so a changed module, option, CPU feature a lowering reads, or build misses and
@@ -61,6 +88,30 @@ interpreter elsewhere.
   MiB; at least 1). A cache that cannot be opened or written costs one `warning:` line, never the run. That
   includes a cache directory that is, or contains, the key directory (also by a link or a `..`): it is
   refused, and the run goes on uncached.
+
+## Inputs, outputs and diagnostics
+
+`-` names standard input as the input and standard output as the output; `compile` refuses to write a binary to a
+terminal, and both verbs refuse an output that names their input. Options may come before or after the input.
+`--features wasm3` accepts WebAssembly 3.0 alone; the default, `--features all`, also accepts every proposal
+Isoline implements.
+
+Diagnostics go to standard error, one line each, as `app.wat:3:7: error: …` for text, `app.wasm: error at offset
+0x1f: …` for a binary, and `app.wat: error: function 0, instruction 2: …` for a module that does not validate.
+
+An option's name is an option even without its dashes (`o`, `output`, `features`), so an input of that name
+follows `--`: `isoline compile -o out.wasm -- output`. A `--` ends the options, so nothing but `run`'s arguments
+may follow the input after it. On Windows the tool takes its command line in UTF-16 and reads it as UTF-8, so a
+path of any characters can be named, whatever the ANSI code page.
+
+The output is written atomically: to a new file beside it, which replaces it only once it is whole and on the
+disk, so a run that fails leaves an existing output as it was. The new file keeps the mode of the file it
+replaces. A device such as `/dev/null` is written in place. A symbolic link is replaced itself, by a file of the
+mode of the file it named, which is left untouched.
+
+An input is opened as you named it, every symbolic link on its path followed, and read only when what it opens is
+a regular file, decided on the opened file itself: a directory, a FIFO or a device named as the input is refused
+at once. Standard input, `-`, may be a pipe.
 
 ## Where the key and the cache live
 

@@ -29,6 +29,7 @@
 #include <isoline/interpreter/DispatchAvailability.hpp>
 #include <isoline/interpreter/SlotCodec.hpp>
 #include <isoline/meta/Check.hpp>
+#include <isoline/runtime/AtomicExecution.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/HostCall.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -777,8 +778,12 @@ class Invocation final: public garbagecollection::IRootSource
         _newestSite = NewestFrameSite { .at = NewestFrameAt::Site,
                                         .offset = static_cast<std::size_t>(state.pc - _context.code) };
         _context.gate.commit(state.stepsLeft);
-        auto const outcome = _context.store.atomicWait(
-            *request.memory, request.address, request.expected, request.timeoutNanoseconds);
+        // Masked here, as late as it can be: the mask then feeds the wait's address in a register, which
+        // check-spectre-select follows, as a plain access's does (runtime::maskedAtomicAddress()).
+        auto const address = runtime::maskedAtomicAddress(
+            request.effective, request.checkedLength, request.expected.widthBytes);
+        auto const outcome =
+            _context.store.atomicWait(*request.memory, address, request.expected, request.timeoutNanoseconds);
         state.stepsLeft = _context.gate.reload();
         // Another fiber of the store may have allocated or collected meanwhile.
         reloadHeap(_context);

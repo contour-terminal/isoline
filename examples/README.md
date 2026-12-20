@@ -69,7 +69,7 @@ fib(50) = 12586269025
 
 ### Build against an installed Isoline
 
-Install core-cpp and Isoline into one prefix as the top-level [README](../README.md#building) shows, then
+Install core-cpp and Isoline into one prefix as [docs/building.md](../docs/building.md#installing) shows, then
 build the examples with the same compiler (and standard library) Isoline was built with:
 
 ```sh
