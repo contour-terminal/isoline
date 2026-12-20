@@ -290,6 +290,8 @@ enum class EmitterKind : uint8_t
     TestCast,        ///< testCast: a kind mask, or the supertype display of the header's TypeId (D11).
     /// allocateStruct and allocateArray: the operands to the host scratch, then the AllocateObject stub.
     AllocateObject,
+    /// reserveObject: the inline allocation's bump, its room, steps and interrupt tested without a branch.
+    ReserveObject,
     BulkArray,   ///< bulkArray: the operands to the host scratch, then the BulkArray stub.
     RefEq,       ///< ref.eq: both words compared but for their views' bytes.
     RefI31,      ///< ref.i31: the low 31 bits shifted into the address, the I31 kind beside them.

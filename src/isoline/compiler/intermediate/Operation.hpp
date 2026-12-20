@@ -19,6 +19,7 @@
 
 #include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/Types.hpp>
+#include <isoline/runtime/GcHeapView.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Trap.hpp>
 
@@ -564,10 +565,13 @@ enum class ImmediateField : uint8_t
     /// What a bulkArray reads from: array.copy's source array type index, array.init_data's data segment or
     /// array.init_elem's element segment; 0 for array.fill.
     Source,
+    /// The bytes an object takes in the GC heap (D3): what reserveObject reserves, at most
+    /// runtime::InlineAllocationWindowBytes.
+    Bytes,
 };
 
 /// The last ImmediateField enumerator, for checking ImmediateFieldTable's size.
-inline constexpr auto LastImmediateField = ImmediateField::Source;
+inline constexpr auto LastImmediateField = ImmediateField::Bytes;
 
 /// One immediate field: its name in the Printer's text, and the values it may hold.
 struct ImmediateFieldRow
@@ -748,6 +752,10 @@ inline constexpr auto ImmediateFieldTable = std::to_array<ImmediateFieldRow>({
       .name = "source",
       .values = ImmediateValues::UpTo,
       .maximum = detail::IndexMaximum },
+    { .field = ImmediateField::Bytes,
+      .name = "bytes",
+      .values = ImmediateValues::UpTo,
+      .maximum = runtime::InlineAllocationWindowBytes },
 });
 
 /// The immediate layouts of Operations.def's ImmediateSchema column: the rows of ImmediateSchemaTable.
@@ -815,10 +823,12 @@ enum class ImmediateSchema : uint8_t
     Cast,      ///< {cast_heap, type_index, nullable}: testCast.
     BulkArray, ///< {bulk, type_index, source}: bulkArray.
     Extension, ///< {extension}: i31.get.
+    /// {type_index, bytes}: reserveObject, of an object of the type that takes the bytes (P20b).
+    Reservation,
 };
 
 /// The last ImmediateSchema enumerator, for checking ImmediateSchemaTable's size.
-inline constexpr auto LastImmediateSchema = ImmediateSchema::Extension;
+inline constexpr auto LastImmediateSchema = ImmediateSchema::Reservation;
 
 /// Which type a memory access's `size` immediate is checked against: an access is at most as wide as its
 /// type, a float access is as wide as its type, and only a narrower load extends with a sign.
@@ -915,6 +925,7 @@ namespace detail
     inline constexpr auto CastFields = std::to_array({ CastHeap, TypeIndex, Nullable });
     inline constexpr auto BulkArrayFields = std::to_array({ BulkArray, TypeIndex, Source });
     inline constexpr auto ExtensionFields = std::to_array({ Extension });
+    inline constexpr auto ReservationFields = std::to_array({ TypeIndex, Bytes });
 } // namespace detail
 
 /// Every immediate layout, in ImmediateSchema order.
@@ -1026,6 +1037,7 @@ inline constexpr auto ImmediateSchemaTable = std::to_array<ImmediateSchemaRow>({
     { .schema = ImmediateSchema::Cast, .fixed = detail::CastFields, .repeated = detail::NoFields },
     { .schema = ImmediateSchema::BulkArray, .fixed = detail::BulkArrayFields, .repeated = detail::NoFields },
     { .schema = ImmediateSchema::Extension, .fixed = detail::ExtensionFields, .repeated = detail::NoFields },
+    { .schema = ImmediateSchema::Reservation, .fixed = detail::ReservationFields, .repeated = detail::NoFields },
 });
 
 /// Every operation of the intermediate representation, generated from Operations.def. Two bytes: P5b's

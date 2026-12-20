@@ -37,6 +37,7 @@
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
+#include <isoline/compiler/GcSelection.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/Interruption.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
@@ -2050,6 +2051,16 @@ struct DefinedCast
 /// @param cast The cast.
 /// @return 1 or 0, an I32.
 [[nodiscard]] machine::VirtualRegister testDefinedCast(Writer const& writer, DefinedCast const& cast);
+
+/// reserveObject (P20b): the inline fast path of an allocation of @p reservation's bytes, without a branch.
+/// Where the view's bump pointer plus the bytes stays within its limit, the step countdown the execution
+/// state holds is at least the allocation's steps, and the interrupt flag is clear, it stores the bump
+/// pointer advanced and the countdown less the steps (cmov of the old values elsewhere, so that both are
+/// stored either way) and is the new object's Ref word; elsewhere a null's word, 0.
+/// @param writer Where the instructions go.
+/// @param reservation The object's bytes, steps and word bits.
+/// @return The Ref word, or 0.
+[[nodiscard]] machine::VirtualRegister reserveObject(Writer const& writer, ObjectReservation const& reservation);
 
 /// ref.eq: 1 where both words are equal but for their views' bytes (D2), else 0.
 [[nodiscard]] machine::VirtualRegister referencesEqual(Writer const& writer,

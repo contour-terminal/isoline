@@ -694,6 +694,7 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::CheckArrayIndex:
         case EmitterKind::TestCast:
         case EmitterKind::AllocateObject:
+        case EmitterKind::ReserveObject:
         case EmitterKind::BulkArray:
         case EmitterKind::RefEq:
         case EmitterKind::RefI31:

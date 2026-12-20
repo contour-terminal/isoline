@@ -364,7 +364,7 @@ Store::Store(StoreLimits limits, StoreServices services):
     Require(policyMatchesParkTarget(_waitPolicy, *_waitEnvironment));
     _threadContext._use = ExecutionContext::Use::Current;
     _threadContext._nestingLimit = nestingLimitOf(_limits, _threadContext);
-    publishHeapView();
+    publishHeapView(HeapRegion::Moved);
 }
 
 std::expected<WaitOutcome, Trap> Store::atomicWait(SharedLinearMemory const& memory,
@@ -477,7 +477,8 @@ std::expected<TypeId, LimitExceeded> Store::internRecursionGroup(std::span<binar
     for (auto const& layout: entry->second.layouts)
         _layouts.push_back(layout ? &*layout : nullptr);
     _typeUnits += units;
-    publishHeapView();
+    adoptInlineAllocations();
+    publishHeapView(HeapRegion::Kept);
     return next;
 }
 
@@ -1101,15 +1102,17 @@ std::expected<void, Trap> Store::collectWith(garbagecollection::CollectionCause 
 {
     requireUnobserved();
     Require(!_collector->isPaused());
+    adoptInlineAllocations();
     auto collection = Collection { *this, pending, pendingBytes };
     // A collection starts with no exception reached; a resumed one keeps what its earlier slices reached.
     _exceptionMarks.assign(_exceptions.size(), 0);
     auto const collected = _collector->collect(cause, collection.context());
-    publishHeapView();
     if (collected)
         recordCompletedCollection(cause);
     else if (_collector->isPaused())
         _pausedCause = cause;
+    // After the trigger learned of it: the limit reads what the trigger has left.
+    publishHeapView(HeapRegion::Moved);
     return collection.outcome(collected);
 }
 
@@ -1126,9 +1129,9 @@ std::expected<void, Trap> Store::completePausedCollection(garbagecollection::Pol
     requireUnobserved();
     auto collection = Collection { *this, {}, 0 };
     auto const resumed = _collector->resumeCollection(collection.context(), mode);
-    publishHeapView();
     if (resumed)
         recordCompletedCollection(_pausedCause);
+    publishHeapView(HeapRegion::Moved);
     return collection.outcome(resumed);
 }
 
@@ -1171,25 +1174,62 @@ namespace
     }
 } // namespace
 
-void Store::publishHeapView() noexcept
+void Store::publishHeapView(HeapRegion region) noexcept
 {
     auto const start = _heap.activeHalfStart();
+    auto const bump = uint64_t { _heap.bumpOffset() };
     _gcHeapView.base = _heap.bound() == 0 ? nullptr : _heap.base() - std::ptrdiff_t { start };
     _gcHeapView.activeHalfStart = start;
     _gcHeapView.bound = _heap.bound();
-    _gcHeapView.bump = _heap.bumpOffset();
-    // Generated code allocates through the runtime alone (AllocateStruct, AllocateArray) until it bumps
-    // inline: no room of its own.
-    _gcHeapView.limit = _gcHeapView.bump;
+    _gcHeapView.bump = bump;
     _gcHeapView.displays = _displayEntries.data();
+    // Past the bump pointer only what this publish zeroed, or an earlier one of the same region did, is known
+    // zero: the store's own allocations write their bytes below the bump pointer they leave.
+    if (region == HeapRegion::Moved || _zeroedEnd < bump)
+        _zeroedEnd = bump;
+    // Generated code allocates inline only where the runtime's allocation would neither collect nor poll
+    // anything but its own charge (D5): never under a collector that collects at every safepoint, nor while
+    // a collection is in progress, and never past the bytes the trigger has left.
+    auto limit = bump;
+    if (_heap.phase() == garbagecollection::HeapPhase::Allocating && !_collector->isPaused()
+        && _collector->traits().schedule == garbagecollection::CollectionSchedule::Trigger)
+    {
+        auto const room = std::min({ uint64_t { start } + _heap.bound() - bump,
+                                     _trigger.bytesUntilDue(),
+                                     InlineAllocationWindowBytes });
+        limit = bump + (room & ~uint64_t { garbagecollection::ObjectAlignment - 1 });
+    }
+    if (limit > _zeroedEnd)
+    {
+        std::memset(_heap.base() + (_zeroedEnd - start), 0, static_cast<std::size_t>(limit - _zeroedEnd));
+        _zeroedEnd = limit;
+    }
+    _gcHeapView.limit = limit;
+}
+
+void Store::adoptInlineAllocations() noexcept
+{
+    auto const bump = _gcHeapView.bump;
+    auto const heapBump = uint64_t { _heap.bumpOffset() };
+    if (bump == heapBump)
+        return;
+    // Generated code advances the bump pointer up to the limit, never past it, nor back.
+    ISOLINE_INVARIANT(bump > heapBump && bump <= _gcHeapView.limit);
+    _heap.adoptBump(static_cast<garbagecollection::HeapOffset>(bump));
+    _trigger.recordAllocation(bump - heapBump);
+    _inlineAllocatedBytes += bump - heapBump;
 }
 
 std::optional<garbagecollection::HeapOffset> Store::bumpOrGrow(uint64_t bytes)
 {
+    auto region = HeapRegion::Kept;
     auto offset = _heap.tryBump(bytes);
     if (!offset && _heap.grow(bytes))
+    {
+        region = HeapRegion::Moved;
         offset = _heap.tryBump(bytes);
-    publishHeapView();
+    }
+    publishHeapView(region);
     return offset;
 }
 
@@ -1198,6 +1238,7 @@ std::expected<garbagecollection::HeapOffset, Trap> Store::reserveObject(uint64_t
 {
     requireUnobserved();
     Require(!isCollectionPaused());
+    adoptInlineAllocations();
     // The pending values are rooted as a span of their own (RootCategory::Pending): a view over a registered
     // source's cells would be reported twice, its object forwarded once and the other report's view left
     // stale (D18).

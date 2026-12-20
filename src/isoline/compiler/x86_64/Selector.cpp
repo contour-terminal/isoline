@@ -2831,6 +2831,12 @@ namespace
                     RuntimeStub::AllocateObject, std::to_underlying(source.opcode), typeIndex, b, index);
             }
                 return;
+            case EmitterKind::ReserveObject: {
+                auto const typeIndex = static_cast<uint32_t>(immediates[0]);
+                define(index,
+                       reserveObject(_writer, reservationOf(_context.module.module(), typeIndex, immediates[1])));
+            }
+                return;
             case EmitterKind::BulkArray: {
                 auto const& bulk = BulkArrayOpcodeTable[immediates[0]];
                 Require(std::to_underlying(bulk.kind) == immediates[0]);

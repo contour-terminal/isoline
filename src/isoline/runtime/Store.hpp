@@ -909,6 +909,10 @@ class Store
     /// every intern.
     [[nodiscard]] std::span<DisplayEntry const> displayEntries() const noexcept { return _displayEntries; }
 
+    /// The bytes generated code allocated inline, past the runtime (GcHeapView::limit), as the store adopted
+    /// them: a statistic, counted toward the collection trigger as every other allocation's bytes are.
+    [[nodiscard]] uint64_t inlineAllocatedBytes() const noexcept { return _inlineAllocatedBytes; }
+
     /// The first byte of the object at @p object, its header: what an engine reads and writes its fields and
     /// elements through, at its layout's offsets (objectLayouts()). Valid until the next safepoint (an
     /// allocation, a call, a throw), which may move the object.
@@ -1520,8 +1524,25 @@ class Store
     [[nodiscard]] std::expected<garbagecollection::HeapOffset, Trap> reserveObject(uint64_t bytes,
                                                                                    std::span<Value> pending);
 
-    /// Writes the heap's and the displays' state into _gcHeapView, after anything that changed either.
-    void publishHeapView() noexcept;
+    /// Whether a change of the heap left its active region where it was (a bump, an intern) or moved it (a
+    /// growth, a collection): what publishHeapView() keeps of the zeroed window past the bump pointer.
+    enum class HeapRegion : uint8_t
+    {
+        Kept,  ///< The region and every byte past the bump pointer as they were.
+        Moved, ///< A new region, or a new half: nothing past the bump pointer is known zero.
+    };
+
+    /// Writes the heap's and the displays' state into _gcHeapView, after anything that changed either: its
+    /// limit the most inline allocation may reach (GcHeapView::limit), the bytes up to it zeroed first; the
+    /// bump pointer where the heap may not allocate inline (a stress collector's, a collection in progress).
+    /// @param region Whether the heap's active region moved since the last publish.
+    void publishHeapView(HeapRegion region) noexcept;
+
+    /// Adopts the allocations generated code made inline since the last publish (GcHeapView::bump past the
+    /// heap's bump pointer): the heap's bump pointer taken there, the bytes counted toward the trigger (D5).
+    /// PollGate::settle() runs it whenever generated code settles its budget, before anything may read the
+    /// heap; the store's own allocations and collections run it first too.
+    void adoptInlineAllocations() noexcept;
 
     /// Tries to place @p bytes in the active half, growing it once.
     /// @param bytes The object's size.
@@ -1643,6 +1664,9 @@ class Store
     /// Each display as generated code reads it, by TypeId (displayEntries()): its ancestors are _displays'.
     std::vector<DisplayEntry> _displayEntries;
     GcHeapView _gcHeapView {}; ///< What generated code reads the heap through (gcHeapView()).
+    /// The offset up to which the active half past its bump pointer is zero (publishHeapView()).
+    uint64_t _zeroedEnd = 0;
+    uint64_t _inlineAllocatedBytes = 0; ///< inlineAllocatedBytes().
 };
 
 /// A store's types as subtyping reads them (validate::ITypeContext), every concrete type index a TypeId:

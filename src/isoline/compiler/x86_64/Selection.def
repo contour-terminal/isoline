@@ -345,6 +345,7 @@ ISOLINE_SELECTION(CaughtValue,        CaughtValue,       Any,                   
 ISOLINE_SELECTION(HeapBase,          HeapBase,          Any,               Baseline, 4,  special(HeapBase))
 ISOLINE_SELECTION(AllocateStruct,    AllocateStruct,    Any,               Baseline, 12, special(AllocateObject))
 ISOLINE_SELECTION(AllocateArray,     AllocateArray,     Any,               Baseline, 12, special(AllocateObject))
+ISOLINE_SELECTION(ReserveObject,     ReserveObject,     Any,               Baseline, 24, special(ReserveObject))
 ISOLINE_SELECTION(LoadField,         LoadField,         Any,               Baseline, 8,  special(LoadField))
 ISOLINE_SELECTION(StoreField,        StoreField,        Any,               Baseline, 8,  special(StoreField))
 ISOLINE_SELECTION(WriteBarrier,      WriteBarrier,      Any,               Baseline, 0,  nothing())

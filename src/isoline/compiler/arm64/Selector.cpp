@@ -2116,6 +2116,7 @@ namespace
                 case EmitterKind::CheckArrayIndex:
                 case EmitterKind::TestCast:
                 case EmitterKind::AllocateObject:
+                case EmitterKind::ReserveObject:
                 case EmitterKind::BulkArray:
                 case EmitterKind::RefEq:
                 case EmitterKind::RefI31:
@@ -4410,6 +4411,7 @@ namespace
             case EmitterKind::CheckArrayIndex:
             case EmitterKind::TestCast:
             case EmitterKind::AllocateObject:
+            case EmitterKind::ReserveObject:
             case EmitterKind::BulkArray:
             case EmitterKind::RefEq:
             case EmitterKind::RefI31:
@@ -4598,6 +4600,12 @@ namespace
                                                                                  : immediates[2];
                 emitStubbedAggregate(
                     RuntimeStub::AllocateObject, std::to_underlying(source.opcode), typeIndex, b, index);
+            }
+                return;
+            case EmitterKind::ReserveObject: {
+                auto const typeIndex = static_cast<uint32_t>(immediates[0]);
+                define(index,
+                       reserveObject(_writer, reservationOf(_context.module.module(), typeIndex, immediates[1])));
             }
                 return;
             case EmitterKind::BulkArray: {

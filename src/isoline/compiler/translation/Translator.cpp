@@ -242,6 +242,14 @@ namespace
     /// part, of which the longest (a trapping truncation's checks) takes some 40.
     constexpr auto FixedEmission = uint64_t { 1'024 };
 
+    /// The largest object an allocation's inline fast path takes (Translation::inlineBytesOf()): a larger one
+    /// takes the runtime alone, so that no fast path stores more than a few dozen fields twice over.
+    constexpr auto InlineObjectBytes = uint64_t { 512 };
+
+    /// The pool entries an allocation's inline fast path takes beyond a store of each operand: reserveObject
+    /// and its test, the branch around it, the heap's base, the header's stores, and both jumps to the join.
+    constexpr auto InlineAllocationValues = uint64_t { 32 };
+
     /// The operand pool entries a loop's edge block emits before its jump: the interrupt flag's address, its
     /// poll's two operands (the countdown and that address) and the countdown it returns (emitPoll()).
     constexpr auto LoopEdgePoll = uint64_t { 4 };
@@ -575,6 +583,19 @@ namespace
         [[nodiscard]] Outcome allocate(Operation operation,
                                        uint32_t operands,
                                        std::span<uint64_t const> immediates);
+        /// The bytes the object of allocation @p operation of @p immediates takes, @p operands its values,
+        /// where its inline fast path may take it (reserveObject): a struct.new, struct.new_default or
+        /// array.new_fixed of at most InlineObjectBytes; none for any other.
+        [[nodiscard]] std::optional<uint64_t> inlineBytesOf(Operation operation,
+                                                            uint32_t operands,
+                                                            std::span<uint64_t const> immediates) const;
+        /// The header and the fields of the object @p reserved, which reserveObject placed in a window of
+        /// zeroes: its TypeId, an array's length, and every field or element the operands give or whose
+        /// default is no zero (a null's word).
+        void initializeInline(ValueId reserved,
+                              Operation operation,
+                              uint32_t operands,
+                              std::span<uint64_t const> immediates);
         /// struct.get (_s, _u) and array.get (_s, _u) of @p field through @p address, @p extension for a
         /// packed one.
         void loadField(ValueId address,
@@ -3331,6 +3352,77 @@ namespace
         proveNonNull(reference);
     }
 
+    std::optional<uint64_t> Translation::inlineBytesOf(Operation operation,
+                                                       uint32_t operands,
+                                                       std::span<uint64_t const> immediates) const
+    {
+        auto const& composite = _module.types[immediates[0]].composite;
+        auto bytes = uint64_t { 0 };
+        if (operation == Operation::AllocateStruct)
+            bytes = garbagecollection::layoutOf(composite).fixedBytes;
+        else if (immediates[1] == immediateOf(intermediate::ArraySource::Fixed))
+            bytes = garbagecollection::arrayBytes(garbagecollection::layoutOf(composite), operands);
+        else
+            return std::nullopt; // an array of a length the guest computes, or of a segment's
+        if (bytes > InlineObjectBytes)
+            return std::nullopt;
+        return bytes;
+    }
+
+    void Translation::initializeInline(ValueId reserved,
+                                       Operation operation,
+                                       uint32_t operands,
+                                       std::span<uint64_t const> immediates)
+    {
+        auto const type = static_cast<uint32_t>(immediates[0]);
+        auto const base = heapBase();
+        auto const word = [&](uint64_t offset, ValueId value) {
+            emitEffect(Operation::StoreField,
+                       std::array { base, reserved, value },
+                       std::array { offset, uint64_t { sizeof(uint32_t) } });
+        };
+        word(garbagecollection::ObjectTypeIdOffset,
+             emitValue(Operation::TypeId, Type::I32, {}, std::array { uint64_t { type } }));
+        auto const values = top(operands);
+        if (operation == Operation::AllocateArray)
+        {
+            word(garbagecollection::ArrayLengthOffset, constant(Type::I32, operands));
+            auto const& element = std::get<binary::ArrayType>(_module.types[type].composite).element;
+            for (auto const [index, value]: core::views::enumerate(values))
+            {
+                auto const access = fieldAccessOf(
+                    element.storage,
+                    garbagecollection::ArrayHeaderBytes
+                        + (static_cast<uint64_t>(index) * garbagecollection::storageRowOf(
+                                                              garbagecollection::storageKindOf(element.storage))
+                                                              .bytes));
+                storeField(base, reserved, value, access);
+            }
+            return;
+        }
+        auto const& fields = std::get<binary::StructType>(_module.types[type].composite).fields;
+        auto end = garbagecollection::ObjectHeaderBytes;
+        for (auto const [index, field]: core::views::enumerate(fields))
+        {
+            auto const kind = garbagecollection::storageKindOf(field.storage);
+            auto const offset = garbagecollection::placeField(end, kind);
+            end = offset + garbagecollection::storageRowOf(kind).bytes;
+            auto const access = fieldAccessOf(field.storage, offset);
+            if (!values.empty())
+                storeField(base, reserved, values[static_cast<std::size_t>(index)], access);
+            else if (access.reference == FieldReference::Yes)
+            {
+                // struct.new_default: a numeric default is the window's zero, a null its bottom's word (D2).
+                auto const bottom =
+                    runtime::bottomOf(access.value.heap, runtime::SectionKinds { .types = _module.types }).kind;
+                storeField(base,
+                           reserved,
+                           emitValue(Operation::RefNull, Type::Ref, {}, std::array { immediateOf(bottom) }),
+                           access);
+            }
+        }
+    }
+
     Translation::Outcome Translation::allocate(Operation operation,
                                                uint32_t operands,
                                                std::span<uint64_t const> immediates)
@@ -3342,19 +3434,46 @@ namespace
         auto const site = collectRoots(operands);
         if (!site)
             return std::unexpected { site.error() };
-        // Its operands, its result, a root each and its immediates, the site's four among them.
-        if (auto reserved = reserve(uint64_t { operands } + 1 + _roots.size(), immediates.size() + 4);
+        // Its operands, its result, a root each and its immediates, the site's four among them; and its
+        // inline path's: a store of each operand, its header's, and the branch around it.
+        if (auto reserved = reserve((2 * uint64_t { operands }) + 1 + _roots.size() + InlineAllocationValues,
+                                    immediates.size() + 4 + (2 * uint64_t { operands }) + InlineAllocationValues);
             !reserved)
             return reserved;
-        auto const result = _builder.emitSafepoint(operation,
-                                                   std::array { Type::Ref },
-                                                   top(operands),
-                                                   immediates,
-                                                   SafepointSite { .opaqueCount = site->opaqueCount,
-                                                                   .labelDepth = site->labelDepth,
-                                                                   .handler = NoHandler },
-                                                   _roots,
-                                                   {})[0];
+        // The inline fast path (P20b): where the heap's view has room, reserveObject places the object and
+        // charges its steps, and its header and fields are written here; elsewhere the allocation's stub runs,
+        // the safepoint, as it would without one. Both join with the object's Ref.
+        auto join = std::optional<BlockId> {};
+        auto joined = ValueId {};
+        if (auto const bytes = inlineBytesOf(operation, operands, immediates))
+        {
+            auto const reserved =
+                emitValue(Operation::ReserveObject, Type::Ref, {}, std::array { immediates[0], *bytes });
+            auto const fast = createBlock();
+            auto const slow = createBlock(Hotness::Cold);
+            join = createBlock();
+            joined = _builder.addParameter(*join, Type::Ref);
+            _builder.branch(emitValue(Operation::RefIsNull, Type::I32, std::array { reserved }), slow, {}, fast, {});
+            switchTo(fast);
+            initializeInline(reserved, operation, operands, immediates);
+            _builder.jump(*join, std::array { reserved });
+            switchTo(slow);
+        }
+        auto result = _builder.emitSafepoint(operation,
+                                             std::array { Type::Ref },
+                                             top(operands),
+                                             immediates,
+                                             SafepointSite { .opaqueCount = site->opaqueCount,
+                                                             .labelDepth = site->labelDepth,
+                                                             .handler = NoHandler },
+                                             _roots,
+                                             {})[0];
+        if (join)
+        {
+            _builder.jump(*join, std::array { result });
+            switchTo(*join);
+            result = joined;
+        }
         _stack.resize(_stack.size() - operands);
         _stack.push_back(result);
         // The new object is a root at every later safepoint it is live past (D6): a reference to its type.

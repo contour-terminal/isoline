@@ -311,3 +311,112 @@ TEST_CASE("CompiledGc.movedRootReloadedAfterAllocation")
         CHECK((count == 1 || instance->store().completedCollections() != 0));
     }
 }
+
+namespace
+{
+
+/// A list of `$p` objects built in a loop of the argument's iterations, one struct.new each: the allocations
+/// stay inline but where the heap's window is used up (GcHeapView::limit). A struct of an i32 and a
+/// reference: 24 bytes (D3).
+constexpr auto ListModule = std::string_view { R"((module
+  (type $p (struct (field i32) (field (ref null $p))))
+  (func (param i32) (result i32)
+    (local $l (ref null $p))
+    (loop $again
+      (local.set $l (struct.new $p (local.get 0) (local.get $l)))
+      (br_if $again (local.tee 0 (i32.sub (local.get 0) (i32.const 1)))))
+    (i32.add (struct.get $p 0 (local.get $l))
+             (struct.get $p 0 (ref.as_non_null (struct.get $p 1 (local.get $l)))))))
+)" };
+
+/// The bytes one of ListModule's objects takes.
+constexpr auto ListObjectBytes = uint64_t { 24 };
+
+} // namespace
+
+TEST_CASE("CompiledGc.inlineAllocationsSkipTheStub")
+{
+    // Of 10^4 struct.new, all but those that meet a used-up window, or a heap that must grow first, are
+    // placed inline (reserveObject) without the AllocateObject stub: the store adopts their bytes when the
+    // call settles (Store::inlineAllocatedBytes()), and what the list holds is the reference's.
+    skipUnlessRunnable();
+    constexpr auto Count = uint32_t { 10'000 };
+    auto instance = gcInstance(ListModule);
+    auto const arguments = std::array<Value, 1> { I32 { Count } };
+    auto const expected = isoline::execution::testing::runReference(moduleOf(ListModule), 0, arguments);
+    CHECK(i32Of(instance->call(0, arguments)) == i32Of(expected.outcome));
+    auto const inlined = instance->store().inlineAllocatedBytes();
+    CHECK(inlined % ListObjectBytes == 0);
+    auto const stubCalls = Count - (inlined / ListObjectBytes);
+    INFO("allocations through the stub: " << stubCalls);
+    CHECK(stubCalls <= Count / 100);
+    // Every byte the store holds was allocated, inline or through the stub.
+    CHECK(instance->store().heap().usedBytes() == uint64_t { Count } * ListObjectBytes);
+}
+
+TEST_CASE("CompiledGc.inlineAllocationChargesAsTheReference")
+{
+    // An inline allocation charges the steps the runtime's poll at PollSite::Allocation charges, ⌈bytes /
+    // 64⌉ (D5): a run of mostly inline allocations takes the reference interpreter's steps exactly, and
+    // runs out of a step budget where it does.
+    skipUnlessRunnable();
+    auto const module = moduleOf(ListModule);
+    for (auto const count: { 1U, 100U, 5'000U })
+    {
+        INFO("count " << count);
+        auto instance = gcInstance(ListModule);
+        auto const arguments = std::array<Value, 1> { I32 { count } };
+        auto const expected = isoline::execution::testing::runReference(module, 0, arguments);
+        CHECK(i32Of(instance->call(0, arguments)) == i32Of(expected.outcome));
+        CHECK(instance->store().used(isoline::runtime::Limit::Steps) == expected.steps);
+    }
+    // A budget the loop exhausts halfway: the step limit is met at the same step, an inline allocation's
+    // charge among those before it.
+    auto const arguments = std::array<Value, 1> { I32 { 5'000 } };
+    auto const unlimited = isoline::execution::testing::runReference(module, 0, arguments);
+    auto limited = gcOptions();
+    auto reference = InstanceOptions {};
+    for (auto* options: { &limited, &reference })
+        options->limits.maxSteps = unlimited.steps / 2;
+    auto instance = gcInstance(ListModule, limited);
+    auto const expected = isoline::execution::testing::runReference(module, 0, arguments, reference);
+    CHECK(i32Of(expected.outcome) == std::unexpected { TrapCode::StepLimitExceeded });
+    CHECK(i32Of(instance->call(0, arguments)) == i32Of(expected.outcome));
+    CHECK(instance->store().used(isoline::runtime::Limit::Steps) == expected.steps);
+}
+
+TEST_CASE("CompiledGc.collectionMidLoopMatchesTheReference")
+{
+    // 10^5 allocations, short chains of them live at a time: the trigger comes due mid-loop (D5), the inline
+    // window stops short of it, and the allocation that meets it collects through the stub, moving the chain
+    // the loop holds. The sum of every value the loop read, and of the chain it walks after, is the
+    // reference's, as are the steps and the collections.
+    skipUnlessRunnable();
+    constexpr auto Wat = std::string_view { R"((module
+      (type $p (struct (field i32) (field (ref null $p))))
+      (func (param i32) (result i32)
+        (local $l (ref null $p))
+        (local $sum i32)
+        (loop $again
+          (local.set $l
+            (struct.new $p (local.get 0)
+              (if (result (ref null $p)) (i32.and (local.get 0) (i32.const 7))
+                (then (local.get $l))
+                (else (ref.null $p)))))
+          (local.set $sum (i32.add (local.get $sum) (struct.get $p 0 (local.get $l))))
+          (br_if $again (local.tee 0 (i32.sub (local.get 0) (i32.const 1)))))
+        (loop $walk
+          (local.set $sum (i32.add (local.get $sum) (struct.get $p 0 (local.get $l))))
+          (local.set $l (struct.get $p 1 (local.get $l)))
+          (br_if $walk (i32.eqz (ref.is_null (local.get $l)))))
+        (local.get $sum)))
+    )" };
+    auto instance = gcInstance(Wat);
+    auto const arguments = std::array<Value, 1> { I32 { 100'000 } };
+    auto const expected = isoline::execution::testing::runReference(moduleOf(Wat), 0, arguments);
+    CHECK(i32Of(instance->call(0, arguments)) == i32Of(expected.outcome));
+    CHECK(instance->store().used(isoline::runtime::Limit::Steps) == expected.steps);
+    CHECK(instance->store().completedCollections() != 0);
+    CHECK(instance->store().completedCollections() == expected.collections);
+    CHECK(instance->store().inlineAllocatedBytes() != 0);
+}

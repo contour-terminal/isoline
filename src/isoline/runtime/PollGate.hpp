@@ -94,7 +94,9 @@ class PollGate
     /// that a frame charged under one lease and released under a later one balances. The steps taken
     /// become StoreLimits::maxSteps minus @p left's steps (commit()), except on an observed store,
     /// whose own polls counted every step; the stack values charged become
-    /// StoreLimits::maxStackValues minus @p left's. The store's budget is Settled again.
+    /// StoreLimits::maxStackValues minus @p left's. The store's budget is Settled again, and the GC heap
+    /// adopts what generated code allocated inline meanwhile (Store::adoptInlineAllocations()), before
+    /// anything of the store's reads it.
     ///
     /// Precondition (checked): the budget is Lent; @p left holds no more steps than @p lent, as no
     /// poll adds one, and no more stack values than maxStackValues, as no frame is released uncharged.
@@ -110,6 +112,7 @@ class PollGate
             commit(left.steps);
         _store->_chargedStackValues = maxStackValues - left.stackValues;
         _store->_frameAdmission.budget = BudgetState::Settled;
+        _store->adoptInlineAllocations();
     }
 
     /// Polls, exactly as Store::poll() does: notifies the observer, checks the interrupt, then charges

@@ -287,6 +287,48 @@ VirtualRegister testDefinedCast(Writer const& writer, DefinedCast const& cast)
     return result;
 }
 
+VirtualRegister reserveObject(Writer const& writer, ObjectReservation const& reservation)
+{
+    Require(reservation.bytes <= static_cast<uint64_t>(INT32_MAX) && reservation.steps <= static_cast<uint64_t>(INT32_MAX));
+    auto const view = writer.general();
+    writer.emit(Mnemonic::Mov64RM, { writer.def(view), at(Gpr::R15, offsetOf(ExecutionStateField::GcHeap)) });
+    auto const bump = writer.general();
+    writer.emit(Mnemonic::Mov64RM, { writer.def(bump), writer.at(view, offsetOf(GcHeapViewField::Bump)) });
+    auto const end = writer.general();
+    writer.emit(Mnemonic::Lea64RM, { writer.def(end), writer.at(bump, static_cast<int64_t>(reservation.bytes)) });
+    // Room before the limit, the steps in the countdown, no interrupt flagged: all three, or the runtime.
+    writer.emit(Mnemonic::Cmp64RM, { writer.use(end), writer.at(view, offsetOf(GcHeapViewField::Limit)) });
+    auto const fits = flagOf(writer, ConditionCode::BelowOrEqual);
+    auto const steps = writer.general();
+    writer.emit(Mnemonic::Mov64RM, { writer.def(steps), at(Gpr::R15, offsetOf(ExecutionStateField::StepsLeft)) });
+    writer.emit(Mnemonic::Cmp64RI, { writer.use(steps), immediate(static_cast<int64_t>(reservation.steps)) });
+    auto const charged = flagOf(writer, ConditionCode::AboveOrEqual);
+    auto const flagAddress = writer.general();
+    writer.emit(Mnemonic::Mov64RM,
+                { writer.def(flagAddress), at(Gpr::R15, offsetOf(ExecutionStateField::InterruptFlag)) });
+    auto const flag = writer.general();
+    writer.emit(Mnemonic::Movzx32M8, { writer.def(flag), writer.at(flagAddress) });
+    writer.emit(Mnemonic::Test32RR, { writer.use(flag), writer.use(flag) });
+    auto const quiet = flagOf(writer, ConditionCode::Equal);
+    writer.emit(Mnemonic::And32RR, { writer.useDef(fits), writer.use(charged) });
+    writer.emit(Mnemonic::And32RR, { writer.useDef(fits), writer.use(quiet) });
+    // The object's word: its offset above its kind and view.
+    auto const word = copyOf(writer, bump);
+    writer.emit(Mnemonic::Shl64RI8, { writer.useDef(word), immediate(intermediate::RefWordAddressShift) });
+    writer.emit(Mnemonic::Or64RI, { writer.useDef(word), immediate(static_cast<int64_t>(reservation.kindBits)) });
+    auto const left = copyOf(writer, steps);
+    writer.emit(Mnemonic::Sub64RI, { writer.useDef(left), immediate(static_cast<int64_t>(reservation.steps)) });
+    // Elsewhere the word is a null's, and the bump pointer and the countdown are stored as they were.
+    writer.emit(Mnemonic::Test32RR, { writer.use(fits), writer.use(fits) });
+    zeroWhere(writer, ConditionCode::Equal, word);
+    writer.emit(Mnemonic::Cmovcc64RR, { conditionOperand(ConditionCode::Equal), writer.useDef(end), writer.use(bump) });
+    writer.emit(Mnemonic::Cmovcc64RR,
+                { conditionOperand(ConditionCode::Equal), writer.useDef(left), writer.use(steps) });
+    writer.emit(Mnemonic::Mov64MR, { writer.at(view, offsetOf(GcHeapViewField::Bump)), writer.use(end) });
+    writer.emit(Mnemonic::Mov64MR, { at(Gpr::R15, offsetOf(ExecutionStateField::StepsLeft)), writer.use(left) });
+    return word;
+}
+
 VirtualRegister referencesEqual(Writer const& writer, VirtualRegister lhs, VirtualRegister rhs)
 {
     auto const left = copyOf(writer, lhs);

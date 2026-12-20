@@ -334,7 +334,13 @@ ISOLINE_OPERATION(CaughtValue, "caught_value", None, FromImmediate, ReadsContext
 // re-materializes it after every call and allocation. allocateStruct [type_index] takes its fields' values,
 // or none for struct.new_default; allocateArray [type_index, array_source, segment] its ArraySourceTable
 // row's operands; each is a safepoint, always (AllocationTable): the collection it may run polls at
-// PollSite::Allocation, charging its steps (D5). loadField(address, object) [offset, size, extension, type]
+// PollSite::Allocation, charging its steps (D5). reserveObject [type_index, bytes] is an allocation's inline
+// fast path: where the heap's view leaves room for the bytes before its limit, the step countdown holds the
+// allocation's steps (runtime::stepsCharged() of PerAllocationUnit) and no interrupt is flagged, it advances
+// the view's bump pointer past them, charges the steps to the countdown the execution state holds, and is the
+// new object's Ref word, its header and fields not yet written (the window it lands in is zero); elsewhere it
+// is a null and changes nothing, and translation's allocation takes its runtime path. It never collects, so
+// it is no collection site. loadField(address, object) [offset, size, extension, type]
 // reads the field at address + object's offset + offset, storeField(address, object, value) [offset, size]
 // writes it; the address is heapBase's for a struct's field, checkArrayIndex's for an array's element, whose
 // header the offset then skips. Both check the object's offset against the heap's bound (D12, HeapCorrupted,
@@ -356,6 +362,7 @@ ISOLINE_OPERATION(CaughtValue, "caught_value", None, FromImmediate, ReadsContext
 ISOLINE_OPERATION(HeapBase, "heap_base", None, Pointer, ReadsContext, None)
 ISOLINE_OPERATION(AllocateStruct, "allocate_struct", Variadic, Ref, Call, TypeIndex)
 ISOLINE_OPERATION(AllocateArray, "allocate_array", Variadic, Ref, Call, ArrayAllocation)
+ISOLINE_OPERATION(ReserveObject, "reserve_object", None, Ref, Poll, Reservation)
 ISOLINE_OPERATION(LoadField, "load_field", PointerRef, FromImmediate, ReadsMemory, FieldLoad)
 ISOLINE_OPERATION(StoreField, "store_field", PointerRefWasm, None, WritesMemory, FieldStore)
 ISOLINE_OPERATION(WriteBarrier, "write_barrier", Ref, None, WritesMemory, None)

@@ -87,6 +87,13 @@ class CollectionTrigger
     /// Whether a real collection is due.
     [[nodiscard]] bool isDue() const noexcept { return _allocatedBytes >= _thresholdBytes; }
 
+    /// The bytes that may still be allocated before a real collection is due: 0 once it is. What generated
+    /// code may allocate inline without the trigger's check (runtime::GcHeapView::limit).
+    [[nodiscard]] uint64_t bytesUntilDue() const noexcept
+    {
+        return isDue() ? 0 : _thresholdBytes - _allocatedBytes;
+    }
+
     /// Records a completed collection of @p cause, which left @p liveBytes live: one whose cause resets the
     /// trigger restarts the count, due again after max(minimumBytes, @p liveBytes); any other changes
     /// nothing.

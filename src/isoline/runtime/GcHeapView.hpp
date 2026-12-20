@@ -10,6 +10,11 @@
 namespace isoline::runtime
 {
 
+/// The most bytes generated code may allocate inline past the bump pointer the store last published
+/// (GcHeapView::limit): the store zeroes them ahead, so that the window bounds that work per publish, and a
+/// window used up takes one allocation through the runtime, which publishes the next.
+inline constexpr auto InlineAllocationWindowBytes = uint64_t { 64 } << 10;
+
 /// One type's supertype display as generated code reads it (P20 Decision D11): where its ancestors lie, the
 /// root of its chain first and the type itself last, and its depth. Store::displayEntries() holds one per
 /// TypeId; the ancestors are the store's own display's (Store::display()), which never move, but the entries
@@ -37,8 +42,14 @@ struct GcHeapView
     uint32_t padding = 0; ///< Named, so that nothing is laid here.
     /// The active half's region size: an offset lies in the heap when offset - activeHalfStart < bound (D12).
     uint64_t bound = 0;
-    uint64_t bump = 0;  ///< The offset the next allocation lands at.
-    uint64_t limit = 0; ///< The offset inline allocation may reach: bump when it may not allocate at all.
+    /// The offset the next allocation lands at: generated code's inline allocation advances it, and the store
+    /// adopts what it advanced by whenever generated code settles its budget (PollGate::settle()).
+    uint64_t bump = 0;
+    /// The offset inline allocation may reach: bump when it may not allocate at all. Never past the active
+    /// half's region, the bytes the collection trigger has left (D5), or InlineAllocationWindowBytes past
+    /// bump; every byte from bump to it is zero, so that an object placed there needs only its header and its
+    /// nonzero fields written.
+    uint64_t limit = 0;
     /// Every interned type's display entry, by TypeId; moved by every intern.
     DisplayEntry const* displays = nullptr;
     /// A zero word: what a cast reads in place of an object's header for a reference that has none (an i31,

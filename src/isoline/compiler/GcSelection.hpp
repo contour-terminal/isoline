@@ -10,12 +10,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <utility>
+#include <variant>
 
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/meta/EnumRows.hpp>
+#include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/ValueCheckTables.hpp>
 #include <isoline/validate/Subtyping.hpp>
@@ -98,6 +100,36 @@ static_assert(kindsAcceptedBy(binary::AbstractHeapType::Eq, binary::Nullable::No
                       | (1U << std::to_underlying(runtime::RefKind::Array))
                       | (1U << std::to_underlying(runtime::RefKind::I31))),
               "eq passes every GC object and i31");
+
+/// What a reserveObject places (P20b; D3, D5): the object's bytes, the steps its allocation charges, and the
+/// Ref word's bits beside its offset.
+struct ObjectReservation
+{
+    uint64_t bytes = 0; ///< The object's size: its layout's.
+    /// The steps its allocation charges, as the runtime's poll at PollSite::Allocation charges them (D5).
+    uint64_t steps = 0;
+    uint64_t kindBits = 0; ///< The Ref word's kind and view: a struct's or an array's, viewed by any (D2).
+};
+
+/// The reservation of an object of type @p typeIndex of @p module that takes @p bytes: what a backend's
+/// reserveObject lowering reads of its immediates.
+/// @param module The module.
+/// @param typeIndex A struct or array type index of it.
+/// @param bytes The object's size.
+/// @return The reservation.
+[[nodiscard]] inline ObjectReservation reservationOf(binary::Module const& module,
+                                                    uint32_t typeIndex,
+                                                    uint64_t bytes)
+{
+    auto const kind = std::holds_alternative<binary::StructType>(module.types.at(typeIndex).composite)
+                          ? runtime::RefKind::Struct
+                          : runtime::RefKind::Array;
+    return ObjectReservation { .bytes = bytes,
+                               .steps = runtime::stepsCharged(runtime::StepCharge::PerAllocationUnit, bytes),
+                               .kindBits = uint64_t { std::to_underlying(kind) }
+                                           | (uint64_t { std::to_underlying(binary::AbstractHeapType::Any) }
+                                              << runtime::RefWordHeapKindShift) };
+}
 
 /// The depth of type @p typeIndex of @p module: its declared supertypes, as deep as the display the store
 /// interns for its chain (D11).

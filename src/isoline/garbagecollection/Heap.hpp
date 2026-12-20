@@ -104,6 +104,14 @@ class Heap
     ///         half's capacity: the slow path then grows the heap or collects.
     [[nodiscard]] std::optional<HeapOffset> tryBump(uint64_t bytes) noexcept;
 
+    /// Takes the active half's bump pointer to @p bump: the objects generated code placed inline past it
+    /// (runtime::GcHeapView), adopted as tryBump()'s would be.
+    ///
+    /// Precondition (checked): the heap is Allocating, and @p bump is ObjectAlignment-aligned, at or past
+    /// bumpOffset() and within the active half's region.
+    /// @param bump The offset the next allocation lands at.
+    void adoptBump(HeapOffset bump) noexcept;
+
     /// Moves the active half to a region with room for @p bytes more, keeping every offset: the used bytes
     /// are copied, the old region given back, and base() changes. The region doubles, to at least
     /// MinimumHalfBytes and at least what @p bytes needs, and at most half of maxBytes.

@@ -55,6 +55,13 @@ std::optional<HeapOffset> Heap::tryBump(uint64_t bytes) noexcept
     return offset;
 }
 
+void Heap::adoptBump(HeapOffset bump) noexcept
+{
+    ISOLINE_PRECONDITION(_phase == HeapPhase::Allocating && bump % ObjectAlignment == 0
+                         && bump >= bumpOffset() && uint64_t { bump } - activeHalfStart() <= bound());
+    _used = uint64_t { bump } - activeHalfStart();
+}
+
 std::expected<std::span<std::byte>, AllocationFailure> Heap::reserveHalf(uint64_t bytes)
 {
     if (bytes > halfLimit())

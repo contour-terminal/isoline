@@ -58,6 +58,7 @@ constexpr auto GcRows = std::to_array<SelectionRowId>({
     SelectionRowId::HeapBase,
     SelectionRowId::AllocateStruct,
     SelectionRowId::AllocateArray,
+    SelectionRowId::ReserveObject,
     SelectionRowId::LoadField,
     SelectionRowId::StoreField,
     SelectionRowId::WriteBarrier,
