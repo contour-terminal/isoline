@@ -78,7 +78,8 @@ class BuildKinds(unittest.TestCase):
     def test_caps_agree_with_the_capped_tests(self):
         # One cap per kind of build: the fuzz campaigns' and the capped unit tests' (isoline_add_capped_test).
         capped = cappedTestRows()
-        for kind, cappedKind in (("unsanitized", "native"), ("asan", "address"), ("tsan", "thread")):
+        for kind, cappedKind in (("unsanitized", "native"), ("coverage", "native"), ("asan", "address"),
+                                ("tsan", "thread")):
             with self.subTest(kind=kind):
                 self.assertEqual((KINDS[kind]["cap-mechanism"], KINDS[kind]["cap-value"]), capped[cappedKind])
 

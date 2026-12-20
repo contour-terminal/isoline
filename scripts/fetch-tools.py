@@ -447,6 +447,8 @@ VERSION_LINES = [
     ("wasm-tools", re.compile(rf"^wasm-tools {VERSION}"), None),
     # "wasmtime 50.0.3 (9bbe3e2f8 2026-11-19)".
     ("wasmtime", re.compile(rf"^wasmtime {VERSION}"), None),
+    # age ("v1.4.0"), the fuzz campaigns' crash custody.
+    ("age", re.compile(rf"^v{VERSION}$"), None),
     # wit-bindgen's CLI names its crate: "wit-bindgen-cli 0.63.0".
     ("wit-bindgen", re.compile(rf"^wit-bindgen-cli {VERSION}"), None),
     # rustc ("rustc 1.100.0 (0ef1bc386 2026-11-09)"); a channel build says so: "rustc 1.101.0-beta.3 (…)".

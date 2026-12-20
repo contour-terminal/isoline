@@ -81,12 +81,16 @@ BUILD_KIND_COLUMNS = ("kind", "preset", "cap-mechanism", "cap-value", "outer-hea
 # How a kind caps one process: as cmake/IsolineCappedTest.cmake does (prlimit's limit, or a sanitizer's options).
 CAP_MECHANISMS = ("prlimit", "environment", "-")
 
-# campaign-policy.txt's keys and the values each may hold (None: a positive integer).
+# campaign-policy.txt's keys and the values each may hold (None: a positive integer; PRESET_LIST: presets of
+# CMakePresets.json, separated by `|`).
+PRESET_LIST = "presets"
 POLICY_KEYS = {
     "hour-credit": ("per-pair", "every-pair"),
     "checkpoint-percent": None,
     "extension-percent": None,
     "default-plateau-edges": None,
+    "replay-presets": PRESET_LIST,
+    "corpus-limit-mb": None,
 }
 
 
@@ -200,7 +204,12 @@ def loadPolicy(text=None, path=POLICY):
         if key in policy:
             raise TableError(f"{name}: line {number}: key '{key}' twice")
         allowed = POLICY_KEYS[key]
-        if allowed is None:
+        if allowed == PRESET_LIST:
+            presets = buildPresetTargets()
+            for preset in value.split("|"):
+                if preset not in presets:
+                    raise TableError(f"{name}: line {number}: {key} '{preset}' is no build preset")
+        elif allowed is None:
             if not value.isdigit() or int(value) == 0:
                 raise TableError(f"{name}: line {number}: {key} '{value}' is not a positive whole number")
         elif value not in allowed:
