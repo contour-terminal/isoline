@@ -1620,10 +1620,13 @@ foreach(contract IN LISTS isolineContractRows)
 endforeach()
 # A stale read of a from-space the stress collector poisoned and released: only ASan sees it, as a use after
 # free (StressCollector.poisonsFromSpace sees the poison itself, through a memory that keeps what it releases).
+# ASan exits after its report on Linux but aborts on macOS (abort_on_error defaults on there), a death CTest
+# counts as a failure whatever the output: abort_on_error=0 makes it exit on every host.
 if(ISOLINE_SANITIZE STREQUAL "address")
     add_test(NAME StressCollector.staleReadAborts COMMAND isoline_test "StressCollector.staleReadAborts")
     set_tests_properties(StressCollector.staleReadAborts PROPERTIES
                          LABELS unit
+                         ENVIRONMENT "ASAN_OPTIONS=abort_on_error=0"
                          PASS_REGULAR_EXPRESSION "heap-use-after-free"
                          FAIL_REGULAR_EXPRESSION "SURVIVED")
 endif()
