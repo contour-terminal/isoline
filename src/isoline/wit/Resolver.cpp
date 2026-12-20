@@ -1007,9 +1007,10 @@ class Resolver
 
     /// Whether @p root holds a `borrow` at any depth, following aliases and every element (iteratively; a
     /// type seen twice is walked once, so a containment cycle refused later cannot loop).
-    [[nodiscard]] bool holdsBorrow(TypeId root) const
+    /// @param seen The types walked before, by earlier calls that found no borrow, so none of them holds one:
+    ///        shared across calls, so that checking every function walks each type once.
+    [[nodiscard]] bool holdsBorrow(TypeId root, std::set<TypeId>& seen) const
     {
-        auto seen = std::set<TypeId> {};
         auto stack = std::vector<TypeId> { root };
         while (!stack.empty())
         {
@@ -1034,6 +1035,7 @@ class Resolver
     /// borrows to calls only), and a constructor's result that is not `result<R, E>` of its own resource R.
     [[nodiscard]] WitResult<void> checkFunctionResults()
     {
+        auto borrowFree = std::set<TypeId> {};
         for (auto const id: std::views::iota(std::size_t { 0 }, _resolve._functions.size()))
         {
             auto const& function = _resolve._functions[id];
@@ -1045,7 +1047,7 @@ class Resolver
                                                function.position,
                                                std::move(subject)) };
             };
-            if (holdsBorrow(*function.result))
+            if (holdsBorrow(*function.result, borrowFree))
                 return refuse("a borrow in the result of " + function.name);
             if (function.kind != ast::FunctionKind::Constructor)
                 continue;
@@ -1111,14 +1113,13 @@ class Resolver
         if (auto filled = fillTypeSlots(*slots, document, scope); !filled)
             return std::unexpected { std::move(filled.error()) };
         auto functions = std::vector<FunctionId> {};
+        auto functionNames = std::set<std::string_view> {};
         for (auto const& function: syntax.functions)
         {
             auto const functionGate = effectiveGate(function.gate, gate);
             if (presenceOf(functionGate) == Presence::Dropped)
                 continue;
-            if (scope.contains(function.name) || std::ranges::any_of(functions, [&](FunctionId other) {
-                    return _resolve._functions[other].name == function.name;
-                }))
+            if (scope.contains(function.name) || !functionNames.insert(function.name).second)
                 return std::unexpected { error(
                     WitErrorCode::DuplicateName, document, function.position, function.name) };
             auto resolved = resolveFunction(function, functionGate, document, scope, std::nullopt);
@@ -1413,11 +1414,13 @@ class Resolver
                 interface && entry.direction == Direction::Export)
                 exported.insert(*interface);
         auto entries = std::vector<WorldEntry> {};
+        // Every interface an earlier entry's closure walked: imported then, or exported, so a later entry's
+        // walk stops there rather than re-walking its closure.
+        auto visited = std::set<InterfaceId> {};
         for (auto const& [entry, needs]: pending)
         {
             // The needed interfaces' closure, dependencies first, by an explicit post-order walk.
             auto needed = std::vector<InterfaceId> {};
-            auto visited = std::set<InterfaceId> {};
             auto stack = std::vector<std::pair<InterfaceId, std::size_t>> {};
             for (auto const root: needs)
             {
