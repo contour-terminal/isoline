@@ -231,8 +231,10 @@ member of the invocation, so it stays registered while the fiber is suspended, a
 linked list that unlinks from any position, so fibers interleaved on one store register and unregister in any order.
 The wait is a safepoint of the fast interpreter, whose frames are materialized there, and the heap window and the
 display index are read again when it returns. A cancelled fiber is unwound by a trap, and its invocation's
-destructor unregisters it. `component/runtime/FiberRoots_test.cpp` holds each of these to the stress collector on
-both interpreters.
+destructor unregisters it. Compiled code's invocation registers its `CompiledRoots` the same way, and a
+collection walks its frames on a suspended fiber by their stack maps from the exit frame the wait parked.
+`component/runtime/FiberRoots_test.cpp` holds each of these to the stress collector on both interpreters and on
+the compiled engine in both modes.
 
 ## Safepoints
 
