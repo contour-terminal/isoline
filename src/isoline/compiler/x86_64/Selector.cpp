@@ -2817,11 +2817,12 @@ namespace
                 auto const typeIndex = immediates[0];
                 if (_function.instruction(index).operation == Operation::AllocateStruct)
                 {
-                    emitStubbedAggregate(RuntimeStub::AllocateObject,
-                                         std::to_underlying(Opcode::StructNew),
-                                         typeIndex,
-                                         0,
-                                         index);
+                    // struct.new_default takes no operands (Translator's AllocateStruct of none): the stub
+                    // decodes none and fills the defaults. A struct of no fields is either alike.
+                    auto const opcode =
+                        ownOperandsOf(index).empty() ? Opcode::StructNewDefault : Opcode::StructNew;
+                    emitStubbedAggregate(
+                        RuntimeStub::AllocateObject, std::to_underlying(opcode), typeIndex, 0, index);
                     return;
                 }
                 auto const& source = ArraySourceOpcodeTable[immediates[1]];

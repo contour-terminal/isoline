@@ -356,6 +356,35 @@ TEST_CASE("CompiledGc.inlineAllocationsSkipTheStub")
     CHECK(instance->store().heap().usedBytes() == uint64_t { Count } * ListObjectBytes);
 }
 
+TEST_CASE("CompiledGc.structNewDefaultThroughTheStub")
+{
+    // struct.new_default of a struct with a reference field, 10^4 times: the allocations that meet a used-up
+    // window, the first among them, take the AllocateObject stub, which is told struct.new_default, decodes
+    // no operand and fills every field with its default, as the inline path does (found by the P20b fuzz
+    // lane's unit twin, Differential.compiledJoinsGcLanes: the stub was told struct.new and decoded fields
+    // the code never wrote).
+    skipUnlessRunnable();
+    constexpr auto Wat = std::string_view { R"((module
+      (type $s (struct (field (mut i64)) (field (mut anyref)) (field (mut i32))))
+      (func (param i32) (result i32)
+        (local $n i32) (local $o (ref null $s))
+        (loop $again
+          (local.set $o (struct.new_default $s))
+          (local.set $n (i32.add (local.get $n)
+            (i32.add (i32.wrap_i64 (struct.get $s 0 (local.get $o)))
+              (i32.add (i32.eqz (ref.is_null (struct.get $s 1 (local.get $o))))
+                       (struct.get $s 2 (local.get $o))))))
+          (br_if $again (local.tee 0 (i32.sub (local.get 0) (i32.const 1)))))
+        (local.get $n)))
+    )" };
+    constexpr auto Count = uint32_t { 10'000 };
+    auto instance = gcInstance(Wat);
+    auto const arguments = std::array<Value, 1> { I32 { Count } };
+    CHECK(i32Of(instance->call(0, arguments)) == 0U);
+    // Not vacuous: some of them took the stub, whose bytes the store holds beside the inline ones.
+    CHECK(instance->store().inlineAllocatedBytes() < instance->store().heap().usedBytes());
+}
+
 TEST_CASE("CompiledGc.inlineAllocationChargesAsTheReference")
 {
     // An inline allocation charges the steps the runtime's poll at PollSite::Allocation charges, ⌈bytes /
