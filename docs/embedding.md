@@ -1944,9 +1944,8 @@ naming the record; [cache.md](cache.md#the-payload)).
 
 ## Garbage collection
 
-Both interpreters run WebAssembly 3.0's garbage collection; the compiled engine refuses a GC module until P20b, at
-validation for a GC instruction in a function body (`UnsupportedProposal`) and at compile for GC types alone
-(`CompileRefused`). How the collector works, what is a root and what keeps the engines equal is
+Every engine runs WebAssembly 3.0's garbage collection: both interpreters, and the compiled engine since P20b, in
+both modes. How the collector works, what is a root and what keeps the engines equal is
 [garbage-collection.md](garbage-collection.md); this section is what an embedder does with it.
 
 **The collector** is chosen once, by `EngineConfig::collector`, for every store of the engine:

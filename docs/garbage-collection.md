@@ -23,21 +23,20 @@ references, so `FeatureSet::wasm3()`, an `EngineConfig`'s default, has it.
 |---|---|
 | Reference interpreter | Runs it: every GC instruction is a row of `reference/Aggregates.cpp`'s `AggregateTable` |
 | Fast interpreter, every dispatch (switch, threaded, tail call) | Runs it: 24 operations of the `Aggregates` family, and the casts and cast branches (`interpreter/AggregateTable.hpp`) |
-| Compiled engine (x86-64, arm64) | Refuses it until P20b, below |
+| Compiled engine (x86-64, arm64), both modes | Runs it since P20b: inline allocation and field access, stub calls for the rest, stack maps at every safepoint, below |
 
 The pinned spec suite's GC files (`core/gc/*`, `ref_null`, `type-canon`, `type-rec`, `type-equivalence`) run with
 no command skipped or pending on both interpreters, under the copying collector and again under the stress
 collector (`spec.reference-stress.*`, `spec.interpreter-stress.<dispatch>.*`), which moves every object at every
 safepoint ([conformance.md](conformance.md)).
 
-**The compiled engine refuses GC until P20b.** Its row of `compiler::CompilerFeatureTable` is `Deferred`: an
-`ExecutionEngine::Compiled` engine may be configured with the feature, as `wasm3()` has it, but
-`compiler::compiledFeatures()` leaves it out. A module whose function bodies hold a GC instruction is refused at
-validation, `ValidationErrorCode::UnsupportedProposal` naming garbage collection (the engine row's unrunnable set,
-`api::engines::EngineRow::unrunnable`); a module that uses GC otherwise, a struct or an array type, a function type
-open to subtypes, or a value type of the `any` hierarchy, is refused when it
-compiles, `CompileRefused` naming the feature (`compiler/FeatureSupport.cpp`). Nothing of it runs half-compiled.
-P20b gives both compilers safepoints and stack maps; until then a GC guest runs on an interpreter.
+**The compiled engine runs GC since P20b.** Its row of `compiler::CompilerFeatureTable` is `Compiled` on both
+targets, so `compiler::compiledFeatures()` holds it and the engine's row leaves no proposal unrunnable. Compiled
+code reads the heap through the store's `runtime::GcHeapView` (its base, bound, bump pointer and type displays,
+rewritten at every safepoint that moves, flips or grows the heap), allocates inline up to the view's limit, and
+records a stack map at every safepoint, so a collection finds and updates the references of compiled frames as it
+does the interpreters' ([compiler.md](compiler.md)). Every command of the suite runs on compiled code in both
+modes, and again under the stress collector (`spec.compiled-stress.<mode>.*`).
 
 **The C API refuses GC values until P17b.** GC's heaps have rows (`ISOLINE_HEAP_ANY`, `_EQ`, `_I31`, `_STRUCT`,
 `_ARRAY`, `_NONE`), so a type naming one reads in C, but no constructor makes one: `isoline_tabletype_new()`
