@@ -76,8 +76,9 @@ if(ISOLINE_TESTING)
     add_executable(isoline-threads-runner IsolineThreadsRunner.cpp)
     target_link_libraries(isoline-threads-runner PRIVATE isoline_differential core::platform)
     isoline_apply_target_policy(isoline-threads-runner)
-    add_executable(isoline_benchmark_test AaSpread_test.cpp BenchmarkGuests_test.cpp)
-    target_link_libraries(isoline_benchmark_test PRIVATE isoline_benchmarks core::platform Catch2::Catch2WithMain)
+    add_executable(isoline_benchmark_test AaSpread_test.cpp BenchmarkGuests_test.cpp CollectionLatency_test.cpp)
+    target_link_libraries(isoline_benchmark_test PRIVATE isoline_benchmarks isoline::text core::platform
+                                                         Catch2::Catch2WithMain)
     # The committed guests and their lock, read from the source tree.
     # testing/EngineRows.hpp's guard-page row follows the build's rule (cmake/IsolineOptions.cmake).
     target_compile_definitions(isoline_benchmark_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
@@ -120,6 +121,15 @@ if(ISOLINE_TESTING)
                                  ENVIRONMENT "ISOLINE_TEST_PART=${part};ISOLINE_TEST_PARTS=${parts}")
         endforeach()
     endforeach()
+    # The interrupt latency inside a collection (P20 D7; docs/garbage-collection.md): wall-clock time, so a Release
+    # build alone measures it, under the perf label every preset but clang-release-perf excludes, as
+    # isoline_interrupt_latency is. Its default size is a smoke run's (32 MiB live, 100 interrupts per
+    # interpreter); the gate's 512 MiB and 10,000 are set through ISOLINE_COLLECTION_LATENCY_LIVE_MIB and
+    # ISOLINE_COLLECTION_LATENCY_INTERRUPTS by hand on the reference machine.
+    if(CMAKE_BUILD_TYPE STREQUAL "Release")
+        add_test(NAME isoline_collection_latency COMMAND isoline_benchmark_test "CollectionLatency.interruptP99")
+        set_tests_properties(isoline_collection_latency PROPERTIES LABELS perf TIMEOUT 600)
+    endif()
     math(EXPR isolineBenchmarkTimeout "600 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
     string(STRIP "${isolineBenchmarkApart}" isolineBenchmarkApart)
     add_test(NAME isoline_benchmark_test COMMAND isoline_benchmark_test "${isolineBenchmarkApart}")

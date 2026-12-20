@@ -19,7 +19,7 @@ can rely on.
   from its first slot. A number takes one slot, zero-extended where it is 32 bits wide; a `v128` takes two, lane 0's
   bits first; a reference takes two, its tag word (kind, heap) and then its address (`SlotClass`, `SlotWidths`).
   Declared locals start as runs (`LocalInitRun`): zero, or the null of their hierarchy, stored as its bottom
-  (`nofunc`, `noextern`, `noexn`), which names no type, so the shared code holds it as it is.
+  (`nofunc`, `noextern`, `noexn`, `none`), which names no type, so the shared code holds it as it is.
 - **Lowering is one forward pass** over the body with an abstract operand stack whose entries are values in their
   slots, forwarded `local.get`s, constants not yet written, and runs of a block's or a call's values, one entry for
   all of them. A value is written to its slot only when something needs it there (a block boundary, a branch, a
@@ -134,8 +134,8 @@ reference does, at every `PollSiteTable` site:
   loop's (`LoopPoll::Yes`);
 - **BulkGranule**, before each granule of a bulk operation;
 - **HostReturn**, after every host call;
-- **Unwind**, at every `UnwindPollItems` items of an unwind, and **Sweep**, at every `SweepPollItems` values of an
-  exception sweep.
+- **Unwind**, at every `UnwindPollItems` items of an unwind, and **Collection**, at every `CollectionPollItems`
+  units of a collection's work.
 
 The step limit, `maxCallDepth` and the static stack cost therefore bind identically in both engines, in both
 execution modes; the differential harness compares the steps of every call.
@@ -532,9 +532,12 @@ the high bits hold, and `table.grow`'s and `table.size`'s results, like `memory.
 bits, `-1` included (`Tables.table32OperandsIgnoreTheSlotsHighBits`, `Bulk.memory32OperandsIgnoreTheSlotsHighBits`,
 which run code written by hand with high bits planted in those slots).
 
-**A null is its hierarchy's bottom.** Every engine stores a null as `nofunc`, `noextern` or `noexn` with type
-index 0 (`runtime::bottomOf()`): a null's static type is erased at run time. So `ref.null` of any heap, a concrete
-one included, lowers with the bottom as its immediate, which names no `TypeId` and needs no instance to map it
+**A null is its hierarchy's bottom.** Every engine stores a null as `nofunc`, `noextern`, `noexn` or `none` with
+type index 0 (`runtime::bottomOf()`): a null's static type is erased at run time. A concrete type's bottom is its
+composite kind's, `nofunc` for a function type and `none` for a struct or an array type, so every site that makes
+a null passes the composite kind its type index names: the module's type section (`SectionKinds`), or the store's
+interned types for a host's value (`StoreKinds`). So `ref.null` of any heap, a concrete one included, lowers with
+the bottom as its immediate, which names no `TypeId` and needs no instance to map it
 (`nullSlots()`), as a reference local's initialization does (`Tables.nullsAreTheirBottom`, with a duplicate
 type so that the `TypeId` is not the type index; `NullNormalization.everyEngineStoresTheBottom` over every
 source and path). `ref.func` reads the instance's function address. `ref.is_null` and `ref.as_non_null` test the
@@ -671,35 +674,85 @@ host, from the call its caller's caller went on after. One no frame of the invoc
 `runtime::Thrown`.
 
 **The roots are the reference's values.** P3's contract is every operand and every local of every active frame,
-and a sweep charges a step per `SweepPollItems` values it visits, so the executor registers an `IExceptionRoots`
-whose `appendExceptionRoots()` hands the store as many values as the reference interpreter's operand and locals
-stacks hold at the same instruction, with the same exnrefs among them. Only the references are decoded; every
-number and vector, which holds no exnref, is counted instead (`ExceptionRoots::opaqueItems`), and the sweep visits
-and charges those all the same, so a frame of numbers costs a sweep a count, not a decode per value:
+and a collection polls once per `CollectionPollItems` units it visits, so the executor registers a root source
+(`garbagecollection::IRootSource`) whose `visitRoots()` visits as many values as the reference interpreter's operand
+and locals stacks hold at the same instruction, with the same exnrefs among them. Only the references are decoded;
+every number and vector, which holds no reference, is counted instead (`RootVisitor::visitOpaque()`), and the
+collection polls for those all the same, so a frame of numbers costs a collection a count, not a decode per value:
 
 - the locals of every frame, decoded by the module's own parameter and local declarations;
 - the operands of every frame, decoded from its site's operand tree: the throwing frame's below the payload, every
   other frame's below its call's arguments, which are the callee's locals in both engines. A node is a slot, a
-  forwarded local (read from the local), a constant (from `LoweredFunction::constants`), or a run of a function
+  forwarded local (read from the local), a constant (a number, only counted), or a run of a function
   type's results or params.
 
 Lowering makes a node for an entry only once a site has the entry on its stack, so nodes are linear: each entry gets
 one, and a run one more per site it shrank before. What a node reads is what its entry held when the node was made,
 so a forwarded local's node reads the local even at a later site where the entry has a slot of its own and the local
-changed: the number of values is still exact, and the values differ only where no sweep looks. An exnref is never
-forwarded: lowering copies an exnref local into its slot at its `local.get`, so the exnrefs a sweep reads are always
-exact (`Exceptions.slotHeldExnrefSurvivesSweep`, whose operand outlives a call that saw it while its local still
-held it). The values are decoded into one scratch buffer reserved to their exact count, at most the frames' stack
-charge. A sweep runs only within `Store::addException()` with no host function running, so only a `throw` of the
-invocation's newest frame starts one: the countdown is committed before the allocation and reloaded after, and the
-frame's site is the throw's. `Exceptions.sweepChargesLikeReference` puts 100'000 operands of mixed types below a
-throwing call at the count where the reference's sweeps start to poll once more, and one below it, so that a single
-value too many or too few shows in the polls and the steps.
+changed: the number of values is still exact, and the values differ only where no collection looks. A reference a
+collection traces — an exnref, a GC object's, an externalized one's; every reference outside func's hierarchy —
+is never a forwarded local's node: ahead of a site's operation, lowering copies each forwarded local of such a type that
+the site makes a node for into its entry's slot, so the references a collection reads are always the operands' own and
+a `local.get` costs nothing more, an externref's in a module that uses no GC included (`Exceptions.slotHeldExnrefSurvivesCollection` and
+`Exceptions.objectHeldInAFrameSurvivesCollection`, whose operands outlive a call that saw them while their local still
+held them). A collection visits each reference in its slots, which a moving collector rewrites in place; every other
+value is only counted. A collection runs at a site of the invocation's newest frame, a call (whose callee, a host function
+included, may collect), a `throw`, a GC allocation or an atomic wait that may suspend its fiber
+([Garbage collection](#garbage-collection)): the countdown is committed before it and reloaded after, and the frame's
+site is that instruction's. `Exceptions.collectionPollsLikeReference` puts 100'000 operands of mixed types below a
+throwing call at the count where the reference's collections start to poll once more, and one below it, so that a
+single value too many or too few shows in the polls.
 
 *Rejected:* per-site runs of exnref slots and handlers (quadratic: 1.5·10¹¹ entries for 50'000 exnref locals ×
-3'000'000 calls); exnref-only roots (a sweep would charge fewer steps than the reference); a conservative scan of the
+3'000'000 calls); exnref-only roots (a collection would poll less often than the reference's); a conservative scan of the
 slots (it keeps more alive, and traps `ExceptionLimitExceeded` at a different throw); a node made eagerly at every
 push (records for entries no site ever has below it, and a reservation for them in functions with no site at all).
+
+## Garbage collection
+
+The interpreter runs every GC instruction on every dispatch. How objects are laid out and collected is
+[garbage-collection.md](garbage-collection.md); this section is what lowering and the executor do for it.
+
+**Operations.** The GC instructions are one family, `OperationFamily::Aggregates`, out of line in the switch and
+threaded dispatches and in `TailCallAggregates.cpp` for the tail-call one, so that a `struct.get` in the switch
+loop's frame costs no other guest anything (the inline-atomics precedent). `interpreter/AggregateTable.hpp` has a
+row per instruction, its operation and whether it allocates (`AggregateOperationTable`), and one per cast branch
+(`CastBranchTable`: `br_on_cast` and `br_on_cast_fail` to a block or a loop label, the values in place or moved,
+each a single operation, since a test plus a `br_if` would not fit a body unit's four words). The bodies are in
+`AggregateOperations.hpp`, shaped as the reference interpreter's rows (`reference/Aggregates.cpp`): the same trap
+order, and the bulk array instructions' granule order, allocating first and then polling `BulkGranule` before each
+granule. Lowering gives `struct.get` and `struct.set` their field as one word, its offset in the low 32 bits and its
+storage kind above (`garbagecollection::FieldOffsets`, the layout's own computation), from a per-module field table
+that `loweringPeakBound()` counts.
+
+**Casts** name their target in one word (`castWord()`: the heap kind, the nullability, a defined type's index). A
+cast to a defined type is decided inline, the object's header `TypeId` (or a function's) against the target,
+equality first and the supertype display after (`isSubtypeByDisplay()` through `Context::displays`); one to an
+abstract heap goes through `runtime::isReferenceOf()`, the boundary's own check, so the casts and the host boundary
+share one typing. `call_indirect` compares `TypeId`s and reads the display only when they differ.
+
+**Allocations are sites.** An allocating instruction is a `SiteRecord`, as a call and a throw are: `recordBounds()`
+counts it, and `materializeTracedForwarders()` copies every forwarded local of a traced type into its entry's slot
+ahead of it, so that no operand node reads a GC reference from a local (*Exceptions: linear handlers, unwinding and
+exact roots*). `struct.new`, `array.new` and `array.new_fixed` home their operands in frame slots from a base and
+keep them on the stack across the allocation, so the site roots them, and write them into the object after it; the
+others read and pop theirs first. The interpreter allocates with no pending span (`Store::allocateDefaultStruct()`,
+`allocateArray()` with a default fill), so it hands the store no view that could alias its frames.
+
+**The heap window.** `Context` holds the store's `HeapWindow` (the active semispace's base, first offset and bound)
+and its display index, which a collection or a host's instantiation may change. `reloadHeap()` reads both again at
+every safepoint that may change them: after an allocation, a host call's return, a throw and an atomic wait. A
+frame's call of a guest callee needs none, since one `Context` serves every frame of an invocation and the callee's
+own safepoints reload it. `objectIn()` reaches an object through the window, its bound checked in debug builds only:
+offsets come from the runtime, never from the guest.
+
+**Roots.** The invocation is a registered root source: every reference local and every reference operand of every
+active frame, visited in place in its slot pair, the rest counted, as for exceptions above. Its
+`holdsCellIn()` answers whether an allocation's pending values would alias its slots, which the store refuses.
+`InterpreterGc.*` holds each of these to the stress collector, which moves every object at every safepoint, on every
+dispatch: `noReferenceInScratchAcrossSafepoint`, `localOperandAliasesItsSlot`, `heapBaseReloadedAfterGrowth`,
+`rootsWrittenBackAfterMove`; and the whole spec suite runs under it on every dispatch
+(`spec.interpreter-stress.<dispatch>.*`).
 
 ## Performance
 

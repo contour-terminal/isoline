@@ -13,12 +13,14 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/api/Aggregates.hpp>
 #include <isoline/api/CallError.hpp>
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/EngineIdentity.hpp>
 #include <isoline/api/Extern.hpp>
 #include <isoline/api/Imports.hpp>
 #include <isoline/api/Module.hpp>
+#include <isoline/api/Roots.hpp>
 #include <isoline/api/SharedMemory.hpp>
 #include <isoline/api/Types.hpp>
 
@@ -35,6 +37,11 @@ namespace isoline::execution
 class TypedLane;
 struct TypedTarget;
 } // namespace isoline::execution
+
+namespace isoline::runtime
+{
+struct InvocationResult;
+} // namespace isoline::runtime
 
 namespace isoline::api
 {
@@ -128,11 +135,17 @@ enum class InvalidTypeReason : uint8_t
     BottomHeap,          ///< It names the bot heap: the validator's own type, which no module may declare.
     NonReferenceElement, ///< A table's element type is not a reference type.
     Shared, ///< A memory is shared: SharedMemory::create() makes one, as a store holds no span of it.
+    /// It names a heap of GC's any hierarchy, whose values do not cross the C API until P17b: the C type
+    /// constructors refuse it. The C++ api defines such entities, its objects held as handles (D9).
+    GarbageCollectionHeap,
+    /// It is a struct or an array type, and the store's engine runs no GC (engines::runsObjects()): the
+    /// compiled engine until P20b, whose frames root no object, so no object may exist in its stores.
+    ObjectsUnrooted,
 };
 
 /// The last InvalidTypeReason enumerator; it must name whichever enumerator is listed last above. The C API's
 /// error rows (c/detail/ErrorRows.hpp) hold one row per enumerator up to it.
-inline constexpr auto LastInvalidTypeReason = InvalidTypeReason::Shared;
+inline constexpr auto LastInvalidTypeReason = InvalidTypeReason::ObjectsUnrooted;
 
 /// A type no entity the host defines may have (Store::define(), defineMemory(), defineTable(),
 /// defineGlobal()): nothing was added to the store.
@@ -169,12 +182,14 @@ enum class GlobalAccessError : uint8_t
 {
     ForeignHandle, ///< The global is another store's (or a store's that is gone).
     Immutable,     ///< Only a mutable global is set: the global is const.
-    ValueMismatch, ///< The value is not of the global's type.
+    ValueMismatch, ///< The value is not of the global's type, or a handle in it does not resolve (D9).
+    /// The value read is a GC object, whose handle would exceed StoreLimits::maxHostRoots (D9).
+    HostRootLimit,
 };
 
 /// The last GlobalAccessError enumerator; it must name whichever enumerator is listed last above. The C API's
 /// error rows (c/detail/ErrorRows.hpp) hold one row per enumerator up to it.
-inline constexpr auto LastGlobalAccessError = GlobalAccessError::ValueMismatch;
+inline constexpr auto LastGlobalAccessError = GlobalAccessError::HostRootLimit;
 
 /// Why the store could not read or write a table (Store::tableSize(), Store::tableGet(),
 /// Store::tableSet()).
@@ -182,12 +197,14 @@ enum class TableAccessError : uint8_t
 {
     ForeignHandle, ///< The table is another store's (or a store's that is gone).
     OutOfBounds,   ///< The index is not below the table's current size.
-    ValueMismatch, ///< The reference is not of the table's element type.
+    ValueMismatch, ///< The reference is not of the table's element type, or its handle does not resolve (D9).
+    /// The element read is a GC object, whose handle would exceed StoreLimits::maxHostRoots (D9).
+    HostRootLimit,
 };
 
 /// The last TableAccessError enumerator; it must name whichever enumerator is listed last above. The C API's
 /// error rows (c/detail/ErrorRows.hpp) hold one row per enumerator up to it.
-inline constexpr auto LastTableAccessError = TableAccessError::ValueMismatch;
+inline constexpr auto LastTableAccessError = TableAccessError::HostRootLimit;
 
 /// Why Instance::exportAt() could not name an export.
 enum class ExportAccessError : uint8_t
@@ -433,6 +450,19 @@ class ExecutionContextKey
     ExecutionContextKey() noexcept = default;
 };
 
+/// The key to the Store constructor whose collector is another than its engine's, a passkey made through
+/// ComponentRuntimeAccess: a component store's core store under the collector its tests chose (the stress
+/// collector the fiber-root tests run under), so that an embedder chooses a collector by its engine alone
+/// (EngineConfig::collector).
+class CollectorKey
+{
+  private:
+    friend struct ComponentRuntimeAccess;
+    friend struct testing::RuntimeAccess;
+
+    CollectorKey() noexcept = default;
+};
+
 /// An invocation held open as InvocationScope holds one, by its rules, for a caller the store outlives: one
 /// that opens and closes it within one of its own calls, such as a component call. It keeps no alive-token,
 /// so opening and closing it counts no reference. Neither copied nor moved; only a holder of a
@@ -523,6 +553,25 @@ class Store
     /// @param options The store's own limits, if it overrides its engine's, and its poll observer.
     /// @throws std::bad_alloc When the host has no memory for the empty store.
     Store(Engine const& engine, IMemoryAllocator& allocator, StoreOptions const& options = {});
+
+    /// What builds a store's collector (runtime::StoreServices::collector).
+    using CollectorFactory = std::unique_ptr<garbagecollection::ICollector> (*)();
+
+    /// The constructor's store, its collector built by @p collector rather than its engine's
+    /// (EngineConfig::collector): a component store's core store under the collector its tests chose.
+    /// @param engine The engine, as the constructor's.
+    /// @param allocator Allocates every linear memory of the store; must outlive it.
+    /// @param options As the constructor's.
+    /// @param collector Builds its collector.
+    /// @param key The key only the component runtime and the tests make (CollectorKey).
+    Store(Engine const& engine,
+          IMemoryAllocator& allocator,
+          StoreOptions const& options,
+          CollectorFactory collector,
+          [[maybe_unused]] CollectorKey key):
+        Store { engine, allocator, options, collector }
+    {
+    }
 
     Store(Store const&) = delete;
     Store(Store&&) = delete;
@@ -910,12 +959,131 @@ class Store
     /// @return Its type; ForeignHandle for a table of another store.
     [[nodiscard]] std::expected<TableType, TableAccessError> tableType(Table const& table) const noexcept;
 
+    // --- GC objects (D9): every object reference below is a handle (isoline/api/Roots.hpp) ---
+
+    /// Interns @p type as a recursion group of its own, final and with no supertype: the type a module
+    /// declaring `(type (struct ...))` alone in its group has, so the guest's objects of it are of it too.
+    /// @param type The struct type; its fields name abstract heaps only.
+    /// @return Its handle; InvalidType{ObjectsUnrooted} in a store whose engine runs no GC (the compiled
+    ///         engine until P20b: its frames root no object, so none may exist in its stores);
+    ///         InvalidType{ConcreteTypeIndex} for a field of a concrete heap, which only a module's own types
+    ///         may name; LimitExceeded past StoreLimits::maxTypes.
+    [[nodiscard]] std::expected<StructTypeHandle, DefineError> defineStructType(StructType const& type);
+
+    /// Interns @p type as defineStructType() interns a struct type.
+    /// @param type The array type; its element names an abstract heap only.
+    /// @return Its handle; refused as defineStructType() refuses.
+    [[nodiscard]] std::expected<ArrayTypeHandle, DefineError> defineArrayType(ArrayType const& type);
+
+    /// A handle to @p reference's object that survives every scope (OwnedRoot), charged against
+    /// StoreLimits::maxHostRoots until it is destroyed. Completes a paused collection first (D7).
+    /// @param reference A handle.
+    /// @return The owned handle; NotAnObject for a reference that names no object; Released or WrongStore
+    ///         for a handle that does not resolve; LimitExceeded past maxHostRoots.
+    [[nodiscard]] std::expected<OwnedRoot, RefError> own(Ref const& reference) noexcept;
+
+    /// A new struct of @p type, its fields @p fields, as struct.new makes one: allocated first, then each
+    /// handle among @p fields resolved and stored (D9: a collection the allocation runs moves the objects
+    /// they name). Outside an invocation the allocation polls nothing and charges no step. Completes a
+    /// paused collection first (D7).
+    /// @param type A struct type of this store.
+    /// @param fields One value per field, of its type; an object as its handle.
+    /// @return A handle to it in the innermost RootScope; WrongStore for another store's type;
+    ///         TypeMismatch for a field count or a value not of its field's type; Released or WrongStore
+    ///         for a handle among them that does not resolve; LimitExceeded past StoreLimits::maxGcHeapBytes
+    ///         or maxHostRoots.
+    [[nodiscard]] std::expected<Ref, RefError> newStruct(StructTypeHandle const& type,
+                                                         std::span<Value const> fields) noexcept;
+
+    /// A new array of @p type of @p length elements, each @p init, as array.new makes one: allocated first,
+    /// then @p init resolved and stored.
+    /// @param type An array type of this store.
+    /// @param length Its element count.
+    /// @param init Every element's value, of the element type; an object as its handle.
+    /// @return A handle to it in the innermost RootScope; refused as newStruct() refuses.
+    [[nodiscard]] std::expected<Ref, RefError> newArray(ArrayTypeHandle const& type,
+                                                        uint32_t length,
+                                                        Value const& init) noexcept;
+
+    /// Field @p field of the struct @p object names, as struct.get reads it: a packed field zero-extended
+    /// (struct.get_u), an object as a handle in the innermost RootScope. Completes a paused collection first.
+    /// @param object A handle to a struct.
+    /// @param field The field's index.
+    /// @return Its value; NotAnObject for a reference that names no object, TypeMismatch for an array;
+    ///         Released or WrongStore for a handle that does not resolve; FieldIndex past its fields;
+    ///         LimitExceeded past maxHostRoots for an object field.
+    [[nodiscard]] std::expected<Value, RefError> structGet(Ref const& object, uint32_t field) noexcept;
+
+    /// Sets field @p field of the struct @p object names to @p value, as struct.set does.
+    /// @param object A handle to a struct.
+    /// @param field The field's index.
+    /// @param value Its new value, of its type; an object as its handle.
+    /// @return Nothing; refused as structGet() refuses, Immutable for an immutable field, TypeMismatch for a
+    ///         value not of its type.
+    [[nodiscard]] std::expected<void, RefError> structSet(Ref const& object,
+                                                          uint32_t field,
+                                                          Value const& value) noexcept;
+
+    /// The length of the array @p array names. Completes a paused collection first.
+    /// @param array A handle to an array.
+    /// @return Its length; NotAnObject, TypeMismatch for a struct, Released or WrongStore.
+    [[nodiscard]] std::expected<uint32_t, RefError> arrayLength(Ref const& array) noexcept;
+
+    /// Element @p index of the array @p array names, as array.get_u reads it.
+    /// @param array A handle to an array.
+    /// @param index The element's index.
+    /// @return Its value, an object as a handle in the innermost RootScope; refused as arrayLength() refuses,
+    ///         OutOfBounds past its length, LimitExceeded past maxHostRoots.
+    [[nodiscard]] std::expected<Value, RefError> arrayGet(Ref const& array, uint32_t index) noexcept;
+
+    /// Sets element @p index of the array @p array names to @p value, as array.set does.
+    /// @param array A handle to an array.
+    /// @param index The element's index.
+    /// @param value Its new value, of the element type; an object as its handle.
+    /// @return Nothing; refused as arrayGet() refuses, Immutable for an immutable array, TypeMismatch for a
+    ///         value not of its type.
+    [[nodiscard]] std::expected<void, RefError> arraySet(Ref const& array,
+                                                         uint32_t index,
+                                                         Value const& value) noexcept;
+
+    /// Whether @p reference is of @p type, as ref.test asks it of a guest's value.
+    /// @param reference A reference as the host holds it.
+    /// @param type A reference type in store form: a concrete heap names a TypeId (StructTypeHandle::id()).
+    /// @return Whether it is; Released or WrongStore for a handle that does not resolve.
+    [[nodiscard]] std::expected<bool, RefError> matches(Ref const& reference, ValueType const& type) noexcept;
+
+    /// Collects the GC heap and the exception arena now (CollectionCause::HostRequest), completing a paused
+    /// collection first; from a host function too, whose handles and the guest frames below it are roots.
+    /// It polls in an invocation, as a collection does.
+    /// @return Nothing; or the CallError of the trap of a poll that stopped it.
+    [[nodiscard]] std::expected<void, CallError> collect() noexcept;
+
   private:
     friend class Instance;
     friend class Imports;
+    friend class RootScope;
+    friend class OwnedRoot;
     template <typename Signature>
     friend class TypedCall;
     friend struct testing::RuntimeAccess;
+
+    /// Completes a paused collection without polling (D7): what every accessor that reads or writes the
+    /// store's roots does first, having no trap channel.
+    void completePausedCollection() noexcept;
+
+    /// The object @p handle names, in store form, once a paused collection is complete: what every
+    /// accessor of an object reads it through.
+    /// @param handle A handle.
+    /// @param kind The kind of object the access needs.
+    /// @return It; NotAnObject, TypeMismatch for one of another kind, Released or WrongStore.
+    [[nodiscard]] std::expected<Ref, RefError> objectOf(Ref const& handle, RefKind kind) noexcept;
+
+    /// @p value, of @p type, ready to store: its handle resolved and its type checked.
+    [[nodiscard]] std::expected<Value, RefError> storable(Value const& value, ValueType const& type) noexcept;
+
+    /// @p values as the host holds them: each object a handle in the innermost RootScope.
+    /// @return Nothing; LimitExceeded past maxHostRoots.
+    [[nodiscard]] std::expected<void, RefError> toHandles(std::span<Value> values);
 
     /// call(), out of line, its spans by reference. By value, with the error returned in memory, the
     /// results span is the seventh word and passes on the stack, where the caller's compiler writes it as
@@ -928,6 +1096,30 @@ class Store
     [[nodiscard]] std::expected<void, CallError> callThrough(Function const& function,
                                                              std::span<Value const> const& args,
                                                              std::span<Value> const& results) noexcept;
+
+    /// callThrough() where the store has a struct or array type (runtime::Store::hasObjectTypes()), so an
+    /// argument may be a handle (D9): a paused collection is completed and every handle resolved before the
+    /// entry, so that no collection runs between the resolution and the entry. Out of line and cold: a store
+    /// without GC types never reaches it.
+    /// @return As callThrough().
+    [[nodiscard]] std::expected<void, CallError> callWithObjects(Function const& function,
+                                                                 std::span<Value const> args,
+                                                                 std::span<Value> results) noexcept;
+
+    /// Hands a returned call's @p results to the embedder: each exnref escaped, and, in a store with a struct
+    /// or array type, each object a handle in the innermost RootScope (toHandles()). Out of line: a call
+    /// whose results are numbers alone needs none of it.
+    /// @param results The call's results.
+    /// @param refusedGrowth The call's own first refused grows, for its error.
+    /// @return Nothing; AllocationLimitExceeded past maxHostRoots.
+    [[nodiscard]] std::expected<void, CallError> holdResults(std::span<Value> results,
+                                                             GrowthRecord const& refusedGrowth) noexcept;
+
+    /// The error of a call that @p invoked describes as failed: the mismatch of a refused call, else how it
+    /// ended (callError()).
+    /// @param invoked The failed invocation's outcome.
+    /// @return The error.
+    [[nodiscard]] CallError failedCall(runtime::InvocationResult const& invoked) noexcept;
 
     /// The host functions of the store, by implementation and type: empty while an instantiation or
     /// define() has reserved the entry and not yet added the function.
@@ -1054,14 +1246,23 @@ class Store
     /// @return The error.
     [[nodiscard]] CallError callError(Abrupt const& abrupt, GrowthRecord const& refusedGrowth) noexcept;
 
+    /// The constructor's store, its collector built by @p collector rather than its engine's
+    /// (EngineConfig::collector): what a test makes a store under the stress collector with
+    /// (testing::RuntimeAccess::storeWithCollector()).
+    Store(Engine const& engine,
+          IMemoryAllocator& allocator,
+          StoreOptions const& options,
+          CollectorFactory collector);
+
     /// A store whose executor @p executor is, and whose dispatch rows @p dispatchRows are (none where its
-    /// engine keeps none, runtime::DispatchRows): what create() and the constructor make.
+    /// engine keeps none, runtime::DispatchRows): what create() and the constructors make.
     Store(Engine const& engine,
           IMemoryAllocator& allocator,
           StoreOptions const& options,
           std::shared_ptr<execution::IStackBounds const> stackBounds,
           std::unique_ptr<runtime::ICodeExecutor> executor,
-          std::optional<runtime::DispatchRowTable> dispatchRows);
+          std::optional<runtime::DispatchRowTable> dispatchRows,
+          CollectorFactory collector);
 
     EngineIdentity _identity;           ///< The identity of the engine it was made for.
     std::shared_ptr<StoreId const> _id; ///< Its identity; shared with the Imports that name it.
@@ -1076,6 +1277,8 @@ class Store
     /// Reserves its shared memories: its engine's (Engine::sharedMemoryAllocator()), held so that it outlives
     /// the store whatever becomes of the engine. Declared before _runtime, which refers to it.
     std::shared_ptr<runtime::ISharedMemoryAllocator> _sharedAllocator;
+    /// Its tag in its handles (D9), leased for its life. Declared before _runtime, which is made with it.
+    detail::StoreTagLease _tag;
     runtime::Store _runtime; ///< The store proper.
     /// Where its threads' stacks end, which its executor refers to: its engine's, else the system's.
     std::shared_ptr<execution::IStackBounds const> _stackBounds;

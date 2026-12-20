@@ -20,7 +20,7 @@ namespace isoline::runtime
 
 /// The address of a function instance in its store.
 using FuncAddr = uint32_t;
-/// A function type's identity in its store: equal types, of whichever modules, have one TypeId.
+/// A type's identity in its store: equal types, of whichever modules, have one TypeId.
 using TypeId = uint32_t;
 
 /// A function's dispatch row: what a call through a function address reaches. The store adds one row

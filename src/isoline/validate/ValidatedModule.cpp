@@ -2,20 +2,25 @@
 #include <isoline/validate/ValidatedModule.hpp>
 
 #include <core/Assert.hpp>
+#include <core/Utils.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <isoline/Features.hpp>
 #include <isoline/binary/DecodeError.hpp>
 #include <isoline/binary/Decoder.hpp>
 #include <isoline/binary/Module.hpp>
+#include <isoline/binary/Opcode.hpp>
 #include <isoline/validate/ValidationError.hpp>
 #include <isoline/validate/Validator.hpp>
 
@@ -37,7 +42,7 @@ namespace
         {
             auto const& function = module.code[index];
             auto const& frame = shape.functions[index];
-            costs.push_back(uint64_t { module.types.at(function.typeIndex).params.size() }
+            costs.push_back(uint64_t { module.funcType(function.typeIndex).params.size() }
                             + function.localCount + frame.maxOperands + frame.maxLabels + 1);
         }
         return costs;

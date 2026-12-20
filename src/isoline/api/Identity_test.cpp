@@ -287,7 +287,10 @@ constexpr auto EmptyModule = std::to_array<std::byte>({ std::byte { 0x00 },
     return EngineIdentity {
         .engine = row.engine,
         .mode = row.mode,
-        .features = isoline::FeatureSet::wasm3(), // the compiled engine compiles them all since P5b Task 28
+        // the compiled engine's are its compiler's part (Wasm 3.0 but garbage collection, deferred to P20b)
+        .features = row.engine == ExecutionEngine::Compiled
+                        ? isoline::api::compiledPart(isoline::FeatureSet::wasm3())
+                        : isoline::FeatureSet::wasm3(),
         .spectre = isoline::compiler::SpectreGuard::Enabled,
         .compileLimits = isoline::compiler::CompileLimits {},
         .target = row.expectedTarget == Target::Host ? host : interpreted,
@@ -366,11 +369,13 @@ TEST_CASE("Identity.aCompiledEnginesProposalsAreItsCompilersPart")
 {
     // identityOf() narrows a compiled engine's proposals to those its compiler compiles, as the engine's own
     // are: asked with Wasm 3.0 or with its compiled part, the identity is one. Since P5b Task 28 the compiler
-    // compiles every feature, so the compiled part of Wasm 3.0 is all of it. An interpreter keeps them all.
+    // compiles every feature but the Deferred rows' (garbage collection, P20b), so the compiled part of
+    // Wasm 3.0 is all of it but those. An interpreter keeps them all.
     auto inputs =
         IdentityInputs { .engine = ExecutionEngine::Compiled, .features = isoline::FeatureSet::wasm3() };
     auto const asked = identityOf(inputs);
-    CHECK(asked.features == isoline::FeatureSet::wasm3());
+    CHECK(asked.features == isoline::FeatureSet::wasm3().without(isoline::Feature::GarbageCollection));
+    CHECK(asked.features == isoline::api::compiledPart(isoline::FeatureSet::wasm3()));
     inputs.features = isoline::api::compiledPart(isoline::FeatureSet::wasm3());
     CHECK(identityOf(inputs) == asked);
     inputs.engine = ExecutionEngine::Interpreter;

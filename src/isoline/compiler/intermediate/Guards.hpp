@@ -80,6 +80,7 @@
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/ValueWords.hpp>
 
 namespace isoline::compiler::intermediate
 {

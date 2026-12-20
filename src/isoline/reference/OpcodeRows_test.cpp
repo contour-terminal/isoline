@@ -47,8 +47,10 @@ using isoline::binary::OpcodeTable;
 using isoline::binary::testing::fixtureOf;
 using isoline::binary::testing::fixtureOfSignature;
 using isoline::binary::testing::fixtures;
+using isoline::binary::testing::isGarbageCollectionRow;
 using isoline::binary::testing::isThreadsRow;
 using isoline::binary::testing::moduleOf;
+using isoline::binary::testing::recursiveModuleOf;
 using isoline::validate::ValidatedModule;
 using isoline::validate::validateModule;
 
@@ -62,9 +64,9 @@ TEST_CASE("Opcode.everyRowDecodes")
         if (row.signature == OpcodeSignature::Special && memoryAccessOf(row.opcode) == nullptr
             && atomicAccessOf(row.opcode) == nullptr)
             ++specialRows;
-        // Threads' rows are validated from P21 Task 3 on and run from Task 9; the binary format's suites
-        // take them now.
-        if (isThreadsRow(row.opcode))
+        // GC's rows run on the reference interpreter from P20 Task 12 (Opcode.everyGcRowExecutes), threads'
+        // validated from P21 Task 3 on and run from Task 9; the binary format's suites take them now.
+        if (isGarbageCollectionRow(row.opcode) || isThreadsRow(row.opcode))
             continue;
         auto const fixture = fixtureOf(row);
         auto validated = ValidatedModule::load(moduleOf(fixture).build(), features, DecodeLimits {});
@@ -94,7 +96,12 @@ TEST_CASE("Opcode.everyRowDecodes")
         REQUIRE(instance.has_value());
         auto const function = store.moduleInstance(*instance).functions.at(1);
         auto args = std::vector<isoline::runtime::Value> {};
-        std::ranges::transform(fixture.params, std::back_inserter(args), isoline::runtime::defaultValue);
+        // The params name the module's types: a null of one is its composite kind's.
+        auto const kinds = isoline::runtime::SectionKinds { store.moduleInstance(*instance).module->types };
+        std::ranges::transform(
+            fixture.params, std::back_inserter(args), [&kinds](isoline::binary::ValueType const& type) {
+                return isoline::runtime::defaultValue(type, kinds);
+            });
         auto results = std::vector<isoline::runtime::Value>(fixture.results.size());
         // Its arguments are its params' defaults, so the call always enters and the row runs.
         CHECK(isoline::runtime::invokeChecked(store, interpreter, function, args, results).entry
@@ -102,6 +109,46 @@ TEST_CASE("Opcode.everyRowDecodes")
     }
     // Every fixture serves a row: none is left over from an instruction since removed.
     CHECK(fixtures().size() == specialRows);
+}
+
+TEST_CASE("Opcode.everyGcRowExecutes")
+{
+    // P20 Task 12: every GC row's fixture runs on the reference interpreter, which validates with garbage
+    // collection runnable: its instruction has an execution (reference/Aggregates.hpp), where a missing one
+    // ends the process. Any end of its own will do: results, or a trap such as a null reference's.
+    auto rows = std::size_t { 0 };
+    for (auto const& row: OpcodeTable)
+    {
+        if (!isGarbageCollectionRow(row.opcode))
+            continue;
+        INFO(row.text);
+        ++rows;
+        auto const fixture = fixtureOf(row);
+        auto validated = ValidatedModule::load(recursiveModuleOf(fixture).build(),
+                                               FeatureSet::all(),
+                                               DecodeLimits {},
+                                               isoline::validate::BodyOrder::InSectionOrder,
+                                               FeatureSet::none());
+        REQUIRE(validated.has_value());
+        auto allocator = isoline::runtime::HeapMemoryAllocator {};
+        auto store = isoline::runtime::Store { isoline::runtime::StoreLimits {},
+                                               isoline::runtime::StoreServices { .allocator = allocator } };
+        auto interpreter = isoline::reference::ReferenceInterpreter {};
+        auto const instance = isoline::runtime::instantiate(store, interpreter, std::move(*validated), {});
+        REQUIRE(instance.has_value());
+        auto const function = store.moduleInstance(*instance).functions.at(1);
+        auto args = std::vector<isoline::runtime::Value> {};
+        auto const kinds = isoline::runtime::SectionKinds { store.moduleInstance(*instance).module->types };
+        std::ranges::transform(
+            fixture.params, std::back_inserter(args), [&kinds](isoline::binary::ValueType const& type) {
+                return isoline::runtime::defaultValue(type, kinds);
+            });
+        auto results = std::vector<isoline::runtime::Value>(fixture.results.size());
+        CHECK(isoline::runtime::invokeChecked(store, interpreter, function, args, results).entry
+              == isoline::runtime::Entry::Entered);
+    }
+    // ref.eq and the 0xFB rows: every instruction of the proposal.
+    CHECK(rows == 32);
 }
 
 TEST_CASE("Opcode.everyFixedSignatureRowIsTypedByItsRow")

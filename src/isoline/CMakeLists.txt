@@ -504,6 +504,8 @@ target_sources(isoline_core
         api/RunnableHere.cpp
         api/SharedMemory.cpp
         api/Store.cpp
+        api/Roots.cpp
+        api/Aggregates.cpp
         binary/BranchHints.cpp
         binary/ByteReader.cpp
         binary/Decoder.cpp
@@ -511,8 +513,16 @@ target_sources(isoline_core
         binary/NameSection.cpp
         binary/Opcode.cpp
         binary/TypeCanon.cpp
+        garbagecollection/Collector.cpp
+        garbagecollection/CopyingCollector.cpp
+        garbagecollection/Heap.cpp
+        garbagecollection/HeapMemory.cpp
+        garbagecollection/NullCollector.cpp
+        garbagecollection/ObjectLayout.cpp
+        garbagecollection/Roots.cpp
         object/Payload.cpp
         object/Structure.cpp
+        reference/Aggregates.cpp
         reference/Atomics.cpp
         reference/Numerics.cpp
         reference/ReferenceInterpreter.cpp
@@ -529,6 +539,7 @@ target_sources(isoline_core
         runtime/DispatchRows.cpp
         runtime/ExecutionContext.cpp
         runtime/HostFunction.cpp
+        runtime/HostRoots.cpp
         runtime/Instantiate.cpp
         runtime/LinearMemory.cpp
         runtime/MemoryLayout.cpp
@@ -562,6 +573,8 @@ target_sources(isoline_core
             api/RunnableHere.hpp
             api/SharedMemory.hpp
             api/Store.hpp
+            api/Roots.hpp
+            api/Aggregates.hpp
             api/Types.hpp
             binary/BodyUnits.hpp
             binary/BranchHints.hpp
@@ -581,12 +594,21 @@ target_sources(isoline_core
             binary/Opcodes.def
             binary/TypeCanon.hpp
             binary/Types.hpp
+            garbagecollection/CollectionPoll.hpp
+            garbagecollection/Collector.hpp
+            garbagecollection/CopyingCollector.hpp
+            garbagecollection/Heap.hpp
+            garbagecollection/HeapMemory.hpp
+            garbagecollection/ObjectLayout.hpp
+            garbagecollection/Roots.hpp
+            garbagecollection/StorageTypes.hpp
             meta/FixedText.hpp
             object/Payload.hpp
             object/PayloadError.hpp
             object/RegisterFiles.hpp
             object/Sections.hpp
             object/Structure.hpp
+            reference/Aggregates.hpp
             reference/Atomics.hpp
             reference/Numerics.hpp
             reference/ReferenceInterpreter.hpp
@@ -602,6 +624,8 @@ target_sources(isoline_core
             runtime/FloatEnvironment.hpp
             runtime/Forwarders.hpp
             runtime/HostCall.hpp
+            runtime/HostRoots.hpp
+            runtime/StoredValues.hpp
             runtime/HostFunction.hpp
             runtime/Instantiate.hpp
             runtime/Interrupt.hpp
@@ -680,7 +704,8 @@ add_subdirectory(cache)
 
 # Module isoline: the public names of isoline_core's and isoline_identity's header sets, re-exported by the
 # generated isoline.cppm.
-# binary, runtime, validate, interpreter, reference, compiler, execution, numerics, meta, platform, cache and object are internal:
+# binary, runtime, validate, interpreter, reference, compiler, execution, numerics, garbagecollection, meta, platform,
+# cache and object are internal:
 # isoline::api re-exports what of them is public. isoline::api::engines, the engine rows, is public.
 isoline_add_module(
     NAME isoline
@@ -690,7 +715,7 @@ isoline_add_module(
     HEADER_LIBRARIES isoline_identity
     NAMESPACES isoline isoline::api isoline::api::engines isoline::config
     INTERNAL_NAMESPACES isoline::binary isoline::runtime isoline::validate isoline::interpreter isoline::reference
-                        isoline::compiler isoline::execution isoline::fiber isoline::numerics isoline::meta isoline::platform isoline::cache isoline::object
+                        isoline::compiler isoline::execution isoline::fiber isoline::numerics isoline::garbagecollection isoline::meta isoline::platform isoline::cache isoline::object
     # isoline/Contracts.hpp's: the declarations of the set spell their contracts through them. And
     # isoline/interpreter/DispatchAvailability.hpp's: the spelling of the tail calls the probe row passed with,
     # of the operation bodies' forced inlining where the front end has it, and of the threaded dispatch's
@@ -782,6 +807,9 @@ if(ISOLINE_TESTING)
         list(APPEND isolineTestSources runtime/testing/ContractViolationHandler.cpp)
         set_source_files_properties(runtime/testing/ContractViolationHandler.cpp PROPERTIES SKIP_LINTING ON)
     endif()
+    # The stress collector (garbagecollection/testing/StressCollector.hpp), which the stress runs decorate their
+    # collector with.
+    list(APPEND isolineTestSources garbagecollection/testing/StressCollector.cpp)
     # The compiled-code harness (execution/testing/CompileOne.hpp) and the platform's half of the page
     # protection the code memory tests read (execution/testing/PageProtection.hpp), one row per platform.
     list(APPEND isolineTestSources execution/testing/CompileOne.cpp execution/testing/SentinelThunk.cpp
@@ -903,6 +931,7 @@ if(ISOLINE_TESTING)
     set(isolineTestAreas
         "AlternateSignalStack"
         "AlternateStack"
+        "ApiAggregates"
         "Arm64Atomics"
         "Arm64Conventions"
         "Arm64Encoder|300"
@@ -944,6 +973,8 @@ if(ISOLINE_TESTING)
         "CodeDump"
         "CodeMap"
         "CodeRegistry"
+        "CollectionTrigger"
+        "Collector"
         "CompileCancellation"
         "CompileConfig"
         "CompileConfigOf"
@@ -960,6 +991,7 @@ if(ISOLINE_TESTING)
         "ControlFlowGuard"
         "Contract|300"
         "Contracts"
+        "CopyingCollector"
         "CountingArena"
         "CountingSort"
         "CpuFeatureCap"
@@ -999,6 +1031,8 @@ if(ISOLINE_TESTING)
         "FunctionArena"
         "GuardMode"
         "Guards"
+        "Heap"
+        "HeapMemory"
         "HandlerValidation"
         "HardwareCapabilities"
         "HeapMemoryAllocator"
@@ -1014,6 +1048,7 @@ if(ISOLINE_TESTING)
         "Instantiate"
         "InstructionCache"
         "Interpreter|interpreter"
+        "InterpreterGc|interpreter"
         "InterpreterThreads|interpreter"
         "Interrupt"
         "Interrupter"
@@ -1041,12 +1076,15 @@ if(ISOLINE_TESTING)
         "NameSection"
         "NullNormalization|interpreter"
         "NumericEdges|600"
+        "NullCollector"
         "Numerics"
         "ObjectLimits"
         "Observer"
+        "ObjectLayout"
         "Opcode"
         "OpcodeNames"
         "OperationTable|interpreter"
+        "OwnedRoot"
         "Optimization|300"
         "PageSizeProbe"
         "ParallelMoves"
@@ -1055,6 +1093,7 @@ if(ISOLINE_TESTING)
         "PlatformCodeMemory"
         "PlatformTable"
         "PollGate"
+        "PollSites"
         "PollSiteTable"
         "PolledGrowth"
         "PoolValidation"
@@ -1067,14 +1106,18 @@ if(ISOLINE_TESTING)
         "RawValue"
         "Readme"
         "ReallocatingMemoryAllocator"
+        "RecordingBarrier"
         "Reference"
         "ReferenceAtomics"
+        "ReferenceGc"
         "ReferenceInterpreter|300"
         "ReservedSharedMemory"
         "Registers"
         "Relaxed"
         "RelaxedResults"
         "Rewrite"
+        "Roots"
+        "RootScope"
         "RowContextEntry"
         "RunnableHere"
         "RuntimeStubs"
@@ -1096,11 +1139,13 @@ if(ISOLINE_TESTING)
         "SpillSlots"
         "StableVector"
         "StackBounds"
+        "StorageTypes"
         "StackMapValidation"
         "StackMaps"
         "StagedFeatures"
         "Store"
         "StoreForwarding"
+        "StressCollector"
         "Structure"
         "Subtyping"
         "Tables|interpreter"

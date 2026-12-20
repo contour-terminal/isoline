@@ -124,6 +124,12 @@ enum isoline_invalid_type_detail_enum
     ISOLINE_INVALID_TYPE_NON_REFERENCE_ELEMENT = 4,
     /** A memory is shared, which a store defines none of: a shared memory is made on its own. */
     ISOLINE_INVALID_TYPE_SHARED = 5,
+    /** The type names a heap of GC's any hierarchy, whose values do not cross the C API until its GC values
+     * land (P17b). */
+    ISOLINE_INVALID_TYPE_GARBAGE_COLLECTION_HEAP = 6,
+    /** A struct or an array type, in a store whose engine runs no garbage collection (the compiled engine,
+     * until P20b): no C function defines one until the C API's GC values land (P17b). */
+    ISOLINE_INVALID_TYPE_OBJECTS_UNROOTED = 7,
 };
 
 #if defined(__cplusplus)

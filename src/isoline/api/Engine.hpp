@@ -96,6 +96,10 @@ struct EngineConfig
     /// How that code computes what the specification leaves nondeterministic.
     ExecutionMode mode = ExecutionMode::Production;
 
+    /// The garbage collector of every store of the engine, chosen at its construction (D4): the Cheney
+    /// copying collector by default; CollectorKind::None never reclaims, the floor for short-lived stores.
+    CollectorKind collector = CollectorKind::Copying;
+
     /// The limits loading a module enforces.
     LoadLimits load {};
 
@@ -431,13 +435,12 @@ class Engine
     ///               programming error of the embedder; FeatureSet::withPrerequisites() closes one).
     ///               Its engine must be an ExecutionEngine enumerator (checked), and the interpreter's
     ///               dispatch one this build compiled (isAvailable(), checked). The compiled engine's
-    ///               features must lie within compiler::compiledFeatures() (checked: every engine refuses
-    ///               the same modules), and in Deterministic mode, on a host with a compiled backend, its
-    ///               nativeStackBytes must cover execution::requiredNativeStack() of config.store
-    ///               (checked). In guard mode, its engine must be the compiled one, its fault handler
-    ///               not null, and its layout's guard and reservation whole pages of its virtual memory
-    ///               (GuardPageMode, checked). Its waitInterruptSlice
-    ///               must be positive (checked).
+    ///               features must lie within compiler::admittedFeatures() (checked: every engine refuses
+    ///               the same modules, a Deferred row's by use), and in Deterministic mode, on a host with a
+    ///               compiled backend, its nativeStackBytes must cover execution::requiredNativeStack() of
+    ///               config.store (checked). In guard mode, its engine must be the compiled one, its fault
+    ///               handler not null, and its layout's guard and reservation whole pages of its virtual
+    ///               memory (GuardPageMode, checked). Its waitInterruptSlice must be positive (checked).
     explicit Engine(EngineConfig config) noexcept
         ISOLINE_PRE(config.features.checkPrerequisites().has_value());
 

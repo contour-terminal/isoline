@@ -483,7 +483,8 @@ ReferenceRun runReference(std::shared_ptr<validate::ValidatedModule const> const
         store.interrupter()->interrupt();
     auto const invoked = runtime::invokeChecked(store, interpreter, address, arguments, results);
     auto run = ReferenceRun { .outcome = std::vector<runtime::Value> {},
-                              .steps = store.used(runtime::Limit::Steps) };
+                              .steps = store.used(runtime::Limit::Steps),
+                              .collections = store.completedCollections() };
     if (invoked.outcome)
         run.outcome = std::move(results);
     else

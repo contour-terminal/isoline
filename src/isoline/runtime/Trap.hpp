@@ -43,10 +43,17 @@ enum class TrapCode : uint8_t
     ExpectedSharedMemory,
     WaiterLimitExceeded,
     WaitNotAllowed,
+    CastFailure,
+    ArrayOutOfBounds,
+    NullStructReference,
+    NullArrayReference,
+    NullI31Reference,
+    AllocationLimitExceeded,
+    HeapCorrupted,
 };
 
 /// The last TrapCode enumerator, for checking TrapTable's size.
-inline constexpr auto LastTrapCode = TrapCode::WaitNotAllowed;
+inline constexpr auto LastTrapCode = TrapCode::HeapCorrupted;
 
 /// What the reference interpreter appends to a trap's message.
 enum class TrapDetail : uint8_t
@@ -105,6 +112,22 @@ inline constexpr auto TrapTable = std::to_array<TrapRow>({
     // A wait in a store whose WaitPolicy is Trap, which must never park its thread: Isoline's, the spec has
     // none.
     { .code = TrapCode::WaitNotAllowed, .specMessage = "wait not allowed" },
+    // ref.cast of an operand not of the target type.
+    { .code = TrapCode::CastFailure, .specMessage = "cast failure" },
+    // An array access, fill, copy or init past an array's length.
+    { .code = TrapCode::ArrayOutOfBounds, .specMessage = "out of bounds array access" },
+    // struct.get and struct.set of a null.
+    { .code = TrapCode::NullStructReference, .specMessage = "null structure reference" },
+    // array.get, array.set, array.len and the bulk array instructions of a null.
+    { .code = TrapCode::NullArrayReference, .specMessage = "null array reference" },
+    // i31.get_s and i31.get_u of a null.
+    { .code = TrapCode::NullI31Reference, .specMessage = "null i31 reference" },
+    // An allocation past StoreLimits::maxGcHeapBytes that no collection made room for (D4): Isoline's, the
+    // spec has none.
+    { .code = TrapCode::AllocationLimitExceeded, .specMessage = "allocation limit exceeded" },
+    // A heap check found an object header no layout names: Isoline's, the spec has none, and no guest can
+    // cause it.
+    { .code = TrapCode::HeapCorrupted, .specMessage = "heap corrupted" },
 });
 
 static_assert(meta::firstMisplacedRow<LastTrapCode>(TrapTable, &TrapRow::code) == meta::NoMisplacedRow,

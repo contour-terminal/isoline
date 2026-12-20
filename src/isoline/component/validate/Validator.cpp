@@ -1880,6 +1880,12 @@ namespace
             case AbstractHeapType::NoExn: return coreGate(CoreFeatureGate::ExceptionReference, position);
             case AbstractHeapType::NoFunc:
             case AbstractHeapType::NoExtern: return coreGate(CoreFeatureGate::BottomReference, position);
+            case AbstractHeapType::Any:
+            case AbstractHeapType::Eq:
+            case AbstractHeapType::I31:
+            case AbstractHeapType::Struct:
+            case AbstractHeapType::Array:
+            case AbstractHeapType::None: return coreGate(CoreFeatureGate::GcReference, position);
             case AbstractHeapType::Bot: return {}; // uncovered(bottom-heap)
         }
         return {}; // uncovered(exhaustive-switch)
@@ -2364,10 +2370,9 @@ namespace
                                                     import.module.str(),
                                                     import.name.str(),
                                                     position) };
+            auto const arenaTypes = ArenaTypeContext { _arena };
             auto const matched = matchCoreEntity(
-                _arena, provided->type, _arena, import.type, [](uint32_t sub, uint32_t super) {
-                    return sub == super;
-                });
+                _arena, provided->type, _arena, import.type, CoreTypeSpace { .context = arenaTypes });
             if (!matched)
             {
                 auto refused = namedError(ValidationErrorCode::CoreArgumentMismatch,

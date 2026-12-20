@@ -75,6 +75,16 @@ IndexImmediate const* indexImmediateOf(binary::ImmediateKind kind) noexcept
     return found == IndexImmediates.end() ? nullptr : &*found;
 }
 
+Opcode nullableFormOf(Opcode opcode) noexcept
+{
+    auto const text = binary::opcodeInfo(opcode).text;
+    auto const found = std::ranges::find_if(InternalTextNames, [&](InternalTextName const& row) {
+        return row.text == text
+               && binary::opcodeInfo(row.opcode).immediate == binary::ImmediateKind::HeapTypeNullable;
+    });
+    return found == InternalTextNames.end() ? opcode : found->opcode;
+}
+
 std::string_view textName(Opcode opcode) noexcept
 {
     auto const internal = std::ranges::find(InternalTextNames, opcode, &InternalTextName::opcode);

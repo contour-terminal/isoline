@@ -161,7 +161,7 @@ by the name at its invocation, so a macro invoked through another macro is not s
 | `src/isoline/**/*.cpp`, tests and `testing/` directories left out | a `Require(` or `Guarantee(` beyond the file's throwing-site rows, fewer than they count, or a row whose file is gone or no longer defines its function (the name before a parameter list a definition's tail follows, not a call) | use `ISOLINE_PRECONDITION`/`ISOLINE_INVARIANT` in a `noexcept` function, or add a row |
 
 Comments are never code, and literals are blanked for every pattern but an `#include`. On success the lint
-prints how many `Require()`s the installed headers keep (79, the component layer's among them). They are
+prints how many `Require()`s the installed headers keep (127, the component layer's among them). They are
 inline header code, where a contract would be evaluated under the consumer's semantic, so they stay `Require()`.
 
 ### Declaration contracts
@@ -644,7 +644,7 @@ from its scope's root down (`isoline`, or `isoline::component`):
 
 `DiscoveredNamespaces` is `isoline` and `isoline::api`, `binary`, `c`, `cli`, `compiler` (with its
 `intermediate`, `machine`, `optimization`, `registerallocation`, `translation` and `x86_64`, and that one's
-`emitters` and `requirements`), `config`, `execution`, `interpreter`, `runtime`, `text` and `validate`.
+`emitters` and `requirements`), `config`, `execution`, `garbagecollection`, `interpreter`, `runtime`, `text` and `validate`.
 
 Each discovery check builds its message once, as a static string (`std::define_static_string`), which the
 assertion prints as it is. A message built as a `std::string` inside the `static_assert` took GCC 16 past
@@ -689,6 +689,7 @@ and one that deletes a registered table's row, which must fail.
 <!-- source-local-tables:begin -->
 - `c/detail/ErrorRows.hpp`: `Rows`, EnumErrorRows<Enum>'s member, one per error enumeration the C API reports; rowsAreComplete() checks each
 - `c/detail/Convert.cpp`: `TypeRefusalRows`, indexed by TypeRefusal (c/detail/Convert.hpp); its rows hold the messages only the file's typeRefusalError() reads
+- `interpreter/AggregateOperations.hpp`: `kinds`, CastKinds's scratch array, built at compile time from runtime::CastTable (whose rows this file checks): a bitmask of RefKinds per AbstractHeapType, no rows of its own
 - `cache/Cache.cpp`: `MissReasons`, indexed by MissReason; whether a miss removes the entry, read by the file's lookup() alone
 - `cache/Cache.cpp`: `ObjectErrorMisses`, indexed by ObjectError; the miss each verification refusal is, and what becomes of its entry, read by the file's lookup() alone
 - `cache/Cache.cpp`: `StorageErrorMisses`, indexed by StorageErrorCode; the miss each failed read is, and what becomes of its entry, read by the file's lookup() alone
@@ -703,10 +704,10 @@ and one that deletes a registered table's row, which must fail.
 - `cli/FileAccess.cpp`: `OpenErrors`, keyed by core::fs::FsErrorCode, a subset; what opening an input failed with, read by SystemFileAccess::read alone
 - `component/runtime/ComponentPlan.cpp`: `StoredImmediates`, keyed by Immediate, a subset: the immediates a decoded built-in stores, read only by the file's isStoredImmediate()
 - `component/runtime/Forwarding.cpp`: `SortsOfKinds`, the two core kinds a forwarded import follows (its function, its table), read only by the file's followed()
+- `reference/Aggregates.cpp`: `AggregateTable`, one row per GC instruction, a subset of Opcode keyed by opcode; its rows hold the reference interpreter's own executions, which only the file's executeAggregate() reads
 - `runtime/Forwarders.cpp`: `TableWrites`, the table instructions that change a table and where they name it, read only by the file's writtenTable()
 - `component/api/Linker.cpp`: `EntityWords`, indexed by EntityWord; its rows hold the words only the file's linker messages read
 - `component/binary/Decoder.cpp`: `CoreReadErrors`, keyed by the core ByteReader's errors; its rows hold the component decoder's error for each, read by the file's reader alone
-- `component/binary/Encoder.cpp`: `AbstractHeapCodes`, keyed by AbstractHeapType, a subset: the heaps a decoded core type names; its rows hold the codes only the file's core type writer reads
 - `component/binary/Encoder.cpp`: `CoreNumberTypes`, keyed by the core number and vector types, a subset of ValueType; its rows hold the codes only the file's core type writer reads
 - `component/canonical/Layout.cpp`: `LayoutRuleTable`, indexed by ValueKind; its rows hold the layout rules only the file's LayoutBuilder reads
 - `component/canonical/LiftLower.cpp`: `CoreKindTable`, indexed by CoreValueKind; its rows hold what only the file's flat lifting and lowering read
@@ -751,13 +752,18 @@ and one that deletes a registered table's row, which must fail.
 - `interpreter/Lowering.cpp`: `operands`, not a table: lowerSimdKernel()'s buffer of up to three popped operand entries, whose first member is their kind
 - `interpreter/LoweringTable.hpp`: `table`, the working copy of a consteval spread (spreadLoweringRows(), spreadTerminators()) that becomes LoweringTable or the continuation table
 - `runtime/ConstantExpression.cpp`: `ArithmeticTable`, keyed by Opcode, a subset: extended-const's six operations, whose bit-level evaluators only the file runs
+- `runtime/ConstantExpression.cpp`: `AllocationTable`, keyed by Opcode, a subset: the five GC instructions a constant expression allocates with, whose allocations only the file runs
 - `runtime/Store.cpp`: `claims`, keyed by Limit, a subset in Limit order; local to Store::checkInstanceDemand(), its rows hold the demand computed per call
 - `runtime/Store.cpp`: `Usages`, indexed by Limit; local to Store::used(), whose accessors its rows name
 - `text/Annotations.cpp`: `AnnotationReaders`, one reader per AnnotationKind, no row struct; it names the file's readers
 - `text/Annotations.cpp`: `MultipleNameErrors`, one TextErrorCode per NameShape, no row struct; read by the file's name reader alone
+- `text/InstructionReader.cpp`: `ImmediateReaders`, indexed by ImmediateKind; local to InstructionReader::readImmediates(), whose readers its rows name
 - `text/InstructionReader.cpp`: `ConstantRows`, keyed by ImmediateKind, a subset; its rows name the file's literal parsers
 - `validate/Validator.cpp`: `ConstantTable`, keyed by Opcode, a subset: the constant instructions, read by the validator alone
 - `validate/Validator.cpp`: `LaneTable`, keyed by Opcode, a subset: the lane instructions, read by the validator alone
+- `validate/Validator.cpp`: `FixedReferenceTable`, keyed by Opcode, a subset: the GC instructions of a fixed type, read by the validator alone
+- `validate/Validator.cpp`: `ConversionTable`, keyed by Opcode, a subset: any.convert_extern and extern.convert_any, read by the validator alone
+- `validate/Validator.cpp`: `ReadTable`, keyed by Opcode, a subset: struct.get and array.get with their extending forms, read by the validator alone
 - `compiler/CodeDump.cpp`: `DisassemblerRows`, keyed by Architecture, one row per architecture with a disassembler; its rows name each one's entry point, which only the file's dump calls
 - `compiler/FeatureSupport.cpp`: `PositionFeatureTable`, indexed by Position, whose rows name the feature a module holding it needs; read by the file's feature check alone
 - `compiler/FeatureSupport.cpp`: `TypeFeatureTable`, keyed by ValueKind, a subset in the order checkValueType() tries them; read by the file's feature check alone

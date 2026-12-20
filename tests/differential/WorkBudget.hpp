@@ -114,4 +114,32 @@ inline constexpr auto ObservationModeCount = uint64_t { 2 };
                                                  std::size_t participants,
                                                  uint64_t slowdown);
 
+/// The units of collection work (garbagecollection::testing::StressBudget) the plain build does per second,
+/// rounded down: ASan's 26 million measured on a workstation over a P20a campaign finding
+/// (tests/fuzz/regressions/differential/timeout-stress-global-roots.bin: 9,680 stress collections of 32,774
+/// global roots each in 13.6 s), times its BuildCosts slowdown, then halved for a loaded runner.
+inline constexpr auto PlainCollectionUnitsPerSecond = uint64_t { 100'000'000 };
+
+/// The stressed participants of a stress lane (underStressCollector()) its collection work is shared by: the
+/// gc-stress row's, the reference and the fast interpreter under each of its three dispatches.
+inline constexpr auto StressedParticipants = uint64_t { 4 };
+
+/// The share of FuzzTimeoutSeconds a stress-lane input's stress collections are sized to take: half the
+/// steps' (TimeoutShare), since the same input also runs its steps and its instantiations, on one participant
+/// more than a plain lane; with TimeoutShare's, P20a's stress inputs took up to 2.3 s under ASan on a
+/// workstation, past a quarter of the timeout.
+inline constexpr auto StressTimeoutShare = TimeoutShare * 2;
+
+/// The collection work one store of the stress lane may spend in stress collections, which charge no steps
+/// (D5): FuzzTimeoutSeconds / StressTimeoutShare at PlainCollectionUnitsPerSecond, over @p slowdown, shared
+/// by every lane, observation mode and stressed participant, as laneInstructionBudget() shares the steps'
+/// time.
+/// @param slowdown The build's BuildCostRow::slowdown.
+/// @return The units.
+[[nodiscard]] constexpr uint64_t stressCollectionBudget(uint64_t slowdown) noexcept
+{
+    return FuzzTimeoutSeconds * PlainCollectionUnitsPerSecond
+           / (StressTimeoutShare * slowdown * EveryLane.size() * ObservationModeCount * StressedParticipants);
+}
+
 } // namespace isoline::differential

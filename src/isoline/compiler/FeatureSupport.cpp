@@ -62,6 +62,31 @@ namespace
           .match = HeapMatch::ThisHeap,
           .heap = AbstractHeapType::NoExn,
           .feature = Feature::ExceptionHandling },
+        // The heaps of GC's any hierarchy, which P20b compiles: a reference into one is a GC reference.
+        { .kind = ValueKind::Ref,
+          .match = HeapMatch::ThisHeap,
+          .heap = AbstractHeapType::Any,
+          .feature = Feature::GarbageCollection },
+        { .kind = ValueKind::Ref,
+          .match = HeapMatch::ThisHeap,
+          .heap = AbstractHeapType::Eq,
+          .feature = Feature::GarbageCollection },
+        { .kind = ValueKind::Ref,
+          .match = HeapMatch::ThisHeap,
+          .heap = AbstractHeapType::I31,
+          .feature = Feature::GarbageCollection },
+        { .kind = ValueKind::Ref,
+          .match = HeapMatch::ThisHeap,
+          .heap = AbstractHeapType::Struct,
+          .feature = Feature::GarbageCollection },
+        { .kind = ValueKind::Ref,
+          .match = HeapMatch::ThisHeap,
+          .heap = AbstractHeapType::Array,
+          .feature = Feature::GarbageCollection },
+        { .kind = ValueKind::Ref,
+          .match = HeapMatch::ThisHeap,
+          .heap = AbstractHeapType::None,
+          .feature = Feature::GarbageCollection },
     });
 
     /// A module position that needs a feature by being there at all, whatever types it names.
@@ -158,8 +183,7 @@ namespace
         [[nodiscard]] std::expected<void, CompileError> run(binary::Module const& decoded) const
         {
             auto function = uint32_t { 0 };
-            return each(decoded.types,
-                        [this](binary::FuncType const& type) { return checkFunctionType(type); })
+            return each(decoded.types, [this](binary::SubType const& type) { return checkSubType(type); })
                 .and_then([&] {
                     return each(decoded.imports,
                                 [this](binary::Import const& import) { return checkImport(import); });
@@ -282,6 +306,21 @@ namespace
             return checkTypes(type.params, std::nullopt).and_then([&] {
                 return checkTypes(type.results, std::nullopt);
             });
+        }
+
+        /// Checks a type of the type section: a final function type as its value types allow; a struct or an
+        /// array type, or a function type open to subtypes (whose call_indirect would need the subtype
+        /// check), needs garbage collection, which P20b compiles. A final function type never declares a
+        /// supertype here: the supertype comes earlier and is open, so it is refused first.
+        [[nodiscard]] std::expected<void, CompileError> checkSubType(
+            binary::SubType const& type) const noexcept
+        {
+            static_assert(!compiledFeatures().has(Feature::GarbageCollection),
+                          "the compiler compiles GC's types once P20b gives it GC");
+            auto const* const function = binary::asFuncType(type);
+            if (function == nullptr || type.finality != binary::Finality::Final)
+                return unsupported(Feature::GarbageCollection, std::nullopt);
+            return checkFunctionType(*function);
         }
 
         /// Checks a memory's type: a shared one needs threads.
@@ -414,9 +453,12 @@ machine::WideValues wideValuesOf(validate::ValidatedModule const& module)
     };
     auto const& decoded = module.module();
     auto const wide =
-        std::ranges::any_of(
-            decoded.types,
-            [&](binary::FuncType const& type) { return anyWide(type.params) || anyWide(type.results); })
+        std::ranges::any_of(decoded.types,
+                            [&](binary::SubType const& type) {
+                                auto const* const function = binary::asFuncType(type);
+                                return function != nullptr
+                                       && (anyWide(function->params) || anyWide(function->results));
+                            })
         || std::ranges::any_of(decoded.imports,
                                [&](binary::Import const& import) {
                                    return import.kind == binary::ExternKind::Global

@@ -16,12 +16,15 @@
 #include <ranges>
 #include <set>
 #include <span>
+#include <utility>
 #include <variant>
 #include <vector>
 
 #include <isoline/Features.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/garbagecollection/Collector.hpp>
+#include <isoline/garbagecollection/HeapMemory.hpp>
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/interpreter/Interpreter.hpp>
@@ -192,6 +195,46 @@ class Harness
     {
     }
 
+    /// What builds a store's collector: a row's of CollectorTable, or a test collector's (the stress one).
+    using CollectorFactory = std::unique_ptr<garbagecollection::ICollector> (*)();
+
+    /// Decodes, validates and instantiates @p builder's module on @p engine, in a store of @p limits whose
+    /// collector is @p collector's row of CollectorTable.
+    Harness(ModuleBuilder const& builder,
+            EngineUnderTest engine,
+            garbagecollection::CollectorKind collector,
+            runtime::StoreLimits limits = {}):
+        Harness {
+            builder, engine, garbagecollection::CollectorTable[std::to_underlying(collector)].factory, limits
+        }
+    {
+    }
+
+    /// Decodes, validates and instantiates @p builder's module on @p engine, in a store of @p limits whose
+    /// collector @p collector builds.
+    Harness(ModuleBuilder const& builder,
+            EngineUnderTest engine,
+            CollectorFactory collector,
+            runtime::StoreLimits limits = {}):
+        Harness { builder.build(), engine, CodeRewrite {}, Imports {}, limits, nullptr, nullptr, collector }
+    {
+    }
+
+    /// Decodes, validates and instantiates @p builder's module on @p engine, in a store of @p limits whose
+    /// collector @p collector builds, its GC heap's halves from @p heapMemory and its polls observed by
+    /// @p observer.
+    /// @param heapMemory Where the store's GC heap reserves its halves; must outlive the harness.
+    Harness(ModuleBuilder const& builder,
+            EngineUnderTest engine,
+            CollectorFactory collector,
+            garbagecollection::IHeapMemory& heapMemory,
+            runtime::StoreLimits limits = {},
+            runtime::IPollObserver* observer = nullptr):
+        Harness { builder.build(), engine,  CodeRewrite {}, Imports {}, limits,
+                  observer,        nullptr, collector,      &heapMemory }
+    {
+    }
+
     /// The executor that runs the module: the reference interpreter, or the interpreter.
     [[nodiscard]] runtime::ICodeExecutor& executor() noexcept { return *_executor; }
 
@@ -199,16 +242,23 @@ class Harness
     [[nodiscard]] validate::ValidatedModule const& validated() const noexcept { return *_validated; }
 
   private:
-    Harness(std::span<std::byte const> module,
-            EngineUnderTest engine,
-            CodeRewrite const& rewrite,
-            Imports const& imports,
-            runtime::StoreLimits limits,
-            runtime::IPollObserver* observer,
-            runtime::IMemoryAllocator* allocator = nullptr):
+    Harness(
+        std::span<std::byte const> module,
+        EngineUnderTest engine,
+        CodeRewrite const& rewrite,
+        Imports const& imports,
+        runtime::StoreLimits limits,
+        runtime::IPollObserver* observer,
+        runtime::IMemoryAllocator* allocator = nullptr,
+        CollectorFactory collector =
+            garbagecollection::CollectorTable[std::to_underlying(garbagecollection::CollectorKind::Copying)]
+                .factory,
+        garbagecollection::IHeapMemory* heapMemory = &garbagecollection::hostHeapMemory()):
         _store { limits,
                  runtime::StoreServices { .allocator = allocator != nullptr ? *allocator : _allocator,
-                                          .pollObserver = observer } },
+                                          .pollObserver = observer,
+                                          .heapMemory = heapMemory,
+                                          .collector = collector } },
         _executor { executorOf(engine) }
     {
         // Every proposal runnable, threads included: the engine under test is what runs it.

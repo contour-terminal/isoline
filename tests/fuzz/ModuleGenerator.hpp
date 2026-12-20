@@ -60,10 +60,16 @@ enum class RelaxedOperands : uint8_t
     Unambiguous,
 };
 
-/// The features every generated module validates under: WebAssembly 3.0, and the proposals Isoline runs
-/// beyond it whose instructions or types a module states: wide arithmetic and custom page sizes.
+/// The features every generated module validates under: WebAssembly 3.0, GC included (GeneratorMode::
+/// GarbageCollection), and the proposals Isoline runs beyond it whose instructions or types a module states:
+/// wide arithmetic and custom page sizes.
 inline constexpr auto GeneratorFeatures =
     FeatureSet::wasm3().with(Feature::WideArithmetic).with(Feature::CustomPageSizes);
+
+/// GeneratorFeatures without GC: what GeneratorMode::Harness and GeneratorMode::Oracle draw from, as they
+/// did before the generator wrote GC (P20 Task 14), so that every input pinned before it builds the module
+/// it did. A lane opts into GC by its generator mode (GeneratorMode::GarbageCollection).
+inline constexpr auto NonGcGeneratorFeatures = GeneratorFeatures.without(Feature::GarbageCollection);
 
 /// GeneratorFeatures but every feature @p table does not yet compile (Deferred, Intermediate or Staged): what
 /// GeneratorMode::Compiled draws from under a compiler feature table.
@@ -88,7 +94,7 @@ inline constexpr auto CompiledGeneratorFeatures = compiledGeneratorFeaturesOf(co
 /// The features GeneratorMode::Compiled drew from before P5b flipped its first row: P5's compiled features,
 /// WebAssembly 3.0 and custom page sizes but vectors, tail calls, typed function references, exceptions and
 /// wide arithmetic. Every input the repository pinned before that flip names it.
-inline constexpr auto P5CompiledGeneratorFeatures = GeneratorFeatures.without(Feature::Simd)
+inline constexpr auto P5CompiledGeneratorFeatures = NonGcGeneratorFeatures.without(Feature::Simd)
                                                         .without(Feature::RelaxedSimd)
                                                         .without(Feature::TailCall)
                                                         .without(Feature::TypedFunctionReferences)
@@ -116,6 +122,16 @@ struct GeneratorLimits
     /// (a digest test's constant, a committed input's record), which no row's flip changes. The other modes
     /// draw from GeneratorFeatures, which follows no table.
     FeatureSet compiledFeatures = CompiledGeneratorFeatures;
+    /// The most struct and array types the recursion group of a GeneratorMode::GarbageCollection module
+    /// holds, its list node included (at least one).
+    uint32_t maxGcTypes = 6;
+    /// The most functions of GC statements such a module defines past its random ones.
+    uint32_t maxGcFunctions = 6;
+    /// The most GC statements one of them holds.
+    uint32_t maxGcStatements = 24;
+    /// The most iterations of one allocation loop: enough that a few calls fill the collection trigger
+    /// (garbagecollection::GcTriggerMinimumBytes) within differential::FuzzLimits' steps.
+    uint32_t maxAllocationIterations = 512;
 };
 
 /// Whom a generated module is for.
@@ -132,6 +148,14 @@ enum class GeneratorMode : uint8_t
     /// GeneratorLimits::compiledFeatures (by default CompiledGeneratorFeatures, the features the compiled
     /// engine offers).
     Compiled,
+    /// GC (P20 Task 14): as Oracle, so that Wasmtime runs it too, and past its random functions a recursion
+    /// group of struct and array types (a list node first, subtypes, packed and reference fields) and up to
+    /// GeneratorLimits::maxGcFunctions functions of GC statements: allocations, field and element accesses,
+    /// bulk array operations, casts that succeed and casts that fail, branches on casts, i31, ref.eq, the
+    /// extern conversions, and allocation loops that keep a list or drop it, so that calls collect. Their
+    /// exports take an i32 and return an i32 that folds what they read, or a reference. Only engines that run
+    /// GC take part in a lane of it (fuzz::ParticipantNameRow::garbageCollection).
+    GarbageCollection,
 };
 
 /// A function every generated module of GeneratorMode::Harness imports, as function indices 0 and 1, from the

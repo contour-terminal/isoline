@@ -26,6 +26,7 @@
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
+#include <isoline/validate/ValidationError.hpp>
 
 namespace isoline::differential
 {
@@ -172,6 +173,14 @@ namespace isoline::differential
 /// above the entry.
 [[nodiscard]] std::size_t compiledThreadStackBytes() noexcept;
 
+/// The stress lane (`--stress-collector`, P20 Task 14) of @p participants: the first one as it is, the
+/// expected side, then every one of them, the first included, under the stress collector
+/// (ParticipantCollector::Stress), named `<name>.stress`. Results, traps and steps must equal (D5); the
+/// collector-dependent fields (gcLiveBytes, collections) are not compared across collectors.
+/// @param participants The engines; the first one is the expected side.
+/// @return The lane's participants.
+[[nodiscard]] std::vector<Participant> underStressCollector(std::span<Participant const> participants);
+
 /// Every engine of this build for @p lane: the reference first, then the interpreter under each
 /// available dispatch, then, on a host that runs compiled code, the compiled engine in the lane's mode with
 /// the host CPU's features.
@@ -227,9 +236,14 @@ inline constexpr auto LoweringBudget = uint64_t { 256 } << 20;
 enum class Applicability : uint8_t
 {
     Compared,          ///< It loads, and its imports can be bound alike in every store.
-    Invalid,           ///< It does not decode or validate under the cut's features: no engine runs it.
+    Invalid,           ///< It does not decode or validate under the corpus's features: no engine runs it.
     UnsupportedImport, ///< An import names a concrete heap or a non-nullable reference (checkImports()).
 };
+
+/// The proposals whose bodies the harness refuses to compare: validate::UnrunnableProposals but GC, which
+/// the reference runs (P20 Task 12).
+inline constexpr auto ComparedUnrunnableProposals =
+    validate::UnrunnableProposals.without(Feature::GarbageCollection);
 
 /// Whether @p module is compared, and loads it.
 /// @param module The module's bytes.
@@ -238,9 +252,9 @@ enum class Applicability : uint8_t
 loadForComparison(std::span<std::byte const> module);
 
 /// The step budget of a generated module that throws (a throw or a throw_ref in a body), in place of
-/// FuzzLimits.maxSteps: every throw on a full exception arena sweeps it, and a sweep charges one step per
-/// SweepPollItems items it visits, so a throw-dense module's steps buy far more work than any other's (the
-/// fuzz smoke's timeouts, tests/fuzz/regressions/differential/timeout-sweep-per-throw-*.bin).
+/// FuzzLimits.maxSteps: every throw on a full exception arena collects it, and a collection charges no step
+/// (PollSite::Collection), so a throw-dense module's steps buy far more work than any other's (the fuzz
+/// smoke's timeouts, tests/fuzz/regressions/differential/timeout-sweep-per-throw-*.bin).
 inline constexpr auto ThrowingModuleSteps = uint64_t { 10'000 };
 
 /// The instructions one call of a generated module may run on one participant, at the most: a step is a
@@ -297,6 +311,9 @@ struct ParticipantObservation
 {
     std::string_view participant;                       ///< The participant's name.
     ObservationMode mode = ObservationMode::Unobserved; ///< How it was watched.
+    /// The collector its stores collected with: the collector-dependent fields are compared only between
+    /// participants of the same one.
+    ParticipantCollector collector = ParticipantCollector::Copying;
     /// What it did, or why it did not lower the module, when it lowers code.
     std::expected<ModuleObservation, LoweringRefusal> observation;
 };

@@ -45,18 +45,51 @@ namespace
         return actualConcrete == requiredConcrete && actual == required;
     }
 
+    /// Whether a value of @p actual type may be a subtype of @p required, one of them or both naming a
+    /// concrete type, as far as it shows without a store: both references, no null where none is allowed,
+    /// and an abstract side that some composite kind's concrete types lie below when required (on the walk
+    /// up from a CompositeTopTable heap: func; struct, array, eq or any; never i31), or the bottom of a
+    /// hierarchy they live in when given. On concrete types on both sides, and on a concrete type's
+    /// composite kind, only a store decides.
+    [[nodiscard]] bool concreteMayFit(binary::ValueType const& actual,
+                                      binary::ValueType const& required) noexcept
+    {
+        if (actual.kind != binary::ValueKind::Ref || required.kind != binary::ValueKind::Ref)
+            return false;
+        if (actual.nullable == binary::Nullable::Yes && required.nullable == binary::Nullable::No)
+            return false;
+        auto const actualConcrete = binary::isConcreteRef(actual);
+        if (actualConcrete && binary::isConcreteRef(required))
+            return true;
+        auto const reference = [](binary::AbstractHeapType kind) {
+            return binary::ValueType { .kind = binary::ValueKind::Ref,
+                                       .nullable = binary::Nullable::No,
+                                       .heap = { .kind = kind } };
+        };
+        auto const abstract = (actualConcrete ? required : actual).heap.kind;
+        return std::ranges::any_of(validate::CompositeTopTable, [&](validate::CompositeTopRow const& row) {
+            if (actualConcrete)
+                return validate::isAbstractSubtype(reference(row.heap), reference(abstract));
+            auto const& given = validate::heapRow(abstract);
+            return given.rank == validate::HeapRank::Bottom && given.top == row.top;
+        });
+    }
+
     /// Whether a global of @p actual type fits an import requiring @p required: the same mutability, and
     /// for a mutable global the same value type, for an immutable one a subtype, as linking decides. On
-    /// concrete types on both sides only a store decides, so it fits here.
+    /// concrete types on both sides of a mutable global, only a store decides, so it fits here; on either
+    /// side of an immutable one, concreteMayFit() checks what shows without a store.
     [[nodiscard]] bool globalTypeFits(GlobalType const& actual, GlobalType const& required) noexcept
     {
         if (actual.mutability != required.mutability)
             return false;
-        if (binary::isConcreteRef(actual.type) && binary::isConcreteRef(required.type))
-            return true;
+        auto const actualConcrete = binary::isConcreteRef(actual.type);
+        auto const requiredConcrete = binary::isConcreteRef(required.type);
         if (actual.mutability == binary::Mutability::Var)
-            return actual.type == required.type;
-        return validate::isStoreSubtype(actual.type, required.type);
+            return (actualConcrete && requiredConcrete) || actual.type == required.type;
+        if (actualConcrete || requiredConcrete)
+            return concreteMayFit(actual.type, required.type);
+        return validate::isAbstractSubtype(actual.type, required.type);
     }
 
     /// Whether a table of @p actual type fits an import requiring @p required, its size aside: its

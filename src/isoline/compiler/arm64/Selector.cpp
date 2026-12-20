@@ -702,7 +702,7 @@ namespace
         {
             auto const& module = _context.module.module();
             Require(_context.codeIndex < module.functions.size());
-            for (auto const& result: module.types[module.functions[_context.codeIndex]].results)
+            for (auto const& result: module.funcType(module.functions[_context.codeIndex]).results)
                 _resultTypes.push_back(typeOf(result));
         }
 

@@ -765,20 +765,21 @@ TEST_CASE("Validator.coreInstances")
 TEST_CASE("Validator.coreInstantiateRecGroups")
 {
     // core-import-func-subtype.wast, core-type-out-of-group-deps.wast and empty-rec-groups.wast
-    // (Wasmtime v51 misc_testsuite), transcribed without GC (R7): Isoline's core has no rec groups or
-    // declared supertypes, so their forms are refused at decode, and what remains is matching by
-    // canonical structure, typed references included, across modules.
-    auto const provider = [](std::vector<FuncType> types, uint32_t exported) {
+    // (Wasmtime v51 misc_testsuite), transcribed with function types alone (R7): matching by canonical
+    // structure, typed references included, across modules. Rec groups and declared supertypes across
+    // modules are TypeMatching.recursionGroupsAcrossModules', TypeMatching.declaredSubtypesAcrossModules'
+    // and CoreTypes.declaredSubtypesMatch'.
+    auto const provider = [](std::vector<FuncType> const& types, uint32_t exported) {
         auto builder = ModuleBuilder {};
-        for (auto& type: types)
-            builder.type(std::move(type));
+        for (auto const& type: types)
+            builder.type(type);
         builder.function(exported, {}, {}).exportFunction("f", 0);
         return moduleBytes(builder);
     };
-    auto const consumer = [](std::vector<FuncType> types, uint32_t imported) {
+    auto const consumer = [](std::vector<FuncType> const& types, uint32_t imported) {
         auto builder = ModuleBuilder {};
-        for (auto& type: types)
-            builder.type(std::move(type));
+        for (auto const& type: types)
+            builder.type(type);
         builder.importFunction("a", "f", imported);
         return moduleBytes(builder);
     };
@@ -2179,6 +2180,9 @@ TEST_CASE("Validator.declaredCoreTypesKeepToTheEngine")
         { .gate = CoreFeatureGate::BottomReference,
           .functionType = std::nullopt,
           .declarations = global(reference(AbstractHeapType::NoFunc)) },
+        { .gate = CoreFeatureGate::GcReference,
+          .functionType = std::nullopt,
+          .declarations = global(reference(AbstractHeapType::Eq)) },
         { .gate = CoreFeatureGate::MultiValue,
           .functionType =
               FuncType { .params = {}, .results = { isoline::binary::I32, isoline::binary::I32 } } },

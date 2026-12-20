@@ -386,6 +386,21 @@ TEST_CASE("Annotations.nameOverridesId")
               == TextErrorCode::UnexpectedToken);
     }
 
+    SECTION("a struct field's name, after its identifier or its keyword")
+    {
+        // As a parameter's: the `@name` overrides the identifier, and a field it names is one type.
+        auto const fieldNames = namesOf(readModule(
+            R"wat((type $s (struct (field $x (@name "X") i32) (field (@name "") i64) (field f32 f64))))wat"));
+        CHECK(indirectNames(fieldNames, NameKind::Field)
+              == std::vector { IndirectNameMap { .index = 0,
+                                                 .names = { NameAssoc { .index = 0, .name = "X" },
+                                                            NameAssoc { .index = 1, .name = "" } } } });
+        CHECK(readError(R"wat((type (struct (field (@name "a") i32 i64))))wat").code
+              == TextErrorCode::UnexpectedToken);
+        CHECK(readError(R"wat((type (struct (field $x (@name "a") (@name "b") i32))))wat").code
+              == TextErrorCode::NameMultipleLocalNames);
+    }
+
     SECTION("every entity a name may follow, as wasm-tools 1.263.0 reads them")
     {
         auto const module = readModule(R"wat((module $m (@name "M")

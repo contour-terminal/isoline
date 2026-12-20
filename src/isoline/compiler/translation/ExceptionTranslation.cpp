@@ -51,8 +51,9 @@ ExceptionReference exceptionReferenceOf(binary::ValueType const& type) noexcept
 ExceptionSites exceptionSitesOf(binary::Module const& module)
 {
     auto const
-        uses = !module.tags.empty() || std::ranges::any_of(module.types, [](binary::FuncType const& type) {
-            return anyException(type.params) || anyException(type.results);
+        uses = !module.tags.empty() || std::ranges::any_of(module.types, [](binary::SubType const& type) {
+            auto const* const function = binary::asFuncType(type);
+            return function != nullptr && (anyException(function->params) || anyException(function->results));
         }) || std::ranges::any_of(module.imports, [](binary::Import const& import) {
             return import.kind == binary::ExternKind::Tag
                    || (import.kind == binary::ExternKind::Global

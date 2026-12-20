@@ -77,6 +77,22 @@ enum isoline_heap_enum
     ISOLINE_HEAP_NOEXN,
     /** No heap: the type is a number or vector type, not a reference type (and what NULL gives). */
     ISOLINE_HEAP_NOT_REFERENCE,
+    /**
+     * Any GC object, i31 or internalized host object: anyref's heap. The GC heaps describe a module's types;
+     * no value of them crosses the C API until its GC values land (isoline_tabletype_new(),
+     * wasm_globaltype_new() and wasm_functype_new() refuse them).
+     */
+    ISOLINE_HEAP_ANY,
+    /** Any value ref.eq compares: eqref's heap. */
+    ISOLINE_HEAP_EQ,
+    /** Any unboxed 31-bit integer: i31ref's heap. */
+    ISOLINE_HEAP_I31,
+    /** Any struct: structref's heap. */
+    ISOLINE_HEAP_STRUCT,
+    /** Any array: arrayref's heap. */
+    ISOLINE_HEAP_ARRAY,
+    /** No GC object: the heap of nullref, the any hierarchy's bottom. */
+    ISOLINE_HEAP_NONE,
 };
 
 /** Whether a reference type admits null: one of the ISOLINE_ nullability constants. */

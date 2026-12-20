@@ -91,6 +91,11 @@ right, until upstream numbers them:
 it before asking `wasm.h`. `isoline_valtype_heap()` is the reliable test of a type
 (`ISOLINE_HEAP_NOT_REFERENCE` for numbers and vectors).
 
+GC's heaps have rows (`ISOLINE_HEAP_ANY`, `_EQ`, `_I31`, `_STRUCT`, `_ARRAY`, `_NONE`), so that a type naming
+one reads in C, but no GC value crosses the C API until its GC values land (P17b): such a type's kind is
+`ISOLINE_VALKIND_INVALID`, and `isoline_tabletype_new()` refuses it with `ISOLINE_ERROR_INVALID_ARGUMENT` and
+`ISOLINE_INVALID_TYPE_GARBAGE_COLLECTION_HEAP`, `wasm_globaltype_new()` and `wasm_functype_new()` with `NULL`.
+
 No `wasm_` function makes a `wasm_val_t` of kind `ISOLINE_VALKIND_V128`: `wasm_val_t` has no 16-byte member
 to hold one.
 
@@ -183,6 +188,8 @@ Reported with `ISOLINE_ERROR_INVALID_ARGUMENT`.
 | 3 | `BottomHeap` |
 | 4 | `NonReferenceElement` |
 | 5 | `Shared` |
+| 6 | `GarbageCollectionHeap` |
+| 7 | `ObjectsUnrooted` |
 
 <a id="details-engineunavailablereason"></a>
 ### Details: EngineUnavailableReason
@@ -247,6 +254,7 @@ Reported with `ISOLINE_ERROR_DECODE`.
 | 37 | `MalformedCatchClause` |
 | 38 | `NameSubsectionSizeMismatch` |
 | 39 | `NameIndexOutOfOrder` |
+| 40 | `MalformedCastFlags` |
 
 <a id="details-validationerrorcode"></a>
 ### Details: ValidationErrorCode
@@ -287,6 +295,25 @@ Reported with `ISOLINE_ERROR_VALIDATION`.
 | 30 | `UnsupportedProposal` |
 | 31 | `SharedMemoryMustHaveMaximum` |
 | 32 | `AtomicAlignmentMustBeNatural` |
+| 33 | `NonFunctionType` |
+| 34 | `MultipleSupertypes` |
+| 35 | `ForwardSupertype` |
+| 36 | `FinalSupertype` |
+| 37 | `SubtypeMismatch` |
+| 38 | `SubtypeHierarchyTooDeep` |
+| 39 | `NonStructType` |
+| 40 | `NonArrayType` |
+| 41 | `UnknownField` |
+| 42 | `PackedField` |
+| 43 | `UnpackedField` |
+| 44 | `ImmutableField` |
+| 45 | `NonDefaultableField` |
+| 46 | `PackedArray` |
+| 47 | `UnpackedArray` |
+| 48 | `ImmutableArray` |
+| 49 | `NonDefaultableArray` |
+| 50 | `NonNumericArray` |
+| 51 | `ArrayTypesDoNotMatch` |
 
 <a id="details-limit"></a>
 ### Details: Limit
@@ -309,6 +336,8 @@ Reported with `ISOLINE_ERROR_LIMIT_EXCEEDED`.
 | 12 | `Tags` |
 | 13 | `Steps` |
 | 14 | `Functions` |
+| 15 | `GcHeapBytes` |
+| 16 | `HostRoots` |
 
 <a id="details-refusal"></a>
 ### Details: Refusal

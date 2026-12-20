@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <core/Assert.hpp>
 
+#include <isoline/interpreter/AggregateOperations.hpp>
 #include <isoline/interpreter/Backends.hpp>
 #include <isoline/interpreter/Operations.hpp>
 

@@ -34,8 +34,8 @@ WebAssembly from your terminal.
 - **Safe for code you don't trust.** A guest sees only what you give it. You cap its memory and how long it
   runs, and you can stop it from another thread at any time. When it crashes, you get an error value and your
   application carries on.
-- **Modern standards only.** WebAssembly 3.0 without garbage collection, plus threads and the component model
-  with async. WASI 0.3 is next; the older WASI versions are left out on purpose.
+- **Modern standards only.** WebAssembly 3.0, its garbage collection on the interpreters so far (compiled code
+  follows), plus threads and the component model with async. WASI 0.3 is next; the older WASI versions are left out on purpose.
 - **Tested hard.** The official WebAssembly test suites, fuzzing that compares the engines with each other, and
   sanitizer builds.
 

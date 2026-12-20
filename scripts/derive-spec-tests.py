@@ -24,7 +24,7 @@ unless docs/conformance.md's tables of the compiled engine's totals pin, per tar
 files the compiled engine runs: a reference-only source's are not) and tests/spec/compiled-skips.txt sum to (a
 compiled-skips.txt row naming an architecture counts on that target alone). `--update`
 writes the scripts and runs the importer's oracle over them (the pinned wasm-tools), and fails unless each
-file's GC-cut skips are the row's pin.
+file's skips are the row's pin.
 
 Usage: python3 -I scripts/derive-spec-tests.py --check [--spec <tests/spec>]
        python3 -I scripts/derive-spec-tests.py --update [--wasm-tools <path>] [--spec <tests/spec>]
@@ -245,7 +245,8 @@ def derivedText(spec, source, path):
 # the derived commands.
 TOTALS_ROW = re.compile(r"^\| (?:`(?P<layout>parity|capped)` \| )?(?P<targets>[a-z0-9-]+(?:, [a-z0-9-]+)*)"
                         r" \| (?P<mode>Production|Deterministic)"
-                        r" \| (?P<passed>[0-9']+) \| (?P<cut>[0-9']+) \| (?P<deferred>[0-9']+) \| (?P<failed>[0-9']+)"
+                        r" \| (?P<passed>[0-9']+) \| (?P<pinned>[0-9']+) \| (?P<deferred>[0-9']+)"
+                        r" \| (?P<failed>[0-9']+)"
                         r" \|(?: (?P<derived>[0-9']+) \|)?$")
 
 # The guard-page layouts the guard totals table pins, each in both modes (tests/spec/CMakeLists.txt's
@@ -299,9 +300,9 @@ def deferredSkips(path, architecture, architectures):
 
 def checkPinnedTotals(spec, doc):
     """Fails unless docs/conformance.md pins, for each target, each mode and each bounds mode (explicit, and guard
-    pages of each layout), the deferred skips tests/spec/compiled-skips.txt sums to on that target and the GC
-    cut's files.txt sums to over the files the compiled engine runs, no failure, and on guard pages the explicit
-    run's passed commands. A row may pin several targets at once, where their totals agree."""
+    pages of each layout), the deferred skips tests/spec/compiled-skips.txt sums to on that target and the skips
+    files.txt pins over the files the compiled engine runs, no failure, and on guard pages the explicit run's
+    passed commands. A row may pin several targets at once, where their totals agree."""
     def total(path, column, skippedSources=frozenset()):
         lines = path.read_text(encoding="utf-8").splitlines()
         fields = [line.split() for line in lines if line.strip() and not line.startswith("#")]
@@ -314,7 +315,7 @@ def checkPinnedTotals(spec, doc):
     architectures = compiledArchitectures(spec)
     deferred = {architecture: deferredSkips(spec / "compiled-skips.txt", architecture, architectures)
                 for architecture in architectures}
-    cut = total(spec / "files.txt", 2, uncompiledSources(spec))
+    pinned = total(spec / "files.txt", 2, uncompiledSources(spec))
     rows = [TOTALS_ROW.match(line) for line in doc.read_text(encoding="utf-8").splitlines()]
     rows = [row for row in rows if row]
     keys = []
@@ -334,10 +335,10 @@ def checkPinnedTotals(spec, doc):
         for name in row["targets"].split(", "):
             architecture = TARGETS[name]
             label = f"the {row['layout'] or 'explicit'} {name} {row['mode']} row"
-            if number(row["cut"]) != cut or number(row["deferred"]) != deferred[architecture]:
-                raise SystemExit(f"{doc}: {label} pins {row['cut']} cut and {row['deferred']} deferred skips, but "
-                                 f"files.txt sums to {cut} and compiled-skips.txt to {deferred[architecture]} on "
-                                 f"{name}")
+            if number(row["pinned"]) != pinned or number(row["deferred"]) != deferred[architecture]:
+                raise SystemExit(f"{doc}: {label} pins {row['pinned']} pinned and {row['deferred']} deferred skips, "
+                                 f"but files.txt sums to {pinned} and compiled-skips.txt to {deferred[architecture]} "
+                                 f"on {name}")
             if number(row["failed"]) != 0:
                 raise SystemExit(f"{doc}: {label} pins {row['failed']} failed commands")
             passed = explicit[(architecture, row["mode"])]
@@ -376,7 +377,7 @@ def main():
     fetchTools = importer.loadFetchTools()
     lock = fetchTools.readLock(importer.LOCK)
     wasmTools = arguments.wasm_tools or fetchTools.ensureWasmTools(importer.LOCK)
-    cutFeatures = lock.get("cut.features")
+    oracleFeatures = lock["oracle.features"]
     mismatches = []
     with tempfile.TemporaryDirectory(prefix="isoline-derived-") as temporary:
         temporary = pathlib.Path(temporary)
@@ -385,7 +386,7 @@ def main():
             script = temporary / "scripts" / source / path / f"{name}.wast"
             script.parent.mkdir(parents=True)
             script.write_text(derivedText(spec, source, path), encoding="utf-8", newline="\n")
-            commands, skipped = importer.convert(wasmTools, cutFeatures, script, spec / "derived" / source / path,
+            commands, skipped = importer.convert(wasmTools, oracleFeatures, script, spec / "derived" / source / path,
                                                  temporary / "json" / source / path, [])
             print(f"derived {source} {path}: {commands} commands, {skipped} skipped")
             if skipped != skips:

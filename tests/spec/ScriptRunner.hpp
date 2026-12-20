@@ -46,6 +46,7 @@ enum class Verdict : uint8_t
     Passed,  ///< It held.
     Failed,  ///< It did not, or could not run.
     Skipped, ///< Its oracle skips it.
+    Pending, ///< Refused for work a later P20 task does (PendingRows), and pinned like a skip.
 };
 
 /// What a script run reports of each agent it ran: the script's own, and one per Thread command.

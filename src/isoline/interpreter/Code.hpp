@@ -70,10 +70,12 @@ enum class OperationFamily : uint8_t
     Atomics,       ///< The threads instructions: atomic accesses, wait, notify and fence.
     InlineAtomics, ///< The atomic accesses of the common case, each with its checks (InlineAtomicTable).
     Memory64,      ///< Linear memory access of a memory of i64 addresses: Memory's twins, rare in practice.
+    Aggregates,    ///< The GC instructions: structs, arrays, i31 and ref.eq, objects reached through the heap
+                   ///< window (Context::heap), allocations through the store.
 };
 
 /// The last OperationFamily enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastOperationFamily = OperationFamily::Memory64;
+inline constexpr auto LastOperationFamily = OperationFamily::Aggregates;
 
 /// Where a dispatch that runs every operation in one function, the switch loop or the threaded one, runs the
 /// operations of a family.
@@ -138,6 +140,10 @@ inline constexpr auto OperationFamilyTable = std::to_array<OperationFamilyRow>({
       .name = "Memory64",
       .inSwitch = SwitchPlacement::OutOfLine,
       .inThreaded = SwitchPlacement::Inline },
+    { .family = OperationFamily::Aggregates,
+      .name = "Aggregates",
+      .inSwitch = SwitchPlacement::OutOfLine,
+      .inThreaded = SwitchPlacement::OutOfLine },
 });
 
 /// Every operation lowered code holds, one enumerator per row of Operations.def, in its order.
@@ -400,7 +406,7 @@ enum class OperandNodeKind : uint8_t
 {
     Slot,     ///< A value in a frame slot.
     Local,    ///< A forwarded local.get: the value is the local's, which no slot copies.
-    Constant, ///< A folded constant: the value is in LoweredFunction::constants, which no slot copies.
+    Constant, ///< A folded constant, a number, which no slot copies: only counted.
     Results,  ///< The first results of a function type, in consecutive slots: a call's, a block's or a
               ///< try_table's.
     Params,   ///< The first params of a function type, in consecutive slots: an if's, again in its else.
@@ -416,14 +422,15 @@ enum class OperandNodeKind : uint8_t
 ///
 /// What a node reads is what its entry held when the node was made: a forwarded local's node reads the
 /// local, even at a site after the entry took a slot of its own and the local changed. Only the number of
-/// values is the reference interpreter's there, not every value; an exnref is never forwarded (lowering
-/// copies an exnref local into a slot at its local.get), so the exnrefs among them are always exact.
+/// values is the reference interpreter's there, not every value; a reference a collection traces (an exnref,
+/// a GC object's, an externalized one's) is never a Local node (lowering copies such a forwarded local into
+/// its entry's slot ahead of the first site that has the entry on its stack), so the references among them a
+/// collection reads and updates are always the operands' own.
 struct OperandNode
 {
     OperandNodeKind kind = OperandNodeKind::Slot; ///< What the entry is.
     uint32_t parent = NoNode;                     ///< The node of the stack below it, or NoNode.
-    /// The first slot for Slot, Results and Params; the local's slot for Local; the index in
-    /// LoweredFunction::constants for Constant.
+    /// The first slot for Slot, Results and Params; the local's slot for Local; 0 for Constant.
     uint32_t source = 0;
     /// The entry's binary::ValueKind for Slot, Local and Constant; for Results and Params, the module's type
     /// index of the function type they are of.
@@ -431,11 +438,14 @@ struct OperandNode
     uint32_t count = 1; ///< The values it holds: 1, or the leading results or params a run holds.
 };
 
-/// One call or throw site of a function: what the exception roots and unwinding need there.
+/// One site of a function, where a collection may read its frame: a call, a throw, a wait, or a GC allocation
+/// (AggregateOperationTable). What the roots and unwinding need there.
 struct SiteRecord
 {
     uint32_t codeOffset = 0; ///< The word offset of the site's operation in LoweredFunction::code.
-    /// The operand stack below the call's arguments, the throw's payload or the throw_ref's exnref.
+    /// The operand stack below the call's arguments, the throw's payload or the throw_ref's exnref; an
+    /// allocation's own operands included where it keeps them across it (struct.new, array.new,
+    /// array.new_fixed).
     uint32_t operands = NoNode;
     uint32_t innermostHandler = NoHandler; ///< The innermost try_table around the site, or NoHandler.
     uint32_t labelDepth = 0;               ///< The block, loop, if and try_table labels open at the site.
@@ -551,8 +561,7 @@ struct LoweredFunction
         operands(resource),
         sites(resource),
         handlers(resource),
-        catches(resource),
-        constants(resource)
+        catches(resource)
     {
     }
 
@@ -572,7 +581,6 @@ struct LoweredFunction
     LoweringVector<SiteRecord> sites;
     LoweringVector<HandlerRecord> handlers; ///< Its try_tables.
     LoweringVector<CatchRecord> catches;    ///< Their catch clauses, one run per handler.
-    LoweringVector<Word> constants;         ///< The bits of the constants its Constant nodes name.
     /// Its observed body (D10), lowered with an AtomicPoll before every threads instruction but a wait, which
     /// a store with a poll observer runs in its place; null where it has no such instruction, and in an
     /// observed body itself.

@@ -1,3 +1,10 @@
 # The modules `--via-object` leaves outside the object route, per file the object route runs (`<source> <path> <count>
 # [<architecture>]`; a derived file has the source `derived/<source>`; a file without a row has none; a row naming an
 # architecture, X64 or Arm64, counts on that target alone). See tests/spec/CMakeLists.txt.
+wasm3 core/data 2
+wasm3 core/elem 2
+wasm3 core/exceptions/tag 3
+wasm3 core/global 3
+wasm3 core/type-canon 2
+wasm3 core/type-equivalence 13
+wasm3 core/type-rec 1

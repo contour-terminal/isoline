@@ -1,0 +1,5 @@
+commands 22
+0 3 wasm array_new_elem.0.wasm
+9 29 wasm array_new_elem.9.wasm
+11 51 wasm array_new_elem.11.wasm
+20 77 wasm array_new_elem.20.wasm

@@ -107,7 +107,7 @@ namespace
         {
             if (entry.kind != binary::ExternKind::Func)
                 continue;
-            values.push_back(hostScratchCellsOf(module.types[entry.typeIndex]));
+            values.push_back(hostScratchCellsOf(module.funcType(entry.typeIndex)));
         }
         return values;
     }
@@ -283,7 +283,7 @@ namespace
             adapterAreas.reserve(functionCount);
             for (auto const codeIndex: std::views::iota(uint32_t { 0 }, functionCount))
             {
-                auto const& type = module.types[module.functions[codeIndex]];
+                auto const& type = module.funcType(module.functions[codeIndex]);
                 adapters.push_back(buffer.offset());
                 if (auto emitted = _target.emitEntryAdapter(type, buffer); !emitted)
                 {
@@ -355,7 +355,7 @@ namespace
             for (auto const typeIndex: module.functions)
             {
                 auto& entry = byType[typeIndex];
-                if (!entry && !_target.hasTypedEntry(module.types[typeIndex]))
+                if (!entry && !_target.hasTypedEntry(module.funcType(typeIndex)))
                     entry = 0;
                 if (!entry)
                 {
@@ -367,7 +367,7 @@ namespace
                            % CallTargetAlignment)));
                     buffer.closeFrame();
                     auto const start = buffer.offset();
-                    _target.emitTypedEntry(module.types[typeIndex], buffer, trapExit);
+                    _target.emitTypedEntry(module.funcType(typeIndex), buffer, trapExit);
                     if (auto const capped = checkCap(buffer, buffer.offset() - start, std::nullopt); !capped)
                         return std::unexpected { capped.error() };
                     entry = narrowedOffset(start);
@@ -856,7 +856,7 @@ uint64_t callArgumentsOf(translation::ModuleIndex const& index, binary::Function
         auto const type =
             callee == CalleeType::OfFunction ? index.functionType(instruction.a) : instruction.a;
         ISOLINE_PRECONDITION(type < module.types.size());
-        arguments += module.types[type].params.size();
+        arguments += module.funcType(type).params.size();
     }
     return arguments;
 }
@@ -877,7 +877,7 @@ uint64_t compileReservationOf(translation::ModuleIndex const& index,
     bytes += weight(CompileWeightClass::SwitchLabel) * function.brTableLabels.size();
     bytes += weight(CompileWeightClass::Plain) * (function.catchClauses.size() + function.selectTypes.size());
     bytes += weight(CompileWeightClass::Local) * uint64_t { function.localCount };
-    bytes += weight(CompileWeightClass::Parameter) * module.types[function.typeIndex].params.size();
+    bytes += weight(CompileWeightClass::Parameter) * module.funcType(function.typeIndex).params.size();
     bytes += weight(CompileWeightClass::CallArgument) * callArgumentsOf(index, function);
     return bytes;
 }
@@ -895,7 +895,7 @@ ArtifactShape artifactShapeOf(binary::Module const& module, uint32_t codeIndex) 
 {
     ISOLINE_PRECONDITION(codeIndex < module.code.size() && codeIndex < module.functions.size());
     auto const& function = module.code[codeIndex];
-    auto const& type = module.types[module.functions[codeIndex]];
+    auto const& type = module.funcType(module.functions[codeIndex]);
     return ArtifactShape { .bodyUnits = binary::bodyUnits(function),
                            .locals =
                                uint64_t { function.localCount } + type.params.size() + type.results.size() };

@@ -233,6 +233,12 @@ struct EnumErrorRows<api::InvalidTypeReason>
           ISOLINE_ERROR_INVALID_ARGUMENT,
           "the table's element type is not a reference type" },
         { api::InvalidTypeReason::Shared, ISOLINE_ERROR_INVALID_ARGUMENT, "the memory is shared" },
+        { api::InvalidTypeReason::GarbageCollectionHeap,
+          ISOLINE_ERROR_INVALID_ARGUMENT,
+          "the type names a heap of the GC proposal's any hierarchy" },
+        { api::InvalidTypeReason::ObjectsUnrooted,
+          ISOLINE_ERROR_INVALID_ARGUMENT,
+          "the store's engine runs no garbage collection, so it defines no struct or array type" },
     });
 };
 
@@ -306,6 +312,9 @@ struct EnumErrorRows<api::GlobalAccessError>
         { api::GlobalAccessError::ValueMismatch,
           ISOLINE_ERROR_VALUE_MISMATCH,
           "the value is not of the global's type" },
+        { api::GlobalAccessError::HostRootLimit,
+          ISOLINE_ERROR_LIMIT_EXCEEDED,
+          "the global's object would exceed the store's host roots" },
     });
 };
 
@@ -321,6 +330,9 @@ struct EnumErrorRows<api::TableAccessError>
         { api::TableAccessError::ValueMismatch,
           ISOLINE_ERROR_VALUE_MISMATCH,
           "the reference is not of the table's element type" },
+        { api::TableAccessError::HostRootLimit,
+          ISOLINE_ERROR_LIMIT_EXCEEDED,
+          "the table's object would exceed the store's host roots" },
     });
 };
 

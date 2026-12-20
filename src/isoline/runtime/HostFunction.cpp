@@ -12,7 +12,10 @@
 #include <vector>
 
 #include <isoline/binary/Types.hpp>
+#include <isoline/garbagecollection/Collector.hpp>
+#include <isoline/meta/Check.hpp>
 #include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/HostRoots.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -43,6 +46,22 @@ namespace
         return checkValues(store, values, types).transform_error([kind](ValueMismatch mismatch) {
             return mismatchFailure(kind, mismatch);
         });
+    }
+
+    /// Pins the exception @p exception for the host frame it is borrowed by (D9): in the current stack's
+    /// innermost root scope, the host call's own, so that a collection under the host does not reclaim it
+    /// before the host throws or escapes it. Only under an embedder's host function: the component runtime's
+    /// own hold no exception past what they hand on (HostOrigin::Component), as the sweep gate they did not
+    /// hold off before collections ran under host functions.
+    /// @return Whether it is kept: pinned, or needing no pin; false once StoreLimits::maxHostRoots are held.
+    [[nodiscard]] bool pinBorrowed(Store& store, ExnAddr exception)
+    {
+        if (store.hostCallsInProgress() == 0)
+            return true;
+        auto const reference = Ref { .kind = RefKind::Exn,
+                                     .heap = { .kind = binary::AbstractHeapType::Exn },
+                                     .address = exception };
+        return store.hostRoots().pin(reference, store.innermostRootScope()).has_value();
     }
 
     /// Whether a call's arguments may hold a reference, as checkCall() found them: what decides whether a
@@ -106,19 +125,63 @@ std::expected<void, Abrupt> HostContext::invoke(FuncAddr function,
                                                 std::span<Value const> args,
                                                 std::span<Value> results) noexcept
 {
-    return invokeChecked(*_store, *_executor, function, args, results).outcome;
+    // The host holds handles (D9): an object among the arguments is resolved once a paused collection is
+    // complete, as the guest entry would complete it, so that no collection runs between the resolution and
+    // the entry. Only a call with an object pays for the copy.
+    auto resolved = std::vector<Value> {};
+    auto entryArgs = args;
+    if (std::ranges::any_of(args, holdsObject))
+    {
+        if (auto const completed = _store->completePausedCollection(garbagecollection::PollMode::Polls);
+            !completed)
+            return std::unexpected { Abrupt { completed.error() } };
+        resolved.assign(args.begin(), args.end());
+        if (!resolveFromHost(_store->hostRoots(), resolved))
+            return std::unexpected { mismatchFailure(HostFailureKind::ArgumentMismatch, std::nullopt) };
+        entryArgs = resolved;
+    }
+    auto outcome = invokeChecked(*_store, *_executor, function, entryArgs, results).outcome;
+    // The results reach the host as handles, in its innermost scope: the host call's own, or a RootScope it
+    // opened. An exception among them, or the one the call threw, is borrowed for the host's frame (D9):
+    // pinned in that scope, so that a collection under the host does not reclaim it before the host is done.
+    auto const pinned = [&](Value const& value) {
+        auto const* const reference = std::get_if<Ref>(&value);
+        return reference == nullptr || reference->kind != RefKind::Exn
+               || pinBorrowed(*_store, reference->address);
+    };
+    auto const rooted =
+        outcome ? rootForHost(_store->hostRoots(), _store->innermostRootScope(), results).has_value()
+                      && std::ranges::all_of(results, pinned)
+                : !std::holds_alternative<Thrown>(outcome.error())
+                      || pinBorrowed(*_store, std::get<Thrown>(outcome.error()).exception);
+    if (!rooted)
+        return std::unexpected { Abrupt { Trap { TrapCode::AllocationLimitExceeded } } };
+    return outcome;
 }
 
 std::expected<ExnAddr, Abrupt> HostContext::addException(TagAddr tag, std::vector<Value> payload) noexcept
 {
     if (tag >= _store->tagCount())
         return std::unexpected { mismatchFailure(HostFailureKind::ArgumentMismatch, std::nullopt) };
+    // A host accessor completes a paused collection without polling (D7), which never stops: one is paused
+    // here once a guest the host invoked was interrupted within a collection.
+    auto const completed = _store->completePausedCollection(garbagecollection::PollMode::None);
+    ISOLINE_INVARIANT(completed.has_value());
+    // Its objects are the host's handles, resolved past that completion: the allocation roots them as its
+    // pending values.
+    if (!resolveFromHost(_store->hostRoots(), payload))
+        return std::unexpected { mismatchFailure(HostFailureKind::ArgumentMismatch, std::nullopt) };
     auto const& params = _store->type(_store->tag(tag).typeId).params;
     return checkHostValues(*_store, HostFailureKind::ArgumentMismatch, payload, params)
         .and_then([&]() -> std::expected<ExnAddr, Abrupt> {
-            return _store->addException(tag, std::move(payload)).transform_error([](Trap trap) {
-                return Abrupt { trap };
-            });
+            return _store->addException(tag, std::move(payload))
+                .transform_error([](Trap trap) { return Abrupt { trap }; })
+                .and_then([&](ExnAddr address) -> std::expected<ExnAddr, Abrupt> {
+                    // Borrowed for the host's frame: pinned for it.
+                    if (!pinBorrowed(*_store, address))
+                        return std::unexpected { Abrupt { Trap { TrapCode::AllocationLimitExceeded } } };
+                    return address;
+                });
         });
 }
 
@@ -174,6 +237,11 @@ InvocationResult invokeChecked(Store& store,
     auto scope = std::optional<RefusalScope> {};
     if (!isHeldDirectly)
         scope.emplace(invocation.context());
+    // A paused collection is completed before guest code runs (D7): it may pause again, the call trapping.
+    if (auto const completed = store.completePausedCollection(garbagecollection::PollMode::Polls); !completed)
+        return InvocationResult { .entry = Entry::Entered,
+                                  .outcome = std::unexpected { Abrupt { completed.error() } },
+                                  .refusedGrowth = invocation.context().growthRecord() };
     // Initializers run in order, so the record is read after the invocation, while the scope holds it.
     auto const enter = [&](std::span<Value const> entryArgs) {
         return InvocationResult { .entry = Entry::Entered,
@@ -187,7 +255,7 @@ InvocationResult invokeChecked(Store& store,
         || std::ranges::all_of(args, [](Value const& value) { return isStoredForm(value); }))
         return enter(args);
     auto stored = std::vector<Value>(args.begin(), args.end());
-    normalizeNulls(stored);
+    normalizeNulls(stored, StoreKinds { &store });
     return enter(stored);
 }
 
@@ -201,7 +269,7 @@ Abrupt checkHostAbrupt(Store const& store, Abrupt abrupt) noexcept
 
 std::expected<void, Abrupt> checkHostOutcome(Store const& store,
                                              binary::FuncType const& type,
-                                             std::expected<void, Abrupt> outcome,
+                                             std::expected<void, Abrupt> const& outcome,
                                              std::span<Value const> results) noexcept
 {
     if (!outcome)

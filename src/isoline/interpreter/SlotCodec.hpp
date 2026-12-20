@@ -109,7 +109,7 @@ void storeReference(runtime::Ref const& reference, std::span<Slot, 2> slots) noe
 /// (runtime::referenceTagWord()), not through runtime::encodeWords(), which builds a Value and dispatches on
 /// its kind. It stays out of line: inlined, it reshapes the frame entry every call takes, reference locals
 /// or not.
-/// @param heap Any heap of the null's hierarchy; lowering passes the bottom.
+/// @param heap Any abstract heap of the null's hierarchy (checked); lowering passes the bottom.
 /// @return The null reference's two slots, as runtime::encodeWords() writes them.
 [[nodiscard]] std::array<Slot, 2> nullSlots(binary::HeapType heap) noexcept;
 

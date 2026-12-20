@@ -101,6 +101,7 @@ TEST_CASE("ErrorDetails.DecodeErrorCodeIsPinned", "[c-api]")
                     { 37, binary::DecodeErrorCode::MalformedCatchClause },
                     { 38, binary::DecodeErrorCode::NameSubsectionSizeMismatch },
                     { 39, binary::DecodeErrorCode::NameIndexOutOfOrder },
+                    { 40, binary::DecodeErrorCode::MalformedCastFlags },
                 }));
 }
 
@@ -141,6 +142,25 @@ TEST_CASE("ErrorDetails.ValidationErrorCodeIsPinned", "[c-api]")
                     { 30, validate::ValidationErrorCode::UnsupportedProposal },
                     { 31, validate::ValidationErrorCode::SharedMemoryMustHaveMaximum },
                     { 32, validate::ValidationErrorCode::AtomicAlignmentMustBeNatural },
+                    { 33, validate::ValidationErrorCode::NonFunctionType },
+                    { 34, validate::ValidationErrorCode::MultipleSupertypes },
+                    { 35, validate::ValidationErrorCode::ForwardSupertype },
+                    { 36, validate::ValidationErrorCode::FinalSupertype },
+                    { 37, validate::ValidationErrorCode::SubtypeMismatch },
+                    { 38, validate::ValidationErrorCode::SubtypeHierarchyTooDeep },
+                    { 39, validate::ValidationErrorCode::NonStructType },
+                    { 40, validate::ValidationErrorCode::NonArrayType },
+                    { 41, validate::ValidationErrorCode::UnknownField },
+                    { 42, validate::ValidationErrorCode::PackedField },
+                    { 43, validate::ValidationErrorCode::UnpackedField },
+                    { 44, validate::ValidationErrorCode::ImmutableField },
+                    { 45, validate::ValidationErrorCode::NonDefaultableField },
+                    { 46, validate::ValidationErrorCode::PackedArray },
+                    { 47, validate::ValidationErrorCode::UnpackedArray },
+                    { 48, validate::ValidationErrorCode::ImmutableArray },
+                    { 49, validate::ValidationErrorCode::NonDefaultableArray },
+                    { 50, validate::ValidationErrorCode::NonNumericArray },
+                    { 51, validate::ValidationErrorCode::ArrayTypesDoNotMatch },
                 }));
 }
 
@@ -163,6 +183,8 @@ TEST_CASE("ErrorDetails.LimitIsPinned", "[c-api]")
                     { 12, runtime::Limit::Tags },
                     { 13, runtime::Limit::Steps },
                     { 14, runtime::Limit::Functions },
+                    { 15, runtime::Limit::GcHeapBytes },
+                    { 16, runtime::Limit::HostRoots },
                 }));
 }
 
@@ -202,6 +224,8 @@ TEST_CASE("ErrorDetails.InvalidTypeReasonIsPinned", "[c-api]")
                     { 3, api::InvalidTypeReason::BottomHeap },
                     { 4, api::InvalidTypeReason::NonReferenceElement },
                     { 5, api::InvalidTypeReason::Shared },
+                    { 6, api::InvalidTypeReason::GarbageCollectionHeap },
+                    { 7, api::InvalidTypeReason::ObjectsUnrooted },
                 }));
     // error.h publishes this family as C constants too.
     CHECK(detailOf(ISOLINE_ERROR_INVALID_ARGUMENT, api::InvalidTypeReason::ConcreteTypeIndex)
@@ -214,6 +238,10 @@ TEST_CASE("ErrorDetails.InvalidTypeReasonIsPinned", "[c-api]")
           == ISOLINE_INVALID_TYPE_NON_REFERENCE_ELEMENT);
     CHECK(detailOf(ISOLINE_ERROR_INVALID_ARGUMENT, api::InvalidTypeReason::Shared)
           == ISOLINE_INVALID_TYPE_SHARED);
+    CHECK(detailOf(ISOLINE_ERROR_INVALID_ARGUMENT, api::InvalidTypeReason::GarbageCollectionHeap)
+          == ISOLINE_INVALID_TYPE_GARBAGE_COLLECTION_HEAP);
+    CHECK(detailOf(ISOLINE_ERROR_INVALID_ARGUMENT, api::InvalidTypeReason::ObjectsUnrooted)
+          == ISOLINE_INVALID_TYPE_OBJECTS_UNROOTED);
 }
 
 TEST_CASE("ErrorDetails.CallFailureIsPinned", "[c-api]")

@@ -30,8 +30,7 @@ TypedLane::TypedLane(runtime::Store& store,
     _known { &known },
     _bounds { &bounds },
     _mode { mode },
-    _roots { index, state, store._threadContext._native, 1 },
-    _registration { .roots = &_roots }
+    _roots { index, state, store._threadContext._native, 1 }
 {
 #if defined(__unix__) || defined(__APPLE__)
     _slot = bounds.threadKeySlot().transform([](uint64_t slot) { return static_cast<pthread_key_t>(slot); });

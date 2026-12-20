@@ -52,6 +52,7 @@ using isoline::binary::Module;
 using isoline::binary::Opcode;
 using isoline::binary::SectionAnchor;
 using isoline::binary::SegmentMode;
+using isoline::binary::SubType;
 using isoline::binary::testing::ModuleBuilder;
 using isoline::binary::testing::opcodeRowModules;
 using isoline::binary::testing::sameModule;
@@ -80,7 +81,8 @@ std::vector<std::byte> readFile(std::filesystem::path const& path)
 Module oneFunction(std::vector<isoline::binary::ValueType> params, std::vector<Instruction> body)
 {
     auto module = Module {};
-    module.types.push_back(FuncType { .params = std::move(params), .results = {} });
+    module.types.push_back(SubType { .composite = FuncType { .params = std::move(params), .results = {} } });
+    module.recursionGroups.push_back(isoline::binary::RecursionGroup { .first = 0, .count = 1 });
     module.functions.push_back(0);
     auto function = Function {};
     function.body = std::move(body);
@@ -690,4 +692,91 @@ TEST_CASE("Encoder.maxBytes", "[Encoder]")
     auto const customBytes = encodeModule(custom);
     CHECK(encodeModule(custom, customBytes.size()).has_value());
     CHECK_FALSE(encodeModule(custom, customBytes.size() - 1).has_value());
+}
+
+TEST_CASE("Encoder.writesGarbageCollectionTypes", "[Encoder]")
+{
+    // (rec (type (struct (field (mut i32)) (field i8))) (type (array (mut i16))))
+    // (type (sub (func))) (type (sub final 0 (struct)))
+    using isoline::binary::ArrayType;
+    using isoline::binary::FieldType;
+    using isoline::binary::Finality;
+    using isoline::binary::Mutability;
+    using isoline::binary::PackedType;
+    using isoline::binary::RecursionGroup;
+    using isoline::binary::StructType;
+    auto module = Module {};
+    module.types = {
+        SubType { .composite = StructType { .fields = {
+                                                FieldType { .storage = { .packed = PackedType::None,
+                                                                         .value = isoline::binary::I32 },
+                                                            .mutability = Mutability::Var },
+                                                FieldType { .storage = { .packed = PackedType::I8, .value = {} },
+                                                            .mutability = Mutability::Const },
+                                            } } },
+        SubType { .composite = ArrayType { .element = FieldType { .storage = { .packed = PackedType::I16,
+                                                                                .value = {} },
+                                                                   .mutability = Mutability::Var } } },
+        SubType { .finality = Finality::Open, .supertype = std::nullopt, .composite = FuncType {} },
+        SubType { .finality = Finality::Final, .supertype = 0, .composite = StructType {} },
+    };
+    module.recursionGroups = {
+        RecursionGroup { .first = 0, .count = 2 },
+        RecursionGroup { .first = 2, .count = 1 },
+        RecursionGroup { .first = 3, .count = 1 },
+    };
+    auto const bytes = encodeModule(module);
+    // Three entries: the group of two, then two groups of one.
+    CHECK(contains(bytes, { 0x01, 0x16, 0x03,                   // type section, size, three groups
+                            0x4E, 0x02,                         // rec of two
+                            0x5F, 0x02, 0x7F, 0x01, 0x78, 0x00, // struct: (mut i32), i8
+                            0x5E, 0x77, 0x01,                   // array (mut i16)
+                            0x50, 0x00, 0x60, 0x00, 0x00,       // sub, no supertype, func
+                            0x4F, 0x01, 0x00, 0x5F, 0x00 }));   // sub final 0, struct
+}
+
+TEST_CASE("Encoder.roundTripsGcModules", "[Encoder]")
+{
+    // Every GC row's module comes back byte for byte (encodesEveryOpcodeRowExactly takes them all); here,
+    // what no row's module holds: a group of several, sub types of every form, packed and shorthand types,
+    // and casts between concrete types.
+    auto builder = ModuleBuilder {};
+    builder
+        // (rec (type (sub (struct (field (mut i8)) (field anyref)))) (type (sub final 0 (array (mut i16)))))
+        .typeEntry({ 0x4E,
+                     0x02,
+                     0x50,
+                     0x00,
+                     0x5F,
+                     0x02,
+                     0x78,
+                     0x01,
+                     0x6E,
+                     0x00,
+                     0x4F,
+                     0x01,
+                     0x00,
+                     0x5E,
+                     0x77,
+                     0x01 })
+        // (type (sub 0 1 (struct))): two supertypes, invalid but kept
+        .typeEntry({ 0x50, 0x02, 0x00, 0x01, 0x5F, 0x00 })
+        // (type (func (param eqref i31ref structref arrayref nullref nullexternref nullfuncref (ref null 0)))
+        .typeEntry({ 0x60, 0x08, 0x6D, 0x6C, 0x6B, 0x6A, 0x71, 0x72, 0x73, 0x63, 0x00, 0x00 })
+        // (rec): a group of none
+        .typeEntry({ 0x4E, 0x00 })
+        .function(3,
+                  {},
+                  {
+                      0x20, 0x07, 0xFB, 0x18, 0x02, 0x00,
+                      0x00, 0x01, 0x1A,                   // br_on_cast 0 (ref 0) (ref null 1)
+                      0x20, 0x00, 0xFB, 0x15, 0x6C, 0x1A, // ref.test (ref null i31)
+                      0x20, 0x00, 0xFB, 0x16, 0x00, 0x1A, // ref.cast (ref 0)
+                  });
+    auto const bytes = builder.build();
+    auto const module = decoded(bytes);
+    CHECK(module.recursionGroups.size() == 4);
+    CHECK(module.types.at(2).furtherSupertypes == std::vector<uint32_t> { 1 });
+    CHECK(encodeModule(module) == bytes);
+    CHECK(isoline::binary::testing::sameModule(decoded(encodeModule(module)), module));
 }

@@ -18,6 +18,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <isoline/Features.hpp>
@@ -29,13 +30,16 @@
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/binary/testing/ModuleEquality.hpp>
 #include <isoline/binary/testing/OpcodeRowModules.hpp>
+#include <isoline/text/Instructions.hpp>
 #include <isoline/text/Lexer.hpp>
 #include <isoline/text/ModuleWriter.hpp>
 #include <isoline/text/SExpression.hpp>
 #include <isoline/text/TextError.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
+#include <isoline/text/testing/ReadModule.hpp>
 #include <isoline/validate/ValidationError.hpp>
 #include <isoline/validate/Validator.hpp>
 
@@ -59,10 +63,14 @@ using isoline::binary::NameKind;
 using isoline::binary::NameSection;
 using isoline::binary::NameSectionName;
 using isoline::binary::Opcode;
+using isoline::binary::RecursionGroup;
 using isoline::binary::SectionAnchor;
 using isoline::binary::SegmentMode;
+using isoline::binary::SubType;
+using isoline::binary::testing::fixtureOf;
+using isoline::binary::testing::isGarbageCollectionRow;
 using isoline::binary::testing::ModuleBuilder;
-using isoline::binary::testing::opcodeRowModules;
+using isoline::binary::testing::moduleOf;
 using isoline::text::compileText;
 using isoline::text::CoreForms;
 using isoline::text::ModuleWriter;
@@ -161,7 +169,8 @@ Function functionOf(std::vector<Instruction> body)
 Module oneFunction(std::vector<Instruction> body)
 {
     auto module = Module {};
-    module.types.push_back(FuncType {});
+    module.types.push_back(SubType { .composite = FuncType {} });
+    module.recursionGroups.push_back(RecursionGroup { .first = 0, .count = 1 });
     module.functions.push_back(0);
     body.push_back(Instruction { .opcode = Opcode::End });
     module.code.push_back(functionOf(std::move(body)));
@@ -303,12 +312,80 @@ TEST_CASE("ModuleWriter.roundTripsSpecCorpus")
 
 TEST_CASE("ModuleWriter.roundTripsEveryOpcodeRow")
 {
-    for (auto const& bytes: opcodeRowModules())
+    for (auto const& row: isoline::binary::OpcodeTable)
     {
-        auto const module = decoded(bytes);
-        INFO(isoline::binary::opcodeInfo(module.code.at(1).body.at(0).opcode).text);
-        checkCanonicalRoundTrip(bytes);
+        INFO(row.text);
+        checkCanonicalRoundTrip(moduleOf(fixtureOf(row)).build());
     }
+}
+
+TEST_CASE("ModuleWriter.roundTripsEveryGcRow")
+{
+    // Every GC row, written and read back, is the module it was written from, and so is a module of every
+    // GC type form whose types and fields are named: write -> read -> equal module.
+    auto const roundTrips = [](Module const& module) {
+        auto const text = written(module);
+        INFO(text);
+        auto const again = isoline::text::testing::readModuleText(text, TextLimits {});
+        if (!again)
+            INFO(isoline::text::specMessage(again.error()));
+        REQUIRE(again.has_value());
+        CHECK(isoline::binary::testing::sameModule(module, *again));
+        CHECK(written(*again) == text);
+    };
+    for (auto const& row: isoline::binary::OpcodeTable)
+    {
+        if (!isGarbageCollectionRow(row.opcode))
+            continue;
+        INFO(row.text);
+        roundTrips(decoded(moduleOf(fixtureOf(row)).build()));
+    }
+    auto const named = compiled(R"((module
+        (rec
+            (type $node (struct (field $next (ref null $node)) (field $value (mut i32)) (field i8 (mut i16))))
+            (type $list (sub (array (mut (ref null $node))))))
+        (type $leaf (sub final $list (array (mut (ref null $node)))))
+        (type $empty (sub (struct)))
+        (type $child (sub $empty (struct (field $only f64))))
+        (rec)
+        (func (param (ref $node)) (result i32)
+            (struct.get $node $value (local.get 0)))))");
+    auto const module = decoded(named);
+    auto const text = written(module);
+    CHECK(text.contains("(field $next (ref null 0))"));
+    CHECK(text.contains("(field $only f64)"));
+    roundTrips(module);
+    checkCanonicalRoundTrip(named);
+}
+
+TEST_CASE("ModuleWriter.awkwardFieldNamesRoundTrip")
+{
+    // Two fields of one struct named "a" and one named "": only the first is an identifier, the others
+    // are written as `(field (@name …) t)`, which the reader takes as the field's name-section entry.
+    using isoline::binary::FieldType;
+    using isoline::binary::IndirectNameMap;
+    using isoline::binary::Mutability;
+    using isoline::binary::PackedType;
+    using isoline::binary::StructType;
+    auto const field = FieldType { .storage = { .packed = PackedType::None, .value = I32 },
+                                   .mutability = Mutability::Const };
+    auto module = Module {};
+    module.types.push_back(SubType { .composite = StructType { .fields = { field, field, field, field } } });
+    module.recursionGroups.push_back(RecursionGroup { .first = 0, .count = 1 });
+    auto names = NameSection {};
+    names.indirect[static_cast<std::size_t>(NameKind::Field)].push_back(
+        IndirectNameMap { .index = 0,
+                          .names = { NameAssoc { .index = 0, .name = "a" },
+                                     NameAssoc { .index = 1, .name = "a" },
+                                     NameAssoc { .index = 2, .name = "" } } });
+    auto const bytes = encodeModule(named(module, names));
+    auto const text = written(decoded(bytes));
+    INFO(text);
+    CHECK(text.contains("(field $a i32)"));
+    CHECK(text.contains("(field (@name \"a\") i32)"));
+    CHECK(text.contains("(field (@name \"\") i32)"));
+    CHECK_FALSE(text.contains("(@custom"));
+    CHECK(nameSectionOf(compiled(text)) == names);
 }
 
 TEST_CASE("ModuleWriter.indentationIsCapped")
@@ -339,7 +416,8 @@ TEST_CASE("ModuleWriter.awkwardNamesRoundTrip")
     // Two functions named "f", a name with a space, the empty name and one with a quote: none is a plain
     // identifier but the first, so the text holds `$f`, `$"a b"`, `$"q\""` and `(@name …)` for the others.
     auto module = Module {};
-    module.types.push_back(FuncType {});
+    module.types.push_back(SubType { .composite = FuncType {} });
+    module.recursionGroups.push_back(RecursionGroup { .first = 0, .count = 1 });
     for ([[maybe_unused]] auto const index: std::views::iota(0, 5))
     {
         module.functions.push_back(0);
@@ -494,7 +572,8 @@ TEST_CASE("ModuleWriter.unsynthesizableSectionsStayRaw")
     // An if on local 0 of a function of one i32 param: the hint section's function 0 at offset 3, the
     // if after the locals declaration (one byte) and its local.get (two).
     auto hinted = Module {};
-    hinted.types.push_back(FuncType { .params = { I32 }, .results = {} });
+    hinted.types.push_back(SubType { .composite = FuncType { .params = { I32 }, .results = {} } });
+    hinted.recursionGroups.push_back(RecursionGroup { .first = 0, .count = 1 });
     hinted.functions.push_back(0);
     hinted.code.push_back(functionOf({ Instruction { .opcode = Opcode::LocalGet },
                                        Instruction { .opcode = Opcode::If },
@@ -827,7 +906,7 @@ TEST_CASE("ModuleWriter.namesAcrossScopes")
     SECTION("duplicate local names: a parameter and a local, two locals")
     {
         auto module = oneFunction({});
-        module.types.front().params = { I32 };
+        std::get<FuncType>(module.types.front().composite).params = { I32 };
         module.code.front().locals.push_back(LocalRun { .count = 2, .type = I32 });
         module.code.front().localCount = 2;
         auto names = NameSection {};
@@ -937,6 +1016,8 @@ TEST_CASE("ModuleWriter.unnameableEntitiesKeepTheNameSectionRaw")
         { "a parameter of no type", named(oneFunction({}), indirect(NameKind::Parameter, 3)) },
         { "a parameter of no tag", named(oneFunction({}), indirect(NameKind::TagParameter, 0)) },
         { "a parameter of an imported tag", named(withImportedTag, indirect(NameKind::TagParameter, 0)) },
+        { "a field of a type that is no struct", named(oneFunction({}), indirect(NameKind::Field, 0)) },
+        { "a field of no type", named(oneFunction({}), indirect(NameKind::Field, 3)) },
     });
     for (auto const& entry: cases)
     {
@@ -977,4 +1058,46 @@ TEST_CASE("ModuleWriter.constantExpressionsKeepNoSideTables")
     auto const text = written(module);
     INFO(text);
     CHECK(text.contains("(global i32 try_table br_table 0)"));
+}
+
+TEST_CASE("ModuleWriter.writesGarbageCollectionTypes")
+{
+    using isoline::binary::ArrayType;
+    using isoline::binary::FieldType;
+    using isoline::binary::Finality;
+    using isoline::binary::Mutability;
+    using isoline::binary::PackedType;
+    using isoline::binary::StructType;
+    auto module = Module {};
+    module.types = {
+        SubType { .composite = StructType { .fields = {
+                                                FieldType { .storage = { .packed = PackedType::None, .value = I32 },
+                                                            .mutability = Mutability::Var },
+                                                FieldType { .storage = { .packed = PackedType::I8, .value = {} },
+                                                            .mutability = Mutability::Const },
+                                            } } },
+        SubType { .composite = ArrayType { .element = FieldType { .storage = { .packed = PackedType::I16,
+                                                                                .value = {} },
+                                                                   .mutability = Mutability::Var } } },
+        SubType { .finality = Finality::Open, .supertype = std::nullopt, .composite = FuncType {} },
+        SubType { .finality = Finality::Final, .supertype = 0, .composite = StructType {} },
+    };
+    module.recursionGroups = {
+        RecursionGroup { .first = 0, .count = 2 },
+        RecursionGroup { .first = 2, .count = 1 },
+        RecursionGroup { .first = 3, .count = 1 },
+    };
+    // A function whose type is the struct type, as no valid module has: written, not refused.
+    module.functions.push_back(0);
+    module.code.push_back(functionOf({ Instruction { .opcode = Opcode::End } }));
+    auto const text = written(module);
+    INFO(text);
+    CHECK(text.contains("(rec\n"));
+    CHECK(text.contains("(type (struct (field (mut i32)) (field i8)))\n"));
+    CHECK(text.contains("(type (array (mut i16)))\n"));
+    CHECK(text.contains("(type (sub (func)))\n"));
+    CHECK(text.contains("(type (sub final 0 (struct)))\n"));
+    CHECK(text.contains("(func (type 0)\n"));
+    CHECK(text.find("(rec\n") < text.find("(type (array"));
+    CHECK(text.find("(type (array") < text.find("(type (sub (func"));
 }

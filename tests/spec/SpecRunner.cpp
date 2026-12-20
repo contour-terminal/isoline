@@ -2,7 +2,7 @@
 //
 // isoline_spec_runner <dir> <skips> --features <set> [--engine <e>] [--dispatch <d>] [--mode <m>]
 // [--bounds <b>] [--suite <s>] [--component-features <f>] [--force-fibers <on|off>] [--seeds <n>]
-// [--via-object <r>] [--expect-outside <n>] [--write-objects <directory>]:
+// [--via-object <r>] [--expect-outside <n>] [--write-objects <directory>] [--pending <n>]:
 // runs one imported .wast file of a spec suite, <dir>/<name>.wast with its oracle <dir>/<name>.oracle,
 // against the text reader, the decoder, the validator and an engine (ScriptRunner, which runs each thread of
 // the script as an agent of its own), with the features of <set> on (wasm2, wasm3 or all). A component, told
@@ -10,7 +10,9 @@
 // its own, and linked against the component spectest; a component suite (<s> = component) asserts its
 // messages by substring and words core traps as Wasmtime does (D12). It fails when a command fails, when a
 // module given as text does not encode as the oracle's binary does, and when the script skips other than
-// <skips> commands: every skip is pinned in tests/spec/files.txt, so none appears unnoticed. A script that
+// <skips> commands, or other than <n> are pending (refused by the engine for work a later P20 task does,
+// PendingRows): every skip and every pending command is pinned in tests/spec/files.txt, so none appears
+// unnoticed. A script that
 // starts threads runs again under each of <n> seeds, its threads interleaved by the deterministic scheduler
 // (ThreadSchedule::Interleaved, D15), and fails when any of those runs does. A guard-page run (--bounds) on a
 // host whose backend withholds guard-page code (execution::hostRunsGuardPageCode()) runs nothing and exits
@@ -556,6 +558,9 @@ namespace
         /// How many modules the object route may leave outside it (`--expect-outside`, pinned per file in
         /// tests/spec/object-outside.txt): the run fails on any other number, so the fallback cannot widen.
         std::size_t expectedOutside = 0;
+        /// How many commands are pinned pending (PendingRows): `--pending`, tests/spec/files.txt's count of
+        /// the engine.
+        std::size_t pending = 0;
     };
 
     /// The exit status of a guard-page run on a host whose backend withholds guard-page code: its test's
@@ -626,17 +631,19 @@ namespace
     }
 
     /// Runs @p script again under each of ScriptOptions::interleavedSeeds seeds, its threads interleaved
-    /// (ThreadSchedule::Interleaved), if it starts any: each run must fail no command and skip as many as the
-    /// concurrent run did. A failure is printed with its seed.
+    /// (ThreadSchedule::Interleaved), if it starts any: each run must fail no command and skip, and leave
+    /// pending, as many as the concurrent run did. A failure is printed with its seed.
     /// @param script The script, its skips marked.
     /// @param location Its path.
     /// @param options How it ran concurrently.
     /// @param skipped How many commands the concurrent run skipped.
+    /// @param pending How many commands the concurrent run left pending.
     /// @return How many seeds' runs failed.
     [[nodiscard]] uint32_t runInterleaved(Script const& script,
                                           std::string const& location,
                                           ScriptOptions const& options,
-                                          std::size_t skipped)
+                                          std::size_t skipped,
+                                          std::size_t pending)
     {
         auto const startsThreads =
             std::ranges::find(script.commands, CommandKind::Thread, &Command::kind) != script.commands.end();
@@ -655,7 +662,9 @@ namespace
             auto const verdicts =
                 runner.run(script.commands, script.oracle, std::format("{} (seed {})", location, seed));
             auto const seedSkipped = static_cast<std::size_t>(std::ranges::count(verdicts, Verdict::Skipped));
-            if (std::ranges::find(verdicts, Verdict::Failed) != verdicts.end() || seedSkipped != skipped)
+            auto const seedPending = static_cast<std::size_t>(std::ranges::count(verdicts, Verdict::Pending));
+            if (std::ranges::find(verdicts, Verdict::Failed) != verdicts.end() || seedSkipped != skipped
+                || seedPending != pending)
                 ++failed;
         }
         std::cout << std::format("interleaved: {} seeds, {} failed\n", options.interleavedSeeds, failed);
@@ -667,7 +676,8 @@ namespace
     /// @param expectedSkips How many of its commands are skipped.
     /// @param runnerOptions The features the decoder and the validator accept, the engine, the suite's rules
     ///        and the object route.
-    /// @return 0 when every command passed and exactly @p expectedSkips were skipped, 1 when not or when
+    /// @return 0 when every command passed, exactly @p expectedSkips were skipped and the options' pinned
+    ///         count were pending, 1 when not or when
     ///         the oracle does not describe the script, 2 when a file cannot be read, and
     ///         GuardPageCodeWithheldStatus when the run needs guard-page code this host does not run.
     [[nodiscard]] int runDirectory(std::filesystem::path directory,
@@ -734,17 +744,22 @@ namespace
         auto observer = NoAgentObserver {};
         auto const runner = ScriptRunner { options, std::cout, observer };
         auto const verdicts = runner.run(script->commands, script->oracle, location);
-        auto counts = std::array<std::size_t, 3> {};
+        auto counts = std::array<std::size_t, static_cast<std::size_t>(Verdict::Pending) + 1> {};
         for (auto const [ordinal, verdict]: core::views::enumerate(verdicts))
             ++counts.at(static_cast<std::size_t>(parityHolds[ordinal] ? verdict : Verdict::Failed));
-        std::cout << std::format("passed {}, failed {}, skipped {}\n",
+        std::cout << std::format("passed {}, failed {}, skipped {}, pending {}\n",
                                  counts[static_cast<std::size_t>(Verdict::Passed)],
                                  counts[static_cast<std::size_t>(Verdict::Failed)],
-                                 counts[static_cast<std::size_t>(Verdict::Skipped)]);
+                                 counts[static_cast<std::size_t>(Verdict::Skipped)],
+                                 counts[static_cast<std::size_t>(Verdict::Pending)]);
         auto const skipped = counts[static_cast<std::size_t>(Verdict::Skipped)];
         if (skipped != expectedSkips)
             std::cout << std::format(
                 "{}: skipped {}, but {} skips are pinned\n", location, skipped, expectedSkips);
+        auto const pending = counts[static_cast<std::size_t>(Verdict::Pending)];
+        if (pending != runnerOptions.pending)
+            std::cout << std::format(
+                "{}: {} pending, but {} are pinned\n", location, pending, runnerOptions.pending);
         auto const objectCounts = objects ? objects->counts() : ObjectCounts {};
         if (objects)
             std::cout << std::format("objects: {} modules through sealed objects, {} verified, {} accepted "
@@ -760,14 +775,14 @@ namespace
                                      location,
                                      objectCounts.outside,
                                      runnerOptions.expectedOutside);
-        auto const seedsFailed = runInterleaved(*script, location, options, skipped);
+        auto const seedsFailed = runInterleaved(*script, location, options, skipped, pending);
         return counts[static_cast<std::size_t>(Verdict::Failed)] == 0 && skipped == expectedSkips
-                       && outsidePinned && seedsFailed == 0
+                       && pending == runnerOptions.pending && outsidePinned && seedsFailed == 0
                    ? 0
                    : 1;
     }
 
-    /// The skip count a command line names.
+    /// The skip or pending count a command line names.
     /// @param text The argument.
     /// @return Its value, or nullopt when it is no decimal number.
     [[nodiscard]] std::optional<std::size_t> parseCount(std::string_view text)
@@ -893,6 +908,15 @@ namespace
               return {};
           },
           .usage = "<directory>" },
+        { .flag = "--pending",
+          .read = [](RunnerOptions& options, std::string_view value) -> std::expected<void, std::string> {
+              auto const count = parseCount(value);
+              if (!count)
+                  return std::unexpected { std::format("'{}' is no pending count", value) };
+              options.pending = *count;
+              return {};
+          },
+          .usage = "<count>" },
     });
 
     /// The options a command line gives after its directory and skip count, as `--flag value` pairs: the

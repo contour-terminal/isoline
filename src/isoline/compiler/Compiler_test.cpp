@@ -492,6 +492,9 @@ TEST_CASE("Compiler.refusesByUseWhatNoTargetLowersYet")
         { .feature = Feature::ExceptionHandling,
           .wat = "(module (tag $e) (func (throw $e)))",
           .refused = Feature::ExceptionHandling },
+        { .feature = Feature::GarbageCollection,
+          .wat = "(module (type (struct (field i32))))",
+          .refused = Feature::GarbageCollection },
     });
     // On every target, compiled for from any host: a row staged for one target is refused on the others.
     auto tried = 0;

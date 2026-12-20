@@ -45,6 +45,15 @@
 namespace isoline::compiler::translation
 {
 
+namespace
+{
+    /// The composite kind of every concrete type the compiler meets: a function type's, as checkModule()
+    /// refuses a module declaring a struct or an array type until P20b compiles garbage collection.
+    constexpr auto FunctionTypesOnly = [](uint32_t) noexcept {
+        return binary::CompositeKind::Func;
+    };
+} // namespace
+
 ModuleIndex::ModuleIndex(binary::Module const& module, std::pmr::memory_resource& memory):
     _module { &module },
     _exceptionSites { exceptionSitesOf(module) },
@@ -68,10 +77,10 @@ ModuleIndex::ModuleIndex(binary::Module const& module, std::pmr::memory_resource
 binary::FuncType const& ModuleIndex::tagType(uint32_t tag) const noexcept
 {
     if (tag < _importedTagTypes.size())
-        return _module->types[_importedTagTypes[tag]];
+        return _module->funcType(_importedTagTypes[tag]);
     auto const defined = std::size_t { tag } - _importedTagTypes.size();
     ISOLINE_INVARIANT(defined < _module->tags.size());
-    return _module->types[_module->tags[defined].typeIndex];
+    return _module->funcType(_module->tags[defined].typeIndex);
 }
 
 uint32_t ModuleIndex::functionType(uint32_t function) const noexcept
@@ -705,7 +714,7 @@ namespace
         _input { input },
         _module { input.module.module() },
         _code { _module.code[input.codeIndex] },
-        _type { _module.types[_module.functions[input.codeIndex]] },
+        _type { _module.funcType(_module.functions[input.codeIndex]) },
         _body { _code.body },
         _assignments { assignments },
         _functionIndex { input.index.importedFunctionCount() + input.codeIndex },
@@ -958,7 +967,8 @@ namespace
                     emitValue(Operation::RefNull,
                               Type::Ref,
                               {},
-                              std::array { immediateOf(runtime::bottomOf(instruction.type.heap).kind) }));
+                              std::array { immediateOf(
+                                  runtime::bottomOf(instruction.type.heap, FunctionTypesOnly).kind) }));
                 return {};
             }
             case Opcode::RefIsNull: {
@@ -1223,7 +1233,7 @@ namespace
     Translation::Outcome Translation::call(binary::Instruction const& instruction, CallFormRow const& form)
     {
         auto const callee = instruction.a;
-        auto const& type = _module.types[_input.index.functionType(callee)];
+        auto const& type = _module.funcType(_input.index.functionType(callee));
         if (auto typed = calleeTypes(type); !typed)
             return typed;
         if (auto reserved = reserve(type.params.size() + type.results.size(), 0); !reserved)
@@ -1790,7 +1800,7 @@ namespace
         // (runtime::RefSlot), null exactly for a null reference: the word is never read.
         auto const typeIndex = instruction.a;
         auto const table = instruction.b;
-        auto const& type = _module.types[typeIndex];
+        auto const& type = _module.funcType(typeIndex);
         if (auto typed = calleeTypes(type); !typed)
             return typed;
         if (auto checked = checkTables(instruction); !checked)
@@ -2113,7 +2123,7 @@ namespace
         // else is checked: the validator typed the reference, and the store issued its address (P5b Decision
         // D8).
         auto const typeIndex = instruction.a;
-        auto const& type = _module.types[typeIndex];
+        auto const& type = _module.funcType(typeIndex);
         if (auto typed = calleeTypes(type); !typed)
             return typed;
         if (auto reserved = reserve(type.params.size() + type.results.size() + 1, 0); !reserved)
@@ -2254,8 +2264,8 @@ namespace
             case binary::BlockType::Kind::Empty: break;
             case binary::BlockType::Kind::Value: results = std::span { &instruction.type, 1 }; break;
             case binary::BlockType::Kind::TypeIndex:
-                params = _module.types[blockType.typeIndex].params;
-                results = _module.types[blockType.typeIndex].results;
+                params = _module.funcType(blockType.typeIndex).params;
+                results = _module.funcType(blockType.typeIndex).results;
                 break;
         }
         auto condition = std::optional<ValueId> {};
@@ -3097,7 +3107,7 @@ namespace
         if (type == Type::Ref)
         {
             // A null as every engine holds it: its hierarchy's bottom (runtime::nullReference()).
-            auto const bottom = runtime::bottomOf(heap).kind;
+            auto const bottom = runtime::bottomOf(heap, FunctionTypesOnly).kind;
             auto& null = _nulls[std::to_underlying(bottom)];
             if (!null)
                 null = emitValue(Operation::RefNull, Type::Ref, {}, std::array { immediateOf(bottom) });

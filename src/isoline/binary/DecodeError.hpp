@@ -60,10 +60,11 @@ enum class DecodeErrorCode : uint8_t
     MalformedCatchClause,
     NameSubsectionSizeMismatch,
     NameIndexOutOfOrder,
+    MalformedCastFlags,
 };
 
 /// The last DecodeErrorCode enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastDecodeErrorCode = DecodeErrorCode::NameIndexOutOfOrder;
+inline constexpr auto LastDecodeErrorCode = DecodeErrorCode::MalformedCastFlags;
 
 /// What a decode error's message appends to its row's text, from DecodeError::subject.
 enum class DecodeErrorDetail : uint8_t
@@ -171,6 +172,8 @@ inline constexpr auto DecodeErrorTable = std::to_array<DecodeErrorRow>({
     // name map whose indices do not increase strictly, in Isoline's.
     { .code = DecodeErrorCode::NameSubsectionSizeMismatch, .specMessage = "name subsection size mismatch" },
     { .code = DecodeErrorCode::NameIndexOutOfOrder, .specMessage = "name map indices out of order" },
+    // GC: a br_on_cast or br_on_cast_fail flags byte above 3 (binary::CastFlagsEncodings).
+    { .code = DecodeErrorCode::MalformedCastFlags, .specMessage = "malformed br_on_cast flags" },
 });
 
 static_assert(meta::firstMisplacedRow<LastDecodeErrorCode>(DecodeErrorTable, &DecodeErrorRow::code)

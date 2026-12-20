@@ -26,6 +26,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -38,6 +39,7 @@
 #include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/api/testing/Contract.hpp>
+#include <isoline/api/testing/RuntimeAccess.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
@@ -1097,12 +1099,12 @@ struct FeatureCase
 };
 
 /// A module of one function of @p type with @p body.
-std::vector<std::byte> functionModule(FuncType type,
+std::vector<std::byte> functionModule(FuncType const& type,
                                       Bytes body,
                                       std::vector<isoline::binary::ValueType> locals = {})
 {
     auto builder = ModuleBuilder {};
-    builder.type(std::move(type)).function(0, std::move(locals), std::move(body));
+    builder.type(type).function(0, std::move(locals), std::move(body));
     return builder.build();
 }
 
@@ -1220,8 +1222,8 @@ std::vector<FeatureCase> const& featureCases()
         // (module (type (struct)))
         { "gc",
           ExtensionUse::Refused,
-          Implementation::Missing,
-          std::nullopt,
+          Implementation::Implemented,
+          Feature::GarbageCollection,
           [] { return rawModule({ 0x01, 0x03, 0x01, 0x5F, 0x00 }); } },
         // (module (tag))
         { "exceptions",
@@ -1379,9 +1381,9 @@ void checkFeatureCases(EngineRow const& engineRow, ExtensionUse use)
             // Refused because it is off: the engine does not enable what the refusal names.
             CHECK_FALSE(extensionFeatures().has(*named));
             // An engine whose widest features lack it (the compiled engine's deferred ones), or that
-            // validates it but does not run it yet (EngineRow::unrunnable), refuses it still.
-            auto const runs = engineRow.widest.has(*named)
-                              && !isoline::api::engines::rowOf(engineRow.engine)->unrunnable.has(*named);
+            // validates it but does not run a body's instruction of it yet (EngineRow::unrunnable), refuses
+            // it still; the latter loads a module of the proposal's types alone, as the gc case's.
+            auto const runs = engineRow.widest.has(*named);
             CHECK(everything.load(bytes).has_value() == runs);
         }
     }
@@ -1560,4 +1562,38 @@ TEST_CASE("Contract.guardPageRowRunsWhereGuardPageCodeRuns", "[contract]")
         SKIP(
             "this build runs no guard pages (ThreadSanitizer): the contract runs without its guard-page row");
     isoline::execution::testing::requireGuardPageCode();
+}
+
+TEST_CASE("Contract.collectorKindAtConstruction", "[contract]")
+{
+    // The collector is chosen once, when the engine is made (EngineConfig::collector), for every store of it:
+    // the copying collector reclaims an object no root reaches and moves the rest; the null one never
+    // reclaims, nor moves. No setter changes it afterwards.
+    for (auto const& row: isoline::api::CollectorTable)
+    {
+        INFO("collector " << row.name);
+        auto const engine = isoline::api::Engine { isoline::api::EngineConfig {
+            .engine = isoline::api::ExecutionEngine::Reference, .collector = row.kind } };
+        auto allocator = isoline::api::HeapMemoryAllocator {};
+        auto store = isoline::api::Store { engine, allocator };
+        auto& runtime = isoline::api::testing::runtimeOf(store);
+        auto const box =
+            store
+                .defineStructType(isoline::api::StructType {
+                    .fields = { isoline::api::FieldType { .storage = { .value = isoline::binary::I32 },
+                                                          .mutability = isoline::api::Mutability::Var } } })
+                .value();
+        auto const kept = [&] {
+            auto const scope = isoline::api::RootScope { store };
+            auto owned = store.own(store.newStruct(box, std::vector<Value> { I32 { 1 } }).value()).value();
+            std::ignore = store.newStruct(box, std::vector<Value> { I32 { 2 } }).value();
+            return owned;
+        }();
+        auto const before = runtime.heap().usedBytes();
+        REQUIRE(store.collect().has_value());
+        auto const reclaims = row.kind == isoline::api::CollectorKind::Copying;
+        CHECK((runtime.heap().usedBytes() < before) == reclaims);
+        CHECK((runtime.collectorTraits().moves == isoline::garbagecollection::MovesObjects::Yes) == reclaims);
+        CHECK(std::get<I32>(store.structGet(kept.ref(), 0).value()).bits == 1);
+    }
 }

@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <expected>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -19,6 +20,8 @@
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/TypeCanon.hpp>
 #include <isoline/binary/Types.hpp>
+#include <isoline/garbagecollection/Collector.hpp>
+#include <isoline/garbagecollection/Roots.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/ConstantExpression.hpp>
@@ -55,19 +58,17 @@ namespace
         return Limits { .min = currentSize, .max = declared.max, .addressType = declared.addressType };
     }
 
-    /// Whether two concrete types of the store are equivalent: in store form, equal types are one TypeId.
-    [[nodiscard]] bool sameTypeId(uint32_t sub, uint32_t super) noexcept
-    {
-        return sub == super;
-    }
-
     /// Whether @p table matches the table type @p required, in store form, by its current size: the rule
-    /// validation applies (validate::tableTypeMatches()), concrete types compared by TypeId.
-    [[nodiscard]] bool tableMatches(TableInstance const& table, binary::TableType const& required)
+    /// validation applies (validate::tableTypeMatches()).
+    /// @param types What a concrete type index, a TypeId, names: the store's types, and the module's
+    ///              not interned yet.
+    [[nodiscard]] bool tableMatches(TableInstance const& table,
+                                    binary::TableType const& required,
+                                    validate::ITypeContext const& types) noexcept
     {
         auto const current = binary::TableType { .element = table.type.element,
                                                  .limits = currentLimits(table.size(), table.type.limits) };
-        return validate::tableTypeMatches(current, required, sameTypeId);
+        return validate::tableTypeMatches(current, required, types);
     }
 
     /// Whether @p memory matches the memory type @p required by its current size in pages: the rule
@@ -84,10 +85,14 @@ namespace
     }
 
     /// Whether @p global matches the global type @p required, in store form: the rule validation applies
-    /// (validate::globalTypeMatches()), concrete types compared by TypeId.
-    [[nodiscard]] bool globalMatches(GlobalInstance const& global, binary::GlobalType const& required)
+    /// (validate::globalTypeMatches()).
+    /// @param types What a concrete type index, a TypeId, names: the store's types, and the module's
+    ///              not interned yet.
+    [[nodiscard]] bool globalMatches(GlobalInstance const& global,
+                                     binary::GlobalType const& required,
+                                     validate::ITypeContext const& types) noexcept
     {
-        return validate::globalTypeMatches(global.type, required, sameTypeId);
+        return validate::globalTypeMatches(global.type, required, types);
     }
 
     /// The index space of @p kind in @p instance.
@@ -156,10 +161,14 @@ namespace
             Require(_imports.size() <= _module->imports.size());
         }
 
-        /// Instantiates, polling at Instantiation first: an interrupted store instantiates nothing.
+        /// Instantiates, completing a paused collection first (D7), before anything reads the store's roots,
+        /// then polling at Instantiation: an interrupted store instantiates nothing.
         /// What prepare() allocates may throw; once commit() changes the store, nothing is thrown.
         [[nodiscard]] std::expected<uint32_t, InstantiationError> run()
         {
+            if (auto const completed = _store.completePausedCollection(garbagecollection::PollMode::Polls);
+                !completed)
+                return std::unexpected { InstantiationError { completed.error() } };
             if (auto const polled = _store.poll(PollSite::Instantiation); !polled)
                 return std::unexpected { InstantiationError { polled.error() } };
             return prepare().and_then([this](ModuleInstance pending) { return commit(std::move(pending)); });
@@ -174,50 +183,68 @@ namespace
 
         /// Finds the TypeId each of the module's types has in the store, or will get once
         /// internTypes() interns it, without interning any: a failed instantiation leaves the store's
-        /// types as they were. A type not interned yet gets the next free TypeId, as internType()
-        /// will hand them out in type order; equal types share one (canonicalTypeIds). Such an id
-        /// names no function, table or global of the store yet, so nothing an import binds to
-        /// matches it, as nothing in the store has that type.
+        /// types as they were. The store interns whole recursion groups (Store::internRecursionGroup()),
+        /// so a group not interned yet gets the next free TypeIds, as the store will hand them out in
+        /// group order, and equal groups of the module share them. Such an id names no function, table
+        /// or global of the store yet, so nothing an import binds to matches it, as nothing in the store
+        /// has that type. Validation lets a type name only its own group and the groups before it, so
+        /// each group's form is known when it is reached.
         void resolveTypes()
         {
-            auto const canonical = binary::canonicalTypeIds(module().types);
             auto next = _store.typeCount();
+            // The groups the module adds to the store, in group form, each with its first TypeId; ordered
+            // as the store orders its own, and counted with its lookups.
+            auto added =
+                std::map<std::vector<binary::SubType>, TypeId, binary::GroupOrder> { _store.groupOrder() };
             _types.reserve(module().types.size());
-            for (auto const [index, type]: core::views::enumerate(module().types))
+            for (auto const& group: module().recursionGroups)
             {
-                if (canonical[index] != index)
-                    _types.push_back(_types[canonical[index]]);
-                else if (auto const found = _store.findType(storeForm(type)))
-                    _types.push_back(*found);
-                else
+                auto form = groupForm(group);
+                auto first = _store.findRecursionGroup(form);
+                if (!first)
                 {
-                    _types.push_back(next++);
-                    _newTypeUnits += Store::typeUnits(type);
+                    auto const [entry, isNew] = added.try_emplace(std::move(form), next);
+                    if (isNew)
+                    {
+                        next += group.count;
+                        auto const depths = _store.subtypeDepths(entry->first, _pendingDepths);
+                        _newTypeUnits += Store::typeUnits(entry->first, depths);
+                        _pendingDepths.insert(_pendingDepths.end(), depths.begin(), depths.end());
+                        for (auto const& type: entry->first)
+                            _pendingKinds.push_back(binary::compositeKindOf(type.composite));
+                    }
+                    first = entry->second;
                 }
+                for (auto const position: std::views::iota(uint32_t { 0 }, group.count))
+                    _types.push_back(*first + position);
             }
         }
 
-        /// Interns the module's types, once linking and allocation have succeeded; each gets the
-        /// TypeId resolveTypes() found for it.
+        /// Interns the module's recursion groups, once linking and allocation have succeeded; each gets
+        /// the TypeIds resolveTypes() found for it.
         void internTypes()
         {
-            for (auto const [index, type]: core::views::enumerate(module().types))
+            for (auto const& group: module().recursionGroups)
             {
                 // Interned outside the check: a check only reads.
-                auto const interned = _store.internType(storeForm(type));
-                Require(interned == _types[index]);
+                auto const interned = _store.internRecursionGroup(groupForm(group));
+                Require(interned.has_value());
+                Require(group.count == 0 || *interned == _types.at(group.first));
             }
+        }
+
+        /// Recursion group @p group of the module in group form (binary::groupForm()), every reference
+        /// before it rewritten to its TypeId.
+        [[nodiscard]] std::vector<binary::SubType> groupForm(binary::RecursionGroup const& group) const
+        {
+            return binary::groupForm(
+                module().types, group, [this](uint32_t index) { return _types.at(index); });
         }
 
         /// @p type with a concrete type index rewritten to its TypeId.
         [[nodiscard]] binary::ValueType storeForm(binary::ValueType const& type) const
         {
             return binary::mapTypeIndex(type, [this](uint32_t index) { return _types.at(index); });
-        }
-
-        [[nodiscard]] binary::FuncType storeForm(binary::FuncType const& type) const
-        {
-            return binary::mapTypeIndices(type, [this](uint32_t index) { return _types.at(index); });
         }
 
         [[nodiscard]] binary::TableType storeForm(binary::TableType type) const
@@ -256,16 +283,22 @@ namespace
             switch (import.kind)
             {
                 case ExternKind::Func:
-                    return _store.function(value.address).typeId == _types.at(import.typeIndex);
+                    // Its type, or a type declared below the one required.
+                    return _store.isTypeSubtype(_store.function(value.address).typeId,
+                                                _types.at(import.typeIndex));
                 case ExternKind::Table:
-                    return tableMatches(_store.table(value.address), storeForm(import.table));
+                    return tableMatches(_store.table(value.address),
+                                        storeForm(import.table),
+                                        StoreTypeContext { _store, _pendingKinds });
                 case ExternKind::Memory:
                     // Guard-page code relies on the guard and reach its own type requires of the memory,
                     // which a memory handed in must provide as one the instance allocates does.
                     return memoryMatches(_store.memory(value.address), import.memory)
                            && _store.providesGuardPageLayout(value.address, import.memory);
                 case ExternKind::Global:
-                    return globalMatches(_store.global(value.address), storeForm(import.global));
+                    return globalMatches(_store.global(value.address),
+                                         storeForm(import.global),
+                                         StoreTypeContext { _store, _pendingKinds });
                 case ExternKind::Tag: break; // matched below the switch
             }
             // A tag's type matches only its own: an exception's payload is read by the tag's type.
@@ -400,7 +433,8 @@ namespace
             for (auto const& table: module().tables)
             {
                 auto const type = storeForm(table.type);
-                auto const address = _store.addTable(type, nullReference(type.element.heap));
+                auto const address = _store.addTable(
+                    type, nullReference(table.type.element.heap, SectionKinds { module().types }));
                 if (!address)
                     return std::unexpected { instantiationError(address.error()) };
                 pending.tables.push_back(*address);
@@ -431,7 +465,9 @@ namespace
             for (auto const& global: module().globals)
             {
                 auto const value = evaluate(global.init);
-                instance().globals.push_back(_store.addGlobal(storeForm(global.type), value));
+                if (!value)
+                    return std::unexpected { value.error() };
+                instance().globals.push_back(_store.addGlobal(storeForm(global.type), *value));
             }
             return {};
         }
@@ -448,9 +484,11 @@ namespace
                 if (table.init.empty())
                     continue;
                 auto const value = evaluate(table.init);
-                Require(std::holds_alternative<Ref>(value));
+                if (!value)
+                    return std::unexpected { value.error() };
+                Require(std::holds_alternative<Ref>(*value));
                 auto const slots = _store.table(instance().tables.at(imported + index)).slots();
-                std::ranges::fill(slots, _store.slotOf(std::get<Ref>(value)));
+                std::ranges::fill(slots, _store.slotOf(std::get<Ref>(*value)));
             }
             return {};
         }
@@ -478,17 +516,23 @@ namespace
             return _store.poll(PollSite::BulkGranule);
         }
 
-        /// The references @p segment's items evaluate to.
-        [[nodiscard]] std::expected<std::vector<Ref>, Trap> referencesOf(ElementSegment const& segment)
+        /// The references @p segment's items evaluate to. The items evaluated so far are a root source
+        /// while the rest are: a later item's struct.new may collect and move an earlier one's object.
+        [[nodiscard]] std::expected<std::vector<Ref>, InstantiationError> referencesOf(
+            ElementSegment const& segment)
         {
             auto refs = std::vector<Ref> {};
+            auto roots =
+                garbagecollection::VectorRoots<Ref, garbagecollection::RootEncoding::RefCell> { refs };
+            auto const registration =
+                garbagecollection::RootSourceRegistration { _store.rootSources(), roots };
             if (auto const* indices = std::get_if<std::vector<uint32_t>>(&segment.items))
             {
                 refs.reserve(indices->size());
                 for (auto const [item, index]: core::views::enumerate(*indices))
                 {
                     if (auto const polled = pollItem(item); !polled)
-                        return std::unexpected { polled.error() };
+                        return std::unexpected { InstantiationError { polled.error() } };
                     refs.push_back(Ref { .kind = RefKind::Func,
                                          .heap = { .kind = binary::AbstractHeapType::Func },
                                          .address = instance().functions[index] });
@@ -500,10 +544,12 @@ namespace
             for (auto const [item, expression]: core::views::enumerate(expressions))
             {
                 if (auto const polled = pollItem(item); !polled)
-                    return std::unexpected { polled.error() };
+                    return std::unexpected { InstantiationError { polled.error() } };
                 auto const value = evaluate(expression);
-                Require(std::holds_alternative<Ref>(value));
-                refs.push_back(std::get<Ref>(value));
+                if (!value)
+                    return std::unexpected { value.error() };
+                Require(std::holds_alternative<Ref>(*value));
+                refs.push_back(std::get<Ref>(*value));
             }
             return refs;
         }
@@ -546,7 +592,7 @@ namespace
                     continue;
                 if (segment.mode == SegmentMode::Active)
                 {
-                    auto const offset = evaluate(segment.offset);
+                    auto const offset = evaluateOffset(segment.offset);
                     auto const refs = std::span<Ref const> { *instance().elements[index] };
                     auto const slots = _store.table(instance().tables[segment.table]).slots();
                     if (auto const copied =
@@ -592,7 +638,7 @@ namespace
                 auto const& segment = module().data[index];
                 if (segment.mode != SegmentMode::Active)
                     continue;
-                auto const offset = evaluate(segment.offset);
+                auto const offset = evaluateOffset(segment.offset);
                 auto const source = std::span<std::byte const> { segment.bytes };
                 auto& memory = _store.memory(instance().memories[segment.memory]);
                 // A shared memory's bytes may be read by another agent meanwhile (D5): relaxed steps.
@@ -624,10 +670,27 @@ namespace
             });
         }
 
-        /// Evaluates @p expression in the instance (runtime::evaluateConstantExpression()).
-        [[nodiscard]] Value evaluate(ConstExpr const& expression) const
+        /// Evaluates @p expression in the instance (runtime::evaluateConstantExpression()). An allocation
+        /// the GC heap has no room for is a limit refusal here, not a trap (spec §7): no guest code ran.
+        /// @return Its value; LimitExceeded of GcHeapBytes, or the trap of a poll.
+        [[nodiscard]] std::expected<Value, InstantiationError> evaluate(ConstExpr const& expression) const
         {
-            return evaluateConstantExpression(_store, _address, expression);
+            return evaluateConstantExpression(_store, _address, expression)
+                .transform_error([](Trap const& trap) {
+                    if (trap.code == TrapCode::AllocationLimitExceeded)
+                        return InstantiationError { LimitExceeded { .limit = Limit::GcHeapBytes } };
+                    return InstantiationError { trap };
+                });
+        }
+
+        /// Evaluates an active segment's offset @p expression in the instance. An offset is a number, and a
+        /// numeric constant expression allocates nothing (validation), so its evaluation cannot fail.
+        /// @return Its value.
+        [[nodiscard]] Value evaluateOffset(ConstExpr const& expression) const
+        {
+            auto value = evaluateConstantExpression(_store, _address, expression);
+            Require(value.has_value());
+            return *value;
         }
 
         Store& _store;
@@ -639,6 +702,10 @@ namespace
         std::span<ExternValue const> _imports;
         std::vector<TypeId> _types; ///< The TypeId of each of the module's types, by type index.
         uint64_t _newTypeUnits = 0; ///< The type units of the types the store does not hold yet.
+        /// The composite kind of each type the store does not hold yet, from TypeId typeCount() on.
+        std::vector<binary::CompositeKind> _pendingKinds;
+        /// The subtyping depth of each type the store does not hold yet, from TypeId typeCount() on.
+        std::vector<uint32_t> _pendingDepths;
         uint32_t _address = 0;
     };
 

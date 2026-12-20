@@ -32,4 +32,17 @@ namespace isoline::runtime
 [[nodiscard]] std::expected<void, ValueMismatch> checkValues(
     Store const& store, std::span<Value const> values, std::span<binary::ValueType const> types) noexcept;
 
+/// Whether @p reference is of the reference type @p type in @p store, as checkValues() decides it for one
+/// value: what ref.test, ref.cast, br_on_cast and br_on_cast_fail ask of a reference to an abstract heap (D2,
+/// D11), a null by @p type's nullability, anything else by its view, ViewTable, RankTable and CastTable.
+///
+/// Precondition: @p type is a reference type in store form; its heap is not bot.
+/// @param store The store.
+/// @param reference The reference.
+/// @param type The reference type.
+/// @return Whether it is.
+[[nodiscard]] bool isReferenceOf(Store const& store,
+                                 Ref const& reference,
+                                 binary::ValueType const& type) noexcept;
+
 } // namespace isoline::runtime

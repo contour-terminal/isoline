@@ -6,6 +6,10 @@
 
 add_library(isoline_spectest STATIC ComponentSpectest.cpp ComponentValues.cpp Hex.cpp Oracle.cpp ScriptRunner.cpp SpecCheck.cpp
             SpecEngine.cpp WastReader.cpp)
+# The stress collector, which the reference-stress runs name (SpecEngine's CollectorNames): a test-only collector,
+# compiled into the unit tests too (src/isoline/CMakeLists.txt).
+target_sources(isoline_spectest PRIVATE
+               "${PROJECT_SOURCE_DIR}/src/isoline/garbagecollection/testing/StressCollector.cpp")
 target_include_directories(isoline_spectest PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 # The component model's suites run through the same reader and runner (D12), so the harness links it.
 target_link_libraries(isoline_spectest PUBLIC isoline::core isoline::text isoline::component isoline::component_text)
@@ -109,14 +113,19 @@ set(specGuardWithheldStatus 4)
 ## seal under a fixed test key, verify or accept from the trusted channel, load), as
 ## spec.compiled-object.<mode>.<source>.<path> (labels spec and object) and, on guard pages,
 ## spec.compiled-object-guard.<layout>.<mode>.<source>.<path> (labels spec, object and guardpages). Each fails unless the file's script skips exactly as many commands as files.txt pins, the same
-## on every engine; the compiled engine skips besides the commands on modules its compiler defers
+## on every engine, and exactly as many are pending on the engine; the compiled engine skips besides the commands on modules its compiler defers
 ## (compiled-skips.txt), in either bounds mode. A source with a count in specSeeds_<source> runs each script
 ## that starts threads again under that many seeds (isoline_spec_runner --seeds).
-## @param engine reference, interpreter, compiled, compiled-guard, compiled-object or compiled-object-guard.
+## The reference interpreter also runs every file under the stress collector, as spec.reference-stress.<source>.<path>
+## (label spec), and the interpreter on every dispatch, as spec.interpreter-stress.<dispatch>.<source>.<path> (labels
+## spec and interpreter).
+## @param engine reference, reference-stress, interpreter, interpreter-stress, compiled, compiled-guard,
+##               compiled-object or compiled-object-guard.
 ## @param variant The interpreter's dispatch (switch, threaded or tailcall), the compiled engine's mode
 ##                (production or deterministic), the guard-page run's <layout>.<mode> (specGuardLayouts);
 ##                empty for the reference.
-function(isoline_add_spec_test engine variant source path skips)
+## @param pending How many commands files.txt pins pending on the engine.
+function(isoline_add_spec_test engine variant source path skips pending)
     # Every object-route run pins how many modules fall outside the route (object-outside.txt): none unless a row says.
     set(outsideArguments --expect-outside 0)
     if(DEFINED "specObjectOutside_${source}/${path}")
@@ -131,10 +140,23 @@ function(isoline_add_spec_test engine variant source path skips)
     if(engine STREQUAL "reference")
         set(testName "spec.${testName}")
         set(labels spec)
+    elseif(engine STREQUAL "reference-stress")
+        # The whole suite under the stress collector (P20 Task 12): a collection at every safepoint, moving every
+        # object and poisoning from-space, so that a root the reference interpreter fails to report reads poison.
+        set(testName "spec.${engine}.${testName}")
+        set(engineArguments --collector stress)
+        set(labels spec)
     elseif(engine STREQUAL "interpreter")
         set(testName "spec.${engine}.${variant}.${testName}")
         set(engineArguments --engine ${engine} --dispatch ${variant})
         set(labels spec ${engine})
+    elseif(engine STREQUAL "interpreter-stress")
+        # The whole suite under the stress collector on every dispatch (P20 Task 17), as the reference's: a root
+        # the interpreter fails to report, or a heap window or display index it fails to read again after a
+        # safepoint, reads poison.
+        set(testName "spec.${engine}.${variant}.${testName}")
+        set(engineArguments --engine interpreter --dispatch ${variant} --collector stress)
+        set(labels spec interpreter)
     elseif(engine STREQUAL "compiled")
         set(testName "spec.${engine}.${variant}.${testName}")
         set(engineArguments --engine ${engine} --mode ${variant})
@@ -157,7 +179,7 @@ function(isoline_add_spec_test engine variant source path skips)
     endif()
     add_test(NAME ${testName}
              COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/${source}/${path}" "${skips}"
-                     --features "${specFeatures_${source}}" ${engineArguments} ${seedArguments})
+                     --features "${specFeatures_${source}}" --pending "${pending}" ${engineArguments} ${seedArguments})
     set_tests_properties(${testName} PROPERTIES LABELS "${labels}" TIMEOUT ${isolineSpecTestTimeout})
     if(engine MATCHES "-guard$")
         set_tests_properties(${testName} PROPERTIES SKIP_RETURN_CODE ${specGuardWithheldStatus})
@@ -227,26 +249,36 @@ get_property(specHostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED
 set(specCompiledModes production deterministic)
 
 # One test per imported .wast file and engine, in files.txt's order (isoline_add_spec_test()). An `exclude`
-# row names a file that is deliberately not imported.
+# row names a file that is deliberately not imported; a row may pin pending counts per engine,
+# `pending reference:<n> interpreter:<n>`.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS files.txt)
 file(STRINGS files.txt specFiles REGEX "^[^#]" ENCODING UTF-8)
 foreach(entry IN LISTS specFiles)
     if(entry MATCHES "^[^ ]+ +[^ ]+ +exclude .+$")
         continue()
     endif()
-    if(NOT entry MATCHES "^([^ ]+) +([^ ]+) +([0-9]+)$")
-        message(FATAL_ERROR "tests/spec/files.txt: expected '<source> <path> <skips>' "
-                            "or '<source> <path> exclude <reason>', got '${entry}'")
+    if(NOT entry MATCHES "^([^ ]+) +([^ ]+) +([0-9]+)( +pending +reference:([0-9]+) +interpreter:([0-9]+))?$")
+        message(FATAL_ERROR "tests/spec/files.txt: expected '<source> <path> <skips>', '<source> <path> <skips> "
+                            "pending reference:<n> interpreter:<n>' or '<source> <path> exclude <reason>', "
+                            "got '${entry}'")
     endif()
     set(source "${CMAKE_MATCH_1}")
     set(path "${CMAKE_MATCH_2}")
     set(skips "${CMAKE_MATCH_3}")
+    set(referencePending 0)
+    set(interpreterPending 0)
+    if(CMAKE_MATCH_4)
+        set(referencePending "${CMAKE_MATCH_5}")
+        set(interpreterPending "${CMAKE_MATCH_6}")
+    endif()
     if(NOT DEFINED specFeatures_${source})
         message(FATAL_ERROR "tests/spec/files.txt: no feature set for the suite source '${source}'")
     endif()
-    isoline_add_spec_test(reference "" "${source}" "${path}" "${skips}")
+    isoline_add_spec_test(reference "" "${source}" "${path}" "${skips}" "${referencePending}")
+    isoline_add_spec_test(reference-stress "" "${source}" "${path}" "${skips}" "${referencePending}")
     foreach(dispatch IN LISTS specDispatches)
-        isoline_add_spec_test(interpreter "${dispatch}" "${source}" "${path}" "${skips}")
+        isoline_add_spec_test(interpreter "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
+        isoline_add_spec_test(interpreter-stress "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
     endforeach()
     list(REMOVE_ITEM specCompiledSkipFiles "${source}/${path}")
     if(DEFINED specUncompiled_${source})
@@ -258,18 +290,20 @@ foreach(entry IN LISTS specFiles)
             math(EXPR compiledSkips "${skips} + ${specCompiledSkips_${source}/${path}}")
         endif()
         foreach(mode IN LISTS specCompiledModes)
-            isoline_add_spec_test(compiled "${mode}" "${source}" "${path}" "${compiledSkips}")
+            # The compiled engine defers a GC module, so its commands skip there (compiled-skips.txt) rather
+            # than pend.
+            isoline_add_spec_test(compiled "${mode}" "${source}" "${path}" "${compiledSkips}" 0)
             foreach(layout IN LISTS specGuardLayouts)
-                isoline_add_spec_test(compiled-guard "${layout}.${mode}" "${source}" "${path}" "${compiledSkips}")
+                isoline_add_spec_test(compiled-guard "${layout}.${mode}" "${source}" "${path}" "${compiledSkips}" 0)
             endforeach()
         endforeach()
         # Through sealed objects, in the production mode: what an object carries is mode-independent, and
         # the deterministic mode's code is the same sealing route over other code.
         list(REMOVE_ITEM specObjectOutsideFiles "${source}/${path}")
-        isoline_add_spec_test(compiled-object production "${source}" "${path}" "${compiledSkips}")
+        isoline_add_spec_test(compiled-object production "${source}" "${path}" "${compiledSkips}" 0)
         foreach(layout IN LISTS specGuardLayouts)
             isoline_add_spec_test(compiled-object-guard "${layout}.production" "${source}" "${path}"
-                                  "${compiledSkips}")
+                                  "${compiledSkips}" 0)
         endforeach()
     endif()
 endforeach()

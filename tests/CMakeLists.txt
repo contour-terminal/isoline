@@ -110,6 +110,72 @@ add_test(NAME spec-native-miscount-exit
          COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/miscount" 0 --features wasm3)
 set_tests_properties(spec-native-miscount-exit PROPERTIES LABELS unit WILL_FAIL TRUE)
 
+# The pending mechanism (tests/spec/SpecCheck.hpp's PendingRows, `--pending`): while P20 gave the engines GC, a
+# module an engine refused for a GC instruction in a body was pending, and so was every command using it. Every
+# engine has since lost its row (the fast interpreter's went in P20 Task 17), so no command can pend any more and
+# the gate refuses any pin left. What stays provable, the same script on each engine:
+# - which commands depend on a refused module: an action on it as the current module or by name, its
+#   registration, a module or assert_unlinkable importing from that, an instance of a refused definition and an
+#   action on it. The compiled engine refuses GC until P20b and skips those nine commands as deferred
+#   (compiled-skips.txt) instead of pending them; an assert_invalid of an invalid GC module and a plain module
+#   after them pass. Pinned at nine skips it passes, at eight it fails.
+# - a pin left once an engine runs GC fails: the fast interpreter runs all twelve, and a pending pin of one fails.
+# - a GC refusal comes after validation, so it never answers an assert_invalid (spec-native-pending-invalid).
+# Where no backend generates code for the host, the compiled engine's cases are not registered.
+add_test(NAME spec-native-pending-interpreter
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending" 0 --features wasm3
+                 --engine interpreter)
+set_tests_properties(spec-native-pending-interpreter PROPERTIES LABELS unit
+                     PASS_REGULAR_EXPRESSION "passed 12, failed 0, skipped 0, pending 0")
+add_test(NAME spec-native-pending-overcount
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending" 0 --features wasm3 --pending 1
+                 --engine interpreter)
+set_tests_properties(spec-native-pending-overcount PROPERTIES LABELS unit
+                     PASS_REGULAR_EXPRESSION "0 pending, but 1 are pinned")
+add_test(NAME spec-native-pending-overcount-exit
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending" 0 --features wasm3 --pending 1
+                 --engine interpreter)
+set_tests_properties(spec-native-pending-overcount-exit PROPERTIES LABELS unit WILL_FAIL TRUE)
+# The reference interpreter executes GC (P20 Task 12): the same script runs every command, none pending.
+add_test(NAME spec-native-pending-reference
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending" 0 --features wasm3)
+set_tests_properties(spec-native-pending-reference PROPERTIES LABELS unit
+                     PASS_REGULAR_EXPRESSION "passed 12, failed 0, skipped 0, pending 0")
+get_property(pendingHostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE)
+if(pendingHostRunsCompiledCode)
+    add_test(NAME spec-native-pending
+             COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending" 9 --features wasm3
+                     --engine compiled)
+    set_tests_properties(spec-native-pending PROPERTIES LABELS unit
+                         PASS_REGULAR_EXPRESSION "pending.wast:4: skipped: compiler: gc deferred to P20b.*pending.wast:7: skipped: compiler: gc deferred to P20b.*pending.wast:8: skipped: compiler: gc deferred to P20b.*pending.wast:9: skipped: compiler: gc deferred to P20b.*pending.wast:10: skipped: compiler: gc deferred to P20b.*pending.wast:14: skipped: compiler: gc deferred to P20b.*pending.wast:15: skipped: compiler: gc deferred to P20b.*pending.wast:16: skipped: compiler: gc deferred to P20b.*pending.wast:17: skipped: compiler: gc deferred to P20b.*passed 3, failed 0, skipped 9, pending 0")
+    add_test(NAME spec-native-pending-miscount
+             COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending" 8 --features wasm3
+                     --engine compiled)
+    set_tests_properties(spec-native-pending-miscount PROPERTIES LABELS unit
+                         PASS_REGULAR_EXPRESSION "skipped 9, but 8 skips are pinned")
+    add_test(NAME spec-native-pending-miscount-exit
+             COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending" 8 --features wasm3
+                     --engine compiled)
+    set_tests_properties(spec-native-pending-miscount-exit PROPERTIES LABELS unit WILL_FAIL TRUE)
+    # The valid GC module under an assert_invalid meets the compiled engine's refusal, which fails the assertion
+    # and the script.
+    add_test(NAME spec-native-pending-invalid
+             COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending-invalid" 0 --features wasm3
+                     --engine compiled)
+    set_tests_properties(spec-native-pending-invalid PROPERTIES LABELS unit
+                         PASS_REGULAR_EXPRESSION "pending-invalid.wast:4: expected validate failure 'type mismatch', got pending failure 'unsupported proposal.*passed 0, failed 1, skipped 0, pending 0")
+    add_test(NAME spec-native-pending-invalid-exit
+             COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending-invalid" 0 --features wasm3
+                     --engine compiled)
+    set_tests_properties(spec-native-pending-invalid-exit PROPERTIES LABELS unit WILL_FAIL TRUE)
+endif()
+# On an engine that runs GC the valid module under an assert_invalid validates, and the assertion fails.
+add_test(NAME spec-native-pending-invalid-interpreter
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending-invalid" 0 --features wasm3
+                 --engine interpreter)
+set_tests_properties(spec-native-pending-invalid-interpreter PROPERTIES LABELS unit
+                     PASS_REGULAR_EXPRESSION "pending-invalid.wast:4: expected validate failure 'type mismatch', but it succeeded.*passed 0, failed 1, skipped 0, pending 0")
+
 # The pinned skip count: a script whose oracle skips its one command passes with one skip pinned, and
 # fails with none pinned or two.
 add_test(NAME spec-skips COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-skips" 1 --features wasm2)
@@ -143,12 +209,12 @@ add_test(NAME spec-selftest-component
          COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-selftest-component/component-good" 0
                  --features wasm3 --suite component --engine reference)
 set_tests_properties(spec-selftest-component PROPERTIES LABELS unit
-                     PASS_REGULAR_EXPRESSION "^passed 27, failed 0, skipped 0\n$")
+                     PASS_REGULAR_EXPRESSION "^passed 27, failed 0, skipped 0, pending 0\n$")
 add_test(NAME spec-selftest-component-wrong
          COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-selftest-component/component-wrong" 0
                  --features wasm3 --suite component)
 set_tests_properties(spec-selftest-component-wrong PROPERTIES LABELS unit
-                     PASS_REGULAR_EXPRESSION "^[^\n]*component-wrong.wast:10: 'add': expected [(]u32.const 5[)], got [(]u32.const 4[)]\npassed 4, failed 1, skipped 0\n$")
+                     PASS_REGULAR_EXPRESSION "^[^\n]*component-wrong.wast:10: 'add': expected [(]u32.const 5[)], got [(]u32.const 4[)]\npassed 4, failed 1, skipped 0, pending 0\n$")
 add_test(NAME spec-selftest-component-wrong-exit
          COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-selftest-component/component-wrong" 0
                  --features wasm3 --suite component)
@@ -159,7 +225,7 @@ add_test(NAME spec-selftest-component-async
          COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-selftest-component/component-async" 0
                  --features wasm3 --suite component --component-features cm-async)
 set_tests_properties(spec-selftest-component-async PROPERTIES LABELS unit
-                     PASS_REGULAR_EXPRESSION "^passed 1, failed 0, skipped 0\n$")
+                     PASS_REGULAR_EXPRESSION "^passed 1, failed 0, skipped 0, pending 0\n$")
 # The layer checks: a component value given to a core function or expected of it, a core value given to a
 # component function or expected of it, a global read of a component, a call of an export it lacks, a
 # register of a component instance, and an assert_exception of a component call that returns, each the
@@ -304,7 +370,7 @@ if(ISOLINE_CONTRACTS_PATH STREQUAL "native")
 endif()
 add_executable(isoline_require_canary canary/RequireCanary.cpp)
 target_compile_definitions(isoline_require_canary PRIVATE ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES})
-target_link_libraries(isoline_require_canary PRIVATE isoline_canary_check_positions isoline::core)
+target_link_libraries(isoline_require_canary PRIVATE isoline_canary_check_positions isoline::core isoline::text)
 isoline_apply_target_policy(isoline_require_canary TEST)
 target_link_libraries(isoline_require_canary PRIVATE Catch2::Catch2) # testing/EngineRows.hpp's StringMaker
 # Where contracts are native, the same canary with a violation handler that throws
@@ -318,7 +384,7 @@ if(ISOLINE_CONTRACTS_PATH STREQUAL "native")
     add_executable(isoline_require_canary_throwing_handler canary/RequireCanary.cpp)
     target_link_libraries(isoline_require_canary_throwing_handler
                           PRIVATE isoline_canary_throwing_handler isoline_canary_check_positions isoline::core
-                                  Catch2::Catch2)
+                                  isoline::text Catch2::Catch2)
     target_compile_definitions(isoline_require_canary_throwing_handler
                                PRIVATE ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES})
     isoline_apply_target_policy(isoline_require_canary_throwing_handler TEST)
@@ -334,7 +400,7 @@ if(ISOLINE_CONTRACTS_PATH STREQUAL "native")
             add_executable(isoline_require_canary_client_check canary/RequireCanary.cpp)
             target_link_libraries(isoline_require_canary_client_check
                                   PRIVATE isoline_canary_throwing_handler isoline_canary_check_positions isoline::core
-                                          Catch2::Catch2)
+                                          isoline::text Catch2::Catch2)
             target_compile_options(isoline_require_canary_client_check PRIVATE ${clientCheckFlag})
             target_compile_definitions(isoline_require_canary_client_check
                                        PRIVATE ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES})
@@ -1380,8 +1446,14 @@ set(isolineContractRows
     "Contract.HostCall.argumentsAsWideAsTheParams|args\\.size\\(\\) == type\\.params\\.size\\(\\)"
     "Contract.HostCall.resultsAsWideAsTheResults|results\\.size\\(\\) == type\\.results\\.size\\(\\)"
     "Contract.RawValue.globalAssignsItsOwnKind|kindOf\\(value\\) == type\\.type\\.kind"
+    "Contract.Store.gcHeapWithinTheOffsetRange|_limits\\.maxGcHeapBytes <= garbagecollection::MaxHeapBytes"
+    "Contract.Store.hostRootsWithinTheSlotBits|_limits\\.maxHostRoots <= MaxHostRoots"
+    "Contract.RootScope.closedOutOfOrder|\\*_innermost == this"
+    "Contract.ReferenceGc.fieldsSpanNeverAliasesTheStack|!_rootSources\\.holdsCellIn\\(std::as_bytes\\(pending\\)\\)"
     "Contract.Store.sharedMemoryHasNoSpan|_memory != nullptr"
     "Contract.Store.addGlobalOfItsOwnKind|kindOf\\(value\\) == type\\.type\\.kind"
+    "Contract.Store.internRecursionGroupInGroupForm|std::ranges::all_of\\(group, inGroupForm\\)"
+    "Contract.Store.supertypeBeforeItsSubtype|position < depths\\.size\\(\\)"
     "Contract.Store.grownMemoryKeepsItsTail|keepsItsTail\\(memory\\)"
     "Contract.Store.guardPageLayoutIsWellFormed|!services\\.guardPageLayout\\.has_value\\(\\) .. isWellFormed\\(\\*services\\.guardPageLayout\\)"
     "Contract.Store.destroyedMidCall|_threadContext._invocationDepth == 0"
@@ -1428,6 +1500,24 @@ set(isolineContractRows
     "Contract.Store.bindOnlyWhereRowsAreKept|_dispatchRows\\.has_value\\(\\)"
     "Contract.Store.refusedGrowLeavesTheMemory|_view\\.bytes == before\\.bytes && \\(before\\.bytes == 0 \\|\\| _view\\.base == before\\.base\\)"
     "Contract.Store.grantedGrowReachesItsSize|_view\\.bytes == newBytes"
+    "Contract.ObjectLayout.functionTypeHasNoObjects|array != nullptr"
+    "Contract.StorageTypes.unpackOnlyPacked|row\\.packed != binary::PackedType::None"
+    "Contract.Heap.maxBytesWithinTheOffsetRange|maxBytes <= MaxHeapBytes"
+    "Contract.Heap.bumpWholeObjects|bytes >= ObjectHeaderBytes && bytes % ObjectAlignment == 0"
+    "Contract.Heap.growOnlyBetweenCollections|_phase == HeapPhase::Allocating"
+    "Contract.Heap.oneCollectionAtATime|_phase == HeapPhase::Allocating"
+    "Contract.Heap.finishOnlyACollection|_phase == HeapPhase::Collecting"
+    "Contract.Heap.offsetInItsRegion|offset >= start && offset - start < region\\.size\\(\\)"
+    "Contract.Heap.regionOfTheSizeAsked|!region \\|\\| region->size\\(\\) == size"
+    "Contract.Heap.regionAligned|!region \\|\\| std::bit_cast<uintptr_t>\\(region->data\\(\\)\\) % ObjectAlignment == 0"
+    "Contract.Roots.referenceWordHasNoTypeIndex|reference\\.heap\\.typeIndex == 0"
+    "Contract.Roots.visitedCellHoldsAReference|reference\\.kind <= runtime::LastRefKind"
+    "Contract.Roots.listOutlivesItsRegistrations|_lead == nullptr && _first == nullptr"
+    "Contract.Roots.onlyTheTailEndsWhileACollectionIsPaused|_next == nullptr \\|\\| _list->_unregistering == Unregistering::Any"
+    "Contract.Heap.fromSpaceOnlyInACollection|_phase == HeapPhase::Collecting"
+    "Contract.CopyingCollector.collectOnlyWhenIdle|_phase == CollectionPhase::Idle"
+    "Contract.CopyingCollector.resumeBeforeTheMutator|context\\.heap\\.get\\(\\)\\.usedBytes\\(\\) == _pausedUsedBytes"
+    "Contract.Heap.gapFirstInToSpace|_phase == HeapPhase::Collecting && _used == 0 && bytes % ObjectAlignment == 0"
     "Contract.Listing.wholeOperations|row\\.words <= code\\.size\\(\\)"
     "Contract.Interpreter.dispatchMustBeAvailable|isAvailable\\(dispatch\\)"
     # Engine's constructor checks each engine's own precondition through its row (EngineRow::admits).
@@ -1456,6 +1546,7 @@ set(isolineContractRows
     "Contract.Rewrite.substitutionRefusesACycle|resolve\\(to\\) != from"
     "Contract.Rewrite.substitutionReplacesOnce|index < _next\\.size\\(\\) && _next\\[index\\] == from"
     "Contract.Rewrite.dropsNoParameterOfTheEntry|!isDropped\\(value\\)"
+    "Contract.ValidationError.subtypeDeclarationNamesItsSupertype|error\\.supertype\\.has_value\\(\\)"
     "Contract.Lowering.foldedOffsetFitsADisplacement|check\\.offset <= Int32Maximum"
     "Contract.CodeBuffer.oneFaultSitePerInstruction|faultSiteAdmissionOf\\(offset\\(\\), _faultSites\\) == FaultSiteAdmission::Admitted"
     "Contract.CodeBuffer.unwindRecordNeedsAnOpenFrame|_openFrame\\.has_value\\(\\)"
@@ -1528,6 +1619,18 @@ foreach(contract IN LISTS isolineContractRows)
                          # and Catch2 exits 4 when every case it ran skipped.
                          SKIP_RETURN_CODE 4)
 endforeach()
+# A stale read of a from-space the stress collector poisoned and released: only ASan sees it, as a use after
+# free (StressCollector.poisonsFromSpace sees the poison itself, through a memory that keeps what it releases).
+# ASan exits after its report on Linux but aborts on macOS (abort_on_error defaults on there), a death CTest
+# counts as a failure whatever the output: abort_on_error=0 makes it exit on every host.
+if(ISOLINE_SANITIZE STREQUAL "address")
+    add_test(NAME StressCollector.staleReadAborts COMMAND isoline_test "StressCollector.staleReadAborts")
+    set_tests_properties(StressCollector.staleReadAborts PROPERTIES
+                         LABELS unit
+                         ENVIRONMENT "ASAN_OPTIONS=abort_on_error=0"
+                         PASS_REGULAR_EXPRESSION "heap-use-after-free"
+                         FAIL_REGULAR_EXPRESSION "SURVIVED")
+endif()
 # Every [.contract] case of isoline_test has a row above, and every row a case: a case without a row
 # would never run.
 string(REPLACE ";" "," isolineContractCaseList "${isolineContractCases}")

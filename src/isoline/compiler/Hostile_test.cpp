@@ -1283,7 +1283,7 @@ static_assert(
 {
     using isoline::compiler::CompileWeightClass;
     if (weightClass == CompileWeightClass::Parameter)
-        return module.types[function.typeIndex].params.size();
+        return module.funcType(function.typeIndex).params.size();
     if (weightClass == CompileWeightClass::CallArgument)
         return isoline::compiler::callArgumentsOf(
             isoline::compiler::translation::ModuleIndex { module, *std::pmr::new_delete_resource() },

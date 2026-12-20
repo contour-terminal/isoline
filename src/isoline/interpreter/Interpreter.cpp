@@ -469,11 +469,6 @@ class InvocationStorage
     FrameStack frames;                ///< The active frames, the invocation's own function first.
     std::vector<Value> hostArguments; ///< A host call's arguments, reused by every host call.
     std::vector<Value> hostResults;   ///< A host call's results, reused by every host call.
-    /// The values a sweep reads (Invocation::appendExceptionRoots()), decoded afresh by each sweep into the
-    /// same buffer, which comes from the slot memory, as the frames' slots it decodes do. Made at the first
-    /// sweep: an allocator-aware container of MSVC's debug library allocates a proxy from its allocator when
-    /// it is made, which an invocation that never sweeps must not take from the slot memory.
-    std::optional<std::pmr::vector<Value>> rootValues;
 };
 
 void InvocationStorageDeleter::operator()(InvocationStorage* storage) const noexcept
@@ -496,7 +491,7 @@ void InvocationStorageDeleter::operator()(InvocationStorage* storage) const noex
 ///
 /// Every frame it entered is given back when it ends, however execution stopped: the depth and the stack
 /// charge of each (~Invocation()).
-class Invocation final: public runtime::IExceptionRoots
+class Invocation final: public garbagecollection::IRootSource
 {
   public:
     /// @param store The store to execute on.
@@ -512,7 +507,7 @@ class Invocation final: public runtime::IExceptionRoots
         _context { store, *this },
         _stepsLeft { _context.gate.reload() },
         _bodySet { bodySetOf(store) },
-        _rootsRegistration { store, *this }
+        _rootsRegistration { store.rootSources(), *this, garbagecollection::InlineLink }
     {
     }
 
@@ -537,10 +532,6 @@ class Invocation final: public runtime::IExceptionRoots
         while (_storage->chunks.size() > keep)
             _storage->chunks.pop_back();
         _storage->frames.clear();
-        // The sweep's buffer stays where it is no larger than the first chunk's slots: a guest that once
-        // swept a million values would otherwise keep their buffer for as long as the interpreter lives.
-        if (_storage->rootValues && _storage->rootValues->capacity() > FirstChunkSlots)
-            _storage->rootValues.reset();
         _interpreter->_spare = std::move(_taken);
     }
 
@@ -580,38 +571,59 @@ class Invocation final: public runtime::IExceptionRoots
         return {};
     }
 
-    /// Appends the values the reference interpreter's operand and locals stacks hold where a throw of this
-    /// invocation allocates its exception (Store::addException(), the only place a sweep runs while guest
-    /// code does): every local of every frame, and every operand its site's operand tree names (OperandNode),
-    /// the throwing frame's below the payload, every other frame's below its call's arguments. A reference
-    /// is decoded into a scratch buffer of the slot memory, reserved to the values' number: never more values
-    /// than the frames' stack charge. Every other value (a number, a vector) holds no exnref, so it is only
-    /// counted (runtime::ExceptionRoots::opaqueItems): the sweep visits it all the same, unread.
-    /// @param roots Receives the one range of references, and the count of the rest.
-    void appendExceptionRoots(runtime::ExceptionRoots& roots) const override
+    /// Visits the values the frames hold where a collection reads them: at a throw allocating its exception
+    /// (Store::addException()), at a GC operation's allocation (allocateFrom()), or at a call while its
+    /// callee runs, frame by frame, the oldest first: every local, then every operand its site's operand
+    /// tree names (OperandNode), the throwing frame's below the payload, every other frame's below its call's
+    /// arguments. A reference is visited in its slots (garbagecollection::RootEncoding::SlotPair), which a
+    /// moving collection rewrites in place; every other value (a number, a vector, a constant) holds no
+    /// reference, so it is only counted (garbagecollection::RootVisitor::visitOpaque()).
+    /// @param visitor Receives the references and the count of the rest.
+    /// @return Stop once a visit answered Stop.
+    [[nodiscard]] garbagecollection::RootWalk visitRoots(garbagecollection::RootVisitor& visitor) override
     {
-        // A sweep runs only within a throw or under a host function that holds no exception (the component
-        // runtime's own, HostOrigin::Component), on this stack or another: the invocation is away from its
-        // code then, at its newest frame's site, or has no frame left (a host function's tail call of its
-        // last).
+        // A collection runs only within a throw, an allocation or a host function (or a wait), on this stack
+        // or another: the invocation is away from its code then, at its newest frame's site, or has no frame
+        // left (a host function's tail call of its last).
         if (_storage->frames.empty())
-            return;
+            return garbagecollection::RootWalk::Continue;
         Require(_newestSite.at != NewestFrameAt::Running);
-        auto count = std::size_t { 0 };
-        forEachFrameSite([&](Frame const& frame, SiteRecord const& site) {
-            count += localCountOf(frame) + operandCountOf(*frame.function, site);
+        return forEachFrameSite([&](Frame const& frame, SiteRecord const& site) {
+            if (visitLocals(frame, visitor) == garbagecollection::RootWalk::Stop)
+                return garbagecollection::RootWalk::Stop;
+            return visitOperands(frame, site, visitor);
         });
-        if (!_storage->rootValues)
-            _storage->rootValues.emplace(_interpreter->_slotMemory);
-        _storage->rootValues->clear();
-        _storage->rootValues->reserve(count);
-        auto opaque = uint64_t { 0 };
-        forEachFrameSite([&](Frame const& frame, SiteRecord const& site) {
-            appendLocals(frame, opaque);
-            appendOperands(frame, site, opaque);
+    }
+
+    /// Whether one of the invocation's slot chunks overlaps @p bytes: its frames' cells, which visitRoots()
+    /// reports. No allocation of the interpreter hands the store a span over them (allocateFrom() passes no
+    /// pending values: the operands stay in their slots, which the site roots), and the store checks it
+    /// (D18).
+    [[nodiscard]] bool holdsCellIn(std::span<std::byte const> bytes) const noexcept override
+    {
+        return std::ranges::any_of(_storage->chunks, [bytes](SlotChunk const& chunk) {
+            return garbagecollection::overlaps(
+                std::span<Slot const> { chunk.slots(), static_cast<std::size_t>(chunk.count()) }, bytes);
         });
-        roots.ranges.emplace_back(*_storage->rootValues);
-        roots.opaqueItems += opaque;
+    }
+
+    /// Allocates what @p request names from the current frame (allocateObject()).
+    [[nodiscard]] std::expected<runtime::Ref, Trap> allocateFrom(State& state,
+                                                                 ObjectRequest const& request) noexcept
+    {
+        auto& store = _context.store;
+        // Committed first: the allocation polls through the store, and a collection it runs reads this frame
+        // at the operation's site, its operands there.
+        _newestSite = NewestFrameSite { .at = NewestFrameAt::Site,
+                                        .offset = static_cast<std::size_t>(state.pc - _context.code) };
+        _context.gate.commit(state.stepsLeft);
+        auto made = std::holds_alternative<binary::StructType>(store.subType(request.type).composite)
+                        ? store.allocateDefaultStruct(request.type)
+                        : store.allocateArray(request.type, request.length, runtime::ArrayInit {}, {});
+        state.stepsLeft = _context.gate.reload();
+        // The allocation may have grown the heap or collected it: every object may be elsewhere now.
+        reloadHeap(_context);
+        return made;
     }
 
     /// Runs throw from the current frame (throwException()).
@@ -624,12 +636,14 @@ class Invocation final: public runtime::IExceptionRoots
         payload.reserve(params.size());
         appendValues(params, state.fp + payloadSlot, payload);
         auto const offset = static_cast<std::size_t>(state.pc - _context.code);
-        // Committed first: a full arena sweeps, which polls through the store; its roots read this frame at
+        // Committed first: a full arena collects, which polls through the store; its roots read this frame at
         // the throw's site.
         _context.gate.commit(state.stepsLeft);
         _newestSite = NewestFrameSite { .at = NewestFrameAt::Site, .offset = offset };
         auto const exception = store.addException(address, std::move(payload));
         state.stepsLeft = _context.gate.reload();
+        // A full arena collects the GC heap with it (D8).
+        reloadHeap(_context);
         if (!exception)
             return leaveTrapped(_context, state.stepsLeft, exception.error());
         return unwind(state, *exception, siteAt(*_storage->frames.back().function, offset));
@@ -771,6 +785,8 @@ class Invocation final: public runtime::IExceptionRoots
         auto const outcome =
             _context.store.atomicWait(*request.memory, address, request.expected, request.timeoutNanoseconds);
         state.stepsLeft = _context.gate.reload();
+        // Another fiber of the store may have allocated or collected meanwhile.
+        reloadHeap(_context);
         if (!outcome) [[unlikely]]
             return leaveTrapped(_context, state.stepsLeft, outcome.error());
         refreshMemory0(state);
@@ -849,7 +865,12 @@ class Invocation final: public runtime::IExceptionRoots
                 if (element.kind == runtime::RefKind::Null)
                     return std::unexpected { Trap { TrapCode::UninitializedElement,
                                                     std::bit_cast<int64_t>(index) } };
-                if (_context.store.function(element.address).typeId != instance.types[site.index])
+                // The function's type is the instruction's (the fast path, TypeId equality), or declared
+                // below it (Wasm 3.0), which the display decides (D11); a call of the very type never reads
+                // it.
+                auto const actual = _context.store.function(element.address).typeId;
+                auto const required = instance.types[site.index];
+                if (actual != required && !runtime::isSubtypeByDisplay(_context.displays, actual, required))
                     return std::unexpected { Trap { TrapCode::IndirectCallTypeMismatch } };
                 return calleeAt(element.address);
             }
@@ -861,9 +882,9 @@ class Invocation final: public runtime::IExceptionRoots
         if (isNullReference(state.fp[site.operandSlot]))
             return std::unexpected { Trap { TrapCode::NullFunctionReference } };
         auto const address = static_cast<FuncAddr>(state.fp[site.operandSlot + 1]);
-        // Validation typed the reference, and every reference from a host is checked against its type, so
-        // a function of another type is the interpreter's own error (the reference interpreter's too).
-        Require(_context.store.function(address).typeId == instance.types[site.index]);
+        // No type check: validation typed the reference (ref null $t), and every reference from a host is
+        // checked against its type, so the function's type is $t or declared below it (Wasm 3.0's call_ref
+        // has no dynamic check; its type need not equal $t).
         return calleeAt(address);
     }
 
@@ -1160,6 +1181,8 @@ class Invocation final: public runtime::IExceptionRoots
         auto const done = runtime::callHostFunction(
             _context.store, *_interpreter, function, caller, _storage->hostArguments, _storage->hostResults);
         stepsLeft = _context.gate.reload();
+        // The host, or a guest it invoked, may have allocated or collected: the heap may be elsewhere now.
+        reloadHeap(_context);
         if (!done)
             return done;
         storeValues(type.results, _storage->hostResults, results);
@@ -1262,26 +1285,35 @@ class Invocation final: public runtime::IExceptionRoots
 
     // --- Exception roots ---
 
+    /// The site the newest frame, which runs @p function, is at (_newestSite): before the call at its offset,
+    /// or at its offset.
+    [[nodiscard]] SiteRecord const& newestSiteOf(LoweredFunction const& function) const
+    {
+        return _newestSite.at == NewestFrameAt::CallBefore ? siteBefore(function, _newestSite.offset)
+                                                           : siteAt(function, _newestSite.offset);
+    }
+
     /// Calls @p visit with every frame, the oldest first, and the site it is at: the newest where the
     /// invocation went away from its code (_newestSite: the throw being allocated, or the host function's
-    /// call), every other at the call its callee returns after.
+    /// call), every other at the call its callee returns after; up to the first that answers Stop.
+    /// @return Stop once a visit answered Stop.
     template <typename Visit>
-    void forEachFrameSite(Visit const& visit) const
+    [[nodiscard]] garbagecollection::RootWalk forEachFrameSite(Visit const& visit) const
     {
         for (auto const index: std::views::iota(std::size_t { 0 }, _storage->frames.size()))
         {
             auto const& frame = _storage->frames.at(index);
             auto const& function = *frame.function;
-            if (index + 1 == _storage->frames.size())
-                visit(frame,
-                      _newestSite.at == NewestFrameAt::CallBefore ? siteBefore(function, _newestSite.offset)
-                                                                  : siteAt(function, _newestSite.offset));
-            else
-                visit(frame,
-                      siteBefore(function,
+            auto const& site =
+                index + 1 == _storage->frames.size()
+                    ? newestSiteOf(function)
+                    : siteBefore(function,
                                  static_cast<std::size_t>(_storage->frames.at(index + 1).returnPc
-                                                          - function.code.data())));
+                                                          - function.code.data()));
+            if (visit(frame, site) == garbagecollection::RootWalk::Stop)
+                return garbagecollection::RootWalk::Stop;
         }
+        return garbagecollection::RootWalk::Continue;
     }
 
     /// The module function @p frame runs, as its module declares it.
@@ -1290,107 +1322,104 @@ class Invocation final: public runtime::IExceptionRoots
         return frame.instance->module->code[frame.function->codeIndex];
     }
 
-    /// The locals of @p frame: its params and its declared locals.
-    [[nodiscard]] static std::size_t localCountOf(Frame const& frame)
+    /// Visits the locals of @p frame, the params first (visitRoots()).
+    /// @return Stop once a visit answered Stop.
+    [[nodiscard]] static garbagecollection::RootWalk visitLocals(Frame const& frame,
+                                                                 garbagecollection::RootVisitor& visitor)
     {
         auto const& source = sourceOf(frame);
-        auto count = std::size_t { frame.instance->module->types[source.typeIndex].params.size() };
-        for (auto const& run: source.locals)
-            count += run.count;
-        return count;
-    }
-
-    /// The values of the operand stack @p site of @p function names.
-    [[nodiscard]] static std::size_t operandCountOf(LoweredFunction const& function, SiteRecord const& site)
-    {
-        auto count = std::size_t { 0 };
-        for (auto node = site.operands; node != NoNode; node = function.operands[node].parent)
-            count += function.operands[node].count;
-        return count;
-    }
-
-    /// Appends the locals of @p frame to the roots' scratch buffer, the params first.
-    void appendLocals(Frame const& frame, uint64_t& opaque) const
-    {
-        auto const& source = sourceOf(frame);
-        auto const* slots =
-            appendRoots(frame.instance->module->types[source.typeIndex].params, frame.fp, opaque);
+        auto* slots = frame.fp;
+        if (visitValues(frame.instance->module->funcType(source.typeIndex).params, slots, visitor)
+            == garbagecollection::RootWalk::Stop)
+            return garbagecollection::RootWalk::Stop;
         for (auto const& run: source.locals)
         {
             auto const width = slotWidth(slotClassOf(run.type));
             if (run.type.kind != binary::ValueKind::Ref)
             {
-                // A run of numbers or vectors: counted whole, none decoded.
-                opaque += run.count;
+                // A run of numbers or vectors: counted whole, none read.
+                if (visitor.visitOpaque(run.count) == garbagecollection::RootWalk::Stop)
+                    return garbagecollection::RootWalk::Stop;
                 slots += std::size_t { run.count } * width;
                 continue;
             }
             for ([[maybe_unused]] auto const local: std::views::iota(uint32_t { 0 }, run.count))
             {
-                _storage->rootValues->push_back(loadValue(run.type, std::span { slots, width }));
+                if (visitor.visit(garbagecollection::RootEncoding::SlotPair, slots)
+                    == garbagecollection::RootWalk::Stop)
+                    return garbagecollection::RootWalk::Stop;
                 slots += width;
             }
         }
+        return garbagecollection::RootWalk::Continue;
     }
 
-    /// Appends a root of @p type in @p slots to the roots' scratch buffer where it is a reference, or counts
-    /// it in @p opaque where it holds no exnref (appendExceptionRoots()).
-    void appendRoot(binary::ValueType type, std::span<Slot const> slots, uint64_t& opaque) const
+    /// Visits a value of @p type in @p slots: in its slots where it is a reference, counted where it is not.
+    /// @return Stop once the visit answered Stop.
+    [[nodiscard]] static garbagecollection::RootWalk visitValue(binary::ValueType type,
+                                                                Slot* slots,
+                                                                garbagecollection::RootVisitor& visitor)
     {
-        if (type.kind == binary::ValueKind::Ref)
-            _storage->rootValues->push_back(loadValue(type, slots));
-        else
-            ++opaque;
+        return type.kind == binary::ValueKind::Ref
+                   ? visitor.visit(garbagecollection::RootEncoding::SlotPair, slots)
+                   : visitor.visitOpaque(1);
     }
 
-    /// Appends the roots of @p types from consecutive slots from @p slots, as appendRoot() does each.
-    /// @return The slot after the last value's.
-    Slot const* appendRoots(std::span<binary::ValueType const> types,
-                            Slot const* slots,
-                            uint64_t& opaque) const
+    /// Visits the values of @p types in consecutive slots from @p slots, as visitValue() does each, and
+    /// advances @p slots past the last visited.
+    /// @return Stop once a visit answered Stop.
+    [[nodiscard]] static garbagecollection::RootWalk visitValues(std::span<binary::ValueType const> types,
+                                                                 Slot*& slots,
+                                                                 garbagecollection::RootVisitor& visitor)
     {
         for (auto const& type: types)
         {
-            auto const width = slotWidth(slotClassOf(type));
-            appendRoot(type, std::span { slots, width }, opaque);
-            slots += width;
+            if (visitValue(type, slots, visitor) == garbagecollection::RootWalk::Stop)
+                return garbagecollection::RootWalk::Stop;
+            slots += slotWidth(slotClassOf(type));
         }
-        return slots;
+        return garbagecollection::RootWalk::Continue;
     }
 
-    /// Appends the operands of @p frame that @p site's operand tree names to the roots' scratch buffer: a
-    /// slot's value, a forwarded local's, a constant's, or a run of a function type's results or params.
-    void appendOperands(Frame const& frame, SiteRecord const& site, uint64_t& opaque) const
+    /// Visits the operands of @p frame that @p site's operand tree names: a slot's value, a forwarded
+    /// local's (its local's slots, visited again), a run of a function type's results or params, each in its
+    /// slots; a constant, a number in the code, only counted.
+    /// @return Stop once a visit answered Stop.
+    [[nodiscard]] static garbagecollection::RootWalk visitOperands(Frame const& frame,
+                                                                   SiteRecord const& site,
+                                                                   garbagecollection::RootVisitor& visitor)
     {
         auto const& function = *frame.function;
-        auto const& types = frame.instance->module->types;
+        auto const& module = *frame.instance->module;
         for (auto index = site.operands; index != NoNode; index = function.operands[index].parent)
         {
             auto const& node = function.operands[index];
             auto const type =
                 binary::ValueType { .kind = static_cast<binary::ValueKind>(node.typeOrSignature) };
+            auto* slots = frame.fp + node.source;
+            auto walk = garbagecollection::RootWalk::Continue;
             switch (node.kind)
             {
                 case OperandNodeKind::Slot:
-                case OperandNodeKind::Local:
-                    appendRoot(
-                        type, std::span { frame.fp + node.source, slotWidth(slotClassOf(type)) }, opaque);
-                    break;
-                case OperandNodeKind::Constant:
-                    appendRoot(type, std::span { &function.constants[node.source], 1 }, opaque);
-                    break;
+                case OperandNodeKind::Local: walk = visitValue(type, slots, visitor); break;
+                case OperandNodeKind::Constant: walk = visitor.visitOpaque(1); break;
                 case OperandNodeKind::Results:
-                    appendRoots(std::span { types[node.typeOrSignature].results }.first(node.count),
-                                frame.fp + node.source,
-                                opaque);
+                    walk = visitValues(
+                        std::span { module.funcType(node.typeOrSignature).results }.first(node.count),
+                        slots,
+                        visitor);
                     break;
                 case OperandNodeKind::Params:
-                    appendRoots(std::span { types[node.typeOrSignature].params }.first(node.count),
-                                frame.fp + node.source,
-                                opaque);
+                    walk = visitValues(
+                        std::span { module.funcType(node.typeOrSignature).params }.first(node.count),
+                        slots,
+                        visitor);
                     break;
             }
+            if (walk == garbagecollection::RootWalk::Stop)
+                return garbagecollection::RootWalk::Stop;
         }
+        return garbagecollection::RootWalk::Continue;
     }
 
     /// Stops before any code ran: commits the countdown, as every way out does, and ends with @p trap.
@@ -1416,9 +1445,9 @@ class Invocation final: public runtime::IExceptionRoots
     /// callee (calleeAt()) reads it, not the store's observer, on every call.
     BodySet _bodySet;
     /// Where the newest frame stood when the invocation last went away from its code: set on every throw and
-    /// host call, and never cleared, since a sweep reads it only while the invocation is away.
+    /// host call, and never cleared, since a collection reads it only while the invocation is away.
     NewestFrameSite _newestSite {};
-    runtime::ExceptionRootsRegistration _rootsRegistration; ///< Last, so that it ends first.
+    garbagecollection::RootSourceRegistration _rootsRegistration; ///< Last, so that it ends first.
 };
 
 Flow callFunction(State& state, CallSite const& site) noexcept
@@ -1439,6 +1468,11 @@ Flow throwException(State& state, uint32_t payloadSlot, uint32_t tag) noexcept
 Flow throwReference(State& state, uint32_t referenceSlot) noexcept
 {
     return state.context->invocation.throwReferenceFrom(state, referenceSlot);
+}
+
+std::expected<runtime::Ref, Trap> allocateObject(State& state, ObjectRequest const& request) noexcept
+{
+    return state.context->invocation.allocateFrom(state, request);
 }
 
 Flow growMemory(State& state, uint32_t resultSlot, uint32_t deltaSlot, uint32_t memory) noexcept

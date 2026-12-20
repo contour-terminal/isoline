@@ -54,6 +54,7 @@ ISOLINE_KEYED_TABLE(binary::MemoryAccessTable, "one row per load or store instru
 ISOLINE_KEYED_TABLE(binary::ElementForms, "indexed by the element segment's flag byte; a mode repeats")
 ISOLINE_KEYED_TABLE(binary::DataForms, "indexed by the data segment's flag byte; a mode repeats")
 ISOLINE_LAST_ENUMERATOR(binary::LastSectionAnchor, "SectionEncodings' anchors start past BeforeFirst, not at 0")
+ISOLINE_LAST_ENUMERATOR(binary::LastImmediateKind, "its table is source-local: text/InstructionReader.cpp's ImmediateReaders")
 ISOLINE_LAST_ENUMERATOR(binary::LastNameShape, "its tables are source-local: ShapeCodecs and MultipleNameErrors")
 
 // isoline::cache
@@ -63,6 +64,16 @@ ISOLINE_ENUM_TABLE(cache::StorageLayout, cache::LastStorageDirectory, cache::Sto
 ISOLINE_ENUM_TABLE(cache::EnvelopeFields, cache::LastEnvelopeField, cache::EnvelopeFieldRow::field)
 ISOLINE_LAST_ENUMERATOR(cache::detail::LastDirectoryRefusal, "the DirectoryRefusals tables are source-local, each static_asserting detail::coversEveryRefusal()")
 ISOLINE_LAST_ENUMERATOR(cache::LastObjectError, "indexed by Cache.cpp's source-local ObjectErrorMisses, which static_asserts that its rows cover every enumerator")
+// isoline::garbagecollection
+ISOLINE_ENUM_TABLE(garbagecollection::CollectionCauseTable, garbagecollection::LastCollectionCause, garbagecollection::CollectionCauseRow::cause)
+ISOLINE_ENUM_TABLE(garbagecollection::CollectorTable, garbagecollection::LastCollectorKind, garbagecollection::CollectorRow::kind)
+ISOLINE_ENUM_TABLE(garbagecollection::HeapHalfTable, garbagecollection::LastHeapHalf, garbagecollection::HeapHalfRow::half)
+ISOLINE_ENUM_TABLE(garbagecollection::HeapRefusalTable, garbagecollection::LastHeapRefusal, garbagecollection::HeapRefusalRow::refusal)
+ISOLINE_ENUM_TABLE(garbagecollection::RootEncodingTable, garbagecollection::LastRootEncoding, garbagecollection::RootEncodingRow::encoding)
+ISOLINE_ENUM_TABLE(garbagecollection::RootOrderTable, garbagecollection::LastRootCategory, garbagecollection::RootOrderRow::category)
+ISOLINE_LAST_ENUMERATOR(garbagecollection::LastTracing, "indexes no table: Roots.cpp's traceCell() static_asserts it, naming every case it traces")
+ISOLINE_ENUM_TABLE(garbagecollection::StorageTypeTable, garbagecollection::LastStorageKind, garbagecollection::StorageTypeRow::kind)
+ISOLINE_ENUM_TABLE(garbagecollection::TracingTable, runtime::LastRefKind, garbagecollection::TracingRow::kind)
 
 // isoline::interpreter
 ISOLINE_ENUM_TABLE(interpreter::OperationFamilyTable, interpreter::LastOperationFamily, interpreter::OperationFamilyRow::family)
@@ -78,6 +89,8 @@ ISOLINE_KEYED_TABLE(interpreter::CallTable, "one row per call operation, keyed b
 ISOLINE_KEYED_TABLE(interpreter::MemoryZeroTwins, "one row per bulk operation with a memory-0 twin, a subset of OperationId")
 ISOLINE_KEYED_TABLE(interpreter::MultiplyAddTable, "one row per fused (mul, add) pair, a subset of Opcode pairs")
 ISOLINE_KEYED_TABLE(interpreter::InlineAtomicTable, "one row per (AtomicOperation, width) pair, laid out by operation then width")
+ISOLINE_KEYED_TABLE(interpreter::AggregateOperationTable, "one row per GC instruction the interpreter runs, a subset of Opcode")
+ISOLINE_KEYED_TABLE(interpreter::CastBranchTable, "one row per branch on a cast, a subset of Opcode")
 
 // isoline::numerics
 ISOLINE_KEYED_TABLE(numerics::RelaxedChoiceTable, "one row per (relaxed SIMD instruction, choice), a subset of Opcode; an instruction repeats")
@@ -131,6 +144,8 @@ ISOLINE_KEYED_TABLE(platform::SentCodeTable, "one row per system whose sent code
 // isoline::runtime
 ISOLINE_ENUM_TABLE(runtime::BoundsStrategyTable, runtime::LastBoundsStrategy, runtime::BoundsStrategyRow::strategy)
 ISOLINE_KEYED_TABLE(runtime::NestedInvocationTable, "the interpreting engines' rows; the compiled engine bounds its nesting by its stack bounds, so it has none and nestedInvocationBytes() is 0 for it")
+ISOLINE_KEYED_TABLE(runtime::ViewTable, "one row per legal (RefKind, viewing top) pair, a relation keyed by RefKind")
+ISOLINE_KEYED_TABLE(runtime::CastTable, "one row per (abstract heap, accepted RefKind) pair, a relation keyed by the heap")
 ISOLINE_ENUM_TABLE(runtime::AtomicCheckTable, runtime::LastAtomicCheck, runtime::AtomicCheckRow::check)
 ISOLINE_ENUM_TABLE(runtime::AtomicTrapOrderTable, runtime::LastAtomicAddressUse, runtime::AtomicTrapOrderRow::use)
 ISOLINE_ENUM_TABLE(runtime::LimitTable, runtime::LastLimit, runtime::LimitRow::limit)
@@ -157,6 +172,7 @@ ISOLINE_LAST_ENUMERATOR(runtime::LastReservationSize, "a column of MemoryLayoutT
 
 // isoline::validate
 ISOLINE_ENUM_TABLE(validate::AddressBoundTable, binary::LastAddressType, validate::AddressBoundRow::addressType)
+ISOLINE_ENUM_TABLE(validate::CompositeTopTable, binary::LastCompositeKind, validate::CompositeTopRow::kind)
 ISOLINE_ENUM_TABLE(validate::HeapTable, binary::LastAbstractHeapType, validate::HeapRow::kind)
 ISOLINE_ENUM_TABLE(validate::ValidationErrorTable,
                    validate::LastValidationErrorCode,
@@ -184,6 +200,7 @@ ISOLINE_LAST_ENUMERATOR(api::LastInvalidTypeReason, "sizes the C API's EnumError
 ISOLINE_LAST_ENUMERATOR(api::LastMemoryAccessError, "sizes the C API's EnumErrorRows (c/detail/ErrorRows.hpp)")
 ISOLINE_LAST_ENUMERATOR(api::LastInvalidSharedMemory, "sizes the C API's EnumErrorRows (c/detail/ErrorRows.hpp)")
 ISOLINE_LAST_ENUMERATOR(api::LastFunctionRefError, "sizes the C API's EnumErrorRows (c/detail/ErrorRows.hpp)")
+ISOLINE_LAST_ENUMERATOR(runtime::LastRefError, "RefError indexes no table: the host-root and aggregate accessors (api/Roots.hpp, api/Aggregates.hpp) return it as a value, and the C API refuses GC values until P17b")
 ISOLINE_LAST_ENUMERATOR(api::LastGlobalAccessError, "sizes the C API's EnumErrorRows (c/detail/ErrorRows.hpp)")
 ISOLINE_LAST_ENUMERATOR(api::LastTableAccessError, "sizes the C API's EnumErrorRows (c/detail/ErrorRows.hpp)")
 ISOLINE_LAST_ENUMERATOR(api::LastExportAccessError, "sizes the C API's EnumErrorRows (c/detail/ErrorRows.hpp)")
@@ -194,7 +211,7 @@ ISOLINE_LAST_ENUMERATOR(runtime::LastMismatchKind, "no table is indexed by it: t
 ISOLINE_ENUM_TABLE(c::detail::ExternKindRows, binary::LastExternKind, c::detail::ExternKindRow::kind)
 ISOLINE_ENUM_TABLE(c::detail::MutabilityRows, binary::LastMutability, c::detail::MutabilityRow::mutability)
 ISOLINE_ENUM_TABLE(c::detail::AddressTypeRows, binary::LastAddressType, c::detail::AddressTypeRow::addressType)
-ISOLINE_KEYED_TABLE(c::detail::HeapRows, "one row per heap a module may declare: every AbstractHeapType but Bot")
+ISOLINE_KEYED_TABLE(c::detail::HeapRows, "one row per heap a module may declare: every AbstractHeapType but Bot and, until the C API has them, GC's")
 
 // isoline::cli: cli::LastRefusal is the tool's exit refusals, not runtime::LastRefusal.
 ISOLINE_ENUM_TABLE(cli::FeatureChoices, cli::LastFeatureChoice, cli::FeatureChoiceRow::choice)
@@ -401,6 +418,7 @@ ISOLINE_LAST_ENUMERATOR(execution::LastCodeMemoryError, "sizes api/ExecutionEngi
 // Source files: tables reflection cannot reach (scripts/check-enum-tables.py checks them).
 ISOLINE_SOURCE_LOCAL_TABLE("c/detail/ErrorRows.hpp", Rows, "EnumErrorRows<Enum>'s member, one per error enumeration the C API reports; rowsAreComplete() checks each")
 ISOLINE_SOURCE_LOCAL_TABLE("c/detail/Convert.cpp", TypeRefusalRows, "indexed by TypeRefusal (c/detail/Convert.hpp); its rows hold the messages only the file's typeRefusalError() reads")
+ISOLINE_SOURCE_LOCAL_TABLE("interpreter/AggregateOperations.hpp", kinds, "CastKinds's scratch array, built at compile time from runtime::CastTable (whose rows this file checks): a bitmask of RefKinds per AbstractHeapType, no rows of its own")
 ISOLINE_SOURCE_LOCAL_TABLE("cache/Cache.cpp", MissReasons, "indexed by MissReason; whether a miss removes the entry, read by the file's lookup() alone")
 ISOLINE_SOURCE_LOCAL_TABLE("cache/Cache.cpp", ObjectErrorMisses, "indexed by ObjectError; the miss each verification refusal is, and what becomes of its entry, read by the file's lookup() alone")
 ISOLINE_SOURCE_LOCAL_TABLE("cache/Cache.cpp", StorageErrorMisses, "indexed by StorageErrorCode; the miss each failed read is, and what becomes of its entry, read by the file's lookup() alone")
@@ -415,10 +433,10 @@ ISOLINE_SOURCE_LOCAL_TABLE("object/Structure.cpp", CountdownRows, "indexed by co
 ISOLINE_SOURCE_LOCAL_TABLE("cli/FileAccess.cpp", OpenErrors, "keyed by core::fs::FsErrorCode, a subset; what opening an input failed with, read by SystemFileAccess::read alone")
 ISOLINE_SOURCE_LOCAL_TABLE("component/runtime/ComponentPlan.cpp", StoredImmediates, "keyed by Immediate, a subset: the immediates a decoded built-in stores, read only by the file's isStoredImmediate()")
 ISOLINE_SOURCE_LOCAL_TABLE("component/runtime/Forwarding.cpp", SortsOfKinds, "the two core kinds a forwarded import follows (its function, its table), read only by the file's followed()")
+ISOLINE_SOURCE_LOCAL_TABLE("reference/Aggregates.cpp", AggregateTable, "one row per GC instruction, a subset of Opcode keyed by opcode; its rows hold the reference interpreter's own executions, which only the file's executeAggregate() reads")
 ISOLINE_SOURCE_LOCAL_TABLE("runtime/Forwarders.cpp", TableWrites, "the table instructions that change a table and where they name it, read only by the file's writtenTable()")
 ISOLINE_SOURCE_LOCAL_TABLE("component/api/Linker.cpp", EntityWords, "indexed by EntityWord; its rows hold the words only the file's linker messages read")
 ISOLINE_SOURCE_LOCAL_TABLE("component/binary/Decoder.cpp", CoreReadErrors, "keyed by the core ByteReader's errors; its rows hold the component decoder's error for each, read by the file's reader alone")
-ISOLINE_SOURCE_LOCAL_TABLE("component/binary/Encoder.cpp", AbstractHeapCodes, "keyed by AbstractHeapType, a subset: the heaps a decoded core type names; its rows hold the codes only the file's core type writer reads")
 ISOLINE_SOURCE_LOCAL_TABLE("component/binary/Encoder.cpp", CoreNumberTypes, "keyed by the core number and vector types, a subset of ValueType; its rows hold the codes only the file's core type writer reads")
 ISOLINE_SOURCE_LOCAL_TABLE("component/canonical/Layout.cpp", LayoutRuleTable, "indexed by ValueKind; its rows hold the layout rules only the file's LayoutBuilder reads")
 ISOLINE_SOURCE_LOCAL_TABLE("component/canonical/LiftLower.cpp", CoreKindTable, "indexed by CoreValueKind; its rows hold what only the file's flat lifting and lowering read")
@@ -463,13 +481,18 @@ ISOLINE_SOURCE_LOCAL_TABLE("api/ExecutionEngines.cpp", Rows, "indexed by Executi
 ISOLINE_SOURCE_LOCAL_TABLE("interpreter/Lowering.cpp", operands, "not a table: lowerSimdKernel()'s buffer of up to three popped operand entries, whose first member is their kind")
 ISOLINE_SOURCE_LOCAL_TABLE("interpreter/LoweringTable.hpp", table, "the working copy of a consteval spread (spreadLoweringRows(), spreadTerminators()) that becomes LoweringTable or the continuation table")
 ISOLINE_SOURCE_LOCAL_TABLE("runtime/ConstantExpression.cpp", ArithmeticTable, "keyed by Opcode, a subset: extended-const's six operations, whose bit-level evaluators only the file runs")
+ISOLINE_SOURCE_LOCAL_TABLE("runtime/ConstantExpression.cpp", AllocationTable, "keyed by Opcode, a subset: the five GC instructions a constant expression allocates with, whose allocations only the file runs")
 ISOLINE_SOURCE_LOCAL_TABLE("runtime/Store.cpp", claims, "keyed by Limit, a subset in Limit order; local to Store::checkInstanceDemand(), its rows hold the demand computed per call")
 ISOLINE_SOURCE_LOCAL_TABLE("runtime/Store.cpp", Usages, "indexed by Limit; local to Store::used(), whose accessors its rows name")
 ISOLINE_SOURCE_LOCAL_TABLE("text/Annotations.cpp", AnnotationReaders, "one reader per AnnotationKind, no row struct; it names the file's readers")
 ISOLINE_SOURCE_LOCAL_TABLE("text/Annotations.cpp", MultipleNameErrors, "one TextErrorCode per NameShape, no row struct; read by the file's name reader alone")
+ISOLINE_SOURCE_LOCAL_TABLE("text/InstructionReader.cpp", ImmediateReaders, "indexed by ImmediateKind; local to InstructionReader::readImmediates(), whose readers its rows name")
 ISOLINE_SOURCE_LOCAL_TABLE("text/InstructionReader.cpp", ConstantRows, "keyed by ImmediateKind, a subset; its rows name the file's literal parsers")
 ISOLINE_SOURCE_LOCAL_TABLE("validate/Validator.cpp", ConstantTable, "keyed by Opcode, a subset: the constant instructions, read by the validator alone")
 ISOLINE_SOURCE_LOCAL_TABLE("validate/Validator.cpp", LaneTable, "keyed by Opcode, a subset: the lane instructions, read by the validator alone")
+ISOLINE_SOURCE_LOCAL_TABLE("validate/Validator.cpp", FixedReferenceTable, "keyed by Opcode, a subset: the GC instructions of a fixed type, read by the validator alone")
+ISOLINE_SOURCE_LOCAL_TABLE("validate/Validator.cpp", ConversionTable, "keyed by Opcode, a subset: any.convert_extern and extern.convert_any, read by the validator alone")
+ISOLINE_SOURCE_LOCAL_TABLE("validate/Validator.cpp", ReadTable, "keyed by Opcode, a subset: struct.get and array.get with their extending forms, read by the validator alone")
 ISOLINE_SOURCE_LOCAL_TABLE("compiler/CodeDump.cpp", DisassemblerRows, "keyed by Architecture, one row per architecture with a disassembler; its rows name each one's entry point, which only the file's dump calls")
 ISOLINE_SOURCE_LOCAL_TABLE("compiler/FeatureSupport.cpp", PositionFeatureTable, "indexed by Position, whose rows name the feature a module holding it needs; read by the file's feature check alone")
 ISOLINE_SOURCE_LOCAL_TABLE("compiler/FeatureSupport.cpp", TypeFeatureTable, "keyed by ValueKind, a subset in the order checkValueType() tries them; read by the file's feature check alone")

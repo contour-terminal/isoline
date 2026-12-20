@@ -3,6 +3,7 @@
 #include <catch2/generators/catch_generators.hpp>
 
 #include <cstdint>
+#include <expected>
 #include <span>
 #include <tuple>
 #include <vector>
@@ -13,17 +14,20 @@
 #include <isoline/execution/RuntimeStubs.hpp>
 #include <isoline/execution/Unwinder.hpp>
 #include <isoline/execution/testing/SyntheticFrames.hpp>
+#include <isoline/garbagecollection/Heap.hpp>
+#include <isoline/garbagecollection/HeapMemory.hpp>
+#include <isoline/garbagecollection/Roots.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
 
-// The compiled exception roots (P5b D16) on synthetic stack maps and a hand-built frame-pointer chain: every
-// root cell of every frame of the invocation, dead ones included, and nothing past its entry adapter. Each
-// invocation's roots walk from the exit frame it parked on its stack while it waits in a host call that may
-// yield, and from
-// the execution state's otherwise, only while it is the innermost (an outer one's, under a nested one and
-// with no exit frame parked, is an invariant violation).
+// The compiled roots (P5b D16, a garbagecollection::IRootSource since P20) on synthetic stack maps and a
+// hand-built frame-pointer chain: every root cell of every frame of the invocation, dead ones included, and
+// nothing past its entry adapter. Each invocation's roots walk from the exit frame it parked on its stack
+// while it waits in a host call that may yield, and from the execution state's otherwise, only while it is
+// the innermost (an outer one's, under a nested one and with no exit frame parked, is an invariant
+// violation).
 
 using isoline::compiler::ExecutionState;
 using isoline::compiler::SiteKind;
@@ -36,7 +40,6 @@ using isoline::execution::testing::syntheticAdapterReturnOffset;
 using isoline::execution::testing::syntheticCode;
 using isoline::execution::testing::SyntheticFrame;
 using isoline::execution::testing::syntheticSiteOffset;
-using isoline::runtime::ExceptionRoots;
 using isoline::runtime::ExitFrame;
 using isoline::runtime::ExnAddr;
 using isoline::runtime::NativeStackState;
@@ -99,21 +102,55 @@ struct Fixture
     }
 };
 
-/// What @p roots appends.
-[[nodiscard]] ExceptionRoots rootsOf(CompiledRoots const& roots)
+/// A collection's poll that never stops it.
+class NeverStops final: public isoline::garbagecollection::ICollectionPoll
 {
-    auto appended = ExceptionRoots {};
-    roots.appendExceptionRoots(appended);
-    return appended;
+  public:
+    [[nodiscard]] std::expected<void, isoline::garbagecollection::CollectionStop> poll() override
+    {
+        return {};
+    }
+};
+
+/// A tracer that records every exception a root reaches; compiled code holds no GC object to forward.
+class ExceptionRecorder final: public isoline::garbagecollection::IRootTracer
+{
+  public:
+    [[nodiscard]] isoline::garbagecollection::HeapOffset forward(
+        isoline::garbagecollection::HeapOffset offset) noexcept override
+    {
+        return offset;
+    }
+
+    void reachException(uint32_t address) override { reached.emplace_back(exnref(address)); }
+
+    std::vector<Value> reached; ///< The exnrefs reached, in order.
+};
+
+/// What a walk of @p roots visits.
+struct VisitedRoots
+{
+    std::vector<Value> reached; ///< The exnrefs its cells hold, in order; a null reaches nothing.
+    uint64_t logicalRoots = 0;  ///< Every root counted: each cell, and each opaque item.
+};
+
+/// Walks @p roots as a collection does, over an empty heap.
+[[nodiscard]] VisitedRoots rootsOf(CompiledRoots& roots)
+{
+    auto memory = isoline::garbagecollection::HostHeapMemory {};
+    auto heap = isoline::garbagecollection::Heap { memory, 4 * isoline::garbagecollection::MinimumHalfBytes };
+    auto poll = NeverStops {};
+    auto pacer = isoline::garbagecollection::CollectionPacer { poll };
+    auto tracer = ExceptionRecorder {};
+    auto visitor = isoline::garbagecollection::RootVisitor { heap, tracer, pacer };
+    REQUIRE(roots.visitRoots(visitor) == isoline::garbagecollection::RootWalk::Continue);
+    return VisitedRoots { .reached = std::move(tracer.reached), .logicalRoots = visitor.logicalRoots() };
 }
 
-/// The values of @p roots' ranges, in order.
-[[nodiscard]] std::vector<Value> valuesOf(ExceptionRoots const& roots)
+/// The exnrefs @p roots' cells reached, in order.
+[[nodiscard]] std::vector<Value> valuesOf(VisitedRoots const& roots)
 {
-    auto values = std::vector<Value> {};
-    for (auto const range: roots.ranges)
-        values.insert(values.end(), range.begin(), range.end());
-    return values;
+    return roots.reached;
 }
 
 } // namespace
@@ -146,11 +183,12 @@ TEST_CASE("CompiledRoots.deadExnrefIsARoot")
     state.exitFramePointer = chain.framePointer(0);
     state.exitReturnAddress = Base + syntheticSiteOffset(0);
     auto const stack = stackOf(1);
-    auto const roots = CompiledRoots { index, state, stack };
+    auto roots = CompiledRoots { index, state, stack };
     auto const appended = rootsOf(roots);
-    CHECK(valuesOf(appended) == std::vector<Value> { exnref(held), null });
-    CHECK(appended.opaqueItems == 4);
-    auto const registration = isoline::runtime::ExceptionRootsRegistration { fixture.store, roots };
+    CHECK(valuesOf(appended) == std::vector<Value> { exnref(held) }); // the null reaches nothing
+    CHECK(appended.logicalRoots == 2 + 4);
+    auto const registration =
+        isoline::garbagecollection::RootSourceRegistration { fixture.store.rootSources(), roots };
     auto const next = fixture.store.addException(fixture.tag, {});
     REQUIRE(next.has_value());
     CHECK(*next == unheld);
@@ -183,12 +221,12 @@ TEST_CASE("CompiledRoots.walksOnlyTheCurrentInvocation")
     chain.setCell(1, RootSlot, encodeReferenceWord(exnref(outerException)));
     auto state = ExecutionState {};
     auto stack = stackOf(1);
-    auto const roots = CompiledRoots { index, state, stack };
+    auto roots = CompiledRoots { index, state, stack };
     state.exitFramePointer = chain.framePointer(1);
     state.exitReturnAddress = OuterBase + syntheticSiteOffset(0);
     auto const outer = rootsOf(roots);
     CHECK(valuesOf(outer) == std::vector<Value> { exnref(outerException) });
-    CHECK(outer.opaqueItems == 5);
+    CHECK(outer.logicalRoots == 1 + 5);
     {
         // The nested invocation, counted before its roots are made, as the executor's enter() does, under the
         // outer one's host call, which parked the outer exit frame on the stack.
@@ -199,12 +237,12 @@ TEST_CASE("CompiledRoots.walksOnlyTheCurrentInvocation")
         stack.parked = &outerParked;
         auto const nested = isoline::execution::ExitFrameScope { state };
         ++stack.entries;
-        auto const nestedRoots = CompiledRoots { index, state, stack };
+        auto nestedRoots = CompiledRoots { index, state, stack };
         state.exitFramePointer = chain.framePointer(0);
         state.exitReturnAddress = InnerBase + syntheticSiteOffset(0);
         auto const inner = rootsOf(nestedRoots);
         CHECK(valuesOf(inner) == std::vector<Value> { exnref(innerException) });
-        CHECK(inner.opaqueItems == 3);
+        CHECK(inner.logicalRoots == 1 + 3);
         // The outer invocation's roots, appended meanwhile, walk from the exit frame it parked: its own
         // frame, not the nested one's, whose exit frame the state's is. So do they with the nested one
         // waiting too, parked above it, the state's exit frame then another stack's.
@@ -253,10 +291,10 @@ TEST_CASE("CompiledRoots.frameWithoutSitesHoldsNoRoot")
     state.exitFramePointer = chain.framePointer(0);
     state.exitReturnAddress = InnerBase + syntheticSiteOffset(0);
     auto const stack = stackOf(1);
-    auto const roots = CompiledRoots { index, state, stack };
+    auto roots = CompiledRoots { index, state, stack };
     auto const appended = rootsOf(roots);
     CHECK(valuesOf(appended) == std::vector<Value> { exnref(held) });
-    CHECK(appended.opaqueItems == 2);
+    CHECK(appended.logicalRoots == 1 + 2);
 }
 
 TEST_CASE("CompiledRoots.parkedInvocationWalksFromItsOwnExitFrame")
@@ -295,21 +333,21 @@ TEST_CASE("CompiledRoots.parkedInvocationWalksFromItsOwnExitFrame")
     state.exitReturnAddress = RunningBase + syntheticSiteOffset(0);
     auto waitingStack = stackOf(1);
     auto const runningStack = stackOf(1);
-    auto const waiting = CompiledRoots { index, state, waitingStack };
-    auto const running = CompiledRoots { index, state, runningStack };
+    auto waiting = CompiledRoots { index, state, waitingStack };
+    auto running = CompiledRoots { index, state, runningStack };
     // Its host call parks the exit frame on its stack, as the CallHost stub's StackState does.
     auto const parked = ParkedExit { .exit = waitingExit, .depth = 1, .outer = nullptr };
     waitingStack.parked = &parked;
     auto const waitingRoots = rootsOf(waiting);
     CHECK(valuesOf(waitingRoots) == std::vector<Value> { exnref(waitingException) });
-    CHECK(waitingRoots.opaqueItems == 5);
+    CHECK(waitingRoots.logicalRoots == 1 + 5);
     CHECK(valuesOf(rootsOf(running)) == std::vector<Value> { exnref(runningException) });
     {
         // A sweep with both registered keeps both exceptions, and reuses the unheld one's address.
         auto const waitingRegistration =
-            isoline::runtime::ExceptionRootsRegistration { fixture.store, waiting };
+            isoline::garbagecollection::RootSourceRegistration { fixture.store.rootSources(), waiting };
         auto const runningRegistration =
-            isoline::runtime::ExceptionRootsRegistration { fixture.store, running };
+            isoline::garbagecollection::RootSourceRegistration { fixture.store.rootSources(), running };
         auto const next = fixture.store.addException(fixture.tag, {});
         REQUIRE(next.has_value());
         CHECK(*next == unheld);
@@ -331,7 +369,7 @@ TEST_CASE("Contract.CompiledRoots.appendedOnlyWhileInnermost", "[.contract]")
     auto const index = CompiledCodeIndex {};
     auto const state = ExecutionState {};
     auto stack = stackOf(1);
-    auto const outer = CompiledRoots { index, state, stack };
+    auto outer = CompiledRoots { index, state, stack };
     ++stack.entries;
     std::ignore = rootsOf(outer);
     FAIL("SURVIVED");

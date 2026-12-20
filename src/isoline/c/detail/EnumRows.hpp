@@ -66,7 +66,9 @@ struct HeapRow
 };
 
 /// The heaps a value type of the C API may have: every heap a module declares. The validator's bottom heap
-/// (AbstractHeapType::Bot), which no module may declare, has no row, and so no C form.
+/// (AbstractHeapType::Bot), which no module may declare, has no row, and so no C form. GC's heaps have rows,
+/// so that a module's types read in C, but no value of them crosses C until P17b: the type constructors
+/// refuse them (ISOLINE_INVALID_TYPE_GARBAGE_COLLECTION_HEAP), and their kind is ISOLINE_VALKIND_INVALID.
 inline constexpr auto HeapRows = std::to_array<HeapRow>({
     { binary::AbstractHeapType::Func, ISOLINE_HEAP_FUNC, binary::AbstractHeapType::Func },
     { binary::AbstractHeapType::Extern, ISOLINE_HEAP_EXTERN, binary::AbstractHeapType::Extern },
@@ -75,6 +77,12 @@ inline constexpr auto HeapRows = std::to_array<HeapRow>({
     { binary::AbstractHeapType::NoFunc, ISOLINE_HEAP_NOFUNC, binary::AbstractHeapType::Func },
     { binary::AbstractHeapType::NoExtern, ISOLINE_HEAP_NOEXTERN, binary::AbstractHeapType::Extern },
     { binary::AbstractHeapType::NoExn, ISOLINE_HEAP_NOEXN, binary::AbstractHeapType::Exn },
+    { binary::AbstractHeapType::Any, ISOLINE_HEAP_ANY, binary::AbstractHeapType::Any },
+    { binary::AbstractHeapType::Eq, ISOLINE_HEAP_EQ, binary::AbstractHeapType::Any },
+    { binary::AbstractHeapType::I31, ISOLINE_HEAP_I31, binary::AbstractHeapType::Any },
+    { binary::AbstractHeapType::Struct, ISOLINE_HEAP_STRUCT, binary::AbstractHeapType::Any },
+    { binary::AbstractHeapType::Array, ISOLINE_HEAP_ARRAY, binary::AbstractHeapType::Any },
+    { binary::AbstractHeapType::None, ISOLINE_HEAP_NONE, binary::AbstractHeapType::Any },
 });
 
 /// One kind of extern.

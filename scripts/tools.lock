@@ -277,6 +277,33 @@ octane.source.url = https://raw.githubusercontent.com/chromium/octane/{commit}/{
 octane.richards.sha256 = 1246a64a24b931158bf01c24640343259fa74b0226e73bad630bd1f686aa0fa7
 octane.splay.sha256 = f9a6a60d8f205908f5542ad1180abc1902dcdab3dcb4278017c5ce179ee123f7
 
+# The WAMR the GC benchmarks compare with: the source above, built with Contour's options
+# (benchmarks/wamr/ContourOptions.cmake) and `wamr.gc.options` in place of their GC row. Its fast interpreter
+# runs GC (core/iwasm/interpreter/wasm_interp_fast.c handles every GC opcode under WASM_ENABLE_GC, and WAMR's
+# own spec matrix runs GC in fast-interp), so the GC baseline is the fast interpreter. Two limits of this
+# commit bind the GC kernels: neither interpreter implements array.init_data or array.init_elem
+# (wasm_opcode.h: "TODO"), and a GC heap is at most 1 GiB (core/config.h's GC_HEAP_SIZE_MAX; 128 KiB unless
+# the runner asks for more).
+wamr.gc.interpreter = fast
+wamr.gc.options = WAMR_BUILD_GC 1
+
+# The toolchains of the GC toolchain guests (benchmarks/sources/gc/PROVENANCE.md), pinned as sources the way
+# WAMR is: with no `.version` row, which would make fetch-tools.py fetch them, and it keeps the mode of a
+# zip's executable only, where both SDKs run further executables of their own. Each archive's SHA-256 was
+# checked against its publisher's digest on 2026-11-30: GitHub's for the Kotlin compiler, Maven Central's
+# SHA-1 for the klib, Google's .sha256sum for the Dart SDK.
+# Kotlin/Wasm, target wasm-wasi: the JVM compiler (kotlinc/bin/kotlinc-wasm; it needs a JDK) and the
+# wasm-wasi standard library it links.
+kotlin.release = 2.4.21
+kotlin.compiler.url = https://github.com/JetBrains/kotlin/releases/download/v{release}/kotlin-compiler-{release}.zip
+kotlin.compiler.sha256 = 7cc140e76daf416a0424a5557f99afd7ca89ebd463ea1101261e3e01c33e75cd
+kotlin.stdlib.url = https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-wasm-wasi/{release}/kotlin-stdlib-wasm-wasi-{release}.klib
+kotlin.stdlib.sha256 = abd951acd75aeef2a08f01b3b0437afa04ba05a3b7eecf44748ab2f80a2e6bf8
+# dart2wasm, `dart compile wasm --standalone` (dart-sdk/bin/dart), for x86-64 Linux.
+dart.release = 3.14.1
+dart.sdk.url = https://storage.googleapis.com/dart-archive/channels/stable/release/{release}/sdk/dartsdk-linux-x64-release.zip
+dart.sdk.sha256 = 759bed01e0aeb50e1a0b0a19474ba5c80c6087ce1d37b3214e475c81a44430e8
+
 # The spec suites scripts/import-spec-tests.py imports, one source per name that tests/spec/files.txt
 # rows start with: `source.<name>.repository` and the `source.<name>.commit` imported.
 
@@ -299,13 +326,15 @@ source.compact-imports.commit = 0624de829e2663da799e708444dec80337a3fe54
 source.threads.repository = https://github.com/WebAssembly/threads
 source.threads.commit = cc535ada1aa21cfaa3cabf3ac73b89acef78a0a0
 
-# The GC cut: the language Isoline accepts is what the pinned wasm-tools validates with these
-# features, the 3.0 release without GC plus the proposals above. scripts/import-spec-tests.py skips
-# every module it rejects for GC, and the commands that use one, in the files of every source.
-# wasm-tools' wasm3 group includes threads, and the cut names it explicitly: the threads files are imported
-# (P21 Task 5), and a module that needs threads to run is skipped until the engines run atomics (the
-# importer's UNRUNNABLE rows).
-cut.features = wasm3,-gc,threads,wide-arithmetic,compact-imports,custom-page-sizes
+# The oracle's features: the language Isoline accepts is what the pinned wasm-tools validates with
+# these, the 3.0 release (GC included) plus the proposals above. scripts/import-spec-tests.py checks
+# the module of every command of every source against it, and a disagreement with the suite fails the
+# import; nothing is skipped.
+oracle.features = wasm3,threads,wide-arithmetic,compact-imports,custom-page-sizes
+
+# The features scripts/make-differential-corpus.py generates and validates the differential corpus with:
+# the oracle's without GC, which no engine executes yet; P20 Task 14 brings GC module generation.
+differential.features = wasm3,-gc,wide-arithmetic,compact-imports,custom-page-sizes
 
 # The component model's suites (D12), imported by `scripts/import-spec-tests.py --suite component` under
 # the rows of tests/component-files.txt: `source.<name>.tests` is the directory of the source's .wast files,
@@ -331,8 +360,8 @@ source.component-wasmtime.tests = tests/misc_testsuite/component-model
 source.component-wasmtime.features-from = directives
 
 # The component cut: the language Isoline's component layer accepts is what the pinned wasm-tools validates
-# with these features: the core cut, threads included (a core module's own shared memory runs on the
-# component store's fibers, WaitPolicy::Suspend; a canonical option's memory is never shared), with the
+# with these features: the oracle's, less GC, threads included (a core module's own shared memory runs on
+# the component store's fibers, WaitPolicy::Suspend; a canonical option's memory is never shared), with the
 # component model and the gates Isoline implements (src/isoline/component/Features.hpp); every other gate is
 # off, as `wasm3` resets them. A command whose verdict the cut changes is skipped for the gate (or core
 # feature) that gives the suite's verdict back.

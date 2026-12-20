@@ -75,7 +75,7 @@ TEST_CASE("Oracle.crLfLineEndingsReadAsLf")
 
 TEST_CASE("Oracle.oneCommandMayHaveBothKinds")
 {
-    // A module the GC cut rejects has its binary and its skip; empty lines are ignored.
+    // A module given as text that is skipped has its binary and its skip; empty lines are ignored.
     auto const oracle = parseOracle("commands 2\n\n1 5 wasm a.1.wasm\n1 5 skip 6763\n");
     REQUIRE(oracle.has_value());
     REQUIRE(oracle->entries.size() == 1);

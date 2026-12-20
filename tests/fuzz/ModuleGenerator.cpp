@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "Entropy.hpp"
+#include "GarbageCollectionProgram.hpp"
 #include <isoline/Features.hpp>
 #include <isoline/binary/MemoryAccess.hpp>
 #include <isoline/binary/Opcode.hpp>
@@ -379,13 +380,13 @@ namespace
           .imports = HostImports,
           .params = ValueTypes,
           .results = ValueTypes,
-          .features = GeneratorFeatures,
+          .features = NonGcGeneratorFeatures,
           .limitsFeatures = nullptr },
         { .mode = GeneratorMode::Oracle,
           .imports = {},
           .params = NumberTypes,
           .results = SelectableTypes,
-          .features = GeneratorFeatures,
+          .features = NonGcGeneratorFeatures,
           .limitsFeatures = nullptr },
         { .mode = GeneratorMode::Compiled,
           .imports = HostImports,
@@ -393,6 +394,12 @@ namespace
           .results = ValueTypes,
           .features = CompiledGeneratorFeatures,
           .limitsFeatures = &GeneratorLimits::compiledFeatures },
+        { .mode = GeneratorMode::GarbageCollection,
+          .imports = {},
+          .params = NumberTypes,
+          .results = SelectableTypes,
+          .features = GeneratorFeatures,
+          .limitsFeatures = nullptr },
     });
     static_assert(std::ranges::all_of(std::views::iota(std::size_t { 0 }, ModeRows.size()),
                                       [](std::size_t index) {
@@ -1204,7 +1211,8 @@ namespace
         auto profile = Profile {};
         profile.mode = &row;
         profile.features = features;
-        profile.candidates = candidatesWithin(features);
+        // The random bodies write no GC instruction: a GC module's GC code is its GarbageCollectionProgram.
+        profile.candidates = candidatesWithin(features.without(Feature::GarbageCollection));
         profile.fixedTypes = fixedTypes(features);
         profile.valueTypes = typesWithin(ValueTypes, features);
         profile.selectableTypes = typesWithin(SelectableTypes, features);
@@ -2700,6 +2708,9 @@ namespace
     /// What it allows per extra function: its type index and an empty body of its size, no locals and end.
     constexpr auto PerExtraFunctionBytes = uint64_t { 8 };
 
+    /// The functions appendFusedRun() adds: the helper and the fused function.
+    constexpr auto FusedRunFunctions = uint32_t { 2 };
+
     /// A fused pair of FusedRunRows over the values of one call or block: lowering decides a fusion on the
     /// stack's values, of which one entry may hold several.
     struct FusedRunRow
@@ -2789,7 +2800,7 @@ uint64_t maxModuleBytes(GeneratorLimits const& limits) noexcept
                       saturatingSum(saturatingProduct(limits.maxExtraGlobals, PerExtraGlobalBytes),
                                     saturatingProduct(limits.maxExtraFunctions, PerExtraFunctionBytes)));
     return saturatingSum(saturatingSum(FixedModuleBytes, saturatingProduct(limits.maxFunctions, perFunction)),
-                         tails);
+                         saturatingSum(tails, maxGarbageCollectionBytes(limits)));
 }
 
 std::vector<std::byte> generateModule(std::span<std::byte const> entropyBytes, GeneratorLimits const& limits)
@@ -2808,6 +2819,12 @@ std::vector<std::byte> generateModule(std::span<std::byte const> entropyBytes,
     for ([[maybe_unused]] auto const index:
          std::views::iota(uint32_t { 0 }, 1 + entropy.below(MaxRandomTypes)))
         layout.types.push_back(randomType(entropy, profile.params, profile.results));
+    // A GC module's GC part, drawn before the random functions so that it never starves; its types follow
+    // the random ones, its functions every other function.
+    auto garbageCollection = std::optional<GarbageCollectionProgram> {};
+    if (profile.features.has(Feature::GarbageCollection))
+        garbageCollection = drawGarbageCollectionProgram(
+            entropy, limits, static_cast<uint32_t>(layout.types.size()), ReenterType, MaxDataBytes);
     auto shapes = std::vector<ProgramShape const*> {};
     for (auto const& shape: programShapes())
         if (profile.features.has(shape.feature))
@@ -2844,6 +2861,12 @@ std::vector<std::byte> generateModule(std::span<std::byte const> entropyBytes,
     auto builder = binary::testing::ModuleBuilder {};
     for (auto const& type: layout.types)
         builder.type(type);
+    auto types = static_cast<uint32_t>(layout.types.size());
+    if (garbageCollection)
+    {
+        appendGarbageCollectionTypes(builder, *garbageCollection);
+        types += garbageCollection->groupTypes + GarbageCollectionFunctionTypes;
+    }
     for (auto const index: std::views::iota(std::size_t { 0 }, mode.imports.size()))
         builder.importFunction(mode.imports[index].module, mode.imports[index].name, HostImportTypes[index]);
     for (auto const index: std::views::iota(std::size_t { 0 }, bodies.size()))
@@ -2906,9 +2929,13 @@ std::vector<std::byte> generateModule(std::span<std::byte const> entropyBytes,
 
     // The tails, from the entropy left: none once it ran out, so that an input written before them builds the
     // module it did.
+    auto allFunctions = functions;
     if (!entropy.isExhausted() && maxFunctionInstructions(limits) >= FusedRunInstructions
         && entropy.isOneIn(2))
-        appendFusedRun(builder, entropy, static_cast<uint32_t>(layout.types.size()), functions);
+    {
+        appendFusedRun(builder, entropy, types, functions);
+        allFunctions += FusedRunFunctions;
+    }
     if (!entropy.isExhausted() && entropy.isOneIn(8))
     {
         for ([[maybe_unused]] auto const index:
@@ -2919,10 +2946,13 @@ std::vector<std::byte> generateModule(std::span<std::byte const> entropyBytes,
     }
     if (!entropy.isExhausted() && entropy.isOneIn(8))
     {
-        for ([[maybe_unused]] auto const index:
-             std::views::iota(uint32_t { 0 }, entropy.below(limits.maxExtraFunctions + 1)))
+        auto const extra = entropy.below(limits.maxExtraFunctions + 1);
+        for ([[maybe_unused]] auto const index: std::views::iota(uint32_t { 0 }, extra))
             builder.function(EmptyType, {}, {});
+        allFunctions += extra;
     }
+    if (garbageCollection)
+        appendGarbageCollectionFunctions(builder, *garbageCollection, allFunctions);
     return builder.build();
 }
 

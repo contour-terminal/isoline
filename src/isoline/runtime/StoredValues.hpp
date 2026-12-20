@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <variant>
+
+#include <isoline/binary/Types.hpp>
+#include <isoline/garbagecollection/StorageTypes.hpp>
+#include <isoline/runtime/Value.hpp>
+
+namespace isoline::runtime
+{
+
+/// The value of the field or element at @p at, stored as @p kind (D3, host byte order): a packed one
+/// extended to an i32 as @p extension says (struct.get_s, struct.get_u), a reference read from its one word.
+/// What every reader of an object's fields shares: the reference interpreter and the host's accessors.
+/// @param at The field's or element's first byte.
+/// @param kind How it is stored.
+/// @param extension How a packed one extends: Sign, or anything else for zero.
+/// @return Its value; a reference without a type index, as a non-null object needs none (D2).
+[[nodiscard]] inline Value readStored(std::byte const* at,
+                                      garbagecollection::StorageKind kind,
+                                      binary::Extension extension) noexcept
+{
+    using garbagecollection::StorageKind;
+    auto const load = [at]<typename T>(T bits) noexcept {
+        std::memcpy(&bits, at, sizeof(bits));
+        return bits;
+    };
+    switch (kind)
+    {
+        case StorageKind::I8: {
+            auto const bits = load(uint8_t {});
+            return I32 { extension == binary::Extension::Sign
+                             ? static_cast<uint32_t>(static_cast<int32_t>(static_cast<int8_t>(bits)))
+                             : uint32_t { bits } };
+        } // uncovered(case-return-brace)
+        case StorageKind::I16: {
+            auto const bits = load(uint16_t {});
+            return I32 { extension == binary::Extension::Sign
+                             ? static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>(bits)))
+                             : uint32_t { bits } };
+        } // uncovered(case-return-brace)
+        case StorageKind::I32: return I32 { load(uint32_t {}) };
+        case StorageKind::I64: return I64 { load(uint64_t {}) };
+        case StorageKind::F32: return F32 { load(uint32_t {}) };
+        case StorageKind::F64: return F64 { load(uint64_t {}) };
+        case StorageKind::V128: return V128 { .lanes = load(std::array<uint64_t, 2> {}) };
+        case StorageKind::Ref: break;
+    }
+    return refOf(load(uint64_t {}));
+}
+
+/// Writes @p value into the field or element at @p at, stored as @p kind (D3, host byte order): a packed kind
+/// keeps the i32's low bits, a reference its one word. Precondition: @p value is of @p kind's value kind.
+/// @param at The field's or element's first byte.
+/// @param kind How it is stored.
+/// @param value Its new value.
+inline void writeStored(std::byte* at, garbagecollection::StorageKind kind, Value const& value) noexcept
+{
+    using garbagecollection::StorageKind;
+    auto const save = [at](auto const bits) noexcept {
+        std::memcpy(at, &bits, sizeof(bits));
+    };
+    switch (kind)
+    {
+        case StorageKind::I8: save(static_cast<uint8_t>(std::get<I32>(value).bits)); return;
+        case StorageKind::I16: save(static_cast<uint16_t>(std::get<I32>(value).bits)); return;
+        case StorageKind::I32: save(std::get<I32>(value).bits); return;
+        case StorageKind::I64: save(std::get<I64>(value).bits); return;
+        case StorageKind::F32: save(std::get<F32>(value).bits); return;
+        case StorageKind::F64: save(std::get<F64>(value).bits); return;
+        case StorageKind::V128: save(std::get<V128>(value).lanes); return;
+        case StorageKind::Ref: break;
+    }
+    save(wordOf(std::get<Ref>(value)));
+}
+
+} // namespace isoline::runtime

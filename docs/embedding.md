@@ -374,7 +374,8 @@ store's form, as `Function::type()` is: a concrete heap names a type of the stor
 
 **A null reference is its hierarchy's bottom.** A null's static type is erased at run time, so every engine
 stores a null as the bottom of its hierarchy, with type index 0: `NoFunc` for a function reference,
-`NoExtern` for an external one, `NoExn` for an exception reference. A null funcref therefore reads back
+`NoExtern` for an external one, `NoExn` for an exception reference, `None` for one of GC's any hierarchy (a
+struct's, an array's, an `i31ref`'s). A null funcref therefore reads back
 with heap `NoFunc`, whether a guest made it (`ref.null func`, `ref.null $t`, a default) or a host passed
 it, from `globalValue()`, `tableGet()`, a call's results and an exception's payload alike. A null a host
 passes in, an argument, a host function's result, a table's, global's or payload's value, may name any
@@ -426,7 +427,10 @@ module's does not: its globals are bounded only by the decoder's limits, so an e
 globals on a guest's behalf bounds them itself. Types are in store form. A type the host may not
 define is refused, with nothing added, as `InvalidType`: `ConcreteTypeIndex` when it names a concrete
 type index (only a module's own types may), `BottomHeap` when it names the bot heap (the validator's
-own type, which no module may declare), `PageSize` for a memory whose page size custom-page-sizes
+own type, which no module may declare), `GarbageCollectionHeap`, the C API's alone, whose type constructors
+refuse a heap of GC's any hierarchy (any, eq, i31, struct, array, none) until P17b while the C++ api defines such
+entities (*Garbage collection*), `ObjectsUnrooted` for a struct or an array type in a store whose engine runs no
+garbage collection (the compiled engine until P20b, whose frames root no object), `PageSize` for a memory whose page size custom-page-sizes
 does not admit (1 byte and 64 KiB are the two it does). Each define adds its entity in one step that
 leaves the store unchanged when the host runs out of memory, which is then `HostMemoryExhausted`; a
 memory's bytes and a table's elements are allocated before that step, and their exhaustion is
@@ -817,6 +821,8 @@ instantiation would exceed refuses it with `LimitExceeded`. The defaults:
 - `maxTags` (tags): 1000000 tags
 - `maxSteps` (steps): unlimited
 - `maxFunctionInstances` (functions): 4194304 functions
+- `maxGcHeapBytes` (GC heap bytes): 1073741824 bytes
+- `maxHostRoots` (host roots): 65536 roots
 <!-- limits:end -->
 
 The block is generated from `runtime::LimitTable` and `StoreLimits {}`; `PublishedLimits.docsMatchTables`
@@ -842,6 +848,13 @@ store of an interpreter reserves nothing.
 `LoadLimits` bound loading: `maxModuleBytes` (64 MiB), and the decode limits of
 `binary::DecodeLimits` (function body size, locals, operand height and the rest), so that what loading
 holds is linear in the module's size.
+
+A type's units against `maxTypes` are what it holds (its params and results, its fields, or an array's one
+element type) plus its supertype display: depth + 1 TypeIds, where a type without a declared supertype is at
+depth 0 and a sub type one deeper than its supertype. `DecodeLimits::maxSubtypeDepth` (63, wasm-tools'
+limit) refuses a deeper chain with `SubtypeHierarchyTooDeep`; an embedder may lower it but never raise it,
+as a larger value reads as the ceiling `binary::MaxSubtypeDepth` (63). So a type's display costs at most 64
+units, and the store's displays together at most `maxTypes`.
 
 Validating a body takes time linear in its size times the widest signature it names: an instruction that
 takes or gives a whole signature's operands (a call, a block's params, a branch) costs time in its arity,
@@ -988,7 +1001,7 @@ against no definition needs none: a type that is no resource, a resource `eq` to
 bound, or an instance of only such exports and of instances of them, however deep (WIT's `use
 types.{…}`). A defined core module satisfies an import of a module type only as a subtype of it, checked
 when the import links, as Wasmtime checks one: its type is read from the module's descriptions and its
-type section (`api::Module::types()`). Types match by subtyping as
+type section (`api::Module::types()`, `recursionGroups()`). Types match by subtyping as
 wasm-tools decides it, and a mismatch names the import and says why in wasm-tools' words
 (`ImportTypeMismatch`); `Linker::resolve` reports every import's outcome without a store. A function's
 parameter names are part of its type, as the Explainer compares them, so a host function is matched under
@@ -1806,15 +1819,16 @@ its budget runs out, in the same order:
 
 <!-- poll-sites:begin -->
 - **function entry** (one step): every callee entry, before its first instruction: call, call_indirect, call_ref, the tail calls return_call*, host callees, and the embedder's entry; before the call depth and the frame's stack charge are checked, so a call refused for its stack has cost its step, and a spent step budget traps before an exhausted stack.
-- **loop back-edge** (one step): every transfer of control to a loop label, whatever the instruction: br, br_if, br_table, br_on_null, br_on_non_null, and a try_table catch clause.
+- **loop back-edge** (one step): every transfer of control to a loop label, whatever the instruction: br, br_if, br_table, br_on_null, br_on_non_null, br_on_cast, br_on_cast_fail, and a try_table catch clause.
 - **host return** (one step): every return from a host function, whatever it returned; an interrupt, and then a spent step budget, replaces its outcome.
-- **bulk granule** (one step): before every 65536 bytes of memory.fill, memory.copy, memory.init and instantiation's data copies, and every 4096 elements of table.fill, table.copy, table.init and instantiation's element copies and element item evaluation; copies visit their granules backwards when the destination is above the source.
+- **bulk granule** (one step): before every 65536 bytes of memory.fill, memory.copy, memory.init and instantiation's data copies, and every 4096 elements of table.fill, table.copy, table.init and instantiation's element copies and element item evaluation; for the arrays, before every 65536 bytes of numeric or packed elements, or 4096 reference elements, of array.new and array.new_default past one granule, array.new_data, array.new_elem, array.fill, array.copy, array.init_data and array.init_elem; copies visit their granules backwards when the destination is above the source.
 - **instantiation** (one step): on entry to instantiation, and before the start function when the module has one.
 - **unwind** (no step): every 4096 labels, catch clauses and frames an exception unwinds past.
-- **exception sweep** (one step): before every 4096 items an exception sweep visits, the first included, when an exception is allocated on a full arena and no host function is running; the items, in order: each value of the payload being allocated, each global, each slot of each table of exn type, each item of each element segment not dropped, each operand and each local of every active frame (every one, none pruned as dead), each slot of the exception arena (which grows to the high-water mark of slots not Free, reusing the lowest free address first), then each payload value of each exception found reachable, once per exception; a sweep a poll ends reclaims nothing, and the allocation ends with that poll's trap.
+- **collection** (no step): before every 4096 units of a collection's work, never before its first; a collection runs at an allocation once the bytes allocated since the last real collection reach the bytes live after it (1 MiB at the least) or the heap has no room, when an exception is allocated on a full arena, and when the host asks (Store::collect), under a host function too; its units, in order: each escaped exception, each global, each slot of each table whose element type is in the any, extern or exn hierarchy, each item of each element segment not dropped, each operand and each local of every active frame of every invocation in progress, the earliest first (every one, none pruned as dead), each slot of the host's root table, each value of the object or the payload being allocated; under the null collector, each reference field of each object of the heap; then what those reach: each 64 bytes of each object copied, and each payload value of each exception reached, once per exception; it charges no step, so only an interrupt stops it, before it reclaims anything: the copying collector pauses, and the next access to the heap (an entry into guest code, a host function's return, the host's use of the store) completes it, the null collector abandons it; the allocation, throw or Store::collect ends with Interrupted.
 - **host bulk** (a step per 65536 bytes, at least one): where the embedder polls its own bulk work (Store::poll), at least every 65536 bytes of a component call's copies and transcodes; it charges the step budget of the invocation in progress, which an invocation scope (Store::openInvocation) shares between the calls made directly in it, and a charge the budget cannot take whole is refused, charging nothing.
 - **atomic** (no step): before every atomic instruction other than memory.atomic.wait32 and memory.atomic.wait64, memory.atomic.notify and atomic.fence included, once its operands are popped and before its bounds and alignment checks, so a trapping access polls too; only when the store has a poll observer, so it charges nothing and an unobserved run takes none.
 - **atomic wait** (one step): before every memory.atomic.wait32 and memory.atomic.wait64, after its bounds, alignment and sharing checks and before its wait policy is applied: the only poll a wait takes, so a spin on a wait whose timeout is 0 is metered as a loop is.
+- **allocation** (a step per 64 bytes allocated, rounded up): before every allocation of a GC object (struct.new*, array.new*, a constant expression's), before it bumps, whether or not it then collects; it charges a step per 64 bytes of the object's size, rounded up, the size its type's layout gives, the same in every engine.
 <!-- poll-sites:end -->
 
 The block is generated from `runtime::PollSiteTable`, as the limits are. An `IPollObserver` given to the
@@ -1905,9 +1919,9 @@ tag a host imports into two instances is one tag to both.
 **The arena under compiled code.** The compiled engine reports the same roots to the sweep as the interpreters: every
 `exnref` local and operand of every compiled frame, dead ones included, read from the frame's stack map at the call
 it is stopped at, and the rest of its locals and operands counted. A full arena therefore reclaims, and refuses with
-`ExceptionLimitExceeded`, at the same throw in every engine and both modes. As in the interpreters, no sweep runs
-while a host function runs (its own locals are no roots): an `addException()` on a full arena under a host traps
-without reclaiming.
+`ExceptionLimitExceeded`, at the same throw in every engine and both modes. A collection runs under a host function
+too: the host's references are handles (*Garbage collection*), and an exception it borrows is kept alive for its
+call, so an `addException()` on a full arena under a host collects as a guest's throw does.
 
 **Uncaught, in compiled code.** An exception no compiled frame catches leaves the invocation through the entry
 trampoline's trap exit with `Thrown` pending, and the call ends as `UncaughtException`, as it does in the
@@ -1928,6 +1942,102 @@ frame's spill range. The object format is version 4 since these records' loader 
 version is a cache miss, never loaded, and `loadPrecompiled()` refuses records that would make the unwinder or the
 sweep read outside the code, its frames or the module (`PrecompiledRefused{StructureInvalid}`, its `PayloadError`
 naming the record; [cache.md](cache.md#the-payload)).
+
+## Garbage collection
+
+Both interpreters run WebAssembly 3.0's garbage collection; the compiled engine refuses a GC module until P20b, at
+validation for a GC instruction in a function body (`UnsupportedProposal`) and at compile for GC types alone
+(`CompileRefused`). How the collector works, what is a root and what keeps the engines equal is
+[garbage-collection.md](garbage-collection.md); this section is what an embedder does with it.
+
+**The collector** is chosen once, by `EngineConfig::collector`, for every store of the engine:
+`CollectorKind::Copying`, the Cheney semispace collector and the default, or `CollectorKind::None`, which never
+reclaims an object (exceptions it still reclaims) and suits a short-lived store. A store's objects live in its own
+GC heap, which two limits bound (*Limits*):
+
+- `maxGcHeapBytes` bounds the bytes the heap reserves at any instant, **both semispaces included**, so that a
+  collection's peak never exceeds it: **a guest holds at most half of `maxGcHeapBytes` live**, 512 MiB of the
+  default 1 GiB. An allocation no collection made room for traps `AllocationLimitExceeded`; the host's allocator
+  never fails through the heap. The memory comes from the host's allocator, or from an `IHeapMemory`
+  (`runtime::StoreServices::heapMemory`).
+- `maxHostRoots` bounds the handles a host holds at once (below).
+
+Every allocation charges a step per 64 bytes, rounded up, and a collection charges none, so step budgets are the
+same under every collector (*Interrupts and poll sites*).
+
+**Handles.** A host never sees a GC object's heap offset, which the next collection would move. Every object
+reference the api hands out, a `call()` result, a `globalValue()` or `tableGet()`, a field read, a new object, is a
+*handle*: a slot of the store's root table, whose address holds the slot and the store's tag and whose
+`heap.typeIndex` holds the slot's generation. Pass it back as it is: every call, `setGlobal()`, `tableSet()`,
+`define*()` and accessor resolves it where the object lies then. A handle of a released slot is refused
+`RefError::Released`, one of another store `RefError::WrongStore`; neither is ever read, and a slot's generation
+never wraps onto a live slot. Nulls, `i31`s, functions, host objects and exceptions are no objects a collector moves
+and cross as themselves.
+
+A handle is rooted in the innermost open `RootScope` (`isoline/api/Roots.hpp`), and released when the scope ends.
+Scopes are RAII and nest, each ending before the one opened before it (checked; each fiber's stack has its own
+nesting). A handle taken while no scope is open lives as long as the store, so a host that never opens a scope
+fills `maxHostRoots`, after which a read that would make a handle is refused (`HostRootLimit` from `globalValue()`
+and `tableGet()`, `AllocationLimitExceeded` from a call's results, `RefError::LimitExceeded` elsewhere).
+`Store::own(handle)` makes an `OwnedRoot`, move-only, that keeps its object past every scope until it is destroyed,
+charged against `maxHostRoots` meanwhile.
+
+```cpp
+auto const box = store.defineStructType(StructType { .fields = { FieldType {
+    .storage = { .value = binary::I32 }, .mutability = Mutability::Var } } });   // (struct (field (mut i32)))
+auto kept = std::optional<OwnedRoot> {};
+{
+    auto const scope = RootScope { store };          // every handle taken below is released at its end
+    auto const object = store.newStruct(*box, std::array { Value { I32 { 7 } } });
+    auto const field = store.structGet(*object, 0);  // I32 { 7 }
+    kept.emplace(store.own(*object).value());        // survives the scope
+}
+```
+
+**The objects' api** (`api::Store`; refusals are `RefError`):
+
+| Call | Returns | Refusals |
+|---|---|---|
+| `defineStructType(type)`, `defineArrayType(type)` | a `StructTypeHandle`, `ArrayTypeHandle`: the type interned as a group of its own, final, with no supertype, so it is the type a module declares that way | `DefineError`: `InvalidType{ConcreteTypeIndex}` for a field naming a concrete heap, `LimitExceeded` (`Types`) |
+| `newStruct(type, fields)`, `newArray(type, length, init)` | a handle to the new object, as `struct.new` and `array.new` make it | `WrongStore`, `TypeMismatch`, `Released`, `LimitExceeded` (the heap or the roots) |
+| `structGet(object, field)`, `structSet(object, field, value)` | the field, a packed one zero-extended; nothing | `NotAnObject`, `TypeMismatch`, `Released`, `WrongStore`, `FieldIndex`, `Immutable`, `LimitExceeded` |
+| `arrayLength(array)`, `arrayGet(array, index)`, `arraySet(array, index, value)` | the length; the element, as `array.get_u` reads it; nothing | as above, `OutOfBounds` for the index |
+| `matches(reference, type)` | whether the reference is of the type, as `ref.test` asks | `Released`, `WrongStore` |
+| `own(reference)` | an `OwnedRoot` | `NotAnObject`, `Released`, `WrongStore`, `LimitExceeded` |
+| `collect()` | nothing: the heap and the exception arena collected now | the `CallError` of an interrupt that paused it |
+
+`newStruct()` and `newArray()` allocate first and resolve the handles among their values after, so a collection the
+allocation runs cannot leave them stale. Outside a call they poll nothing and charge no step. Types are in store
+form: a concrete heap names a `TypeId` (`StructTypeHandle::id()`). A packed field reads back zero-extended, as
+Wasmtime reads it.
+
+**Host functions.** Every object argument a host function receives is a handle rooted for the call, in a scope of
+its own, so it may allocate, call back into the guest or `collect()`: collections run under host functions, and
+the guest's frames below are roots. Its object results are handles too, resolved once it has returned. An
+exception it borrows (from `addException()` or `invoke()`) is kept alive for its call. Typed host functions
+(`makeTypedHostFunction`) refuse reference types at compile time, so GC references take the generic path; a
+`TypedCall` whose signature holds a `Ref` takes the checked path, its objects as handles.
+
+**An interrupted collection is paused.** A collection polls every 4,096 units of its work and, when it sees the
+interrupt, pauses where it is and the call returns `Interrupted`; the interrupt's latency does not grow with the
+heap. The next access to the heap completes it first: a call or an instantiation (which, the interrupt being
+final, then traps `Interrupted` before any guest code runs), a host function's return, every accessor above, a
+`RootScope`'s end, `define*()` and `growTable()`. A host access completes it unpolled, so the rest of the
+collection's cost falls on that access, not on the interrupt. `CollectionLatency.interruptP99`
+(`benchmarks/CollectionLatency_test.cpp`) measures the time from `interrupt()` to the call's return inside a
+collection over a large live heap, on both interpreters; the bar is p99 ≤ 10 ms (spec §7).
+
+**Measured on the reference machine** (AMD Ryzen 9 9950X3D, Linux, Release, alone on one core): with 512 MiB
+live and `maxGcHeapBytes` 2 GiB, a full collection takes about 250 ms, and the p99 from `interrupt()` to the
+call's return is **4.2 ms** on the reference interpreter and **4.1 ms** on the fast one, under half the 10 ms bar
+(1,000 interrupts per interpreter at `7bc458f4`; the P20a gate ruled 1,000 rather than 10,000 samples, since
+each sample needs a fresh 512 MiB store).
+
+**Nulls** are stored as their hierarchy's bottom: a null of the any hierarchy, a struct's or an array's included,
+reads back with heap `None` (*Globals, tables, memories and exports*).
+
+**The C API** carries no GC value until P17b: its heap rows (`ISOLINE_HEAP_ANY` and the rest) read, but its type
+constructors refuse them ([c-api.md](c-api.md)).
 
 ## Floating point
 

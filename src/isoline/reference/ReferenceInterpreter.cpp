@@ -24,6 +24,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/numerics/RelaxedResults.hpp>
+#include <isoline/reference/Aggregates.hpp>
 #include <isoline/reference/Atomics.hpp>
 #include <isoline/reference/Numerics.hpp>
 #include <isoline/reference/Simd.hpp>
@@ -191,10 +192,10 @@ namespace
 
     /// One invocation's execution: the operand, locals, label and frame stacks, all on the heap.
     ///
-    /// Its operand and locals stacks are exception roots (runtime::IExceptionRoots), registered with
-    /// the store while it lives, so that a sweep of the exception arena keeps every exception they
-    /// refer to, in its frames and in those of every invocation it is nested in.
-    class Machine final: public runtime::IExceptionRoots
+    /// Its operand and locals stacks are roots (garbagecollection::IRootSource), registered with the store
+    /// while it lives, so that a collection keeps every object and exception they refer to, in its frames
+    /// and in those of every invocation it is nested in.
+    class Machine final: public garbagecollection::IRootSource
     {
       public:
         /// @param store The store to execute on.
@@ -212,7 +213,7 @@ namespace
             _depth { depth },
             _writes { writes },
             _relaxed { relaxed },
-            _rootsRegistration { store, *this }
+            _rootsRegistration { store.rootSources(), *this }
         {
         }
 
@@ -230,12 +231,24 @@ namespace
                 _store.releaseFrame(frame.cost);
         }
 
-        /// Appends its operand and locals stacks: every operand and local of its active frames.
-        /// @param roots Receives them.
-        void appendExceptionRoots(runtime::ExceptionRoots& roots) const override
+        /// Visits its operand and locals stacks: every operand and local of its active frames, in place.
+        /// @param visitor Receives them.
+        /// @return Stop once a visit answered Stop.
+        [[nodiscard]] garbagecollection::RootWalk visitRoots(garbagecollection::RootVisitor& visitor) override
         {
-            roots.ranges.emplace_back(_values);
-            roots.ranges.emplace_back(_locals);
+            using garbagecollection::RootEncoding;
+            if (visitor.visitCells(RootEncoding::ValueCell, std::span { _values })
+                == garbagecollection::RootWalk::Stop)
+                return garbagecollection::RootWalk::Stop;
+            return visitor.visitCells(RootEncoding::ValueCell, std::span { _locals });
+        }
+
+        /// Whether @p bytes overlap its operand or locals stack: an allocation's pending values must not
+        /// (D18).
+        [[nodiscard]] bool holdsCellIn(std::span<std::byte const> bytes) const noexcept override
+        {
+            return garbagecollection::overlaps(std::span<Value const> { _values }, bytes)
+                   || garbagecollection::overlaps(std::span<Value const> { _locals }, bytes);
         }
 
         /// Invokes @p function with @p args and writes its results to @p results.
@@ -359,7 +372,10 @@ namespace
             _values.resize(_values.size() - static_cast<std::size_t>(paramCount));
             // A reference local starts as the null of its hierarchy, its bottom, as ref.null's (nullOf()).
             for (auto const& run: code.locals)
-                _locals.insert(_locals.end(), run.count, runtime::defaultValue(run.type));
+                _locals.insert(
+                    _locals.end(),
+                    run.count,
+                    runtime::defaultValue(run.type, runtime::SectionKinds { owner.module->types }));
             _frames.push_back(Frame { .instance = &owner,
                                       .instanceAddress = function.moduleInstance,
                                       .code = &code,
@@ -438,7 +454,7 @@ namespace
         }
 
         /// The function call_indirect and return_call_indirect call: the table element the popped
-        /// index names, which must hold a function of the instruction's type.
+        /// index names, which must hold a function of the instruction's type or of one declared below it.
         [[nodiscard]] std::expected<FuncAddr, Abrupt> indirectCallee(Instruction const& instruction)
         {
             auto const& table = _store.table(instance().tables.at(instruction.b));
@@ -448,23 +464,25 @@ namespace
             auto const reference = table.element(index);
             if (reference.kind == RefKind::Null)
                 return trapNaming(TrapCode::UninitializedElement, index);
-            if (_store.function(reference.address).typeId != instance().types.at(instruction.a))
+            // The function's type is the instruction's (the fast path), or declared below it (Wasm 3.0).
+            auto const actual = _store.function(reference.address).typeId;
+            auto const required = instance().types.at(instruction.a);
+            if (actual != required && !_store.isTypeSubtype(actual, required))
                 return trap(TrapCode::IndirectCallTypeMismatch);
             return reference.address;
         }
 
         /// The function call_ref and return_call_ref call: the popped reference's.
-        [[nodiscard]] std::expected<FuncAddr, Abrupt> referencedCallee(Instruction const& instruction)
+        [[nodiscard]] std::expected<FuncAddr, Abrupt> referencedCallee()
         {
             // Validation typed the reference (ref null $t), so only null is a trap. Every value that
             // crosses the host boundary (arguments, host results, exception payloads) is checked
-            // against its type, reference heaps included (runtime::checkValues()), so no host can
-            // hand the guest a function of another type: the Require below is unreachable from a
-            // host argument or result, and guards the interpreter's own invariant.
+            // against its type, reference heaps included (runtime::checkValues()), so the function's
+            // type is $t or declared below it: Wasm 3.0's call_ref checks nothing more at run time,
+            // and its type need not equal $t.
             auto const reference = popRef();
             if (reference.kind == RefKind::Null)
                 return trap(TrapCode::NullFunctionReference);
-            Require(_store.function(reference.address).typeId == instance().types.at(instruction.a));
             return reference.address;
         }
 
@@ -478,7 +496,7 @@ namespace
                 case binary::BlockType::Kind::Value: return { .params = 0, .results = 1 };
                 case binary::BlockType::Kind::TypeIndex: break;
             }
-            auto const& type = instance().module->types.at(instruction.a);
+            auto const& type = instance().module->funcType(instruction.a);
             return { .params = static_cast<uint32_t>(type.params.size()),
                      .results = static_cast<uint32_t>(type.results.size()) };
         }
@@ -1108,6 +1126,22 @@ namespace
                                         [this](Ref const& reference) { return _store.slotOf(reference); });
         }
 
+        // --- Garbage collection ---
+
+        /// Executes a GC instruction (reference/Aggregates.hpp) on the operand stack, a root while it
+        /// allocates, and branches where a br_on_cast or a br_on_cast_fail says.
+        [[nodiscard]] Step aggregate(Instruction const& instruction)
+        {
+            auto const flow = executeAggregate(
+                AggregateMachine { .store = _store, .instance = instance(), .operands = _values },
+                instruction);
+            if (!flow)
+                return std::unexpected { Abrupt { flow.error() } };
+            if (*flow == AggregateFlow::Branch)
+                return transferToLabel(instruction.a);
+            return {};
+        }
+
         // --- Dispatch ---
 
         /// Applies a binary numeric instruction to the two operands it pops, the right-hand one first.
@@ -1268,18 +1302,15 @@ namespace
                         return enterCallee(callee, callerInstance());
                     });
                 case Opcode::CallRef:
-                    return referencedCallee(instruction).and_then([this](FuncAddr callee) {
-                        return enterCallee(callee, callerInstance());
-                    });
+                    return referencedCallee().and_then(
+                        [this](FuncAddr callee) { return enterCallee(callee, callerInstance()); });
                 case Opcode::ReturnCall: return tailCall(instance().functions.at(instruction.a));
                 case Opcode::ReturnCallIndirect:
                     return indirectCallee(instruction).and_then([this](FuncAddr callee) {
                         return tailCall(callee);
                     });
                 case Opcode::ReturnCallRef:
-                    return referencedCallee(instruction).and_then([this](FuncAddr callee) {
-                        return tailCall(callee);
-                    });
+                    return referencedCallee().and_then([this](FuncAddr callee) { return tailCall(callee); });
 
                 // Parametric
                 case Opcode::Drop: static_cast<void>(pop()); return {};
@@ -1334,7 +1365,7 @@ namespace
                 case Opcode::AtomicFence: return atomicFence();
 
                 // References
-                case Opcode::RefNull: push(nullOf(instruction)); return {};
+                case Opcode::RefNull: push(nullOf(instruction, instance().module->types)); return {};
                 case Opcode::RefIsNull: push(I32 { popRef().kind == RefKind::Null ? 1U : 0U }); return {};
                 case Opcode::RefFunc: push(functionReference(instance(), instruction.a)); return {};
                 case Opcode::RefAsNonNull:
@@ -1346,8 +1377,8 @@ namespace
                 // Vectors
                 case Opcode::I8x16Shuffle: shuffleBytes(instruction); return {};
 
-                // Constants and atomic accesses, asked for last, so that no other instruction pays for the
-                // asking.
+                // Constants, atomic accesses and GC instructions, asked for last, so that no other
+                // instruction pays for the asking.
                 default:
                     if (auto const constant = constantOf(*instance().module, instruction))
                     {
@@ -1356,6 +1387,8 @@ namespace
                     }
                     if (auto const* row = binary::atomicAccessOf(opcode))
                         return atomicAccess(*row, instruction);
+                    if (isAggregate(opcode))
+                        return aggregate(instruction);
                     break; // uncovered(execute-default)
             }
             // uncovered-begin(execute-default)
@@ -1374,7 +1407,7 @@ namespace
         std::vector<Value> _locals;
         std::vector<Label> _labels;
         std::vector<Frame> _frames;
-        runtime::ExceptionRootsRegistration _rootsRegistration; ///< Last, so that it ends first.
+        garbagecollection::RootSourceRegistration _rootsRegistration; ///< Last, so that it ends first.
     };
 } // namespace
 

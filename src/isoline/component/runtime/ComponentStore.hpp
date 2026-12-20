@@ -464,6 +464,37 @@ class StoreCompletions final: public IHostCompletions
 [[nodiscard]] fiber::IFiberStackAllocator& systemFiberStacks();
 
 /// What a ComponentStore is made with besides its engine and its allocator: all of it fixed at construction.
+namespace testing
+{
+    struct CollectorAccess;
+} // namespace testing
+
+/// The collector of a component store's core store: its engine's (EngineConfig::collector), unless a test
+/// chose another through testing::CollectorAccess, in a header Isoline does not install, as the fiber-root
+/// tests put a store under the stress collector; an embedder chooses its collector by its engine.
+class CoreCollector
+{
+  public:
+    /// Its engine's.
+    constexpr CoreCollector() noexcept = default;
+
+    /// What builds it in place of its engine's; null for its engine's.
+    [[nodiscard]] constexpr isoline::api::Store::CollectorFactory factory() const noexcept
+    {
+        return _factory;
+    }
+
+  private:
+    friend struct testing::CollectorAccess;
+
+    constexpr explicit CoreCollector(isoline::api::Store::CollectorFactory factory) noexcept:
+        _factory { factory }
+    {
+    }
+
+    isoline::api::Store::CollectorFactory _factory = nullptr; ///< Builds it; null for its engine's.
+};
+
 struct ComponentStoreConfig
 {
     /// The component caps it enforces; checkStoreLimits() must accept them (checked).
@@ -479,6 +510,8 @@ struct ComponentStoreConfig
     /// When its calls run on a fiber, and the order its ticks pick ready threads in: the embedder's default,
     /// or a test's (ConcurrencyTestingKey).
     ConcurrencyConfig concurrency {};
+    /// The collector of its core store: its engine's, or a test's (CoreCollector).
+    CoreCollector collector {};
 };
 
 /// A component store (D2): one api::Store holding every core instance of every component instance,

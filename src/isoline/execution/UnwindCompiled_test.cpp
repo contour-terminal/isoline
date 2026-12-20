@@ -423,10 +423,11 @@ constexpr auto Sweeps = std::string_view { R"((module
 
 TEST_CASE("CompiledRoots.sweepVisitsTheReferenceCount")
 {
-    // With the exception arena small, every throw past it first sweeps (Store::addException()): each sweep
-    // reads the root cells of every compiled frame and counts the opaque items as the reference's roots
-    // count its locals and operands, so the Sweep polls and the steps they charge are the reference's; and
-    // where the live exnrefs fill the arena, ExceptionLimitExceeded fires at the reference's throw.
+    // With the exception arena small, every throw past it first collects (Store::addException()): each
+    // collection reads the root cells of every compiled frame and counts the opaque items as the reference's
+    // roots count its locals and operands, so the Collection polls (none for a collection of fewer than
+    // CollectionPollItems units, P20 D7) and the collections completed are the reference's; and where the
+    // live exnrefs fill the arena, ExceptionLimitExceeded fires at the reference's throw.
     requireCompiledExceptions();
     auto const module = moduleOf(Sweeps);
     for (auto const exceptions: { 4U, 2U })
@@ -459,8 +460,9 @@ TEST_CASE("CompiledRoots.sweepVisitsTheReferenceCount")
                 CHECK(outcome
                       == Called { std::unexpected { Abrupt { Trap { TrapCode::ExceptionLimitExceeded } } } });
             CHECK(compiledProbed == probed);
-            CHECK(polls.count(PollSite::Sweep) == referencePolls.count(PollSite::Sweep));
-            CHECK(polls.count(PollSite::Sweep) != 0);
+            CHECK(polls.count(PollSite::Collection) == referencePolls.count(PollSite::Collection));
+            CHECK(instance->store().completedCollections() == reference.collections);
+            CHECK(reference.collections != 0);
         }
 }
 

@@ -280,6 +280,7 @@ namespace
         { .engine = runtime::ExecutionEngine::Interpreter,
           .name = "interpreter",
           .dispatchRows = runtime::DispatchRows::Omitted,
+          // Every proposal it validates: GC since P20 Task 16, which lowers its last instructions.
           .unrunnable = FeatureSet::none(),
           // An engine that lowers for its dispatch runs with it too, which this build must have compiled.
           .admits = [](EngineConfig const& config) { return interpreter::isAvailable(config.dispatch); },
@@ -304,10 +305,16 @@ namespace
         { .engine = runtime::ExecutionEngine::Compiled,
           .name = "compiled",
           .dispatchRows = runtime::DispatchRows::Kept,
-          .unrunnable = FeatureSet::none(),
+          // A function body's GC instruction until P20b compiles GC: refused as unrunnable, as the
+          // interpreter refuses it, before its compiler would refuse it by use
+          // (compiler::admittedFeatures()).
+          .unrunnable = FeatureSet::none().with(Feature::GarbageCollection),
           // Every engine refuses exactly the same modules: the compiled one decodes and validates only with
-          // features it compiles (P5 Decision "Scope of the compiled language"). In Deterministic mode the
-          // engine's own store limits must fit its grant, so that its stores' static limits fire first.
+          // features it compiles (P5 Decision "Scope of the compiled language"), or with a Deferred row's,
+          // whose modules it refuses by use (compiler::admittedFeatures(): garbage collection before P20b, so
+          // that a compiled engine of WebAssembly 3.0 loads every module of it that does not use GC). In
+          // Deterministic mode the engine's own store limits must fit its grant, so that its stores' static
+          // limits fire first.
           .admits =
               [](EngineConfig const& config) {
                   // A host without a frame rule has no stack bound to fit.
@@ -315,7 +322,7 @@ namespace
                       return config.nativeStackBytes >= execution::requiredNativeStack(
                                  rule, config.store, compiler::machine::WideValues::No);
                   };
-                  return compiler::compiledFeatures().includes(config.features)
+                  return compiler::admittedFeatures().includes(config.features)
                          && (config.mode != runtime::ExecutionMode::Deterministic
                              || execution::hostFrameRule().transform(fitsGrant).value_or(true));
               },

@@ -68,6 +68,11 @@ struct ComponentRuntimeAccess
     /// @return The key.
     [[nodiscard]] static ExecutionContextKey executionContextKey() noexcept { return {}; }
 
+    /// A key to the Store constructor that takes a collector, for a core store under the collector its tests
+    /// chose (runtime::ComponentStore, CoreCollector).
+    /// @return The key.
+    [[nodiscard]] static CollectorKey collectorKey() noexcept { return {}; }
+
     /// The decoded module @p module was loaded from: the code a plan's forwarding is read from (Component),
     /// and whether it has a start function (runtime::ComponentStore).
     /// @param module The module.

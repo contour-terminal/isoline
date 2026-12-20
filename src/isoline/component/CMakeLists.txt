@@ -140,6 +140,10 @@ if(ISOLINE_TESTING)
     # binary; isoline_test leaves them out.
     file(GLOB_RECURSE isolineComponentTestSources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*_test.cpp")
     add_executable(isoline_component_test ${isolineComponentTestSources})
+    # The stress collector (garbagecollection/testing/StressCollector.hpp), which the fiber-root tests put a
+    # store's core store under (FiberRoots_test.cpp).
+    target_sources(isoline_component_test PRIVATE
+                   "${PROJECT_SOURCE_DIR}/src/isoline/garbagecollection/testing/StressCollector.cpp")
     # The store and call tests write their core modules in the text format.
     target_link_libraries(isoline_component_test PRIVATE isoline::component isoline::component_text
                           isoline::component_async_task isoline::text core::platform Catch2::Catch2WithMain)

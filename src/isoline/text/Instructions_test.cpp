@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <optional>
 
 #include <isoline/binary/Opcode.hpp>
@@ -10,6 +11,9 @@ using isoline::binary::ImmediateKind;
 using isoline::binary::Opcode;
 using isoline::binary::OpcodeTable;
 using isoline::text::indexImmediateOf;
+using isoline::text::InternalTextName;
+using isoline::text::InternalTextNames;
+using isoline::text::nullableFormOf;
 using isoline::text::opcodeNamed;
 using isoline::text::textName;
 
@@ -18,11 +22,13 @@ TEST_CASE("Instructions.everyRowHasItsText")
     for (auto const& row: OpcodeTable)
     {
         INFO(row.text);
-        if (row.opcode == Opcode::SelectTyped)
+        auto const internal = std::ranges::find(InternalTextNames, row.opcode, &InternalTextName::opcode);
+        if (internal != InternalTextNames.end())
         {
-            // Text spells typed select `select (result t)`: its table text names nothing.
+            // Text spells typed select `select (result t)`, the nullable ref.test `ref.test (ref null ht)`:
+            // such a table text names nothing.
             CHECK_FALSE(opcodeNamed(row.text).has_value());
-            CHECK(textName(row.opcode) == "select");
+            CHECK(textName(row.opcode) == internal->text);
             continue;
         }
         auto const named = opcodeNamed(row.text);
@@ -49,4 +55,14 @@ TEST_CASE("Instructions.indexImmediates")
     CHECK(local->kind == ImmediateKind::LocalIndex);
     CHECK(indexImmediateOf(ImmediateKind::None) == nullptr);
     CHECK(indexImmediateOf(ImmediateKind::LabelTable) == nullptr);
+}
+
+TEST_CASE("Instructions.nullableForms")
+{
+    // ref.test and ref.cast have a nullable form, which a nullable type selects; no other opcode has one, and
+    // is its own.
+    CHECK(nullableFormOf(Opcode::RefTest) == Opcode::RefTestNull);
+    CHECK(nullableFormOf(Opcode::RefCast) == Opcode::RefCastNull);
+    CHECK(nullableFormOf(Opcode::I32Add) == Opcode::I32Add);
+    CHECK(nullableFormOf(Opcode::Select) == Opcode::Select); // spelled as select's typed form, not a cast
 }

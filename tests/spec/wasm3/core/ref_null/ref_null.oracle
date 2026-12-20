@@ -1,0 +1,3 @@
+commands 34
+0 1 wasm ref_null.0.wasm
+6 23 wasm ref_null.6.wasm

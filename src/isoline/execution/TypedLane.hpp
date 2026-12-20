@@ -87,7 +87,9 @@ class TypedLane
     TypedLane& operator=(TypedLane&&) = delete;
     ~TypedLane() = default;
 
-    /// Whether a call from @p stack may take the lane now. Reads alone.
+    /// Whether a call from @p stack may take the lane now. Reads alone. A lead in the store's root sources
+    /// is a typed call in progress (begin() links it with the invocation depth set, end() unlinks it), so
+    /// the depth's check covers it and only the registrations made by construction are read.
     /// @param stack The caller's stack pointer (stackPointerNow()).
     /// @return Whether it may.
     [[nodiscard]] ISOLINE_ALWAYS_INLINE bool admits(std::uintptr_t stack) const noexcept
@@ -98,7 +100,7 @@ class TypedLane
                && store._callableGeneration == _generation
                && std::bit_cast<uint16_t>(store._frameAdmission) == 0 && store._context == &context
                && context._invocationDepth == 0 && !context._heldDepth.has_value()
-               && !store.isStepBudgetHeld() && *_invocations == 0 && store._exceptionRoots == nullptr;
+               && !store.isStepBudgetHeld() && *_invocations == 0 && store._rootSources.emptyButForTheLead();
     }
 
     /// Begins a call from @p stack that admits() let through: the budget lent, the floor set, the invocation
@@ -123,7 +125,7 @@ class TypedLane
         native.foreignStackValues = 0;
         *_invocations = 1;
         admit(runtime::BudgetState::Lent);
-        store._exceptionRoots = &_registration;
+        store._rootSources.linkAlone(_roots);
     }
 
     /// Ends a call whose entry returned: settles it where nothing is pending.
@@ -133,8 +135,8 @@ class TypedLane
         auto& store = *_store;
         auto& state = *_state;
         auto& context = store._threadContext;
-        Require(store._exceptionRoots == &_registration && store._context == &context);
-        store._exceptionRoots = nullptr;
+        Require(store._context == &context);
+        store._rootSources.unlinkAlone(_roots); // checks that it held the roots alone
         state.exitFramePointer = 0;
         state.exitReturnAddress = 0;
         *_invocations = 0;
@@ -208,10 +210,9 @@ class TypedLane
     KnownStackBounds* _known;
     IStackBounds const* _bounds;
     runtime::ExecutionMode _mode;
-    CompiledRoots
-        _roots; ///< Those of an invocation at depth 1 of the thread's stack, the only one the lane opens.
-    runtime::ExceptionRootsNode
-        _registration; ///< Their place in the store's list, which it is off between calls.
+    /// Those of an invocation at depth 1 of the thread's stack, the only one the lane opens: the store's lead
+    /// root source during each call (RootSourceList::linkAlone()), off its list between calls.
+    CompiledRoots _roots;
 };
 
 /// A module function as a typed call reaches it: what the executor keeps for it, as long as the store lives.

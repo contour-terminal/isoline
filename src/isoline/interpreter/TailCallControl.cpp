@@ -36,6 +36,7 @@ namespace
         &simdHandlers,
         &exceptionHandlers,
         &atomicHandlers,
+        &aggregateHandlers,
     });
 } // namespace
 

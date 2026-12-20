@@ -1,0 +1,3 @@
+commands 2
+0 1 wasm type-canon.0.wasm
+1 9 wasm type-canon.1.wasm

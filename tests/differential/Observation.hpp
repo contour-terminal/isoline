@@ -15,6 +15,8 @@
 #include <variant>
 #include <vector>
 
+#include "ObservedReference.hpp"
+#include <isoline/garbagecollection/Collector.hpp>
 #include <isoline/numerics/RelaxedResults.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
@@ -68,6 +70,62 @@ enum class LoweringRefusal : uint8_t
 /// reference); or why it did not lower the module.
 using LoweredCode = std::expected<std::shared_ptr<runtime::ModuleCode const>, LoweringRefusal>;
 
+/// The collector a participant's stores collect with (runtime::StoreServices::collector).
+enum class ParticipantCollector : uint8_t
+{
+    Copying, ///< The default: the Cheney copying collector (D4).
+    /// makeBudgetedStressCollector(): a collection at every safepoint, moving every object, which neither
+    /// charges steps nor resets the trigger (D5), so that a participant under it observes what it does
+    /// without it, but for the collector-dependent fields (CollectorDependence); until the stress
+    /// collections spent the store's budget of collection work (WorkBudget.hpp's stressCollectionBudget()).
+    Stress,
+};
+
+/// The last ParticipantCollector enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastParticipantCollector = ParticipantCollector::Stress;
+
+/// What the stress lane's stores collect with (ParticipantCollector::Stress): a stress collector over a
+/// poisoning copying collector whose stress collections stop once they spent stressCollectionBudget() of
+/// this build (WorkBudget.hpp), so that a stress input's work is bounded as its steps are: a collection at
+/// every one of thousands of safepoints over tens of thousands of roots took P20a's campaign past the fuzz
+/// timeout. Defined in WorkBudget.cpp.
+/// @return A new one.
+[[nodiscard]] std::unique_ptr<garbagecollection::ICollector> makeBudgetedStressCollector();
+
+/// One collector: its name, as a participant's name gets it appended, and what builds it.
+struct ParticipantCollectorRow
+{
+    ParticipantCollector collector;                              ///< The collector, at its index.
+    std::string_view name;                                       ///< Its name.
+    std::unique_ptr<garbagecollection::ICollector> (*factory)(); ///< What builds it.
+};
+
+/// Every collector, at its enumerator's index.
+inline constexpr auto ParticipantCollectors = std::to_array<ParticipantCollectorRow>({
+    { .collector = ParticipantCollector::Copying,
+      .name = "copying",
+      .factory =
+          garbagecollection::CollectorTable[std::to_underlying(garbagecollection::CollectorKind::Copying)]
+              .factory },
+    { .collector = ParticipantCollector::Stress, .name = "stress", .factory = makeBudgetedStressCollector },
+});
+
+static_assert(ParticipantCollectors.size() == std::to_underlying(LastParticipantCollector) + 1
+                  && ParticipantCollectors[1].collector == ParticipantCollector::Stress,
+              "ParticipantCollectors has one row per ParticipantCollector, at its enumerator's index");
+
+/// How a participant's observations name the exceptions of its store's arena.
+enum class ExceptionNaming : uint8_t
+{
+    /// By their store addresses (runtime::ExnAddr): what every lane of one collector compares, as each
+    /// engine fills and sweeps the arena alike.
+    Stored,
+    /// By their position among the live exceptions ordered by tag and payload, from 1, an exception that is
+    /// not live after them: what the stress lane compares, as a collection at every safepoint frees and
+    /// reuses the arena's slots at other times (D8).
+    ByContent,
+};
+
 /// One engine under comparison: how to make its executor, the code it runs for a module, and what its stores
 /// and threads need.
 struct Participant
@@ -110,6 +168,11 @@ struct Participant
     /// compares a participant of other choices with (DifferentialRunner); none for an engine that computes
     /// only its own.
     Participant (*atRelaxedChoices)(numerics::RelaxedChoicePolicy const& relaxed) = nullptr;
+    /// The collector its stores collect with: the copying collector, unless a stress lane runs it under the
+    /// stress collector (underStressCollector()).
+    ParticipantCollector collector = ParticipantCollector::Copying;
+    /// How its observations name exceptions: ByContent on the stress lane (underStressCollector()).
+    ExceptionNaming exceptionNaming = ExceptionNaming::Stored;
 };
 
 /// The limits every participant's store gets, pinned so that a run is the same on every host and every
@@ -132,6 +195,11 @@ inline constexpr auto FuzzLimits = runtime::StoreLimits {
     // A run's modules define a few hundred functions at most: 1.5 MiB of dispatch rows reserved per compiled
     // store rather than the default's 96 MiB, which a fuzzer's many stores would take from its address space.
     .maxFunctionInstances = 65'536,
+    // 256 KiB live at the most, as both semispaces are charged (D4): below the trigger's 1 MiB, so that a
+    // collection runs whenever the active half fills, every 4'096 steps of allocation at the most (D5), which
+    // a generated module's calls reach (ModuleGenerator.forcesCollections); and what its allocation loops
+    // keep fills it now and then (AllocationLimitExceeded at the same allocation on every engine, D6).
+    .maxGcHeapBytes = uint64_t { 512 } << 10,
 };
 
 /// What comparing the participants' observations of a module concluded, the least severe first: a run's
@@ -197,6 +265,17 @@ struct Observation
     uint64_t steps = 0;
     /// The polls of each site during the call, by PollSite; all zero in an unobserved run.
     std::array<uint64_t, std::to_underlying(runtime::LastPollSite) + 1> polls {};
+    /// The bytes the GC heap holds after the call (garbagecollection::Heap::usedBytes()): its live objects
+    /// and the garbage since the last collection, the same on every engine in deterministic mode (D6), and
+    /// not compared between collectors (CollectorDependence).
+    uint64_t gcLiveBytes = 0;
+    /// The collections the call completed (Store::completedCollections()): a small one polls nowhere.
+    uint64_t collections = 0;
+    /// Every struct and array the results, the globals and the tables refer to after the call, in that
+    /// order, each object once (observeReference()). Each such Ref in the outcome, the globals, the tables
+    /// and the exceptions holds its object's position here, from 1, in place of its heap offset, which
+    /// differs between collectors and is never observable (Global Constraints, Determinism).
+    std::vector<ObservedReference> references;
     /// A digest of each memory of the instance (memoryDigest()), by memory index: its bytes and size.
     std::vector<uint64_t> memoryHashes;
     /// Each global of the instance, by global index.
@@ -250,7 +329,8 @@ struct Divergence
 struct InterruptionPlan
 {
     /// The poll of the interrupted call, counted from 1, at which the store's interrupt is raised; none (no
-    /// interrupted call) by default.
+    /// interrupted call) by default. A collection's polls (PollSite::Collection) are not counted: how many a
+    /// call takes depends on the collector.
     std::optional<uint64_t> interruptAtPoll;
     /// Which exported function the interrupted call calls: this, modulo the function exports, in export
     /// order.

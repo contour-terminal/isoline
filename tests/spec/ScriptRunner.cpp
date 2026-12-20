@@ -141,7 +141,13 @@ namespace
             }
             Failure operator()(validate::ValidationError const& error) const
             {
-                return Failure { .stage = Stage::Validate, .message = validate::specMessage(error) };
+                // A valid module whose GC instructions the engine does not execute yet (its EngineRow's
+                // unrunnable proposals): the module is pending (PendingRows).
+                auto const stage = error.code == validate::ValidationErrorCode::UnsupportedProposal
+                                           && error.subject == std::to_underlying(Feature::GarbageCollection)
+                                       ? Stage::Pending
+                                       : Stage::Validate;
+                return Failure { .stage = stage, .message = validate::specMessage(error) };
             }
         };
         return std::visit(Describe {}, error);
@@ -197,6 +203,27 @@ namespace
     {
         return kind == CommandKind::AssertMalformedCustom ? text::TextErrorStage::Custom
                                                           : text::TextErrorStage::Syntax;
+    }
+
+    /// Whether an assertion that a command fails at @p stage expects its module to load first, so that a
+    /// pending refusal of the module leaves the command pending rather than failed. An assertion that the
+    /// module is malformed or invalid does not: a refusal past validation means the module validated.
+    [[nodiscard]] constexpr bool expectsModuleToLoad(Stage stage) noexcept
+    {
+        switch (stage)
+        {
+            case Stage::Link:
+            case Stage::Instantiate:
+            case Stage::Execute:
+            case Stage::Exception:
+            case Stage::Custom: return true;
+            case Stage::Harness:
+            case Stage::Decode:
+            case Stage::Validate:
+            case Stage::MalformedCustom:
+            case Stage::Pending: break;
+        }
+        return false;
     }
 
     /// The `spectest` module every script may import from, as the spec interpreter defines it.
@@ -592,7 +619,8 @@ namespace
                          .dispatchRows = runtime::testing::dispatchRowsOf(
                              context.options.engine.row->dispatchRows, _limits.maxFunctionInstances),
                          .waitEnvironment =
-                             scheduler == nullptr ? &runtime::systemWaitEnvironment() : scheduler } },
+                             scheduler == nullptr ? &runtime::systemWaitEnvironment() : scheduler,
+                         .collector = context.options.engine.collector } },
             _engine { componentEngineConfig(_config) },
             _loader { _engine },
             _validator { _engine },
@@ -602,7 +630,7 @@ namespace
                                    component::runtime::testing::concurrencyOf(context.options.fiberPolicy) },
             _linker { linkSpectest(_engine, _componentConfig) }
         {
-            _registered.emplace("spectest", _store.addModuleInstance(makeSpectest(_store)));
+            _registered.emplace("spectest", CoreInstance { _store.addModuleInstance(makeSpectest(_store)) });
         }
 
         Agent(Agent const&) = delete;
@@ -658,7 +686,25 @@ namespace
         }
 
       private:
-        using Outcome = std::expected<void, std::string>;
+        /// A command's result: nothing when it holds, else its failure, a mismatch a check found being a
+        /// Harness one.
+        using Outcome = std::expected<void, Failure>;
+
+        /// The result of starting or joining a thread: nothing when it did, else why not.
+        using ThreadOutcome = std::expected<void, std::string>;
+
+        /// The outcome of a check.
+        [[nodiscard]] static Outcome checked(CheckResult const& result)
+        {
+            return result.transform_error(
+                [](std::string const& mismatch) { return harnessFailure(mismatch); });
+        }
+
+        /// The failure of a command that uses the current module when there is none.
+        [[nodiscard]] static std::unexpected<Failure> noCurrentModule()
+        {
+            return std::unexpected { harnessFailure("no current module") };
+        }
 
         /// The component spectest, or an exception: an agent that cannot define it runs nothing.
         [[nodiscard]] static component::api::Linker linkSpectest(
@@ -777,7 +823,7 @@ namespace
             auto const loaded = loadOnly(command);
             if (loaded)
                 return Verdict::Passed;
-            _context.report(command, loaded.error());
+            _context.report(command, describeFailure(loaded.error()));
             return Verdict::Failed;
         }
 
@@ -795,7 +841,21 @@ namespace
             }
             if (outcome)
                 return Verdict::Passed;
-            _context.report(command, outcome.error());
+            if (outcome.error().stage == Stage::Pending)
+                if (auto const deferral = garbageCollectionDeferral())
+                {
+                    // The compiled engine compiles no GC before P20b: a GC module, and every command on it,
+                    // skips there as a module of any feature its compiler defers does.
+                    _context.report(command, std::format("skipped: {}", *deferral));
+                    return Verdict::Skipped;
+                }
+            if (outcome.error().stage == Stage::Pending)
+                if (auto const reason = pendingReason(_context.options.engine.row->name))
+                {
+                    _context.report(command, std::format("{}: {}", *reason, outcome.error().message));
+                    return Verdict::Pending;
+                }
+            _context.report(command, describeFailure(outcome.error()));
             return Verdict::Failed;
         }
 
@@ -825,7 +885,7 @@ namespace
                 case CommandKind::ModuleDefinition: return defineDefinition(command);
                 case CommandKind::ModuleInstance: return instantiateDefinition(command);
                 case CommandKind::Register: return registerModule(command);
-                case CommandKind::Invoke: return performAny(command).transform_error(&describeFailure);
+                case CommandKind::Invoke: return performAny(command);
                 case CommandKind::AssertReturn: return assertReturn(command);
                 case CommandKind::AssertTrap:
                 case CommandKind::AssertExhaustion:
@@ -847,7 +907,7 @@ namespace
                 case CommandKind::Thread:
                 case CommandKind::Skip: break;
             }
-            return std::unexpected { std::string { "unknown command" } };
+            return std::unexpected { harnessFailure("unknown command") };
         }
 
         [[nodiscard]] static std::string describeFailure(Failure const& failure)
@@ -857,17 +917,20 @@ namespace
         }
 
         /// Checks that @p result failed at @p stage with a message holding the expected one, as the
-        /// suite's rule finds it.
+        /// suite's rule finds it; a pending refusal of a module the assertion expects to load leaves the
+        /// command pending (expectsModuleToLoad()).
         template <typename T>
         [[nodiscard]] Outcome expectFailure(Command const& command,
                                             std::expected<T, Failure> const& result,
                                             Stage stage) const
         {
-            return checkFailure(stage,
-                                expectedMessageOf(command.text, _context.options.suite.locus),
-                                result ? std::nullopt : std::optional { result.error() },
-                                _context.options.suite.rule,
-                                _context.options.suite.wordings);
+            if (!result && result.error().stage == Stage::Pending && expectsModuleToLoad(stage))
+                return std::unexpected { result.error() };
+            return checked(checkFailure(stage,
+                                        expectedMessageOf(command.text, _context.options.suite.locus),
+                                        result ? std::nullopt : std::optional { result.error() },
+                                        _context.options.suite.rule,
+                                        _context.options.suite.wordings));
         }
 
         /// assert_exception: a core invocation must throw; a component call must trap with the uncaught
@@ -876,18 +939,18 @@ namespace
         {
             auto const target = instanceNamed(command.action.module);
             if (!target)
-                return std::unexpected { target.error().message };
+                return std::unexpected { target.error() };
             auto const* run = std::get_if<std::shared_ptr<ComponentRun>>(&*target);
             if (run == nullptr)
                 return expectFailure(command, perform(command.action), Stage::Exception);
             auto const uncaught =
                 component::canonical::trapCodeRow(component::canonical::TrapCode::UncaughtException).format;
             auto const result = performComponent(command, **run);
-            return checkFailure(Stage::Execute,
-                                uncaught,
-                                result ? std::nullopt : std::optional { result.error() },
-                                MessageRule::Substring,
-                                _context.options.suite.wordings);
+            return checked(checkFailure(Stage::Execute,
+                                        uncaught,
+                                        result ? std::nullopt : std::optional { result.error() },
+                                        MessageRule::Substring,
+                                        _context.options.suite.wordings));
         }
 
         /// Checks an expected divergence: an assert_malformed's or assert_malformed_custom's module text must
@@ -903,27 +966,27 @@ namespace
             {
                 auto const loaded = loadDefinition(command);
                 if (loaded)
-                    return std::unexpected { std::format(
-                        "expected the recorded divergence '{}', but the module loads", message) };
+                    return std::unexpected { harnessFailure(std::format(
+                        "expected the recorded divergence '{}', but the module loads", message)) };
                 if (loaded.error().stage != Stage::Decode || loaded.error().message != message)
-                    return std::unexpected { std::format(
+                    return std::unexpected { harnessFailure(std::format(
                         "expected the recorded divergence '{}' (decode stage), got {} failure '{}'",
                         message,
                         stageName(loaded.error().stage),
-                        loaded.error().message) };
+                        loaded.error().message)) };
                 return {};
             }
             auto const compiled = compileSource(command.source);
             if (compiled)
-                return std::unexpected { std::format(
-                    "expected the recorded divergence '{}', but the text compiles", message) };
+                return std::unexpected { harnessFailure(
+                    std::format("expected the recorded divergence '{}', but the text compiles", message)) };
             auto const actual = text::specMessage(compiled.error());
             if (text::stageOf(compiled.error().code) != textStageOf(command.kind) || actual != message)
-                return std::unexpected { std::format(
+                return std::unexpected { harnessFailure(std::format(
                     "expected the recorded divergence '{}' ({} stage), got '{}'",
                     message,
                     stageName(TextErrorStages.at(static_cast<std::size_t>(textStageOf(command.kind)))),
-                    actual) };
+                    actual)) };
             return {};
         }
 
@@ -938,23 +1001,23 @@ namespace
         {
             auto const bytes = moduleBytesOf(command.source);
             if (!bytes)
-                return std::unexpected { describeFailure(bytes.error()) };
+                return std::unexpected { bytes.error() };
             auto const loaded = validate::ValidatedModule::load(*bytes,
                                                                 _context.options.features,
                                                                 binary::DecodeLimits {},
                                                                 validate::BodyOrder::InSectionOrder,
                                                                 unrunnable());
             if (loaded)
-                return std::unexpected { std::string { "expected a module loaded only to be refused as an "
-                                                       "unsupported proposal, but it validates" } };
+                return std::unexpected { harnessFailure("expected a module loaded only to be refused as an "
+                                                        "unsupported proposal, but it validates") };
             auto const* const refusal = std::get_if<validate::ValidationError>(&loaded.error());
             if (refusal && validate::isUnsupported(refusal->code))
                 return {};
             auto const failure = loadFailure(loaded.error());
-            return std::unexpected { std::format(
+            return std::unexpected { harnessFailure(std::format(
                 "expected a module loaded only to be refused as an unsupported proposal, got {} failure '{}'",
                 stageName(failure.stage),
-                failure.message) };
+                failure.message)) };
         }
 
         /// Checks that a module loads, and that one of the custom sections the decoder interpreted was
@@ -962,8 +1025,10 @@ namespace
         [[nodiscard]] Outcome assertInvalidCustom(Command const& command) const
         {
             auto const module = loadModule(command);
+            if (!module && module.error().stage == Stage::Pending)
+                return std::unexpected { module.error() };
             if (!module)
-                return checkFailure(Stage::Custom, command.text, module.error());
+                return checked(checkFailure(Stage::Custom, command.text, module.error()));
             auto const& errors = (*module)->module().customErrors;
             auto const matches = [&](binary::CustomSectionError const& error) {
                 return binary::specMessage(error.code).starts_with(command.text);
@@ -972,10 +1037,10 @@ namespace
                 return {};
             // None matches: the first refusal, if any, is the one reported.
             if (errors.empty())
-                return checkFailure(Stage::Custom, command.text, std::nullopt);
+                return checked(checkFailure(Stage::Custom, command.text, std::nullopt));
             auto const message = std::string { binary::specMessage(errors.front().code) };
-            return checkFailure(
-                Stage::Custom, command.text, Failure { .stage = Stage::Custom, .message = message });
+            return checked(checkFailure(
+                Stage::Custom, command.text, Failure { .stage = Stage::Custom, .message = message }));
         }
 
         /// The proposals the agent's engine does not run yet: its row's (EngineRow::unrunnable).
@@ -1136,8 +1201,10 @@ namespace
                     deferred != _deferredRegistered.end())
                     return std::unexpected { defer(deferred->second) };
                 auto const exporter = _registered.find(binary::importModuleOf(module, import));
+                if (exporter != _registered.end() && !exporter->second)
+                    return std::unexpected { exporter->second.error() }; // registered while pending
                 auto const value =
-                    exporter == _registered.end() ? std::nullopt : exportOf(exporter->second, import.name);
+                    exporter == _registered.end() ? std::nullopt : exportOf(*exporter->second, import.name);
                 if (!value)
                     return std::unexpected { Failure { .stage = Stage::Link, .message = "unknown import" } };
                 resolved.push_back(*value);
@@ -1207,8 +1274,7 @@ namespace
                     // A deferral is of a feature the compiler does not compile: one it compiles refused so is
                     // a compiler bug, never a skip.
                     Require(!compiler::compiledFeatures().has(*refused->error.feature));
-                    return std::unexpected { defer(std::format("compiler: {} deferred to P5b",
-                                                               featureRow(*refused->error.feature).name)) };
+                    return std::unexpected { defer(deferralReason(*refused->error.feature)) };
                 }
                 return std::unexpected { harnessFailure(
                     std::format("the engine refused the module: {}", describeRefusal(loadError))) };
@@ -1320,13 +1386,13 @@ namespace
         /// as in the reference interpreter's scripts, a definition for ModuleInstance.
         [[nodiscard]] Outcome defineModule(Command const& command)
         {
-            _current = std::nullopt; // the commands after a module that failed fail too
+            _current = noCurrentModule(); // the commands after a module that failed fail too
             _currentDeferred = std::nullopt;
             auto const definition = loadDefinition(command);
+            if (command.name && (definition || definition.error().stage == Stage::Pending))
+                _definitions.insert_or_assign(*command.name, definition);
             if (!definition)
-                return std::unexpected { describeFailure(definition.error()) };
-            if (command.name)
-                _definitions.insert_or_assign(*command.name, *definition);
+                return makeCurrent(command, std::unexpected { definition.error() });
             return makeCurrent(command, instantiateDefinition(*definition));
         }
 
@@ -1342,13 +1408,11 @@ namespace
                 case CommandKind::AssertTrapModule:
                 case CommandKind::AssertUnlinkable:
                 case CommandKind::AssertUninstantiable:
-                    return loadDefinition(command)
-                        .transform([](Definition const&) {})
-                        .transform_error(&describeFailure);
+                    return loadDefinition(command).transform([](Definition const&) {});
                 case CommandKind::ModuleInstance:
                     if (!_definitions.contains(command.definition))
-                        return std::unexpected { std::format("no module definition named {}",
-                                                             command.definition) };
+                        return std::unexpected { harnessFailure(
+                            std::format("no module definition named {}", command.definition)) };
                     return {};
                 case CommandKind::Register:
                 case CommandKind::Invoke:
@@ -1372,32 +1436,42 @@ namespace
         [[nodiscard]] Outcome defineDefinition(Command const& command)
         {
             auto const definition = loadDefinition(command);
+            if (command.name && (definition || definition.error().stage == Stage::Pending))
+                _definitions.insert_or_assign(*command.name, definition);
             if (!definition)
-                return std::unexpected { describeFailure(definition.error()) };
-            if (command.name)
-                _definitions.insert_or_assign(*command.name, *definition);
+                return std::unexpected { definition.error() };
             return {};
         }
 
         /// Instantiates a named definition, as a module command instantiates its file.
         [[nodiscard]] Outcome instantiateDefinition(Command const& command)
         {
-            _current = std::nullopt; // the commands after an instance that failed fail too
+            _current = noCurrentModule(); // the commands after an instance that failed fail too
             _currentDeferred = std::nullopt;
             auto const definition = _definitions.find(command.definition);
             if (definition == _definitions.end())
-                return std::unexpected { std::format("no module definition named {}", command.definition) };
-            return makeCurrent(command, instantiateDefinition(definition->second));
+                return std::unexpected { harnessFailure(
+                    std::format("no module definition named {}", command.definition)) };
+            if (!definition->second)
+                return makeCurrent(command, std::unexpected { definition->second.error() });
+            return makeCurrent(command, instantiateDefinition(*definition->second));
         }
 
         /// Makes an instantiated target current, under the command's name if it gives one. A named
         /// component's modules and resources become the linker's, under its name (nameComponent()). A
-        /// deferred one is current, and named, as deferred, so that the commands on it skip too.
+        /// deferred one is current, and named, as deferred, so that the commands on it skip too; a pending
+        /// one is current and named all the same, so that the commands using it are pending too.
         [[nodiscard]] Outcome makeCurrent(Command const& command,
                                           std::expected<Target, Failure> const& instance)
         {
             if (command.name)
                 _deferredNamed.erase(*command.name);
+            if (!instance && instance.error().stage == Stage::Pending)
+            {
+                _current = instance;
+                if (command.name)
+                    _named.insert_or_assign(*command.name, instance);
+            }
             if (!instance)
             {
                 if (_deferred)
@@ -1406,7 +1480,7 @@ namespace
                     if (command.name)
                         _deferredNamed[*command.name] = *_deferred;
                 }
-                return std::unexpected { describeFailure(instance.error()) };
+                return std::unexpected { instance.error() };
             }
             _current = *instance;
             if (command.name)
@@ -1433,7 +1507,8 @@ namespace
                 {
                     auto const module = instance.module(exportName);
                     if (!module || !*module)
-                        return std::unexpected { std::format("register: no module export '{}'", exportName) };
+                        return std::unexpected { harnessFailure(
+                            std::format("register: no module export '{}'", exportName)) };
                     definitions.push_back({ .name = exportName, .definition = **module });
                 }
                 else if (auto const* type = std::get_if<component::types::TypeExtern>(&entry.type);
@@ -1442,8 +1517,8 @@ namespace
                 {
                     auto const resource = instance.resource(exportName);
                     if (!resource || !*resource)
-                        return std::unexpected { std::format("register: no resource export '{}'",
-                                                             exportName) };
+                        return std::unexpected { harnessFailure(
+                            std::format("register: no resource export '{}'", exportName)) };
                     definitions.push_back({ .name = exportName, .definition = **resource });
                 }
             }
@@ -1475,7 +1550,8 @@ namespace
                                          definition);
                 }
                 if (!defined)
-                    return std::unexpected { std::format("register: {}", defined.error().message()) };
+                    return std::unexpected { harnessFailure(
+                        std::format("register: {}", defined.error().message())) };
             }
             _linker = std::move(linker);
             return {};
@@ -1489,11 +1565,7 @@ namespace
             if (!name && _currentDeferred)
                 return std::unexpected { defer(*_currentDeferred) };
             if (!name)
-            {
-                if (!_current)
-                    return std::unexpected { harnessFailure("no current module") };
-                return *_current;
-            }
+                return _current;
             auto const found = _named.find(*name);
             if (found == _named.end())
                 return std::unexpected { harnessFailure(std::format("no module named {}", *name)) };
@@ -1524,12 +1596,18 @@ namespace
             {
                 // What imports from a deferred module is deferred too.
                 _deferredRegistered[command.text] = *_deferred;
-                return std::unexpected { std::format("register: {}", instance.error().message) };
+                return std::unexpected { harnessFailure(
+                    std::format("register: {}", instance.error().message)) };
             }
+            if (!instance && instance.error().stage == Stage::Pending)
+                _registered.insert_or_assign(command.text, instance); // its importers are pending too
             if (!instance)
-                return std::unexpected { std::format("register: {}", instance.error().message) };
+                return std::unexpected { instance.error().stage == Stage::Pending
+                                             ? instance.error()
+                                             : harnessFailure(
+                                                   std::format("register: {}", instance.error().message)) };
             _deferredRegistered.erase(command.text);
-            _registered[command.text] = *instance;
+            _registered.insert_or_assign(command.text, *instance);
             return {};
         }
 
@@ -1571,7 +1649,7 @@ namespace
             auto const& type = _store.functionType(target->address);
             auto results = std::vector<Value> {};
             for (auto const& resultType: type.results)
-                results.push_back(runtime::defaultValue(resultType));
+                results.push_back(runtime::defaultValue(resultType, runtime::StoreKinds { &_store }));
             auto const invoked =
                 runtime::invokeChecked(_store, *_executor, target->address, action.args, results);
             if (invoked.entry == runtime::Entry::Refused)
@@ -1636,17 +1714,17 @@ namespace
         {
             auto const target = instanceNamed(command.action.module);
             if (!target)
-                return std::unexpected { target.error().message };
+                return std::unexpected { target.error() };
             if (auto const* run = std::get_if<std::shared_ptr<ComponentRun>>(&*target))
                 return assertComponentReturn(command, **run);
             if (command.expected.size() != command.expectedCount)
-                return std::unexpected { std::format("'{}': a component value expected of a core function",
-                                                     command.action.field) };
+                return std::unexpected { harnessFailure(std::format(
+                    "'{}': a component value expected of a core function", command.action.field)) };
             auto const results = perform(command.action);
             if (!results)
-                return std::unexpected { describeFailure(results.error()) };
+                return std::unexpected { results.error() };
             return checkResults(command.expected, *results).transform_error([&](std::string const& mismatch) {
-                return std::format("'{}': {}", command.action.field, mismatch);
+                return harnessFailure(std::format("'{}': {}", command.action.field, mismatch));
             });
         }
 
@@ -1656,15 +1734,15 @@ namespace
         {
             auto const& field = command.action.field;
             if (command.componentExpected.size() != command.expectedCount)
-                return std::unexpected { std::format("'{}': a core pattern expected of a component function",
-                                                     field) };
+                return std::unexpected { harnessFailure(
+                    std::format("'{}': a core pattern expected of a component function", field)) };
             auto const results = performComponent(command, run);
             if (!results)
-                return std::unexpected { describeFailure(results.error()) };
+                return std::unexpected { results.error() };
             auto const* type = results->function.type();
             auto const* arena = results->function.types();
             if (type == nullptr || arena == nullptr)
-                return std::unexpected { std::string { "the component store is gone" } };
+                return std::unexpected { harnessFailure("the component store is gone") };
             auto resultTypes = std::vector<component::types::TypeId> {};
             if (type->result)
                 resultTypes.push_back(*type->result);
@@ -1674,15 +1752,16 @@ namespace
                                                     std::make_shared<component::canonical::LiveBytesBudget>(
                                                         _componentConfig.limits.maxLiveValueBytes));
             if (!expected)
-                return std::unexpected { std::format("'{}': {}", field, expected.error().message) };
+                return std::unexpected { harnessFailure(
+                    std::format("'{}': {}", field, expected.error().message)) };
             auto const& actual = results->values;
             for (auto const index: std::views::iota(std::size_t { 0 }, actual.rootCount()))
                 if (!component::canonical::equal(expected->root(index), actual.root(index)))
-                    return std::unexpected { std::format(
-                        "'{}': expected {}, got {}",
-                        field,
-                        component::canonical::toText(*arena, expected->root(index)),
-                        component::canonical::toText(*arena, actual.root(index))) };
+                    return std::unexpected { harnessFailure(
+                        std::format("'{}': expected {}, got {}",
+                                    field,
+                                    component::canonical::toText(*arena, expected->root(index)),
+                                    component::canonical::toText(*arena, actual.root(index)))) };
             return {};
         }
 
@@ -1694,13 +1773,17 @@ namespace
             auto const found = _named.find(name);
             if (found == _named.end())
                 return std::unexpected { std::format("no module named {} to share", name) };
+            if (!found->second)
+                return std::unexpected { std::format(
+                    "module {} cannot be shared: {}", name, describeFailure(found->second.error())) };
+            auto const& target = *found->second;
             // A module shared with this agent is shared on as it is.
-            if (auto const* shared = std::get_if<std::shared_ptr<SharedInstance const>>(&found->second))
+            if (auto const* shared = std::get_if<std::shared_ptr<SharedInstance const>>(&target))
                 return *shared;
             // A component lives in a store of its own, which no thread reaches.
-            if (!std::holds_alternative<uint32_t>(found->second))
+            if (!std::holds_alternative<uint32_t>(target))
                 return std::unexpected { std::format("module {} is not sharable", name) };
-            auto const& exports = _store.moduleInstance(std::get<uint32_t>(found->second)).exports;
+            auto const& exports = _store.moduleInstance(std::get<uint32_t>(target)).exports;
             auto const sharable = [&](auto const& entry) {
                 auto const& [exportName, value] = entry;
                 return value.kind == ExternKind::Memory
@@ -1734,9 +1817,9 @@ namespace
                     return std::unexpected { shared.error() };
                 // Only a core module's definition is shared: a component's is of this agent's engine.
                 auto const definition = _definitions.find(name);
-                auto const* const module = definition == _definitions.end()
+                auto const* const module = definition == _definitions.end() || !definition->second
                                                ? nullptr
-                                               : std::get_if<CoreDefinition>(&definition->second);
+                                               : std::get_if<CoreDefinition>(&*definition->second);
                 shares.push_back(
                     Share { .name = name,
                             .instance = std::move(*shared),
@@ -1806,7 +1889,7 @@ namespace
 
         /// Starts the thread of the Thread command at @p ordinal: an agent of its own, sharing the modules it
         /// names, running its commands on a std::thread.
-        [[nodiscard]] Outcome startThread(std::size_t ordinal)
+        [[nodiscard]] ThreadOutcome startThread(std::size_t ordinal)
         {
             auto const shares = sharesOf(ordinal);
             if (!shares)
@@ -1892,9 +1975,9 @@ namespace
         /// @return Nothing when it ended by the deadline, else why not: the deadline passed, this agent was
         ///         interrupted, or the harness threw on the thread (an exception that ended it). A thread
         ///         joined already passes.
-        [[nodiscard]] Outcome join(ThreadRun& run,
-                                   std::chrono::steady_clock::time_point deadline,
-                                   std::span<ThreadRun> stragglers)
+        [[nodiscard]] ThreadOutcome join(ThreadRun& run,
+                                         std::chrono::steady_clock::time_point deadline,
+                                         std::span<ThreadRun> stragglers)
         {
             // Joined already: its agent is gone.
             if (!run.agent)
@@ -1946,7 +2029,7 @@ namespace
         }
 
         /// What a Wait or a join reports of a thread that was interrupted, or nothing.
-        [[nodiscard]] Outcome interruptionOutcome(Interruption interruption) const
+        [[nodiscard]] ThreadOutcome interruptionOutcome(Interruption interruption) const
         {
             switch (interruption)
             {
@@ -2015,11 +2098,33 @@ namespace
         {
             auto const found = command.name ? threadNamed(*command.name) : _latestThread;
             if (!found)
-                return std::unexpected { command.name ? std::format("no thread named {}", *command.name)
-                                                      : std::string { "no thread to wait for" } };
+                return std::unexpected { harnessFailure(command.name
+                                                            ? std::format("no thread named {}", *command.name)
+                                                            : std::string { "no thread to wait for" }) };
             return join(_threads[*found],
                         std::chrono::steady_clock::now() + _context.options.waitDeadline,
-                        std::span { &_threads[*found], 1 });
+                        std::span { &_threads[*found], 1 })
+                .transform_error([](std::string const& why) { return harnessFailure(why); });
+        }
+
+        /// Why a command whose module is pending (a GC module) skips on the run's engine: the compiled
+        /// engine's compiler does not compile GC (compiler::CompilerFeatureTable), which P20b gives it.
+        /// @return The skip reason, or nothing on an engine that runs GC modules once P20a's tasks have.
+        [[nodiscard]] std::optional<std::string> garbageCollectionDeferral() const
+        {
+            if (_context.options.engine.row->engine != runtime::ExecutionEngine::Compiled
+                || compiler::compiledFeatures().has(Feature::GarbageCollection))
+                return std::nullopt;
+            return deferralReason(Feature::GarbageCollection);
+        }
+
+        /// Why a module of @p feature skips on the compiled engine: `compiler: <feature> deferred to <plan>`,
+        /// the plan being its compiler::CompilerFeatureTable row's.
+        [[nodiscard]] static std::string deferralReason(Feature feature)
+        {
+            return std::format("compiler: {} deferred to {}",
+                               featureRow(feature).name,
+                               compiler::CompilerFeatureTable[std::to_underlying(feature)].plan);
         }
 
         /// Records that the command in progress is on a module the compiler defers, for @p reason.
@@ -2076,10 +2181,12 @@ namespace
         /// The named component instances' definitions, by name without its `$`: what the linker holds
         /// beside the spectest's (nameComponent()).
         std::map<std::string, std::vector<NamedDefinition>> _namedComponents;
-        std::optional<Target> _current;
-        std::map<std::string, Target, std::less<>> _named;
-        std::map<std::string, CoreInstance, std::less<>> _registered;
-        std::map<std::string, Definition, std::less<>> _definitions;
+        /// The current instance, or why there is none: a pending one is the pending refusal, so that the
+        /// commands using it are pending too; so with the named instances, registrations and definitions.
+        std::expected<Target, Failure> _current = noCurrentModule();
+        std::map<std::string, std::expected<Target, Failure>, std::less<>> _named;
+        std::map<std::string, std::expected<CoreInstance, Failure>, std::less<>> _registered;
+        std::map<std::string, std::expected<Definition, Failure>, std::less<>> _definitions;
         /// The end of the commands it runs: where a batch of Thread commands ends at last.
         std::size_t _end = 0;
         /// The threads it started, in order; a thread named again shadows the earlier one for a Wait.

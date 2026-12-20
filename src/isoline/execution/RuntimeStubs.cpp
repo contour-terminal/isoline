@@ -40,6 +40,7 @@
 #include <isoline/runtime/SharedBulk.hpp>
 #include <isoline/runtime/SharedLinearMemory.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/ValueWords.hpp>
 #include <isoline/runtime/Waiting.hpp>
 
 namespace isoline::execution
@@ -728,6 +729,21 @@ namespace
     /// (unwind()): Resume where a compiled frame of the invocation catches it, ExecutionState::resume saying
     /// where; else its Abrupt pending, Thrown where none catches it, as the trap exit takes it out of the
     /// invocation. Both targets' code takes Resume to its function's resume sequence (P5b Tasks 14 and 15).
+    /// The payload a throw of a tag of @p params left in @p state's host scratch, decoded.
+    /// @param state The execution state.
+    /// @param params The tag's params.
+    /// @return The values.
+    [[nodiscard]] std::vector<runtime::Value> thrownPayload(ExecutionState const& state,
+                                                            std::span<binary::ValueType const> params)
+    {
+        auto payload = std::vector<runtime::Value> {};
+        payload.reserve(params.size());
+        auto const scratch = std::span { state.hostScratch, state.hostScratchCapacity };
+        for (auto const [index, parameter]: core::views::enumerate(params))
+            payload.push_back(runtime::decodeValue(scratch[static_cast<std::size_t>(index)], parameter));
+        return payload;
+    }
+
     [[nodiscard]] StubResult unwound(StubCall const& call,
                                      ExecutionState& state,
                                      runtime::ExnAddr exception) noexcept
@@ -1149,12 +1165,9 @@ StubResult throwException(ExecutionState* state, InstanceContext const* context,
     ISOLINE_INVARIANT(params.size() <= state->hostScratchCapacity);
     try
     {
-        auto payload = std::vector<runtime::Value> {};
-        payload.reserve(params.size());
-        auto const scratch = std::span { state->hostScratch, state->hostScratchCapacity };
-        for (auto const [index, parameter]: core::views::enumerate(params))
-            payload.push_back(runtime::decodeValue(scratch[static_cast<std::size_t>(index)], parameter));
-        auto const exception = store.addException(address, std::move(payload));
+        // The payload decoded in a frame of its own, which is gone before the arena may collect: this one
+        // stays under the collection, deep in the reserve (StackBounds.stubReserveCoversEveryStub).
+        auto const exception = store.addException(address, thrownPayload(*state, params));
         if (!exception)
             return call.pending(runtime::Abrupt { exception.error() });
         return unwound(call, *state, *exception);

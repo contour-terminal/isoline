@@ -382,7 +382,7 @@ namespace
                                   return entry.kind == binary::ExternKind::Func;
                               })
                               | std::views::transform([&](binary::Import const& entry) {
-                                    return compiler::hostScratchCellsOf(module.types[entry.typeIndex]);
+                                    return compiler::hostScratchCellsOf(module.funcType(entry.typeIndex));
                                 });
         if (!std::ranges::equal(code.hostScratchValues, derivedScratch))
             return std::unexpected { PayloadError::ValueMismatch };
@@ -497,7 +497,7 @@ namespace
             auto& entry = byType[typeIndex];
             if (!entry)
             {
-                if ((offset != 0) != target->hasTypedEntry(module.types[typeIndex]))
+                if ((offset != 0) != target->hasTypedEntry(module.funcType(typeIndex)))
                     return std::unexpected { PayloadError::ValueMismatch };
                 if (offset != 0)
                 {
@@ -889,7 +889,7 @@ namespace
         {
             auto& area = areas[typeIndex];
             if (!area)
-                area = target.entryAdapterAreaBytes(module.types[typeIndex]);
+                area = target.entryAdapterAreaBytes(module.funcType(typeIndex));
             if (code.adapterAreaBytes[static_cast<std::size_t>(function)] != *area)
                 return Mismatch;
         }
