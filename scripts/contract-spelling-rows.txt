@@ -38,6 +38,8 @@ cache/KeyCustody.cpp | loadOrCreateKey | 1 | allocates (std::bad_alloc reaches t
 component/api/Component.cpp | loadCoreModules | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/api/ComponentStore.cpp | exportedFunctionType | 2 | a throwing interface
 component/api/ComponentStore.cpp | callError | 1 | a throwing interface
+component/api/ComponentStore.cpp | ComponentStore::newObject | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/api/ComponentStore.cpp | ComponentStore::release | 1 | a throwing interface
 component/binary/Decoder.cpp | fromCore | 1 | a throwing interface
 component/binary/Decoder.cpp | ComponentDecoder::nextSection | 1 | a throwing interface
 component/binary/Decoder.cpp | ComponentDecoder::definedType | 1 | a throwing interface

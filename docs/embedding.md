@@ -1583,6 +1583,23 @@ copy ends now (D9), `CANCELLED` with what was written by then, or `DROPPED` when
 shape of D11: one `Progress`, not the plan's pair). A `Pending` answer to `Finish::Yes` cancels the copy at once with
 the progress already written (not 0), and a later wake asks nothing more for that copy.
 
+### Host objects and per-store state
+
+A host resource can stand for a C++ object the store keeps on the guest's behalf (`api/HostObjects.hpp`). Make
+its type with `HostResourceType::objectBacked(name)`; `ComponentStore::newObject(type, std::unique_ptr<IHostObject>)`
+keeps the object and gives the host an own of it, which a host function returns to the guest. While an own lives,
+`ComponentStore::object(type, rep)` finds the object (null for another store's, a dropped one, or a type that is
+not object-backed); the last own's drop destroys it, as the store's end does. An own parameter the guest moves to
+the host (`consume-body(this)`) is taken with `ComponentStore::release(type, rep)`: the store holds it no more and
+the host owns the object. An object needing what outlives its handle (a file a stream still reads) holds a share of
+it, never the reverse. One type serves any number of stores, on any threads: each store sees only its own objects.
+
+What an embedder keeps per store (WASI's per-store context) is an `IEmbedderState` handed to the
+`ComponentStore` constructor; host functions reach it through `ComponentStore::embedderState()`, and the store
+destroys it last. Generated bindings (`isoline-wit-generator`) reach both through `typed::HostCall`
+(`api/Bindings.hpp`): `state<T>()`, `adopt()`, `object()` and `release()`, in the typed `Own<R>` and `Borrow<R>`
+handles.
+
 ### Component limits
 
 Every cap a component, its store and its calls are held to, with its default:
