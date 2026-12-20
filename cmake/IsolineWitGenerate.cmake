@@ -50,6 +50,12 @@ function(isoline_wit_generate)
         COMMENT "Generating the C++ bindings of ${arg_WORLD}"
         VERBATIM)
     target_sources(${arg_TARGET} PRIVATE "${directory}/${single}")
+    # MSVC's object format holds 2^16 sections unless told otherwise, and a world's joined bindings instantiate
+    # more (src/isoline/wasi/CMakeLists.txt compiles Isoline's own bindings the same way).
+    if(MSVC OR CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+        set_source_files_properties("${directory}/${single}" TARGET_DIRECTORY ${arg_TARGET}
+                                    PROPERTIES COMPILE_OPTIONS "/bigobj")
+    endif()
     target_include_directories(${arg_TARGET} PRIVATE "${arg_OUTPUT}")
     target_link_libraries(${arg_TARGET} PRIVATE isoline::component isoline::component_async_task)
 endfunction()

@@ -40,6 +40,10 @@ if(NOT ISOLINE_FUZZING)
     target_link_libraries(isoline_wit_binding_batch_test PRIVATE isoline::component isoline::component_async_task
                           Catch2::Catch2WithMain)
     isoline_apply_target_policy(isoline_wit_binding_batch_test TEST)
+    # MSVC's object format holds 2^16 sections unless told otherwise; 200 worlds' bindings instantiate more.
+    if(MSVC OR CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+        target_compile_options(isoline_wit_binding_batch_test PRIVATE /bigobj)
+    endif()
     add_test(NAME Generator.generatedCodeAlwaysCompiles COMMAND isoline_wit_binding_batch_test)
     set_tests_properties(Generator.generatedCodeAlwaysCompiles PROPERTIES LABELS unit TIMEOUT 60)
 endif()
