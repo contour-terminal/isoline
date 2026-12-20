@@ -520,22 +520,33 @@ namespace
 
     /// array.new_data: an array of the popped length, its elements read from data segment b at the popped
     /// offset; the range must lie within the segment.
-    [[nodiscard]] Flow arrayNewData(Execution& execution, Instruction const& instruction)
+    [[nodiscard]] std::expected<Ref, Trap> newDataArrayOf(Execution& execution,
+                                                          Instruction const& instruction,
+                                                          ArrayNewDataOperands const& operands)
     {
+        auto const [offset, length] = operands;
         auto const type = execution.typeOf(instruction.a);
-        auto const length = execution.popI32();
-        auto const offset = execution.popI32();
         auto const data = dataOf(execution, instruction.b);
         auto const size = bytesOf(elementKindOf(execution, type));
         if (!runtime::fits(offset, uint64_t { length } * size, data.size()))
-            return trapWith(TrapCode::OutOfBoundsMemoryAccess);
+            return std::unexpected { Trap { TrapCode::OutOfBoundsMemoryAccess } };
         auto const made = allocateDefault(execution, type, length);
         if (!made)
             return std::unexpected { made.error() };
-        if (auto const copied =
-                copyData(execution, *made, type, 0, dataOf(execution, instruction.b), offset, length);
-            !copied)
+        // A granule's poll collects nothing (runtime::Store::poll()): the array stays where it was made.
+        if (auto const copied = copyData(execution, *made, type, 0, data, offset, length); !copied)
             return std::unexpected { copied.error() };
+        return *made;
+    }
+
+    [[nodiscard]] Flow arrayNewData(Execution& execution, Instruction const& instruction)
+    {
+        auto const length = execution.popI32();
+        auto const offset = execution.popI32();
+        auto const made = newDataArrayOf(
+            execution, instruction, ArrayNewDataOperands { .offset = offset, .length = length });
+        if (!made)
+            return std::unexpected { made.error() };
         execution.push(*made);
         return AggregateFlow::Next;
     }
@@ -905,6 +916,20 @@ std::expected<void, Trap> copyArray(runtime::Store& store,
     auto execution =
         Execution { AggregateMachine { .store = store, .instance = instance, .operands = none } };
     return copyArrayOf(execution, instruction, operands);
+}
+
+std::expected<Ref, Trap> newDataArray(runtime::Store& store,
+                                      runtime::ModuleInstance const& instance,
+                                      Instruction const& instruction,
+                                      ArrayNewDataOperands const& operands)
+{
+    Require(instruction.opcode == binary::Opcode::ArrayNewData);
+    // array.new_data's operands are numbers, so no operand stack, a root source, is needed: its allocation
+    // has nothing of the instruction's to keep, and an empty one never allocates.
+    auto none = std::vector<Value> {};
+    auto execution =
+        Execution { AggregateMachine { .store = store, .instance = instance, .operands = none } };
+    return newDataArrayOf(execution, instruction, operands);
 }
 
 } // namespace isoline::reference

@@ -575,6 +575,7 @@ reference/Aggregates.cpp | Execution::peekRef | 1 | a throwing interface
 reference/Aggregates.cpp | Execution::take | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 reference/Aggregates.cpp | executeAggregate | 1 | calls a function that may throw
 reference/Aggregates.cpp | copyArray | 1 | calls a function that may throw
+reference/Aggregates.cpp | newDataArray | 1 | calls a function that may throw
 reference/Numerics.cpp | operand | 1 | a throwing interface
 reference/Numerics.cpp | rowOf | 1 | a throwing interface
 reference/ReferenceInterpreter.cpp | Machine::run | 3 | allocates (std::bad_alloc reaches the P17 boundary)

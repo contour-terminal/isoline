@@ -1286,11 +1286,65 @@ namespace
     }
 } // namespace
 
+namespace
+{
+    /// The i32 a host scratch cell holds: the low half of its first word (runtime::encodeWords()), read
+    /// without decodeValue()'s Value, as a stub that knows its operands' types reads them.
+    /// @param cell The cell.
+    /// @return The i32's bits.
+    [[nodiscard]] uint32_t scratchI32(runtime::RawValue const& cell) noexcept
+    {
+        return static_cast<uint32_t>(cell.words[0]);
+    }
+
+    /// The reference a host scratch cell holds (runtime::referenceOfWords()), in the form every engine stores
+    /// it (checked, as decodeValue() checks it).
+    /// @param cell The cell.
+    /// @return The reference.
+    [[nodiscard]] runtime::Ref scratchRef(runtime::RawValue const& cell) noexcept
+    {
+        auto const reference = runtime::referenceOfWords(cell.words[0], cell.words[1]);
+        ISOLINE_PRECONDITION(runtime::isStoredForm(reference));
+        return reference;
+    }
+
+    /// array.new_data of immediates @p a and @p b on its two operands in the host scratch, as
+    /// executeAggregateStub() would execute it, without its operand stack: its operands are numbers, so its
+    /// allocation roots nothing of them (reference::newDataArray()).
+    /// @return The new array's Ref word; or its trap pending.
+    [[nodiscard]] StubResult newDataArrayStub(StubCall const& call,
+                                              ExecutionState const& state,
+                                              InstanceContext const& context,
+                                              uint64_t a,
+                                              uint64_t b) noexcept
+    {
+        auto const scratch = std::span { state.hostScratch, state.hostScratchCapacity };
+        // The executor covered array.new_data's operands (compiler::aggregateScratchCellsOf()).
+        ISOLINE_INVARIANT(scratch.size() >= 2);
+        auto const word = [&](std::size_t cell) {
+            return scratchI32(scratch[cell]);
+        };
+        auto const made =
+            reference::newDataArray(call.store(),
+                                    call.instance(context),
+                                    binary::Instruction { .opcode = binary::Opcode::ArrayNewData,
+                                                          .a = static_cast<uint32_t>(a),
+                                                          .b = static_cast<uint32_t>(b) },
+                                    reference::ArrayNewDataOperands { .offset = word(0), .length = word(1) });
+        if (!made)
+            return call.pending(runtime::Abrupt { made.error() });
+        return StubCall::done(encodeReferenceWord(*made));
+    }
+} // namespace
+
 StubResult allocateObject(
     ExecutionState* state, InstanceContext const* context, uint64_t opcode, uint64_t a, uint64_t b) noexcept
 {
     auto const exit = SpentExitFrame { *state };
     auto const call = StubCall { *state, RuntimeStub::AllocateObject };
+    // array.new_data, whose operands are numbers, without the operand stack and its root source.
+    if (static_cast<binary::Opcode>(opcode) == binary::Opcode::ArrayNewData)
+        return newDataArrayStub(call, *state, *context, a, b);
     return executeAggregateStub(call, *state, *context, opcode, a, b);
 }
 
@@ -1306,16 +1360,14 @@ namespace
                                            uint64_t a,
                                            uint64_t b) noexcept
     {
-        auto const reference = binary::ValueType { .kind = binary::ValueKind::Ref,
-                                                   .heap = { .kind = binary::AbstractHeapType::Any } };
         auto const scratch = std::span { state.hostScratch, state.hostScratchCapacity };
         // The executor covered array.copy's operands (compiler::aggregateScratchCellsOf()).
         ISOLINE_INVARIANT(scratch.size() >= 5);
         auto const word = [&](std::size_t cell) {
-            return std::get<runtime::I32>(runtime::decodeValue(scratch[cell], binary::I32)).bits;
+            return scratchI32(scratch[cell]);
         };
         auto const ref = [&](std::size_t cell) {
-            return std::get<runtime::Ref>(runtime::decodeValue(scratch[cell], reference));
+            return scratchRef(scratch[cell]);
         };
         auto const copied = reference::copyArray(call.store(),
                                                  call.instance(context),

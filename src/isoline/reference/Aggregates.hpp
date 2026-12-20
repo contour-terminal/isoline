@@ -82,4 +82,28 @@ struct ArrayCopyOperands
                                                            binary::Instruction const& instruction,
                                                            ArrayCopyOperands const& operands);
 
+/// array.new_data's operands, in the order its rule pops them last to first (P20b): what a caller holding
+/// them apart from an operand stack passes newDataArray().
+struct ArrayNewDataOperands
+{
+    uint32_t offset = 0; ///< The segment's first byte read.
+    uint32_t length = 0; ///< The new array's elements.
+};
+
+/// Executes array.new_data @p instruction (its a the array's type, its b the data segment) on @p operands, as
+/// executeAggregate() executes it from an operand stack. Its operands hold no reference, so it needs no root
+/// source.
+///
+/// Precondition (checked): @p instruction is an array.new_data.
+/// @param store The store holding the heap.
+/// @param instance The instance whose code executes.
+/// @param instruction The instruction.
+/// @param operands Its operands.
+/// @return The new array; or its trap: a segment range out of bounds, an allocation the heap has no room for
+///         (AllocationLimitExceeded), or a granule poll's.
+[[nodiscard]] std::expected<runtime::Ref, runtime::Trap> newDataArray(runtime::Store& store,
+                                                                      runtime::ModuleInstance const& instance,
+                                                                      binary::Instruction const& instruction,
+                                                                      ArrayNewDataOperands const& operands);
+
 } // namespace isoline::reference
