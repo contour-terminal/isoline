@@ -634,6 +634,9 @@ namespace
                               Operation operation,
                               uint32_t operands,
                               std::span<uint64_t const> immediates);
+        /// initializeInline() of a struct of the type @p type, @p values its fields' (none for
+        /// struct.new_default): its fields from the last down, then its TypeId.
+        void initializeStructInline(ValueId reserved, uint32_t type, std::span<ValueId const> values);
         /// Stores @p value into each of the @p length elements of the array @p reserved (@p element their
         /// access), which reserveArray placed and whose header is written: a loop without a poll, as the
         /// reference interpreter polls no granule within one (D5).
@@ -3510,11 +3513,15 @@ namespace
                        std::array { base, reserved, value },
                        std::array { offset, uint64_t { sizeof(uint32_t) } });
         };
+        auto const values = top(operands);
+        if (operation != Operation::AllocateArray)
+        {
+            initializeStructInline(reserved, type, values);
+            return;
+        }
         word(garbagecollection::ObjectTypeIdOffset,
              emitValue(Operation::TypeId, Type::I32, {}, std::array { uint64_t { type } }));
-        auto const values = top(operands);
-        if (operation == Operation::AllocateArray
-            && immediates[1] != immediateOf(intermediate::ArraySource::Fixed))
+        if (immediates[1] != immediateOf(intermediate::ArraySource::Fixed))
         {
             // array.new (value, length) and array.new_default (length): the window is zero, so a default
             // element needs no store unless it is a reference, whose null is its bottom's word (D2).
@@ -3536,31 +3543,37 @@ namespace
             }
             return;
         }
-        if (operation == Operation::AllocateArray)
+        word(garbagecollection::ArrayLengthOffset, constant(Type::I32, operands));
+        auto const& element = std::get<binary::ArrayType>(_module.types[type].composite).element;
+        for (auto const [index, value]: core::views::enumerate(values))
         {
-            word(garbagecollection::ArrayLengthOffset, constant(Type::I32, operands));
-            auto const& element = std::get<binary::ArrayType>(_module.types[type].composite).element;
-            for (auto const [index, value]: core::views::enumerate(values))
-            {
-                auto const access =
-                    fieldAccessOf(element.storage,
-                                  garbagecollection::ArrayHeaderBytes
-                                      + (static_cast<uint64_t>(index)
-                                         * garbagecollection::storageRowOf(
-                                               garbagecollection::storageKindOf(element.storage))
-                                               .bytes));
-                storeField(base, reserved, value, access);
-            }
-            return;
+            auto const access = fieldAccessOf(
+                element.storage,
+                garbagecollection::ArrayHeaderBytes
+                    + (static_cast<uint64_t>(index)
+                       * garbagecollection::storageRowOf(garbagecollection::storageKindOf(element.storage))
+                             .bytes));
+            storeField(base, reserved, value, access);
         }
+    }
+
+    void Translation::initializeStructInline(ValueId reserved, uint32_t type, std::span<ValueId const> values)
+    {
+        auto const base = heapBase();
         auto const& fields = std::get<binary::StructType>(_module.types[type].composite).fields;
         auto offsets = garbagecollection::FieldOffsets {};
-        for (auto const [index, field]: core::views::enumerate(fields))
+        auto accesses = std::vector<FieldAccess> {};
+        accesses.reserve(fields.size());
+        for (auto const& field: fields)
+            accesses.push_back(
+                fieldAccessOf(field.storage, offsets.next(garbagecollection::storageKindOf(field.storage))));
+        // From the last field down, and the header last: the first store's bound check reaches the object's
+        // end, so that a selector's per-object check (extendObjectReach()) adds none for the later ones.
+        for (auto const index: std::views::iota(std::size_t { 0 }, accesses.size()) | std::views::reverse)
         {
-            auto const offset = offsets.next(garbagecollection::storageKindOf(field.storage));
-            auto const access = fieldAccessOf(field.storage, offset);
+            auto const& access = accesses[index];
             if (!values.empty())
-                storeField(base, reserved, values[static_cast<std::size_t>(index)], access);
+                storeField(base, reserved, values[index], access);
             else if (access.reference == FieldReference::Yes)
             {
                 // struct.new_default: a numeric default is the window's zero, a null its bottom's word (D2).
@@ -3573,6 +3586,12 @@ namespace
                            access);
             }
         }
+        emitEffect(
+            Operation::StoreField,
+            std::array { base,
+                         reserved,
+                         emitValue(Operation::TypeId, Type::I32, {}, std::array { uint64_t { type } }) },
+            std::array { uint64_t { garbagecollection::ObjectTypeIdOffset }, uint64_t { sizeof(uint32_t) } });
     }
 
     Translation::Outcome Translation::allocate(Operation operation,

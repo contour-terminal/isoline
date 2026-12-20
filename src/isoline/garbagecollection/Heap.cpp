@@ -44,17 +44,6 @@ uint64_t Heap::halfLimit() const noexcept
     return (_maxBytes / 2) & ~uint64_t { ObjectAlignment - 1 };
 }
 
-std::optional<HeapOffset> Heap::tryBump(uint64_t bytes) noexcept
-{
-    ISOLINE_PRECONDITION(bytes >= ObjectHeaderBytes && bytes % ObjectAlignment == 0);
-    if (bytes > bound() - _used)
-        return std::nullopt;
-    // _used + bytes is at most bound(), itself at most HalfCapacityBytes: the offset stays in its half.
-    auto const offset = activeHalfStart() + static_cast<HeapOffset>(_used);
-    _used += bytes;
-    return offset;
-}
-
 void Heap::adoptBump(HeapOffset bump) noexcept
 {
     ISOLINE_PRECONDITION(_phase == HeapPhase::Allocating && bump % ObjectAlignment == 0
@@ -132,15 +121,6 @@ std::span<std::byte> Heap::fromSpace() noexcept
 {
     ISOLINE_PRECONDITION(_phase == HeapPhase::Collecting);
     return _regions[std::to_underlying(otherHalf(_active))];
-}
-
-std::byte* Heap::locate(HeapOffset offset) const noexcept
-{
-    auto const half = (offset & HalfBit) == 0 ? HeapHalf::A : HeapHalf::B;
-    auto const& region = _regions[std::to_underlying(half)];
-    auto const start = HeapHalfTable[std::to_underlying(half)].start;
-    ISOLINE_INVARIANT(offset >= start && offset - start < region.size());
-    return region.data() + (offset - start);
 }
 
 } // namespace isoline::garbagecollection

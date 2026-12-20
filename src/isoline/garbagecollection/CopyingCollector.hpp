@@ -112,6 +112,16 @@ class CopyingCollector final: public ICollector
     /// Copies and scans the object at the cursor from its next granule, counting each granule at @p pacer.
     [[nodiscard]] RootWalk scanObject(CollectionContext& context, Tracer& tracer, CollectionPacer& pacer);
 
+    /// scanObject() for an object of any size, granule by granule: an array, a struct past one granule, or
+    /// one whose scan a poll stopped.
+    /// @param layout The object's layout.
+    /// @param bytes The object's size (objectBytes()).
+    [[nodiscard]] RootWalk scanGranules(CollectionContext& context,
+                                        Tracer& tracer,
+                                        CollectionPacer& pacer,
+                                        ObjectLayout const& layout,
+                                        uint64_t bytes);
+
     /// Ends the collection: from-space given back (poisoned first, if so made), the unreached exceptions
     /// reclaimed, and the heap grown if the survivors crowd it.
     void finish(CollectionContext& context);

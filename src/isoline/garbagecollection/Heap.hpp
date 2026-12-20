@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <core/Assert.hpp>
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -112,7 +114,16 @@ class Heap
     ///              array's size is truncated on its way here.
     /// @return Its offset; or nothing when the active region has no room for it, as when @p bytes exceeds a
     ///         half's capacity: the slow path then grows the heap or collects.
-    [[nodiscard]] std::optional<HeapOffset> tryBump(uint64_t bytes) noexcept;
+    [[nodiscard]] std::optional<HeapOffset> tryBump(uint64_t bytes) noexcept
+    {
+        Require(bytes >= ObjectHeaderBytes && bytes % ObjectAlignment == 0);
+        if (bytes > bound() - _used)
+            return std::nullopt;
+        // _used + bytes is at most bound(), itself at most HalfCapacityBytes: the offset stays in its half.
+        auto const offset = activeHalfStart() + static_cast<HeapOffset>(_used);
+        _used += bytes;
+        return offset;
+    }
 
     /// Takes the active half's bump pointer to @p bump: the objects generated code placed inline past it
     /// (runtime::GcHeapView), adopted as tryBump()'s would be.
@@ -230,8 +241,16 @@ class Heap
 
     IHeapMemory* _memory;
     uint64_t _maxBytes;
-    /// The byte of @p offset, at(): the regions' bytes are the heap's whatever its constness.
-    [[nodiscard]] std::byte* locate(HeapOffset offset) const noexcept;
+    /// The byte of @p offset, at(): the regions' bytes are the heap's whatever its constness. Inline, as a
+    /// collection locates every object it copies and every field it scans.
+    [[nodiscard]] std::byte* locate(HeapOffset offset) const noexcept
+    {
+        auto const half = (offset & HalfBit) == 0 ? HeapHalf::A : HeapHalf::B;
+        auto const& region = _regions[std::to_underlying(half)];
+        auto const start = HeapHalfTable[std::to_underlying(half)].start;
+        Require(offset >= start && offset - start < region.size());
+        return region.data() + (offset - start);
+    }
 
     std::array<std::span<std::byte>, 2> _regions {}; ///< Each half's region, by HeapHalf; empty when none.
     HeapHalf _active = HeapHalf::A;
