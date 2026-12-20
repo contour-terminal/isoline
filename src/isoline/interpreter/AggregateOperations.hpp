@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <core/Assert.hpp>
+
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -10,6 +12,7 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <type_traits>
 #include <utility>
 #include <variant>
 
@@ -28,6 +31,8 @@
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/ValueCheck.hpp>
+#include <isoline/runtime/ValueCheckTables.hpp>
+#include <isoline/runtime/ValueWords.hpp>
 
 // The bodies of the GC operations (OperationFamily::Aggregates, P20 Task 15), as the reference interpreter's
 // rules run them (reference/Aggregates.cpp), the oracle: the same traps in the same order, the same polls in
@@ -77,6 +82,25 @@ namespace aggregates
         std::memcpy(at, &bits, sizeof(bits));
     }
 
+    /// The reference in the two slots from @p slots, as loadReference() decodes it (runtime::decodeWords()),
+    /// inline: the GC operations read a reference on every access, and the general decoder builds a Value.
+    [[nodiscard]] inline runtime::Ref loadSlots(Slot const* slots) noexcept
+    {
+        auto const reference = runtime::referenceOfWords(slots[0], slots[1]);
+        Require(runtime::isStoredForm(reference));
+        return reference;
+    }
+
+    /// Stores @p reference into the two slots from @p slots, as storeReference() encodes it
+    /// (runtime::encodeWords()), inline: a null as its hierarchy's bottom.
+    inline void storeSlots(runtime::Ref const& reference, Slot* slots) noexcept
+    {
+        auto const stored =
+            reference.kind == runtime::RefKind::Null ? runtime::nullReference(reference.heap) : reference;
+        slots[0] = runtime::referenceTagWord(stored);
+        slots[1] = stored.address;
+    }
+
     /// Reads the field or element at @p at, stored as @p kind (D3), into the slots from @p slots, as
     /// runtime::readStored() reads it: a packed one extended to an i32 as @p Extend says, a reference from
     /// its one word.
@@ -106,7 +130,7 @@ namespace aggregates
             case StorageKind::V128: std::memcpy(slots, at, 2 * sizeof(Slot)); return;
             case StorageKind::Ref: break;
         }
-        storeReference(runtime::refOf(loadBits<uint64_t>(at)), std::span<Slot, 2> { slots, 2 });
+        storeSlots(runtime::refOf(loadBits<uint64_t>(at)), slots);
     }
 
     /// Writes the value in the slots from @p slots into the field or element at @p at, stored as @p kind
@@ -125,7 +149,7 @@ namespace aggregates
             case StorageKind::V128: std::memcpy(at, slots, 2 * sizeof(Slot)); return;
             case StorageKind::Ref: break;
         }
-        storeBits(at, runtime::wordOf(loadReference(std::span<Slot const, 2> { slots, 2 })));
+        storeBits(at, runtime::wordOf(loadSlots(slots)));
     }
 
     /// Writes the element of @p kind whose little-endian bytes are @p bytes at @p at, in host byte order:
@@ -272,10 +296,16 @@ namespace aggregates
                           runtime::GranuleOrder::Ascending,
                           GranulePolls::Always,
                           [&](uint64_t first, uint64_t items) noexcept {
-                              for (auto const index: std::views::iota(first, first + items))
-                                  storeLittleEndian(elementAt(object, kind, destination + index),
-                                                    kind,
-                                                    data.subspan(source + (index * size), size));
+                              // A little-endian host stores the segment's bytes as they are: one memcpy.
+                              if constexpr (std::endian::native == std::endian::little)
+                                  std::memcpy(elementAt(object, kind, destination + first),
+                                              data.data() + source + (first * size),
+                                              items * size);
+                              else
+                                  for (auto const index: std::views::iota(first, first + items))
+                                      storeLittleEndian(elementAt(object, kind, destination + index),
+                                                        kind,
+                                                        data.subspan(source + (index * size), size));
                           });
     }
 
@@ -294,6 +324,8 @@ namespace aggregates
         auto& context = *state.context;
         auto const items = elementsOf(state, segment);
         auto* const object = objectIn(context.heap, reference.address);
+        auto const told =
+            store == ElementStore::Assignment && context.barrier != garbagecollection::BarrierKind::None;
         return inGranules(state,
                           count,
                           bytesOf(StorageKind::Ref),
@@ -304,10 +336,35 @@ namespace aggregates
                               {
                                   auto* const at = elementAt(object, StorageKind::Ref, destination + index);
                                   storeBits(at, runtime::wordOf(items[source + index]));
-                                  if (store == ElementStore::Assignment)
+                                  if (told) [[unlikely]]
                                       barrier(context, reference, object, at);
                               }
                           });
+    }
+
+    /// Writes @p count copies of the element of storage kind @p kind in @p element's bytes (one element's,
+    /// stored as storeStored() stores it) from @p at on: the elements of one granule of array.new or
+    /// array.fill, filled at the element's width rather than through storeStored()'s switch per element.
+    inline void fillElements(std::byte* at,
+                             StorageKind kind,
+                             std::byte const* element,
+                             uint64_t count) noexcept
+    {
+        auto const fillAs = [at, element, count]<typename T>(std::type_identity<T>) noexcept {
+            auto const bits = loadBits<T>(element);
+            for (auto const index: std::views::iota(uint64_t { 0 }, count))
+                storeBits(at + (index * sizeof(T)), bits);
+        };
+        switch (bytesOf(kind))
+        {
+            case 1: std::memset(at, std::to_integer<int>(element[0]), count); return;
+            case 2: fillAs(std::type_identity<uint16_t> {}); return;
+            case 4: fillAs(std::type_identity<uint32_t> {}); return;
+            case 8: fillAs(std::type_identity<uint64_t> {}); return;
+            default: break;
+        }
+        for (auto const index: std::views::iota(uint64_t { 0 }, count))
+            std::memcpy(at + (index * bytesOf(kind)), element, bytesOf(kind));
     }
 
     /// Leaves with @p trap: what an operation's allocation or poll stopped it with.
@@ -319,7 +376,7 @@ namespace aggregates
     /// The reference in the two slots from @p slot.
     [[nodiscard]] inline runtime::Ref referenceAt(Slot const* fp, uint32_t slot) noexcept
     {
-        return loadReference(std::span<Slot const, 2> { fp + slot, 2 });
+        return loadSlots(fp + slot);
     }
     /// struct.new and struct.new_default: a struct of the type the immediate names, allocated first, then its
     /// fields written from their slots (struct.new), which the collection the allocation may run left where
@@ -347,7 +404,7 @@ namespace aggregates
                 slot += slotsOf(kind);
             }
         }
-        storeReference(*made, referenceSlots(fp, base));
+        storeSlots(*made, fp + base);
         return next<Id>(state);
     }
 
@@ -407,6 +464,10 @@ namespace aggregates
         else
         {
             // array.new_default's allocation wrote the defaults; its granules poll all the same (D5).
+            // array.new's value is encoded once, each granule then a fill at its width.
+            auto element = std::array<std::byte, 2 * sizeof(Slot)> {};
+            if constexpr (Id == OperationId::ArrayNew)
+                storeStored(element.data(), kind, fp + base);
             auto const filled =
                 inGranules(state,
                            length,
@@ -415,13 +476,12 @@ namespace aggregates
                            GranulePolls::WhenSeveral,
                            [&](uint64_t first, uint64_t count) noexcept {
                                if constexpr (Id == OperationId::ArrayNew)
-                                   for (auto const index: std::views::iota(first, first + count))
-                                       storeStored(elementAt(object, kind, index), kind, fp + base);
+                                   fillElements(elementAt(object, kind, first), kind, element.data(), count);
                            });
             if (!filled) [[unlikely]]
                 return leave(state, filled.error());
         }
-        storeReference(*made, referenceSlots(fp, base));
+        storeSlots(*made, fp + base);
         return next<Id>(state);
     }
 
@@ -450,7 +510,7 @@ namespace aggregates
             if (auto const copied = copyData(state, *made, kind, 0, dataOf(state, segment), offset, length);
                 !copied) [[unlikely]]
                 return leave(state, copied.error());
-            storeReference(*made, referenceSlots(fp, destination));
+            storeSlots(*made, fp + destination);
         }
         else
         {
@@ -463,7 +523,7 @@ namespace aggregates
                     copyElements(state, *made, 0, segment, offset, length, ElementStore::Initialization);
                 !copied) [[unlikely]]
                 return leave(state, copied.error());
-            storeReference(*made, referenceSlots(fp, destination));
+            storeSlots(*made, fp + destination);
         }
         return next<Id>(state); // uncovered(after-constexpr-else)
     }
@@ -524,20 +584,22 @@ namespace aggregates
             return trapFlow(runtime::TrapCode::ArrayOutOfBounds);
         auto const kind = storageKindOfWord(immediateOperand<Id, 0>(pc));
         auto& context = *state.context;
-        auto const filled = inGranules(state,
-                                       count,
-                                       bytesOf(kind),
-                                       runtime::GranuleOrder::Ascending,
-                                       GranulePolls::Always,
-                                       [&](uint64_t first, uint64_t items) noexcept {
-                                           for (auto const index: std::views::iota(first, first + items))
-                                           {
-                                               auto* const at = elementAt(object, kind, offset + index);
-                                               storeStored(at, kind, value);
-                                               if (kind == StorageKind::Ref)
-                                                   barrier(context, reference, object, at);
-                                           }
-                                       });
+        // The value as an element stores it, encoded once: each granule is then a fill at its width.
+        auto element = std::array<std::byte, 2 * sizeof(Slot)> {};
+        storeStored(element.data(), kind, value);
+        auto const told = kind == StorageKind::Ref && context.barrier != garbagecollection::BarrierKind::None;
+        auto const filled = inGranules(
+            state,
+            count,
+            bytesOf(kind),
+            runtime::GranuleOrder::Ascending,
+            GranulePolls::Always,
+            [&](uint64_t first, uint64_t items) noexcept {
+                fillElements(elementAt(object, kind, offset + first), kind, element.data(), items);
+                if (told) [[unlikely]]
+                    for (auto const index: std::views::iota(first, first + items))
+                        barrier(context, reference, object, elementAt(object, kind, offset + index));
+            });
         if (!filled) [[unlikely]]
             return leave(state, filled.error());
         return next<Id>(state);
@@ -545,7 +607,7 @@ namespace aggregates
 
     /// array.copy: the count of elements of the source array from its offset to the destination array from
     /// its offset, in granules, downwards when the destination lies above the source (runtime::copyOrder()),
-    /// element by element in the granules' direction; both ranges checked first.
+    /// each granule one memmove; both ranges checked first.
     template <OperationId Id>
     [[nodiscard]] ISOLINE_INTERPRETER_BODY Flow arrayCopyOperation(State& state) noexcept
     {
@@ -567,25 +629,31 @@ namespace aggregates
             return trapFlow(runtime::TrapCode::ArrayOutOfBounds);
         auto const kind = storageKindOfWord(immediateOperand<Id, 0>(state.pc));
         auto const order = runtime::copyOrder(sourceOffset, destinationOffset);
-        auto const copied =
-            inGranules(state,
-                       count,
-                       bytesOf(kind),
-                       order,
-                       GranulePolls::Always,
-                       [&](uint64_t first, uint64_t items) noexcept {
-                           auto const copyOne = [&](uint64_t index) noexcept {
-                               auto* const at = elementAt(to, kind, destinationOffset + index);
-                               std::memmove(at, elementAt(from, kind, sourceOffset + index), bytesOf(kind));
-                               if (kind == StorageKind::Ref)
-                                   barrier(context, destination, to, at);
-                           };
-                           auto const indices = std::views::iota(first, first + items);
-                           if (order == runtime::GranuleOrder::Ascending)
-                               std::ranges::for_each(indices, copyOne);
-                           else
-                               std::ranges::for_each(indices | std::views::reverse, copyOne);
-                       });
+        auto const told = kind == StorageKind::Ref && context.barrier != garbagecollection::BarrierKind::None;
+        auto const copied = inGranules(
+            state,
+            count,
+            bytesOf(kind),
+            order,
+            GranulePolls::Always,
+            [&](uint64_t first, uint64_t items) noexcept {
+                // The granule as one memmove, overlapping or not: what copying its elements one
+                // by one in the granules' direction leaves, as the reference copies them.
+                std::memmove(elementAt(to, kind, destinationOffset + first),
+                             elementAt(from, kind, sourceOffset + first),
+                             items * bytesOf(kind));
+                if (!told) [[likely]]
+                    return;
+                // The barrier is told of every reference stored, in the order they were.
+                auto const tell = [&](uint64_t index) noexcept {
+                    barrier(context, destination, to, elementAt(to, kind, destinationOffset + index));
+                };
+                auto const indices = std::views::iota(first, first + items);
+                if (order == runtime::GranuleOrder::Ascending)
+                    std::ranges::for_each(indices, tell);
+                else
+                    std::ranges::for_each(indices | std::views::reverse, tell);
+            });
         if (!copied) [[unlikely]]
             return leave(state, copied.error());
         return next<Id>(state);
@@ -638,11 +706,11 @@ namespace aggregates
         auto* const fp = state.fp;
         auto const* pc = state.pc;
         if constexpr (Id == OperationId::RefI31)
-            storeReference(
+            storeSlots(
                 runtime::Ref { .kind = runtime::RefKind::I31,
                                .heap = { .kind = binary::AbstractHeapType::Any },
                                .address = static_cast<uint32_t>(fp[slotOperand<1>(pc)]) & MaxI31Payload },
-                referenceSlots(fp, slotOperand<0>(pc)));
+                fp + slotOperand<0>(pc));
         else if constexpr (Id == OperationId::RefEq)
             fp[slotOperand<0>(pc)] = runtime::referencesEqual(referenceAt(fp, slotOperand<1>(pc)),
                                                               referenceAt(fp, slotOperand<2>(pc)))
@@ -660,6 +728,15 @@ namespace aggregates
         return next<Id>(state); // uncovered(after-constexpr-else)
     }
 
+    /// The reference kinds runtime::CastTable lists for each abstract heap, a bit per RefKind, by the heap's
+    /// kind: what a cast to eq, struct, array or i31 holds for, viewed by any (D2); 0 for every other heap.
+    inline constexpr auto CastKinds = [] {
+        auto kinds = std::array<uint32_t, static_cast<std::size_t>(binary::LastAbstractHeapType) + 1> {};
+        for (auto const& row: runtime::CastTable)
+            kinds[static_cast<std::size_t>(row.heap)] |= uint32_t { 1 } << static_cast<uint32_t>(row.kind);
+        return kinds;
+    }();
+
     /// Whether @p reference is of the cast target @p cast names (castWord()) in the current frame's instance,
     /// as the reference interpreter decides it (runtime::checkValues()): a null by the target's nullability;
     /// a GC object or a function to a defined type by its own type, equal (the fast path) or declared below
@@ -671,6 +748,12 @@ namespace aggregates
         if (reference.kind == runtime::RefKind::Null)
             return castNullabilityOf(cast) == binary::Nullable::Yes;
         auto const heap = castHeapOf(cast);
+        // A cast to eq, struct, array or i31 by the reference's kind alone, as runtime::isReferenceOf()
+        // decides it there (RankTable's ByCast): validation puts the operand in the any hierarchy, whose
+        // non-null references are all viewed by any (D2), so CastTable's row for the kind is the whole
+        // decision.
+        if (auto const kinds = CastKinds[static_cast<std::size_t>(heap)]; kinds != 0)
+            return ((kinds >> static_cast<uint32_t>(reference.kind)) & 1U) != 0;
         if (heap != binary::AbstractHeapType::Concrete)
             return runtime::isReferenceOf(context.store,
                                           reference,
@@ -726,8 +809,7 @@ namespace aggregates
                                                                   : binary::AbstractHeapType::Extern;
         auto* const fp = state.fp;
         auto const* pc = state.pc;
-        storeReference(runtime::viewedBy(referenceAt(fp, slotOperand<1>(pc)), View),
-                       referenceSlots(fp, slotOperand<0>(pc)));
+        storeSlots(runtime::viewedBy(referenceAt(fp, slotOperand<1>(pc)), View), fp + slotOperand<0>(pc));
         return next<Id>(state);
     }
 
