@@ -2891,6 +2891,34 @@ TEST_CASE("Store.inlineWindowOpensOnlyForGeneratedCode")
     CHECK(lent.limit > lent.bump);
 }
 
+TEST_CASE("Store.defaultArraysAreZeroAroundTheInlineWindow")
+{
+    // allocateArray() leaves alone the bytes the inline window's publish zeroed ahead of the bump pointer,
+    // and zeroes the rest: an array that ends past the window, or lands in a half a collection used before,
+    // of dirty garbage, reads its defaults all the same.
+    constexpr auto Limit = uint64_t { 256 } << 10;
+    auto allocating = AllocatingStore { Limit };
+    auto& store = allocating.store;
+    std::ignore = store.lendHeapViewToGeneratedCode();
+    for (auto const round: std::views::iota(0U, 400U))
+    {
+        auto dirt = std::vector<isoline::runtime::Value> { I32 { 0xFFFF'FFFFU } };
+        REQUIRE(
+            store
+                .allocateArray(
+                    AllocatingStore::ArrayType, 256, { .fill = isoline::runtime::ArrayFill::Repeat }, dirt)
+                .has_value());
+        auto const length = 1 + ((round * 997U) % 6'000U);
+        auto const made = store.allocateArray(AllocatingStore::ArrayType, length, {}, {});
+        REQUIRE(made.has_value());
+        for (auto const index: std::views::iota(0U, length))
+            REQUIRE(
+                objectBits<uint32_t>(store, *made, isoline::garbagecollection::ArrayHeaderBytes + (index * 4))
+                == 0);
+    }
+    CHECK(store.completedCollections() > 0);
+}
+
 TEST_CASE("Store.allocationChargesStepsPerSixtyFourBytes")
 {
     // D5: ceil(bytes / 64) steps at PollSite::Allocation, the object's size its layout's.

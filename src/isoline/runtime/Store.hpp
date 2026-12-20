@@ -1789,6 +1789,9 @@ class Store
     GcHeapView _gcHeapView {}; ///< What generated code reads the heap through (gcHeapView()).
     /// The offset up to which the active half past its bump pointer is zero (publishHeapView()).
     uint64_t _zeroedEnd = 0;
+    /// The offset up to which the object bumpOrGrow() reserved last was zero already: _zeroedEnd as the
+    /// publish before its bump left it, 0 where the heap grew (allocateArray() zeroes only the rest).
+    uint64_t _reservationZeroedEnd = 0;
     /// Whether publishHeapView() opens an inline window (lendHeapViewToGeneratedCode()).
     InlineAllocation _inlineAllocation = InlineAllocation::Closed;
     uint64_t _inlineAllocatedBytes = 0; ///< inlineAllocatedBytes().

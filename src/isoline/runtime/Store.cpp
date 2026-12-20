@@ -1206,12 +1206,16 @@ void Store::adoptInlineAllocations() noexcept
 std::optional<garbagecollection::HeapOffset> Store::bumpOrGrow(uint64_t bytes)
 {
     auto region = HeapRegion::Kept;
+    // Every collection and growth published the heap as moved, so _zeroedEnd is this half's: the bytes the
+    // bump takes below it are zero, written by nothing since that publish zeroed them.
+    auto const zeroedEnd = _zeroedEnd;
     auto offset = _heap.tryBump(bytes);
     if (!offset && _heap.grow(bytes))
     {
         region = HeapRegion::Moved;
         offset = _heap.tryBump(bytes);
     }
+    _reservationZeroedEnd = region == HeapRegion::Kept ? zeroedEnd : 0;
     publishHeapView(region);
     return offset;
 }
@@ -1341,7 +1345,9 @@ std::expected<Ref, Trap> Store::allocateArray(TypeId type,
     if (!offset)
         return std::unexpected { offset.error() };
     auto* const object = _heap.at(*offset);
-    std::memset(object, 0, static_cast<std::size_t>(bytes));
+    // The bytes the inline window's publish zeroed ahead of the bump pointer are zero still: only the rest.
+    auto const zeroed = std::min(std::max(_reservationZeroedEnd, uint64_t { *offset }) - *offset, bytes);
+    std::memset(object + zeroed, 0, static_cast<std::size_t>(bytes - zeroed));
     std::memcpy(object + garbagecollection::ObjectTypeIdOffset, &type, sizeof(type));
     std::memcpy(object + garbagecollection::ArrayLengthOffset, &length, sizeof(length));
     auto* const elements = object + layout.fixedBytes;
