@@ -510,6 +510,10 @@ class Thread
     ///         (definitions.py's Thread.cancellable).
     [[nodiscard]] Cancellable cancellable() const noexcept { return _cancellable; }
 
+    /// @return Whether it has a fiber now: a staged thread has none until it starts, a worker-fiber thread
+    ///         only within a core call, a seatless thread never.
+    [[nodiscard]] bool hasFiber() const noexcept { return _seat.has_value(); }
+
     /// Whether it waits and its predicate holds (definitions.py's Thread.ready).
     /// @return Whether a tick could resume it.
     [[nodiscard]] bool ready() const noexcept;
@@ -627,7 +631,8 @@ class Thread
     Scheduler* _scheduler;
     Task* _task;
     ThreadBody _body;                  ///< What it runs.
-    std::optional<FiberSeat> _seat {}; ///< Its fiber while it has one: a worker thread's only in a core call.
+    std::optional<FiberSeat> _seat {}; ///< Its fiber while it has one: a staged thread's once it started, a
+                                       ///< worker thread's only in a core call.
     std::list<Thread>::iterator _place {}; ///< Where its scheduler keeps it.
     /// The seatless thread of the innermost call on its stack, if one runs there besides its own.
     Thread* _innermost = nullptr;

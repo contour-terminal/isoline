@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Async lift and lower, task.return and the two loops of P12 D10 (Task 4c): each component is written in the
 // text format, loaded with the async features, and called on every engine.
+#include <core/Utils.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
@@ -10,8 +12,10 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <list>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -1276,8 +1280,8 @@ TEST_CASE("AsyncCalls.hostImportOfAnInlineCallOnAFiberTrapsBlockSync")
 TEST_CASE("AsyncCalls.entryWaitsForBackpressure")
 {
     // definitions.py's enter_implicit_thread (425-449): an async-typed callee waits for its instance's
-    // backpressure to clear, stackful (awaitEntry()) or parked with a callback (Stop::Entering), counted as
-    // waiting meanwhile. A cancellation that came while it waited is delivered as it enters: the task is
+    // backpressure to clear, staged with no fiber (#246) or parked with a callback (Stop::Entering), counted
+    // as waiting meanwhile. A cancellation that came while it waited is delivered as it enters: the task is
     // cancelled and its core function never runs.
     isoline::fiber::testing::requireFiberBackends();
     auto const engine = GENERATE(from_range(Engines));
@@ -1310,6 +1314,86 @@ TEST_CASE("AsyncCalls.entryWaitsForBackpressure")
         CHECK(recorded.caller().value == 7);
     }
     CHECK(store.scheduler().liveThreads() == 0);
+}
+
+TEST_CASE("AsyncCalls.stagedStackfulCallsHoldNoStack")
+{
+    // #246, the stackful twin of waitingCallbackTasksHoldNoStack: a stackful async call that may not enter
+    // its instance yet is staged (Wasmtime 51's stage_call()), waiting with no fiber, and takes its stack
+    // only once it enters. Eight calls queued behind backpressure in a store whose fiber budget holds two
+    // stacks all wait, and once the backpressure clears they enter one per tick, in the order they were made
+    // (FIFO, as definitions.py's enter_implicit_thread queues them), each returning its stack as it ends.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto options = asyncOptions(engine);
+    options.limits.maxFiberStackBytes = 2 * options.limits.fiberHostReserveBytes;
+    auto harness = Harness { componentOfText(StackfulReturnsSeven), options };
+    auto& store = *harness.store;
+    auto const instance = harness.instance(importsOf({ waitableSetNew() }));
+    auto& state = store.instanceState(instance);
+    state.backpressure = 1;
+    constexpr auto Calls = std::size_t { 8 };
+    auto recorded = std::list<RecordedCall> {};
+    for ([[maybe_unused]] auto const made: std::views::iota(std::size_t { 0 }, Calls))
+        recorded.emplace_back(store, instance, "f");
+    CHECK(state.waitingToEnter == Calls);
+    CHECK(store.scheduler().liveThreads() == Calls);
+    CHECK(store.scheduler().tick() == isoline::component::runtime::TickOutcome::Idle);
+    state.backpressure = 0;
+    for (auto const entered: std::views::iota(std::size_t { 1 }, Calls + 1))
+    {
+        CHECK(store.scheduler().tick() == isoline::component::runtime::TickOutcome::Ran);
+        // The first `entered` calls returned, in the order they were made; the rest still wait.
+        for (auto const& [index, call]: core::views::enumerate(recorded))
+        {
+            CAPTURE(entered, index);
+            CHECK(call.caller().resolution == (index < entered ? Resolution::Returned : Resolution::None));
+        }
+    }
+    CHECK(state.waitingToEnter == 0);
+    CHECK(store.scheduler().liveThreads() == 0);
+}
+
+TEST_CASE("AsyncCalls.cancelledStagedCallTakesNoStack")
+{
+    // #246: a staged call (stackful, or parked with a callback) cancelled before it entered is cancelled on
+    // its canceller's stack and never takes one: with the only stack of the fiber budget held, the
+    // cancellation still resolves it, and it leaves the instance's entry queue.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto const text = GENERATE(std::string { StackfulReturnsSeven },
+                               callbackComponent("(call $task.return (i32.const 7)) (i32.const 0)"));
+    auto options = asyncOptions(engine);
+    options.limits.maxFiberStackBytes = options.limits.fiberHostReserveBytes;
+    auto harness = Harness { componentOfText(text), options };
+    auto& store = *harness.store;
+    auto const instance = harness.instance(importsOf({ waitableSetNew() }));
+    auto& state = store.instanceState(instance);
+    state.backpressure = 1;
+    {
+        auto first = RecordedCall { store, instance, "f" };
+        auto second = RecordedCall { store, instance, "f" };
+        CHECK(state.waitingToEnter == 2);
+        // A thread that holds the budget's one stack, and never runs.
+        auto& holder =
+            store.resources().tasks().begin(instance, isoline::component::runtime::TaskExclusivity::Shared);
+        auto held = store.scheduler().createThread(
+            holder,
+            [](isoline::component::runtime::Thread&) -> std::expected<void, CallError> { return {}; });
+        REQUIRE(held.has_value());
+        REQUIRE(first.task() != nullptr);
+        auto const cancelled = isoline::component::runtime::requestCancellation(
+            store, isoline::component::runtime::CancelHandle { .callee = first.task()->id() });
+        CAPTURE(cancelled.has_value() ? 0U : static_cast<unsigned>(trapCodeOf(cancelled.error())));
+        CHECK(cancelled.has_value());
+        CHECK(first.caller().resolution == Resolution::Cancelled);
+        CHECK(first.task() == nullptr);
+        CHECK(state.waitingToEnter == 1);
+        CHECK(second.caller().resolution == Resolution::None);
+        CHECK(store.scheduler().liveThreads() == 2);
+    }
+    // The holder and the second call never ran; the store's teardown releases them.
+    harness.store.reset();
 }
 
 TEST_CASE("AsyncCalls.callbackLoopDeliversPendingCancelAtOnce")

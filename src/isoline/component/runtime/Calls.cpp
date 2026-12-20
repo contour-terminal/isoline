@@ -235,13 +235,6 @@ namespace
         Wait = 2,  ///< Call the callback with the next event of the waitable set named.
     };
 
-    /// Whether an implicit thread enters its instance.
-    enum class Entry : uint8_t
-    {
-        Enters,    ///< It enters and runs the call.
-        Cancelled, ///< Its task was cancelled while it waited to enter, and is resolved.
-    };
-
     /// The greatest callback code the ABI defines.
     constexpr auto MaxCallbackCode = static_cast<uint32_t>(CallbackCode::Wait);
 
@@ -343,30 +336,6 @@ namespace
         ComponentInstanceState* _instance;
     };
 
-    /// definitions.py's enter_implicit_thread (425-449), the waits: an async-typed task waits for its
-    /// instance's backpressure to clear, behind any task already waiting; a cancellation delivered then
-    /// cancels it.
-    /// @return Whether it enters; or the trap its wait or its cancellation ended in.
-    [[nodiscard]] std::expected<Entry, CallError> awaitEntry(Thread& thread, ComponentInstanceState& instance)
-    {
-        auto& task = thread.task();
-        auto const ready = NoBackpressure { .task = &task, .instance = &instance };
-        if (isReady(ready) && instance.waitingToEnter == 0)
-            return Entry::Enters;
-        auto waited = [&] {
-            // Counted while it waits, on every way out of the wait (an unwound one included).
-            auto const waiting = WaitingToEnter { instance };
-            return thread.waitUntil(ready, Cancellable::No);
-        }();
-        if (!waited)
-            return std::unexpected { CallError { std::move(waited.error()) } };
-        if (task.deliverPendingCancel() == CancelDelivery::NonePending)
-            return Entry::Enters;
-        if (auto cancelled = task.cancel(); !cancelled)
-            return std::unexpected { std::move(cancelled.error()) };
-        return Entry::Cancelled;
-    }
-
     /// The callee's side of an implicit thread's call: its task's handle operations, its memory, and the
     /// lift context over both, for its arguments and its results.
     class CalleeContext
@@ -435,7 +404,8 @@ namespace
     }
 
     /// An implicit thread of a stackful or synchronous lift, on its own fiber: definitions.py's thread_func
-    /// (2057-2117) without the callback loop.
+    /// (2057-2117) without the callback loop. It enters at once: one that had to wait to enter was staged
+    /// (runStagedThread()).
     [[nodiscard]] std::expected<void, CallError> runImplicitThread(ComponentStore& store,
                                                                    LiftedFunction const& function,
                                                                    Thread& thread)
@@ -446,12 +416,6 @@ namespace
         auto& instance = store.instanceState(side.instance);
         auto const& options = function.options;
 
-        if (type.asyncness == binary::Asyncness::Async)
-        {
-            auto entry = awaitEntry(thread, instance);
-            if (!entry || *entry == Entry::Cancelled)
-                return entry.transform([](Entry) {});
-        }
         auto const scope = ImplicitThreadScope { instance, thread };
         auto callee = CalleeContext { store, function, task };
         auto flatArgs = enterAndLower(store, function, thread, callee);
@@ -499,6 +463,32 @@ namespace
         return exitImplicitThread(task);
     }
 
+    /// A staged implicit thread's start (#246): an async-typed stackful callee that could not enter its
+    /// instance when called waited with no fiber (Scheduler::createStagedThread()), and a tick starts it once
+    /// the instance lets it enter. A cancellation that came meanwhile is delivered first, and cancels it
+    /// before it enters (definitions.py's enter_implicit_thread, 440-449).
+    [[nodiscard]] std::expected<void, CallError> runStagedThread(ComponentStore& store,
+                                                                 LiftedFunction const& function,
+                                                                 Thread& thread)
+    {
+        auto& task = thread.task();
+        if (task.deliverPendingCancel() == CancelDelivery::NonePending)
+            return runImplicitThread(store, function, thread);
+        return task.cancel();
+    }
+
+    /// Whether an async-typed call of @p function, with its task @p task, must wait to enter its instance
+    /// (definitions.py's enter_implicit_thread, 425-439): the instance has backpressure, or its exclusive
+    /// lock is held when the task needs it, or calls wait to enter already, which go first.
+    [[nodiscard]] bool mustWaitToEnter(LiftedFunction const& function,
+                                       Task const& task,
+                                       ComponentInstanceState const& instance) noexcept
+    {
+        return (*function.side.arena)[function.type].asyncness == binary::Asyncness::Async
+               && (!isReady(NoBackpressure { .task = &task, .instance = &instance })
+                   || instance.waitingToEnter != 0);
+    }
+
     /// A callback-lifted implicit thread (D1, reconciliation item 14): definitions.py's thread_func with its
     /// callback loop (2057-2117), one core call per step. Each step runs on a worker fiber of its own and
     /// ends where the loop would block (waiting to enter, YIELD, WAIT) or at EXIT; what the loop needs
@@ -529,14 +519,13 @@ namespace
             {
                 case Stop::Fresh: {
                     // enter_implicit_thread: an async-typed task waits for its instance's backpressure to
-                    // clear, behind any task already waiting (awaitEntry(), parked instead of blocked).
-                    auto const ready = NoBackpressure { .task = &task, .instance = &instance };
-                    if ((*_function->side.arena)[_function->type].asyncness == binary::Asyncness::Async
-                        && (!isReady(ready) || instance.waitingToEnter != 0))
+                    // clear, behind any task already waiting (mustWaitToEnter(), parked with no fiber).
+                    if (mustWaitToEnter(*_function, task, instance))
                     {
                         _entering.emplace(instance);
                         _stop = Stop::Entering;
-                        return Park { .ready = ready, .cancellable = Cancellable::No };
+                        return Park { .ready = NoBackpressure { .task = &task, .instance = &instance },
+                                      .cancellable = Cancellable::No };
                     }
                     packed = start(thread);
                     break;
@@ -727,7 +716,20 @@ ISOLINE_FIBER_SWITCH_SITE std::expected<CancelHandle, CallError> liftCall(Compon
     auto const handle = CancelHandle { .callee = id };
     // Before anything runs: a caller whose frames go detaches the task, however the call ends.
     caller.callBegun(handle);
+    auto& instance = store.instanceState(function.side.instance);
+    // #246, Wasmtime 51's stage_call(): a stackful callee that may not enter yet waits with no fiber, counted
+    // as waiting to enter until it starts, and takes its stack only then.
+    auto const staged = !options.callback && mustWaitToEnter(function, task, instance);
     auto thread = [&] {
+        if (staged)
+            return store.scheduler().createStagedThread(
+                task,
+                [&store, &function, entering = std::make_shared<WaitingToEnter>(instance)](
+                    Thread& self) mutable {
+                    entering.reset();
+                    return runStagedThread(store, function, self);
+                },
+                NoBackpressure { .task = &task, .instance = &instance });
         if (!options.callback)
             return store.scheduler().createThread(
                 task, [&store, &function](Thread& self) { return runImplicitThread(store, function, self); });
@@ -745,6 +747,9 @@ ISOLINE_FIBER_SWITCH_SITE std::expected<CancelHandle, CallError> liftCall(Compon
         return std::unexpected { CallError { std::move(thread.error()) } };
     }
     task.bindImplicitThread(thread->get());
+    // A staged thread waits: a tick starts it once its instance lets it enter.
+    if (staged)
+        return handle;
     auto const active = ActiveCall { store };
     // The task may end in this resume: from here on it is named by its id only.
     if (auto resumed = store.scheduler().resume(thread->get()); !resumed)
@@ -879,10 +884,21 @@ ISOLINE_FIBER_SWITCH_SITE std::expected<void, CallError> requestCancellation(Com
     auto const initial = task->state() == Task::State::Initial;
     task->markPendingCancel();
     auto* const thread = task->implicitThread();
-    // Not started, its implicit thread waits to enter: resumed, it delivers the cancellation and resolves
-    // (awaitEntry(), CallbackLoop's Entering stop). Started, only a cancellable wait that is ready is ended.
+    // Not started, its implicit thread waits to enter, with no fiber (#246: staged, or parked at
+    // CallbackLoop's Entering stop): the cancellation is delivered and resolves it here, on the canceller's
+    // stack, and the thread is released without ever taking one (definitions.py's enter_implicit_thread,
+    // 440-449). Started, only a cancellable wait that is ready is ended.
     if (thread == nullptr || thread->state() != ThreadState::Waiting)
         return {};
+    if (initial && !thread->hasFiber())
+    {
+        auto const delivered = task->deliverPendingCancel();
+        ISOLINE_INVARIANT(delivered == CancelDelivery::Delivered);
+        auto cancelled = task->cancel();
+        // The task may end with its thread: it is not named again.
+        store.scheduler().releaseFiberless(*thread);
+        return cancelled;
+    }
     if (!initial && (thread->cancellable() != Cancellable::Yes || !thread->ready()))
         return {};
     return store.scheduler().resume(*thread);
