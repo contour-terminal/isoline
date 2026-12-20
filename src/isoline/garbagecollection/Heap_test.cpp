@@ -188,6 +188,32 @@ TEST_CASE("Heap.gapHoldsNoObject")
     heap.finishCollection();
 }
 
+TEST_CASE("Heap.growsToExactlyItsHalfLimit")
+{
+    // A growth whose need is exactly half of maxBytes is granted, and the half is then at its limit.
+    auto memory = RecordingHeapMemory {};
+    auto heap = Heap { memory, 256 * KiB };
+    REQUIRE(heap.grow(8).has_value());
+    std::ignore = bumpObjects(heap, 1);
+    REQUIRE(heap.grow(heap.halfLimit() - heap.usedBytes()).has_value());
+    CHECK(heap.bound() == heap.halfLimit());
+    CHECK(heap.usedBytes() == 16);
+}
+
+TEST_CASE("Heap.gapMayFillToSpace")
+{
+    // A gap as large as to-space leaves it no room for an object.
+    auto memory = HostHeapMemory {};
+    auto heap = Heap { memory, 4 * MinimumHalfBytes };
+    REQUIRE(heap.grow(8).has_value());
+    REQUIRE(heap.beginCollection(heap.bound()).has_value());
+    heap.leaveGap(heap.bound());
+    CHECK(heap.gapBytes() == heap.bound());
+    CHECK(heap.usedBytes() == 0);
+    CHECK_FALSE(heap.tryBump(16).has_value());
+    heap.finishCollection();
+}
+
 TEST_CASE("Heap.refusesPastMaxBytes")
 {
     auto memory = RecordingHeapMemory {};

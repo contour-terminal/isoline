@@ -783,6 +783,8 @@ TEST_CASE("TypeMatching.declaredSubtypesAcrossModules")
     auto const reversed = TypeMatcher { super, sub };
     CHECK_FALSE(reversed.matches(0, 1));
     CHECK(reversed.matches(0, 0));
+    // Nor does a tag of a type the required one is declared below match it.
+    CHECK_FALSE(reversed.matchesExtern(tagOf(0), tagOf(1)));
 
     // An immutable global of a subtype matches, through the abstract heaps above it too; a mutable one, or
     // a table's elements, only an equivalent type.
@@ -807,6 +809,33 @@ TEST_CASE("TypeMatching.declaredSubtypesAcrossModules")
         matcher.matchesExtern(globalOf(refNull(2), Mutability::Var), globalOf(refNull(1), Mutability::Var)));
     CHECK_FALSE(matcher.matchesExtern(tableOf(refNull(3), limits(1)), tableOf(refNull(1), limits(1))));
     CHECK(matcher.matchesExtern(tableOf(refNull(2), limits(1)), tableOf(refNull(1), limits(1))));
+}
+
+TEST_CASE("TypeMatching.tagWalksTheRequiredTypesOwnSupertypes")
+{
+    using isoline::binary::Finality;
+    // The providing module declares $b below $a below $r; the requiring module declares the same $a below
+    // $r, after two types of its own, so that each side's indices differ. A tag of $b provided for a tag of
+    // $a required is a tag of a subtype: refused, as only an equivalent type matches.
+    auto const sub = sectionOf({
+        subType(FuncType {}, Finality::Open),
+        subType(FuncType {}, Finality::Open, 0),
+        subType(FuncType {}, Finality::Final, 1),
+    });
+    auto const super = sectionOf({
+        subType(func({ I32 })),
+        subType(func({ I64 })),
+        subType(FuncType {}, Finality::Open),
+        subType(FuncType {}, Finality::Open, 2),
+    });
+    auto const matcher = TypeMatcher { sub, super };
+
+    CHECK(matcher.matches(2, 3));
+    CHECK(matcher.matches(1, 3));
+    CHECK_FALSE(matcher.matches(0, 3));
+    CHECK(matcher.matchesExtern(tagOf(1), tagOf(3)));
+    CHECK(matcher.matchesExtern(tagOf(0), tagOf(2)));
+    CHECK_FALSE(matcher.matchesExtern(tagOf(2), tagOf(3)));
 }
 
 TEST_CASE("TypeMatching.recursionGroupsAcrossModules")

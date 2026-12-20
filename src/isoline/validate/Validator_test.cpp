@@ -1317,6 +1317,9 @@ TEST_CASE("Validator.resultArity")
     builder.type(FuncType { .params = {}, .results = { I32, I32 } });
     CHECK(errorOf(builder, FeatureSet::none()) == ValidationErrorCode::InvalidResultArity);
     CHECK(errorOf(builder) == std::nullopt);
+    auto single = ModuleBuilder {};
+    single.type(FuncType { .params = {}, .results = { I32 } });
+    CHECK(errorOf(single, FeatureSet::none()) == std::nullopt);
 }
 
 TEST_CASE("Validator.errorPosition")
@@ -2491,6 +2494,15 @@ TEST_CASE("Validator.structTypesAreSkippedWhereAnyTypeMay")
     REQUIRE_FALSE(forward.has_value());
     CHECK(forward.error()
           == ValidationError { ValidationErrorCode::UnknownType, NoFunction, NoInstruction, 2 });
+    // The first index it may not see is the one named, though a field it may see follows it.
+    structure.fields.push_back(isoline::binary::FieldType {
+        .storage = { .packed = isoline::binary::PackedType::None,
+                     .value = isoline::binary::concreteRef(0, isoline::binary::Nullable::Yes) },
+        .mutability = Mutability::Var });
+    auto const followed = validateModule(module, FeatureSet::wasm3());
+    REQUIRE_FALSE(followed.has_value());
+    CHECK(followed.error()
+          == ValidationError { ValidationErrorCode::UnknownType, NoFunction, NoInstruction, 2 });
 }
 
 TEST_CASE("Validator.nonFunctionTypeIsRefused")
@@ -3137,6 +3149,12 @@ TEST_CASE("Validator.arrayNewFixedCountCostsWhatTheStackHolds")
     CHECK(make({ 0x41, 0x01, 0x41, 0x02 }, { 0x02 }) == std::nullopt);
     CHECK(make({ 0x41, 0x01, 0x41, 0x02 }, { 0x03 }) == ValidationErrorCode::TypeMismatch);
     CHECK(make({}, { 0x00 }) == std::nullopt);
+    // An operand of the enclosing block is none of a block's: below its floor nothing is popped.
+    CHECK(garbageCollectionErrorOf(FuncType {},
+                                   { 0x41, 0x01, 0x02, 0x40, 0xFB, 0x08, 0x02, 0x01, 0x00, 0x0B, 0x1A })
+          == ValidationErrorCode::TypeMismatch);
+    // An unknown operand, as select pushes at an unreachable frame's floor, is of any element type.
+    CHECK(make({ 0x00, 0x1B }, { 0x01 }) == std::nullopt);
 }
 
 TEST_CASE("Validator.constantStructNew")

@@ -39,6 +39,7 @@ enum class Shape : uint8_t
     RefArray,  ///< array of ref.
     ByteArray, ///< array of i8.
     Box,       ///< struct { ref }: 16 bytes.
+    Wide,      ///< struct { ref x 8 }: 72 bytes, two granules, its last field at WideLastField.
 };
 
 /// Where a Leaf holds its value.
@@ -49,6 +50,9 @@ inline constexpr uint32_t FirstField = 8;
 
 /// The offset of a Pair's second field.
 inline constexpr uint32_t SecondField = 16;
+
+/// The offset of a Wide's last field: the first byte of its second granule.
+inline constexpr uint32_t WideLastField = 64;
 
 /// The offset of a RefArray's element @p index.
 [[nodiscard]] constexpr uint32_t elementAt(uint32_t index) noexcept
@@ -75,6 +79,8 @@ class ShapeLayouts final: public IObjectLayouts
         _layouts.push_back(garbagecollection::layoutOf(binary::ArrayType { .element = reference }));
         _layouts.push_back(garbagecollection::layoutOf(binary::ArrayType { .element = i8 }));
         _layouts.push_back(garbagecollection::layoutOf(binary::StructType { .fields = { reference } }));
+        _layouts.push_back(garbagecollection::layoutOf(
+            binary::StructType { .fields = std::vector<binary::FieldType>(8, reference) }));
     }
 
     [[nodiscard]] ObjectLayout const& layoutOf(uint32_t typeId) const noexcept override
@@ -258,7 +264,7 @@ class ScriptedPoll final: public ICollectionPoll
 
 /// A heap memory that keeps what it is given back, unfreed, until it is destroyed, so that a stale read of a
 /// released region reads what was left there; that refuses every reservation once told to; and that records
-/// the most bytes it held at once.
+/// the most bytes it held at once and the reservations it granted.
 class KeepingHeapMemory final: public IHeapMemory
 {
   public:
@@ -284,6 +290,7 @@ class KeepingHeapMemory final: public IHeapMemory
         {
             held += bytes;
             peak = std::max(peak, held);
+            ++reservations;
         }
         return region;
     }
@@ -297,8 +304,9 @@ class KeepingHeapMemory final: public IHeapMemory
     /// Refuses every reservation from now on.
     void refuse() noexcept { _reservations = Reservations::Refused; }
 
-    uint64_t held = 0; ///< The bytes held now.
-    uint64_t peak = 0; ///< The most bytes held at once.
+    uint64_t held = 0;         ///< The bytes held now.
+    uint64_t peak = 0;         ///< The most bytes held at once.
+    uint64_t reservations = 0; ///< The reservations granted.
 
   private:
     HostHeapMemory _host;

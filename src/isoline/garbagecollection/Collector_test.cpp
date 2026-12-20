@@ -189,6 +189,32 @@ TEST_CASE("NullCollector.stopsInsideTheObjectWalk")
     CHECK(world.exceptions.reclaimed.none());
 }
 
+TEST_CASE("NullCollector.reachesThroughEveryPayloadAfresh")
+{
+    // Escaped exceptions 1 and 2, the payload of the second holding exception 3: every reached exception's
+    // payload is visited, the last one's too. Once the host drops them, the next collection reaches none of
+    // them, whatever the one before reached.
+    auto memory = HostHeapMemory {};
+    auto world = World { memory };
+    world.exceptions.payloads = { { 0, {} }, { 1, {} }, { 2, { Value { exnRef(3) } } }, { 3, {} } };
+    world.exceptions.escaped = { 1, 2 };
+    auto poll = ScriptedPoll {};
+    auto context = world.context(poll);
+    auto const collector = makeNullCollector();
+
+    REQUIRE(collector->collect(CollectionCause::ExceptionArenaFull, context).has_value());
+    CHECK(world.exceptions.reclaimed[0]);
+    CHECK_FALSE(world.exceptions.reclaimed[1]);
+    CHECK_FALSE(world.exceptions.reclaimed[2]);
+    CHECK_FALSE(world.exceptions.reclaimed[3]);
+
+    world.exceptions.escaped.clear();
+    REQUIRE(collector->collect(CollectionCause::ExceptionArenaFull, context).has_value());
+    CHECK(world.exceptions.reclaimed[1]);
+    CHECK(world.exceptions.reclaimed[2]);
+    CHECK(world.exceptions.reclaimed[3]);
+}
+
 TEST_CASE("Collector.tableRowsBuildTheirCollector")
 {
     auto names = std::set<std::string_view> {};

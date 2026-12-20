@@ -559,6 +559,30 @@ TEST_CASE("Roots.stopInsideOpaqueRootsCountsThoseBefore")
     CHECK(pacer.units() == 2 * CollectionPollItems);
 }
 
+TEST_CASE("Roots.resumedVisitorPassesWhatItVisitedBefore")
+{
+    // A visitor resuming a walk that visited 5 logical roots before: two exceptions, an opaque run of 2 and
+    // the first of a run of 4 are passed, neither charged nor reached again; the rest are new work.
+    auto collecting = CollectingHeap {};
+    auto tracer = RecordingTracer { collecting.to };
+    auto visitor = RootVisitor { collecting.heap, tracer, collecting.pacer, 5 };
+    auto cell = Value { structAt(collecting.from) };
+
+    CHECK(visitor.visitException(1) == RootWalk::Continue);
+    CHECK(visitor.visitException(2) == RootWalk::Continue);
+    CHECK(visitor.visitOpaque(2) == RootWalk::Continue);
+    CHECK(collecting.pacer.units() == 0);
+    CHECK(visitor.visitOpaque(4) == RootWalk::Continue);
+    CHECK(collecting.pacer.units() == 3);
+    CHECK(visitor.visitException(3) == RootWalk::Continue);
+    CHECK(visitor.visit(RootEncoding::ValueCell, &cell) == RootWalk::Continue);
+
+    CHECK(tracer.exceptions == std::vector<uint32_t> { 3 });
+    CHECK(cell == Value { structAt(collecting.to) });
+    CHECK(collecting.pacer.units() == 5);
+    CHECK(visitor.logicalRoots() == 10);
+}
+
 TEST_CASE("Roots.freshPacerAdvancesBeforeItsFirstPoll")
 {
     // A resumed collection builds a fresh pacer (D7). Were it to poll before its first unit, an interrupt
