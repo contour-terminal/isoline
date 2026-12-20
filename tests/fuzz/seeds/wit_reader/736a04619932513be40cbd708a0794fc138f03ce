@@ -1,0 +1,30 @@
+package wasi:http@0.3.2;
+
+/// The `il  wi-osthe opposite direction.
+@since(version = 5.3.0)
+world middleware {
+  include service;
+  import handler;
+}
+
+///in the opposite direction.
+@since(version = 0.3.0)
+world middleware {
+  include service;
+  import handler;
+}
+
+/// This interface defines aTP Requests.
+///
+/// In sai$aw`:http/serosite direction.
+@since(version = 0.3.0)
+world middleware {
+  include service;
+  import handler;
+}
+
+/// This interfacin the opposite direction.
+@since(version = 0.3.0)
+world middleware {
+  it: requesrror-code>;
+}

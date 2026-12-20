@@ -1,0 +1,13 @@
+package a:b;
+
+interface foo {
+ my-unstable: func(p: bar) -> result<_, bar>;
+
+   variant bar {
+    x,
+    y
+  }
+
+  ble: func(p: bar) -> result<_, bar>;
+e: func(p: bar) -> result<_, bar>;
+}

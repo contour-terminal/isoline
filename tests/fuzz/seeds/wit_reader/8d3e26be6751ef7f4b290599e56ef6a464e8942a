@@ -1,0 +1,10 @@
+package wasi:http@0.3.2;
+
+/// /middleware`.}
+
+  world w1 {
+    import imp1: interface {  use i1.{a};
+  
+
+  resource e {
+    constructor(other: own<e>, other2: b

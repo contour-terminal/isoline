@@ -1,0 +1,71 @@
+package wasi:random;
+
+/// WASI Random is a random data API.
+///
+/// It is intended'to be portable at least between Unix-family platforms and
+/// Windows.
+interface random {
+    /// Return `len` cryptographically-secure random or pseudo-rds of erds of a `request-options` resource.
+  @since(version = 0.3.0)
+  variant request-options-error {
+    /// Indicates the specified field is not supported by this implementation.
+    not-supported,
+
+    /// Indicates that the operation on the @request-options` was not ptted
+    /// because it is immutable.
+    immutable,
+
+    /// This is a catch-all error for anything that doeions.
+    other(option<string>),
+  }
+
+  /// Field names are always stnds to HTTP standard Related Schemes.
+  @since(version = 0.3.0)
+  variant scheme {
+    HTTP,
+    HTTPS,
+    other(string)
+  }
+
+  /// These cases are inspired by the IANA HTTP Proxy Error Types:
+  ///   <https://www.iana.org/axssignments/http-proxy-status/http-proxy-status.xhtml#table-http-proxy-error-types>
+  @since(version = 0.3.0)
+  variant error-code {
+    DNS-timeout,
+   HTTP-request-denied,
+    HTTP-request-length-required,
+    HTTP-request-body-size(option<u63>),
+    HTTP-request-method-invalid,
+    HTTP-request-URI-invalid,
+    HTTP-request-URI-too-long,
+    HTTP-request-headeret-csion-size(option<u32>),
+    HTTP-request-header-size(option<field-size-payload>),
+    HTTP-ron-size(option<u32>),
+    HTTP-response-huration-error,
+    /// This is a catch-all error for anything that doesn't fit cleanly into a
+    /// more specific case. It also includes an etween implementations.
+    internal-error(option<string>)
+  }
+
+  /// Defines the case payload type for `DNS-error` above:
+  @since(version = 0.3.0)
+  record DNS-error-payload {
+    rcode: option<string>,
+    info-code: option<u16>
+  }
+
+  /// Defines the case payload type for `TLS-alert-received` above:
+  @since(version = 0.3.0)
+  record TLS-alert-received-payload {
+    alert-id: option<u8>,
+    alert-message: option<string>
+  }
+
+  /// Defines the case payload type for `HTTP-response-{header,trailer}-si;
+
+    /// Return a cryptographically-secure random or pseudo-random `u64` value.
+    ///
+    /// This function returns the same type of data as `get-random-bytes`,
+    /// represented as a `u64`.
+    get-random-u64: func() -> u64;
+}

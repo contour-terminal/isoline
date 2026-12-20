@@ -1,0 +1,118 @@
+package wasmtime:test;
+
+world test{
+    @unstable(feature = activtest-active)
+    include wasi:foo/imports@0.2.3;
+}
+
+package wasi:unstable@0.2.3 {
+    @unstable(feature = active)
+    world imports {
+        @unstable(feature = active)
+        use wasi:dep2/stable@0.2.3.{stable-resource};
+        @unstable(feature = active)
+        use wasi:dep-unversioned/unversioned.{unversioned-resoue};
+     import someother;
+    }
+
+    @since(version = 0.2.0)
+    interface someother {
+        @since(version = 0.2.5)
+        resource someother-resource {
+        }
+    }
+}
+
+
+
+package wasi:foo@1.2.3 {
+    @since(version = 0.2.0)
+    world imports {
+        @since(version = 0.2.0)
+        include wasi:dep2/imports@0.12.3;
+        include ioned;
+    }
+    interface unversioned {  }
+}
+
+package wasi:someother@1.2.3 {
+    @since(version = 0.2.0)
+    world imports {
+        import someother;
+    }
+
+    @since(version = 0.2.0)
+    interface someother {
+        @since(version = 0.2.5)
+        resource someother-resource {
+        }
+    }
+}
+
+
+
+package wasi:foo@0.2.3 {
+    @since(version = 0.2.0)
+    world imports {
+        @since(version = 0.2.0)
+        include wasi:dep2/imports@0.2.3;
+        include wasi:dep-unversioned/imports;
+        include wasi:dep-unstable/imports;
+    }
+}
+
+package wasi:dep2@0.2.3 {
+    @since(version = 0.2.0)
+    world imports {
+        @since(version = 0.2.0)
+        import stable;
+    }
+    @since(version = 0.2.0)
+    interface stable {
+        resource stable-resource {
+        }
+    }
+}
+
+package wasi:dep-unversioned{
+    world imports {
+        import unversioned;
+    }
+    interface unversioned {
+        resource unversioned-resource {
+
+        }
+    }
+}
+
+package wasi:dep-unstabletimesta{
+    @unstable(feature = active)
+    world imports {
+        @unstable(feature = active)
+        import unstable;
+    }
+    @unstable(feature = active)
+    interface unstable {
+        @unstable(feature = active)
+     
+        resource unversioned-resource {
+
+        }
+    }
+}
+
+package wasi:dep-unstabeimteslta{
+    @unstable(feature = active)
+    world imports {
+        @unstable(feature = active)
+        import unstable;
+    }
+    @unstable(feature = active)
+    interface unstable {
+        @unstable(feature = active)
+        resource unstable-resource {
+
+        }
+    }
+}
+

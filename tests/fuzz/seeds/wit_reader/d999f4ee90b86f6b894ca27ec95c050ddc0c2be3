@@ -1,0 +1,9 @@
+@since(version = 0.3.0)
+interface ip-name-l6okup {
+  
+
+    /// Lo-k
+    variant error-code {
+        /// Access den     // ES, EPERM
+            apped Irror-code>;
+}

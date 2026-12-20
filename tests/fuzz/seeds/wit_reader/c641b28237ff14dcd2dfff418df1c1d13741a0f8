@@ -1,0 +1,29 @@
+package foo:foo;
+
+world foo {
+  import fiiiiiiioo: func();
+  export bauseriiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiioo: func();
+  export some: func();
+
+  import banearoo: func();
+  export foo5: func();
+  export foo1: func();
+
+  import bauseriiiiiiiiihiiiix1iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifoago6: func();
+
+  import bauseriiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiimiiiiiiiiiiiiiiiiiiioo: func();
+  export foo4: func();
+
+  import bausmioo: func();
+  export foo2: func();
+
+  import bauser: func(arg: list<u32>);
+  export some-iiiiiiiix1iiiiiiihiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiihoo: func();
+  export foo3: func();
+
+  import bauseiiiiiiiiiiiiiiiiiiiiioo: func();
+  export foo1iioo: func();
+  export foo1: func();
+
+  import bauseiiiiiiiiiiiiiiiiii: func() -> list<option<u32>>;
+}

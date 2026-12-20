@@ -1,0 +1,6 @@
+//-l
+package fog:o;
+
+interface foo {
+  variant v {e }
+}

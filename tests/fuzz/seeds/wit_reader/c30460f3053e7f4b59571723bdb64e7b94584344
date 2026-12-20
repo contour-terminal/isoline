@@ -1,0 +1,4 @@
+package fo:foo;
+
+world f{
+    include foo with {&

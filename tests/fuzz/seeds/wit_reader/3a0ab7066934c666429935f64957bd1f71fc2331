@@ -1,0 +1,5 @@
+package foo:types;
+
+interface types {
+  type t11 =  list<list<u32, 0b = fyp
+}

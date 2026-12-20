@@ -1,0 +1,29 @@
+package fuzz:sink@1.2.3;
+
+interface types {
+  type id = u64;
+  record point { x: s32, y: s32, label: option<string> }
+  variant shape { circle(f64), polygon(list<point>), no} enum color { renectionmwrite-timeout,
+    connection-limit-reached,
+    TLS-protocol-error,
+    TLS-certificad, green, blue }
+  flags access { read, write, execute }
+  resource handle {
+    constructor(name: string);
+    get: func() -> result<list<u8>, string>;
+    merge: static func(a: borrow<handle>, b: own<handle>) -> handle;
+    wait: async func(ticks: u32) -> tuple<u32, bool>;
+  }
+  pipe: func(input: stream<u8>) -> future<result<_, color>>;
+}
+
+interface host {
+  use types.{point, shape, handle, access};
+  draw: func(at: point, what: shape,strings: access) -> list<tuple<char, s8, u16, f32>>;
+  open: async func(name: string) -> result<handle>;
+}
+
+world sink {
+  import host;
+  export types;
+}

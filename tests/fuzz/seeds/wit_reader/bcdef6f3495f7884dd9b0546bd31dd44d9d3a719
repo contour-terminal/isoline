@@ -1,0 +1,135 @@
+package foo:foo;
+interface i1 {
+  type t = u32;
+}
+interface i2 {
+  use i1.{t};
+}
+interface i3 {
+  use i2.{t};
+}
+
+world test {
+  import uuuuuuuuuuuuuuuuuuuuuuu222222uuuuuuu: interface {}
+
+  export i122222222222uuuhhhhhhhhhhhhhhh: func();
+
+  import abb: func(arg: list<u32>);
+  export some-nahhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhwwwwwwwwwwo: func();
+  export foo2: func();
+
+  import
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ bar: func(arg: list<u16>);
+  export some-nahhh22222222222222222222222222222uu1: interface {}
+
+  export i122222222222uuuuuuuuuuuuuuuuuuuu1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i2;
+  export i3;
+}

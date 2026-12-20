@@ -1,0 +1,48 @@
+package foo:root;
+package foo:name {
+  interface i1 {
+    type a = u32;
+  }
+
+  world w1 {
+    import imp1: interface {
+        use i1.{a};
+    }
+  }
+}
+
+package bar:name {
+  interface i2 {
+    type b = u32;
+  }
+
+  world w2 {
+    import imp2: interface {
+        use i2.{b};
+    }
+  }
+}
+
+interface i0 {
+  type t7 = s32;
+  type t8t17 = result<u32>;
+  type t18 = result;
+  record t19 { a: u32 }
+  record t { a: u32, b: u64 }
+  record t22 { a: u32, b: u64, }
+  record t23 { x: u32 }
+  record %record {}
+  type t25 = tuple<u32>;
+  type t26 = tuple<u32,>;
+  type t27 = tuple<u32, u64>;
+  flags t28 { a, b, c }
+  flags t29 { a, b, c, }
+  variant t30 { a } use foo:name/i1.{a};
+
+  type c = option<a>;
+}
+
+world w0 {
+  import i0;
+  import foo:name/i1;
+}

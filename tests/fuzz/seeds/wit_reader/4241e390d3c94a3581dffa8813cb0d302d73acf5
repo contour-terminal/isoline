@@ -1,0 +1,14 @@
+package wasi:http@0.3.2;
+
+/// .
+@since(version = 0.3.0)
+world service {
+  /// H/// T@bsstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{oallpble};
+
+    /// An error fl{
+    @since(version = 0.2.0)
+    use error.{err(ver}

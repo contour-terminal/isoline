@@ -1,0 +1,9 @@
+package wasi:ep;
+
+interface foo {
+  resource r;
+}
+/// borms annce(version = 0.3.2)
+interface insecure-seed {
+    /// Retu;
+}

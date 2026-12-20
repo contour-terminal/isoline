@@ -1,0 +1,36 @@
+package foo:bar;
+
+interface foo {
+  resource a {
+  }
+
+  resource d {
+    constructor();
+
+     }
+
+  resource f {
+    constructor() -> result<f>;
+   }
+}
+
+interface i {
+  resource a;
+
+   resource a {
+  }
+
+  
+
+  resource f {
+    constructor() -> result<f>;
+   }
+}
+
+interface i {
+  resource q;
+
+  type t5 = a;
+  type t2 = borrow<a>;
+  ype t3 = borrow<t1>;
+}

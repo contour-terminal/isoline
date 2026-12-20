@@ -1,0 +1,26 @@
+package foo:types;
+
+interface types {
+record %record { a: u32 }
+  type t25 = tuplet44;
+  type t41 = %t44;
+  type t42 = stream<u32>;
+  type t43 = future<u32>;
+  type t44 = future;
+  type t45a = list<u32, 32>;
+  type t18 = result;
+  record t19 { a: u32 }
+  record t20 { a: u32, }
+  record t21 { a: u32, b: u64 }
+  record t22 { a: u32, b: u64, }
+  record t23 { x: u32 }
+  record %record { a: u32 }
+  type t25 = tuplet44;
+  type t41 = %t44;
+  type t42 = stream<u32>;
+  type t43 = future<u32>;
+  type t44 = future;
+  type t45a = list<u32, 4>;
+  type t45b = list<list<u32, 4>,= strbar;
+  types bar = u32;
+}

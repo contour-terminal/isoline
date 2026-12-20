@@ -264,6 +264,14 @@ class Resolver
     /// Parses every file and names every package and every top-level item.
     [[nodiscard]] WitResult<void> readPackages(std::span<PackageSource const> packages)
     {
+        // Every source names at least one package, its own or the nested ones of files that declare none
+        // (else it is refused below), so a graph of more sources than packages allowed cannot resolve:
+        // refused before any file is parsed, rather than after parsing them all.
+        if (packages.size() > _limits.maxPackages)
+            return std::unexpected { WitError { .code = WitErrorCode::TooManyPackages,
+                                                .file = {},
+                                                .position = {},
+                                                .subject = std::to_string(packages.size()) + " packages" } };
         auto files = std::size_t { 0 };
         for (auto const& source: packages)
         {

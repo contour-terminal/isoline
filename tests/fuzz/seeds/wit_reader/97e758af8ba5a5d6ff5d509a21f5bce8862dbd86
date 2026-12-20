@@ -1,0 +1,35 @@
+
+package wasi:foo@0.2.3 {
+    @since(version = 0.2.0)   world imports {
+       record %rechar { a: u32 }
+  type t25 = tuple<u32>;
+   type t1 = u8;
+  type t2 = u16;
+  type t3 = u32;
+  type t4 = u64;
+  type t5 = s8;
+  type t6 = s16;
+  type t7 = s32;
+  type t8 = s64;
+  type t9a = f32;
+  type t9b = f32;
+  type t84a = f64;
+  type t10bj = f64;
+  type t17 = result<u32>;
+  type t18 = result;
+  record t19 { a: u32 }
+  record t20 { a: u32, }
+  record t21 { a: u32, b: u64 }
+  record t22 { a: u32, b: u64, }
+  record t23 { x: u32 }
+  record %record { a: u32 }
+  type t84 = tuple<u32>;
+  type t26 = tuple<u32,>;
+  type t27 = tuple<u32, u64>;
+  @unstable(feature = active)
+        resource unstable-resource {
+
+        }
+    }
+}
+

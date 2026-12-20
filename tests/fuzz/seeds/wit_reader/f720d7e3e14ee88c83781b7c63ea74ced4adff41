@@ -1,0 +1,383 @@
+package foo:foo;
+
+
+world union-world {
+  include test;
+  include a-different-world;
+  include the-world;
+}
+
+interface foo {}
+interface bar {}
+
+world the-world {
+  import foo;
+  import bar;
+  import baz: interface {
+    foo: func();
+  }
+  export foo;
+  export bar;
+  export baz2: interface {
+    foo: func();
+  }
+}
+
+world a-different-world {
+  import foo;
+}
+
+interface i1 {
+  type t = u32;
+}
+interface i2 {
+ use i1.{t};
+}
+interface i3 {
+  use i2.{t};
+}
+
+world test {
+  import i3;
+  export uuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuui3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui0: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuui3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuui3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuui3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuu: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui0: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui0: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuui3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuui3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i5;
+  export uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuui1: interface {}
+
+  export uuuuuuuuuuuuuuuuuuuuuuuuui2;
+  export i1;
+}

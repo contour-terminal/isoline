@@ -1,0 +1,9 @@
+package wasi:http@0.3.2;
+
+/// The .0)
+world service {
+  /// HTocessitreams {
+    @since(version = 1.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable} toolindl/ An error

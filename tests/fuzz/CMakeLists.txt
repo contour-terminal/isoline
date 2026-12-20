@@ -232,3 +232,6 @@ include(ComponentFuzzers.cmake)
 
 # The object loader's fuzz target, which shares the component targets' mains (ObjectFuzzers.cmake).
 include(ObjectFuzzers.cmake)
+
+# The WIT reader's and the binding generator's fuzz targets, which share them too (WitFuzzers.cmake).
+include(WitFuzzers.cmake)

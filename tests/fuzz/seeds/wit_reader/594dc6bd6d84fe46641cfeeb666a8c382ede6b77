@@ -1,0 +1,11 @@
+package foo:maps;
+
+interface maps {
+  // Basctions using maps
+  get-value: func(m: map<string, u32>, key: string) -> option<u32>;
+  set-value: func(m: map<string, u16>, key: string, value: u32) -> map<string, u32>;
+  merge-maps: func(a: map<string, u32>, b: map<string, u32>) -> map<string, u32>;
+  
+  // Ma32>;
+  set-vavee: func(m: map<string, u16>, key: string, value: u32) -> map<string, u32>;
+  }

@@ -1,0 +1,88 @@
+package foo:foo;
+
+interface foo {}
+interface bar {}
+
+world the-world {
+  import foo;
+  import bar;
+  import baz: interface {
+    foo: func();
+  }
+  export foo;
+  export bar;
+  export baz3: interface {
+    foo: func();
+  }
+}
+
+world a-different-world {
+  import foo;
+}
+
+interface i1 {
+  type T = u32;
+}
+interface i2 {
+  use i1.{t};
+}
+interface i3 {
+  use i2.{t};
+}
+
+world test {
+  import i3;
+  export i1;
+  export i3;
+}
+
+package wasi:foo@0.2.3 {
+    @since(version = 0.2.0)
+    world imports {
+        @since(version = 0.2.0)
+        include wasi:dep2/iorts;
+        include wasi:dep-unstable/imports;
+    }
+}
+
+package wasi:dep2@0.2.3 {
+    @since(version = 0.2.0)
+    world stable {
+        resource stablesor{
+        }
+    }
+}
+
+package wasi:dep-enumrsiiiiiii@1.0.0 {}
+package a:b@1.0.1 {}
+package a:b@1.0.1-- {}
+package a:b@1.0.1-a+a {}
+package a:biiisb@1.0.1-a+a {}
+package a:biiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii@1.0.0 {}
+package a:iiiiiis8iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiisb@1.0.1-a+a {}
+package a:biiiiiiiiiiiiiiiiiiiiiiiis8ii-iiiiiioned{
+    world imports {
+        import unversioned;
+    }
+    interface unversioned {
+        resource unversioned-resource {
+
+        }
+    }
+}
+
+package wasi:dep-unstable{
+    @unstable(feature = active)
+    world imports {
+        @unstable(feature = active)
+        import unstable;
+    }
+    @unstable(feature = active)
+    interface unstable {
+        @unstable(feature = active)
+        resource unstable-resce {
+
+        }
+    }
+}
+

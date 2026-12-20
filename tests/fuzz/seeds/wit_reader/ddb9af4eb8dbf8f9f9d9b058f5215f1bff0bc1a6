@@ -1,0 +1,13 @@
+package a:b;
+
+interface foo {
+  variant bar {
+    x,
+    y
+  }
+
+  @unstable(feature = mature)
+ unstable: func(p: bar) -> result<_, bar>;
+
+stable:func(p: bar) -> result<_, bar>;
+}

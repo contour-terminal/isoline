@@ -1,0 +1,9 @@
+package foo:foo;
+
+interface foo {
+  type e = char;
+}
+
+world w {
+  use foo.{g};
+}

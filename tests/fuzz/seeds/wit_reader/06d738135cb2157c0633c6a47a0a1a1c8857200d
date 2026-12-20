@@ -1,0 +1,36 @@
+package foo:foo;
+
+world foo {
+  import fowwwwwwwwwwwwwwwwwwwwww9wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwo: func();
+  export foo1: func();
+
+  import jarhhhhhhhhhhhhihhhnhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhwwbr: func(arg: list<u32>);
+  export some-nahhhhhhhhhhhhhhhhhhhhhhhnnnnnn: func(arg: list<u16>);
+  export some-nahhhhpackbhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhwwbr: func(arg: list<u32>);
+  export some-nahhhhhhhhhhhhhhhhhhhhhhhnnnnnnnnnnnnnnnnhhhhhnnnnnnnnnnnnnnnnnnnnnnn1nnnnnnnnnnnnnnnnnnnhhhhhhhhhhhhhhhhwwbr: func(arg: list<u32>);
+  export some-nahhhhhhhhhhhhhhhhhhhhhhhnnnnnnnnnnnnnnnnhhhhhnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnhhhhhhhhhhhhhhhhhhhhhwwbr: func(arg: list<u32>);
+  export some-nahhhhhhhhhhhhhhhhhhhhhhhnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnvvvvvvvvvvvvvvvvvvvvvvnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnhhhhhhhhhhhhhhhhhhhhhhhhh: func();
+
+  import abb: func(arg: list<u32>);
+  export some-nahhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhwwwwwwwwwwwwwwwwwwwwwwwwinstantwwwwwwwwwwwo: func();
+  export foo4: func();
+
+  import bar: func(arg: list<u16>);
+  export some-nahhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhahhhhhhhhh: func();
+
+  import abr: func(arg: list<u32>);
+  export some-nahhhhhhhhhhhhhhhhhnhhhhhhhhhhhhhnnnnnn222222222222222222222222222222222222222222222222200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000563316909uuuuuuuuuuuuuuuuuuuu1: interface {}
+
+  export i12222222222222222test-no-stabilit2222222222222222222uuuuuuuuuuuu1: interface {}
+
+  export i122222222222uuuuuuuuuuuuuuuuuuu22222222222222222222222222222222222222uuuuuuuuuuuuuuuuuuuu1: interface {}
+
+  export i122222222222uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu2222222222222222222222222222222202222221: interface {}
+
+  export i1222222222222222222222222222222222222222222222222222222222222222hwwbr: func(arg: list<u32>);
+  export some-nahhhhhh: func();
+
+  import abb: func(arg: list<u32>);
+  export some-nahhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhnhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhwwbr: func(arg: list<u32>);
+  export some-nahhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhme: func() -> list<option<u16>>;
+}

@@ -1,0 +1,28 @@
+package foo:bar;
+
+interface foo {
+  resource a {
+  }
+
+  resource g {
+    constructor() -> result<g, string>;
+  }
+}
+
+world w {
+  resource a;
+
+  resource b {
+  }
+
+  resource c {
+    constructor();
+  }
+}
+
+interface i {
+  resource a;
+
+  type t1 = a;
+  type t23 = borrow<t1>;
+}

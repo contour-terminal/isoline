@@ -1,0 +1,4 @@
+package foo:b@1.0.1-- {}
+package a:b@1.0.1-a+VVVVVVVVVVVVVVVVVVVV1.0.1- {}
+package a:b@1.0.1-a+VVVVVVVVVVVVVVVVVVVVVVXVV1.0.1-- {}
+package a:b@1.0.1-a+VVVVVVVVVVVVV11ad@.1.0ac0foo {

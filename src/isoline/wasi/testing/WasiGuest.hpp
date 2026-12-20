@@ -63,8 +63,13 @@ struct DrivenCall
 class GuestRig
 {
   public:
-    /// Instantiates @p guest over a WasiHost of @p fixture's services, its store's context of @p grants.
-    GuestRig(WasiFixture& fixture, std::string_view guest, Grants grants = {}, WasiLimits limits = {}):
+    /// Instantiates @p guest over a WasiHost of @p fixture's services, its store's context of @p grants, in a
+    /// store of @p storeConfig (its caps: the memory tests' lower handle cap).
+    GuestRig(WasiFixture& fixture,
+             std::string_view guest,
+             Grants grants = {},
+             WasiLimits limits = {},
+             isoline::component::api::ComponentConfig storeConfig = {}):
         _fixture { &fixture }, _host { fixture.services(), limits }
     {
         namespace api = isoline::component::api;
@@ -80,7 +85,7 @@ class GuestRig
         REQUIRE(context.has_value());
         _context = context->get();
         _store = std::make_unique<api::ComponentStore>(
-            _harness.engine, _harness.allocator, api::ComponentConfig {}, std::move(*context));
+            _harness.engine, _harness.allocator, storeConfig, std::move(*context));
         _instance.emplace(api::testing::instanceOf(_store->instantiate(*_component, _linker)));
     }
 

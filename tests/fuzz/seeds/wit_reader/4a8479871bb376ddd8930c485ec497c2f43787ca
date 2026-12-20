@@ -1,0 +1,6 @@
+//
+package f:foo;
+
+interface f{
+  flags f { a, b, A }
+}

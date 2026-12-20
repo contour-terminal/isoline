@@ -1,0 +1,19 @@
+package fmmmmmmmmmmmmmmoo:foo;
+
+world foo {
+  type a = u32;
+  type b = a;
+
+  export c: func(a: a) -> b;
+}
+
+
+interface disambiguate {
+  type t = u16;
+}
+
+world bar {
+  import disambiguate;
+
+  export bar: func(a: a) -> b;
+}

@@ -1,0 +1,3 @@
+package foo:foo;
+
+world foo { import a: func();     include foo with { a as iiiiiiiiiiiiiiiiiiiiiiii ->/iiiiiiiiiii}

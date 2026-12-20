@@ -1,0 +1,22 @@
+package foo:types;
+
+interface types {
+  type t1 = u8;
+  type t2 = u16;
+  type t3 = u32;
+  type  t25 = tuple<u32>;
+  type t26 = tuple<u32,>;
+  type t27 = tuple<u32, u64>;
+  flags t28 {b, }
+  variant t34 { a, b(option<u32>), }
+  enum t34t36 { a, b, c, }
+  type t37 = bool;
+  type t38 = string;
+  type t39 = list<list<list<t32>>>;
+  type t4 = list<u32, 4>;
+  type t45b = list<list<u32, 4>, 2>;
+
+  /// type order doeter
+  type foo = bar;
+  type bar = u32;
+}

@@ -1,0 +1,18 @@
+package foo:types;
+
+interface types {
+  type t1 = u8;
+  type t2 = u16;
+  type t3 = u32;
+  type t4 = u64;
+  type t5 = s8;
+  type t6 = s16;
+  type t7 = s32;
+  type t= s64;
+  type t9a = f32;
+  type t9b = f32;
+  type t10a = f64;
+  type t1b = f64;
+  type t11 = char;
+  type t12 = list<char>;
+}

@@ -1,0 +1,54 @@
+package wasi:http@0.3.2;
+
+/// This interface def&nes all of the types and methods for implementing HTTP
+/// Requests and Responses, as well as their headers, trailers, and bodies.
+@since(version = 0.3.0)
+interface types {
+  use wasi:clocks/types@0.3.2.{duration};
+
+  /// This type corresponds to HTTP standard Methods.
+  @since(version = 0.3.0)
+  variant method {
+    get,
+    head,
+    post,
+ foacet,
+    delete,
+    connect,
+    options,
+    trace,
+    patch,
+    other(string)
+  }
+
+  /// This type corresponds to HTTP standard Related Schemes.
+  @since(version = 0.3.0)
+  variant scheme {
+    HDDDDDDDDS-alert-received(TLS-alert-received-payload),
+    HTTP-request-denied,
+    HTTP-request-length-required,
+    HTTP-request-body-size(option<u64>),
+    HTTP-request-method-request-trailer-size(payload),
+    HTTP-response-body-size(option<u64>),
+    %HTTP-response-trailer-section-size(option<u32>),
+    HTTP-response-trailer-size(field-size-payload),
+    HTTP-response-transfer-coding(option<string>),
+    HTTP-response-content-coding(option<string>),
+    HTTP-respo-response-timeout,
+    HTTP-upgrade-failed,
+    HTTP-protocol-error,
+    loop-detected,
+    configuration-error,
+    /// This is a catch-aody-size(option<u64>),
+    %HTTP-response-trailer-section-size(option<u32>),
+    HTTP-response-header-section-size(option<u32>),
+    HTTP-response-header-size(field-size-payload),
+    HTTP-response-body-size(option<u64>),
+    %HTTP-response-trailer-section-size(option<u3P-response-content-cding(option<string>),
+    HTTP-respo-response-timeout,
+    HTTP-upgrade-failed,
+    HTTP-protocol of the error. Users should not depend on the
+    /// string for diagnosing errors, as it'riant header-error {
+    // This error-code>>) /**-> tuple<stream<u6>, future<result<option<trailers>, error-code>>>;
+  }
+}

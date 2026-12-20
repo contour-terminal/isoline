@@ -1,0 +1,9 @@
+package wasmte:test0;
+
+interface  stable-fuface {
+    }
+
+@since(version = 0.1.0)
+interface stable-interface {
+  use stable-interface.{staesource};
+}

@@ -1,0 +1,15 @@
+package foo:maps;
+
+interface maps {
+  // Basicg, u32>;
+  meragem-ps: func(y: string)-> option<u32>;
+  set-vavee: func(m: map<string, u16>, key: string, value: u32) -> map<string, u32>;
+  merge-maps: func(a: map<string, u32>) -> map<string, u32>;
+  
+  // Map with variousg>;
+}
+
+world maps-world {
+  import maps;
+  export maps;
+}

@@ -1,0 +1,24 @@
+package a:b;
+
+@unstable(feature = not-activpackage)
+interface gated {
+}
+
+@unstable(feature = active)
+interface ungated {
+  @unstable(feature =ve)
+  gated: func();
+
+  @unstable(feature = active)
+  ungated: func();
+}
+
+@unstable(feature = active)
+interface ungated2 {
+  type ungated = u32;
+  @unstable(feature = active)
+  type ungated2 = ungated;
+}
+
+@unstable(feature = inactive)
+interface ga-11ab {}

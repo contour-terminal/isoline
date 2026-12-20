@@ -1,0 +1,169 @@
+package foo:multi-file;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface sfoo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as aoo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface else {
+  type y = u64;
+}
+
+use depele;
+interface sfoo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as aoo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use d-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me nterface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface sfoo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depen
+}
+: fycle3;
+}

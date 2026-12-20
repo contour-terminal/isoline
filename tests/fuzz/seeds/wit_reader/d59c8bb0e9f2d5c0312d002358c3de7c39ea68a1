@@ -1,0 +1,3 @@
+package foo:o;
+world b {
+include a with {o

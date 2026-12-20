@@ -1,0 +1,1375 @@
+package foo:multi-file;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface sfoo {
+  type x = u31;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as aoo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use d-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;interface sfoo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-o as foo2;
+
+interface sfoo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as aoo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use epend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use fooo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use d-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;interface sfoo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-o as foo2;
+
+interface sfoo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as aoo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use d-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;interface sfoo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as aoo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type x = u32;
+}
+
+use foo as foo2;interface sfoo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-o as foo2;
+
+interface sfoo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as aoo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use d-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;interface sfoo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as aoo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface else {
+  type y = u64;
+}
+use foo as foo2;interface sfoo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as aoo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use fooo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use d-different-ndepele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use d-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;interface sfoo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as aoo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface else {
+  type y = u64;
+}
+use foo as foo2;interface sfoo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as aoo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use fooo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use d-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;interface sfoo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-o as foo2;
+
+interface sfoo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as aoo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use d-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;interface sfoo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as aoo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type x = u32;
+}
+
+use foo as foo2;interface sfoo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-o as foo2;
+
+interface sfoo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as aoo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use d-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;interface sfoo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as aoo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface else {
+  type y = u64;
+}
+use foo as foo2;interface sfoo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as aoo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use fooo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use d-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;interface sfoo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-o as foo2;
+
+interface sfoo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as aoo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use d-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;interface sfoo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as aoo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface else {
+  type y = u64;
+}
+use foo as foo2;interface g-else {
+  type y = u64;
+}
+
+use depend-on-me as aoo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use d-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;interface sfoo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as aoo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depele;
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = U64;
+}
+
+use depend-on-me as a-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use d-different-name;
+
+interface ba{
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface else {
+  type y = u64;
+}
+
+use depele;
+
+interface foo {
+  type x = u32;
+}
+
+use foo a;       s foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use
+
+e3;
+}

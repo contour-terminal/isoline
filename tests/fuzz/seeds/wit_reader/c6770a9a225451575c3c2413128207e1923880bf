@@ -1,0 +1,41 @@
+package foo:f666666666666666666666666666666666666;
+
+
+world union-world {
+  include test;
+  include a-different-world;
+  include the-world;
+}
+
+interface foo {}
+interface bar {}
+
+world the-world {
+  import foo;
+  import bar;
+ export foo;
+  export bar;
+  export baz2: interface {
+    foo: func();
+  }
+}
+
+world a-different-world {
+  import foo;
+}
+
+interface i1 {
+  type t =bool;
+}
+interface i2 {
+  use i1.{t};
+}
+interface i3 {
+  use i2.{t};
+}
+
+world test {
+  import i1;
+  export i1;
+  export i3;
+}

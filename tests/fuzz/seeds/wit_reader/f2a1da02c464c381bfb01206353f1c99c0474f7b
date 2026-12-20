@@ -1,0 +1,9 @@
+package wasi:random@0.3.2;
+/// The inseed///version = 0.3.0)
+interface insecere-seed {
+    /// Return ah epe t9 = u32;
+  type t10 = u32;
+}
+
+interface i2 {    /// p= 2.;
+}

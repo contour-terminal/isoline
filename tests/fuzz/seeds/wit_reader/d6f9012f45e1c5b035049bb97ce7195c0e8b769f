@@ -1,0 +1,7 @@
+package wasi:io@0.2.9;
+
+/// WAI,S I/Os an I/O a API 0)
+interface streams {
+   u16skip: func(
+   ) -> result<&6}
+}

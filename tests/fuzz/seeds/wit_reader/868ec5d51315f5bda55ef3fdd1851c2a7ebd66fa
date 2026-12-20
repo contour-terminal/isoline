@@ -1,0 +1,35 @@
+package foo:foo;
+interface i1 {
+  type t = u32;
+}
+interface i2 {
+  use i1.{t};
+}
+interface i3 {
+  use i2.{t};
+}
+
+world test {
+  import uuu2222222222222222222222uuuuuuuuuuuuuuuuuuuu1: i1;
+  export i3uuuuu2222222222222222222222222uuuuuuuuuuuuuuuuuuuu1: i1;
+  export i3uuuuuuuu22222222222222222222uuuuuuuuuuuuuuuuuuuu1: i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuu22222222222222222222221222211111111111uuuuuuuuuuuuuuuuuuuu1: i1;
+  export i3uuuuuuuuuuuuuuuuu1: i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuu2222222222222222222222222222222222222222222222222222222uuu22222222222222222222uuuuuuuuuuuuuuuuuuuu1: i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuu22222222222222222222222222211111111111uuuuuuuuuuuuuuuuuuuu1: i1;
+  export i3uuuuuuuu22222272222222222222uuuuuuuuuuuuuuuuuuuu1: i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuu22222222222222222222222222222222222222222222222222222222222222222222222uuuuuuuuuuuuuuuuuuuu222222222: interface {}
+
+  export i1222222222222222222222222222222222222222222uuuuuuuuuuuuuuuuuuuu1: i1;
+  export i3uuuuu2222222222222222222222222uuuuuuuuuuuuquuuuuuu1: i1;
+  export i3uuuuuuuu22222222222222222222uuuuuuuuuuuuuuuuuuuu1: i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuu22222222222222222222221222211111111111uuuuuuuuuuuuuuuuuuuu1: i1;
+  export i3uuuuuuuu22222272222710278879uuuuuuuuuuuuuuuuuuuu1: i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuu22222222222222222uuuuuu1: i1;
+  export i3uuuuuuuu22222272222222222222uuuuuuuuuuuuuuuuuuuu1: i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuu22222222222222222222222222222222222222222222222222222222222222222222222uuuuuuuuuuuuu22222222222222222222222222222222222222222222222222222222222222222222222uuuuuuuuuuuuuuuuuuuu1: i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i2;
+  export i1;
+}

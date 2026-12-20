@@ -1,0 +1,11 @@
+package foo:multi-file;
+
+interface foo {
+  type x = u31;
+}
+
+use foo as foo2;
+
+interface  bar {
+  use foo.{x};
+  use foo.{x as x, response, errqueest, response, err}

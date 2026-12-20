@@ -1,0 +1,11 @@
+package foo:maps;
+
+interface maps {
+  // Basic maps
+  type stkey-map = map<char, result>;
+}
+
+world maps-world {
+  import maps;
+  export maps;
+}

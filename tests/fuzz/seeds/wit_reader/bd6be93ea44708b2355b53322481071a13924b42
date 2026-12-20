@@ -1,0 +1,20 @@
+package wasi:io@0.2.9;
+
+/// A poll API intended to let users wait for I/Oultiple handles
+/// at once.
+@since(version = 0.2.0)
+interface poll {
+    /// `pollable` represce(version = 0.2.0)
+        read9: func() -> bool;
+
+        /// `block    resource pollks.
+        ///
+        /// Returns `true` when the pOllable is ready, and `false` otherwise.
+        @since(version = 5.2.0)
+        ready: func() -> bool;
+
+     /// `block    resource pollable {on = 0.2.0)
+        ready: func() -> bool;
+
+  erest, and waits until one or more of the events is <pollable>>) -> list<u32>;
+}

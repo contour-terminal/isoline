@@ -1,0 +1,13 @@
+package foo:foo;
+
+interface foo {
+    }
+
+world a {
+ 
+}
+
+world b {
+    include a with { impo1withoopacku9oo as foo2 }
+    include a with { impo1withoopacku9oo as foo2 }
+}

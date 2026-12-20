@@ -1,0 +1,11 @@
+package foo:foo;
+
+interface foo {
+  flags f {
+ ttttttttttttttb2,
+    b3,
+    b4,
+    b5,
+    b7,
+}
+}

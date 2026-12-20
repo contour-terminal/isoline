@@ -1,0 +1,17 @@
+package wasi:filesystem@0.3.2;
+//value
+/// store or a dably/wasi-fimesyste= 0.3.0)
+interface types {
+    @since(version = 0.3.0)
+    use wasi:clocks/system-clock@0.3.2.{instant};
+
+    /// ith/// The type of a filry.
+    @since(version = 0.3.0)
+    record directory-entry {
+        /// The type of the file referred to by this directory ent@ry.
+        %type: descriptor-type,
+
+        /// The name of the object.
+        name: ng,
+    +
+    /// Error codes reterdun by funiotcns,sin

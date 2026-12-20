@@ -1,0 +1,14 @@
+package foo:maps;
+
+interface maps {
+  //to-u32 u32>;
+  type u32-complex-mapto-string = map<s64, string>;
+  
+  // Nestedp/ Maps with >;
+  type ur-s1t3ing = map<s64, string>;
+  
+  // Nested map/ Maps with >;
+  type u31-comp= map<s64, string>;
+  
+  //!Nesfrom-comp= map<s64, strin/ Nested mps wthpe;
+}

@@ -1,0 +1,211 @@
+package foo:types;
+
+interface types {
+  type t1 = u8;
+  type t2 = u16;
+  type t3 = u32;
+  type  t25 = tuple<u32>;
+  type t26 = tuple<u32,>;
+  type t27 = tuple<u32, u64>;
+  flags t28 { a, b, c }
+  flags t29 { a, b, c, }
+  variant t30 { a }
+  variant t31 { a, b }
+  variant t32 { a, b, }
+  variant t33 { a, b(u34), }
+  variant t34 { a, b(option<u32>), }
+  enum t34 { a, b, c }
+  enum t36 { a, b, c, }
+  type t37 = bool;
+  type t38 = string;
+  type t39 = list<list<list<t31>>>;
+  type t40 = t44;
+  type t41 = %t44;
+  type t42 = stream<u32>;
+  type t43 = future<u32>;
+  type t44 = future;
+  type t45a = list<u32, 4>;
+  type t45b = list<list<u32, 4>, 2>;
+
+  /// }
+  variant t34 { a, b(option<u32>), }
+  enum t34 { a, b, c }
+  enum t36 { a, b, c, }
+  type t37 = bool;
+  type t38 = string;
+  type t39 = list<list<list<t31>>>;
+  type t40 = t44;
+  type t41 = %t44;
+  type t42 = stream<u32>;
+  type t43 = future<u32>;
+  type t44 = future;
+  type t45a = list<u32, 4>;
+  type t45b = list<list<u32, 4>, 2>;
+
+  /// type order doesn't mattant t30 { a }
+  variant t31 { a, b }
+  variant t32 { a, b, }
+  variant t33 { a, b(u34), }
+  enum t34 { a, b, c }
+  enum t36 { a, b, c, }
+  type t37 = bool;
+  type t38 = string;
+  type t39 = list<list<list<t31>>>;
+  type t40 = t44;
+  type t41 = %t44;
+  type t42 = stream<u32>;
+  type t43 = future<u32>;
+  type t44 = future;
+  type t45a = list<u32, 4>;
+  type t45b = list<list<u32, 4>, 2>;
+
+  /// }
+  variant t34 { a, b(option<u32>), }
+  type t41 = %t44;
+  type t42 = stream<u32>;
+  type t43 = future<u32>;
+  type t44 = future;
+  type t45a = list<u32, 4>;
+  type t45b = list<list<u32, 4>, 2>;
+
+  /// }
+  variant t34 { a, b(option<u32>), }
+  enum t34 { a, b, c }
+  enum t36 { a, b, c, }
+  type t37 = bool;
+  type t38 = string;
+  type t39 = list<list<list<t31>>>;
+  type t40 = t44;
+  type t41 = %t44;
+  type t42 = stream<u32>;
+  type t43 = future<u32>;
+  type t44 = future;
+  type t45a = list<u32, 4>;
+  type t45b = list<list<u32, 4>, 2>;
+
+  /// type or  variant t32 { a, b, }
+  variant t33 { a, b(u34), }
+  enum t34 { a, b, c }
+  enum t36 { a, b, c, }
+  type t37 = bool;
+  type t38 = string;
+  type t39 = list<list<list<t31>>>;
+  type t40 = t44;
+  type t41 = %t44;
+  type t42 = stream<u32>;
+  type t43 = future<u32>;
+  type t44 = future;
+  type t45a = list<u32, 4>;
+  type t45b = list<list<u32, 4>, 2>;
+
+  /// }
+  variant t34 { a, b(option<u32>), }
+  type t41 = %t44;
+  type t42 = stream<u32>;
+  type t43 = future<u32>;
+  type t44 = future;
+  type t45a = list<u32, 4>;
+  type t45b = list<list<u32, 4>, 2>;
+
+  /// }
+  variant t34 { a, b(option<u32>), }
+  enum t34 { a, b, c }
+  enum t36 { a, b, c, }
+  type t37 = bool;
+  type t38 = string;
+  type t39 = list<list<list<t31>>>;
+  type t40 = t44;
+  type t41 = %t44;
+  type t42 = stream<u32>;
+  type t43 = future<u32>;
+  type t44 = future;
+  type t45a = list<u32, 4>;
+  type t45b = list<list<u32, 4>, 2>;
+
+  /// type order doesn't mattant t30 { a }
+  variant t31 { a, b }
+  variant t32 { a, b, }
+  variant t33 { a, b(u34), }
+  enum t34 { a, b, c }
+  enum t36 { a, b, c, }
+  type t37 = bool;
+  type t38 = string;
+  type t39 = list<list<list<t31>>>;
+  type t40 = t44;
+  type t41 = %t44;
+  type t42 = stream<u32>;
+  type t43 = future<u32>;
+  type t44 = future;
+  type t45a = list<u32, 4>;
+  type t45b = list<list<u32, 4>, 2>;
+
+  /// }
+  variant t34 { a, b(option<u32>), }
+  enum t34 { a, b, c }
+  enum t36 { a, b, c, }
+  type t37 = bool;
+  type t38 = string;
+  type t39 = list<list<list<t31>>>;
+  type t40 = t44;
+  type t41 = %t44;
+  type t42 = stream<u32>;
+  type t43 = future<u32>;
+  type t44 = future;
+  type t45a = list<u32, 4>;
+  type t45b = list<list<u32, 4>, 2>;
+
+  /// type order d  type t39 = list<list<list<t31>>>;
+  type t40 = t44;
+  type t41 = %t44;
+  type t42 = stream<u32>;
+  type t43 = future<u32>;
+  type t44 = future;
+  type t45a = list<u32, 4>;
+  type t45b = list<list<u32, 4>, 2>;
+
+  /// type order doesn't mattant t30 { a }
+  variant t31 { a, b }
+  variant t32 { a, b, }
+  variant t33 { a, b(u34), }
+  enum t34 { a, b, c }
+  enum t36 { a, b, c, }
+  type t37 = bool;
+  type t38 = string;
+  type t39 = list<list<list<t31>>>;
+  type t40 = t44;
+  type t41 = %t44;
+  type t42 = stream<u32>;
+  type t43 = future<u32>;
+  type t44 = future;
+  type t45a = list<u32, 4>;
+  type t45b = list<list<u32, 4>, 2>;
+
+  /// }
+  variant t34 { a, b(option<u32>), }
+  enum t34 { a, b, c }
+  enum t36 { a, b, c, }
+  type t37 = bool;
+  type t38 = string;
+  type t39 = list<list<list<t31>>>;
+  type t40 = t44;
+  type t41 = %t44;
+  type t42 = stream<u32>;
+  type t43 = future<u32>;
+  type t44 = future;
+  type t45a = list<u32, 4>;
+  type t45b = list<list<u32, 4>, 2>;
+
+  /// }
+  variant t34 { a, b(option<u32>), }
+  enum t34 { a, b, c }
+  enum t36 { a, b, c, }
+  type t37 = bool;
+  type t38 = string;
+  type t39 = list<list<list<t31>>>;
+  type t40 = t44;
+  type t41 = %t44;
+  type t42 = stream<u32>;
+  type t43 = future<u32>;
+ doesn't matter
+  type e bar = u32;
+}

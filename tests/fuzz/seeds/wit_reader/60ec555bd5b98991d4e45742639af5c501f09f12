@@ -1,0 +1,5 @@
+// tai
+package o:f;
+
+interface foo {type foo= option<foo>;
+}

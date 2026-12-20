@@ -1,0 +1,9 @@
+
+
+package poc:demo;
+
+world example {
+  import get-data: func() -> string;
+  export ge: func() -> string;
+  export GMT-USER: func() -> string;
+}

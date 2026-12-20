@@ -1,0 +1,5 @@
+package a:b@11.0.111111111110 {}
+package a:b@11.0.111111110 {}
+package a:b@11.0.1-110 {}
+package a:b@11.0.1-- {}
+package a2:b@11111.0.11{}

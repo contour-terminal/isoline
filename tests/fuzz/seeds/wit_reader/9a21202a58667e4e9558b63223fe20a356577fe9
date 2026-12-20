@@ -1,0 +1,9 @@
+// pazrse-fail
+
+package oo:foo;
+
+interface foo {
+  resource foo {
+ xxxxxxxxxxxxxxxxo: func();
+  }
+}

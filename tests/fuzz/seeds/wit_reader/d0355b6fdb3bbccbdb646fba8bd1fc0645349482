@@ -1,0 +1,15 @@
+package wasi:io@0.2.9;
+
+/// A poll API once.
+@since(version = 0.2.0)
+interface poll {
+    /// `po,lable` nce(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block    resourc0)
+        ready: func() -> bool;
+
+        /// `blosince(version = 0.2.0)
+        block: func();
+ }    /// Poll  -> list<u32>;
+}

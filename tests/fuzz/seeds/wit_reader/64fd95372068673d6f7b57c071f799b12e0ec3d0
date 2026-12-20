@@ -1,0 +1,24 @@
+package foouuuuuuuuuuuuuuuuu:foo;
+
+interface foo {
+  use bar.{the-type};
+}
+
+interface bar {
+  type the-type = u32;
+}
+
+interface baz {
+  use foo.{the-type};
+  use bar.{the-type as test};
+}
+
+interface empty {
+}
+
+interface use-from-empty {
+  use empty.{};
+  use empty.{}; use foo.{the-type,};
+
+  record the-foo { a: the-type }
+}

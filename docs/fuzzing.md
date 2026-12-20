@@ -270,6 +270,15 @@ starts with `ISOLINE-CANARY-1` (`tests/fuzz/seeds/canary/marker`), printing the 
 libFuzzer prints a short input, so that the campaign workflow's custody check (P15a Task 4) always has a crash to
 look for in what a run leaves. Its replay passes when it reports the marker.
 
+`isoline_wit_reader_fuzzer` and `isoline_wit_generator_fuzzer` (rows `wit-reader`, `wit-generator`; P14a Task 20)
+read each input as one WIT file, one package, and resolve it with no `@unstable` feature (`WitFuzzTargets.hpp`).
+The reader's target holds a refusal to the input's file and a position within it, and finds every world and
+interface by its qualified name; the generator's generates the bindings of every world twice, and holds the two to
+each other and their paths to a sorted, unique list. They share the component targets' mains and their seeds: the
+vendored WIT, the wit-parser corpus, and what campaigns added (`tests/fuzz/seeds/wit_reader/`). The first 200 corpus
+files that resolve are also generated at build time and compiled as one translation unit under `-Werror`
+(`Generator.generatedCodeAlwaysCompiles`, `WriteWitBindingBatch.cpp`).
+
 Adding a target is adding its source and a row; adding a run of a target is adding a row. The M-Contour rows
 (milestone `m-contour`, one engine pair and one lane each, 50 CPU-hours per row: 100 per engine pair, spec §2) are
 the gate P9 waits for; they are no smoke rows, as the every-engine rows the smoke run fuzzes compare what they do.

@@ -1,0 +1,10 @@
+// paro;
+
+interface foo {
+  type t =
+    list<
+    list<
+    list<   list<
+   list< list<
+    list<
+  bool}

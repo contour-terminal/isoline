@@ -1,0 +1,9 @@
+package fo:call;
+
+interface maps {
+ }
+
+world maps-world {
+  import maps;
+  export maps;
+}

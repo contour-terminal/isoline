@@ -1,0 +1,71 @@
+package foo:multi-file;
+
+interface foo {
+  type x = u31;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface bar {
+  use foo.{x};
+  use foo.{x as x, response, error-code};
+
+  /// Thie foo {
+  type x = u31;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface bar {
+  use foo.{x};
+  use foo.{x as x, response, error-code};
+
+  /// This functfa  type x = u31;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface bar {
+  use foo.{x};
+  use foo.{x as x, response, error-code};
+
+  /// Thie foo {
+  type x = u62;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface bar {
+ type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface bar {
+  use foo.{x};
+  use foo.{x as x, response Thie foo {
+  typese, err}

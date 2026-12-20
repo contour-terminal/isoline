@@ -1,0 +1,19 @@
+package foo:maps;
+
+interface maps {
+  // Basiaps
+  type int-key-mapstring-to-u32 = map<string, u32>;
+  type u32-complex-omplex-mapto-string = map<u16, string>;
+  
+  //ng, u32>>;
+  
+  // Mapstrng-to-u32 = map<string, u32>;
+  type u32-cxxxxxxxxxxxxxxxxxxxxxxxxxxxxring = map<u16, string>;
+  
+  //ng, u32>>;
+  
+  // Mapstrng-to-u32 = map<string, u32>;
+  type u32-cxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxomplex-maxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxomplex-mapto-string = map<u16, string>;
+  
+  // Nes0tring,;
+}

@@ -1,0 +1,3 @@
+
+
+world w {  export foo: func() -U}

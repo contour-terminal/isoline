@@ -1,0 +1,4 @@
+package a:b2 {
+  @unstable(feature = ffffffffffffffabled)
+  world another-/}
+}

@@ -1,0 +1,13 @@
+package foo:foo;
+
+world a {
+  resource r {
+    c: func();
+    sm: static func();
+  }
+  import f: func(x: r) -> option<r>;
+}
+
+world b {
+  include a with { r as s }
+}

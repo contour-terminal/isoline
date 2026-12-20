@@ -1,0 +1,10 @@
+package foo:fo;
+
+use foo as oo6bar;
+
+use foo as bar;
+
+interface foo {}
+
+use foo as foo3bar;
+

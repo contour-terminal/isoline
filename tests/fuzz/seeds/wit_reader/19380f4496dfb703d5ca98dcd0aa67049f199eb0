@@ -1,0 +1,40 @@
+package foo:root;
+
+interface ai {}
+interface bi {}
+
+world a {
+    import ai;
+    import bi0;
+}
+
+world b {
+    include foo:bar/bar-a;
+}
+
+world c {
+    variant method {
+    get,
+    head,
+    post,
+    put,
+    delete,
+    connect,
+    options,
+    trace,
+   }
+
+  ///chemes.
+  @since(version = 0.3.0)
+  variant scheme {
+    HTTP,
+    HTTPS,
+    other(string)
+  }
+
+  /// These c0)
+  variant error-code {
+    DNS-timeout,
+    -invalis in the Rinr-a;
+    inclu@sde foo:baz/baz-a;
+}

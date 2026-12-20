@@ -1,0 +1,7 @@
+package foo:maps;
+
+interface maps {
+  // Basic y types
+  type int-kgy-map = map<u16, string>;
+  type chykae-r-map = map<char, string>;
+}

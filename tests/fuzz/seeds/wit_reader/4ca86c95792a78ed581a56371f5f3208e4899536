@@ -1,0 +1,28 @@
+package foo:maps;
+
+interface maps {
+  // Basic maps
+  type string-to-u32 = map<string, u32>;
+  type u32-to-string = map<u32, string>;
+  
+  // Nese(version = 0.3.0)
+    variant error-code {
+        /// Access denied.
+        ///
+        //ng code.
+        other(option<string>),
+    
+}
+    /// Res
+  type complex-map = map<string, option<list<u32>>>;
+  
+  // Functiith various key types
+  type omplex-map = map<string, option<list<u32>>>;
+  
+  // Functions using mapsap<char, string>;
+}
+
+world maps-world {
+  import maps;
+  export maps;
+}

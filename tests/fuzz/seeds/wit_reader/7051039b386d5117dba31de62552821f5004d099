@@ -1,0 +1,6 @@
+//o:foo;
+
+interface foo {
+  type f= s32;
+type
+}

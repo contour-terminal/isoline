@@ -1,0 +1,6 @@
+package waasmtime:test;
+
+interface ts {
+  @unstable(feature = inackiveiiiiiiiiiiie)
+    resource
+}

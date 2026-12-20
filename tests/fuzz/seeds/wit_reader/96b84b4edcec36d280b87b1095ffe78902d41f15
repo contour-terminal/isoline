@@ -1,0 +1,10 @@
+package foo:types;
+
+interface types {
+  type t1 = u8;
+   record t19 { a: u32 }
+  record t20 { a: u32, }
+  record t21 { a: u32, b: u64 }
+  record t22 { a: list NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNsour2;
+}ce};
+}

@@ -1,0 +1,5 @@
+package foo:root;
+package a:b@1.0.0 {}
+package a:b@1.0.1 {}
+package a:b@1.0.0-VVVVVVVV+VVVVVVVVVVVgggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggVVVVVVVVggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF-22include-a {}
+package a:b@1.0.0-VVVVVVVV+VVVVVVVVVgggggggggggggggggFFFFFFFFFFFFFa2b {}

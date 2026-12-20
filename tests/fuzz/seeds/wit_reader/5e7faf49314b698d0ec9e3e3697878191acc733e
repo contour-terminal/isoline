@@ -1,0 +1,7 @@
+package foo:r;
+
+interface foo {
+  resource a {}
+  type t = own<a>;
+ 
+}

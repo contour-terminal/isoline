@@ -1,0 +1,24 @@
+// panorlt
+package foo:foo;
+
+interface foo {
+  flags f {
+    b0,
+ b1mmmmmmmmmmmmmmmmm32,
+mmmmmerminated,
+    connection-timeout,
+    connection-read-tiination-unavailable,
+    destion-unavailable,
+    destination-IP-prohibited,
+    destination-IP-unroutable, 
+   connection-refused,
+    connection-terminated,
+    conneed,
+    destination-IP-unroutable, 
+   connection-refused,
+    connection-terminated,
+    connection-timeout,
+    conrite-timeout,
+    connectionmeout,
+    connectimmmmmmmmmmmmmmmmhmm }
+}

@@ -1,0 +1,3 @@
+package foo:b;
+interface aace {
+  use b.{x as   }

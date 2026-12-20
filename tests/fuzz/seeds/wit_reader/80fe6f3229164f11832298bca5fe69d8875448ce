@@ -1,0 +1,34 @@
+package foo:foo;
+
+interface foo {
+  type t = u32;
+}
+
+interface bar {
+  use foo.{t};
+}
+
+world baz {
+    export foo;
+  import bar;
+  export anon: interface {
+    use foo.{t};
+    use bar.{t as tzzzzzzzztime,
+    /// The store-wide monotonic clock, which clock measuviceension: Capabilities insufficient.
+  zzzzzzzzzzzzzzzzzz,zzz0};
+
+    use foo.{t};
+    use bar.{t as tzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz,
+    /// Reserved.
+    stale,
+ zzzz,zzz1};
+
+    use foo.{t};
+    use bar.{t as tzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzztime,
+    /// The store-wide monotonic clock, whities insufficient.
+  zzzzzzzzzzzzzzzzzz,zzz1};
+
+    use foo.{t};
+    use bar.{t as tzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz1};
+  }
+}

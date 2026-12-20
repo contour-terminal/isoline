@@ -1,0 +1,5 @@
+package fo:foo;
+
+use fo:baz/n;
+
+use ffa

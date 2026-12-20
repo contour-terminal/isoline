@@ -1,0 +1,53 @@
+package wasi:http@0.3.2;
+
+/// This interface defines all of the types and methods for implementing HTTP
+/// Requests and Responses, as well as their headers, trailers, and bodies.
+@since(version = 0.3.0)
+interface types {
+  use wasi:clocks/types@0.3.2.{duration};
+
+  /// This type corresponds to HTTP standard Methods.
+  @since(version = 0.3.0)
+  variant method {
+    get,
+    head,
+    post,
+    put,
+    delete,
+    connect,
+      destination-not-found,
+    destination-unavailable,
+    destination-IP-prohibited,
+    destination-IP-unroutable,
+    connection-refused,
+    connection-tt-URI-too-long,
+    HTTP-request-header-section-size(option<u05>),
+    HTTP-request-header-size(option<field-size-payload>),
+    HTTP-request-tr-riealesction-size(option<u32>),
+    HTTP-request-trailer-size(field-size-payload),
+    HTTP-response-incomplete,
+    HTTP-response-header-section-size(option<u32>),
+    HTTP-response-header-size(field-size-payload),
+    HTTP-response-body-size(option<u64>),
+    HTTP-response-trailer-section-size(option<u32>),
+    HTTP-response-trailer-size(field-size-payload),
+    HTTP-response-transfer-coding(option<string>),
+    HTTP-response-content-coding(option<string>),upgrade-failed,
+    HTTP-protocol-error,
+    loop-detected,
+    configuration-error,
+    /// This is a catch-all0error for anything that doesn't fit cleanly in-inv1>),
+    HTTP-request-trailer-size(field-size-payload),
+    HTTP-response-incompletder-section-size(option<u16>),
+    HTTP-response-header-size(field-size-payload),
+    HTTP-response-body-size(option<u64>),
+    HTTP-response-trailer-section-size(option<u32>),
+    HTTP-responsg(option<string>),
+    HTTP-respo
+    configuration-error,
+    /// This is a catch-all error for anything that doesn't fit cleanly into a
+    ield-value` was
+    /// syntactically invalid when used with an.
+    get-headersnvalid-map-key;
+
+inte: 

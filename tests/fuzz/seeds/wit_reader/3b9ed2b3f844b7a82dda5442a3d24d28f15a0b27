@@ -1,0 +1,12 @@
+package a:b;
+
+interface foo {
+  variant bar {
+    x,
+    y
+  }
+
+   my-unstable: func(p: bar) -> result<_, bar>;
+
+ mtable: func() -> result<_, bar>;
+}
