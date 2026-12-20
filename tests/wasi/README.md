@@ -75,3 +75,16 @@ local packages' groups (cli, clocks, random, filesystem) imports `wasi:sockets`,
 | `sockets-udp-receive` | cli/run | sockets/types | 14 | cli/run@0.2.0 |
 | `sockets-udp-send` | cli/run | sockets/types | 14 | cli/run@0.2.0 |
 | `wall-clock` | cli/run | clocks/system-clock, clocks/types | 14 | cli/run@0.2.0 |
+
+## Running the suite
+
+`run-wasi-testsuite.py` runs the fetched guests against `isoline run`, one CTest per group (label `wasi-suite`):
+`ctest --preset clang-asan -L wasi-suite`. It stages one directory per group from `SuiteGroups.py` (every guest listed
+once; `SuiteGroups.complete`), loads each guest once with `isoline run --prepare-only`, then runs the upstream runner
+from the fetched venv with `isoline_adapter.py` (`isoline run [--env K=V]… [--dir <root>::/] [--wasi-call-log <log>]
+<test.wasm> -- <args…>`), each test's timeout 30 s times `ISOLINE_WASI_SUITE_TIMEOUT_SCALE`. The report
+(`out/<preset>/wasi-suite/report-<group>.json`) records every guest's outcome. A failure whose standard error carries
+the markers of a `SKIP_REASONS` row is reported as that skip; `wasi-suite-skips-are-zero` fails on any skip.
+
+At the pin, every guest of the local groups loads and is held as `NeedsWasi029Layer`: instantiation stops at its first
+WASI 0.2.9 import (`wasi:io/poll@0.2.9`). The narrow 0.2.9 compatibility layer that follows P14a Task 18 lifts it.

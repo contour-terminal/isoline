@@ -180,6 +180,18 @@ wasi-testsuite is fetched into the build tree, never committed, by the target `w
 the runner's Python packages by the hashes of `tests/wasi/requirements.lock`; `wasi-testsuite-lock` (label `lint`)
 checks those pins offline. `tests/wasi/README.md` records what each pinned guest imports.
 
+`tests/wasi/run-wasi-testsuite.py` runs the pinned guests against `isoline run`, one CTest per group (label
+`wasi-suite`): `wasi-suite-cli`, `-clocks`, `-random` and `-filesystem` in this build (sockets and http follow with
+P14b). It stages one suite directory per group from `tests/wasi/SuiteGroups.py` (every guest listed exactly once,
+`SuiteGroups.complete`), loads each guest once with `isoline run --prepare-only`, and runs the upstream runner from
+the fetched venv with `tests/wasi/isoline_adapter.py`, its per-test timeout 30 s times
+`ISOLINE_WASI_SUITE_TIMEOUT_SCALE` (4 sanitized, 10 cross). Without a fetched suite each test skips with
+`wasi-testsuite not fetched`. A group test fails on any failed test; a test blocked by a reason of
+`SuiteGroups.SKIP_REASONS` is reported as that skip, and `wasi-suite-skips-are-zero` fails on any skip.
+**At this pin every guest is blocked by `NeedsWasi029Layer`**: each also imports 14 WASI 0.2.9 interfaces and exports
+`wasi:cli/run@0.2.0` (Rust's `wasm32-wasip3` standard library), which the narrow 0.2.9 compatibility layer that
+follows P14a will satisfy; until then `wasi-suite-skips-are-zero` is red where the suite is fetched.
+
 ## The component suites
 
 The component model's suites (P11, D12) are imported by `scripts/import-spec-tests.py --suite component`

@@ -29,3 +29,47 @@ add_test(NAME wasi-wit-vendored-copy
 add_test(NAME wasi-testsuite-lock
          COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/fetch-wasi-testsuite.py" --verify-only)
 set_tests_properties(wasi-wit-vendored-copy wasi-testsuite-lock PROPERTIES LABELS lint TIMEOUT 60)
+
+# The pinned wasi-testsuite's groups against `isoline run` (P14a D12; run-wasi-testsuite.py): one CTest per group
+# P14a serves (label wasi-suite), each skipped (77, "wasi-testsuite not fetched") until wasi-testsuite-fetch ran, and
+# wasi-suite-skips-are-zero over their reports. The runner's per-test timeout is 30 s times the scale: a sanitized
+# build compiles and runs slower (4), a cross build's tests run under an emulator (10).
+if(CMAKE_CROSSCOMPILING)
+    set(isolineWasiSuiteTimeoutScale 10)
+elseif(ISOLINE_SANITIZE)
+    set(isolineWasiSuiteTimeoutScale 4)
+else()
+    set(isolineWasiSuiteTimeoutScale 1)
+endif()
+set(ISOLINE_WASI_SUITE_TIMEOUT_SCALE "${isolineWasiSuiteTimeoutScale}"
+    CACHE STRING "The wasi-testsuite's per-test timeout, in units of 30 s (P14a D12)")
+set(isolineWasiSuiteWork "${CMAKE_BINARY_DIR}/wasi-suite")
+# Every fetched guest listed once in SuiteGroups.py, every row's guest present.
+add_test(NAME SuiteGroups.complete
+         COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/run-wasi-testsuite.py" --check-groups
+                 --suite "${ISOLINE_WASI_TESTSUITE_DIR}")
+set_tests_properties(SuiteGroups.complete PROPERTIES LABELS "wasi-suite" TIMEOUT 60 SKIP_RETURN_CODE 77)
+if(NOT CMAKE_CROSSCOMPILING AND TARGET isoline)
+    set(isolineWasiSuiteReports "")
+    foreach(isolineWasiSuiteGroup IN ITEMS cli clocks random filesystem)
+        set(isolineWasiSuiteReport "${isolineWasiSuiteWork}/report-${isolineWasiSuiteGroup}.json")
+        add_test(NAME wasi-suite-${isolineWasiSuiteGroup}
+                 COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/run-wasi-testsuite.py"
+                         --isoline "$<TARGET_FILE:isoline>" --suite "${ISOLINE_WASI_TESTSUITE_DIR}"
+                         --work "${isolineWasiSuiteWork}/${isolineWasiSuiteGroup}"
+                         --groups ${isolineWasiSuiteGroup} --report "${isolineWasiSuiteReport}"
+                         --call-log-dir "${isolineWasiSuiteWork}/call-logs")
+        set_tests_properties(wasi-suite-${isolineWasiSuiteGroup} PROPERTIES
+                             LABELS "wasi-suite" TIMEOUT 3600 SKIP_RETURN_CODE 77
+                             ENVIRONMENT "ISOLINE_WASI_SUITE_TIMEOUT_SCALE=${ISOLINE_WASI_SUITE_TIMEOUT_SCALE}"
+                             FIXTURES_SETUP wasi-suite-reports)
+        list(APPEND isolineWasiSuiteReports "${isolineWasiSuiteReport}")
+    endforeach()
+    # Red until the WASI 0.2.9 compatibility layer lands: every pinned guest imports WASI 0.2.9 (tests/wasi/README.md),
+    # held as a NeedsWasi029Layer skip by the group tests.
+    add_test(NAME wasi-suite-skips-are-zero
+             COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/run-wasi-testsuite.py"
+                     --check-skips ${isolineWasiSuiteReports})
+    set_tests_properties(wasi-suite-skips-are-zero PROPERTIES LABELS "wasi-suite" TIMEOUT 60 SKIP_RETURN_CODE 77
+                         FIXTURES_REQUIRED wasi-suite-reports)
+endif()
