@@ -181,6 +181,18 @@
             }
         },
         {
+            "name": "clang-fuzz-coverage",
+            "displayName": "Clang RelWithDebInfo + libFuzzer + source-based coverage (tests/fuzz)",
+            "description": "The fuzz targets with source-based coverage, no sanitizer: a campaign's checkpoint replays a row's merged corpus through them and counts the covered branches (scripts/fuzz-campaign.py checkpoint, P15a D4)",
+            "inherits": [
+                "clang-fuzz"
+            ],
+            "cacheVariables": {
+                "ISOLINE_COVERAGE": "ON",
+                "USE_COMPILER_CACHE": "OFF"
+            }
+        },
+        {
             "name": "gcc-debug",
             "displayName": "GCC Debug",
             "inherits": [
@@ -444,6 +456,7 @@
         { "name": "clang-fuzz", "configurePreset": "clang-fuzz", "targets": [ "isoline-fuzz-cpu", "isoline_differential_fuzzer", "isoline_differential_guard_fuzzer", "isoline_load_fuzzer", "isoline_compile_fuzzer", "isoline_text_fuzzer", "isoline_object_fuzzer", "isoline-object-seeds", "isoline_component_decode_fuzzer", "isoline_component_lift_fuzzer", "isoline_component_async_fuzzer", "isoline_component_text_fuzzer", "isoline-fuzz-module", "isoline-fuzz-seeds", "isoline_fuzz_tools_test" ] },
         { "name": "clang-fuzz-asan", "configurePreset": "clang-fuzz-asan", "targets": [ "isoline-fuzz-cpu", "isoline_differential_fuzzer", "isoline_load_fuzzer", "isoline_compile_fuzzer", "isoline_text_fuzzer", "isoline_disassembler_fuzzer", "isoline_threads_fuzzer", "isoline_garbage_collection_oracle_fuzzer", "isoline_canary_crash_fuzzer", "isoline_object_fuzzer", "isoline-object-seeds", "isoline_component_decode_fuzzer", "isoline_component_lift_fuzzer", "isoline_component_async_fuzzer", "isoline_component_text_fuzzer", "isoline-fuzz-module", "isoline-fuzz-seeds", "isoline_fuzz_tools_test" ] },
         { "name": "clang-fuzz-tsan", "configurePreset": "clang-fuzz-tsan", "targets": [ "isoline_threads_fuzzer", "isoline-fuzz-cpu" ] },
+        { "name": "clang-fuzz-coverage", "configurePreset": "clang-fuzz-coverage", "targets": [ "isoline_differential_fuzzer", "isoline_differential_guard_fuzzer" ] },
         { "name": "gcc-debug", "configurePreset": "gcc-debug" },
         { "name": "gcc-release", "configurePreset": "gcc-release" },
         { "name": "gcc-cxx26", "configurePreset": "gcc-cxx26" },
