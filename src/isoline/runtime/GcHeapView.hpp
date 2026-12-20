@@ -5,7 +5,7 @@
 #include <cstdint>
 #include <type_traits>
 
-#include <isoline/runtime/DispatchRows.hpp>
+#include <isoline/runtime/TypeId.hpp>
 
 namespace isoline::runtime
 {

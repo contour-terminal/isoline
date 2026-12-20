@@ -629,6 +629,7 @@ target_sources(isoline_core
             runtime/MemoryLayout.hpp
             runtime/MemoryView.hpp
             runtime/GcHeapView.hpp
+            runtime/TypeId.hpp
             runtime/RefSlot.hpp
             runtime/ModuleCode.hpp
             runtime/PollGate.hpp
