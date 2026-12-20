@@ -217,8 +217,8 @@ TEST_CASE("Coverage.excludedAreUnstable")
 TEST_CASE("Coverage.substitutesNameRealTests")
 {
     auto names = std::set<std::string> {};
-    for (auto const* info: Catch::getRegistryHub().getTestCaseRegistry().getAllInfos())
-        names.insert(info->name);
+    for (auto const& test: Catch::getRegistryHub().getTestCaseRegistry().getAllTests())
+        names.insert(test.getTestCaseInfo().name);
     auto seen = std::set<Obligation> {};
     for (auto const& row: Substitutes)
     {
