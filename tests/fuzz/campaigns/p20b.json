@@ -64,6 +64,22 @@
             "status": "fixed in this branch",
             "found": "before the campaign, as A (entropy 5)",
             "what": "struct.new_default of a struct with a reference field, through the AllocateObject stub, was passed struct.new: the stub decoded fields the code never wrote (a Require in decodeWords, or under the stress collector in traceCell); CompiledGc.structNewDefaultThroughTheStub"
+        },
+        {
+            "id": "D",
+            "row": "gc-compiled-x86-64 (isoline_fuzz_test_guardpages.out-of-bounds, compiled-explicit)",
+            "lane": "deterministic",
+            "status": "fixed in this branch",
+            "found": "before the campaign, by Differential.guardOutOfBoundsAgrees on GeneratorMode::Compiled modules, which hold GC since its compiler row flipped (entropy 888 f8, 687 f4)",
+            "what": "compiled.deterministic holds 48 GC bytes more than the reference after f8 of entropy 888 (127968 vs 127920), and 40 after f4 of entropy 687: a struct kept alive by a host root (RootCategory::Host), not by a stack map. f3's import re-entered the guest, whose f10 returned a struct to the host as a handle in the host call's innermost root scope (HostContext::invoke()). The compiled engine calls the import through its typed path (runtime::callTypedHost()), which opened no root scope, so the handle went to the store-lifetime scope; the generic path (callHostFunction(), every interpreter's) opens one per call. callTypedHost() now opens the call's root scope in a store with object types, and takes the host-return safepoint (D5) the generic path takes; TypedHostContext.reentryHandlesEndWithTheCall, TypedHostContext.theHostReturnIsASafepoint"
+        },
+        {
+            "id": "E",
+            "row": "gc-compiled-x86-64 (ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2)",
+            "lane": "both",
+            "status": "fixed in this branch",
+            "found": "before the campaign, by ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2 (entropy 332)",
+            "what": "after round 2's f5 (128 throws caught by catch_all, two collections of the exception arena) the compiled engine holds 7 exceptions, the reference 5, and f6 names its exception @8 for @6. D's cause: a re-entry through a typed import that threw had its exception pinned for the host's frame (pinBorrowed()) in the store-lifetime scope, so it was never reclaimed. The same fix and tests"
         }
     ],
     "notes": "cpuHours are the sum of each process's 'Done N runs in S second(s)' line, in seconds over 3600, as p5b's and p20a's records count them; a run counts toward its gate's budget only once it ended green, and only on the host its row names (the arm64 row natively, never under qemu)."

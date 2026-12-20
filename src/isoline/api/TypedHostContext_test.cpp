@@ -15,6 +15,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -25,8 +26,13 @@
 #include <isoline/api/Store.hpp>
 #include <isoline/api/TypedCall.hpp>
 #include <isoline/api/Types.hpp>
+#include <isoline/api/testing/RuntimeAccess.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/garbagecollection/Collector.hpp>
+#include <isoline/garbagecollection/testing/StressCollector.hpp>
+#include <isoline/runtime/HostRoots.hpp>
 #include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/Store.hpp>
 #include <isoline/text/TopLevel.hpp>
 
 namespace
@@ -236,6 +242,87 @@ void checkAgreement(Behaviour behaviour, Setting setting, std::string_view expor
     CHECK(typed.instantiated == generic.instantiated);
 }
 
+/// A guest with object types whose import the host re-enters it through: make returns a new struct, raise
+/// throws, so that the host takes a handle of the struct, or pins the exception, in its call's scope.
+constexpr auto ObjectGuest = std::string_view { R"((module
+  (type $s (struct (field i32)))
+  (type $t (func (param i32) (result i32)))
+  (import "host" "f" (func $f (type $t)))
+  (tag $e)
+  (func (export "make") (param i32) (result (ref null $s)) (struct.new $s (local.get 0)))
+  (func (export "raise") (param i32) (result i32) (throw $e))
+  (func (export "once") (param i32) (result i32) (call $f (local.get 0))))
+)" };
+
+/// What a re-entering host call of ObjectGuest left behind.
+struct Reentered
+{
+    std::optional<uint32_t> value; ///< What once returned.
+    uint64_t heldHostRoots = 0;    ///< The host's root slots still held after it (HostRootTable::used()).
+    uint64_t collections = 0;      ///< The collections the store completed.
+};
+
+/// Calls ObjectGuest's once(5) on the compiled engine under @p collector, its import made @p path's way,
+/// which re-enters the guest's @p target (make or raise) and swallows how that ended.
+Reentered reenterObjectGuest(Path path,
+                             std::string_view target,
+                             std::unique_ptr<isoline::garbagecollection::ICollector> (*collector)())
+{
+    auto config = isoline::api::EngineConfig { .engine = isoline::api::ExecutionEngine::Compiled };
+    config.cpuFeatures = isoline::api::HostCpuFeatureProbe {}.features();
+    auto const engine = isoline::api::Engine { config };
+    auto const allocator = engine.defaultMemoryAllocator();
+    auto const store =
+        isoline::api::testing::RuntimeAccess::storeWithCollector(engine, *allocator, collector);
+    auto reentered = isoline::api::FuncAddr { 0 };
+    auto const body = [&](isoline::api::HostContext& context, uint32_t value) {
+        auto const arguments = std::array { isoline::api::Value { isoline::api::I32 { value } } };
+        auto results = std::array { isoline::api::Value { isoline::api::I32 {} } };
+        std::ignore = context.invoke(reentered, arguments, results);
+        return value;
+    };
+    auto function =
+        path == Path::Typed
+            ? isoline::api::makeTypedHostFunction<uint32_t(uint32_t)>(
+                  [&](isoline::api::HostContext& context, uint32_t value) noexcept {
+                      return body(context, value);
+                  })
+            : isoline::api::makeHostFunction(
+                  [&](isoline::api::HostContext& context,
+                      std::span<isoline::api::Value const> arguments,
+                      std::span<isoline::api::Value> results) noexcept -> std::expected<void, Abrupt> {
+                      results[0] = isoline::api::Value { isoline::api::I32 {
+                          body(context, std::get<isoline::api::I32>(arguments[0]).bits) } };
+                      return {};
+                  });
+    auto imports = isoline::api::Imports {};
+    imports.define(
+        "host",
+        "f",
+        isoline::api::FuncType { .params = { isoline::binary::I32 }, .results = { isoline::binary::I32 } },
+        std::move(function));
+    auto bytes = isoline::text::compileText(ObjectGuest, isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    auto const module = engine.load(*bytes);
+    REQUIRE(module.has_value());
+    auto const instance = store->instantiate(*module, imports);
+    REQUIRE(instance.has_value());
+    reentered = instance->function(target)->address();
+    auto const call = instance->typed<uint32_t(uint32_t)>("once");
+    REQUIRE(call.has_value());
+    auto const result = call->call(*store, 5);
+    auto const& runtime = isoline::api::testing::runtimeOf(*store);
+    return Reentered { .value = result ? std::optional { *result } : std::nullopt,
+                       .heldHostRoots = runtime.hostRoots().used(),
+                       .collections = runtime.completedCollections() };
+}
+
+/// The copying collector, every engine's default.
+auto const copyingCollector =
+    isoline::garbagecollection::CollectorTable[std::to_underlying(
+                                                   isoline::garbagecollection::CollectorKind::Copying)]
+        .factory;
+
 } // namespace
 
 TEST_CASE("TypedHostContext.reentersTheGuest", "[typed-host]")
@@ -276,4 +363,37 @@ TEST_CASE("TypedHostContext.agreesWithTheGenericPathAtEveryLimit", "[typed-host]
     checkAgreement(behaviour, Setting { .maxSteps = steps }, "run", 4);
     auto const values = GENERATE(range(uint64_t { 0 }, uint64_t { 12 }));
     checkAgreement(behaviour, Setting { .maxStackValues = values }, "run", 4);
+}
+
+TEST_CASE("TypedHostContext.reentryHandlesEndWithTheCall", "[typed-host]")
+{
+    // A typed context callable's call is a host call's scope for the host roots too (P20 D9), as the generic
+    // path's is (runtime::callHostFunction()): the handle of an object a re-entry returned, and the exception
+    // a re-entry threw, pinned for the host's frame, are released when the call returns, not kept for the
+    // store's life (found by the P20b fuzz lanes: the compiled engine kept them alive, a struct past a
+    // collection, and two exceptions past the arena's collections).
+    auto const target = GENERATE(std::string_view { "make" }, std::string_view { "raise" });
+    CAPTURE(target);
+    for (auto const path: { Path::Generic, Path::Typed })
+    {
+        CAPTURE(static_cast<int>(path));
+        auto const reentered = reenterObjectGuest(path, target, copyingCollector);
+        CHECK(reentered.value == 5U);
+        CHECK(reentered.heldHostRoots == 0);
+    }
+}
+
+TEST_CASE("TypedHostContext.theHostReturnIsASafepoint", "[typed-host]")
+{
+    // A host function's return is a safepoint (P20 D5), where the stress collector collects: a typed context
+    // callable's as the generic path's, so that each collects as often as the reference does.
+    auto const target = GENERATE(std::string_view { "make" }, std::string_view { "raise" });
+    CAPTURE(target);
+    auto const generic =
+        reenterObjectGuest(Path::Generic, target, isoline::garbagecollection::testing::makeStressCollector);
+    auto const typed =
+        reenterObjectGuest(Path::Typed, target, isoline::garbagecollection::testing::makeStressCollector);
+    CHECK(generic.collections != 0);
+    CHECK(typed.collections == generic.collections);
+    CHECK(typed.heldHostRoots == 0);
 }

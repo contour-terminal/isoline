@@ -162,6 +162,7 @@ beyond each call site's moves.
 | A stack switch below the host frame (re-entry into a guest whose generic host suspends a fiber) | context: the stack's state saved and restored, and the instruction stream synchronized for the thread the call returned on, as `mayYield` does. A leaf cannot re-enter |
 | A host that publishes code or adds a host function or tag during the call | only a context callable can; its return path synchronizes and covers the host scratch again, as today |
 | Re-entry (`HostContext::invoke`, a nested `TypedCall`) | works as today; fast in milestone 2 |
+| Host roots and the host-return safepoint (P20 D9, D5), in a store with object types | context: the call opens a root scope of its own, as the generic path's does, so the handle of an object a re-entry returned, or an exception a re-entry threw, pinned for the frame, is released when the call returns; its return is a safepoint, where the stress collector collects. A store without object types pays nothing for it, as on the generic path. A leaf takes no handle |
 | Floating-point environment | the owner's ruling, 2026-12-18, as for #385's typed calls: the guest runs on under the floating-point control the host left, as Wasmtime's do, so the typed path neither reads nor resets it. A context callable's `HostCallScope` resets it as today |
 | CET, PAC/BTI, unwind tables | the thunk is ordinary C++; the call site follows the rules the verifier holds today |
 
