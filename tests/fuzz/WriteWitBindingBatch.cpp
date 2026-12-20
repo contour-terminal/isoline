@@ -16,7 +16,6 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
-#include <iterator>
 #include <print>
 #include <ranges>
 #include <span>
@@ -48,11 +47,13 @@ constexpr auto ExitUsage = 2;
 /// The bytes of @p path.
 [[nodiscard]] std::vector<std::byte> bytesOf(std::filesystem::path const& path)
 {
+    // Read whole by its size: slurped through an istreambuf_iterator instead, GCC 14's release build reports
+    // a potential null dereference of the stream buffer (-Werror=null-dereference).
     auto stream = std::ifstream { path, std::ios::binary };
-    auto const text =
-        std::string { std::istreambuf_iterator<char> { stream }, std::istreambuf_iterator<char> {} };
-    auto const bytes = std::as_bytes(std::span { text });
-    return { bytes.begin(), bytes.end() };
+    auto bytes = std::vector<std::byte>(static_cast<std::size_t>(std::filesystem::file_size(path)));
+    stream.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    bytes.resize(static_cast<std::size_t>(stream.gcount()));
+    return bytes;
 }
 
 /// Writes @p contents to @p path, creating its directory.

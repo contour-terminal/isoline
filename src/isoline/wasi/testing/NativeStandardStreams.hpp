@@ -14,7 +14,6 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
-#include <iterator>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -151,8 +150,14 @@ class NativeStandardStreams
     /// What the file of @p which holds now.
     [[nodiscard]] std::string text(StandardFile which) const
     {
-        auto file = std::ifstream { pathOf(which), std::ios::binary };
-        return std::string { std::istreambuf_iterator<char> { file }, std::istreambuf_iterator<char> {} };
+        // Read whole by its size: slurped through an istreambuf_iterator instead, GCC 14's release build
+        // reports a potential null dereference of the stream buffer (-Werror=null-dereference).
+        auto const path = pathOf(which);
+        auto file = std::ifstream { path, std::ios::binary };
+        auto text = std::string(static_cast<std::size_t>(std::filesystem::file_size(path)), '\0');
+        file.read(text.data(), static_cast<std::streamsize>(text.size()));
+        text.resize(static_cast<std::size_t>(file.gcount()));
+        return text;
     }
 
   private:
