@@ -390,7 +390,7 @@ TEST_CASE("InterpreterGc.arrayCopyPollsPerGranule")
                            i32Const(1),
                            localGet(0),
                            gc(0x10, { 0x00 }) }));
-    for (auto const [destination, source]: { std::pair { 2, 0 }, std::pair { 0, 2 } })
+    for (auto const& [destination, source]: { std::pair { 2, 0 }, std::pair { 0, 2 } })
         module.function(2,
                         { arrayLocal },
                         code({ localGet(0),

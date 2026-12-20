@@ -1137,7 +1137,7 @@ std::expected<void, Trap> Store::collectWith(garbagecollection::CollectionCause 
         recordCompletedCollection(cause);
     else if (_collector->isPaused())
         _pausedCause = cause;
-    ISOLINE_INVARIANT(_pausedCause.has_value() == _collector->isPaused());
+    Require(_pausedCause.has_value() == _collector->isPaused());
     return collection.outcome(collected);
 }
 
@@ -1154,7 +1154,7 @@ void Store::recordCompletedCollection(garbagecollection::CollectionCause cause) 
 
 std::expected<void, Trap> Store::resumePausedCollection(garbagecollection::PollMode mode)
 {
-    ISOLINE_INVARIANT(_pausedCause.has_value() && _collector->isPaused());
+    Require(_pausedCause.has_value() && _collector->isPaused());
     requireUnobserved();
     auto collection = Collection { *this, {}, 0 };
     auto const resumed = _collector->resumeCollection(collection.context(), mode);
