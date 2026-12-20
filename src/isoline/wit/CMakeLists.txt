@@ -35,6 +35,8 @@ if(ISOLINE_TESTING)
     # Every *_test.cpp in this directory is one translation unit of the WIT reader's test binary.
     file(GLOB isolineWitTestSources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*_test.cpp")
     add_executable(isoline_wit_test ${isolineWitTestSources})
+    # The wit-parser ui corpus (tests/wit/corpus/, imported by tests/wit/import-wit-corpus.py) and its runner.
+    target_sources(isoline_wit_test PRIVATE "${PROJECT_SOURCE_DIR}/tests/wit/CorpusRunner_test.cpp")
     target_link_libraries(isoline_wit_test PRIVATE isoline::wit Catch2::Catch2WithMain core::testing_dialogs)
     # The source tree, from which the tests read the vendored WIT (wit/wasi/).
     target_compile_definitions(isoline_wit_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")

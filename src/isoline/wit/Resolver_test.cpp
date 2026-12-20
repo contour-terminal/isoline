@@ -207,10 +207,18 @@ TEST_CASE("Resolver.unknownAndDuplicateNames")
 
 TEST_CASE("Resolver.worldKeys")
 {
-    auto const graph =
-        resolveOk({ packageOf("a.wit", "package x:y; interface i {} world w { import i; import i; }") });
+    // An interface key de-duplicates through includes; written twice in one world, it is refused (wit-parser's
+    // import-twice), as a plain name written twice is, ignoring case and hyphens (strongly unique).
+    auto const graph = resolveOk({ packageOf(
+        "a.wit",
+        "package x:y; interface i {} world a { import i; } world b { import i; } world w { include a; include b; }") });
     CHECK(entryNames(graph, *graph.findWorld("x:y/w"), Direction::Import)
           == std::vector<std::string> { "i" });
+    CHECK(resolveError({ packageOf("a.wit", "package x:y; interface i {} world w { import i; import i; }") }).code
+          == WitErrorCode::DuplicateName);
+    CHECK(resolveError({ packageOf("a.wit", "package x:y; world w { import a-b: func(); import AB: func(); }") })
+              .code
+          == WitErrorCode::DuplicateName);
     CHECK(resolveError({ packageOf("a.wit", "package x:y; world w { import f: func(); import f: func(); }") })
               .code
           == WitErrorCode::DuplicateName);

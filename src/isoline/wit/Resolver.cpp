@@ -112,6 +112,46 @@ namespace
         return text;
     }
 
+    /// The key strong uniqueness compares a name under (the component model's "strongly-unique", as P11's
+    /// validate/Names.hpp): hyphens dropped, ASCII letters lowered (WIT identifiers are ASCII).
+    [[nodiscard]] std::string folded(std::string_view name)
+    {
+        auto text = std::string {};
+        for (auto const c: name)
+            if (c != '-')
+                text.push_back(c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c);
+        return text;
+    }
+
+    /// Names that must be strongly unique (folded()): fields, cases, parameters, a resource's functions.
+    class LabelSet
+    {
+      public:
+        /// Adds @p name.
+        /// @return Whether no name of the set equals it ignoring case.
+        [[nodiscard]] bool insert(std::string_view name) { return _names.insert(folded(name)).second; }
+
+      private:
+        std::set<std::string> _names;
+    };
+
+    /// The kinds a map's key may be (the component model's `map<K, V>`): the integers, `bool`, `char` and
+    /// `string`.
+    constexpr auto MapKeyKinds = std::to_array<TypeKind>({ TypeKind::Bool,
+                                                           TypeKind::S8,
+                                                           TypeKind::U8,
+                                                           TypeKind::S16,
+                                                           TypeKind::U16,
+                                                           TypeKind::S32,
+                                                           TypeKind::U32,
+                                                           TypeKind::S64,
+                                                           TypeKind::U64,
+                                                           TypeKind::Char,
+                                                           TypeKind::String });
+
+    /// The most flags a `flags` type may have at the component model's pin.
+    constexpr auto MaxFlags = std::size_t { 32 };
+
     /// A gate as an item inherits it: its own when it has one, else its container's.
     [[nodiscard]] Gate effectiveGate(Gate const& own, Gate const& container)
     {
@@ -159,6 +199,8 @@ class Resolver
                 item.resolved = *world;
             }
         }
+        if (auto checked = checkFunctionResults(); !checked)
+            return std::unexpected { std::move(checked.error()) };
         return std::move(_resolve);
     }
 
@@ -259,7 +301,10 @@ class Resolver
                     auto const& items = _documents[index].items;
                     return !items.interfaces.empty() || !items.worlds.empty() || !items.topLevelUses.empty();
                 });
-            if (!name && hasItems)
+            auto const hasNested = std::ranges::any_of(
+                std::views::iota(firstDocument, _documents.size()),
+                [this](std::size_t index) { return !_documents[index].nestedPackages.empty(); });
+            if (!name && (hasItems || !hasNested))
                 return std::unexpected { error(
                     WitErrorCode::UnknownName, firstDocument, {}, "no package declaration") };
             auto package = std::optional<std::size_t> {};
@@ -332,7 +377,7 @@ class Resolver
     {
         auto& package = _packages[_pieces[piece].package];
         auto& names = kind == ItemKind::Interface ? package.interfaces : package.worlds;
-        if (names.contains(name))
+        if (package.interfaces.contains(name) || package.worlds.contains(name))
             return std::unexpected { error(
                 WitErrorCode::DuplicateName, _pieces[piece].document, position, name) };
         names.emplace(name, _items.size());
@@ -399,7 +444,10 @@ class Resolver
                 if (!target)
                     return std::unexpected { std::move(target.error()) };
                 auto const local = use.as.value_or(use.path.name);
-                if (!_pieces[pieceIndex].aliases.emplace(local, *target).second)
+                auto const& items = *_pieces[pieceIndex].items;
+                auto const shadows = std::ranges::contains(items.interfaces, local, &ast::Interface::name)
+                                     || std::ranges::contains(items.worlds, local, &ast::World::name);
+                if (shadows || !_pieces[pieceIndex].aliases.emplace(local, *target).second)
                     return std::unexpected { error(
                         WitErrorCode::DuplicateName, _pieces[pieceIndex].document, use.position, local) };
             }
@@ -627,9 +675,15 @@ class Resolver
             case ast::TypeExpressionKind::Stream:
                 type.payloads = { children.empty() ? std::nullopt : std::optional { children.front() } };
                 break;
+            case ast::TypeExpressionKind::Map:
+                if (!std::ranges::contains(MapKeyKinds,
+                                           _resolve._types.at(underlying(children.front())).kind))
+                    return std::unexpected { error(
+                        WitErrorCode::InvalidType, document, expression.position, "a map key of that type") };
+                type.children = std::move(children);
+                break;
             case ast::TypeExpressionKind::Option:
             case ast::TypeExpressionKind::Tuple:
-            case ast::TypeExpressionKind::Map:
             case ast::TypeExpressionKind::ErrorContext: type.children = std::move(children); break;
         }
         type.kind = std::ranges::find(ExpressionRows, expression.kind, &ExpressionRow::expression)->kind;
@@ -710,10 +764,10 @@ class Resolver
                                              std::size_t document,
                                              Scope const& scope)
     {
-        auto names = std::set<std::string> {};
+        auto names = LabelSet {};
         for (auto const& field: definition.fields)
         {
-            if (!names.insert(field.name).second)
+            if (!names.insert(field.name))
                 return std::unexpected { error(
                     WitErrorCode::DuplicateName, document, field.position, field.name) };
             auto fieldType = resolveExpression(field.type, document, scope);
@@ -732,10 +786,10 @@ class Resolver
                                             std::size_t document,
                                             Scope const& scope)
     {
-        auto names = std::set<std::string> {};
+        auto names = LabelSet {};
         for (auto const& item: definition.cases)
         {
-            if (!names.insert(item.name).second)
+            if (!names.insert(item.name))
                 return std::unexpected { error(
                     WitErrorCode::DuplicateName, document, item.position, item.name) };
             auto payload = std::optional<TypeId> {};
@@ -751,6 +805,14 @@ class Resolver
             if (definition.kind == ast::TypeDefinitionKind::Variant)
                 cases.payloads.push_back(payload);
         }
+        if (definition.kind != ast::TypeDefinitionKind::Flags && definition.cases.empty())
+            return std::unexpected { error(
+                WitErrorCode::InvalidType, document, definition.position, "no cases in " + definition.name) };
+        if (definition.kind == ast::TypeDefinitionKind::Flags && definition.cases.size() > MaxFlags)
+            return std::unexpected { error(WitErrorCode::InvalidType,
+                                           document,
+                                           definition.position,
+                                           "more than 32 flags in " + definition.name) };
         return {};
     }
 
@@ -761,13 +823,15 @@ class Resolver
                                                Scope const& scope)
     {
         auto const resourceGate = _resolve._types.at(id).gate;
-        auto names = std::set<std::string> {};
+        auto names = LabelSet {};
         for (auto const& function: definition.functions)
         {
             auto const gate = effectiveGate(function.gate, resourceGate);
             if (presenceOf(gate) == Presence::Dropped)
                 continue;
-            if (!names.insert(function.name).second)
+            auto const namedAfterResource = function.kind != ast::FunctionKind::Constructor
+                                            && folded(function.name) == folded(definition.name);
+            if (namedAfterResource || !names.insert(function.name))
                 return std::unexpected { error(
                     WitErrorCode::DuplicateName, document, function.position, function.name) };
             auto resolvedFunction = resolveFunction(function, gate, document, scope, id);
@@ -906,10 +970,10 @@ class Resolver
         function.gate = gate;
         function.docs = syntax.docs;
         function.position = syntax.position;
-        auto names = std::set<std::string> {};
+        auto names = LabelSet {};
         for (auto const& param: syntax.params)
         {
-            if (!names.insert(param.name).second)
+            if (!names.insert(param.name))
                 return std::unexpected { error(
                     WitErrorCode::DuplicateName, document, param.position, param.name) };
             auto type = resolveExpression(param.type, document, scope);
@@ -925,7 +989,69 @@ class Resolver
             function.result = *result;
         }
         _resolve._functions.push_back(std::move(function));
+        _functionDocuments.push_back(document);
         return static_cast<FunctionId>(_resolve._functions.size() - 1);
+    }
+
+    /// Whether @p root holds a `borrow` at any depth, following aliases and every element (iteratively; a
+    /// type seen twice is walked once, so a containment cycle refused later cannot loop).
+    [[nodiscard]] bool holdsBorrow(TypeId root) const
+    {
+        auto seen = std::set<TypeId> {};
+        auto stack = std::vector<TypeId> { root };
+        while (!stack.empty())
+        {
+            auto const id = stack.back();
+            stack.pop_back();
+            if (!seen.insert(id).second)
+                continue;
+            auto const& type = _resolve._types.at(id);
+            if (type.kind == TypeKind::Borrow)
+                return true;
+            if (type.kind == TypeKind::Resource || type.kind == TypeKind::Own)
+                continue;
+            stack.insert(stack.end(), type.children.begin(), type.children.end());
+            for (auto const& payload: type.payloads)
+                if (payload)
+                    stack.push_back(*payload);
+        }
+        return false;
+    }
+
+    /// Refuses, once every type is filled, a function result that holds a `borrow` (the component model lends
+    /// borrows to calls only), and a constructor's result that is not `result<R, E>` of its own resource R.
+    [[nodiscard]] WitResult<void> checkFunctionResults()
+    {
+        for (auto const id: std::views::iota(std::size_t { 0 }, _resolve._functions.size()))
+        {
+            auto const& function = _resolve._functions[id];
+            if (!function.result)
+                continue;
+            auto const refuse = [&](std::string subject) {
+                return std::unexpected { error(WitErrorCode::InvalidType,
+                                               _functionDocuments[id],
+                                               function.position,
+                                               std::move(subject)) };
+            };
+            if (holdsBorrow(*function.result))
+                return refuse("a borrow in the result of " + function.name);
+            if (function.kind != ast::FunctionKind::Constructor)
+                continue;
+            auto const& result = _resolve._types.at(underlying(*function.result));
+            auto const ok = result.kind == TypeKind::Result && result.payloads.front().has_value()
+                                ? std::optional { underlying(*result.payloads.front()) }
+                                : std::nullopt;
+            auto const isOwnResource = [&](TypeId type) {
+                auto const& candidate = _resolve._types.at(type);
+                return type == *function.resource
+                       || (candidate.kind == TypeKind::Own
+                           && underlying(candidate.children.front()) == *function.resource);
+            };
+            if (!ok || !isOwnResource(*ok))
+                return refuse("a constructor result other than result<"
+                              + _resolve._types.at(*function.resource).name + ", E>");
+        }
+        return {};
     }
 
     // ---- interfaces ----------------------------------------------------------------------------------
@@ -1019,9 +1145,17 @@ class Resolver
                                            std::size_t document,
                                            text::SourcePosition position)
     {
+        auto const sameKey = [](WorldKey const& left, WorldKey const& right) {
+            auto const* const leftName = std::get_if<PlainName>(&left);
+            auto const* const rightName = std::get_if<PlainName>(&right);
+            if (leftName != nullptr && rightName != nullptr)
+                return folded(leftName->name) == folded(rightName->name);
+            return left == right;
+        };
         for (auto const& existing: entries)
         {
-            if (existing.entry.direction != entry.entry.direction || existing.entry.key != entry.entry.key)
+            if (existing.entry.direction != entry.entry.direction
+                || !sameKey(existing.entry.key, entry.entry.key))
                 continue;
             if (std::holds_alternative<InterfaceId>(entry.entry.key)
                 || existing.entry.item == entry.entry.item)
@@ -1047,6 +1181,8 @@ class Resolver
         auto scope = Scope {};
         auto entries = std::vector<PendingEntry> {};
         auto worldTypes = std::vector<TypeId> {};
+        _writtenPaths.clear();
+        _writtenNames.clear();
 
         // The world's own types first, so that its functions may name them in any order: the names its
         // `use` items bring in, then its definitions.
@@ -1109,16 +1245,25 @@ class Resolver
                 return std::unexpected { std::move(target.error()) };
             return static_cast<InterfaceId>(_items[*target].resolved);
         };
-        auto const add =
-            [&](Direction direction, WorldKey key, WorldEntryItem value, std::vector<InterfaceId> needs) {
-                return addEntry(
-                    entries,
-                    PendingEntry {
-                        .entry = WorldEntry { .direction = direction, .key = std::move(key), .item = value },
-                        .needs = std::move(needs) },
-                    document,
-                    position);
-            };
+        auto const add = [&](Direction direction,
+                             WorldKey key,
+                             WorldEntryItem value,
+                             std::vector<InterfaceId> needs) -> WitResult<void> {
+            // A name written twice in one world is refused, though an include may bring one item twice.
+            if (auto const* const plain = std::get_if<PlainName>(&key);
+                plain != nullptr && worldItem.kind != ast::WorldItemKind::Use
+                && worldItem.kind != ast::WorldItemKind::Type
+                && !_writtenNames.emplace(direction, folded(plain->name)).second)
+                return std::unexpected { error(
+                    WitErrorCode::DuplicateName, document, position, plain->name) };
+            return addEntry(
+                entries,
+                PendingEntry {
+                    .entry = WorldEntry { .direction = direction, .key = std::move(key), .item = value },
+                    .needs = std::move(needs) },
+                document,
+                position);
+        };
         using Kind = ast::WorldItemKind;
         switch (worldItem.kind)
         {
@@ -1129,6 +1274,11 @@ class Resolver
                     return std::unexpected { interface.error() };
                 auto const direction =
                     worldItem.kind == Kind::ImportPath ? Direction::Import : Direction::Export;
+                if (!_writtenPaths.emplace(direction, *interface).second)
+                    return std::unexpected { error(WitErrorCode::DuplicateName,
+                                                   document,
+                                                   position,
+                                                   _resolve._interfaces[*interface].name) };
                 return add(direction,
                            WorldKey { *interface },
                            WorldEntryItem { .kind = EntryKind::Interface, .id = *interface },
@@ -1306,6 +1456,12 @@ class Resolver
     std::vector<Item> _items;       ///< Every top-level interface and world.
     std::vector<Scope> _scopes;     ///< Each interface's type names, by InterfaceId.
     Resolve _resolve;               ///< The result.
+    std::vector<std::size_t> _functionDocuments; ///< The file of each function, by FunctionId.
+    /// The interfaces the world being resolved imports or exports by path, as written: each once per
+    /// direction.
+    std::set<std::pair<Direction, InterfaceId>> _writtenPaths;
+    /// The plain names the world being resolved writes, by direction, folded: each once per direction.
+    std::set<std::pair<Direction, std::string>> _writtenNames;
 };
 
 WitResult<Resolve> resolve(std::span<PackageSource const> packages,

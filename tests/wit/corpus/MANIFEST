@@ -1,0 +1,638 @@
+# wit-parser 0.263.0 tests/ui, imported by tests/wit/import-wit-corpus.py. Do not edit.
+pass accessors.wit
+world foo:bar/w
+import name [get]prop function
+import name [set]prop function
+export name [get]other function
+export name [set]other function
+pass async.wit
+world test:async/y
+import name x function
+import name y function
+export name x function
+export name y function
+pass comments.wit
+pass complex-include
+world foo:bar/bar-a
+import interface foo:bar/a
+import interface foo:bar/b
+world foo:baz/baz-a
+import interface foo:baz/a
+import interface foo:baz/b
+world foo:root/a
+import interface foo:root/ai
+import interface foo:root/bi
+world foo:root/b
+import interface foo:bar/a
+import interface foo:bar/b
+world foo:root/c
+import interface foo:bar/a
+import interface foo:bar/b
+world foo:root/union-world
+import interface foo:root/ai
+import interface foo:root/bi
+import interface foo:bar/a
+import interface foo:bar/b
+import interface foo:baz/a
+import interface foo:baz/b
+pass cross-package-resource
+pass diamond1
+world foo:foo/foo
+import interface foo:dep1/types
+import interface foo:dep2/types
+pass disambiguate-diamond
+world foo:diamond/foo
+import interface foo:diamond/shared1
+import name foo interface
+import interface foo:diamond/shared2
+import name bar interface
+pass distinct-names.wit
+pass empty.wit
+pass error-context.wit
+pass feature-gates.wit
+world a:b/ungated-world
+import interface a:b/ungated-for-world
+export interface a:b/ungated-for-world
+world a:b/mixed-world
+import interface a:b/ungated-for-world
+export interface a:b/ungated-for-world
+pass feature-types.wit
+pass foreign-deps
+world foo:root/my-world
+import interface foo:wasi/filesystem
+import interface foo:wasi/clocks
+export interface foo:corp/saas
+world foo:root/my-world2
+import interface foo:wasi/filesystem
+import interface foo:wasi/clocks
+export interface foo:root/foo
+export interface foo:corp/saas
+world foo:root/bars-world
+import interface foo:some-pkg/the-default
+import interface foo:another-pkg/other-interface
+pass foreign-deps-union
+world foo:wasi/wasi
+import interface foo:wasi/filesystem
+import interface foo:wasi/clocks
+world foo:root/my-world
+import interface foo:wasi/filesystem
+import interface foo:wasi/clocks
+export interface foo:corp/saas
+world foo:root/my-world2
+import interface foo:wasi/filesystem
+import interface foo:wasi/clocks
+export interface foo:root/foo
+export interface foo:corp/saas
+world foo:root/bars-world
+import interface foo:some-pkg/the-default
+import interface foo:another-pkg/other-interface
+world foo:root/unionw-world
+import interface foo:wasi/filesystem
+import interface foo:wasi/clocks
+export interface foo:corp/saas
+export interface foo:root/foo
+pass foreign-interface-dep-gated.wit
+world a:b2/the-world
+world a:b1/the-world
+pass foreign-world-dep-gated.wit
+world a:b2/the-world
+world a:b1/the-world
+pass functions.wit
+pass gated-include.wit
+world wasmtime:test@0.1.0/unknown-stability
+import interface wasmtime:test@0.1.0/unknown-stability-interface
+world wasmtime:test@0.1.0/unstable
+import interface wasmtime:test@0.1.0/unstable-interface
+world wasmtime:test@0.1.0/stable
+import interface wasmtime:test@0.1.0/stable-interface
+world wasmtime:test@0.1.0/simple-include
+import interface wasmtime:test@0.1.0/unstable-interface
+import interface wasmtime:test@0.1.0/stable-interface
+import interface wasmtime:test@0.1.0/unknown-stability-interface
+world wasmtime:test@0.1.0/unstable-include-in-package
+import interface wasmtime:test@0.1.0/unstable-interface
+world wasmtime:test@0.1.0/dup-include-in-package
+import interface wasmtime:test@0.1.0/unstable-interface
+import interface wasmtime:test@0.1.0/stable-interface
+import interface wasmtime:test@0.1.0/unknown-stability-interface
+world wasmtime:test@0.1.0/dup-use-package
+import interface wasmtime:test@0.1.0/unstable-interface
+import interface wasmtime:test@0.1.0/stable-interface
+import interface wasmtime:test@0.1.0/unknown-stability-interface
+import name stable-resource type
+world wasmtime:test@0.1.0/dup-use-package-ordered
+import interface wasmtime:test@0.1.0/unstable-interface
+import interface wasmtime:test@0.1.0/stable-interface
+import interface wasmtime:test@0.1.0/unknown-stability-interface
+import name stable-resource type
+pass gated-use.wit
+pass ignore-files-deps
+world foo:foo/foo
+import interface foo:bar/types
+pass import-export-overlap1.wit
+world foo:foo/foo
+import name a function
+export name a function
+pass import-export-overlap2.wit
+world foo:foo/foo
+import name a function
+export name a interface
+pass include-accessor-pair.wit
+world foo:foo/base
+import name [get]prop function
+world foo:foo/derived
+import name [get]prop function
+import name [set]prop function
+pass include-reps.wit
+world foo:foo/bar
+import interface foo:foo/a
+export interface foo:foo/b
+world foo:foo/foo
+import interface foo:foo/a
+export interface foo:foo/b
+pass kebab-name-include-with.wit
+world foo:foo/foo
+import name a function
+world foo:foo/bar
+import name a function
+world foo:foo/baz
+import name b function
+import name a function
+pass kinds-of-deps
+world a:a/a
+import interface b:b/b
+import interface c:c/c
+import interface d:d/d
+import interface e:e/e
+pass many-names
+world foo:name/name
+import name name interface
+pass maps.wit
+world foo:maps/maps-world
+import interface foo:maps/maps
+export interface foo:maps/maps
+pass max-flags.wit
+pass multi-file
+world foo:multi-file/more-depends-on-later-things
+import interface foo:multi-file/later-interface
+export interface foo:multi-file/later-interface
+world foo:multi-file/the-world
+import interface foo:multi-file/depend-on-me
+import name x type
+import name foo function
+pass multi-file-multi-package
+world bar:name/w2
+import interface bar:name/i2
+import name imp2 interface
+world baz:name/w3
+import interface baz:name/i3
+import name imp3 interface
+world foo:name/w1
+import interface foo:name/i1
+import name imp1 interface
+world qux:name/w4
+import interface qux:name/i4
+import name imp4 interface
+pass multi-package-deps
+pass multi-package-gated-include.wit
+world wasi:dep-unstable/imports
+import interface wasi:dep-unstable/unstable
+world wasi:dep-unversioned/imports
+import interface wasi:dep-unversioned/unversioned
+world wasi:dep2@0.2.3/imports
+import interface wasi:dep2@0.2.3/stable
+world wasi:foo@0.2.3/imports
+import interface wasi:dep2@0.2.3/stable
+import interface wasi:dep-unversioned/unversioned
+import interface wasi:dep-unstable/unstable
+world wasi:someother@0.2.3/imports
+import interface wasi:someother@0.2.3/someother
+world wasi:unstable@0.2.3/imports
+import interface wasi:dep2@0.2.3/stable
+import interface wasi:dep-unversioned/unversioned
+import interface wasi:dep-unstable/unstable
+import name stable-resource type
+import name unversioned-resource type
+import name unstable-resource type
+world wasmtime:test/test
+import interface wasi:dep2@0.2.3/stable
+import interface wasi:dep-unversioned/unversioned
+import interface wasi:dep-unstable/unstable
+import interface wasi:someother@0.2.3/someother
+import name stable-resource type
+import name unversioned-resource type
+import name unstable-resource type
+world wasmtime:test/test-ordered
+import interface wasi:someother@0.2.3/someother
+import interface wasi:dep2@0.2.3/stable
+import interface wasi:dep-unversioned/unversioned
+import interface wasi:dep-unstable/unstable
+import name stable-resource type
+import name unversioned-resource type
+import name unstable-resource type
+world wasmtime:test/test-no-stability
+import interface wasi:someother@0.2.3/someother
+import interface wasi:dep2@0.2.3/stable
+import interface wasi:dep-unversioned/unversioned
+import interface wasi:dep-unstable/unstable
+import name stable-resource type
+import name unversioned-resource type
+import name unstable-resource type
+world wasmtime:test/test-only-stable
+import interface wasi:dep2@0.2.3/stable
+import interface wasi:dep-unversioned/unversioned
+import interface wasi:dep-unstable/unstable
+world wasmtime:test/test-only-stable-with-feature
+import interface wasi:dep2@0.2.3/stable
+import interface wasi:dep-unversioned/unversioned
+import interface wasi:dep-unstable/unstable
+world wasmtime:test/test-only-stable-with-in-active-feature
+pass multi-package-shared-deps
+world foo:bar/w-bar
+import interface foo:dep1/types
+import interface foo:dep2/types
+world foo:qux/w-qux
+import interface foo:dep1/types
+import interface foo:dep2/types
+pass multi-package-transitive-deps
+world foo:bar/w-bar
+import interface foo:nest/types
+import interface foo:dep2/types
+import interface foo:dep1/types
+world foo:qux/w-qux
+import interface foo:nest/types
+import interface foo:dep2/types
+pass name-both-resource-and-type
+pass package-syntax1.wit
+pass package-syntax3.wit
+pass package-syntax4.wit
+pass packages-multiple-nested.wit
+world bar:name/w2
+import interface bar:name/i2
+import name imp2 interface
+world foo:name/w1
+import interface foo:name/i1
+import name imp1 interface
+world foo:root/w0
+import interface foo:name/i1
+export interface foo:root/i0
+pass packages-nested-colliding-decl-names.wit
+world bar:name/w
+import interface bar:name/i
+import name imp interface
+world foo:name/w
+import interface foo:name/i
+import name imp interface
+pass packages-nested-internal-references.wit
+world bar:name/w1
+import interface foo:name/i1
+import name imp1 interface
+pass packages-nested-with-semver.wit
+world foo:name@1.0.0/w1
+import interface foo:name@1.0.0/i1
+import name imp1 interface
+world foo:name@1.0.1/w1
+import interface foo:name@1.0.1/i1
+import name imp1 interface
+pass packages-single-nested.wit
+world foo:name/w1
+import interface foo:name/i1
+import name imp1 interface
+fail parse-fail/accessor-async.wit
+fail parse-fail/accessor-canonical-case.wit
+fail parse-fail/accessor-canonical-hyphens.wit
+fail parse-fail/accessor-canonical-pair.wit
+fail parse-fail/accessor-canonical-resource.wit
+fail parse-fail/accessor-canonical-world.wit
+fail parse-fail/accessor-duplicate-getter.wit
+fail parse-fail/accessor-getter-conflicts-func.wit
+fail parse-fail/accessor-getter-no-result.wit
+fail parse-fail/accessor-getter-params.wit
+fail parse-fail/accessor-resource-canonical-static.wit
+fail parse-fail/accessor-resource-conflicts-method.wit
+fail parse-fail/accessor-resource-duplicate-setter.wit
+fail parse-fail/accessor-resource-static-mismatch.wit
+fail parse-fail/accessor-setter-bad-result.wit
+fail parse-fail/accessor-setter-bad-result2.wit
+fail parse-fail/accessor-setter-no-getter.wit
+fail parse-fail/accessor-setter-no-params.wit
+fail parse-fail/accessor-setter-two-params.wit
+fail parse-fail/accessor-type-conflicts-getter.wit
+fail parse-fail/accessor-world-getter-conflicts.wit
+fail parse-fail/accessor-world-setter-no-getter.wit
+fail parse-fail/accessor-world-setter-static-mismatch.wit
+fail parse-fail/alias-no-type.wit
+fail parse-fail/async-bad-world.wit
+fail parse-fail/async-bad-world2.wit
+fail parse-fail/async-bad-world3.wit
+fail parse-fail/async-bad-world4.wit
+fail parse-fail/async-bad1.wit
+fail parse-fail/async-bad2.wit
+fail parse-fail/bad-deprecated1.wit
+fail parse-fail/bad-deprecated2.wit
+fail parse-fail/bad-deprecated3.wit
+fail parse-fail/bad-deprecated4.wit
+fail parse-fail/bad-function.wit
+fail parse-fail/bad-function2.wit
+fail parse-fail/bad-gate-record-field.wit
+fail parse-fail/bad-gate1.wit
+fail parse-fail/bad-gate2.wit
+fail parse-fail/bad-gate3.wit
+fail parse-fail/bad-gate4.wit
+fail parse-fail/bad-gate5.wit
+fail parse-fail/bad-include1.wit
+fail parse-fail/bad-include2.wit
+fail parse-fail/bad-include3.wit
+fail parse-fail/bad-list.wit
+fail parse-fail/bad-list2.wit
+fail parse-fail/bad-list3.wit
+fail parse-fail/bad-list4.wit
+fail parse-fail/bad-pkg1
+fail parse-fail/bad-pkg2
+fail parse-fail/bad-pkg3
+fail parse-fail/bad-pkg4
+fail parse-fail/bad-pkg5
+fail parse-fail/bad-pkg6
+fail parse-fail/bad-resource1.wit
+fail parse-fail/bad-resource10.wit
+fail parse-fail/bad-resource11.wit
+fail parse-fail/bad-resource12.wit
+fail parse-fail/bad-resource13.wit
+fail parse-fail/bad-resource14.wit
+fail parse-fail/bad-resource15
+fail parse-fail/bad-resource16.wit
+fail parse-fail/bad-resource17.wit
+fail parse-fail/bad-resource2.wit
+fail parse-fail/bad-resource3.wit
+fail parse-fail/bad-resource4.wit
+fail parse-fail/bad-resource5.wit
+fail parse-fail/bad-resource6.wit
+fail parse-fail/bad-resource7.wit
+fail parse-fail/bad-resource8.wit
+fail parse-fail/bad-resource9.wit
+fail parse-fail/bad-since-on-include.wit
+fail parse-fail/bad-since-on-interface.wit
+fail parse-fail/bad-since-on-type.wit
+fail parse-fail/bad-since-on-world-import.wit
+fail parse-fail/bad-since-on-world.wit
+fail parse-fail/bad-since1.wit
+fail parse-fail/bad-since3.wit
+fail parse-fail/bad-world-type1.wit
+fail parse-fail/case-insensitive-duplicates.wit
+fail parse-fail/case-insensitive-function-params.wit
+fail parse-fail/conflicting-package
+fail parse-fail/cycle.wit
+fail parse-fail/cycle2.wit
+fail parse-fail/cycle3.wit
+fail parse-fail/cycle4.wit
+fail parse-fail/cycle5.wit
+fail parse-fail/dangling-type.wit
+fail parse-fail/duplicate-enum-cases.wit
+fail parse-fail/duplicate-flags.wit
+fail parse-fail/duplicate-function-params.wit
+fail parse-fail/duplicate-functions.wit
+fail parse-fail/duplicate-interface.wit
+fail parse-fail/duplicate-interface2
+fail parse-fail/duplicate-record-fields.wit
+fail parse-fail/duplicate-type.wit
+fail parse-fail/duplicate-variant-cases.wit
+fail parse-fail/empty-enum.wit
+fail parse-fail/empty-tuple.wit
+fail parse-fail/empty-variant1.wit
+fail parse-fail/export-twice.wit
+fail parse-fail/external-id-on-include.wit
+fail parse-fail/external-id-on-interface.wit
+fail parse-fail/external-id-on-world.wit
+fail parse-fail/external-id-twice.wit
+fail parse-fail/implements-conflicts-func.wit
+fail parse-fail/implements-duplicate-label.wit
+fail parse-fail/implements-nonexistent.wit
+fail parse-fail/implements-not-interface.wit
+fail parse-fail/import-and-export1.wit
+fail parse-fail/import-and-export2.wit
+fail parse-fail/import-and-export3.wit
+fail parse-fail/import-and-export4.wit
+fail parse-fail/import-and-export5.wit
+fail parse-fail/import-twice.wit
+fail parse-fail/include-cycle.wit
+fail parse-fail/include-foreign
+fail parse-fail/include-setter-no-getter.wit
+fail parse-fail/include-strongly-unique.wit
+fail parse-fail/include-with-id.wit
+fail parse-fail/include-with-on-id.wit
+fail parse-fail/invalid-toplevel.wit
+fail parse-fail/invalid-type-reference.wit
+fail parse-fail/invalid-type-reference2.wit
+fail parse-fail/kebab-name-include-not-found.wit
+fail parse-fail/kebab-name-include.wit
+fail parse-fail/keyword.wit
+fail parse-fail/map-invalid-key.wit
+fail parse-fail/missing-main-declaration-initial-main.wit
+fail parse-fail/missing-main-declaration-initial-nested.wit
+fail parse-fail/missing-package.wit
+fail parse-fail/multi-file-missing-delimiter
+fail parse-fail/multi-package-deps-share-nest
+fail parse-fail/multiple-package-docs
+fail parse-fail/multiple-package-inline-cycle.wit
+fail parse-fail/multiple-packages-no-scope-blocks.wit
+fail parse-fail/nested-packages-colliding-names.wit
+fail parse-fail/nested-packages-with-error.wit
+fail parse-fail/no-access-to-sibling-use
+fail parse-fail/non-existence-world-include
+fail parse-fail/old-float-types.wit
+fail parse-fail/package-nesting-too-deep.wit
+fail parse-fail/pkg-cycle
+fail parse-fail/pkg-cycle2
+fail parse-fail/resource-method-named-after-resource.wit
+fail parse-fail/resources-multiple-returns-borrow.wit
+fail parse-fail/resources-return-borrow.wit
+fail parse-fail/return-borrow1.wit
+fail parse-fail/return-borrow2.wit
+fail parse-fail/return-borrow3.wit
+fail parse-fail/return-borrow4.wit
+fail parse-fail/return-borrow5.wit
+fail parse-fail/return-borrow6.wit
+fail parse-fail/return-borrow7.wit
+fail parse-fail/return-borrow8
+fail parse-fail/too-many-flags.wit
+fail parse-fail/type-and-resource-same-name
+fail parse-fail/type-nesting-too-deep.wit
+fail parse-fail/undefined-typed.wit
+fail parse-fail/unknown-interface.wit
+fail parse-fail/unresolved-interface1.wit
+fail parse-fail/unresolved-interface2.wit
+fail parse-fail/unresolved-interface3.wit
+fail parse-fail/unresolved-interface4.wit
+fail parse-fail/unresolved-use1.wit
+fail parse-fail/unresolved-use10
+fail parse-fail/unresolved-use2.wit
+fail parse-fail/unresolved-use3.wit
+fail parse-fail/unresolved-use7.wit
+fail parse-fail/unresolved-use8.wit
+fail parse-fail/unresolved-use9.wit
+fail parse-fail/use-and-include-world
+fail parse-fail/use-conflict.wit
+fail parse-fail/use-conflict2.wit
+fail parse-fail/use-conflict3.wit
+fail parse-fail/use-cycle1.wit
+fail parse-fail/use-cycle4.wit
+fail parse-fail/use-shadow1.wit
+fail parse-fail/use-world
+fail parse-fail/very-large-column.wit
+fail parse-fail/very-nested-packages.wit
+fail parse-fail/world-interface-clash.wit
+fail parse-fail/world-same-fields2.wit
+fail parse-fail/world-same-fields3.wit
+fail parse-fail/world-top-level-func.wit
+fail parse-fail/world-top-level-func2.wit
+pass random.wit
+pass resources-empty.wit
+pass resources-multiple-returns-own.wit
+pass resources-multiple.wit
+pass resources-return-own.wit
+pass resources.wit
+world foo:bar/w
+import name a type
+import name b type
+import name c type
+import name [constructor]c function
+pass resources1.wit
+pass same-name-import-export.wit
+world demo:greeter/greeter
+import name greet function
+export name greet function
+pass shared-types.wit
+world foo:shared-items/foo
+import name foo interface
+export name bar interface
+pass simple-wasm-text.wat
+pass since-and-unstable.wit
+world a:b@1.0.1/w1
+world a:b@1.0.1/w2
+world a:b@1.0.1/in-a-world
+import name y interface
+import interface a:b@1.0.1/z
+import name t1 type
+import name t2 type
+import name t3 type
+import name t4 type
+import name t5 type
+import name t6 type
+import name t7 type
+import name x function
+import name [constructor]t7 function
+export name x function
+export name y interface
+export interface a:b@1.0.1/z
+pass streams-and-futures.wit
+pass stress-export-elaborate.wit
+world foo:bar/foo
+import interface foo:bar/i1
+import interface foo:bar/i2
+import interface foo:bar/i3
+import interface foo:bar/i4
+import interface foo:bar/i5
+import interface foo:bar/i6
+import interface foo:bar/i7
+import interface foo:bar/i8
+import interface foo:bar/i9
+export interface foo:bar/i10
+pass type-then-eof.wit
+pass types.wit
+pass union-fuzz-1.wit
+world foo:bar/xo
+world foo:bar/name
+world foo:bar/x
+pass union-fuzz-2.wit
+world foo:bar/foo
+export name foo function
+world foo:bar/bar
+import name foo type
+export name foo function
+pass unstable-resource.wit
+pass use-chain.wit
+pass use.wit
+pass version-syntax.wit
+pass versions
+pass wasi.wit
+pass with-resource-as.wit
+world foo:foo/a
+import name r type
+import name f function
+import name [constructor]r function
+import name [method]r.m function
+import name [static]r.sm function
+export name g function
+world foo:foo/b
+import name s type
+import name f function
+import name [constructor]s function
+import name [method]s.m function
+import name [static]s.sm function
+export name g function
+pass world-diamond.wit
+world foo:foo/the-world
+import interface foo:foo/shared-items
+import interface foo:foo/i1
+import interface foo:foo/i2
+import name a function
+pass world-iface-no-collide.wit
+world foo:foo/bar
+import interface foo:foo/foo
+import name t type
+import name foo function
+pass world-implicit-import1.wit
+world foo:foo/the-world
+import interface foo:foo/foo
+import name bar interface
+import name foo interface
+pass world-implicit-import2.wit
+world foo:foo/w
+import interface foo:foo/foo
+import name g type
+import name foo function
+pass world-implicit-import3.wit
+world foo:foo/w
+import interface foo:foo/foo
+import name g type
+export name foo function
+pass world-same-fields4.wit
+world foo:foo/foo
+import name shared-items interface
+import interface foo:foo/shared-items
+export name a-name interface
+pass world-top-level-funcs.wit
+world foo:foo/foo
+import name foo function
+import name bar function
+export name foo2 function
+export name some-name function
+pass world-top-level-resources.wit
+world foo:foo/proxy
+import interface foo:foo/types
+import interface foo:foo/handler
+export interface foo:foo/handler
+pass worlds-union-dedup.wit
+world foo:foo/my-world-a
+import interface foo:foo/a1
+import interface foo:foo/b1
+world foo:foo/my-world-b
+import interface foo:foo/a1
+import interface foo:foo/b1
+world foo:foo/union-my-world
+import interface foo:foo/a1
+import interface foo:foo/b1
+pass worlds-with-types.wit
+world foo:foo/foo
+import name a type
+import name b type
+export name c function
+world foo:foo/bar
+import interface foo:foo/disambiguate
+import name t type
+export name foo function
+world foo:foo/the-test
+import name a type
+import name b type
+import name foo function
+export name bar function
