@@ -507,7 +507,7 @@ class Invocation final: public garbagecollection::IRootSource
         _context { store, *this },
         _stepsLeft { _context.gate.reload() },
         _bodySet { bodySetOf(store) },
-        _rootsRegistration { store.rootSources(), *this }
+        _rootsRegistration { store.rootSources(), *this, garbagecollection::InlineLink }
     {
     }
 

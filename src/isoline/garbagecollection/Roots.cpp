@@ -160,6 +160,11 @@ RootWalk ValueSpanRoots::visitRoots(RootVisitor& visitor)
     return visitor.visitCells(RootEncoding::ValueCell, _values);
 }
 
+RootSourceRegistration::RootSourceRegistration(RootSourceList& list, IRootSource& source) noexcept:
+    RootSourceRegistration { list, source, InlineLink }
+{
+}
+
 RootSourceList::~RootSourceList()
 {
     // A registration outliving its list would unlink from freed memory; a lead left linked, be read by none.

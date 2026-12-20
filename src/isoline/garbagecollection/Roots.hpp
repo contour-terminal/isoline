@@ -407,17 +407,37 @@ class RootSourceList final: public IRootSource
     RootSourceRegistration* _last = nullptr;  ///< The latest registration; non-owning.
 };
 
+/// Selects RootSourceRegistration's inline constructor (InlineLink): for an engine's invocation entry only.
+struct InlineLinkTag
+{
+    explicit InlineLinkTag() = default;
+};
+
+/// The one InlineLinkTag.
+inline constexpr auto InlineLink = InlineLinkTag {};
+
 /// Registers a root source with a RootSourceList for as long as it lives, last in its order. An intrusive
 /// list node: registering allocates nothing, since every invocation of every engine registers on entry.
 class RootSourceRegistration
 {
   public:
-    /// Registers @p source with @p list, after every source registered before. Inline, as the link is a few
-    /// stores: every invocation of every engine registers on entry, and a call was a host-to-guest call's
-    /// cost.
+    /// Registers @p source with @p list, after every source registered before: the inline constructor's link,
+    /// out of line. Every registration but an engine's invocation entry takes it. Out of line, the caller's
+    /// compiler sees a call rather than the store of a local's address into the longer-lived list, which GCC
+    /// 14's -Wdangling-pointer reports where it cannot prove the destructor's unlink undoes it (as in
+    /// runtime::evaluateConstantExpression()): the registration is a local by design, and its destructor
+    /// unlinks it.
     /// @param list The list; it outlives the registration.
     /// @param source The source; it outlives the registration.
-    RootSourceRegistration(RootSourceList& list, IRootSource& source) noexcept:
+    RootSourceRegistration(RootSourceList& list, IRootSource& source) noexcept;
+
+    /// Registers @p source with @p list, after every source registered before. Inline, as the link is a few
+    /// stores: every invocation of every engine registers on entry, and a call was a host-to-guest call's
+    /// cost. The engines' entries alone take it (interpreter::Interpreter's invocation, execution::
+    /// CompiledExecutor's), which GCC 14 and 16 compile without that report; a new caller takes the other.
+    /// @param list The list; it outlives the registration.
+    /// @param source The source; it outlives the registration.
+    RootSourceRegistration(RootSourceList& list, IRootSource& source, InlineLinkTag /*tag*/) noexcept:
         _list { &list }, _source { &source }, _previous { list._last }
     {
         if (_previous != nullptr)
@@ -427,7 +447,7 @@ class RootSourceRegistration
         list._last = this;
     }
 
-    /// Unregisters it. Inline, as the constructor is.
+    /// Unregisters it. Inline, as the inline constructor is.
     ~RootSourceRegistration()
     {
         if (_previous != nullptr)
