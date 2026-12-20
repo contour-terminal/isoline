@@ -34,6 +34,14 @@ enum class StackPlacement : uint8_t
     System,  ///< The OS, which keeps its address to itself (WindowsFiber's CreateFiberEx).
 };
 
+/// Whether a fiber may start on a stack's shadow stack: its first entry consumes the token the kernel put
+/// there (ShadowStackAllocator.hpp).
+enum class ShadowStackToken : uint8_t
+{
+    Fresh, ///< No fiber entered it yet; a stack without a shadow stack has no token to spend.
+    Spent, ///< A fiber did: renewShadowStack() before the next one starts.
+};
+
 /// A fiber's stack. Move-only; releases what it owns (the reservation, the shadow stack) in its destructor.
 class FiberStack
 {
@@ -93,9 +101,19 @@ class FiberStack
     /// @return It; none where the process runs on none, or the stack is the OS's.
     [[nodiscard]] std::optional<ShadowStackRegion> shadowStack() const noexcept { return _shadowStack; }
 
+    /// Whether a fiber may start on the shadow stack as it is.
+    /// @return The token's state.
+    [[nodiscard]] ShadowStackToken shadowStackToken() const noexcept { return _shadowStackToken; }
+
+    /// Records that a fiber entered the stack, which consumed its shadow stack's token; nothing without a
+    /// shadow stack.
+    void markShadowStackEntered() noexcept;
+
     /// Unmaps the shadow stack and maps a fresh one of the same size, whose token no switch consumed yet (a
-    /// pooled stack's next fiber needs one, D5); nothing without one.
-    /// @return Nothing; or ShadowStackUnavailable, after which the stack has no shadow stack.
+    /// reused stack's next fiber needs one, D5); nothing for a stack that never had one. After a refusal, the
+    /// next call tries again.
+    /// @return Nothing; or ShadowStackUnavailable, after which the stack has no shadow stack and its token is
+    ///         Spent.
     [[nodiscard]] std::expected<void, FiberError> renewShadowStack() noexcept;
 
     /// Decommits the usable pages (protect None) and commits them again (protect ReadWrite): their memory
@@ -119,6 +137,8 @@ class FiberStack
     uint64_t _usableBytes;                         ///< The usable size.
     std::optional<ShadowStackRegion> _shadowStack; ///< The shadow stack, if any.
     StackPlacement _placement;                     ///< Who placed it.
+    /// Whether a fiber may start on the shadow stack.
+    ShadowStackToken _shadowStackToken = ShadowStackToken::Fresh;
 };
 
 } // namespace isoline::fiber

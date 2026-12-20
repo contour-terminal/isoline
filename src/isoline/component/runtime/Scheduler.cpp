@@ -121,32 +121,22 @@ std::expected<fiber::FiberStack, Trap> Scheduler::allocateStack()
 std::expected<void, Trap> Scheduler::seat(Thread& thread, fiber::FiberStack stack)
 {
     Require(!thread._seat.has_value());
-    auto main = std::function<void(fiber::Fiber&)> {};
-    try
-    {
-        // It holds only the thread's address, which every standard library keeps in place.
-        main = [self = &thread](fiber::Fiber& /*fiber*/) {
-            // Nothing may leave a fiber's entry (Fiber::run() is noexcept): what its body throws crosses the
-            // switch in an exception_ptr, which resumeWith() rethrows on the resuming side (#240 item 4).
-            try
-            {
-                self->_outcome = self->run();
-                if (!self->_outcome || !*self->_outcome)
-                    self->_state = ThreadState::Exited;
-            }
-            catch (...)
-            {
-                self->_escaped = std::current_exception();
+    // It holds only the thread's address, which every standard library keeps in place: nothing is allocated.
+    auto main = std::function<void(fiber::Fiber&)> { [self = &thread](fiber::Fiber& /*fiber*/) {
+        // Nothing may leave a fiber's entry (Fiber::run() is noexcept): what its body throws crosses the
+        // switch in an exception_ptr, which resumeWith() rethrows on the resuming side (#240 item 4).
+        try
+        {
+            self->_outcome = self->run();
+            if (!self->_outcome || !*self->_outcome)
                 self->_state = ThreadState::Exited;
-            }
-        };
-    }
-    catch (...)
-    {
-        // The stack goes back with its charge.
-        _stacks->release(std::move(stack));
-        throw;
-    }
+        }
+        catch (...)
+        {
+            self->_escaped = std::current_exception();
+            self->_state = ThreadState::Exited;
+        }
+    } };
     thread._seat.emplace(*_switcher, stack, _config.nestingCap);
     // Fiber::create() gives the stack back to the pool on any failure, a throw included.
     auto made = std::expected<std::unique_ptr<fiber::Fiber>, fiber::FiberError> {};
@@ -351,8 +341,10 @@ Thread* Scheduler::pickReady() noexcept
         case SchedulingOrder::Fifo: return firstReady(std::nullopt);
         case SchedulingOrder::SeededRandom: return randomReady();
     }
+    // uncovered-begin(exhaustive-switch)
     std::unreachable();
 }
+// uncovered-end(exhaustive-switch)
 
 Thread* Scheduler::randomReady() noexcept
 {
@@ -366,7 +358,7 @@ Thread* Scheduler::randomReady() noexcept
     for (auto* thread = _waitFirst; thread != nullptr; thread = thread->_waitNext)
         if (isReady(thread->_ready) && pick-- == 0)
             return thread;
-    return nullptr;
+    return nullptr; // uncovered(unreachable)
 }
 
 uint64_t Scheduler::nextRandom() noexcept

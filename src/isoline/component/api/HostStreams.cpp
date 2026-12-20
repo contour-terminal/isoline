@@ -187,8 +187,10 @@ void HostEndAccess::abandon(StoreState& state, HostEndClaim const& claim) noexce
         return;
     if (found->state() == runtime::EndState::Idle)
         found->dropUnchecked();
+    // uncovered-begin(defence)
     else
         found->endHostHold();
+    // uncovered-end(defence)
 }
 
 canonical::EndValue HostEndAccess::handOver(StoreState& state, HostEndClaim const& claim) noexcept

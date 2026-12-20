@@ -1183,6 +1183,20 @@ TEST_CASE("Typed.fixedListRow")
     CHECK_FALSE(TypeOf<std::vector<uint32_t>>::matches(linker.types(), words));
 }
 
+TEST_CASE("Typed.fixedListReadsItsOwnTypeOnly")
+{
+    using Words = std::array<uint32_t, 3>;
+    auto linker =
+        Linker { ComponentConfig { .features = isoline::component::ComponentFeatureSet::wasi03().with(
+                                       isoline::component::ComponentFeature::FixedLengthLists) } };
+    auto const words = valuesOf(linker, Words { 1, 2, 3 });
+    CHECK(TypeOf<Words>::read(words.root(0)) == std::optional { Words { 1, 2, 3 } });
+    // Another length, another element, and no fixed-length list at all.
+    CHECK_FALSE(TypeOf<std::array<uint32_t, 2>>::read(words.root(0)).has_value());
+    CHECK_FALSE(TypeOf<std::array<std::string, 3>>::read(words.root(0)).has_value());
+    CHECK_FALSE(TypeOf<Words>::read(valuesOf(linker, uint32_t { 7 }).root(0)).has_value());
+}
+
 TEST_CASE("Typed.memory64CallerTakesValuesRoute")
 {
     // 🐘: the direct route is 32-bit only, so a function lifted with an i64 memory has no direct plan, and
@@ -1807,7 +1821,6 @@ TEST_CASE("Typed.directCallObservingATaskIsAContractViolation", "[.contract]")
     using Traits = isoline::component::api::typed::detail::SignatureTraits<uint32_t(uint32_t)>;
     auto const plan = instance.planDirect(**twice, Traits::coreSignature(), Traits::scratchDepth());
     REQUIRE(plan.has_value());
-    CHECK(plan->needsTask() == isoline::component::runtime::NeedsTask::No);
     auto args = std::array<isoline::api::Value, 1> { isoline::api::I32 { 7 } };
     auto results = std::array<isoline::api::Value, 1> {};
     auto lower = [](isoline::component::canonical::LiftContext& context)
@@ -2647,10 +2660,65 @@ TEST_CASE("Typed.directLiftTraps")
     CHECK(trapCodeOf(
               crafted<std::vector<char32_t>>("(i32.const 2048)", R"(\08\08\00\00\01\00\00\00\00\d8\00\00)"))
           == TrapCode::InvalidChar);
+    CHECK(trapCodeOf(
+              crafted<std::vector<char32_t>>("(i32.const 2048)", R"(\08\08\00\00\01\00\00\00\00\00\11\00)"))
+          == TrapCode::InvalidChar);
     // A string in UTF-16 lifts as UTF-8.
     CHECK(valueOf(crafted<std::string>(
               "(i32.const 2048)", R"(\08\08\00\00\02\00\00\00h\00\e9\00)", {}, CanonOptionKind::Utf16))
           == "hé");
+}
+
+TEST_CASE("Typed.fixedListElementsTrap")
+{
+    // An element of a fixed-length list that does not cross ends the list: lifted from memory, lowered flat
+    // into the core function's parameters, and stored within a list.
+    using Pair = std::array<std::string, 2>;
+    auto const config = ComponentConfig { .features = isoline::component::ComponentFeatureSet::wasi03().with(
+                                              isoline::component::ComponentFeature::FixedLengthLists) };
+    auto harness = ApiHarness {};
+    auto linker = Linker { config };
+
+    // Its second string lies past the memory.
+    auto const getter = harness.load(
+        craftedGetter<Pair>(
+            linker,
+            getterModule("(i32.const 2048)", R"(\10\08\00\00\02\00\00\00\00\00\ff\ff\04\00\00\00hi)")),
+        config);
+    auto gotten = harness.store();
+    auto getting = instanceOf(gotten.instantiate(getter, linker));
+    CHECK(trapCodeOf(bound<Pair()>(getting, "get")()) == TrapCode::OutOfBounds);
+
+    // A realloc past the memory fails each string it is asked for.
+    constexpr auto Faulty = std::string_view { R"((module
+      (memory (export "mem") 1)
+      (func (export "realloc") (param i32 i32 i32 i32) (result i32)
+        (if (result i32) (i32.eq (local.get 3) (i32.const 16)) (then (i32.const 1024)) (else (i32.const 65536))))
+      (func (export "take") (param i32 i32 i32 i32) (result i32) (i32.const 0))
+      (func (export "list") (param i32 i32) (result i32) (i32.const 0))))" };
+    auto builder = ComponentBuilder {};
+    auto guest = GuestTypes { builder, linker.types() };
+    auto const flat = guest.function(valueOf(functionType<uint32_t(Pair)>(linker)));
+    auto const listed = guest.function(valueOf(functionType<uint32_t(std::vector<Pair>)>(linker)));
+    auto const core = builder.coreInstantiate(builder.coreModule(coreModule(Faulty)), {});
+    auto const options = ownOptions(builder, core);
+    std::ignore = builder.exportItem(
+        "take",
+        Sort::Func,
+        builder.canonLift(builder.aliasCoreExport(core, "take", CoreSort::Func), options, flat));
+    std::ignore = builder.exportItem(
+        "list",
+        Sort::Func,
+        builder.canonLift(builder.aliasCoreExport(core, "list", CoreSort::Func), options, listed));
+    auto const taker = harness.load(builder.build(), config);
+    auto const pair = Pair { "ab", "cd" };
+    auto flatStore = harness.store();
+    auto flatly = instanceOf(flatStore.instantiate(taker, linker));
+    CHECK(trapCodeOf(bound<uint32_t(Pair)>(flatly, "take")(pair)) == TrapCode::OutOfBounds);
+    auto listStore = harness.store();
+    auto listing = instanceOf(listStore.instantiate(taker, linker));
+    CHECK(trapCodeOf(bound<uint32_t(std::vector<Pair>)>(listing, "list")(std::vector { pair }))
+          == TrapCode::OutOfBounds);
 }
 
 TEST_CASE("Typed.directTranscodingHoldsTheStoresCap")
@@ -3509,6 +3577,80 @@ TEST_CASE("Typed.asyncHostFunctionResolvesLater")
     CHECK(store.runUntil(*started) == RunOutcome::Done);
     REQUIRE(started->state() == PendingState::Returned);
     CHECK(isoline::component::api::testing::u32Of(started->takeResults()) == 9);
+}
+
+TEST_CASE("Typed.asyncHostFunctionChecksItsArguments")
+{
+    // A typed asynchronous host function defined under a type that is not its own refuses the call's
+    // arguments, their number or their types, as a synchronous one does.
+    isoline::fiber::testing::requireFiberBackends();
+    using Refused = std::expected<void, isoline::api::HostFailure>;
+    auto const refusalUnder = [](std::string_view guest, auto const& specOf, auto const& build) {
+        auto harness = ApiHarness {};
+        auto const component =
+            harness.load(isoline::component::runtime::testing::componentOfText(guest),
+                         ComponentConfig { .features = isoline::component::runtime::testing::asyncOptions(
+                                                           isoline::api::ExecutionEngine::Reference)
+                                                           .features });
+        auto linker = Linker { ComponentConfig {} };
+        auto started = 0;
+        require(linker.defineAsyncFunction(
+            "host",
+            valueOf(specOf(linker)),
+            makeTypedAsyncHostFunction<uint32_t(uint32_t)>(
+                [&started](uint32_t, TypedCompletion<uint32_t> const&) noexcept -> Refused {
+                    ++started;
+                    return {};
+                })));
+        auto store = harness.store();
+        auto const instance = instanceOf(store.instantiate(component, linker));
+        auto const host = isoline::component::api::testing::lookup(instance, "host");
+        REQUIRE(host.has_value());
+        auto args = instance.argumentsFor(*host);
+        REQUIRE(args.has_value());
+        build(*args);
+        auto const built = args->finish();
+        REQUIRE(built.has_value());
+        auto const called = store.callAsync(*host, *built);
+        if (called)
+        {
+            CHECK(started == 1);
+            return std::optional<isoline::api::HostFailureKind> {};
+        }
+        CHECK(started == 0);
+        auto const* const failure = std::get_if<isoline::api::HostFailure>(&called.error().detail);
+        REQUIRE(failure != nullptr);
+        return std::optional { failure->kind };
+    };
+    constexpr auto Names = std::to_array<std::string_view>({ "x", "y" });
+    // Under its own type it starts.
+    CHECK(refusalUnder(
+              R"((component
+  (import "host" (func $host async (param "x" u32) (result u32)))
+  (export "host" (func $host))))",
+              [&](Linker& linker) {
+                  return asyncFunctionType<uint32_t(uint32_t)>(linker, {}, std::span { Names }.first<1>());
+              },
+              [](ValueBuilder& args) { args.scalar(uint32_t { 1 }); })
+          == std::nullopt);
+    CHECK(refusalUnder(
+              R"((component
+  (import "host" (func $host async (param "x" u32) (param "y" u32) (result u32)))
+  (export "host" (func $host))))",
+              [&](Linker& linker) {
+                  return asyncFunctionType<uint32_t(uint32_t, uint32_t)>(linker, {}, Names);
+              },
+              [](ValueBuilder& args) { args.scalar(uint32_t { 1 }).scalar(uint32_t { 2 }); })
+          == isoline::api::HostFailureKind::ArgumentMismatch);
+    CHECK(refusalUnder(
+              R"((component
+  (import "host" (func $host async (param "x" string) (result u32)))
+  (export "host" (func $host))))",
+              [&](Linker& linker) {
+                  return asyncFunctionType<uint32_t(std::string)>(linker, {}, std::span { Names }.first<1>());
+              },
+              [](ValueBuilder& args) { args.string("no number"); })
+          == isoline::api::HostFailureKind::ArgumentMismatch);
 }
 
 TEST_CASE("Typed.asyncHostFunctionResolvesAnOwn")

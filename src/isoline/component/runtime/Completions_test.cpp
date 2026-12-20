@@ -485,6 +485,16 @@ TEST_CASE("Completions.teardownReleasesTheRecords")
     openHandle.post();
 }
 
+TEST_CASE("Completions.closedQueueIgnoresWakes")
+{
+    auto const queue = CompletionQueue::create(std::make_shared<LiveBytesBudget>(HostCallBytes));
+    queue->close();
+    queue->wake();
+    // Closing it again, as the store's end does, changes nothing either.
+    queue->close();
+    CHECK(queue->outstanding() == 0);
+}
+
 TEST_CASE("Completions.storeEndClosesTheQueueItShares")
 {
     // A post holding the queue alive across the store's end must not leave the close to the poster's thread:

@@ -219,9 +219,9 @@ std::expected<std::shared_ptr<HostCall>, canonical::Trap> HostCallTable::begin(
         call->_hostEnd = std::make_shared<HostCompletion>(call->_settlement);
         _calls.emplace(_next, call);
     }
-    // uncovered-begin(host-memory)
     catch (std::bad_alloc const&)
     {
+        // uncovered-begin(host-memory)
         call->_hostEnd.reset();
         record->release();
         throw;

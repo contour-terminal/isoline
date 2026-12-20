@@ -1187,16 +1187,22 @@ exclude src/isoline/compiler/x86_64/Selector.cpp result-register-of-another-row 
 exclude src/isoline/compiler/x86_64/Selector.cpp sequence-without-case emitSequence() of a Sequence without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
 exclude src/isoline/compiler/x86_64/Selector.cpp stored-immediate-without-case immediateValueOf() of a StoredImmediate without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
 exclude src/isoline/compiler/x86_64/Selector.cpp stored-operation-without-form storedReadModifyWriteMatch() of an operation with no form in memory: StoredOperationTable names only add, sub, and, or and xor, whose plain and plainImmediate columns have a form at every width
+exclude src/isoline/component/api/AsyncHost.cpp exhaustive-switch the fall-through after PendingRecord::state()'s switch over Subtask::State, whose every case returns; -Wswitch makes a new enumerator without a case a build error
+exclude src/isoline/component/api/AsyncHost.cpp pending-call-unbegun a running call without a cancel handle: callAsync() returns no call that did not begin, and a call that began has one
+exclude src/isoline/component/api/AsyncHost.cpp pending-call-unknown a PendingCall of a live store whose record the store's table does not hold: the record leaves the table only as its PendingCall lets go of it, which empties the handle first
+exclude src/isoline/component/api/AsyncHost.cpp pending-record-left a record that leaves a table which no longer holds it: only the store's end moves the table out, after which no record of it is asked to leave
 exclude src/isoline/component/api/ComponentStore.cpp exhaustive-switch hostFailureText()'s fall-through after a switch over every HostFailureKind
 exclude src/isoline/component/api/ComponentStore.cpp host-memory std::bad_alloc or std::length_error while resolving or instantiating: the host out of memory, which no test injects into the linker's or the store's containers
+exclude src/isoline/component/api/HostStreams.cpp defence a handle let go while a copy of its end is in progress: the end a handle holds takes no copy, since pipe() empties the handle first, so it is idle
 exclude src/isoline/component/api/Linker.cpp handle-measure an own or borrow the arena refuses at its caps: a handle type holds no other type, so its depth and size are the least, within any cap
 exclude src/isoline/component/api/Linker.cpp instance-is-not-a-leaf resolveLeaf() of a store instance: resolveAt() hands an instance-typed import to the instance paths, and any other import's kind mismatch is reported before the visit
 exclude src/isoline/component/api/Linker.cpp root-type-cap a component whose root type the arena could not measure: the root's measure is the one validation already held to the caps
-exclude src/isoline/component/api/Linker.cpp unnamed-async an unnamed host function of another asyncness than its import: a host function is sync, and validation refuses an async import until P12 turns the async feature on
 exclude src/isoline/component/api/Linker.cpp unsatisfied-inside an Unsatisfied failure inside a linker instance: an export's resolution fails only by mismatch there, a missing export being reported as one
 exclude src/isoline/component/api/Typed.hpp bound-result-reads TypedFunction's refusal of a result that does not read: bind() checked the result's type against the function's, and a lifted string is valid text, so a lifted result always reads
 exclude src/isoline/component/api/Typed.hpp unreachable the direct routes of a signature that has none: TypedHostFunction::direct() gives no route then, so its call() is never reached; a spilled parameter tuple past a scratch buffer, which isDirect() keeps off the direct route; and a variant's alternative other than the one its index names, which heldPayload() is only asked for after dispatching on that index
 exclude src/isoline/component/api/TypedAbi.hpp list-bytes a host list of more bytes than a 32-bit memory holds: a C++ vector of 4 GiB or more, past any test; the refusal keeps the 32-bit size sound
+exclude src/isoline/component/api/typed/AsyncTask.hpp host-memory std::bad_alloc or std::length_error: the host out of memory while a typed task starts (its stop source, its cancel callback or its frame), which no test injects
+exclude src/isoline/component/api/typed/AsyncTask.hpp unreachable the driving coroutine's unhandled_exception(): its body catches everything
 exclude src/isoline/component/binary/Decoder.cpp values-sections the 🪙 start and values sections' decoder: P11 refuses 🪙, so the gate of their SectionTable rows refuses them first
 exclude src/isoline/component/canonical/Layout.cpp exhaustive-switch the fall-through after LayoutBuilder::build()'s switch over the value kinds, whose every case returns; -Wswitch makes a new enumerator without a case a build error
 exclude src/isoline/component/canonical/LiftLower.cpp exhaustive-switch the fall-through after a switch whose every case returns (valueOf()'s core kinds, childOf()'s compound shapes, liftedScalar()'s rules); -Wswitch makes a new enumerator without a case a build error
@@ -1206,21 +1212,33 @@ exclude src/isoline/component/canonical/Strings.cpp exhaustive-switch the fall-t
 exclude src/isoline/component/canonical/Unicode.hpp exhaustive-switch the fall-through after CodePointReader::next()'s switch over SimpleEncoding, whose every case returns; -Wswitch makes a new enumerator without a case a build error
 exclude src/isoline/component/canonical/Values.cpp node-count a Values of 2^32 - 1 nodes: 2^32 builder steps and about 100 GB charged before it, past the 256 MiB default and any test; the refusal keeps the 32-bit node indices sound under a budget an embedder raises that far
 exclude src/isoline/component/canonical/Values.cpp string-bytes a host string of 2^32 bytes or more: a 4 GiB argument to string(), past the default budget and any test; the refusal keeps the 32-bit byte count sound under a budget an embedder raises that far
+exclude src/isoline/component/runtime/AsyncBuiltins.cpp defence a write to a range checkRange() admitted just before, the removal of a handle just looked up, and a table element that is neither null nor a function where the table's type is funcref
+exclude src/isoline/component/runtime/AsyncBuiltins.cpp exhaustive-switch the fall-through after threadSwitch()'s switch over Switch, whose every case returns; -Wswitch makes a new enumerator without a case a build error
 exclude src/isoline/component/runtime/Calls.cpp defence a store found locked down after guest code returned success, after a direct call's lift (host code, which runs no guest code), or a lowered function entered in one: every host function of the store re-checks the store as its host returns and fails then, and a realloc runs with may_leave cleared, so no core call succeeds in a store a callee locked down; kept for P12's asynchronous paths
+exclude src/isoline/component/runtime/Calls.cpp host-memory std::bad_alloc while a call's record is made or its argument ends are listed: the host out of memory, which no test injects
 exclude src/isoline/component/runtime/Calls.cpp no-handles a handle operation of a direct call: its type holds no handle (directPlanOf(), IHostCallee::directFor()), so no lift or lower asks for one
 exclude src/isoline/component/runtime/Calls.cpp pending-after-success a trap still pending after a core call succeeded: a lowered function or built-in raises one only as its own core call fails, and the call that sees that failure takes it
 exclude src/isoline/component/runtime/Calls.cpp unreachable fromCallError() of a value mismatch or foreign handle: the component layer calls only its store's functions, with values of their flattened types
 exclude src/isoline/component/runtime/Calls.hpp defence as Calls.cpp's defence: DirectCall's steps, inline in its header, find no store locked down after guest code returned success
-exclude src/isoline/component/runtime/Calls.hpp kept-task a direct call that keeps a Task: no P11 plan needs one, as needsTaskOf() is No for every type a direct plan admits (no handle, sync); P12's async calls will
+exclude src/isoline/component/runtime/Completions.cpp host-memory std::bad_alloc or std::length_error: the host out of memory while the record slab grows, which no test injects; the record's charge goes back before the exception leaves
 exclude src/isoline/component/runtime/ComponentPlan.cpp no-sort planning a custom section or an export declaration: neither introduces a sort (introducedSort()), so build() never visits one; the overloads exist for the visit
-exclude src/isoline/component/runtime/ComponentStore.cpp async-option the 🔀 async and callback canonical options: validation refuses them before a plan names one (D11)
 exclude src/isoline/component/runtime/ComponentStore.cpp defence a start function, plan step or guest destructor that succeeded with a trap pending or the store locked down, or a destructor run in a locked-down store: see Calls.cpp's defence
 exclude src/isoline/component/runtime/ComponentStore.cpp host-memory std::bad_alloc or std::length_error during instantiation: the host out of memory, which no test injects into the store's own containers
 exclude src/isoline/component/runtime/ComponentStore.cpp prechecked a host resource type past maxResourceTypes while the imports are converted: checkImports() counted the identities the imports mint against the cap before any step
+exclude src/isoline/component/runtime/ComponentStore.cpp root-type-cap a component whose root type the arena could not add: the root's measure is the one validation already held to the caps
 exclude src/isoline/component/runtime/ComponentStore.cpp validated-slot a slot holding another kind of value than its validated sort says (a function slot without a function, an instance alias of a non-instance, a missing export), an import of a sort validation refuses, or a host instance converted outside run(): checkImports() and validation rule each out before any step
 exclude src/isoline/component/runtime/Forwarding.cpp validated an import whose module name no argument of its instantiation supplies: validation of the core instantiations rules it out before a plan is made
 exclude src/isoline/component/runtime/Forwarding.cpp validated-export a module instance that lacks the export an alias or an import of the plan names, or has it of another kind: validation of the core aliases and instantiations rules it out before a plan is made
 exclude src/isoline/component/runtime/HandleTable.cpp chunk-allocation std::bad_alloc growing a handle table's chunk: the host out of memory, which no test injects; the charge is released and the exception propagates
+exclude src/isoline/component/runtime/HostCalls.cpp host-memory std::bad_alloc while a host call's record is made: the host out of memory, which no test injects; its completion record goes back before the exception leaves
+exclude src/isoline/component/runtime/PassedValues.cpp host-memory std::bad_alloc while the ends among a call's values are listed: the host out of memory, which no test injects
+exclude src/isoline/component/runtime/Scheduler.cpp exhaustive-switch the fall-through after pickReady()'s switch over SchedulingOrder, whose every case returns; -Wswitch makes a new enumerator without a case a build error
+exclude src/isoline/component/runtime/Scheduler.cpp unreachable a walk of the waiting threads that does not find the pick-th ready one: pick is below the number of ready ones the walk before it counted
+exclude src/isoline/component/runtime/Streams.cpp defence a read or a write of a chunk within a range the guest buffer checked when it was made: a memory never shrinks; and a host end that outlives the end or the buffer it serves, which only a lockdown's release frees, with it
+exclude src/isoline/component/runtime/Streams.cpp generation-wrap a slot whose generation wraps: 2^32 ends made and freed in one slot, past any test; skipping 0 keeps it no end's
+exclude src/isoline/component/runtime/Streams.cpp not-an-end making an end of WaitableKind::Subtask, which is none: every caller passes an end's kind, which endKindRow() checks first
+exclude src/isoline/component/runtime/Waitables.cpp host-memory std::bad_alloc or std::length_error: the host out of memory while a waitable set is made, which no test injects; its charge goes back before the exception leaves
+exclude src/isoline/component/runtime/Waitables.hpp host-memory std::bad_alloc or std::length_error: the host out of memory while a waitable is made, which no test injects; its charge goes back before the exception leaves
 exclude src/isoline/component/text/ComponentReader.cpp exhaustive-switch canonIndex()'s fall-through after a switch over every IndexSyntax: None and LiftType are never read from the text (canonBody() handles LiftType)
 exclude src/isoline/component/text/ComponentReader.cpp lexed-number natural32() of a Keyword that starts with a digit yet is no number: the lexer reads such a word as a number or a Reserved token
 exclude src/isoline/component/text/ComponentReader.cpp lexed-string decodeString() of a String token the lexer read, which it validated already
@@ -1229,13 +1247,11 @@ exclude src/isoline/component/types/TypeArena.cpp resource-rebuild substitute()'
 exclude src/isoline/component/validate/CoreTypes.hpp exhaustive-switch the fall-through after matchCoreEntity()'s switch over every core extern kind, each case of which returns; -Wswitch makes a new kind without a case a build error, and a static_assert counts the kinds
 exclude src/isoline/component/validate/Subtyping.cpp exhaustive-switch the fall-through after a switch whose every case returns (advanceComponent's phases, advance's frame kinds, context()'s context arguments and frame kinds); -Wswitch makes a new enumerator without a case a build error
 exclude src/isoline/component/validate/Validator.cpp arena-refold TypeArena::add() refusing a component or instance type its scope finished: declare() combined each import and export into the scope's measure as it came, the same monotone fold of depth and size add() makes, so what declare() accepted add() accepts
-exclude src/isoline/component/validate/Validator.cpp async the 🔀 stream and future types: P11 refuses 🔀 (DefinedTypeGates) before the type is resolved
 exclude src/isoline/component/validate/Validator.cpp bottom-heap a declared core type naming the bottom heap type: the decoder never produces AbstractHeapType::Bot, which only the core validator's operand stack uses
 exclude src/isoline/component/validate/Validator.cpp core-sort-extern an extern descriptor of a core sort other than core module: the decoder reads an extern descriptor's sort from ExternalKinds, which holds core module alone of the core sorts
 exclude src/isoline/component/validate/Validator.cpp core-sort-item a sortidx, or a component export alias, of a core sort other than core module: the decoder reads a sortidx's sort from ExternalKinds, which holds core module alone of the core sorts, and an alias of a core export as AliasTarget::CoreExport
 exclude src/isoline/component/validate/Validator.cpp exhaustive-switch the fall-through after a switch whose every case returns (finish()'s scope kinds, specMessage()'s detail kinds); -Wswitch makes a new enumerator without a case a build error
 exclude src/isoline/component/validate/Validator.cpp export-index an embedded module exporting an index its kind's space does not hold: loadCoreModule() checks the bodies last, so a module reaching embeddedModuleType() passed the core validator's export checks; CoreTypes.moduleExportsOutsideTheirIndexSpace covers coreModuleTypeOf()'s refusal
-exclude src/isoline/component/validate/Validator.cpp fixed-length-lists the 🔧 (list t len) type's validation: P11 refuses 🔧 (DefinedTypeGates) before its length and element are checked
 exclude src/isoline/component/validate/Validator.cpp outer-sort an outer alias of a sort other than core module, core type, type and component: the decoder reads an outer alias's sort from OuterAliasKinds, which holds those four alone
 exclude src/isoline/component/validate/Validator.cpp premeasured interning or adding a type the validator measured first: every caller combines the children's measures before it interns (record, variant, tuple, elements) or interns no children (enum, flags, handles), and functions are measured parameter by parameter, so the arena's own measure cannot refuse
 exclude src/isoline/component/validate/Validator.cpp value-entity the 🪙 value sort: P11 refuses 🪙 (GatedForm::Value) before a value import, export, alias or instantiation argument is made, so no value index space is reserved or sized, no value entity added or named, and no component or instance type holds a value extern
@@ -1252,6 +1268,8 @@ exclude src/isoline/execution/Profiler.cpp output-without-case recordCode() of a
 exclude src/isoline/execution/StackBoundsKeyPosix.cpp stack-limit-refused answerKey() when getrlimit(RLIMIT_STACK) fails: it fails only for an invalid resource or a bad pointer (EINVAL, EFAULT), neither of which the call can pass; the answer without a key it gives then is a test double's default, which KnownStackBounds.answersWithoutAKeyAreNotKept covers
 exclude src/isoline/execution/StackBoundsKeyPosix.cpp thread-key-refused threadKey() when the process has no pthread key left (PTHREAD_KEYS_MAX) or no memory for the thread's value: the first thread that asks makes the one key for the process, so no test can take the others first; KnownStackBounds.answersWithoutAKeyAreNotKept covers what its caller does without a key
 exclude src/isoline/execution/StackBoundsPosix.cpp stack-query-refused lowestUsableAddress() and highestAddress() of a thread whose stack glibc cannot report: only a sandbox without /proc (the main thread's query reads /proc/self/maps) refuses it, which the test process does not run in; StackBounds.unknownBoundsRefuseTheEntry covers what the caller does with Unavailable through an injected IStackBounds
+exclude src/isoline/fiber/FiberStackAllocator.cpp exhaustive-switch the fall-through after allocate()'s switch over StackPlacement, whose every case returns; -Wswitch makes a new enumerator without a case a build error
+exclude src/isoline/fiber/FiberUContext.cpp system-refusal getcontext() failing: POSIX defines no error for it, and glibc's stores the registers and reads the signal mask into memory of the switcher's own
 exclude src/isoline/interpreter/Interpreter.cpp internal-callee-resolved resolve() of an internal callee: call() builds an internal callee itself and resolves only imports, table elements and references (resolve()'s precondition), so the case is there for the switch's exhaustiveness alone
 exclude src/isoline/interpreter/Listing.cpp unknown-kernel a generic vector operation whose kernel word is no OpcodeTable row's: lowering writes only simdKernelWordOf() of an instruction, so no code holds another
 exclude src/isoline/interpreter/Lowering.cpp code-words-past-32-bits the refusal of a function whose code bound passes 32-bit branch targets: it needs a body past a gigabyte, more than any test can decode, and a budget past 32 GiB
@@ -1610,16 +1628,23 @@ src/isoline/compiler/x86_64/VectorChoices.hpp             100.00 97.27
 # VectorSequenceTable's static_assert keeps out, and the no-case sides of switches over every enumerator.
 src/isoline/compiler/x86_64/VectorSequences.hpp           100.00 86.06
 src/isoline/component/Features.hpp                        100.00 100.00
-src/isoline/component/Limits.hpp                          100.00 -
+src/isoline/component/Limits.hpp                          100.00 100.00
+src/isoline/component/api/AsyncHost.cpp                   97.98 87.94
+src/isoline/component/api/AsyncHost.hpp                   100.00 -
 src/isoline/component/api/CallError.hpp                   100.00 -
 src/isoline/component/api/Component.cpp                   100.00 98.50
 src/isoline/component/api/Component.hpp                   100.00 -
-src/isoline/component/api/ComponentStore.cpp              98.77 88.92
+src/isoline/component/api/ComponentStore.cpp              98.95 88.95
 src/isoline/component/api/ComponentStore.hpp              100.00 90.90
-src/isoline/component/api/Linker.cpp                      96.77 92.24
+src/isoline/component/api/HostStreams.cpp                 98.73 86.36
+src/isoline/component/api/HostStreams.hpp                 98.77 82.17
+src/isoline/component/api/Linker.cpp                      98.25 93.56
 src/isoline/component/api/Linker.hpp                      100.00 -
-src/isoline/component/api/Typed.hpp                       96.64 74.33
-src/isoline/component/api/TypedAbi.hpp                    98.47 80.73
+# component/api/Typed.hpp's entries lowered from 96.64/74.33 (P12, typed asynchronous functions): its uncovered lines are
+# its exclusions, and no test was found that takes a branch more.
+src/isoline/component/api/Typed.hpp                       96.57 74.09
+src/isoline/component/api/TypedAbi.hpp                    98.57 81.25
+src/isoline/component/api/typed/AsyncTask.hpp             92.63 50.00
 src/isoline/component/binary/Component.hpp                100.00 100.00
 src/isoline/component/binary/Decoder.cpp                  99.74 97.86
 src/isoline/component/binary/Decoder.hpp                  100.00 83.33
@@ -1627,46 +1652,84 @@ src/isoline/component/binary/Encoder.cpp                  100.00 85.66
 src/isoline/component/binary/Encoder.hpp                  100.00 -
 src/isoline/component/canonical/GuestMemory.cpp           100.00 80.00
 src/isoline/component/canonical/GuestMemory.hpp           100.00 88.46
-src/isoline/component/canonical/Layout.cpp                99.57 89.56
-src/isoline/component/canonical/Layout.hpp                100.00 -
-src/isoline/component/canonical/LiftLower.cpp             98.38 84.86
-src/isoline/component/canonical/LiftLower.hpp             100.00 85.71
+src/isoline/component/canonical/Layout.cpp                99.67 92.05
+src/isoline/component/canonical/Layout.hpp                100.00 88.88
+# component/canonical/LiftLower.cpp's entries lowered from 98.38/84.86 (P12): its uncovered lines are its exclusions, and its
+# untaken branches the failing sides of contract checks, the switches' fall-throughs and a big-endian host's.
+src/isoline/component/canonical/LiftLower.cpp             98.31 84.75
+# component/canonical/LiftLower.hpp's branches lowered from 85.71 (P12, 64-bit component memories): the Require that a
+# 32-bit pointer's bits fit 32 bits, whose failing side ends the process.
+src/isoline/component/canonical/LiftLower.hpp             100.00 82.75
 src/isoline/component/canonical/LiftSteps.hpp             100.00 -
-src/isoline/component/canonical/Strings.cpp               99.74 91.50
+src/isoline/component/canonical/Strings.cpp               99.75 91.81
 src/isoline/component/canonical/Trap.cpp                  100.00 90.90
 src/isoline/component/canonical/Trap.hpp                  100.00 71.42
 src/isoline/component/canonical/Unicode.hpp               99.18 95.23
-src/isoline/component/canonical/Values.cpp                99.55 90.92
+src/isoline/component/canonical/Values.cpp                99.57 90.98
 src/isoline/component/canonical/Values.hpp                100.00 80.64
-src/isoline/component/runtime/Builtins.cpp                100.00 83.33
+src/isoline/component/runtime/AsyncBuiltins.cpp           98.88 85.51
+src/isoline/component/runtime/BuiltinCalls.cpp            100.00 82.85
+src/isoline/component/runtime/BuiltinCalls.hpp            100.00 100.00
+src/isoline/component/runtime/Builtins.cpp                100.00 85.96
 src/isoline/component/runtime/Builtins.hpp                100.00 -
-src/isoline/component/runtime/Calls.cpp                   96.45 89.44
-src/isoline/component/runtime/Calls.hpp                   96.83 77.58
-src/isoline/component/runtime/ComponentPlan.cpp           98.75 84.28
+src/isoline/component/runtime/CallSides.hpp               100.00 50.00
+src/isoline/component/runtime/Calls.cpp                   97.82 89.91
+# component/runtime/Calls.hpp's lines lowered from 96.83 (#352): the Task a direct call never kept left DirectCall with its
+# covered lines, so the marked line (defence) is a larger share of fewer.
+src/isoline/component/runtime/Calls.hpp                   96.47 77.58
+src/isoline/component/runtime/Completions.cpp             98.61 88.09
+src/isoline/component/runtime/Completions.hpp             100.00 -
+# component/runtime/ComponentPlan.cpp's branches lowered from 84.28 (P12, the asynchronous built-ins): all but two of its
+# untaken branches are the failing sides of contract checks, which end the process.
+src/isoline/component/runtime/ComponentPlan.cpp           99.24 83.56
 src/isoline/component/runtime/ComponentPlan.hpp           100.00 -
-src/isoline/component/runtime/ComponentStore.cpp          96.53 83.38
-src/isoline/component/runtime/ComponentStore.hpp          100.00 66.66
+src/isoline/component/runtime/ComponentStore.cpp          97.51 84.73
+src/isoline/component/runtime/ComponentStore.hpp          100.00 83.33
+src/isoline/component/runtime/ElementTypes.cpp            100.00 100.00
+src/isoline/component/runtime/ElementTypes.hpp            100.00 -
+src/isoline/component/runtime/FiberWaiting.cpp            100.00 100.00
+src/isoline/component/runtime/FiberWaiting.hpp            100.00 -
 src/isoline/component/runtime/Forwarding.cpp              99.35 90.37
 src/isoline/component/runtime/Forwarding.hpp              100.00 -
-src/isoline/component/runtime/HandleTable.cpp             95.83 86.66
+src/isoline/component/runtime/Growth.hpp                  100.00 100.00
+src/isoline/component/runtime/HandleTable.cpp             96.90 88.88
 src/isoline/component/runtime/HandleTable.hpp             100.00 100.00
-src/isoline/component/runtime/Resources.cpp               100.00 80.32
-src/isoline/component/runtime/Resources.hpp               100.00 100.00
+src/isoline/component/runtime/HostCalls.cpp               97.82 90.47
+src/isoline/component/runtime/HostCalls.hpp               100.00 -
+src/isoline/component/runtime/HostEnds.cpp                100.00 85.71
+src/isoline/component/runtime/HostEnds.hpp                100.00 -
+src/isoline/component/runtime/PassedValues.cpp            96.66 94.11
+src/isoline/component/runtime/PassedValues.hpp            100.00 100.00
+src/isoline/component/runtime/Resources.cpp               100.00 89.65
+# component/runtime/Resources.hpp's branches lowered from 100.00 (P12, resources of an i64 representation):
+# hostRepresentation()'s Require that a host's fits 32 bits, whose failing side ends the process.
+src/isoline/component/runtime/Resources.hpp               100.00 88.88
+src/isoline/component/runtime/Scheduler.cpp               99.15 90.60
+src/isoline/component/runtime/Scheduler.hpp               100.00 -
+src/isoline/component/runtime/StreamBuiltins.cpp          100.00 85.58
+src/isoline/component/runtime/Streams.cpp                 99.25 81.51
+src/isoline/component/runtime/Streams.hpp                 94.52 91.66
+src/isoline/component/runtime/Threads.cpp                 100.00 86.41
+src/isoline/component/runtime/Threads.hpp                 100.00 100.00
+src/isoline/component/runtime/Waitables.cpp               98.73 80.91
+src/isoline/component/runtime/Waitables.hpp               93.87 75.00
 src/isoline/component/text/ComponentReader.cpp            99.76 98.19
 src/isoline/component/text/ComponentReader.hpp            100.00 -
 src/isoline/component/text/ComponentWriter.cpp            99.80 96.23
 src/isoline/component/text/ComponentWriter.hpp            100.00 -
 src/isoline/component/text/Forms.cpp                      100.00 100.00
 src/isoline/component/text/Forms.hpp                      100.00 100.00
-src/isoline/component/types/TypeArena.cpp                 100.00 92.62
+# component/types/TypeArena.cpp's branches lowered from 92.62 (P12, streams and futures): each untaken branch is the failing
+# side of a contract check, payloadOf()'s and add()'s new ones among them, which ends the process.
+src/isoline/component/types/TypeArena.cpp                 100.00 91.35
 src/isoline/component/types/TypeArena.hpp                 100.00 100.00
 src/isoline/component/validate/CoreTypes.cpp              100.00 96.66
-src/isoline/component/validate/CoreTypes.hpp              98.14 96.87
+src/isoline/component/validate/CoreTypes.hpp              98.21 97.05
 src/isoline/component/validate/Names.cpp                  100.00 96.62
 src/isoline/component/validate/Names.hpp                  100.00 -
-src/isoline/component/validate/Subtyping.cpp              99.55 95.31
+src/isoline/component/validate/Subtyping.cpp              99.55 95.57
 src/isoline/component/validate/Subtyping.hpp              100.00 100.00
-src/isoline/component/validate/Validator.cpp              98.23 90.94
+src/isoline/component/validate/Validator.cpp              98.81 92.31
 src/isoline/component/validate/Validator.hpp              100.00 -
 src/isoline/execution/AlternateSignalStack.cpp            100.00 81.69
 src/isoline/execution/AlternateSignalStack.hpp            100.00 -
@@ -1729,6 +1792,21 @@ src/isoline/execution/StackBoundsKeyPosix.cpp             83.33 50.00
 src/isoline/execution/StackBoundsPosix.cpp                85.71 50.00
 src/isoline/execution/SysctlNone.cpp                      100.00 -
 src/isoline/execution/Unwinder.cpp                        100.00 79.22
+src/isoline/fiber/Fiber.cpp                               100.00 82.14
+src/isoline/fiber/Fiber.hpp                               100.00 66.66
+src/isoline/fiber/FiberBackend.cpp                        100.00 88.88
+src/isoline/fiber/FiberBackend.hpp                        100.00 100.00
+src/isoline/fiber/FiberBackendNone.cpp                    100.00 -
+src/isoline/fiber/FiberError.hpp                          100.00 -
+src/isoline/fiber/FiberSanitizer.hpp                      100.00 -
+src/isoline/fiber/FiberStack.cpp                          100.00 76.31
+src/isoline/fiber/FiberStack.hpp                          100.00 -
+src/isoline/fiber/FiberStackAllocator.cpp                 98.86 88.09
+src/isoline/fiber/FiberStackAllocator.hpp                 100.00 -
+src/isoline/fiber/FiberUContext.cpp                       98.43 64.28
+src/isoline/fiber/ShadowStackAllocator.hpp                100.00 100.00
+src/isoline/fiber/ShadowStackAllocatorLinux.cpp           100.00 -
+src/isoline/fiber/SwitchFiber.cpp                         100.00 90.00
 src/isoline/interpreter/Bounds.hpp                        100.00 100.00
 src/isoline/interpreter/Code.cpp                          100.00 74.68
 src/isoline/interpreter/Code.hpp                          100.00 -

@@ -223,6 +223,37 @@ std::expected<void, Trap> forwardEnds(IBuiltinHost& host,
     return End::forward(**source, **destination);
 }
 
+namespace
+{
+    /// The built-in that copies to or from an end: `stream.read`, `stream.write` and the futures' two.
+    /// @param binding What it is bound to.
+    /// @param kind Its end's kind.
+    /// @param row The built-in's row.
+    /// @param elements What the end's copies move.
+    [[nodiscard]] BuiltinFunction makeCopyBuiltin(BuiltinBinding const& binding,
+                                                  EndKindRow const& kind,
+                                                  EndBuiltinRow const& row,
+                                                  ElementType const& elements)
+    {
+        // Shared, so that the options a pending buffer points to stay where they are.
+        auto const copy = std::make_shared<CopyBinding const>(
+            CopyBinding { .kind = row.kind,
+                          .elements = elements,
+                          .asyncness = asyncnessOf(binding, row.operation),
+                          .instance = binding.instance,
+                          .side = binding.side,
+                          .options = binding.options });
+        auto const future = kind.family == EndFamily::Future;
+        return asyncBuiltin(
+            binding,
+            copyTypeOf(binding, kind.family),
+            [&store = storeOf(binding), copy, future](std::span<isoline::api::Value const> args) {
+                auto const length = future ? uint64_t { 1 } : bitsOf(args[2]);
+                return oneResult(copyBuiltin(store, *copy, indexArgument(args[0]), bitsOf(args[1]), length));
+            });
+    }
+} // namespace
+
 BuiltinFunction makeEndBuiltin(BuiltinBinding const& binding)
 {
     auto const& row = endBuiltinRow(binding.builtin);
@@ -241,25 +272,7 @@ BuiltinFunction makeEndBuiltin(BuiltinBinding const& binding)
                 [&host = binding.host, instance = binding.instance, readable = row.kind, elements](auto) {
                     return oneResult(streamNew(host, instance, readable, elements));
                 });
-        case EndOperation::Copy: {
-            // Shared, so that the options a pending buffer points to stay where they are.
-            auto const copy = std::make_shared<CopyBinding const>(
-                CopyBinding { .kind = row.kind,
-                              .elements = elements,
-                              .asyncness = asyncnessOf(binding, row.operation),
-                              .instance = binding.instance,
-                              .side = binding.side,
-                              .options = binding.options });
-            auto const future = kind.family == EndFamily::Future;
-            return asyncBuiltin(
-                binding,
-                copyTypeOf(binding, kind.family),
-                [&store = storeOf(binding), copy, future](std::span<isoline::api::Value const> args) {
-                    auto const length = future ? uint64_t { 1 } : bitsOf(args[2]);
-                    return oneResult(
-                        copyBuiltin(store, *copy, indexArgument(args[0]), bitsOf(args[1]), length));
-                });
-        }
+        case EndOperation::Copy: return makeCopyBuiltin(binding, kind, row, elements);
         case EndOperation::Cancel:
             return asyncBuiltin(
                 binding,

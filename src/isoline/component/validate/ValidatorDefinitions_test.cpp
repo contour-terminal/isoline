@@ -2379,6 +2379,20 @@ TEST_CASE("Validator.fixedLengthListRules")
     auto const tooLong = listOf(1'073'741'825);
     REQUIRE_FALSE(tooLong.has_value());
     CHECK(tooLong.error().code == ValidationErrorCode::FixedListTooLong);
+    // Its element is a type the component has.
+    auto unknownElement = withLibrary();
+    std::ignore = unknownElement.type(defined(FixedListType { .element = at(99), .length = 4 }));
+    auto const unknown = validatedUnder(unknownElement.pool(), features);
+    REQUIRE_FALSE(unknown.has_value());
+    CHECK(unknown.error().code == ValidationErrorCode::TypeIndexOutOfBounds);
+    // Lists of lists, each a level deeper, end at the type depth cap.
+    auto nested = withLibrary();
+    auto inner = ValueTypeRef { PrimitiveValueType::U8 };
+    for ([[maybe_unused]] auto const level: std::views::iota(0, 120))
+        inner = at(nested.type(defined(FixedListType { .element = inner, .length = 1 })));
+    auto const tooDeep = validatedUnder(nested.pool(), features);
+    REQUIRE_FALSE(tooDeep.has_value());
+    CHECK(tooDeep.error().code == ValidationErrorCode::LimitExceeded);
     auto const four = listOf(4);
     REQUIRE(four.has_value());
     auto const& component = **four;
@@ -2703,6 +2717,11 @@ TEST_CASE("ValidatorDefinitions.asyncCanon")
         return std::optional<ValueTypeRef> { at(
             builder.type(defined(ResultType { .ok = at(borrow), .error = std::nullopt }))) };
     };
+    auto const unknownType = [](ComponentBuilder&) {
+        return std::optional<ValueTypeRef> { at(99) };
+    };
+    CHECK(refusalUnder(taskReturning(unknownType, {}), asyncFeatures()).first
+          == ValidationErrorCode::TypeIndexOutOfBounds);
     CHECK(refusalUnder(taskReturning(borrowInResult, {}), asyncFeatures())
           == std::pair { ValidationErrorCode::TaskReturnBorrow,
                          std::string { "`task.return` result cannot contain a `borrow` type" } });
@@ -2885,6 +2904,11 @@ TEST_CASE("ValidatorDefinitions.asyncBuiltins")
                       threadingFeatures())
               .second
           == "unknown table 0: table index out of bounds");
+    auto const unknownType = std::string_view { R"((component
+            (core module $libc (table (export "t") 1 funcref))
+            (core instance $libc (instantiate $libc))
+            (core func (canon thread.new-indirect 9 (core table $libc "t")))))" };
+    CHECK(refusedText(unknownType, threadingFeatures()).first == ValidationErrorCode::TypeIndexOutOfBounds);
     // Without 🧵, the thread built-ins are refused by their gate.
     CHECK(refusedText(newIndirectOver("(func (param i32))", "1 funcref"), asyncFeatures())
           == std::pair {
@@ -2945,6 +2969,9 @@ TEST_CASE("Validator.streamPayloadRules")
     CHECK(endRefusal("(component (type (stream char)))", asyncFeatures()) == charStream);
     CHECK(endRefusal("(component (type $t char) (type (stream $t)))", asyncFeatures()) == charStream);
     CHECK(endRefusal("(component (type (func (param \"x\" (stream char)))))", asyncFeatures()) == charStream);
+
+    CHECK(endRefusal("(component (type (stream 9)))", asyncFeatures()).first
+          == ValidationErrorCode::TypeIndexOutOfBounds);
 
     for (auto const word: { "stream", "future" })
     {

@@ -14,6 +14,7 @@
 #include <future>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -446,6 +447,44 @@ TEST_CASE("Contract.ComponentStore.unsatisfiableLimits", "[.contract]")
     CHECK(harness.store == nullptr);
     std::puts("contract-test: the check let the call through");
     FAIL("a store whose limits refuse every thread was made");
+}
+
+TEST_CASE("ComponentStore.endTypesPastTheStepCapAreRefused")
+{
+    // An instantiation's steps count the identification of its ends' types, wherever one is met: a lowered
+    // function, a stream built-in, a host function it re-exports. Wherever the steps end, it is refused.
+    using isoline::component::runtime::testing::asyncOptions;
+    using isoline::component::runtime::testing::componentOfText;
+    using isoline::component::runtime::testing::importsOf;
+    auto const bytes = componentOfText(R"((component
+  (type $s (stream string))
+  (type $t (stream (list u16)))
+  (import "h" (func $h (param "s" $s)))
+  (import "k" (func $k (param "f" (future (list string)))))
+  (core module $libc (memory (export "mem") 1))
+  (core instance $libc (instantiate $libc))
+  (core func (canon lower (func $h)))
+  (core func (canon stream.new $t))
+  (export "t" (type $t))
+  (export "k" (func $k))))");
+    auto const ignoring = [] {
+        return hostFunction([](ComponentStore&, Values const&, ValueBuilder&)
+                                -> std::expected<void, isoline::api::HostFailure> { return {}; });
+    };
+    auto refusals = 0;
+    for (auto const steps: std::views::iota(uint32_t { 1 }, uint32_t { 256 }))
+    {
+        auto options = asyncOptions(isoline::api::ExecutionEngine::Reference);
+        options.limits.maxInstantiationSteps = steps;
+        auto harness = Harness { bytes, options };
+        auto const made = harness.instantiate(importsOf({ ignoring(), ignoring() }));
+        if (made)
+            break;
+        ++refusals;
+        CHECK(made.error().kind == InstantiationFailureKind::LimitExceeded);
+    }
+    CHECK(refusals > 10);
+    CHECK(refusals < 255);
 }
 
 TEST_CASE("ComponentStore.fiberPolicyIsFixedAtConstruction")

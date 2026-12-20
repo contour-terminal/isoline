@@ -5,6 +5,7 @@
 #include <core/Utils.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -40,22 +41,18 @@ namespace
         return hasOption(options, binary::CanonOptionKind::Async);
     }
 
-    /// Whether a built-in's @p immediate is stored in CanonDefinition::immediates (the decoder's rule).
+    /// The immediates stored in CanonDefinition::immediates (the decoder's rule; binary::Immediate's text).
+    constexpr auto StoredImmediates = std::array {
+        binary::Immediate::Index,
+        binary::Immediate::CoreValueType,
+        binary::Immediate::Async,
+        binary::Immediate::Shared,
+    };
+
+    /// Whether a built-in's @p immediate is stored in CanonDefinition::immediates.
     [[nodiscard]] constexpr bool isStoredImmediate(binary::Immediate immediate) noexcept
     {
-        switch (immediate)
-        {
-            case binary::Immediate::Index:
-            case binary::Immediate::CoreValueType:
-            case binary::Immediate::Async:
-            case binary::Immediate::Shared: return true;
-            case binary::Immediate::None:
-            case binary::Immediate::SortByte:
-            case binary::Immediate::Options:
-            case binary::Immediate::ResultList:
-            case binary::Immediate::Reserved: return false;
-        }
-        return false;
+        return std::ranges::contains(StoredImmediates, immediate);
     }
 
     /// Whether the built-in @p step takes `async`: the option, or its Async immediate set (its place among

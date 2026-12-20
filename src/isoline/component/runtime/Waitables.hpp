@@ -445,9 +445,11 @@ class WaitableStore
         }
         catch (...)
         {
+            // uncovered-begin(host-memory)
             _budget->release(sizeof(T));
             throw;
         }
+        // uncovered-end(host-memory)
         auto& waitable = *made;
         adopt(std::move(made), sizeof(T));
         return std::ref(waitable);
