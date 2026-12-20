@@ -698,10 +698,13 @@ TEST_CASE("Store.hostAccessCompletesPausedCollection")
         REQUIRE_FALSE(store.collect().has_value());
     }
     REQUIRE(runtime.isCollectionPaused());
+    // A paused walk resumes by count, so only the latest registration may end until it completes.
+    CHECK(runtime.rootSources().unregistering() == isoline::garbagecollection::Unregistering::TailOnly);
     auto const before = runtime.completedCollections();
     CHECK(fixture.markOf(owned.ref()) == 12);
     CHECK_FALSE(runtime.isCollectionPaused());
     CHECK(runtime.completedCollections() == before + 1);
+    CHECK(runtime.rootSources().unregistering() == isoline::garbagecollection::Unregistering::Any);
 }
 
 TEST_CASE("Store.hostReturnCompletesPausedCollection")

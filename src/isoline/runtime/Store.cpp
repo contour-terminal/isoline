@@ -1140,6 +1140,8 @@ std::expected<void, Trap> Store::collectWith(garbagecollection::CollectionCause 
     else if (_collector->isPaused())
         _pausedCause = cause;
     Require(_pausedCause.has_value() == _collector->isPaused());
+    _rootSources.setUnregistering(_pausedCause ? garbagecollection::Unregistering::TailOnly
+                                               : garbagecollection::Unregistering::Any);
     return collection.outcome(collected);
 }
 
@@ -1164,7 +1166,10 @@ std::expected<void, Trap> Store::resumePausedCollection(garbagecollection::PollM
     if (resumed)
         recordCompletedCollection(*_pausedCause);
     if (!_collector->isPaused())
+    {
         _pausedCause.reset();
+        _rootSources.setUnregistering(garbagecollection::Unregistering::Any);
+    }
     return collection.outcome(resumed);
 }
 

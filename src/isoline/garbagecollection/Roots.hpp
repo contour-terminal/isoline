@@ -341,6 +341,13 @@ class VectorRoots final: public IRootSource
 
 class RootSourceRegistration;
 
+/// Which registrations of a RootSourceList may end (RootSourceList::setUnregistering()).
+enum class Unregistering : uint8_t
+{
+    Any,      ///< Any of them: no collection is paused.
+    TailOnly, ///< The latest alone, and the lead only with none left: a collection is paused (D7).
+};
+
 /// The root sources registered for as long as each lives (RootSourceRegistration), in registration order:
 /// the executors' invocations and every other holder of roots the store cannot see. As a root source itself,
 /// it visits each registered one in that order. It is a store's, and used by one thread at a time.
@@ -382,13 +389,26 @@ class RootSourceList final: public IRootSource
     /// @param source The source; it stays alive until unlinkAlone().
     void linkAlone(IRootSource& source) noexcept { _lead = &source; }
 
-    /// Unlinks @p source, which linkAlone() linked. Precondition (checked): it is the lead.
+    /// Unlinks @p source, which linkAlone() linked. Precondition (checked): it is the lead, and, while a
+    /// collection is paused, no registration is left after it (Unregistering::TailOnly).
     /// @param source The source.
     void unlinkAlone(IRootSource const& source) noexcept
     {
         Require(_lead == &source);
+        Require(_first == nullptr || _unregistering == Unregistering::Any);
         _lead = nullptr;
     }
+
+    /// Sets which registrations may end: TailOnly while a collection of the list's store is paused, Any once
+    /// none is. A paused walk resumes by count (RootVisitor::pass()): it passes as many roots as the slices
+    /// before visited, so only roots at the end of the list may go meanwhile, an unwound frame's. A
+    /// registration ending before a later one would shift the later one's roots under the count, which the
+    /// resume would pass unvisited, left holding from-space offsets.
+    /// @param unregistering Which may end.
+    void setUnregistering(Unregistering unregistering) noexcept { _unregistering = unregistering; }
+
+    /// Which registrations may end now (setUnregistering()).
+    [[nodiscard]] Unregistering unregistering() const noexcept { return _unregistering; }
 
     /// Whether @p source is the list's only one: linked by linkAlone(), with no registration made.
     /// @param source A source.
@@ -405,6 +425,7 @@ class RootSourceList final: public IRootSource
     IRootSource* _lead = nullptr;
     RootSourceRegistration* _first = nullptr; ///< The earliest registration made by construction; non-owning.
     RootSourceRegistration* _last = nullptr;  ///< The latest registration; non-owning.
+    Unregistering _unregistering = Unregistering::Any; ///< Which registrations may end now.
 };
 
 /// Selects RootSourceRegistration's inline constructor (InlineLink): for an engine's invocation entry only.
@@ -447,9 +468,11 @@ class RootSourceRegistration
         list._last = this;
     }
 
-    /// Unregisters it. Inline, as the inline constructor is.
+    /// Unregisters it. Inline, as the inline constructor is. Precondition (checked): it is the latest, while
+    /// a collection is paused (Unregistering::TailOnly).
     ~RootSourceRegistration()
     {
+        Require(_next == nullptr || _list->_unregistering == Unregistering::Any);
         if (_previous != nullptr)
             _previous->_next = _next;
         else

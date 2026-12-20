@@ -47,6 +47,7 @@ using isoline::garbagecollection::RootVisitor;
 using isoline::garbagecollection::RootWalk;
 using isoline::garbagecollection::Tracing;
 using isoline::garbagecollection::TracingTable;
+using isoline::garbagecollection::Unregistering;
 using isoline::garbagecollection::ValueSpanRoots;
 using isoline::runtime::I32;
 using isoline::runtime::RawValue;
@@ -657,6 +658,44 @@ TEST_CASE("Contract.Roots.listOutlivesItsRegistrations", "[.contract]")
     registration.emplace(*list, source);
     list.reset();
     FAIL("SURVIVED: a root source list destroyed under a live registration");
+}
+
+TEST_CASE("Roots.onlyTheTailEndsWhileACollectionIsPaused")
+{
+    // A paused walk resumes by count (RootVisitor::pass()), so while a collection is paused only the latest
+    // registration ends, as an unwound frame's does; any may once none is paused.
+    auto log = std::vector<std::string> {};
+    auto first = NamedSource { "first", log };
+    auto second = NamedSource { "second", log };
+    auto list = RootSourceList {};
+    auto earlier = std::optional<RootSourceRegistration> {};
+    auto later = std::optional<RootSourceRegistration> {};
+    earlier.emplace(list, first);
+    later.emplace(list, second);
+    list.setUnregistering(Unregistering::TailOnly);
+    later.reset();
+    later.emplace(list, second);
+    list.setUnregistering(Unregistering::Any);
+    earlier.reset();
+    CHECK(list.size() == 1);
+    later.reset();
+    CHECK(list.empty());
+}
+
+TEST_CASE("Contract.Roots.onlyTheTailEndsWhileACollectionIsPaused", "[.contract]")
+{
+    isoline::runtime::testing::endAtContractViolation();
+    auto log = std::vector<std::string> {};
+    auto first = NamedSource { "first", log };
+    auto second = NamedSource { "second", log };
+    auto list = RootSourceList {};
+    auto earlier = std::optional<RootSourceRegistration> {};
+    auto later = std::optional<RootSourceRegistration> {};
+    earlier.emplace(list, first);
+    later.emplace(list, second);
+    list.setUnregistering(Unregistering::TailOnly);
+    earlier.reset();
+    FAIL("SURVIVED: a registration ended before a later one while a collection is paused");
 }
 
 TEST_CASE("Roots.leadStopsTheWalkAndAnswersForItsCells")
