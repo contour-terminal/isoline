@@ -438,8 +438,7 @@ core::async::Task<typed::HostResult<StreamResult<uint64_t>>> HostOutputStream::b
     typed::HostCall call, typed::Borrow<io::streams::IInputStream> src, uint64_t len)
 {
     using Result = StreamResult<uint64_t>;
-    auto* const source = call.object<io::streams::IInputStream>(_shares.types->ioStreamsInputStream, src);
-    if (source == nullptr)
+    if (call.object<io::streams::IInputStream>(_shares.types->ioStreamsInputStream, src) == nullptr)
         co_return std::unexpected { typed::bindingFailure(typed::BindingFailureCode::NoObject) };
     auto const output = _output;
     auto const shares = _shares;
@@ -447,9 +446,28 @@ core::async::Task<typed::HostResult<StreamResult<uint64_t>>> HostOutputStream::b
         co_return Result { std::unexpect, closed() };
     if (auto const& failure = output->failure())
         co_return failedResult<uint64_t>(call, shares, *failure);
-    // The read waits; the queue takes what it read, whatever the permit: a blocking splice waits for nothing
-    // more.
-    auto read = co_await source->blockingRead(call, std::min<uint64_t>(len, shares.limits.maxReadChunk));
+    // blocking-splice blocks until the output-stream is ready for writing, then reads no more than it
+    // permits: a guest that splices standard input into a slow output never grows its backlog past
+    // maxOutputBacklog.
+    auto context = call.context();
+    if (!output->hasRoom())
+    {
+        requireStoreOnLoopThread(*shares.loop);
+        co_await output->room();
+        co_await core::async::ResumeOn { *shares.loop };
+        // Awaited apart: GCC 14 cannot parse `(co_await …).stop_requested()` in a coroutine body.
+        auto const stop = co_await core::async::thisCoroStopToken();
+        if (stop.stop_requested())
+            throw core::async::OperationCancelled {};
+    }
+    auto resumed = typed::HostCall { context };
+    if (auto const& failure = output->failure())
+        co_return failedResult<uint64_t>(resumed, shares, *failure);
+    auto* const source = resumed.object<io::streams::IInputStream>(shares.types->ioStreamsInputStream, src);
+    if (source == nullptr)
+        co_return std::unexpected { typed::bindingFailure(typed::BindingFailureCode::NoObject) };
+    auto read = co_await source->blockingRead(
+        resumed, std::min<uint64_t>({ len, permitOf(*output), shares.limits.maxReadChunk }));
     if (!read)
         co_return std::unexpected { read.error() };
     if (!*read)

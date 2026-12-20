@@ -491,3 +491,21 @@ TEST_CASE("Wasi029Layer.blockOnAFullOutputWaitsForRoom")
     CHECK(valueOf(room.ready(made)));
     CHECK(layer.fixture.standardOutput().text() == "ab");
 }
+
+TEST_CASE("Wasi029Layer.blockingSpliceWaitsForRoomAndTakesThePermit")
+{
+    // blocking-splice blocks until the output-stream is ready for writing, then reads no more than it
+    // permits: splicing into a full output never grows its backlog past its capacity.
+    auto layer = Layer {};
+    auto streams = OwnStreams { layer };
+    auto made = layer.call();
+    auto const output = streams.standardOutput(2);
+    auto out = streams.output(output);
+    std::ignore = succeeded(valueOf(out->write(made, listOf("ab"))));
+    auto input = isoline::wasi::testing::MemoryInputStream { "cdef" };
+    auto const source = streams.input(input);
+    CHECK(succeeded(layer.value(out->blockingSplice(layer.call(), source.borrow(), 16))) == 2);
+    CHECK(output->pending() <= output->capacity());
+    std::ignore = succeeded(layer.value(out->blockingFlush(layer.call())));
+    CHECK(layer.fixture.standardOutput().text() == "abcd");
+}
