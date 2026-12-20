@@ -86,5 +86,6 @@ from the fetched venv with `isoline_adapter.py` (`isoline run [--env K=V]… [--
 (`out/<preset>/wasi-suite/report-<group>.json`) records every guest's outcome. A failure whose standard error carries
 the markers of a `SKIP_REASONS` row is reported as that skip; `wasi-suite-skips-are-zero` fails on any skip.
 
-At the pin, every guest of the local groups loads and is held as `NeedsWasi029Layer`: instantiation stops at its first
-WASI 0.2.9 import (`wasi:io/poll@0.2.9`). The narrow 0.2.9 compatibility layer that follows P14a Task 18 lifts it.
+The 14 WASI 0.2.9 interfaces are D13's exception (`docs/conformance.md`), served from the 0.3 host; a guest that
+stopped at a 0.2 import outside it would be held as `NeedsWasi029Layer`. `isoline run` calls `wasi:cli/run@0.3.2`
+only, never the `run@0.2.0` export beside it.

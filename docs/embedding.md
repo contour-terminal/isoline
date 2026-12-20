@@ -1202,7 +1202,8 @@ from it and from the status-line world's types it shares (`src/isoline/component
 
 `tests/component/contour-clock` hosts one of Contour's own extensions the same way: its Rust clock, built for
 `wasm32-wasip1` as Contour builds it and componentized with the preview-1 reactor adapter. Such a component imports a
-narrow part of WASI 0.2 besides its world, which the embedder binds in its own `Linker` (Isoline ships no WASI 0.2);
+narrow part of WASI 0.2 besides its world, which the embedder binds in its own `Linker` (Isoline ships no WASI 0.2
+but D13's exception, [conformance.md](conformance.md#d13s-exception-the-wasi-02-interfaces-wasip3-toolchains-still-link));
 its README lists the interfaces and what the adapter imports of each.
 
 ### Hosting an extension

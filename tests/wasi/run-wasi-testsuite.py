@@ -13,7 +13,7 @@ staging), warms the tool by loading each guest with `isoline run --prepare-only`
 runner from the fetched venv on each staged directory with this directory's adapter, its per-test timeout 30 s times
 ISOLINE_WASI_SUITE_TIMEOUT_SCALE. Each test's result is recorded in the report; a failure whose standard error
 carries every marker of a SKIP_REASONS row is held as a skip of that reason (NeedsWasi029Layer: the guest is blocked
-only by its WASI 0.2.9 imports). It exits 1 on any other failure, 0 otherwise, and 77 when the suite was not fetched
+by a WASI 0.2 import outside D13's exception). It exits 1 on any other failure, 0 otherwise, and 77 when the suite was not fetched
 (CTest's SKIP_RETURN_CODE).
 
 --check-skips exits 1 when a report holds any skip (`wasi-suite-skips-are-zero`), 77 when no report exists.
@@ -118,6 +118,12 @@ def skip_reason_of(failures):
     return None
 
 
+# The upstream runner's outcomes (wasi_test_runner/test_case.py's Outcome) as the report counts them. No expectation
+# file is passed, so an expected failure (xfail, xpass) is never one Isoline asked for: both count as failed, as does
+# an outcome this table does not know.
+RUNNER_OUTCOMES = {"pass": "passed", "skip": "skipped", "fail": "failed", "xfail": "failed", "xpass": "failed"}
+
+
 def summarize(group, runner_json, rows, refusals):
     """The group's report: each test's outcome, and the counts."""
     tests = {}
@@ -132,7 +138,7 @@ def summarize(group, runner_json, rows, refusals):
             entries.append({"name": row.name, "outcome": "failed",
                             "detail": refusals.get(row.name, "the runner reported no result")})
             continue
-        outcome = test.get("outcome", "")
+        outcome = RUNNER_OUTCOMES.get(test.get("outcome", ""), "failed")
         failures = test.get("failures", [])
         if outcome == "passed":
             entries.append({"name": row.name, "outcome": "passed"})

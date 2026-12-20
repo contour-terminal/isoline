@@ -97,8 +97,8 @@ class SkipReason(NamedTuple):
 SKIP_REASONS = (
     SkipReason(
         "NeedsWasi029Layer",
-        "the guest also imports WASI 0.2.9 (Rust's wasm32-wasip3 standard library reaches WASI through 0.2): the "
-        "narrow 0.2.9 compatibility layer is the task after P14a Task 18 (owner's ruling on #437)",
+        "the guest imports a WASI 0.2 interface outside D13's exception, which serves only the 0.2.9 interfaces "
+        "wasip3 toolchains still link (docs/conformance.md, the owner's ruling on #437)",
         ("unsatisfied import `wasi:", "@0.2."),
     ),
 )

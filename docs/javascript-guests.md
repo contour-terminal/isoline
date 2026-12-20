@@ -77,7 +77,8 @@ instructions are counted with cachegrind; [performance.md](performance.md#javasc
 ## Why no WASI
 
 Isoline implements the latest standards only: WASI arrives as WASI 0.3, with the component model, in P14, and
-WASI preview 1 and 0.2 will never be supported. So the guests are core modules whose single import is the
+WASI preview 1 and 0.2 will never be supported (but for the 0.2 interfaces wasip3 toolchains still link, served from
+the 0.3 host: [conformance.md](conformance.md#d13s-exception-the-wasi-02-interfaces-wasip3-toolchains-still-link)). So the guests are core modules whose single import is the
 host's `print`, and everything else QuickJS needs is linked in.
 
 ## Later

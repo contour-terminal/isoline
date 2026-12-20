@@ -65,8 +65,8 @@ if(NOT CMAKE_CROSSCOMPILING AND TARGET isoline)
                              FIXTURES_SETUP wasi-suite-reports)
         list(APPEND isolineWasiSuiteReports "${isolineWasiSuiteReport}")
     endforeach()
-    # Red until the WASI 0.2.9 compatibility layer lands: every pinned guest imports WASI 0.2.9 (tests/wasi/README.md),
-    # held as a NeedsWasi029Layer skip by the group tests.
+    # Every pinned guest imports WASI 0.2.9 (tests/wasi/README.md), which D13's exception serves: a guest stopped at a
+    # 0.2 import outside it is held as a NeedsWasi029Layer skip by the group tests, and this test fails on it.
     add_test(NAME wasi-suite-skips-are-zero
              COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/run-wasi-testsuite.py"
                      --check-skips ${isolineWasiSuiteReports})
