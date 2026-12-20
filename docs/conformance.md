@@ -196,18 +196,19 @@ standard library), which D13's exception below serves; `NeedsWasi029Layer` is th
 import outside it.
 
 At the pin (clang-asan, Linux, 2026-12-20) no guest is skipped: `wasi-suite-cli` passes 7 of 7, `-clocks` 3 of 3,
-`-random` 1 of 1, and `-filesystem` 13 of 14. Each guest runs in a directory of its own with its own copy of its
-root: the upstream runner shares a root between the guests of a directory and its cleanup leaves the `*.cleanup`
-symbolic links they make, so one guest's `parent.cleanup` was the next one's unexpected entry
-(`filesystem-read-directory`). Where the WIT says an operation "is similar to" a POSIX call and is silent on an error,
-the host answers that call's: `open-at` with neither `read` nor `write` reads (`openat`'s `O_RDONLY` is zero; a
-directory opened with `mutate-directory` alone still opens what lies beneath it), `set-size` on a descriptor not open
-for writing is `bad-descriptor` (`ftruncate`'s `EBADF`), a read at an offset no signed 64-bit offset holds is
-`invalid` (`pread`'s `EINVAL`), and `advise` on a directory, which has no file data to advise on, is
-`bad-descriptor`. `filesystem-flags-and-type` still fails, at an expectation the WIT does not make: that `create`
-grants `write` (`open-at` with `create` and `read`, or with no flags, reports `read | write`). POSIX's `O_CREAT`
-grants no access mode, and the WIT ties `create` only to the base's `mutate-directory`; the guest checks wasmtime's
-behaviour (Rust's `OpenOptions` refuses `create` without `write`), and the host keeps the rights the guest asked for.
+`-random` 1 of 1, and `-filesystem` 14 of 14. Each guest runs in a directory of its own with its own copy of its root:
+the upstream runner shares a root between the guests of a directory and its cleanup leaves the `*.cleanup` symbolic
+links they make, so one guest's `parent.cleanup` was the next one's unexpected entry (`filesystem-read-directory`).
+Where the WIT says an operation "is similar to" a POSIX call and is silent on an error, the host answers that call's:
+`open-at` with neither `read` nor `write` reads (`openat`'s `O_RDONLY` is zero; a directory opened with
+`mutate-directory` alone still opens what lies beneath it), `set-size` on a descriptor not open for writing is
+`bad-descriptor` (`ftruncate`'s `EBADF`), a read at an offset no signed 64-bit offset holds is `invalid` (`pread`'s
+`EINVAL`), and `advise` on a directory, which has no file data to advise on, is `bad-descriptor`. One answer follows
+Wasmtime where the WIT is silent and POSIX differs, by the coordinator's ruling: a file opened with `create` is opened
+for writing too (`open-at` with `create` and `read`, or with no flags, reports `read | write`; with `create` and
+`write`, `write`), as `filesystem-flags-and-type` expects. POSIX's `O_CREAT` grants no access mode, but the grant is no
+wider: `create` needs the base's `mutate-directory`, which is all an explicit `write` open needs
+(`Paths.createImpliesWrite`). A `directory` open is left as asked.
 
 #### The mechanical 100 % check (D11)
 

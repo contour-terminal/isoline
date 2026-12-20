@@ -56,13 +56,22 @@ namespace
     /// directory opened with no flags, or with `mutate-directory` alone, still resolves the paths beneath it.
     /// It widens nothing: `open-at` already needs its base's `read` (P13 D10), which is all a child's `read`
     /// needs.
-    [[nodiscard]] core::fs::DescriptorFlags childRightsOf(types::DescriptorFlags flags) noexcept
+    ///
+    /// A file opened with `create` (@p openFlags) is opened for writing too, as Wasmtime opens it and the
+    /// wasi-testsuite's `filesystem-flags-and-type` expects (the coordinator's ruling; the WIT is silent). It
+    /// widens nothing either: `create` needs the base's `mutate-directory`, which is all a child's `write`
+    /// needs. A `directory` open is left as asked, since a directory is never written.
+    [[nodiscard]] core::fs::DescriptorFlags childRightsOf(types::OpenFlags openFlags,
+                                                          types::DescriptorFlags flags) noexcept
     {
-        auto const rights = coreDescriptorFlagsOf(flags);
-        if (core::fs::hasFlag(rights, core::fs::DescriptorFlags::Read)
-            || core::fs::hasFlag(rights, core::fs::DescriptorFlags::Write))
-            return rights;
-        return rights | core::fs::DescriptorFlags::Read;
+        auto rights = coreDescriptorFlagsOf(flags);
+        if (!core::fs::hasFlag(rights, core::fs::DescriptorFlags::Read)
+            && !core::fs::hasFlag(rights, core::fs::DescriptorFlags::Write))
+            rights = rights | core::fs::DescriptorFlags::Read;
+        if ((openFlags.bits & types::OpenFlags::Create) != 0
+            && (openFlags.bits & types::OpenFlags::Directory) == 0)
+            rights = rights | core::fs::DescriptorFlags::Write;
+        return rights;
     }
 
     /// A result of nothing, or @p result's error.
@@ -156,7 +165,7 @@ HostDescriptor::openAt(typed::HostCall call,
     // The call's context is the store's, which stays where it is: kept for the adoption after the open.
     auto context = call.context();
     auto opened = co_await descriptor->openAt(
-        policyOf(pathFlags), std::move(path), openFlagsOf(openFlags), childRightsOf(flags));
+        policyOf(pathFlags), std::move(path), openFlagsOf(openFlags), childRightsOf(openFlags, flags));
     if (!opened)
         co_return Result { std::unexpect, fsErrorOf(opened.error()) };
     // Ruling (Tasks 15, 17): the store runs on the event loop's thread, so the child is adopted there; a

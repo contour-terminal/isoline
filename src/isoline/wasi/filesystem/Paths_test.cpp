@@ -207,6 +207,53 @@ TEST_CASE("Paths.openWithoutAccessModeReads")
     CHECK(beneath.has_value());
 }
 
+TEST_CASE("Paths.createImpliesWrite")
+{
+    // The coordinator's ruling (P14a, the suite's `filesystem-flags-and-type`): `open-at` with `create` opens
+    // for writing too, as Wasmtime does. It widens no grant: `create` needs the base's `mutate-directory`,
+    // which is all an explicit `write` needs.
+    auto world = World {};
+    world.fixture.files().model().addDirectory("ro");
+    auto root = world.own(world.root());
+    auto& directory = world.host(root);
+    auto open = [&](filesystem::HostDescriptor& base, std::string path, uint32_t open, uint32_t rights) {
+        return world.drive(base.openAt(world.call(),
+                                       flags<types::PathFlags>(0),
+                                       std::move(path),
+                                       flags<types::OpenFlags>(open),
+                                       flags<types::DescriptorFlags>(rights)));
+    };
+    auto flagsOf = [&](typed::Own<types::IDescriptor> const& descriptor) {
+        auto const got = world.drive(world.host(descriptor).getFlags(world.call()));
+        REQUIRE(got.has_value());
+        return got->bits;
+    };
+    auto const readWrite = types::DescriptorFlags::Read | types::DescriptorFlags::Write;
+    auto readCreated = open(directory, "a", types::OpenFlags::Create, types::DescriptorFlags::Read);
+    REQUIRE(readCreated.has_value());
+    CHECK(flagsOf(*readCreated) == readWrite);
+    CHECK(world.fixture.run(world.host(*readCreated).share()->write({ std::byte { 'x' } }, 0)).has_value());
+    auto bareCreated = open(directory, "b", types::OpenFlags::Create, 0);
+    REQUIRE(bareCreated.has_value());
+    CHECK(flagsOf(*bareCreated) == readWrite);
+    auto writeCreated = open(directory, "c", types::OpenFlags::Create, types::DescriptorFlags::Write);
+    REQUIRE(writeCreated.has_value());
+    CHECK(flagsOf(*writeCreated) == types::DescriptorFlags::Write);
+    // An existing file opened with `create` is written too; one opened without it is not.
+    auto existing = open(directory, "a", types::OpenFlags::Create, types::DescriptorFlags::Read);
+    REQUIRE(existing.has_value());
+    CHECK(flagsOf(*existing) == readWrite);
+    auto plain = open(directory, "a", 0, types::DescriptorFlags::Read);
+    REQUIRE(plain.has_value());
+    CHECK(flagsOf(*plain) == types::DescriptorFlags::Read);
+    // A base without `mutate-directory` creates nothing, so `create` gains no `write` there.
+    auto readOnly = open(directory, "ro", types::OpenFlags::Directory, types::DescriptorFlags::Read);
+    REQUIRE(readOnly.has_value());
+    auto const refused =
+        open(world.host(*readOnly), "n", types::OpenFlags::Create, types::DescriptorFlags::Read);
+    CHECK(errorCaseOf(refused) == caseOf("not-permitted"));
+}
+
 TEST_CASE("Paths.renameAndLinkAcrossDescriptors")
 {
     auto world = World {};
