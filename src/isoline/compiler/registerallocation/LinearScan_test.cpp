@@ -3303,7 +3303,7 @@ TEST_CASE("CompiledGc.calleeSavedHoldsNoReference")
         CHECK_FALSE(reloads);
     }
     for (auto const roots:
-         { isoline::compiler::SafepointRoots::MovingEvery, isoline::compiler::SafepointRoots::MovingLive })
+         { isoline::compiler::SafepointRoots::MovingLive, isoline::compiler::SafepointRoots::MovingEvery })
     {
         INFO(isoline::compiler::safepointRootsRow(roots).name);
         auto memory = std::pmr::monotonic_buffer_resource {};
@@ -3753,4 +3753,113 @@ TEST_CASE("LinearScan.eachChildMeetsItsOwnSubsetUses")
         target);
     CHECK(nameOf(allocation.after, first, 0).number == 0);
     CHECK(nameOf(allocation.after, second, 0).number == 0);
+}
+
+namespace
+{
+
+/// An allocation of @p build on FakeTarget in a function whose safepoint roots are @p roots, asking
+/// @p interruption; unchecked.
+Allocation allocateRootedAsking(Build const& build,
+                                isoline::compiler::SafepointRoots roots,
+                                std::pmr::memory_resource& memory,
+                                isoline::compiler::intermediate::IInterruption const& interruption)
+{
+    auto const functionOf = [&] {
+        return MachineFunction { memory,
+                                 isoline::compiler::machine::ContextReload::None,
+                                 isoline::compiler::machine::contextSlotOf(
+                                     isoline::compiler::machine::ContextReload::None),
+                                 isoline::compiler::SpeculationBarrier::None,
+                                 isoline::compiler::RowContextEntry::SameInstanceKept,
+                                 roots };
+    };
+    auto result = Allocation { .before = functionOf(), .after = functionOf(), .frame = {} };
+    auto beforeBuilder = Builder { result.before, defaultTarget };
+    build(beforeBuilder);
+    auto afterBuilder = Builder { result.after, defaultTarget };
+    build(afterBuilder);
+    auto allocationArena = isoline::compiler::testing::AllocationArena { memory };
+    result.frame = LinearScanAllocator { CompileLimits {} }.allocate(
+        result.after, defaultTarget, 64, interruption, *allocationArena);
+    return result;
+}
+
+/// A loop whose roots a collection may move: one defined before the loop and listed at the calls in it and
+/// before it, read by the last of those (an indirect call's target) in the gap it starts in after the first;
+/// one a loop header's parameter; one dead past its call. A block no path reaches passes its own parameter,
+/// a root defined nowhere laid out, to the header.
+void movingRootsLoop(Builder& b)
+{
+    using isoline::compiler::machine::MachineSafepoint;
+    auto& f = b.function();
+    auto const entry = f.createBlock(Hotness::Normal);
+    auto const header = f.createBlock(Hotness::Normal);
+    auto const body = f.createBlock(Hotness::Normal);
+    auto const exit = f.createBlock(Hotness::Normal);
+    auto const orphan = f.createBlock(Hotness::Normal);
+    auto const outer = b.general();
+    b.constant(entry, outer, 7);
+    auto const target = b.general();
+    b.constant(entry, target, 11);
+    auto const first = b.call(entry);
+    f.addSafepoint(MachineSafepoint { .instruction = first }, std::array { outer, target });
+    auto const called = b.general();
+    auto const indirect = b.callIndirect(entry, target, called);
+    f.addSafepoint(MachineSafepoint { .instruction = indirect }, std::array { outer, target });
+    b.jump(entry, header, { called });
+    auto const looped = b.general();
+    f.setParameters(header, std::array { looped });
+    b.branch(header, looped, body, exit);
+    auto const dead = b.general();
+    b.constant(body, dead, 1);
+    auto const call = b.call(body);
+    f.addSafepoint(MachineSafepoint { .instruction = call }, std::array { looped, outer, dead });
+    auto const next = b.general();
+    b.add(body, next, looped, outer);
+    b.jump(body, header, { next });
+    b.ret(exit, b.sum(exit, std::array { outer, looped, target }));
+    auto const ghost = b.general();
+    f.setParameters(orphan, std::array { ghost });
+    auto const unreached = b.call(orphan);
+    f.addSafepoint(MachineSafepoint { .instruction = unreached }, std::array { ghost });
+    b.jump(orphan, header, { ghost });
+}
+
+} // namespace
+
+TEST_CASE("LinearScan.stopsAtEveryPollOfMovingRoots")
+{
+    // As stopsAtEveryPollOfARootsStores, where a collection may move what the roots refer to and the maps
+    // keep the live ones alone (SafepointRoots::MovingLive, P20b), over movingRootsLoop(): the edges into a
+    // root parameter's block covered, a listing walked back to its root's definition, two roots placed in
+    // the cells, the safepoints' roots narrowed and read by position. A Stop lands at every poll of the
+    // allocation, and the run no answer stops allocates.
+    for (auto const continues: std::views::iota(uint64_t { 0 }))
+    {
+        INFO("stopped at question " << continues + 1);
+        REQUIRE(continues < 100'000);
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto const interruption =
+            isoline::compiler::intermediate::testing::StoppingInterruption { continues, 1 };
+        auto const allocation = allocateRootedAsking(
+            movingRootsLoop, isoline::compiler::SafepointRoots::MovingLive, memory, interruption);
+        if (allocation.frame.has_value())
+        {
+            CHECK(continues > 10);
+            break;
+        }
+        CHECK(allocation.frame.error().code == CompileErrorCode::Cancelled);
+        CHECK(interruption.questions() == continues + 1);
+    }
+}
+
+TEST_CASE("LinearScan.movingRootsLoopChecks")
+{
+    // movingRootsLoop() allocated whole where the maps keep the live roots alone
+    // (SafepointRoots::MovingLive), and re-simulated by the AssignmentChecker: every read finds its value,
+    // the moved roots reloaded from their cells.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    std::ignore =
+        allocateRooted(movingRootsLoop, memory, isoline::compiler::SafepointRoots::MovingLive, defaultTarget);
 }

@@ -643,6 +643,74 @@ TEST_CASE("Translator.refusesAtEveryCapAroundExceptions")
     }
 }
 
+TEST_CASE("Translator.refusesAtEveryCapAroundAllocationsAndWaits")
+{
+    // As refusesAtEveryCapAroundExceptions, over the other sites whose roots are recorded where calls are
+    // sites (a tag makes them so): an allocation, whose objects are roots under garbage collection, and a
+    // wait, which may suspend its fiber, each first in a function of its own, with anyref locals live at
+    // each; and an allocation of a struct past the inline path's bytes, which takes the stub. The pool and
+    // stack-map caps swept from 0 refuse with their own codes, at each site the sweep reaches first, until
+    // each translates.
+    constexpr auto Wat = std::string_view { R"((module
+  (type $s (struct (field (mut i32)) (field (mut anyref))))
+  (type $big (struct
+    (field i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64)
+    (field i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64)
+    (field i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64)
+    (field i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64)
+    (field i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64)))
+  (memory 1 1 shared)
+  (tag $e)
+  (func (param $x anyref) (param $a i32) (result i32) (local $r anyref)
+    (local.set $r (local.get $x))
+    (drop (memory.atomic.wait32 (local.get $a) (i32.const 0) (i64.const 0)))
+    (drop (struct.new $s (local.get $a) (local.get $r)))
+    (i32.const 0))
+  (func (param $x anyref) (param $a i32) (result i32) (local $r anyref)
+    (local.set $r (local.get $x))
+    (drop (struct.new $s (local.get $a) (local.get $r)))
+    (drop (struct.new_default $big))
+    (drop (memory.atomic.wait32 (local.get $a) (i32.const 0) (i64.const 0)))
+    (i32.const 0)))
+)" };
+    auto const bytes = bytesOf(Wat);
+    auto const features = isoline::compiler::compiledFeatures().with(isoline::Feature::Threads);
+    struct Sweep
+    {
+        CompileErrorCode code;
+        void (*set)(CompileLimits&, uint64_t);
+    };
+    for (auto const codeIndex: { uint32_t { 0 }, uint32_t { 1 } })
+    {
+        REQUIRE(translateOf(bytes, Options { .codeIndex = codeIndex, .features = features })
+                    ->function.has_value());
+        for (auto const &sweep: std::to_array<Sweep>({
+                 { CompileErrorCode::PoolTooLarge,
+                   [](CompileLimits& limits, uint64_t value) { limits.maxPoolEntries = value; } },
+                 { CompileErrorCode::TooManyStackMapSlots,
+                   [](CompileLimits& limits, uint64_t value) { limits.maxStackMapSlots = value; } },
+             }))
+        {
+            INFO("function " << codeIndex << ": " << isoline::compiler::compileErrorRow(sweep.code).text);
+            auto refused = 0;
+            for (auto const value: std::views::iota(uint64_t { 0 }))
+            {
+                REQUIRE(value < 10'000);
+                auto limits = CompileLimits {};
+                sweep.set(limits, value);
+                auto const result = translateOf(
+                    bytes, Options { .limits = limits, .codeIndex = codeIndex, .features = features });
+                if (result->function)
+                    break;
+                INFO("cap " << value);
+                CHECK(result->error->code == sweep.code);
+                ++refused;
+            }
+            CHECK(refused > 0);
+        }
+    }
+}
+
 TEST_CASE("Translator.selectedExnrefIsARoot")
 {
     // A typed select of exnref holds an exnref whatever its operands are: with a constant null first and a

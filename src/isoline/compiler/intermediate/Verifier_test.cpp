@@ -2703,6 +2703,41 @@ TEST_CASE("Verifier.referenceStoreWithoutBarrierRefused")
     }
 }
 
+TEST_CASE("Verifier.stopsInEachWalkOfTheHeapAddresses")
+{
+    // Asked at every step, a Stop answered to each question in turn lands in every walk of the heap
+    // addresses' check (P20b): the collection stretches' rounds, the stretch of each instruction, and the
+    // uses checked against them; a block the entry never reaches is passed by in both. Each stopped run found
+    // no fault, and the run no answer stops verifies.
+    auto fixture = Fixture {};
+    auto const object = fixture.builder.addParameter(fixture.entry, Type::Ref);
+    auto const base = heapBase(fixture);
+    std::ignore = loadI32Field(fixture, base, object, 8);
+    auto const next = fixture.builder.createBlock();
+    fixture.builder.jump(next, {});
+    fixture.builder.switchTo(next);
+    std::ignore = loadI32Field(fixture, base, object, 12);
+    fixture.builder.ret({});
+    auto const orphan = fixture.builder.createBlock();
+    fixture.builder.switchTo(orphan);
+    fixture.builder.ret({});
+    REQUIRE(verify(fixture.function).has_value());
+    for (auto const continues: std::views::iota(uint64_t { 0 }))
+    {
+        INFO("stopped at question " << continues + 1);
+        REQUIRE(continues < 10'000);
+        auto const interruption = StoppingInterruption { continues, 1 };
+        auto const verified = verify(fixture.function, {}, interruption);
+        REQUIRE(verified.has_value());
+        if (*verified == WalkControl::Continue)
+        {
+            CHECK(continues > 10);
+            break;
+        }
+        CHECK(interruption.questions() > continues);
+    }
+}
+
 TEST_CASE("Verifier.heapAccessesHoldToTheirRows")
 {
     // The rows' shapes the GC operations add (P20b): a heap access takes a heap address, an allocation is

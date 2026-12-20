@@ -692,6 +692,25 @@ constexpr auto Defects = std::to_array<DefectRow>({
       },
       "frames",
       PayloadError::FrameMismatch },
+    // frames: the typed leaf host adapters past the trampoline, ascending
+    { "a host adapter offset at the trampoline",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          REQUIRE(code.hostAdapterOffsets.size() == 1);
+          code.hostAdapterOffsets[0] = code.trampolineOffset;
+      },
+      "frames",
+      PayloadError::FrameMismatch },
+    { "a host adapter offset twice",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          REQUIRE(code.hostAdapterOffsets.size() == 1);
+          code.hostAdapterOffsets.push_back(code.hostAdapterOffsets[0]);
+      },
+      "frames",
+      PayloadError::NotAscending },
     // tail-code-offsets
     { "a tail code offset short",
       Arm64,
@@ -1933,6 +1952,46 @@ TEST_CASE("Structure.acceptsCompilerOutput")
     auto const blob = wordAt(arm64.code, last + Arm64UnwindData);
     putWordAt(arm64.code, blob, wordAt(arm64.code, blob) | (1U << 21) | (31U << 22));
     CHECK(checkStructure(arm64.code, *arm64.module, arm64.code.config.target).has_value());
+}
+
+TEST_CASE("Structure.typedEntryRuleRefusesOnItsOwn")
+{
+    // The typed-entry-offsets rule, called on its own as structureRules() offers it: what the rules before it
+    // would refuse first (a target no backend creates, which target-values refuses) it refuses too, and each
+    // of its own refusals: an entry missing for a type that has one, entries of two types not ascending, and
+    // an entry where no frame starts.
+    auto const rules = structureRules();
+    auto const rule = std::ranges::find(
+        rules, std::string_view { "typed-entry-offsets" }, &isoline::object::StructureRule::name);
+    REQUIRE(rule != rules.end());
+    auto const refusalOf = [&](CompiledCode const& code,
+                               isoline::validate::ValidatedModule const& module,
+                               TargetDescription const& target) {
+        auto const checked = rule->check(
+            isoline::object::StructureSubject { .code = code, .module = module, .target = target });
+        REQUIRE_FALSE(checked.has_value());
+        return checked.error();
+    };
+    auto const sample = sampleFor(DefectModule, Architecture::X64, OperatingSystemAbi::SystemV);
+    auto const& offsets = sample.code.typedEntryOffsets;
+    // $load and $call share a type, $store has its own: the entries are a, b, a, ascending.
+    REQUIRE(offsets.size() == 3);
+    REQUIRE(offsets[0] == offsets[2]);
+    REQUIRE(offsets[0] < offsets[1]);
+    REQUIRE(rule->check(isoline::object::StructureSubject { .code = sample.code,
+                                                            .module = *sample.module,
+                                                            .target = sample.code.config.target })
+                .has_value());
+    auto target = sample.code.config.target;
+    target.features = target.features.with(isoline::compiler::machine::CpuFeature::Cssc);
+    CHECK(refusalOf(sample.code, *sample.module, target) == PayloadError::ValueMismatch);
+    auto code = sample.code;
+    code.typedEntryOffsets = { 0, offsets[1], 0 };
+    CHECK(refusalOf(code, *sample.module, sample.code.config.target) == PayloadError::ValueMismatch);
+    code.typedEntryOffsets = { offsets[1], offsets[0], offsets[1] };
+    CHECK(refusalOf(code, *sample.module, sample.code.config.target) == PayloadError::NotAscending);
+    code.typedEntryOffsets = { offsets[0], offsets[1] + 1, offsets[0] };
+    CHECK(refusalOf(code, *sample.module, sample.code.config.target) == PayloadError::FrameMismatch);
 }
 
 TEST_CASE("Structure.tailCallFramesAreBounded")
