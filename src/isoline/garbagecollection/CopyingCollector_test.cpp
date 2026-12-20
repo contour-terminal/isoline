@@ -26,6 +26,7 @@
 #include <isoline/runtime/testing/ContractViolation.hpp>
 
 using isoline::binary::AbstractHeapType;
+using isoline::garbagecollection::AllocationFailure;
 using isoline::garbagecollection::ArrayHeaderBytes;
 using isoline::garbagecollection::CollectionCause;
 using isoline::garbagecollection::CollectionGranuleBytes;
@@ -38,6 +39,7 @@ using isoline::garbagecollection::HeapOffset;
 using isoline::garbagecollection::HeapPhase;
 using isoline::garbagecollection::HostHeapMemory;
 using isoline::garbagecollection::ICollector;
+using isoline::garbagecollection::IHeapMemory;
 using isoline::garbagecollection::IRootSource;
 using isoline::garbagecollection::makeCopyingCollector;
 using isoline::garbagecollection::MinimumHalfBytes;
@@ -57,6 +59,7 @@ using isoline::garbagecollection::testing::shapes::ScriptedPoll;
 using isoline::garbagecollection::testing::shapes::SecondField;
 using isoline::garbagecollection::testing::shapes::Shape;
 using isoline::garbagecollection::testing::shapes::structRef;
+using isoline::garbagecollection::testing::shapes::WideLastField;
 using isoline::garbagecollection::testing::shapes::World;
 using isoline::runtime::I32;
 using isoline::runtime::RawValue;
@@ -226,6 +229,46 @@ class TableSource final: public IRootSource
     std::vector<Value> cells; ///< The cells.
     uint64_t walks = 0;       ///< The walks that visited it, each call of visitRoots().
 };
+
+/// Heap memory from the host whose regions come filled with one word, as reused memory holds what it last
+/// held: so that a read of to-space before anything was copied there reads that word, not zeroes.
+class FilledHeapMemory final: public IHeapMemory
+{
+  public:
+    [[nodiscard]] std::expected<std::span<std::byte>, AllocationFailure> reserve(uint64_t bytes) override
+    {
+        auto region = _host.reserve(bytes);
+        if (region)
+            for (auto const word: std::views::iota(std::size_t { 0 }, region->size() / sizeof(fill)))
+                std::memcpy(region->data() + (word * sizeof(fill)), &fill, sizeof(fill));
+        return region;
+    }
+
+    void release(std::span<std::byte> region) noexcept override { _host.release(region); }
+
+    uint64_t fill = 0; ///< The word every region reserved from now on is filled with.
+
+  private:
+    HostHeapMemory _host;
+};
+
+/// Resumes the collection @p collector started with @p started until it completes, or @p most slices ran: a
+/// collection that does not advance from slice to slice ends the test instead of hanging it.
+/// @return The slices it took, the first included.
+[[nodiscard]] uint64_t resumeAtMost(ICollector& collector,
+                                    isoline::garbagecollection::CollectionContext& context,
+                                    std::expected<void, CollectionStop> started,
+                                    uint64_t most)
+{
+    auto slices = uint64_t { 1 };
+    while (!started && slices < most)
+    {
+        ++slices;
+        started = collector.resumeCollection(context, PollMode::Polls);
+    }
+    CHECK(started.has_value());
+    return slices;
+}
 
 /// Runs the collection @p collector started with @p started to its end, resuming it after every pause.
 /// @return The slices it took, the first included.
@@ -962,6 +1005,177 @@ TEST_CASE("CopyingCollector.refusedReserveTrapsWithNothingMoved")
     CHECK(world.exceptions.payloads == payloads);
     CHECK(world.exceptions.collections == 0);
     CHECK(poll.calls == 0);
+}
+
+TEST_CASE("CopyingCollector.survivorsOfExactlyHalfKeepTheHalf")
+{
+    // The half doubles only when survivors fill more than half of it: exactly half leaves it as it is.
+    auto memory = KeepingHeapMemory {};
+    auto world = World { memory, 8 * MinimumHalfBytes };
+    world.store.cells = { Value {
+        arrayRef(world.allocate(Shape::ByteArray, static_cast<uint32_t>((MinimumHalfBytes / 2) - 16))) } };
+    REQUIRE(world.heap.bound() == MinimumHalfBytes);
+    REQUIRE(world.heap.usedBytes() == MinimumHalfBytes / 2);
+    auto poll = ScriptedPoll {};
+    auto context = world.context(poll);
+
+    REQUIRE(makeCopyingCollector(FromSpace::Release)->collect(CollectionCause::HeapFull, context));
+    CHECK(world.heap.usedBytes() == MinimumHalfBytes / 2);
+    CHECK(world.heap.bound() == MinimumHalfBytes);
+}
+
+TEST_CASE("CopyingCollector.collectionAtTheLimitReservesOnlyToSpace")
+{
+    // A half grown to its limit cannot double: a collection whose survivors fill more than half of it
+    // reserves to-space, and nothing more.
+    auto memory = KeepingHeapMemory {};
+    auto world = World { memory, 2 * MinimumHalfBytes };
+    world.store.cells = { Value { arrayRef(world.allocate(Shape::ByteArray, 40'000)) } };
+    REQUIRE(world.heap.bound() == world.heap.halfLimit());
+    auto poll = ScriptedPoll {};
+    auto context = world.context(poll);
+    auto const reservations = memory.reservations;
+
+    REQUIRE(makeCopyingCollector(FromSpace::Release)->collect(CollectionCause::HeapFull, context));
+    CHECK(world.heap.bound() == world.heap.halfLimit());
+    CHECK(memory.reservations == reservations + 1);
+    CHECK(memory.held == world.heap.halfLimit());
+}
+
+TEST_CASE("CopyingCollector.poisonedCollectionsLeadPastTheRetiredExtent")
+{
+    // Under FromSpace::Poison each collection's survivors start past every offset their half held when it
+    // was retired, its gap included, as long as that lead and the survivors fit the half, and the pending
+    // allocation still fits its limit. A 64 KiB half: a live array of 16,016 bytes, and 33,504 of garbage.
+    static constexpr auto Live = uint64_t { 16'016 };
+    static constexpr auto Retired = uint64_t { 49'520 };
+    auto memory = HostHeapMemory {};
+    auto world = World { memory, 2 * MinimumHalfBytes };
+    world.store.cells = { Value {
+        arrayRef(world.allocate(Shape::ByteArray, static_cast<uint32_t>(Live - 16))) } };
+    std::ignore = world.allocate(Shape::ByteArray, static_cast<uint32_t>(Retired - Live - 16));
+    std::memset(world.heap.at(refOf(world.store.cells[0]).address) + ArrayHeaderBytes, 0x5A, Live - 16);
+    REQUIRE(world.heap.usedBytes() == Retired);
+    REQUIRE(world.heap.bound() == MinimumHalfBytes);
+    REQUIRE(world.heap.halfLimit() == MinimumHalfBytes);
+    auto poll = ScriptedPoll {};
+    auto context = world.context(poll);
+    auto const collector = makeCopyingCollector(FromSpace::Poison);
+    auto const collect = [&] {
+        REQUIRE(collector->collect(CollectionCause::Stress, context));
+        CHECK(world.heap.usedBytes() == Live);
+        auto const array = refOf(world.store.cells[0]).address;
+        CHECK(array == world.heap.activeHalfStart() + world.heap.gapBytes());
+        CHECK(std::to_integer<int>(world.heap.at(array)[ArrayHeaderBytes + Live - 17]) == 0x5A);
+        return world.heap.gapBytes();
+    };
+
+    // The first collection's to-space was never retired.
+    CHECK(collect() == 0);
+    SECTION("each lead is the extent its half was retired with, while it fits")
+    {
+        // 49,520 retired and 16,016 survivors fill the half exactly: it fits.
+        CHECK(collect() == Retired);
+        CHECK(collect() == Live);
+        // That half was retired holding its gap and its survivors, the whole half: no room is left past it.
+        CHECK(collect() == 0);
+        CHECK(collect() == 2 * Live);
+    }
+    SECTION("a pending allocation the lead would leave past the limit takes it")
+    {
+        context.pendingBytes = 8;
+        CHECK(collect() == 0);
+    }
+}
+
+TEST_CASE("CopyingCollector.resumeContinuesInALaterRootCategory")
+{
+    // Three leaves in the store, then a table of 3 x CollectionPollItems i31s registered, interrupted at
+    // every poll: the store is walked once, and each slice continues the table where the one before stopped.
+    static constexpr auto Entries = uint32_t { 3 * CollectionPollItems };
+    auto memory = HostHeapMemory {};
+    auto world = World { memory };
+    world.store.cells = { Value { structRef(world.leaf(1)) },
+                          Value { structRef(world.leaf(2)) },
+                          Value { structRef(world.leaf(3)) } };
+    auto table = TableSource {};
+    table.cells.assign(Entries, Value { i31Ref(1) });
+    auto poll = ScriptedPoll { 1, ScriptedPoll::Repeat::Always };
+    auto context = world.context(poll);
+    context.roots.registrations = table;
+    auto const collector = makeCopyingCollector(FromSpace::Release);
+
+    auto const units = uint64_t { 3 + Entries + 3 };
+    auto const expected = (units + CollectionPollItems - 1) / CollectionPollItems;
+    auto const slices =
+        resumeAtMost(*collector, context, collector->collect(CollectionCause::HeapFull, context), 10);
+    CHECK(slices == expected);
+    CHECK(world.store.walks == 1);
+    CHECK(table.walks == slices);
+    CHECK(world.heap.usedBytes() == uint64_t { 3 } * 16);
+    for (auto const index: std::views::iota(uint32_t { 0 }, uint32_t { 3 }))
+        CHECK(world.leafValue(refOf(world.store.cells[index]).address) == index + 1);
+}
+
+TEST_CASE("CopyingCollector.wholeGranulesCountOnce")
+{
+    // One root, and an array of exactly CollectionPollItems - 1 granules: CollectionPollItems units, and so
+    // no poll; its last granule is a whole one, counted once.
+    auto memory = HostHeapMemory {};
+    auto world = World { memory };
+    auto const length = static_cast<uint32_t>(((CollectionPollItems - 1) * CollectionGranuleBytes) - 16);
+    world.store.cells = { Value { arrayRef(world.allocate(Shape::ByteArray, length)) } };
+    auto poll = ScriptedPoll {};
+    auto context = world.context(poll);
+    REQUIRE(makeCopyingCollector(FromSpace::Release)->collect(CollectionCause::HeapFull, context));
+    CHECK(poll.calls == 0);
+}
+
+TEST_CASE("CopyingCollector.sliceTracesNoFieldPastItsLastGranule")
+{
+    // A Wide struct, then CollectionPollItems - 2 i31s, as roots: the first poll falls after the struct's
+    // first granule, so the slice stops just before its last field, at the start of its second. To-space
+    // comes filled with a reference to a dead leaf, as reused memory would be: a slice that traced that field
+    // before copying it would keep the leaf.
+    auto memory = FilledHeapMemory {};
+    auto world = World { memory };
+    auto const wide = world.allocate(Shape::Wide);
+    world.setField(wide, WideLastField, structRef(world.leaf(64)));
+    auto const dead = world.leaf(99);
+    world.store.cells = { Value { structRef(wide) } };
+    world.store.cells.resize(CollectionPollItems - 1, Value { i31Ref(1) });
+    memory.fill = isoline::runtime::referenceWord(structRef(dead));
+    auto poll = ScriptedPoll { 1, ScriptedPoll::Repeat::Once };
+    auto context = world.context(poll);
+    auto const collector = makeCopyingCollector(FromSpace::Release);
+
+    auto const started = collector->collect(CollectionCause::HeapFull, context);
+    REQUIRE_FALSE(started);
+    CHECK(resumeAtMost(*collector, context, started, 3) == 2);
+    CHECK(world.heap.usedBytes() == 72 + 16);
+    auto const moved = refOf(world.store.cells[0]).address;
+    CHECK(world.leafValue(world.field(moved, WideLastField).address) == 64);
+}
+
+TEST_CASE("CopyingCollector.eachCollectionStartsItsExceptionsAfresh")
+{
+    // An escaped exception holds the only reference to a leaf; once the host drops it, the next collection
+    // reclaims both, whatever the one before reached.
+    auto memory = HostHeapMemory {};
+    auto world = World { memory };
+    world.exceptions.payloads[1] = { Value { structRef(world.leaf(7)) } };
+    world.exceptions.escaped = { 1 };
+    auto poll = ScriptedPoll {};
+    auto context = world.context(poll);
+    auto const collector = makeCopyingCollector(FromSpace::Release);
+
+    REQUIRE(collector->collect(CollectionCause::HeapFull, context));
+    CHECK(world.heap.usedBytes() == 16);
+    CHECK_FALSE(world.exceptions.reclaimed.test(1));
+    world.exceptions.escaped.clear();
+    REQUIRE(collector->collect(CollectionCause::HeapFull, context));
+    CHECK(world.heap.usedBytes() == 0);
+    CHECK(world.exceptions.reclaimed.test(1));
 }
 
 TEST_CASE("Contract.CopyingCollector.collectOnlyWhenIdle", "[.contract]")

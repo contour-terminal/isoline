@@ -354,6 +354,7 @@ Store::Store(StoreLimits limits, StoreServices services):
     _heap { requireHeapMemory(services.heapMemory), checkedGcHeapBytes() },
     _collector { requireCollectorFactory(services.collector)() },
     _collectionSchedule { _collector->traits().schedule },
+    _collectorBarrier { _collector->traits().barrier },
     _hostRoots { services.storeTag, limits.maxHostRoots, services.firstHostRootGeneration },
     _dispatchRows { std::move(services.dispatchRows) },
     _threadContext { *this },
@@ -652,6 +653,7 @@ FuncAddr Store::addFunction(FunctionInstance function)
 {
     requireUnobserved();
     Require(_functions.size() < _limits.maxFunctionInstances);
+    function.type = &type(function.typeId); // checks that it is a function type
     ++_callableGeneration;
     if (!_dispatchRows)
         return append(_functions, std::move(function));
@@ -1155,6 +1157,8 @@ std::expected<void, Trap> Store::collectWith(garbagecollection::CollectionCause 
     else if (_collector->isPaused())
         _pausedCause = cause;
     Require(_pausedCause.has_value() == _collector->isPaused());
+    _rootSources.setUnregistering(_pausedCause ? garbagecollection::Unregistering::TailOnly
+                                               : garbagecollection::Unregistering::Any);
     // After the trigger learned of it: the limit reads what the trigger has left.
     publishHeapView(HeapRegion::Moved);
     return collection.outcome(collected);
@@ -1181,7 +1185,10 @@ std::expected<void, Trap> Store::resumePausedCollection(garbagecollection::PollM
     if (resumed)
         recordCompletedCollection(*_pausedCause);
     if (!_collector->isPaused())
+    {
         _pausedCause.reset();
+        _rootSources.setUnregistering(garbagecollection::Unregistering::Any);
+    }
     publishHeapView(HeapRegion::Moved);
     return collection.outcome(resumed);
 }

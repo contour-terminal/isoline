@@ -689,6 +689,7 @@ and one that deletes a registered table's row, which must fail.
 <!-- source-local-tables:begin -->
 - `c/detail/ErrorRows.hpp`: `Rows`, EnumErrorRows<Enum>'s member, one per error enumeration the C API reports; rowsAreComplete() checks each
 - `c/detail/Convert.cpp`: `TypeRefusalRows`, indexed by TypeRefusal (c/detail/Convert.hpp); its rows hold the messages only the file's typeRefusalError() reads
+- `interpreter/AggregateOperations.hpp`: `kinds`, CastKinds's scratch array, built at compile time from runtime::CastTable (whose rows this file checks): a bitmask of RefKinds per AbstractHeapType, no rows of its own
 - `cache/Cache.cpp`: `MissReasons`, indexed by MissReason; whether a miss removes the entry, read by the file's lookup() alone
 - `cache/Cache.cpp`: `ObjectErrorMisses`, indexed by ObjectError; the miss each verification refusal is, and what becomes of its entry, read by the file's lookup() alone
 - `cache/Cache.cpp`: `StorageErrorMisses`, indexed by StorageErrorCode; the miss each failed read is, and what becomes of its entry, read by the file's lookup() alone
@@ -701,6 +702,7 @@ and one that deletes a registered table's row, which must fail.
 - `object/Structure.cpp`: `LandingPadEntries`, indexed by compiler::machine::Architecture; the instruction a landing pad starts with, which only the structure checks read
 - `object/Structure.cpp`: `CountdownRows`, indexed by compiler::machine::FaultSiteLocationKind; where the fault handler may read a step countdown, which only the structure checks ask
 - `cli/FileAccess.cpp`: `OpenErrors`, keyed by core::fs::FsErrorCode, a subset; what opening an input failed with, read by SystemFileAccess::read alone
+- `component/runtime/ComponentPlan.cpp`: `StoredImmediates`, keyed by Immediate, a subset: the immediates a decoded built-in stores, read only by the file's isStoredImmediate()
 - `component/runtime/Forwarding.cpp`: `SortsOfKinds`, the two core kinds a forwarded import follows (its function, its table), read only by the file's followed()
 - `reference/Aggregates.cpp`: `AggregateTable`, one row per GC instruction, a subset of Opcode keyed by opcode; its rows hold the reference interpreter's own executions, which only the file's executeAggregate() reads
 - `runtime/Forwarders.cpp`: `TableWrites`, the table instructions that change a table and where they name it, read only by the file's writtenTable()
@@ -749,7 +751,6 @@ and one that deletes a registered table's row, which must fail.
 - `api/ExecutionEngines.cpp`: `Rows`, indexed by ExecutionEngine, read through engines::rowOf(), which checks the index; its rows name each engine's executor factory
 - `interpreter/Lowering.cpp`: `operands`, not a table: lowerSimdKernel()'s buffer of up to three popped operand entries, whose first member is their kind
 - `interpreter/LoweringTable.hpp`: `table`, the working copy of a consteval spread (spreadLoweringRows(), spreadTerminators()) that becomes LoweringTable or the continuation table
-- `interpreter/AggregateOperations.hpp`: `kinds`, the working copy of an immediately invoked builder, indexed by binary::AbstractHeapType, that becomes CastKinds: runtime::CastTable folded to a kind mask per heap, which castHolds() alone reads
 - `runtime/ConstantExpression.cpp`: `ArithmeticTable`, keyed by Opcode, a subset: extended-const's six operations, whose bit-level evaluators only the file runs
 - `runtime/ConstantExpression.cpp`: `AllocationTable`, keyed by Opcode, a subset: the five GC instructions a constant expression allocates with, whose allocations only the file runs
 - `runtime/Store.cpp`: `claims`, keyed by Limit, a subset in Limit order; local to Store::checkInstanceDemand(), its rows hold the demand computed per call

@@ -183,6 +183,10 @@ struct FunctionInstance
     /// A host function: its implementation, shared with whoever else holds it; null for a module
     /// function.
     std::shared_ptr<IHostFunction> host;
+    /// typeId's function type, set by the store as it adds the function (Store::functionType() reads it):
+    /// the types never move, and a function's is always a function type, which the store checks once here
+    /// rather than at every call.
+    binary::FuncType const* type = nullptr;
 
     /// Whether this is a host function.
     /// @return Whether host is set.
@@ -868,6 +872,14 @@ class Store
         return _collector->traits();
     }
 
+    /// The write barrier of the store's collector (CollectorTraits::barrier), which is fixed with it: read
+    /// once at construction, so that every invocation's entry, which keeps it, makes no virtual call.
+    /// @return Its barrier.
+    [[nodiscard]] garbagecollection::BarrierKind collectorBarrier() const noexcept
+    {
+        return _collectorBarrier;
+    }
+
     /// Whether a struct or array type was ever interned in the store: until one is, no GC object can exist
     /// in it (an object is of such a type), so neither a host call's arguments nor its results hold one.
     /// @return Whether one was.
@@ -1365,7 +1377,7 @@ class Store
     /// @return Its type, in store form.
     [[nodiscard]] binary::FuncType const& functionType(FuncAddr address) const
     {
-        return type(function(address).typeId);
+        return *function(address).type;
     }
 
     /// The table at @p address. Precondition (checked): the address exists.
@@ -1737,6 +1749,8 @@ class Store
     /// When _collector is asked to collect: its traits' schedule, read at construction and again after each
     /// collection (rereadCollectionSchedule()), the one point where a collector may change it.
     garbagecollection::CollectionSchedule _collectionSchedule;
+    /// _collector's barrier (collectorBarrier()), which no collection changes.
+    garbagecollection::BarrierKind _collectorBarrier;
     /// The root sources registered with the store (RootCategory::Registrations): the executors' invocations.
     garbagecollection::RootSourceList _rootSources;
     /// The GC references the host holds (RootCategory::Host, D9).

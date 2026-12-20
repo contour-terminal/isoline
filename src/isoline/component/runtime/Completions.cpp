@@ -9,6 +9,7 @@
 #include <expected>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <utility>
 
 #include <isoline/component/canonical/Trap.hpp>
@@ -99,9 +100,11 @@ std::expected<CompletionHandle, canonical::Trap> CompletionQueue::open(std::shar
         }
         catch (...)
         {
+            // uncovered-begin(host-memory)
             _budget->release(HostCallBytes);
             throw;
         }
+        // uncovered-end(host-memory)
     }
     auto const lock = std::lock_guard { _mutex };
     record->state = CompletionState::Open;
@@ -253,20 +256,20 @@ void CompletionQueue::detach() noexcept
 
 void CompletionQueue::close() noexcept
 {
-    auto charged = uint64_t { 0 };
-    {
+    auto const charged = [&]() -> std::optional<uint64_t> {
         auto const lock = std::lock_guard { _mutex };
         if (_state == QueueState::Closed)
-            return;
+            return std::nullopt;
         ISOLINE_PRECONDITION(_attached == nullptr);
         _state = QueueState::Closed;
-        charged = uint64_t { _outstanding } * HostCallBytes;
         _freeHead = NoSlot;
         _head = nullptr;
         _tail = nullptr;
-        _outstanding = 0;
-    }
-    _budget->release(charged);
+        return uint64_t { std::exchange(_outstanding, 0U) } * HostCallBytes;
+    }();
+    if (!charged)
+        return;
+    _budget->release(*charged);
     // In place, outside the lock, and without allocating: once Closed, no post or release reads a record
     // (each checks the state first, under the lock), and only this thread touches the deque's structure. The
     // works end here, and a work's end that posts or releases finds the queue closed.

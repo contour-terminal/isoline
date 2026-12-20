@@ -1365,6 +1365,29 @@ std::expected<Values, Trap> load(LiftContext& context, std::span<types::TypeId c
     return liftAll(context, types, source, addresses);
 }
 
+namespace
+{
+    /// The charge of a copy's roots, held while they are lifted and then released.
+    class RootsCharge
+    {
+      public:
+        /// @param budget The budget charged; outlives this.
+        /// @param bytes What it was charged.
+        RootsCharge(LiveBytesBudget& budget, uint64_t bytes) noexcept: _budget { &budget }, _bytes { bytes }
+        {
+        }
+        RootsCharge(RootsCharge const&) = delete;
+        RootsCharge(RootsCharge&&) = delete;
+        RootsCharge& operator=(RootsCharge const&) = delete;
+        RootsCharge& operator=(RootsCharge&&) = delete;
+        ~RootsCharge() { _budget->release(_bytes); }
+
+      private:
+        LiveBytesBudget* _budget;
+        uint64_t _bytes;
+    };
+} // namespace
+
 std::expected<Values, Trap> loadElements(LiftContext& context,
                                          types::TypeId element,
                                          uint64_t address,
@@ -1391,17 +1414,9 @@ std::expected<Values, Trap> loadElements(LiftContext& context,
         Guarantee(finished.has_value());
         return std::move(*finished);
     };
-    try
-    {
-        auto values = lift();
-        context.budget->release(rootBytes);
-        return values;
-    }
-    catch (...)
-    {
-        context.budget->release(rootBytes);
-        throw;
-    }
+    // Released on every way out, the host out of memory included.
+    auto const charge = RootsCharge { *context.budget, rootBytes };
+    return lift();
 }
 
 std::expected<void, Trap> storeElements(LiftContext& context,

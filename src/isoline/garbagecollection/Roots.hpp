@@ -254,7 +254,7 @@ class RootVisitor
 class IRootSource
 {
   public:
-    virtual ~IRootSource();
+    virtual ~IRootSource() = default;
 
     /// Reports every root it holds to @p visitor, each cell with its shape (RootVisitor::visit()), and counts
     /// what it visits unread (RootVisitor::visitOpaque()), returning as soon as a visit answers Stop. The
@@ -341,6 +341,13 @@ class VectorRoots final: public IRootSource
 
 class RootSourceRegistration;
 
+/// Which registrations of a RootSourceList may end (RootSourceList::setUnregistering()).
+enum class Unregistering : uint8_t
+{
+    Any,      ///< Any of them: no collection is paused.
+    TailOnly, ///< The latest alone, and the lead only with none left: a collection is paused (D7).
+};
+
 /// The root sources registered for as long as each lives (RootSourceRegistration), in registration order:
 /// the executors' invocations and every other holder of roots the store cannot see. As a root source itself,
 /// it visits each registered one in that order. It is a store's, and used by one thread at a time.
@@ -373,65 +380,108 @@ class RootSourceList final: public IRootSource
     /// @return Their count.
     [[nodiscard]] std::size_t size() const noexcept;
 
-    /// Links @p registration, made detached, as the list's lead, visited before every other: the typed lane's
-    /// fast path, which registers its one invocation's roots with one store rather than a call. Its
-    /// invocation is the outermost, so every registration made while it is
-    /// linked is a later one. Precondition: the list is empty, which its caller checked on the way in
-    /// (execution::TypedLane::admits() asks empty()).
-    /// @param registration A detached registration with this list.
-    void linkAlone(RootSourceRegistration& registration) noexcept { _lead = &registration; }
+    /// Links @p source as the list's lead, visited before every registration: the typed lane's fast path,
+    /// which registers its one invocation's roots with one store rather than a registration of its own. Its
+    /// invocation is the outermost, so every registration made while it is linked is a later one.
+    /// Precondition: the list is empty, which its caller checked on the way in (execution::TypedLane::
+    /// admits()). Nothing is left to end with the source: the lead is unlinked between its holder's runs, so
+    /// the holder may outlive the list, as an executor and its typed lane may outlive the store they served.
+    /// @param source The source; it stays alive until unlinkAlone().
+    void linkAlone(IRootSource& source) noexcept { _lead = &source; }
 
-    /// Unlinks @p registration, which linkAlone() linked. Precondition (checked): it is the lead.
-    /// @param registration The registration.
-    void unlinkAlone(RootSourceRegistration const& registration) noexcept
+    /// Unlinks @p source, which linkAlone() linked. Precondition (checked): it is the lead, and, while a
+    /// collection is paused, no registration is left after it (Unregistering::TailOnly).
+    /// @param source The source.
+    void unlinkAlone(IRootSource const& source) noexcept
     {
-        Require(_lead == &registration);
+        Require(_lead == &source);
+        Require(_first == nullptr || _unregistering == Unregistering::Any);
         _lead = nullptr;
     }
 
-    /// Whether @p registration is the list's only one: linked by linkAlone(), with no other registered.
-    /// @param registration A registration with this list.
+    /// Sets which registrations may end: TailOnly while a collection of the list's store is paused, Any once
+    /// none is. A paused walk resumes by count (RootVisitor::pass()): it passes as many roots as the slices
+    /// before visited, so only roots at the end of the list may go meanwhile, an unwound frame's. A
+    /// registration ending before a later one would shift the later one's roots under the count, which the
+    /// resume would pass unvisited, left holding from-space offsets.
+    /// @param unregistering Which may end.
+    void setUnregistering(Unregistering unregistering) noexcept { _unregistering = unregistering; }
+
+    /// Which registrations may end now (setUnregistering()).
+    [[nodiscard]] Unregistering unregistering() const noexcept { return _unregistering; }
+
+    /// Whether @p source is the list's only one: linked by linkAlone(), with no registration made.
+    /// @param source A source.
     /// @return Whether it is.
-    [[nodiscard]] bool holdsAlone(RootSourceRegistration const& registration) const noexcept
+    [[nodiscard]] bool holdsAlone(IRootSource const& source) const noexcept
     {
-        return _lead == &registration && _first == nullptr;
+        return _lead == &source && _first == nullptr;
     }
 
   private:
     friend class RootSourceRegistration;
 
-    /// The registration linkAlone() linked, visited first; none where it is not linked. Non-owning.
-    RootSourceRegistration* _lead = nullptr;
+    /// The source linkAlone() linked, visited first; none where it is not linked. Non-owning.
+    IRootSource* _lead = nullptr;
     RootSourceRegistration* _first = nullptr; ///< The earliest registration made by construction; non-owning.
     RootSourceRegistration* _last = nullptr;  ///< The latest registration; non-owning.
+    Unregistering _unregistering = Unregistering::Any; ///< Which registrations may end now.
 };
+
+/// Selects RootSourceRegistration's inline constructor (InlineLink): for an engine's invocation entry only.
+struct InlineLinkTag
+{
+    explicit InlineLinkTag() = default;
+};
+
+/// The one InlineLinkTag.
+inline constexpr auto InlineLink = InlineLinkTag {};
 
 /// Registers a root source with a RootSourceList for as long as it lives, last in its order. An intrusive
 /// list node: registering allocates nothing, since every invocation of every engine registers on entry.
 class RootSourceRegistration
 {
   public:
-    /// Registers @p source with @p list, after every source registered before.
+    /// Registers @p source with @p list, after every source registered before: the inline constructor's link,
+    /// out of line. Every registration but an engine's invocation entry takes it. Out of line, the caller's
+    /// compiler sees a call rather than the store of a local's address into the longer-lived list, which GCC
+    /// 14's -Wdangling-pointer reports where it cannot prove the destructor's unlink undoes it (as in
+    /// runtime::evaluateConstantExpression()): the registration is a local by design, and its destructor
+    /// unlinks it.
     /// @param list The list; it outlives the registration.
     /// @param source The source; it outlives the registration.
     RootSourceRegistration(RootSourceList& list, IRootSource& source) noexcept;
 
-    /// Tags the constructor that registers nothing yet (RootSourceList::linkAlone()).
-    struct Detached
-    {
-    };
-
-    /// A registration of @p source with @p list that is not linked: RootSourceList::linkAlone() links it
-    /// and unlinkAlone() unlinks it, as often as the holder runs, and it must be unlinked when it ends.
+    /// Registers @p source with @p list, after every source registered before. Inline, as the link is a few
+    /// stores: every invocation of every engine registers on entry, and a call was a host-to-guest call's
+    /// cost. The engines' entries alone take it (interpreter::Interpreter's invocation, execution::
+    /// CompiledExecutor's), which GCC 14 and 16 compile without that report; a new caller takes the other.
     /// @param list The list; it outlives the registration.
     /// @param source The source; it outlives the registration.
-    RootSourceRegistration(RootSourceList& list, IRootSource& source, Detached) noexcept:
-        _list { &list }, _source { &source }, _previous { nullptr }, _linking { Linking::Alone }
+    RootSourceRegistration(RootSourceList& list, IRootSource& source, InlineLinkTag /*tag*/) noexcept:
+        _list { &list }, _source { &source }, _previous { list._last }
     {
+        if (_previous != nullptr)
+            _previous->_next = this;
+        else
+            list._first = this;
+        list._last = this;
     }
 
-    /// Unregisters it. A detached one is in no list when it ends and reads none, so it may outlive its list.
-    ~RootSourceRegistration();
+    /// Unregisters it. Inline, as the inline constructor is. Precondition (checked): it is the latest, while
+    /// a collection is paused (Unregistering::TailOnly).
+    ~RootSourceRegistration()
+    {
+        Require(_next == nullptr || _list->_unregistering == Unregistering::Any);
+        if (_previous != nullptr)
+            _previous->_next = _next;
+        else
+            _list->_first = _next;
+        if (_next != nullptr)
+            _next->_previous = _previous;
+        else
+            _list->_last = _previous;
+    }
 
     RootSourceRegistration(RootSourceRegistration const&) = delete;
     RootSourceRegistration(RootSourceRegistration&&) = delete;
@@ -441,19 +491,10 @@ class RootSourceRegistration
   private:
     friend class RootSourceList;
 
-    /// Who links it: its constructor, for its whole life, or RootSourceList::linkAlone() and unlinkAlone(),
-    /// for each run of its holder.
-    enum class Linking : uint8_t
-    {
-        Constructor,
-        Alone,
-    };
-
     RootSourceList* _list;                   ///< The list it is registered with.
     IRootSource* _source;                    ///< The source.
     RootSourceRegistration* _previous;       ///< The registration before it; non-owning.
     RootSourceRegistration* _next = nullptr; ///< The registration after it; non-owning.
-    Linking _linking = Linking::Constructor; ///< Who links it.
 };
 
 /// The kinds of root sources of a collection, in the order it visits them: copy order is root order, so the

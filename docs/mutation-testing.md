@@ -40,7 +40,7 @@ cmake --preset macos-clang -B out/mull \
     -DCMAKE_CXX_COMPILER=/opt/homebrew/opt/llvm@23/bin/clang++ \
     -DCMAKE_CXX_FLAGS="-fpass-plugin=<mull>/lib/mull-ir-frontend-23 -g -grecord-command-line \
         -D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST" \
-    -DISOLINE_WERROR=OFF -DISOLINE_CLANG_TIDY=OFF
+    -DISOLINE_WERROR=OFF -DISOLINE_CLANG_TIDY=OFF -DUSE_COMPILER_CACHE=OFF
 cmake --build out/mull --target isoline_test
 mull-runner --workers 6 --reporters IDE out/mull/src/isoline/isoline_test -- \
     "Arm64*" "~[.]" "~Arm64Target.compilesEveryGuestUnderEveryAbiAndMode" "~*AtEveryQuestion," \
@@ -49,6 +49,12 @@ mull-runner --workers 6 --reporters IDE out/mull/src/isoline/isoline_test -- \
 
 Run `cmake` from the checkout being measured: a preset configures the source tree of the current directory,
 whatever `-B` names. `ISOLINE_WERROR=OFF` because the instrumented build warns where a plain one does not.
+
+**Turn the compiler cache off.** With `USE_COMPILER_CACHE` on (the default), `cmake/portable/CompileCache.cmake`
+compiles through `pace-cc` and adds `-fdebug-prefix-map=<source>=../..`. Mull then records every mutant's file as
+`/../../src/…`, its path and git-diff filters drop every one of them, and the run reports 100 % having run no mutant
+at all. `-DUSE_COMPILER_CACHE=OFF` keeps the paths absolute. A score with no mutant executed is this, not a
+perfect suite: check the mutant count first.
 
 **Harden the standard library.** A mutant that reads an empty `std::optional` or indexes past a span is killed
 only where the library checks the access: libstdc++ 15 and later assert in unoptimized builds, macOS's libc++

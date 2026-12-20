@@ -12,6 +12,7 @@
 #include <expected>
 #include <functional>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <ranges>
 #include <stdexcept>
@@ -30,6 +31,8 @@
 #include <isoline/fiber/Fiber.hpp>
 #include <isoline/fiber/FiberBackend.hpp>
 #include <isoline/fiber/FiberBackendChoice.hpp>
+#include <isoline/fiber/FiberError.hpp>
+#include <isoline/fiber/FiberStack.hpp>
 #include <isoline/fiber/FiberStackAllocator.hpp>
 #include <isoline/fiber/testing/SystemFiberStacks.hpp>
 #include <isoline/runtime/ExecutionContext.hpp>
@@ -605,6 +608,83 @@ TEST_CASE("Scheduler.parkedWorkerThreadHoldsNoStack")
     CHECK(harness.budget().charged() == TestReserveBytes);
     CHECK(harness.scheduler().liveThreads() == 0);
     harness.tasks().end(task.id());
+}
+
+namespace
+{
+
+/// A backend that prepares no fiber: the system call behind it refused.
+class RefusingBackend final: public isoline::fiber::IFiberBackend
+{
+  public:
+    [[nodiscard]] isoline::fiber::FiberBackend kind() const noexcept override
+    {
+        return isoline::fiber::hostFiberBackend();
+    }
+
+    [[nodiscard]] std::expected<std::unique_ptr<isoline::fiber::IFiberSwitcher>, isoline::fiber::FiberError>
+    prepare(isoline::fiber::FiberStack& /*stack*/,
+            isoline::fiber::FiberMain /*main*/,
+            void* /*argument*/) noexcept override
+    {
+        return std::unexpected { isoline::fiber::FiberError::SystemRefused };
+    }
+};
+
+/// An allocator the system refuses every stack.
+class RefusingStacks final: public isoline::fiber::IFiberStackAllocator
+{
+  public:
+    [[nodiscard]] std::expected<isoline::fiber::FiberStack, isoline::fiber::FiberError> allocate(
+        isoline::fiber::FiberStackConfig /*config*/) override
+    {
+        return std::unexpected { isoline::fiber::FiberError::OutOfAddressSpace };
+    }
+
+    void release(isoline::fiber::FiberStack /*stack*/) noexcept override {}
+};
+
+} // namespace
+
+TEST_CASE("Scheduler.threadTheSystemRefusesLeaksNothing")
+{
+    // The system's refusal, of the stack or of the fiber on it, is a trap that says what refused; the thread
+    // goes, its stack back in the pool with its charge.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const nothing = [](Thread&) -> std::expected<void, CallError> {
+        return {};
+    };
+    auto const refusalOf = [&](SchedulerHarness& harness) {
+        auto& task = harness.tasks().begin(0, TaskExclusivity::Shared);
+        auto const made = harness.scheduler().createThread(task, nothing);
+        REQUIRE_FALSE(made.has_value());
+        CHECK(harness.scheduler().liveThreads() == 0);
+        CHECK(task.threadCount() == 0);
+        harness.tasks().end(task.id());
+        return made.error();
+    };
+
+    SECTION("the fiber")
+    {
+        auto backend = RefusingBackend {};
+        auto harness = SchedulerHarness { SchedulerHarnessOptions { .backend = &backend } };
+        auto const trap = refusalOf(harness);
+        CHECK(trap.code == TrapCode::FiberUnavailable);
+        CHECK(trap.message().contains("the fiber backend's system call refused"));
+        CHECK(harness.pool().pooled() == 1);
+        CHECK(harness.budget().charged() == TestReserveBytes);
+    }
+
+    SECTION("the stack")
+    {
+        auto stacks = RefusingStacks {};
+        auto harness = SchedulerHarness { SchedulerHarnessOptions { .stacks = &stacks } };
+        auto const trap = refusalOf(harness);
+        CHECK(trap.code == TrapCode::FiberUnavailable);
+        CHECK(trap.message().contains("the system refused the fiber stack's address space"));
+        CHECK(harness.pool().pooled() == 0);
+        CHECK(harness.budget().charged() == 0);
+    }
 }
 
 TEST_CASE("Scheduler.workerThreadRefusedItsFiberIsReleased")

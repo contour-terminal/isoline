@@ -38,6 +38,11 @@ class TypedLane;
 struct TypedTarget;
 } // namespace isoline::execution
 
+namespace isoline::runtime
+{
+struct InvocationResult;
+} // namespace isoline::runtime
+
 namespace isoline::api
 {
 
@@ -133,11 +138,14 @@ enum class InvalidTypeReason : uint8_t
     /// It names a heap of GC's any hierarchy, whose values do not cross the C API until P17b: the C type
     /// constructors refuse it. The C++ api defines such entities, its objects held as handles (D9).
     GarbageCollectionHeap,
+    /// It is a struct or an array type, and the store's engine runs no GC (engines::runsObjects()): the
+    /// compiled engine's before P20b, whose frames rooted no object; no engine's since, every row running GC.
+    ObjectsUnrooted,
 };
 
 /// The last InvalidTypeReason enumerator; it must name whichever enumerator is listed last above. The C API's
 /// error rows (c/detail/ErrorRows.hpp) hold one row per enumerator up to it.
-inline constexpr auto LastInvalidTypeReason = InvalidTypeReason::GarbageCollectionHeap;
+inline constexpr auto LastInvalidTypeReason = InvalidTypeReason::ObjectsUnrooted;
 
 /// A type no entity the host defines may have (Store::define(), defineMemory(), defineTable(),
 /// defineGlobal()): nothing was added to the store.
@@ -956,8 +964,10 @@ class Store
     /// Interns @p type as a recursion group of its own, final and with no supertype: the type a module
     /// declaring `(type (struct ...))` alone in its group has, so the guest's objects of it are of it too.
     /// @param type The struct type; its fields name abstract heaps only.
-    /// @return Its handle; InvalidType{ConcreteTypeIndex} for a field of a concrete heap, which only a
-    ///         module's own types may name; LimitExceeded past StoreLimits::maxTypes.
+    /// @return Its handle; InvalidType{ObjectsUnrooted} in a store whose engine runs no GC (none since P20b
+    ///         rooted every compiled frame's objects);
+    ///         InvalidType{ConcreteTypeIndex} for a field of a concrete heap, which only a module's own types
+    ///         may name; LimitExceeded past StoreLimits::maxTypes.
     [[nodiscard]] std::expected<StructTypeHandle, DefineError> defineStructType(StructType const& type);
 
     /// Interns @p type as defineStructType() interns a struct type.
@@ -1086,6 +1096,30 @@ class Store
     [[nodiscard]] std::expected<void, CallError> callThrough(Function const& function,
                                                              std::span<Value const> const& args,
                                                              std::span<Value> const& results) noexcept;
+
+    /// callThrough() where the store has a struct or array type (runtime::Store::hasObjectTypes()), so an
+    /// argument may be a handle (D9): a paused collection is completed and every handle resolved before the
+    /// entry, so that no collection runs between the resolution and the entry. Out of line and cold: a store
+    /// without GC types never reaches it.
+    /// @return As callThrough().
+    [[nodiscard]] std::expected<void, CallError> callWithObjects(Function const& function,
+                                                                 std::span<Value const> args,
+                                                                 std::span<Value> results) noexcept;
+
+    /// Hands a returned call's @p results to the embedder: each exnref escaped, and, in a store with a struct
+    /// or array type, each object a handle in the innermost RootScope (toHandles()). Out of line: a call
+    /// whose results are numbers alone needs none of it.
+    /// @param results The call's results.
+    /// @param refusedGrowth The call's own first refused grows, for its error.
+    /// @return Nothing; AllocationLimitExceeded past maxHostRoots.
+    [[nodiscard]] std::expected<void, CallError> holdResults(std::span<Value> results,
+                                                             GrowthRecord const& refusedGrowth) noexcept;
+
+    /// The error of a call that @p invoked describes as failed: the mismatch of a refused call, else how it
+    /// ended (callError()).
+    /// @param invoked The failed invocation's outcome.
+    /// @return The error.
+    [[nodiscard]] CallError failedCall(runtime::InvocationResult const& invoked) noexcept;
 
     /// The host functions of the store, by implementation and type: empty while an instantiation or
     /// define() has reserved the entry and not yet added the function.

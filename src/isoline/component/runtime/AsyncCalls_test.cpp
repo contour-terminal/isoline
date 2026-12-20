@@ -1004,6 +1004,8 @@ class RecordingCaller final: public isoline::component::runtime::ITaskCaller
     [[nodiscard]] std::expected<void, CallError> resolve(
         std::optional<isoline::component::runtime::PassedValues> results) override
     {
+        if (refusesResolution)
+            return std::unexpected { CallError { embedderFailure(RefusedResolution) } };
         if (!results)
         {
             resolution = Resolution::Cancelled;
@@ -1014,8 +1016,12 @@ class RecordingCaller final: public isoline::component::runtime::ITaskCaller
         return {};
     }
 
+    /// The code of the failure a refused resolution reports.
+    static constexpr auto RefusedResolution = uint32_t { 41 };
+
     Resolution resolution = Resolution::None; ///< How the call was resolved.
     std::optional<uint32_t> value {};         ///< What it returned, once it did.
+    bool refusesResolution = false;           ///< Whether resolve() fails, as a caller without room does.
 
   private:
     ComponentStore* _store;
@@ -1053,6 +1059,9 @@ class RecordedCall
         REQUIRE(ran.has_value());
         CHECK(*ran == isoline::component::runtime::RunOutcome::Done);
     }
+
+    /// Makes the caller refuse the call's resolution, when it comes.
+    void refuseResolution() noexcept { _caller.refusesResolution = true; }
 
     /// @return The caller, which recorded the resolution.
     [[nodiscard]] RecordingCaller const& caller() const noexcept { return _caller; }
@@ -1343,6 +1352,11 @@ TEST_CASE("AsyncCalls.callbackWaitIsWokenByCancel")
     CHECK(store.scheduler().tick() == isoline::component::runtime::TickOutcome::Idle);
     REQUIRE(recorded.task() != nullptr);
     recorded.task()->markPendingCancel();
+    // Asked for again, it is the one cancellation still.
+    CHECK(isoline::component::runtime::requestCancellation(
+              store, isoline::component::runtime::CancelHandle { .callee = recorded.task()->id() })
+              .has_value());
+    CHECK(recorded.task()->state() == isoline::component::runtime::Task::State::PendingCancel);
     recorded.runToResolution();
     CHECK(recorded.caller().resolution == Resolution::Returned);
     CHECK(recorded.caller().value
@@ -1389,6 +1403,369 @@ TEST_CASE("AsyncCalls.callbackWaitWaitsForTheExclusiveLock")
     member.join(nullptr);
     // The holder never ran; the store's teardown releases it.
     harness.store.reset();
+}
+
+TEST_CASE("AsyncCalls.aCancellationItsCallerRefusesFailsTheEntry")
+{
+    // The cancellation that came while the call waited to enter is told to the caller as it enters; the
+    // caller's failure to take it is the call's, stackful or parked with a callback.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto const text = GENERATE(std::string { StackfulReturnsSeven },
+                               callbackComponent("(call $task.return (i32.const 7)) (i32.const 0)"));
+    auto harness = asyncHarness(text, engine);
+    auto& store = *harness.store;
+    auto const instance = harness.instance(importsOf({ waitableSetNew() }));
+    auto& state = store.instanceState(instance);
+    state.backpressure = 1;
+    auto recorded = RecordedCall { store, instance, "f" };
+    REQUIRE(recorded.task() != nullptr);
+    recorded.task()->markPendingCancel();
+    recorded.refuseResolution();
+    state.backpressure = 0;
+    auto const ticked = store.scheduler().tick();
+    REQUIRE_FALSE(ticked.has_value());
+    auto const* const failure = std::get_if<isoline::api::HostFailure>(&ticked.error());
+    REQUIRE(failure != nullptr);
+    CHECK(failure->code == RecordingCaller::RefusedResolution);
+    CHECK(recorded.caller().resolution == Resolution::None);
+}
+
+TEST_CASE("AsyncCalls.callersCodeEndsTheCall")
+{
+    // A call's on_start and on_resolve are its caller's code: their failure ends the call, and so does a
+    // store they left locked down, though they reported success. The callee lifted synchronously, stackful
+    // and with a callback.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    constexpr auto SyncLift = std::string_view { R"((component
+  (import "set-new" (func (result u32)))
+  (core module $m (func (export "f") (result i32) (i32.const 7)))
+  (core instance $i (instantiate $m))
+  (func (export "f") async (result u32) (canon lift (core func $i "f")))))" };
+    // And one that runs inline, on its caller's stack.
+    auto inlined = std::string { SyncLift };
+    inlined.erase(inlined.find("async "), std::string_view { "async " }.size());
+    auto const text = GENERATE_COPY(std::string { SyncLift },
+                                    std::string { inlined },
+                                    std::string { StackfulReturnsSeven },
+                                    callbackComponent("(call $task.return (i32.const 7)) (i32.const 0)"));
+    CAPTURE(text);
+    auto harness = asyncHarness(text, engine);
+    auto& store = *harness.store;
+    auto const instance = harness.instance(importsOf({ waitableSetNew() }));
+    auto const& function = isoline::component::runtime::testing::liftedExport(store, instance, "f");
+    using isoline::component::runtime::PassedValues;
+    auto const noValues = [&] {
+        auto built = ValueBuilder { *function.side.arena,
+                                    std::span<isoline::component::types::TypeId const> {},
+                                    store.liveBytes() }
+                         .finish();
+        REQUIRE(built.has_value());
+        return PassedValues::withoutOwns(std::move(*built));
+    };
+    auto start = std::function<std::expected<PassedValues, CallError>()> { noValues };
+    auto resolve = std::function<std::expected<void, CallError>(PassedValues)> {
+        [](PassedValues const&) -> std::expected<void, CallError> { return {}; }
+    };
+    auto const failure = CallError { embedderFailure(5) };
+
+    SECTION("on_start fails")
+    {
+        start = [&]() -> std::expected<PassedValues, CallError> {
+            return std::unexpected { failure };
+        };
+        auto const called = isoline::component::runtime::canonLift(store, function, start, resolve);
+        REQUIRE_FALSE(called.has_value());
+        CHECK(std::get<isoline::api::HostFailure>(called.error()).code == 5);
+    }
+    SECTION("on_start locks the store down")
+    {
+        start = [&]() -> std::expected<PassedValues, CallError> {
+            store.lockDown();
+            return noValues();
+        };
+        auto const called = isoline::component::runtime::canonLift(store, function, start, resolve);
+        REQUIRE_FALSE(called.has_value());
+        CHECK(trapCodeOf(called.error()) == TrapCode::CannotEnter);
+    }
+    SECTION("on_resolve fails")
+    {
+        resolve = [&](PassedValues const&) -> std::expected<void, CallError> {
+            return std::unexpected { failure };
+        };
+        auto const called = isoline::component::runtime::canonLift(store, function, start, resolve);
+        REQUIRE_FALSE(called.has_value());
+        CHECK(std::get<isoline::api::HostFailure>(called.error()).code == 5);
+    }
+    SECTION("on_resolve locks the store down")
+    {
+        resolve = [&](PassedValues const&) -> std::expected<void, CallError> {
+            store.lockDown();
+            return {};
+        };
+        auto const called = isoline::component::runtime::canonLift(store, function, start, resolve);
+        REQUIRE_FALSE(called.has_value());
+        CHECK(trapCodeOf(called.error()) == TrapCode::CannotEnter);
+    }
+}
+
+TEST_CASE("AsyncCalls.aLockedDownStoreStartsNoCall")
+{
+    isoline::fiber::testing::requireFiberBackends();
+    auto harness = asyncHarness(StackfulReturnsSeven, isoline::api::ExecutionEngine::Reference);
+    auto& store = *harness.store;
+    auto const instance = harness.instance(importsOf({ waitableSetNew() }));
+    auto const& function = isoline::component::runtime::testing::liftedExport(store, instance, "f");
+    auto caller = RecordingCaller { store, function };
+    store.lockDown();
+    auto const lifted = isoline::component::runtime::liftCall(store, function, caller);
+    REQUIRE_FALSE(lifted.has_value());
+    CHECK(trapCodeOf(lifted.error()) == TrapCode::CannotEnter);
+    auto const hosted =
+        isoline::component::runtime::startHostCall(store, nullptr, function.side, function.type, caller);
+    REQUIRE_FALSE(hosted.has_value());
+    CHECK(trapCodeOf(hosted.error()) == TrapCode::CannotEnter);
+    CHECK(caller.resolution == Resolution::None);
+}
+
+TEST_CASE("AsyncCalls.aCallbackThatTrapsOnItsCancellationEndsTheCall")
+{
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto cancelMe = hostFunction([](ComponentStore& store,
+                                    Values const&,
+                                    ValueBuilder& results) -> std::expected<void, isoline::api::HostFailure> {
+        auto* const thread = store.currentThread();
+        if (thread == nullptr)
+            return std::unexpected { embedderFailure() };
+        thread->task().markPendingCancel();
+        results.scalar(uint32_t { 0 });
+        return {};
+    });
+    auto harness = asyncHarness(callbackComponent("(drop (call $set-new)) (i32.const 1)"), engine);
+    auto const instance = harness.instance(importsOf({ cancelMe }));
+    CHECK(trapCodeOf(call(*harness.store, instance, "f")) == TrapCode::Core);
+}
+
+TEST_CASE("AsyncCalls.callbackWaitOnAnotherHandleTraps")
+{
+    // WAIT's index names a handle of the instance, but no waitable set.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto harness = asyncHarness(
+        callbackComponent("(i32.or (i32.shl (call $set-new) (i32.const 4)) (i32.const 2))"), engine);
+    auto waitableNew = hostFunction([](ComponentStore& store, Values const&, ValueBuilder& results)
+                                        -> std::expected<void, isoline::api::HostFailure> {
+        auto const instance = currentInstance(store);
+        auto waitable = store.waitables().create<TestWaitable>();
+        if (!instance || !waitable)
+            return std::unexpected { embedderFailure(1) };
+        auto index = store.instanceState(*instance).handles.add(WaitableEntry {
+            .kind = isoline::component::runtime::WaitableKind::Subtask, .waitable = &waitable->get() });
+        if (!index)
+            return std::unexpected { embedderFailure(2) };
+        results.scalar(*index);
+        return {};
+    });
+    auto const instance = harness.instance(importsOf({ waitableNew }));
+    CHECK(trapCodeOf(call(*harness.store, instance, "f")) == TrapCode::WrongHandleType);
+}
+
+TEST_CASE("AsyncCalls.aFullThreadTableRefusesTheCall")
+{
+    // A call takes a thread of its instance's table, inline or on a thread of its own: one the test holds
+    // leaves none.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const asyncness = GENERATE(std::string_view {}, std::string_view { "async" });
+    CAPTURE(asyncness);
+    auto options = asyncOptions(isoline::api::ExecutionEngine::Reference);
+    options.limits.maxThreads = 1;
+    auto harness = Harness { componentOfText(std::string { R"((component
+  (core func $get (canon context.get i32 0))
+  (core module $m
+    (import "" "get" (func $get (result i32)))
+    (func (export "f") (result i32) (call $get)))
+  (core instance $i (instantiate $m (with "" (instance (export "get" (func $get))))))
+  (func (export "f") )" } + std::string { asyncness }
+                                             + R"( (result u32) (canon lift (core func $i "f")))))"),
+                             options };
+    auto& store = *harness.store;
+    auto const instance = harness.instance();
+    {
+        auto const held = isoline::component::runtime::TaskInProgress::begin(
+            store.resources().tasks(), store.scheduler(), store.instanceState(instance));
+        REQUIRE(held.has_value());
+        // Under an entry in progress, so that the lockdown's release waits for the test's task.
+        auto const outer = ActiveCall { store };
+        CHECK(trapCodeOf(call(store, instance, "f")) == TrapCode::Threads);
+    }
+    CHECK(store.scheduler().liveThreads() == 0);
+}
+
+namespace
+{
+/// A component over the host's `fill: func()` and `now: async func() -> u32`. Its nested G exports `g`, which
+/// returns 7 at once, and `y`, which yields first and then returns 8. Its own exports, `async func() -> u32`
+/// lifted without `async`, lower them asynchronously: `now` the host's, with its result at 16, and returns
+/// the lower's status and that result, packed; `outside` G's `g`, its result past the memory; `filled-g` and
+/// `filled-y` call `fill` and then `g` or `y`, and return the lower's status.
+constexpr auto AsyncLowers = std::string_view { R"((component
+  (import "fill" (func $fill))
+  (import "now" (func $now async (result u32)))
+  (component $G
+    (core func $return (canon task.return (result u32)))
+    (core module $m
+      (import "" "return" (func $return (param i32)))
+      (func (export "g") (result i32) (call $return (i32.const 7)) (i32.const 0))
+      (func (export "y") (result i32) (i32.const 1))
+      (func (export "cb") (param i32 i32 i32) (result i32) (call $return (i32.const 8)) (i32.const 0)))
+    (core instance $i (instantiate $m (with "" (instance (export "return" (func $return))))))
+    (func (export "g") async (result u32) (canon lift (core func $i "g") async (callback (core func $i "cb"))))
+    (func (export "y") async (result u32) (canon lift (core func $i "y") async (callback (core func $i "cb")))))
+  (instance $g (instantiate $G))
+  (core module $libc (memory (export "mem") 1))
+  (core instance $libc (instantiate $libc))
+  (alias core export $libc "mem" (core memory $mem))
+  (core func $fill (canon lower (func $fill)))
+  (core func $now (canon lower (func $now) async (memory $mem)))
+  (core func $g (canon lower (func $g "g") async (memory $mem)))
+  (core func $y (canon lower (func $g "y") async (memory $mem)))
+  (core module $m
+    (import "" "mem" (memory 1))
+    (import "" "fill" (func $fill))
+    (import "" "now" (func $now (param i32) (result i32)))
+    (import "" "g" (func $g (param i32) (result i32)))
+    (import "" "y" (func $y (param i32) (result i32)))
+    (func (export "now") (result i32)
+      (i32.or (i32.shl (call $now (i32.const 16)) (i32.const 8)) (i32.load (i32.const 16))))
+    (func (export "outside") (result i32) (call $g (i32.const 65536)))
+    (func (export "filled-g") (result i32) (call $fill) (call $g (i32.const 16)))
+    (func (export "filled-y") (result i32) (call $fill) (call $y (i32.const 16))))
+  (core instance $i (instantiate $m (with "" (instance
+    (export "mem" (memory $mem))
+    (export "fill" (func $fill))
+    (export "now" (func $now))
+    (export "g" (func $g))
+    (export "y" (func $y))))))
+  (func (export "now") async (result u32) (canon lift (core func $i "now")))
+  (func (export "outside") async (result u32) (canon lift (core func $i "outside")))
+  (func (export "filled-g") async (result u32) (canon lift (core func $i "filled-g")))
+  (func (export "filled-y") async (result u32) (canon lift (core func $i "filled-y")))))" };
+
+/// A host function `func() -> u32` returning 9.
+[[nodiscard]] auto nine()
+{
+    return hostFunction([](ComponentStore&,
+                           Values const&,
+                           ValueBuilder& results) -> std::expected<void, isoline::api::HostFailure> {
+        results.scalar(uint32_t { 9 });
+        return {};
+    });
+}
+
+/// A host function `func()` that does nothing.
+[[nodiscard]] auto nothing()
+{
+    return hostFunction([](ComponentStore&,
+                           Values const&,
+                           ValueBuilder&) -> std::expected<void, isoline::api::HostFailure> { return {}; });
+}
+} // namespace
+
+TEST_CASE("AsyncCalls.asyncLowerOfASyncHostFunctionReturnsAtOnce")
+{
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto harness = asyncHarness(AsyncLowers, engine);
+    // The lower's status is RETURNED (2), with no handle; the result is in memory.
+    CHECK(u32Result(call(*harness.store, harness.instance(importsOf({ nothing(), nine() })), "now"))
+          == ((2U << 8U) | 9U));
+}
+
+TEST_CASE("AsyncCalls.asyncLowersResultPastTheMemoryTraps")
+{
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto harness = asyncHarness(AsyncLowers, engine);
+    CHECK(trapCodeOf(call(*harness.store, harness.instance(importsOf({ nothing(), nine() })), "outside"))
+          == TrapCode::OutOfBounds);
+}
+
+TEST_CASE("AsyncCalls.asyncLowerWithoutRoomForItsSubtaskTraps")
+{
+    // The subtask is charged before the callee runs; one that did not return at once takes a handle too.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+
+    SECTION("the live bytes")
+    {
+        auto harness = asyncHarness(AsyncLowers, engine);
+        auto fill = hostFunction([](ComponentStore& store,
+                                    Values const&,
+                                    ValueBuilder&) -> std::expected<void, isoline::api::HostFailure> {
+            auto& budget = *store.liveBytes();
+            if (!budget.charge(budget.available()))
+                return std::unexpected { embedderFailure() };
+            return {};
+        });
+        CHECK(trapCodeOf(call(*harness.store, harness.instance(importsOf({ fill, nine() })), "filled-g"))
+              == TrapCode::LiveValueBytes);
+    }
+
+    SECTION("the handles")
+    {
+        auto options = asyncOptions(engine);
+        options.limits.maxHandles = 4;
+        auto harness = Harness { componentOfText(AsyncLowers), options };
+        auto fill = hostFunction([](ComponentStore& store,
+                                    Values const&,
+                                    ValueBuilder&) -> std::expected<void, isoline::api::HostFailure> {
+            auto const instance = currentInstance(store);
+            auto set = store.waitables().createSet();
+            if (!instance || !set)
+                return std::unexpected { embedderFailure() };
+            // Until the cap refuses one.
+            while (store.instanceState(*instance).handles.add(WaitableSetEntry { &set->get() }))
+            {
+            }
+            return {};
+        });
+        auto const instance = harness.instance(importsOf({ fill, nine() }));
+        CHECK(trapCodeOf(call(*harness.store, instance, "filled-y")) == TrapCode::Handles);
+    }
+}
+
+TEST_CASE("AsyncCalls.returnedEndsLeaveTheArguments")
+{
+    // The ends a host call's results hand on are the callee's to settle no more; the scan ends with them.
+    using isoline::component::canonical::EndValue;
+    using isoline::component::types::DefinedType;
+    using isoline::component::types::ValueKind;
+    auto arena = isoline::component::types::TypeArena { isoline::component::ComponentLimits {} };
+    auto const stream = arena.intern(
+        DefinedType { .kind = ValueKind::Stream, .children = { arena.primitive(ValueKind::U8) } });
+    REQUIRE(stream.has_value());
+    auto const roots = std::vector { *stream, *stream, *stream };
+    auto builder = ValueBuilder {
+        arena, roots, std::make_shared<isoline::component::canonical::LiveBytesBudget>(uint64_t { 1 } << 16U)
+    };
+    constexpr auto First = EndValue { .slot = 1, .generation = 1 };
+    constexpr auto Second = EndValue { .slot = 2, .generation = 1 };
+    constexpr auto Own = EndValue { .slot = 3, .generation = 1 };
+    builder.endValue(Own).endValue(First).endValue(Second);
+    auto const results = builder.finish();
+    REQUIRE(results.has_value());
+
+    auto partly = std::vector { First, EndValue { .slot = 4, .generation = 1 } };
+    isoline::component::runtime::removeReturnedEnds(partly, *results);
+    CHECK(partly == std::vector { EndValue { .slot = 4, .generation = 1 } });
+    auto wholly = std::vector { First };
+    isoline::component::runtime::removeReturnedEnds(wholly, *results);
+    CHECK(wholly.empty());
+    auto none = std::vector<EndValue> {};
+    isoline::component::runtime::removeReturnedEnds(none, *results);
+    CHECK(none.empty());
 }
 
 TEST_CASE("AsyncCalls.callbackWaitOnABadIndexTraps")

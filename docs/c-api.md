@@ -189,6 +189,7 @@ Reported with `ISOLINE_ERROR_INVALID_ARGUMENT`.
 | 4 | `NonReferenceElement` |
 | 5 | `Shared` |
 | 6 | `GarbageCollectionHeap` |
+| 7 | `ObjectsUnrooted` |
 
 <a id="details-engineunavailablereason"></a>
 ### Details: EngineUnavailableReason

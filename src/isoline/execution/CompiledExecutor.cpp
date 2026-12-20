@@ -435,7 +435,9 @@ std::expected<void, runtime::Abrupt> CompiledExecutor::enter(runtime::Store& sto
     // host call, never in LIFO order with it (P12 item 13). While it waits there, they walk from the exit
     // frame the call parked on the stack (P12 D6, #238).
     auto roots = CompiledRoots { binding.codeIndex, state, native };
-    auto const registration = garbagecollection::RootSourceRegistration { store.rootSources(), roots };
+    auto const registration = garbagecollection::RootSourceRegistration { store.rootSources(),
+                                                                          roots,
+                                                                          garbagecollection::InlineLink };
     auto const entry = trampoline != nullptr ? trampoline : code.trampoline();
     auto const status =
         entry(&state, &instance.context, code.adapter(codeIndex), code.function(codeIndex), values.data());

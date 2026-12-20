@@ -236,6 +236,9 @@ struct EnumErrorRows<api::InvalidTypeReason>
         { api::InvalidTypeReason::GarbageCollectionHeap,
           ISOLINE_ERROR_INVALID_ARGUMENT,
           "the type names a heap of the GC proposal's any hierarchy" },
+        { api::InvalidTypeReason::ObjectsUnrooted,
+          ISOLINE_ERROR_INVALID_ARGUMENT,
+          "the store's engine runs no garbage collection, so it defines no struct or array type" },
     });
 };
 

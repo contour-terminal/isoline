@@ -345,7 +345,8 @@ TEST_CASE("ElementTypes.workPastACapIsRefused")
         }
         CHECK(budget.live() == 0);
     }
-    for (auto const allowed: { uint64_t { 0 }, bytes / 2, bytes - 1 })
+    // Whichever of the type and its inner types the bytes end at.
+    for (auto const allowed: std::views::iota(uint64_t { 0 }, bytes))
     {
         auto budget = LiveBytesBudget { allowed };
         auto side = Side {};
@@ -358,6 +359,44 @@ TEST_CASE("ElementTypes.workPastACapIsRefused")
             CHECK(std::get<ComponentLimit>(done.error().detail) == ComponentLimit::LiveValueBytes);
         }
         CHECK(budget.live() == 0);
+    }
+}
+
+TEST_CASE("ElementTypes.comparingPastACapIsRefused")
+{
+    // A structure another component defined already is compared with the one held, each step of it charged: a
+    // step short, its identification is refused too, wherever the comparison stands.
+    auto const build = [](Side& side) {
+        auto const tag = side.intern(
+            { .kind = ValueKind::Enum,
+              .labels = { SharedName { std::string(1000, 'a') }, SharedName { std::string { "b" } } } });
+        return side.of(ValueKind::Stream, { side.of(ValueKind::Tuple, { tag, tag }) });
+    };
+    auto budget = LiveBytesBudget { uint64_t { 1 } << 20U };
+    auto table = ElementTypeTable { budget };
+    auto first = Side {};
+    auto unmetered = CountingMeter {};
+    // A meter is whoever pays for the work, owned as one.
+    auto const owned = std::unique_ptr<isoline::component::runtime::IIdentificationMeter> {
+        std::make_unique<CountingMeter>(uint64_t { 0 })
+    };
+    CHECK_FALSE(owned->charge(1).has_value());
+    auto const held = build(first);
+    REQUIRE(table.identify(first.arena, held, first.bindings, unmetered).has_value());
+    auto const needed = [&] {
+        auto side = Side {};
+        auto meter = CountingMeter {};
+        REQUIRE(table.identify(side.arena, build(side), side.bindings, meter).has_value());
+        return meter.steps();
+    }();
+    CHECK(needed > unmetered.steps());
+    for (auto const allowed: std::views::iota(uint64_t { 0 }, needed))
+    {
+        auto side = Side {};
+        auto meter = CountingMeter { allowed };
+        auto const done = table.identify(side.arena, build(side), side.bindings, meter);
+        REQUIRE_FALSE(done.has_value());
+        CHECK(std::get<ComponentLimit>(done.error().detail) == ComponentLimit::InstantiationSteps);
     }
 }
 

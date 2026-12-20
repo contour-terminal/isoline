@@ -50,7 +50,8 @@ FiberStack::FiberStack(FiberStack&& other) noexcept:
     _reservation { std::exchange(other._reservation, {}) },
     _usableBytes { std::exchange(other._usableBytes, 0) },
     _shadowStack { std::exchange(other._shadowStack, std::nullopt) },
-    _placement { other._placement }
+    _placement { other._placement },
+    _shadowStackToken { std::exchange(other._shadowStackToken, ShadowStackToken::Fresh) }
 {
 }
 
@@ -65,6 +66,7 @@ FiberStack& FiberStack::operator=(FiberStack&& other) noexcept
         _usableBytes = std::exchange(other._usableBytes, 0);
         _shadowStack = std::exchange(other._shadowStack, std::nullopt);
         _placement = other._placement;
+        _shadowStackToken = std::exchange(other._shadowStackToken, ShadowStackToken::Fresh);
     }
     return *this;
 }
@@ -115,16 +117,26 @@ bool FiberStack::fits(FiberStackConfig config) const noexcept
     return (config.usableBytes + page - 1) / page * page == _usableBytes;
 }
 
+void FiberStack::markShadowStackEntered() noexcept
+{
+    if (_shadowStack)
+        _shadowStackToken = ShadowStackToken::Spent;
+}
+
 std::expected<void, FiberError> FiberStack::renewShadowStack() noexcept
 {
-    if (!_shadowStack)
+    if (!_shadowStack && _shadowStackToken == ShadowStackToken::Fresh)
         return {};
-    auto const bytes = _shadowStack->bytes;
-    _shadowStacks->unmap(*std::exchange(_shadowStack, std::nullopt));
+    // Without one, an earlier renewal was refused: the usable size is what its allocator maps (D5).
+    auto const bytes = _shadowStack ? _shadowStack->bytes : _usableBytes;
+    if (_shadowStack)
+        _shadowStacks->unmap(*std::exchange(_shadowStack, std::nullopt));
+    _shadowStackToken = ShadowStackToken::Spent;
     auto fresh = _shadowStacks->map(bytes);
     if (!fresh)
         return std::unexpected { FiberError::ShadowStackUnavailable };
     _shadowStack = *fresh;
+    _shadowStackToken = ShadowStackToken::Fresh;
     return {};
 }
 

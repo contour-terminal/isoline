@@ -309,7 +309,7 @@ struct ComponentStore::Instantiation
     {
         auto const& validated = *frame.component.code->validated;
         if (!validated.typeId)
-            return {};
+            return {}; // uncovered(root-type-cap)
         auto const& arena = validated.types;
         auto pending = std::vector<std::pair<std::span<types::NamedExtern const>, InstanceRef>> {
             { arena[*validated.typeId].exports, instance }
@@ -324,7 +324,7 @@ struct ComponentStore::Instantiation
                 auto const* const value =
                     valueNamed(named, static_cast<std::size_t>(position), entry.name.str());
                 if (value == nullptr)
-                    continue;
+                    continue; // uncovered(validated-slot)
                 if (auto const* function = std::get_if<types::FunctionTypeId>(&entry.type))
                 {
                     auto const* const callee = std::get_if<ComponentFunction>(value);
@@ -508,8 +508,8 @@ struct ComponentStore::Instantiation
                     resolved.pointer = type->limits.addressType == isoline::binary::AddressType::I64
                                            ? canonical::PointerType::I64
                                            : canonical::PointerType::I32;
-                    break;
                 }
+                break;
                 case binary::CanonOptionKind::Realloc:
                     resolved.realloc =
                         std::get<isoline::api::Function>(slot(frame, binary::Sort::CoreFunc, option.index));
@@ -1295,7 +1295,7 @@ std::expected<uint32_t, InstantiationFailure> ComponentStore::run(ComponentCode 
         if (top.next == plan.steps.size())
         {
             if (auto finished = instantiation.finish(); !finished)
-                return std::unexpected { std::move(finished.error()) }; // uncovered(validated-slot)
+                return std::unexpected { std::move(finished.error()) };
             continue;
         }
         if (auto charged = instantiation.charge(1); !charged)

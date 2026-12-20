@@ -1183,9 +1183,26 @@ python3 -I scripts/benchmark.py instructions --cells p20a-gc
 python3 -I scripts/benchmark.py run --cells p20a-gc
 ```
 
-> **Placeholder, filled by the P20a gate:** the `p20a-gc` table (each kernel's instructions on
-> `isoline-interpreter-tailcall`, `wamr-gc`, `wasmtime-gc` and `wasmtime-gc-null`) and the non-GC baseline's
-> verdict, from the reference machine.
+**The P20a gate, on the reference machine** (callgrind, `benchmark.py gate --cells p20a-gc` at `7265bd0a`, each
+tree built by `benchmark.py build --builds clang`): every kernel strictly below `wamr-gc`, the gate's exit 0.
+
+| kernel | `isoline-interpreter-tailcall` / `wamr-gc` |
+|---|---|
+| `gc-array-copy` | 0.899 |
+| `gc-struct-fields` | 0.857 |
+| `gc-vtable-dispatch` | 0.776 |
+| `gc-i31` | 0.772 |
+| `gc-binary-trees` | 0.716 |
+| `gc-casts` | 0.632 |
+| `gc-linked-list` | 0.627 |
+| `gc-packed-strings` | 0.512 |
+| `gc-array-sum` | 0.487 |
+| `gc-large-retained-heap` | 0.370 |
+
+The non-GC baseline at the same head, against its master base `ff160412` (130 rows): the threaded interpreter
+4.1–8.8 % below master (x86-64's threaded jumps take one add, 464f6a87), the switch interpreter −2.4 % to
++0.6 %, every other row within 0.5 %. `host-to-guest-call`, the generic `Store::call()`, is at or below master on every
+engine (f1771514: a store without GC object types skips the handle path).
 
 **The compiled GC rows (P20b).** `isoline-compiled` runs the ten kernels since P20b added GC to
 `COMPILED_FEATURES` (so do the guard-page rows, `isoline-compiled-guard-parity` and `-capped`, as information).
@@ -1259,5 +1276,13 @@ ISOLINE_COLLECTION_LATENCY_LIVE_MIB=512 ISOLINE_COLLECTION_LATENCY_INTERRUPTS=10
     out/clang-release/benchmarks/isoline_benchmark_test "CollectionLatency.interruptP99"
 ```
 
-> **Placeholder, filled by the P20a gate:** the reference machine's p50, p99 and slowest at 512 MiB live with
-> `maxGcHeapBytes` 2 GiB, 10,000 interrupts per interpreter.
+**Measured on the reference machine** (AMD Ryzen 9 9950X3D, Linux, Release, alone on core 7, `7bc458f4`;
+`ISOLINE_COLLECTION_LATENCY_LIVE_MIB=512`, `ISOLINE_COLLECTION_LATENCY_INTERRUPTS=1000`: the P20a gate ruled
+1,000 samples rather than 10,000, since an interrupt is sticky and each sample builds a fresh 512 MiB store):
+
+| engine | live | a full collection | interrupts (outside a collection) | p50 | p99 | slowest |
+|---|---:|---:|---:|---:|---:|---:|
+| reference interpreter | 511 MiB | 239.4 ms | 1,000 (233) | 96.0 µs | **4.22 ms** | 5.22 ms |
+| fast interpreter | 511 MiB | 260.6 ms | 1,000 (311) | 95.4 µs | **4.10 ms** | 4.94 ms |
+
+Both are under half the 10 ms bar, while a full collection of the heap takes about 250 ms.

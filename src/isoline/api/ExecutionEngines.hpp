@@ -86,6 +86,18 @@ struct EngineRow
 /// @return Its row, or null for a value that is no enumerator.
 [[nodiscard]] EngineRow const* rowOf(runtime::ExecutionEngine engine) noexcept;
 
+/// Whether a store of @p row's engine may hold GC objects: whether the engine runs garbage collection (its
+/// unrunnable proposals do not hold it), whose code then roots every object its frames hold. A store of an
+/// engine that does not defines no struct or array type (InvalidTypeReason::ObjectsUnrooted: the compiled
+/// engine's before P20b, whose frames rooted exnref alone; none since), and with no type no object can exist:
+/// a GC module is refused at its load, and another store's object by its handle's store tag.
+/// @param row An engine's row.
+/// @return Whether it may.
+[[nodiscard]] constexpr bool runsObjects(EngineRow const& row) noexcept
+{
+    return !row.unrunnable.has(Feature::GarbageCollection);
+}
+
 /// The row named @p name.
 /// @param name A name, as EngineRow::name spells it.
 /// @return Its row, or null when no engine has that name.

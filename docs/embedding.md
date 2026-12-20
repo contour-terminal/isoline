@@ -429,7 +429,8 @@ define is refused, with nothing added, as `InvalidType`: `ConcreteTypeIndex` whe
 type index (only a module's own types may), `BottomHeap` when it names the bot heap (the validator's
 own type, which no module may declare), `GarbageCollectionHeap`, the C API's alone, whose type constructors
 refuse a heap of GC's any hierarchy (any, eq, i31, struct, array, none) until P17b while the C++ api defines such
-entities (*Garbage collection*), `PageSize` for a memory whose page size custom-page-sizes
+entities (*Garbage collection*), `ObjectsUnrooted` for a struct or an array type in a store whose engine runs no
+garbage collection (no engine since P20b: the compiled one's frames root no object before it), `PageSize` for a memory whose page size custom-page-sizes
 does not admit (1 byte and 64 KiB are the two it does). Each define adds its entity in one step that
 leaves the store unchanged when the host runs out of memory, which is then `HostMemoryExhausted`; a
 memory's bytes and a table's elements are allocated before that step, and their exhaustion is
@@ -2025,8 +2026,11 @@ collection's cost falls on that access, not on the interrupt. `CollectionLatency
 (`benchmarks/CollectionLatency_test.cpp`) measures the time from `interrupt()` to the call's return inside a
 collection over a large live heap, on both interpreters; the bar is p99 ≤ 10 ms (spec §7).
 
-> **Placeholder, filled by the P20a gate:** the p99 over 10,000 interrupts at 512 MiB live with `maxGcHeapBytes`
-> 2 GiB, both interpreters, Release, and the reference machine it was measured on.
+**Measured on the reference machine** (AMD Ryzen 9 9950X3D, Linux, Release, alone on one core): with 512 MiB
+live and `maxGcHeapBytes` 2 GiB, a full collection takes about 250 ms, and the p99 from `interrupt()` to the
+call's return is **4.2 ms** on the reference interpreter and **4.1 ms** on the fast one, under half the 10 ms bar
+(1,000 interrupts per interpreter at `7bc458f4`; the P20a gate ruled 1,000 rather than 10,000 samples, since
+each sample needs a fresh 512 MiB store).
 
 **Nulls** are stored as their hierarchy's bottom: a null of the any hierarchy, a struct's or an array's included,
 reads back with heap `None` (*Globals, tables, memories and exports*).

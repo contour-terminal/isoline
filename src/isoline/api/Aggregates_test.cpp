@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/generators/catch_generators_range.hpp>
 
 #include <cstdint>
 #include <expected>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -19,6 +23,7 @@
 #include <isoline/api/Store.hpp>
 #include <isoline/api/TypedCall.hpp>
 #include <isoline/api/Types.hpp>
+#include <isoline/api/testing/EngineRows.hpp>
 #include <isoline/api/testing/RuntimeAccess.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
@@ -26,6 +31,7 @@
 #include <isoline/garbagecollection/Collector.hpp>
 #include <isoline/garbagecollection/testing/StressCollector.hpp>
 #include <isoline/runtime/Interrupt.hpp>
+#include <isoline/text/TopLevel.hpp>
 
 // The host's side of garbage collection (P20 Task 13, D9): handles, the struct and array accessors, and the
 // host calls that hand objects across. Every ApiAggregates case runs twice: under the copying collector, and
@@ -414,6 +420,42 @@ void hostCallsCrossAsHandles(CollectorFactory collector)
     CHECK(refusalOf(store.structGet(*seen, 0)) == RefError::Released);
 }
 
+void genericCallRootsArgumentsAndResults(CollectorFactory collector)
+{
+    // A store with struct types takes Store::call()'s handle path (a store without one skips it, holding no
+    // object): its argument, a handle, enters resolved, and survives the struct.new that follows reading it,
+    // where the stress collector moves every object; both results, the argument and the new box, reach the
+    // host as handles in its scope, so they survive the host's own collection after the call.
+    auto fixture = GcFixture { collector };
+    auto& store = *fixture.store;
+    auto const scope = RootScope { store };
+    auto builder = ModuleBuilder {};
+    builder
+        .typeEntry({ 0x5F, 0x01, 0x7F, 0x01 }) // type 0: $box
+        .type(
+            FuncType { .params = { nullableRef(AbstractHeap::Struct) },
+                       .results = { nullableRef(AbstractHeap::Struct), nullableRef(AbstractHeap::Struct) } })
+        .function(1,
+                  {},
+                  code({ localGet(0),
+                         localGet(0),
+                         gc(0x16, { 0x00 }),       // ref.cast (ref $box)
+                         gc(0x02, { 0x00, 0x00 }), // struct.get $box 0
+                         isoline::binary::testing::i32Const(1),
+                         { 0x6A },              // i32.add
+                         gc(0x00, { 0x00 }) })) // struct.new $box
+        .exportFunction("next", 0);
+    auto const instance = fixture.instantiate(builder);
+    REQUIRE(isoline::api::testing::runtimeOf(store).hasObjectTypes());
+    auto const box = fixture.newBox(40);
+    auto results = std::vector<Value>(2);
+    REQUIRE(store.call(instance.function("next").value(), std::vector<Value> { box }, results).has_value());
+    REQUIRE(store.collect().has_value());
+    CHECK(fixture.markOf(std::get<Ref>(results[0])) == 40);
+    CHECK(fixture.markOf(std::get<Ref>(results[1])) == 41);
+    CHECK(fixture.markOf(box) == 40);
+}
+
 } // namespace
 
 TEST_CASE("ApiAggregates.structGetSetRoundTrip")
@@ -484,6 +526,16 @@ TEST_CASE("ApiAggregates.hostCallsCrossAsHandles")
 TEST_CASE("ApiAggregates.stress.hostCallsCrossAsHandles")
 {
     hostCallsCrossAsHandles(stress);
+}
+
+TEST_CASE("ApiAggregates.genericCallRootsArgumentsAndResults")
+{
+    genericCallRootsArgumentsAndResults(copying);
+}
+
+TEST_CASE("ApiAggregates.stress.genericCallRootsArgumentsAndResults")
+{
+    genericCallRootsArgumentsAndResults(stress);
 }
 
 TEST_CASE("ApiAggregates.definedTypeIsTheGuests")
@@ -649,10 +701,13 @@ TEST_CASE("Store.hostAccessCompletesPausedCollection")
         REQUIRE_FALSE(store.collect().has_value());
     }
     REQUIRE(runtime.isCollectionPaused());
+    // A paused walk resumes by count, so only the latest registration may end until it completes.
+    CHECK(runtime.rootSources().unregistering() == isoline::garbagecollection::Unregistering::TailOnly);
     auto const before = runtime.completedCollections();
     CHECK(fixture.markOf(owned.ref()) == 12);
     CHECK_FALSE(runtime.isCollectionPaused());
     CHECK(runtime.completedCollections() == before + 1);
+    CHECK(runtime.rootSources().unregistering() == isoline::garbagecollection::Unregistering::Any);
 }
 
 TEST_CASE("Store.hostReturnCompletesPausedCollection")
@@ -831,6 +886,92 @@ TEST_CASE("ApiAggregates.heapLimitRefusesAllocation")
     auto const numbers =
         store.defineArrayType(ArrayType { .element = fieldOf(isoline::binary::I32) }).value();
     CHECK(refusalOf(store.newArray(numbers, 64, I32 { 0 })) == RefError::LimitExceeded);
+}
+
+TEST_CASE("ApiAggregates.everyEngineDefinesObjectTypes")
+{
+    // Every engine runs GC since P20b gave compiled frames stack maps that root every GC reference
+    // (engines::runsObjects()): its stores define struct and array types, as the interpreters' do. Until
+    // P20b, a compiled store refused them (InvalidType{ObjectsUnrooted}), its frames rooting exnref alone.
+    auto const row = GENERATE(from_range(isoline::api::testing::engineRows()));
+    CAPTURE(row.name);
+    auto const engine =
+        Engine { isoline::api::testing::contract::configOf(isoline::api::StoreLimits {}, row) };
+    auto allocator = HeapMemoryAllocator {};
+    auto const store = Store::create(engine, allocator, isoline::api::StoreOptions {}).value();
+    CHECK(store->defineStructType(boxType()).has_value());
+    CHECK(store->defineArrayType(ArrayType { .element = fieldOf(isoline::binary::I32) }).has_value());
+}
+
+TEST_CASE("ApiAggregates.externalizedObjectStaysRootedInAGuestFrame")
+{
+    // P20a's final review: a host-made object passed as an externref (its handle viewed by extern, as
+    // extern.convert_any makes it) reaches the guest as a plain externref parameter. A collection while a
+    // frame holds it moves the object; a frame that did not root it kept a from-space offset, so that the
+    // field read after failed its precondition, and a table.set of the stale value made the next collection
+    // forward garbage. Every engine's frame roots it: after a collection the guest reads the field, stores
+    // the reference into a table, collects again, and reads the field through the table; the host then reads
+    // the object the table kept.
+    constexpr auto Text = std::string_view { R"((module
+        (type $box (struct (field (mut i32))))
+        (import "env" "collect" (func $collect))
+        (table $kept 1 externref)
+        (func (export "hold") (param externref) (result i32)
+            (call $collect)
+            (struct.get $box 0 (ref.cast (ref $box) (any.convert_extern (local.get 0))))
+            (table.set $kept (i32.const 0) (local.get 0))
+            (call $collect)
+            (struct.get $box 0
+                (ref.cast (ref $box) (any.convert_extern (table.get $kept (i32.const 0)))))
+            (i32.add))
+        (func (export "kept") (result externref) (table.get $kept (i32.const 0))))
+    )" };
+    auto const row = GENERATE(from_range(isoline::api::testing::engineRows()));
+    CAPTURE(row.name);
+    auto const engine =
+        Engine { isoline::api::testing::contract::configOf(isoline::api::StoreLimits {}, row) };
+    auto allocator = HeapMemoryAllocator {};
+    auto const store = Store::create(engine, allocator, isoline::api::StoreOptions {}).value();
+    auto const bytes = isoline::text::compileText(Text, isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    auto module = engine.load(*bytes);
+    REQUIRE(module.has_value());
+    auto collections = 0;
+    auto imports = Imports {};
+    imports.define("env",
+                   "collect",
+                   FuncType {},
+                   makeHostFunction([&](HostContext&, std::span<Value const>, std::span<Value>) noexcept {
+                       REQUIRE(store->collect().has_value());
+                       ++collections;
+                       return std::expected<void, isoline::api::Abrupt> {};
+                   }));
+    auto const instance = store->instantiate(*module, imports);
+    REQUIRE(instance.has_value());
+    auto const type = store->defineStructType(boxType());
+    REQUIRE(type.has_value());
+    // Garbage first, so that the collection moves the object the guest holds.
+    for ([[maybe_unused]] auto const garbage: std::views::iota(0, 64))
+        REQUIRE(store->newStruct(*type, std::vector<Value> { I32 { 0 } }).has_value());
+    auto object = store->newStruct(*type, std::vector<Value> { I32 { 21 } });
+    REQUIRE(object.has_value());
+    auto externalized = *object;
+    externalized.heap.kind = isoline::binary::AbstractHeapType::Extern;
+    auto const hold = instance->function("hold");
+    REQUIRE(hold.has_value());
+    auto results = std::vector<Value>(1);
+    auto const args = std::vector<Value> { externalized };
+    REQUIRE(store->call(*hold, args, results).has_value());
+    CHECK(collections == 2);
+    CHECK(std::get<I32>(results[0]).bits == 42U);
+    // The table's reference, read by the host after both collections, is the object still.
+    auto const kept = instance->function("kept");
+    REQUIRE(kept.has_value());
+    REQUIRE(store->call(*kept, {}, results).has_value());
+    auto internalized = std::get<Ref>(results[0]);
+    REQUIRE(internalized.kind == RefKind::Struct);
+    internalized.heap.kind = isoline::binary::AbstractHeapType::Any;
+    CHECK(std::get<I32>(store->structGet(internalized, 0).value()).bits == 21U);
 }
 
 TEST_CASE("ApiAggregates.hostRootLimitRefusesReads")

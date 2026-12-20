@@ -32,9 +32,7 @@ std::expected<ShadowStackRegion, FiberError> SystemShadowStackAllocator::map(uin
 {
     auto const address =
         syscall(MapShadowStackCall, 0UL, static_cast<unsigned long>(bytes), ShadowStackSetToken);
-    if (address == -1)
-        return std::unexpected { FiberError::ShadowStackUnavailable };
-    return ShadowStackRegion { .base = static_cast<std::uintptr_t>(address), .bytes = bytes };
+    return detail::shadowStackOfCall(address, bytes);
 }
 
 void SystemShadowStackAllocator::unmap(ShadowStackRegion region) noexcept

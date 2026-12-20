@@ -188,6 +188,32 @@ TEST_CASE("Heap.gapHoldsNoObject")
     heap.finishCollection();
 }
 
+TEST_CASE("Heap.growsToExactlyItsHalfLimit")
+{
+    // A growth whose need is exactly half of maxBytes is granted, and the half is then at its limit.
+    auto memory = RecordingHeapMemory {};
+    auto heap = Heap { memory, 256 * KiB };
+    REQUIRE(heap.grow(8).has_value());
+    std::ignore = bumpObjects(heap, 1);
+    REQUIRE(heap.grow(heap.halfLimit() - heap.usedBytes()).has_value());
+    CHECK(heap.bound() == heap.halfLimit());
+    CHECK(heap.usedBytes() == 16);
+}
+
+TEST_CASE("Heap.gapMayFillToSpace")
+{
+    // A gap as large as to-space leaves it no room for an object.
+    auto memory = HostHeapMemory {};
+    auto heap = Heap { memory, 4 * MinimumHalfBytes };
+    REQUIRE(heap.grow(8).has_value());
+    REQUIRE(heap.beginCollection(heap.bound()).has_value());
+    heap.leaveGap(heap.bound());
+    CHECK(heap.gapBytes() == heap.bound());
+    CHECK(heap.usedBytes() == 0);
+    CHECK_FALSE(heap.tryBump(16).has_value());
+    heap.finishCollection();
+}
+
 TEST_CASE("Heap.refusesPastMaxBytes")
 {
     auto memory = RecordingHeapMemory {};
@@ -354,6 +380,37 @@ TEST_CASE("Heap.emptyCollectionReservesNothing")
     CHECK(memory.reservations() == 1);
     CHECK(memory.releases() == memory.reservations());
     CHECK(memory.held() == 0);
+}
+
+TEST_CASE("Heap.windowFollowsTheActiveHalf")
+{
+    // The window an engine reads objects through is kept, not computed per read: it is the active half's
+    // base, start and bound after every change of either (a growth, a collection's flip), and a refused
+    // growth or collection leaves it as it was.
+    auto memory = RecordingHeapMemory { 3 * MinimumHalfBytes };
+    auto heap = Heap { memory, 8 * MinimumHalfBytes };
+    auto const isActive = [&] {
+        auto const window = heap.window();
+        return window.base == heap.base() && window.start == heap.activeHalfStart()
+               && window.bound == heap.bound();
+    };
+    CHECK(isActive());
+    CHECK(heap.window().bound == 0);
+    REQUIRE(heap.grow(8).has_value());
+    CHECK(isActive());
+    REQUIRE(heap.grow(2 * MinimumHalfBytes).has_value());
+    CHECK(isActive());
+    auto const before = heap.window();
+    CHECK_FALSE(heap.grow(4 * MinimumHalfBytes).has_value());
+    CHECK(heap.window().base == before.base);
+    CHECK(isActive());
+    REQUIRE(heap.beginCollection(MinimumHalfBytes).has_value());
+    CHECK(heap.activeHalf() == HeapHalf::B);
+    CHECK(isActive());
+    heap.finishCollection();
+    CHECK(isActive());
+    CHECK_FALSE(heap.beginCollection(3 * MinimumHalfBytes).has_value());
+    CHECK(isActive());
 }
 
 TEST_CASE("HeapMemory.hostRefusesWhatItCannotAddress")
