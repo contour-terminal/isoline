@@ -290,3 +290,29 @@ TEST_CASE("Arm64Gc.displayIndexReloadedAfterCall")
             return memory != nullptr && memory->base == *viewRegister && memory->displacement == displays;
         }));
 }
+
+TEST_CASE("Arm64Gc.objectCheckedOncePerBlock")
+{
+    // Two array.get and an array.len of one array in one block check its header against the heap's bound
+    // and load its length once: its offset is formed once (one lsr of its Ref word, ubfm), each index still
+    // checked against the length (subs) and each element's end against the bound (D12). Two struct.get of
+    // one struct form its offset and pointer once, the further field's reach checked once more.
+    constexpr auto Wat = std::string_view { R"((module
+      (type $a (array (mut i32)))
+      (type $s (struct (field i32) (field i64)))
+      (func (param (ref $a) i32 i32) (result i32)
+        (i32.add (i32.add (array.get $a (local.get 0) (local.get 1)) (array.get $a (local.get 0) (local.get 2)))
+                 (array.len (local.get 0))))
+      (func (param (ref $s)) (result i64)
+        (i64.add (i64.extend_i32_u (struct.get $s 0 (local.get 0))) (struct.get $s 1 (local.get 0)))))
+    )" };
+    auto const bytes = bytesOf(Wat);
+    auto const array = namesOf(*selectOf(bytes, gcSelection(0))->function);
+    INFO(joined(array));
+    CHECK(std::ranges::count(array, std::string_view { "UbfmX" }) == 1);
+    CHECK(std::ranges::count(array, std::string_view { "SubsW" }) == 2);
+    auto const structure = namesOf(*selectOf(bytes, gcSelection(1))->function);
+    INFO(joined(structure));
+    CHECK(std::ranges::count(structure, std::string_view { "UbfmX" }) == 1);
+    CHECK(std::ranges::count(structure, std::string_view { "AddExtendedX" }) == 1);
+}

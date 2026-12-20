@@ -211,9 +211,30 @@ VirtualRegister checkedObjectOffset(Writer const& writer,
                                     VirtualRegister reference,
                                     uint64_t reach)
 {
+    return checkObject(writer, heap, reference, reach).offset;
+}
+
+CheckedObject checkObject(Writer const& writer,
+                          HeapRegisters const& heap,
+                          VirtualRegister reference,
+                          uint64_t reach)
+{
     auto const offset = objectOffsetOf(writer, reference);
-    checkEnd(writer, heap, addConstant(writer, halfRelative(writer, heap, offset), reach));
-    return offset;
+    auto const relative = halfRelative(writer, heap, offset);
+    checkEnd(writer, heap, addConstant(writer, relative, reach));
+    return CheckedObject { .offset = offset,
+                           .relative = relative,
+                           .reach = reach,
+                           .pointer = std::nullopt,
+                           .length = std::nullopt };
+}
+
+void extendObjectReach(Writer const& writer, HeapRegisters const& heap, CheckedObject& object, uint64_t reach)
+{
+    if (reach <= object.reach)
+        return;
+    checkEnd(writer, heap, addConstant(writer, object.relative, reach));
+    object.reach = reach;
 }
 
 VirtualRegister objectPointer(Writer const& writer, VirtualRegister base, VirtualRegister offset)
@@ -237,15 +258,19 @@ FieldOperand fieldOperand(Writer const& writer, VirtualRegister pointer, uint64_
                           .form = AccessForm::Unscaled };
 }
 
-VirtualRegister arrayLength(Writer const& writer, HeapRegisters const& heap, VirtualRegister array)
+VirtualRegister checkedArrayLength(Writer const& writer, HeapRegisters const& heap, CheckedObject& array)
 {
-    auto const offset = checkedObjectOffset(writer, heap, array, garbagecollection::ArrayHeaderBytes);
-    auto const length = writer.create(RegisterClass::General);
-    writer.emit(
-        Mnemonic::LdrW,
-        { writer.def(length),
-          writer.at(objectPointer(writer, heap.base, offset), garbagecollection::ArrayLengthOffset) });
-    return length;
+    extendObjectReach(writer, heap, array, garbagecollection::ArrayHeaderBytes);
+    if (!array.length)
+    {
+        if (!array.pointer)
+            array.pointer = objectPointer(writer, heap.base, array.offset);
+        auto const length = writer.create(RegisterClass::General);
+        writer.emit(Mnemonic::LdrW,
+                    { writer.def(length), writer.at(*array.pointer, garbagecollection::ArrayLengthOffset) });
+        array.length = length;
+    }
+    return *array.length;
 }
 
 VirtualRegister checkArrayIndex(Writer const& writer, ArrayIndexCheck const& check)
@@ -253,14 +278,10 @@ VirtualRegister checkArrayIndex(Writer const& writer, ArrayIndexCheck const& che
     Require(std::has_single_bit(check.elementBytes) && check.elementBytes <= 16);
     auto const& heap = check.heap;
     auto const shift = std::countr_zero(check.elementBytes);
-    auto const offset = objectOffsetOf(writer, check.array);
-    auto const relative = halfRelative(writer, heap, offset);
-    checkEnd(writer, heap, addConstant(writer, relative, garbagecollection::ArrayHeaderBytes));
-    auto const length = writer.create(RegisterClass::General);
-    writer.emit(
-        Mnemonic::LdrW,
-        { writer.def(length),
-          writer.at(objectPointer(writer, heap.base, offset), garbagecollection::ArrayLengthOffset) });
+    auto const& array = *check.array;
+    Require(array.length.has_value() && array.reach >= garbagecollection::ArrayHeaderBytes);
+    auto const relative = array.relative;
+    auto const length = *array.length;
     // The index's low 32 bits against the length: an I32's register may hold anything above them.
     writer.emit(Mnemonic::SubsW,
                 { zeroRegister(machine::OperandRole::Def), writer.use(check.index), writer.use(length) });

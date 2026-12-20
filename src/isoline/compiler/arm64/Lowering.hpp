@@ -1393,6 +1393,42 @@ struct HeapRegisters
                                                            machine::VirtualRegister reference,
                                                            uint64_t reach);
 
+/// An object's offset checked against the heap's bound (D12), as checkObject() left it: what a later access
+/// of the same object under the same heapBase reuses rather than checking again (P20b).
+struct CheckedObject
+{
+    machine::VirtualRegister offset {};   ///< The object's offset, zero-extended (objectOffsetOf()).
+    machine::VirtualRegister relative {}; ///< The offset less the active half's start, zero-extended.
+    uint64_t reach = 0;                   ///< The bytes past the object's start checked so far.
+    /// The object's first byte off heapBase (objectPointer()), once a struct access formed it.
+    std::optional<machine::VirtualRegister> pointer;
+    /// An array's length, once an access loaded it (checkedArrayLength()): an array's length never changes.
+    std::optional<machine::VirtualRegister> length;
+};
+
+/// The heap offset of the object @p reference names, checked as checkedObjectOffset() checks it, with the
+/// registers a later access reuses.
+/// @param writer Where the instructions go.
+/// @param heap The heap's registers.
+/// @param reference The Ref's word.
+/// @param reach The bytes past the object's start the access reaches: a field's offset and size.
+/// @return The offset, its half-relative form and the reach checked.
+[[nodiscard]] CheckedObject checkObject(Writer const& writer,
+                                        HeapRegisters const& heap,
+                                        machine::VirtualRegister reference,
+                                        uint64_t reach);
+
+/// Checks @p object, checked before for its reach, for @p reach as well, where that reaches further: a
+/// trap (HeapCorrupted) unless its half-relative offset + @p reach <= bound.
+/// @param writer Where the instructions go.
+/// @param heap The heap's registers, those @p object was checked against.
+/// @param object The object, its reach raised to @p reach where that is further.
+/// @param reach The bytes past the object's start the access reaches.
+void extendObjectReach(Writer const& writer,
+                       HeapRegisters const& heap,
+                       CheckedObject& object,
+                       uint64_t reach);
+
 /// @p base + uxtw(@p offset): `add x, base, w, uxtw`, an object's first byte off heapBase (or an element's
 /// off checkArrayIndex's address).
 /// @param writer Where the instructions go.
@@ -1422,20 +1458,21 @@ struct FieldOperand
                                         uint64_t displacement,
                                         uint8_t size);
 
-/// An array's length (arrayLength): its header checked against the heap's bound, then its u32 length.
+/// An array's length (arrayLength): its header checked against the heap's bound (extendObjectReach() of
+/// @p array to the header), then its u32 length, loaded once per checked array (CheckedObject::length).
 /// @param writer Where the instructions go.
 /// @param heap The heap's registers.
-/// @param array The array's Ref word.
+/// @param array The array, as checkObject() checked it for any reach; its reach covers the header after.
 /// @return The length, an I32.
-[[nodiscard]] machine::VirtualRegister arrayLength(Writer const& writer,
-                                                   HeapRegisters const& heap,
-                                                   machine::VirtualRegister array);
+[[nodiscard]] machine::VirtualRegister checkedArrayLength(Writer const& writer,
+                                                          HeapRegisters const& heap,
+                                                          CheckedObject& array);
 
 /// checkArrayIndex's operands.
 struct ArrayIndexCheck
 {
     HeapRegisters heap {};             ///< The heap's registers.
-    machine::VirtualRegister array {}; ///< The array's Ref word.
+    CheckedObject const* array {};     ///< The array, its header checked and its length loaded.
     machine::VirtualRegister index {}; ///< The index, an I32 (its register's upper half unknown).
     uint64_t elementBytes = 0;         ///< An element's size: 1, 2, 4, 8 or 16.
     runtime::TrapCode code {};         ///< The trap of an index at or past the length.
@@ -1443,7 +1480,8 @@ struct ArrayIndexCheck
     SpeculationBarrier barrier {};     ///< Whether its clamp is followed by csdb.
 };
 
-/// checkArrayIndex: the array's header checked against the heap's bound, the index against its length
+/// checkArrayIndex: the index checked against the length of the array, whose header was checked against the
+/// heap's bound (checkedArrayLength()), the index against its length
 /// (`cmp wIndex, wLength; b.hs trap`, check.code), then under SpectreGuard::Enabled `csel wIndex', wIndex,
 /// wzr, lo` (and csdb under SpeculationBarrier::AfterClamp), else the index zero-extended by a W move; the
 /// element's end against the heap's bound (D12); and the element's address formed from that index.

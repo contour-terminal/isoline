@@ -317,7 +317,7 @@ compiler/arm64/LoweringFrame.cpp | transferSaves | 1 | calls a function that may
 compiler/arm64/LoweringAggregates.cpp | compareWord | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringAggregates.cpp | flagOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringAggregates.cpp | fieldOperand | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/LoweringAggregates.cpp | checkArrayIndex | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/LoweringAggregates.cpp | checkArrayIndex | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringAggregates.cpp | reserve | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringAggregates.cpp | referencesEqual | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringAggregates.cpp | convertView | 1 | allocates (std::bad_alloc reaches the P17 boundary)

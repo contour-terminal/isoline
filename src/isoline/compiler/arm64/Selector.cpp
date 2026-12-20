@@ -15,6 +15,7 @@
 #include <map>
 #include <memory_resource>
 #include <optional>
+#include <tuple>
 #include <ranges>
 #include <span>
 #include <utility>
@@ -1451,6 +1452,7 @@ namespace
                 auto const id = BlockId { block };
                 _writer.moveTo(blockOf(id));
                 _writer.trapsStore(std::nullopt); // what a TrapCountdown names ends with its block
+                _checkedAccesses.clear();
                 auto parameters = std::pmr::vector<VirtualRegister> { &_memory };
                 for (auto const parameter: _function.operands(_function.block(id).parameters))
                     parameters.push_back(registerOf(parameter));
@@ -3149,6 +3151,17 @@ namespace
         void emitFieldAccess(EmitterKind kind, uint32_t index);
         void emitStubbedAggregate(RuntimeStub stub, uint64_t opcode, uint64_t a, uint64_t b, uint32_t index);
         [[nodiscard]] HeapRegisters const& heapOf(ValueId base);
+        /// The object @p object as this block checked it under the heapBase @p base, for @p reach bytes at
+        /// least: found, its reach extended where needed, or checked here (D12).
+        [[nodiscard]] CheckedObject& checkedObject(ValueId base, ValueId object, uint64_t reach);
+        /// The array @p array checked under the heapBase @p base, its length loaded: once per array and
+        /// heapBase in a block (checkedObject()).
+        [[nodiscard]] CheckedObject& checkedArray(ValueId base, ValueId array);
+        /// The offset of the array @p array whose element an access reaches through a checkArrayIndex under
+        /// the heapBase @p base: the one this block checked it with, else computed afresh from @p reference.
+        [[nodiscard]] VirtualRegister elementObjectOffset(ValueId base,
+                                                          ValueId array,
+                                                          VirtualRegister reference);
 
         /// The address of the vector access at @p index, of @p bytes, as a base register alone, which ld1r,
         /// ld1 and st1 of a lane take (and every vector access, for uniformity of a guard-page address):
@@ -3740,6 +3753,19 @@ namespace
         /// Per IR value, the GC heap's registers its heapBase loaded (P20b): what the accesses of that base
         /// check their objects against. A heapBase's value dominates its uses, so its registers do too.
         std::pmr::vector<std::optional<HeapRegisters>> _heaps { &_memory };
+        /// One object an access of this block checked against a heapBase's bound (D12).
+        struct CheckedAccess
+        {
+            ValueId base;          ///< The heapBase the object was checked under.
+            ValueId object;        ///< The object's Ref.
+            CheckedObject checked; ///< Its offset, pointer and length, and the reach checked so far.
+        };
+        /// The objects this block's accesses checked, so that a later access of one under the same heapBase
+        /// reuses its offset and checks only a further reach (P20b). A heapBase lives within one stretch
+        /// between safepoints (Translation::heapBase()), so an object a safepoint may have moved is never
+        /// found under it; the list is emptied at every block's start all the same, so that every reuse is
+        /// dominated by its check.
+        std::pmr::vector<CheckedAccess> _checkedAccesses { &_memory };
         uint32_t _entryInstruction = 0; ///< Pseudo::Entry, in the entry block.
         /// Whether the frame's counts are charged or only checked (intermediate::frameAccountingOf()).
         intermediate::FrameAccounting _frameAccounting;
@@ -4425,6 +4451,41 @@ namespace
                 // uncovered-end(unlowered-refused-before-emission)
         }
     }
+    CheckedObject& FunctionSelection::checkedObject(ValueId base, ValueId object, uint64_t reach)
+    {
+        auto const& heap = heapOf(base);
+        auto const found = std::ranges::find_if(_checkedAccesses, [&](CheckedAccess const& access) {
+            return access.base == base && access.object == object;
+        });
+        if (found == _checkedAccesses.end())
+        {
+            _checkedAccesses.push_back(
+                CheckedAccess { .base = base,
+                                .object = object,
+                                .checked = checkObject(_writer, heap, registerOf(object), reach) });
+            return _checkedAccesses.back().checked;
+        }
+        extendObjectReach(_writer, heap, found->checked, reach);
+        return found->checked;
+    }
+
+    CheckedObject& FunctionSelection::checkedArray(ValueId base, ValueId array)
+    {
+        auto& checked = checkedObject(base, array, garbagecollection::ArrayHeaderBytes);
+        std::ignore = checkedArrayLength(_writer, heapOf(base), checked);
+        return checked;
+    }
+
+    VirtualRegister FunctionSelection::elementObjectOffset(ValueId base,
+                                                           ValueId array,
+                                                           VirtualRegister reference)
+    {
+        auto const found = std::ranges::find_if(_checkedAccesses, [&](CheckedAccess const& access) {
+            return access.base == base && access.object == array;
+        });
+        return found == _checkedAccesses.end() ? objectOffsetOf(_writer, reference) : found->checked.offset;
+    }
+
     HeapRegisters const& FunctionSelection::heapOf(ValueId base)
     {
         auto const position = static_cast<std::size_t>(std::to_underlying(base));
@@ -4495,12 +4556,24 @@ namespace
         auto const size = static_cast<uint8_t>(immediates[1]);
         auto const definition = definitionOf(address);
         Require(definition.has_value());
-        auto const isElement = _function.instruction(*definition).operation == Operation::CheckArrayIndex;
-        auto const offset = isElement
-                                ? objectOffsetOf(_writer, object)
-                                : checkedObjectOffset(_writer, heapOf(address), object, fieldOffset + size);
-        auto const field =
-            fieldOperand(_writer, objectPointer(_writer, registerOf(address), offset), fieldOffset, size);
+        auto const& defining = _function.instruction(*definition);
+        auto pointer = VirtualRegister {};
+        if (defining.operation == Operation::CheckArrayIndex)
+        {
+            // An element's array was checked by its checkArrayIndex, under that check's heapBase: its offset
+            // is reused where this block holds it.
+            auto const offset =
+                elementObjectOffset(_function.operands(defining.operands)[0], operands[1], object);
+            pointer = objectPointer(_writer, registerOf(address), offset);
+        }
+        else
+        {
+            auto& checked = checkedObject(address, operands[1], fieldOffset + size);
+            if (!checked.pointer)
+                checked.pointer = objectPointer(_writer, registerOf(address), checked.offset);
+            pointer = *checked.pointer;
+        }
+        auto const field = fieldOperand(_writer, pointer, fieldOffset, size);
         if (kind == EmitterKind::StoreField)
         {
             // A Ref field is its word, stored as an I64's; a vector's 16 bytes by stur q or str q.
@@ -4546,14 +4619,14 @@ namespace
             case EmitterKind::LoadField:
             case EmitterKind::StoreField: emitFieldAccess(emitter.kind, index); return;
             case EmitterKind::ArrayLength:
-                define(index, arrayLength(_writer, heapOf(operands[0]), registerOf(operands[1])));
+                define(index, *checkedArray(operands[0], operands[1]).length);
                 return;
             case EmitterKind::CheckArrayIndex:
                 define(
                     index,
                     checkArrayIndex(_writer,
                                     ArrayIndexCheck { .heap = heapOf(operands[0]),
-                                                      .array = registerOf(operands[1]),
+                                                      .array = &checkedArray(operands[0], operands[1]),
                                                       .index = registerOf(operands[2]),
                                                       .elementBytes = immediates[0],
                                                       .code = static_cast<runtime::TrapCode>(immediates[1]),
