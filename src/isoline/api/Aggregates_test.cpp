@@ -894,10 +894,16 @@ TEST_CASE("ApiAggregates.compiledStoreRefusesObjectTypesUntilP20b")
     // exist in it; the interpreters' stores define them. P20b flips the compiled engine's row to run GC, and
     // this case with it: every engine's store then defines object types.
     auto const row = GENERATE(from_range(isoline::api::testing::engineRows()));
-    auto const engine =
-        Engine { isoline::api::testing::contract::configOf(isoline::api::StoreLimits {}, row) };
+    // A few nestings, as Store.createChecksTheNativeStack's limits that fit: Store::create() checks
+    // maxNestedInvocations nestings of an interpreter against the creating thread's stack, and the default
+    // 100 of a debug or MSVC build's (runtime::nestedInvocationBytes(), 13 KB each) outgrow the 1 MiB that
+    // Windows gives the test's main thread.
+    auto const engine = Engine { isoline::api::testing::contract::configOf(
+        isoline::api::StoreLimits { .maxNestedInvocations = 4 }, row) };
     auto allocator = HeapMemoryAllocator {};
-    auto const store = Store::create(engine, allocator, isoline::api::StoreOptions {}).value();
+    auto const created = Store::create(engine, allocator, isoline::api::StoreOptions {});
+    REQUIRE(created.has_value());
+    auto const& store = *created;
     auto const defined = store->defineStructType(boxType());
     auto const array = store->defineArrayType(ArrayType { .element = fieldOf(isoline::binary::I32) });
     if (row.engine == ExecutionEngine::Compiled)
