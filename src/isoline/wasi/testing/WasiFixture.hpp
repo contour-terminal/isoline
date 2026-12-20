@@ -118,8 +118,8 @@ class WasiFixture
                               .insecureRandom = _insecureRandom,
                               .wallClock = _wallClock,
                               .standardInput = *_inputStream,
-                              .standardOutput = _output,
-                              .standardError = _error,
+                              .standardOutput = *_outputStream,
+                              .standardError = *_errorStream,
                               .terminals = _terminals,
                               .recorder = recorder };
     }
@@ -127,13 +127,19 @@ class WasiFixture
     /// Has the services read standard input from @p input, which outlives them, instead.
     void useInput(core::net::IInputStream& input) noexcept { _inputStream = &input; }
 
+    /// Has the services write standard output to @p output, which outlives them, instead.
+    void useOutput(core::net::IOutputStream& output) noexcept { _outputStream = &output; }
+
+    /// Has the services write standard error to @p error, which outlives them, instead.
+    void useError(core::net::IOutputStream& error) noexcept { _errorStream = &error; }
+
     /// Has the services report @p terminals.
     void useTerminals(TerminalPresence terminals) noexcept { _terminals = terminals; }
 
-    /// Standard output.
+    /// The in-memory standard output (what the services write to unless useOutput() replaced it).
     [[nodiscard]] MemoryOutputStream& standardOutput() noexcept { return _output; }
 
-    /// Standard error.
+    /// The in-memory standard error (what the services write to unless useError() replaced it).
     [[nodiscard]] MemoryOutputStream& standardError() noexcept { return _error; }
 
     /// Runs @p task over the file system's executors to its end.
@@ -173,6 +179,8 @@ class WasiFixture
     core::net::IInputStream* _inputStream;
     MemoryOutputStream _output {};
     MemoryOutputStream _error {};
+    core::net::IOutputStream* _outputStream = &_output;
+    core::net::IOutputStream* _errorStream = &_error;
     TerminalPresence _terminals {};
 };
 

@@ -30,8 +30,8 @@ SKIPPED = 77
 P14A_PACKAGES = ("wasi:cli/", "wasi:clocks/", "wasi:filesystem/", "wasi:random/")
 BOUND_ROW = re.compile(r'BoundFunction \{ "([^"]+)", BindingDirection::(Import|Export)')
 SUBSTITUTE_ROW = re.compile(
-    r'\{\s*\.function = "([^"]+)",\s*\.direction = BindingDirection::(Import|Export),\s*'
-    r'\.testName = "([^"]+)",\s*\.services = Services::(\w+),\s*\.reason = "([^"]*)"\s*\}')
+    r'\{\s*\.function =\s*"([^"]+)",\s*\.direction =\s*BindingDirection::(Import|Export),\s*'
+    r'\.testName =\s*"([^"]+)",\s*\.services =\s*Services::(\w+),\s*\.reason =\s*"([^"]*)"\s*\}')
 
 
 def is_layer(path):

@@ -220,17 +220,20 @@ otherwise: the filesystem group passes 14 of 14.
 #### The mechanical 100 % check (D11)
 
 Every bound function is an obligation, one per (path, direction): `Coverage.witEqualsBound` holds the generator's
-`BoundFunctions` equal to the vendored WIT's, and `scripts/wasi-coverage.py` (CTest `wasi-coverage`, label
-`wasi-suite`) requires each to be reached by the suite's run (its `--wasi-call-log`) or covered by a row of
+`BoundFunctions` equal to the vendored WIT's, and `scripts/wasi-coverage.py` (CTest `wasi-coverage`, label `wasi-suite`)
+requires each to be reached by the suite's run (its `--wasi-call-log`) or covered by a row of
 `tests/wasi/Substitutes.hpp` whose test passed in that OS's JUnit report, over native services where
-`ServiceRequirementRows` says the function touches the host. The obligations are two tables, never one count:
-WASI 0.3.2's in scope (P14a: 49 of `wasi:cli`, `wasi:clocks`, `wasi:filesystem`, `wasi:random`) and the 33
-functions of D13's 14 interfaces (12 of them have functions; `terminal-input` and `terminal-output` hold only a
-resource). At the pin (clang-asan, Linux, 2026-12-20) WASI 0.3.2 is 49 of 49 (47 reached, `exit-with-code` and
-`readlink-at` substituted) and the 0.2.9 layer 10 of 33 (5 reached, 5 substituted): the other 23, most of
-`wasi:io/streams`, the 0.2.9 monotonic clock's `now`, `resolution` and `subscribe-instant`, `get-arguments`,
-`initial-cwd`, and the 0.2.9 stdio and terminal getters, have no test that runs them over native services yet, so
-`wasi-coverage` fails on them.
+`ServiceRequirementRows` says the function touches the host. The obligations are two tables, never one count: WASI
+0.3.2's in scope (P14a: 49 of `wasi:cli`, `wasi:clocks`, `wasi:filesystem`, `wasi:random`) and the 33 functions of D13's
+14 interfaces (12 of them have functions; `terminal-input` and `terminal-output` hold only a resource). At the pin
+(clang-asan, Linux, 2026-12-20) both are whole: WASI 0.3.2 49 of 49 (47 reached, `exit-with-code` and `readlink-at`
+substituted), and the 0.2.9 layer 33 of 33, every one substituted. The pinned guests reach the layer only to report a
+panic (its message through `get-stderr`, `check-write`, `write` and `blocking-flush`, and `get-environment` for
+`RUST_BACKTRACE`), so a run in which every guest passes reaches none of it. The `Wasi029Layer.*` cases call the layer's
+own hosts: wasi:io's streams and error and the standard-stream and terminal getters over core-cpp's native streams on
+files of a temporary directory (`testing/NativeStandardStreams.hpp`; a file is a blocking handle on every OS, its reads
+and writes run on the fixture's loop, and a standard output opened for reading only gives the OS's own write failure),
+and the monotonic clock and the environment over the fixture's doubles.
 
 #### D13's exception: the WASI 0.2 interfaces wasip3 toolchains still link
 
