@@ -1207,14 +1207,41 @@ python3 -I scripts/benchmark.py instructions --compare
 `report --cells p20b-gc` writes its table between the markers below.
 
 <!-- benchmark:p20b-gc:begin -->
-| kernel | `isoline-compiled` | `wasmtime-gc` | ratio | verdict |
-|---|---|---|---|---|
-| every kernel of the gc group | to be measured | to be measured | to be measured | to be measured |
+Callgrind instruction count counted 2026-12-20 on x86_64, an iteration less none, by `scripts/benchmark.py instructions --cells p20b-gc`.
+
+**P20b GC cells (D13 compiled bar)**: each cell's ratio, plus its A/A spread where it has one, below 1.00 over each bar's row; decided by callgrind instruction count on x86_64 alone. 10 met, 0 missed, 0 unmeasured.
+
+| cell | Wasmtime GC bar: isoline-compiled over wasmtime-gc |
+|---|---|
+| gc-binary-trees | met (0.0819) |
+| gc-linked-list | met (0.1966) |
+| gc-array-sum | met (0.3691) |
+| gc-casts | met (0.6931) |
+| gc-i31 | met (0.7857) |
+| gc-array-copy | met (0.9786) |
+| gc-struct-fields | met (0.8718) |
+| gc-vtable-dispatch | met (0.3444) |
+| gc-packed-strings | met (0.8317) |
+| gc-large-retained-heap | met (0.3582) |
+
+| guest (callgrind instruction count) | isoline-compiled | wasmtime-gc |
+|---|---:|---:|
+| gc-binary-trees | 1'606'796 | 19'623'375 |
+| gc-linked-list | 1'758'591 | 8'943'148 |
+| gc-array-sum | 1'114'230 | 3'018'694 |
+| gc-casts | 3'040'122 | 4'386'281 |
+| gc-i31 | 5'177'385 | 6'589'729 |
+| gc-array-copy | 1'786'163 | 1'825'293 |
+| gc-struct-fields | 1'802'505 | 2'067'682 |
+| gc-vtable-dispatch | 3'984'648 | 11'568'343 |
+| gc-packed-strings | 2'032'082 | 2'443'295 |
+| gc-large-retained-heap | 5'504'106 | 15'364'981 |
+
 <!-- benchmark:p20b-gc:end -->
 
-> **Placeholder, filled by the P20b gate:** the `p20b-gc` table (each kernel's instructions on `isoline-compiled`,
-> `wasmtime-gc` and `wasmtime-gc-null`, the ratio and the A/A spread), the wall clock published beside it, the
-> non-GC baseline's verdict, and `CollectionLatency.interruptP99`'s `compiled` row, from the reference machine.
+> **Placeholder, filled by the P20b gate:** `wasmtime-gc-null`'s instructions beside the table above, the wall
+> clock published beside it, the non-GC baseline's verdict, and `CollectionLatency.interruptP99`'s `compiled` row,
+> from the reference machine.
 
 On the M1 Max (Release, not the reference machine), the reference interpreter's checksums equal Wasmtime's and
 `wamr-gc`'s on every kernel, at 2–19 ms per iteration; `gc-large-retained-heap`'s `run(200)` takes 1.8 s on it
