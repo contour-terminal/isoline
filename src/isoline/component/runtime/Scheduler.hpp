@@ -245,7 +245,10 @@ class Scheduler
     /// @param ready What it waits for before it starts.
     /// @return It, until it exits; or Threads past maxThreads; a refusal leaves nothing behind. A fiber
     ///         refused later (FiberStackBytes, FiberUnavailable) is the error of the resume that asked for
-    ///         it, and the thread is released.
+    ///         it, and the thread is released, its task ending unresolved. That is the tick that starts it
+    ///         (a waiting call's loop, or the embedder's tick() or runUntil()), whose entry locks the store
+    ///         down, not the caller's `canon lower`, which returned STARTING when the call was staged: a
+    ///         stackful call made under backpressure traps where it starts, not where it was made.
     /// @throws std::bad_alloc When it cannot be stored; that leaves nothing behind either.
     [[nodiscard]] std::expected<std::reference_wrapper<Thread>, canonical::Trap> createStagedThread(
         Task& task, ThreadEntry entry, ReadyPredicate ready);

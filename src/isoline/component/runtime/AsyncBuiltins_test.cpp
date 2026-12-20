@@ -1667,8 +1667,9 @@ TEST_CASE("AsyncBuiltins.joinWithSyncWaiter")
 TEST_CASE("AsyncBuiltins.cancelBeforeStartDeliversCancelledBeforeStarted")
 {
     // definitions.py's request_cancellation of an INITIAL task: its implicit thread, waiting to enter behind
-    // G's backpressure, is resumed at once, delivers the cancellation and resolves: the subtask reads
-    // CANCELLED_BEFORE_STARTED (3), synchronously or not, and its resolution is delivered (it drops).
+    // G's backpressure with no fiber (#246: staged, or parked at the callback loop's Entering stop), is
+    // resolved at once, on the canceller's stack: the subtask reads CANCELLED_BEFORE_STARTED (3),
+    // synchronously or not, and its resolution is delivered (it drops).
     isoline::fiber::testing::requireFiberBackends();
     auto const engine = GENERATE(from_range(Engines));
     auto const callee = GENERATE(std::string_view { "$g" }, std::string_view { "$s" });
@@ -1687,6 +1688,70 @@ TEST_CASE("AsyncBuiltins.cancelBeforeStartDeliversCancelledBeforeStarted")
                                           engine);
     // The lower returned STARTING (0); the cancel, 3.
     CHECK(u32Result(outcome) == 3U);
+}
+
+TEST_CASE("AsyncBuiltins.cancelStagedCallTakesItsEvent")
+{
+    // definitions.py's canon_subtask_cancel of a call waiting to enter (#246): the cancellation resolves it
+    // while the cancel runs, so the cancel, sync or async, never answers BLOCKED but takes the subtask's
+    // event itself and returns its state, CANCELLED_BEFORE_STARTED (3). No event is left for a set the
+    // subtask joins afterwards (EVENT_NONE, 0), and its resolution is delivered (it drops).
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto const callee = GENERATE(std::string_view { "$g" }, std::string_view { "$s" });
+    auto const cancel = GENERATE(std::string_view { "$cancel" }, std::string_view { "$cancel-async" });
+    CAPTURE(callee, cancel);
+    auto const outcome = callRootCallingG(std::string { R"(
+      (call $block)
+      (local.set $h (i32.shr_u (call )" } + std::string { callee }
+                                              + R"() (i32.const 4)))
+      (i32.store (i32.const 64) (i32.shl (call )"
+                                              + std::string { cancel } + R"( (local.get $h)) (i32.const 8)))
+      (local.set $s (call $set-new))
+      (call $join (local.get $h) (local.get $s))
+      (i32.store (i32.const 64) (i32.or (i32.load (i32.const 64)) (call $poll (local.get $s) (i32.const 0))))
+      (call $subtask-drop (local.get $h))
+      (i32.load (i32.const 64)))",
+                                          engine);
+    CHECK(u32Result(outcome) == 0x300U);
+}
+
+TEST_CASE("AsyncBuiltins.cancelStagedCallTwiceTraps")
+{
+    // definitions.py's canon_subtask_cancel: trap_if(subtask.resolve_delivered()). The first cancel of a call
+    // waiting to enter delivered its resolution (#246), so a second, sync or async, traps.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto const callee = GENERATE(std::string_view { "$g" }, std::string_view { "$s" });
+    auto const first = GENERATE(std::string_view { "$cancel" }, std::string_view { "$cancel-async" });
+    auto const second = GENERATE(std::string_view { "$cancel" }, std::string_view { "$cancel-async" });
+    CAPTURE(callee, first, second);
+    auto const outcome = callRootCallingG(std::string { R"(
+      (call $block)
+      (local.set $h (i32.shr_u (call )" } + std::string { callee }
+                                              + R"() (i32.const 4)))
+      (drop (call )" + std::string { first } + R"( (local.get $h)))
+      (call )" + std::string { second } + " (local.get $h))",
+                                          engine);
+    CHECK(trapCodeOf(outcome) == TrapCode::SubtaskDelivered);
+}
+
+TEST_CASE("AsyncBuiltins.stagedOnTheExclusiveLock")
+{
+    // definitions.py's enter_implicit_thread (425-439): `x`, async-typed but lifted without `async`, needs
+    // G's exclusive lock, which its first call holds while it waits forever. Each later call waits to enter,
+    // so its lower answers STARTING (0), not STARTED (1); staged with no fiber (#246), the seven of them fit
+    // in a fiber budget of two stacks, which the root and the first call fill.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto body = std::string { "(local.set $s (i32.and (call $x) (i32.const 15)))" };
+    for ([[maybe_unused]] auto const made: std::views::iota(0, 7))
+        body += "(local.set $s (i32.add (local.get $s) (i32.and (call $x) (i32.const 15))))";
+    body += "(local.get $s)";
+    auto options = threadingOptions(engine);
+    options.limits.maxFiberStackBytes = 2 * options.limits.fiberHostReserveBytes;
+    auto harness = Harness { componentOfText(rootCallingG(body)), options };
+    CHECK(u32Result(call(*harness.store, harness.instance(), "f")) == 1U);
 }
 
 TEST_CASE("AsyncBuiltins.cancelStartedCallbackDeliversTaskCancelled")

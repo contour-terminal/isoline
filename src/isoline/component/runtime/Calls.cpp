@@ -463,18 +463,27 @@ namespace
         return exitImplicitThread(task);
     }
 
+    /// Checks that a call starting to enter its instance, after it waited with no fiber (staged, or parked at
+    /// CallbackLoop's Entering stop), has no cancellation pending. requestCancellation() resolves the
+    /// cancellation of such a call at once, on its canceller's stack, and releases its thread (#246), and
+    /// nothing else marks one pending: so it is cancelled before it would enter (definitions.py's
+    /// enter_implicit_thread, 440-449) and never reaches its start with one.
+    /// @param task Its task.
+    void requireNoCancelPending(Task const& task) noexcept
+    {
+        ISOLINE_INVARIANT(!task.hasPendingCancel());
+    }
+
     /// A staged implicit thread's start (#246): an async-typed stackful callee that could not enter its
     /// instance when called waited with no fiber (Scheduler::createStagedThread()), and a tick starts it once
-    /// the instance lets it enter. A cancellation that came meanwhile is delivered first, and cancels it
-    /// before it enters (definitions.py's enter_implicit_thread, 440-449).
+    /// the instance lets it enter. A cancellation that came meanwhile resolved it already
+    /// (requireNoCancelPending()).
     [[nodiscard]] std::expected<void, CallError> runStagedThread(ComponentStore& store,
                                                                  LiftedFunction const& function,
                                                                  Thread& thread)
     {
-        auto& task = thread.task();
-        if (task.deliverPendingCancel() == CancelDelivery::NonePending)
-            return runImplicitThread(store, function, thread);
-        return task.cancel();
+        requireNoCancelPending(thread.task());
+        return runImplicitThread(store, function, thread);
     }
 
     /// Whether an async-typed call of @p function, with its task @p task, must wait to enter its instance
@@ -531,13 +540,10 @@ namespace
                     break;
                 }
                 case Stop::Entering: {
+                    // A cancellation that came while it waited resolved it already
+                    // (requireNoCancelPending()).
                     _entering.reset();
-                    if (task.deliverPendingCancel() == CancelDelivery::Delivered)
-                    {
-                        if (auto cancelled = task.cancel(); !cancelled)
-                            return std::unexpected { std::move(cancelled.error()) };
-                        return std::nullopt;
-                    }
+                    requireNoCancelPending(task);
                     packed = start(thread);
                     break;
                 }
