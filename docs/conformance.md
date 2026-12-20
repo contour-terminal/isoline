@@ -173,6 +173,13 @@ were mapped function by function against that tag.
 | wasi-testsuite sources (the runner) | [WebAssembly/wasi-testsuite](https://github.com/WebAssembly/wasi-testsuite) | (none; `main`) | `a7b7e2a67db7db64cd012701642c8bcf388be255` |
 | wasi-testsuite prebuilt guests (`tests/rust/testsuite/wasm32-wasip3/`, 55 guests) | [WebAssembly/wasi-testsuite](https://github.com/WebAssembly/wasi-testsuite) | (none; `prod/testsuite-base`) | `de056c60895ff589996da758c91200cda41feebe` |
 
+**Scope (P14a).** This build implements `wasi:cli`, `wasi:clocks`, `wasi:random` and `wasi:filesystem` at 0.3.2,
+whole but for `wasi:clocks/timezone` (`@unstable(feature = clocks-timezone)`, excluded: WIT's unstable items are
+dropped unless their feature is enabled), and the fourteen WASI 0.2.9 interfaces of D13's exception (below).
+`wasi:sockets` and `wasi:http` follow with P14b: their imports stay unsatisfied, and a component importing one is
+refused at instantiation, naming it. [wasi.md](wasi.md) has what each interface does, the grants and the permission
+model, and the error mappings.
+
 The WIT is vendored verbatim into `wit/wasi/<release>/<package>/` by `scripts/vendor-wasi-wit.py`, which reads
 GitHub's archive of the pinned commit only when its SHA-256 is the one `scripts/tools.lock` records; each release's
 `MANIFEST` lists every file's SHA-256, and the CTest `wasi-wit-vendored-copy` (label `lint`) holds the trees to them.

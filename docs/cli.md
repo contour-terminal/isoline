@@ -93,8 +93,10 @@ the lower limit rather than being refused.
 
 `isoline run app.wasm [grants] [-- arguments]` instantiates a component over the WASI 0.3.2 host (wasi:cli,
 wasi:clocks, wasi:random and wasi:filesystem; wasi:sockets and wasi:http are not in this build) and calls its
-`wasi:cli/run@0.3.2#run`. A component gets its arguments (the first is the component file's name, without
-its directory), the standard streams, the clocks and randomness, and **nothing else unless granted**:
+`wasi:cli/run@0.3.2#run` (the WASI 0.2.9 interfaces `wasm32-wasip3` toolchains still link are served too, and
+`wasi:cli/run@0.2.0` is never called: [wasi.md](wasi.md) has what is implemented and the permission model). A
+component gets its arguments (the first is the component file's name, without its directory), the standard
+streams, the clocks and randomness, and **nothing else unless granted**:
 
 | Option | Grants |
 | --- | --- |
@@ -109,15 +111,18 @@ symbolic link on either path too, and with `--read-only-dir` as with `--dir`: su
 125, naming the grant, the key directory and the reason. The key directory is created before any grant is
 checked, under `--no-cache` too. `--invoke` is refused for a component (126); so is a component without
 `wasi:cli/run` (126, "not a wasi:cli/command component") and one importing what this build does not provide
-(126, naming the import). `--prepare-only` loads the component and exits 0, running nothing.
+(126, naming the import). `--prepare-only` loads the component (decodes, validates and compiles its core modules)
+and exits 0: it parses the grants but opens none, does not instantiate (an import this build lacks is not yet
+found), and runs nothing; as components are not cached yet, it warms nothing for the next run.
 `--wasi-call-log FILE` writes every WASI function the component reached to FILE, one `<path> import|export`
 per line.
 
 The component's exit status passes through: `exit(ok)` is 0, `exit(err)` 1, `exit-with-code(n)` n, `run`
-returning `ok` 0 and `err` 1. A trap is 134, and a failure of the host (not the guest) 125 with an
-`isoline: host failure: …` line. Standard output and error are written through, never buffered by the tool, and
-a write to a closed pipe (`isoline run app.wasm | head -c1`) is the component's `pipe` error, not the tool's
-death by SIGPIPE. Components' core modules are compiled on every run: they do not go through the cache yet.
+returning `ok` 0 and `err` 1, unchanged even in the tool's band of 125 to 127 (see [Exit status](#exit-status)). A
+trap is 134 on every OS, and a failure of the host (not the guest) 125 with an `isoline: host failure: …` line.
+Standard output and error are written through, never buffered by the tool, and a write to a closed pipe
+(`isoline run app.wasm | head -c1`) is the component's `pipe` error, not the tool's death by SIGPIPE: the tool
+ignores SIGPIPE. Components' core modules are compiled on every run: they do not go through the cache yet.
 
 ## Inputs, outputs and diagnostics
 

@@ -1605,14 +1605,58 @@ destroys it last. Generated bindings (`isoline-wit-generator`) reach both throug
 (`api/Bindings.hpp`): `state<T>()`, `adopt()`, `object()` and `release()`, in the typed `Own<R>` and `Borrow<R>`
 handles.
 
-### The WASI host and its store's thread
+### The WASI host
 
-The WASI 0.3 host (`isoline::wasi`, `wasi/WasiHost.hpp`) runs its host tasks on the `core::net::EventLoop` of its
-`WasiServices`, and some of its calls come back to the store after a suspension: `wasi:filesystem`'s `open-at`
-adopts the descriptor it opened on the loop's thread. **Drive the store on the loop's thread** (tick it from a task
-of that loop, as `isoline run` does, or drive both in turn on one thread while the loop runs nowhere else): a call
-that suspends checks it (`wasi::requireStoreOnLoopThread()`), and a store driven from another thread while the
-loop runs ends the process there rather than race. This holds until P12 gains a hop back to the store's thread.
+The WASI 0.3 host (`isoline::wasi`, library `isoline::wasi`) serves `wasi:cli`, `wasi:clocks`, `wasi:random` and
+`wasi:filesystem` at 0.3.2, and the WASI 0.2.9 interfaces of D13's exception; [wasi.md](wasi.md) says what it
+implements, what a guest is granted and what it is told on failure. Serving it takes four pieces, each made once
+and fully configured at construction:
+
+- **`WasiServices`** (`wasi/WasiServices.hpp`): everything the host reaches the system through, as references the
+  embedder supplies and keeps alive longer than the host and every store it serves: the `core::net::EventLoop` its
+  host tasks run on (its clock is the monotonic clock), an executor for blocking calls, the descriptor file system
+  that opens the grants and its path policy, the secure and insecure random sources, the wall clock, the standard
+  streams and which of them are terminals, and an optional `ICallRecorder` that sees every bound call. A test
+  supplies doubles; nothing in `isoline::wasi` reads the process's environment, clocks, randomness or files around
+  them.
+- **`makeNativeWasiServices(loop, blocking)`** (`wasi/NativeWasiServices.hpp`) makes the operating system's: the
+  native file system, the system's random source (for both sources), its wall clock and the process's standard
+  streams over `loop` and `blocking` (at least two threads), returned as an owning `NativeWasiServices` whose
+  `services()` is the struct above. It fails (`FileSystemFailed`) only when the native file system cannot be made.
+  An overload takes a file system the caller owns, so that the key-directory guard below compares handles of one
+  file system.
+- **`WasiHost`** (`wasi/WasiHost.hpp`), one per process and shared by every store: `WasiHost { services, limits }`
+  makes the world's resource types once, and `define(linker)` defines every interface of this build on a
+  component `Linker`. Each definition holds the host's implementations by share, so the linker may outlive the
+  host. An import of `wasi:sockets`, `wasi:http` or anything else this build lacks stays unsatisfied, and
+  instantiation refuses it, naming it.
+- **`WasiContext`** (`wasi/WasiContext.hpp`), one per store: the grants (`wasi::Grants`: arguments, environment,
+  directories, initial working directory), the preopens opened from them, standard input's remainder, the exit the
+  guest asked for and the insecure seed. `co_await WasiContext::create(services, grants, limits, &guard)` opens each
+  granted directory once, checks the limits (`WasiLimits`) and returns the context or a `WasiSetupError` naming the
+  grant or limit. It is P12's per-store **embedder state**: hand the `std::unique_ptr<WasiContext>` to the
+  `ComponentStore` constructor, and the host's functions reach it through `ComponentStore::embedderState()`. After
+  `run` returns or fails, `exitRequest()` holds the status a guest gave `wasi:cli/exit`: a call failing with
+  `WasiHostFailure::ExitRequested` is an exit, not a crash.
+
+**`IPreopenGuard`** is the seam of the permission model: `WasiContext::create` passes each preopen, as opened, to
+`guard.check()` and keeps exactly the descriptor it checked, so nothing can swap the directory between the check
+and the open. `isoline run` passes `policy::KeyDirectoryGuard` (no grant may be, contain or lie beneath the
+directory holding its key); an embedder with a directory of its own to protect writes its own guard, or passes
+null for none. A refusal is `WasiSetupFailure::GrantRefused` with its `GrantRefusal`.
+
+`isoline run` (`src/isoline/cli/ComponentRun.cpp`) is the reference: native services over its loop, the key
+guard, a `WasiHost` defined on a linker, a `ComponentStore` holding the context, and `callAsync` of
+`wasi:cli/run@0.3.2#run`, driven by `tick()` from a task of the loop.
+
+#### The store's thread
+
+The host runs its host tasks on the `core::net::EventLoop` of its `WasiServices`, and some of its calls come back
+to the store after a suspension: `wasi:filesystem`'s `open-at` adopts the descriptor it opened on the loop's
+thread. **Drive the store on the loop's thread** (tick it from a task of that loop, as `isoline run` does, or drive
+both in turn on one thread while the loop runs nowhere else): a call that suspends checks it
+(`wasi::requireStoreOnLoopThread()`), and a store driven from another thread while the loop runs ends the process
+there rather than race. This holds until P12 gains a hop back to the store's thread.
 
 ### Generating bindings for a world
 
