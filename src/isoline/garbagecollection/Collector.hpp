@@ -134,9 +134,11 @@ enum class CollectionSchedule : uint8_t
 /// What engines must know of a collector.
 struct CollectorTraits
 {
-    MovesObjects moves;          ///< Whether it moves objects.
-    BarrierKind barrier;         ///< The barrier it needs.
-    CollectionSchedule schedule; ///< When the store asks it to collect.
+    MovesObjects moves;  ///< Whether it moves objects.
+    BarrierKind barrier; ///< The barrier it needs.
+    /// When the store asks it to collect. It may change only within a collection, as a StressCollector's
+    /// ends once its budget is spent; the store reads it again after each.
+    CollectionSchedule schedule;
 
     [[nodiscard]] bool operator==(CollectorTraits const&) const = default;
 };

@@ -1132,12 +1132,18 @@ std::expected<void, Trap> Store::collectWith(garbagecollection::CollectionCause 
     // A collection starts with no exception reached; a resumed one keeps what its earlier slices reached.
     _exceptionMarks.assign(_exceptions.size(), 0);
     auto const collected = _collector->collect(cause, collection.context());
+    rereadCollectionSchedule();
     if (collected)
         recordCompletedCollection(cause);
     else if (_collector->isPaused())
         _pausedCause = cause;
     ISOLINE_INVARIANT(_pausedCause.has_value() == _collector->isPaused());
     return collection.outcome(collected);
+}
+
+void Store::rereadCollectionSchedule() noexcept
+{
+    _collectionSchedule = _collector->traits().schedule;
 }
 
 void Store::recordCompletedCollection(garbagecollection::CollectionCause cause) noexcept
@@ -1152,6 +1158,7 @@ std::expected<void, Trap> Store::resumePausedCollection(garbagecollection::PollM
     requireUnobserved();
     auto collection = Collection { *this, {}, 0 };
     auto const resumed = _collector->resumeCollection(collection.context(), mode);
+    rereadCollectionSchedule();
     if (resumed)
         recordCompletedCollection(*_pausedCause);
     if (!_collector->isPaused())
