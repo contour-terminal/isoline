@@ -142,7 +142,7 @@ CheckedObject checkObject(Writer const& writer,
     auto const offset = objectOffsetOf(writer, reference);
     auto const relative = halfRelative(writer, heap, offset);
     checkReach(writer, heap, writer.at(relative, static_cast<int64_t>(reach)));
-    return CheckedObject { .offset = offset, .relative = relative, .reach = reach };
+    return CheckedObject { .offset = offset, .relative = relative, .reach = reach, .length = std::nullopt };
 }
 
 void extendObjectReach(Writer const& writer, HeapRegisters const& heap, CheckedObject& object, uint64_t reach)
@@ -162,14 +162,18 @@ VirtualRegister checkedObjectOffset(Writer const& writer,
     return checkObject(writer, heap, reference, reach).offset;
 }
 
-VirtualRegister arrayLength(Writer const& writer, HeapRegisters const& heap, VirtualRegister array)
+VirtualRegister checkedArrayLength(Writer const& writer, HeapRegisters const& heap, CheckedObject& array)
 {
-    auto const offset = checkedObjectOffset(writer, heap, array, garbagecollection::ArrayHeaderBytes);
-    auto const length = writer.general();
-    writer.emit(
-        Mnemonic::Mov32RM,
-        { writer.def(length), writer.indexed(heap.base, offset, 1, garbagecollection::ArrayLengthOffset) });
-    return length;
+    extendObjectReach(writer, heap, array, garbagecollection::ArrayHeaderBytes);
+    if (!array.length)
+    {
+        auto const length = writer.general();
+        writer.emit(Mnemonic::Mov32RM,
+                    { writer.def(length),
+                      writer.indexed(heap.base, array.offset, 1, garbagecollection::ArrayLengthOffset) });
+        array.length = length;
+    }
+    return *array.length;
 }
 
 VirtualRegister checkArrayIndex(Writer const& writer, ArrayIndexCheck const& check)
@@ -177,13 +181,10 @@ VirtualRegister checkArrayIndex(Writer const& writer, ArrayIndexCheck const& che
     Require(check.elementBytes == 1 || check.elementBytes == 2 || check.elementBytes == 4
             || check.elementBytes == 8 || check.elementBytes == 16);
     auto const& heap = check.heap;
-    auto const offset = objectOffsetOf(writer, check.array);
-    auto const relative = halfRelative(writer, heap, offset);
-    checkReach(writer, heap, writer.at(relative, garbagecollection::ArrayHeaderBytes));
-    auto const length = writer.general();
-    writer.emit(
-        Mnemonic::Mov32RM,
-        { writer.def(length), writer.indexed(heap.base, offset, 1, garbagecollection::ArrayLengthOffset) });
+    auto const& array = *check.array;
+    Require(array.length.has_value() && array.reach >= garbagecollection::ArrayHeaderBytes);
+    auto const relative = array.relative;
+    auto const length = *array.length;
     // The index zero-extended: an I32's register may hold anything above bit 31.
     auto const index = writer.general();
     writer.emit(Mnemonic::Mov32RR, { writer.def(index), writer.use(check.index) });

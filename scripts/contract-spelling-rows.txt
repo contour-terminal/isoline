@@ -458,7 +458,7 @@ compiler/x86_64/Lowering.cpp | FunctionEmitter::enterBlock | 1 | calls a functio
 compiler/x86_64/Lowering.cpp | moveThunkArguments | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/LoweringAggregates.cpp | checkObject | 1 | calls a function that may throw
 compiler/x86_64/LoweringAggregates.cpp | extendObjectReach | 1 | calls a function that may throw
-compiler/x86_64/LoweringAggregates.cpp | checkArrayIndex | 1 | calls a function that may throw
+compiler/x86_64/LoweringAggregates.cpp | checkArrayIndex | 2 | calls a function that may throw
 compiler/x86_64/LoweringAggregates.cpp | reserve | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/LoweringVector.cpp | shuffleWords | 1 | calls a function that may throw
 compiler/x86_64/LoweringAtomics.cpp | checkAlignment | 1 | calls a function that may throw

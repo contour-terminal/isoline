@@ -146,3 +146,22 @@ TEST_CASE("CompiledGc.arrayIndexClampedUnderSpectre")
     CHECK(isoline::compiler::x86_64::testing::findRun(enabled, clamped).has_value());
     CHECK_FALSE(std::ranges::contains(disabled, std::string_view { "Cmovcc64RM" }));
 }
+
+TEST_CASE("X86_64Gc.arrayCheckedOncePerBlock")
+{
+    // Two array.get and an array.len of one array in one block check its header against the heap's bound
+    // and load its length once: its offset is formed once (one shr of its Ref word), each index still
+    // checked against the length and each element's end against the bound (D12).
+    constexpr auto Wat = std::string_view { R"((module
+      (type $a (array (mut i32)))
+      (func (param (ref $a) i32 i32) (result i32)
+        (i32.add (i32.add (array.get $a (local.get 0) (local.get 1)) (array.get $a (local.get 0) (local.get 2)))
+                 (array.len (local.get 0)))))
+    )" };
+    auto const names = namesOf(*selectOf(bytesOf(Wat), gcSelection(0))->function);
+    INFO(isoline::compiler::x86_64::testing::joined(names));
+    CHECK(std::ranges::count(names, std::string_view { "Shr64RI8" }) == 1);
+    CHECK(std::ranges::count(names, std::string_view { "Cmp32RR" }) == 2);
+    // The header's reach and each element's end: three bound checks.
+    CHECK(std::ranges::count(names, std::string_view { "Cmp64RR" }) == 3);
+}

@@ -13,6 +13,7 @@
 #include <limits>
 #include <memory_resource>
 #include <optional>
+#include <tuple>
 #include <ranges>
 #include <span>
 #include <utility>
@@ -2420,6 +2421,17 @@ namespace
         /// reach bytes (D12): once per object and heapBase in a block, a later access checking only a further
         /// reach.
         [[nodiscard]] VirtualRegister checkedFieldObject(ValueId base, ValueId object, uint64_t reach);
+        /// The object @p object as this block checked it under the heapBase @p base, for @p reach bytes at
+        /// least: found, its reach extended where needed, or checked here (D12).
+        [[nodiscard]] CheckedObject& checkedObject(ValueId base, ValueId object, uint64_t reach);
+        /// The array @p array checked under the heapBase @p base, its length loaded: once per array and
+        /// heapBase in a block (checkedObject()).
+        [[nodiscard]] CheckedObject& checkedArray(ValueId base, ValueId array);
+        /// The offset of the array @p array whose element an access reaches through a checkArrayIndex under
+        /// the heapBase @p base: the one this block checked it with, else computed afresh from @p reference.
+        [[nodiscard]] VirtualRegister elementObjectOffset(ValueId base,
+                                                          ValueId array,
+                                                          VirtualRegister reference);
         void emitSequence(Sequence sequence, uint32_t index);
         void emitVectorSequence(VectorSequence sequence,
                                 VectorEncoding encoding,
@@ -2692,6 +2704,11 @@ namespace
 
     VirtualRegister FunctionSelection::checkedFieldObject(ValueId base, ValueId object, uint64_t reach)
     {
+        return checkedObject(base, object, reach).offset;
+    }
+
+    CheckedObject& FunctionSelection::checkedObject(ValueId base, ValueId object, uint64_t reach)
+    {
         auto const& heap = heapOf(base);
         auto const found = std::ranges::find_if(_checkedAccesses, [&](CheckedAccess const& access) {
             return access.base == base && access.object == object;
@@ -2702,10 +2719,27 @@ namespace
                 CheckedAccess { .base = base,
                                 .object = object,
                                 .checked = checkObject(_writer, heap, registerOf(object), reach) });
-            return _checkedAccesses.back().checked.offset;
+            return _checkedAccesses.back().checked;
         }
         extendObjectReach(_writer, heap, found->checked, reach);
-        return found->checked.offset;
+        return found->checked;
+    }
+
+    VirtualRegister FunctionSelection::elementObjectOffset(ValueId base,
+                                                           ValueId array,
+                                                           VirtualRegister reference)
+    {
+        auto const found = std::ranges::find_if(_checkedAccesses, [&](CheckedAccess const& access) {
+            return access.base == base && access.object == array;
+        });
+        return found == _checkedAccesses.end() ? objectOffsetOf(_writer, reference) : found->checked.offset;
+    }
+
+    CheckedObject& FunctionSelection::checkedArray(ValueId base, ValueId array)
+    {
+        auto& checked = checkedObject(base, array, garbagecollection::ArrayHeaderBytes);
+        std::ignore = checkedArrayLength(_writer, heapOf(base), checked);
+        return checked;
     }
 
     HeapRegisters const& FunctionSelection::heapOf(ValueId base)
@@ -2766,10 +2800,14 @@ namespace
                 auto const size = immediates[1];
                 auto const definition = definitionOf(address);
                 Require(definition.has_value());
-                auto const isElement =
-                    _function.instruction(*definition).operation == Operation::CheckArrayIndex;
-                auto const offset = isElement ? objectOffsetOf(_writer, object)
-                                              : checkedFieldObject(address, operands[1], fieldOffset + size);
+                auto const& defining = _function.instruction(*definition);
+                auto const isElement = defining.operation == Operation::CheckArrayIndex;
+                // An element's array was checked by its checkArrayIndex, under that check's heapBase: its
+                // offset is reused where this block holds it.
+                auto const offset =
+                    isElement
+                        ? elementObjectOffset(_function.operands(defining.operands)[0], operands[1], object)
+                        : checkedFieldObject(address, operands[1], fieldOffset + size);
                 auto const access =
                     _writer.indexed(registerOf(address), offset, 1, static_cast<int64_t>(fieldOffset));
                 if (row.emitter.kind == EmitterKind::StoreField)
@@ -2803,14 +2841,14 @@ namespace
             }
                 return;
             case EmitterKind::ArrayLength:
-                define(index, arrayLength(_writer, heapOf(operands[0]), registerOf(operands[1])));
+                define(index, *checkedArray(operands[0], operands[1]).length);
                 return;
             case EmitterKind::CheckArrayIndex:
                 define(
                     index,
                     checkArrayIndex(_writer,
                                     ArrayIndexCheck { .heap = heapOf(operands[0]),
-                                                      .array = registerOf(operands[1]),
+                                                      .array = &checkedArray(operands[0], operands[1]),
                                                       .index = registerOf(operands[2]),
                                                       .elementBytes = immediates[0],
                                                       .code = static_cast<runtime::TrapCode>(immediates[1]),
