@@ -41,6 +41,7 @@
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/testing/FloatEnvironment.hpp>
 #include <isoline/runtime/testing/PollCounter.hpp>
+#include <isoline/runtime/testing/SmallStackThread.hpp>
 #include <isoline/runtime/testing/TableElements.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 #include <isoline/validate/Validator.hpp>
@@ -98,6 +99,8 @@ using isoline::runtime::testing::HostFloatEnvironment;
 using isoline::runtime::testing::InterruptWatchdog;
 using isoline::runtime::testing::PollCounter;
 using isoline::runtime::testing::PollTrigger;
+using isoline::runtime::testing::runOnSmallStack;
+using isoline::runtime::testing::SmallStackBytes;
 using isoline::runtime::testing::TriggerWait;
 using isoline::validate::FrameShape;
 
@@ -1005,13 +1008,29 @@ TEST_CASE("ReferenceInterpreter.hostReentryIsBounded")
                      return std::vector { ExternValue { .kind = ExternKind::Func, .address = host } };
                  } };
     self = &harness;
-    CHECK(harness.trap(1) == TrapCode::CallStackExhausted);
-    CHECK(reentries == StoreLimits {}.maxNestedInvocations);
+    // The default maxNestedInvocations nestings, on a small thread (SmallStackBytes), which holds them by its
+    // row, where the test's main thread need not: Windows gives it 1 MiB, less than 100 nestings of a debug
+    // or MSVC build's reference interpreter.
+    auto const exhausted = std::expected<std::vector<Value>, Abrupt> { std::unexpected {
+        Abrupt { Trap { TrapCode::CallStackExhausted } } } };
+    auto first = std::expected<std::vector<Value>, Abrupt> {};
+    auto firstReentries = uint32_t { 0 };
+    auto hostCallsAfterFirst = uint32_t { 1 };
+    auto second = std::expected<std::vector<Value>, Abrupt> {};
+    auto const ran = runOnSmallStack(SmallStackBytes, [&] {
+        first = harness.outcome(1);
+        firstReentries = reentries;
+        hostCallsAfterFirst = harness.store().hostCallsInProgress();
+        // Every invocation unwound: the interpreter runs on as fresh, and hits the same bound again.
+        reentries = 0;
+        second = harness.outcome(1);
+    });
+    REQUIRE(ran.has_value());
+    CHECK(first == exhausted);
+    CHECK(firstReentries == StoreLimits {}.maxNestedInvocations);
     // Every host call scope ended with its abrupt exit.
-    CHECK(harness.store().hostCallsInProgress() == 0);
-    // Every invocation unwound: the interpreter runs on as fresh, and hits the same bound again.
-    reentries = 0;
-    CHECK(harness.trap(1) == TrapCode::CallStackExhausted);
+    CHECK(hostCallsAfterFirst == 0);
+    CHECK(second == exhausted);
     CHECK(reentries == StoreLimits {}.maxNestedInvocations);
 }
 
@@ -2968,7 +2987,14 @@ TEST_CASE("ReferenceInterpreter.hostMediatedRecursionHitsTheSameCap")
         StoreLimits { .maxStackValues = 1'200, .maxNestedInvocations = 1'000 },
     };
     self = &harness;
-    CHECK(harness.trap(1) == TrapCode::CallStackExhausted);
+    // 100 nestings, on a small thread (SmallStackBytes), which holds them by its row, as
+    // hostReentryIsBounded runs them.
+    auto outcome = std::expected<std::vector<Value>, Abrupt> {};
+    auto const ran = runOnSmallStack(SmallStackBytes, [&] { outcome = harness.outcome(1); });
+    REQUIRE(ran.has_value());
+    CHECK(outcome
+          == std::expected<std::vector<Value>, Abrupt> {
+              std::unexpected { Abrupt { Trap { TrapCode::CallStackExhausted } } } });
     CHECK(harness.global(0) == i32(100));
     CHECK(harness.store().chargedStackValues() == 0);
     CHECK(harness.store().used(Limit::NestedInvocations) == 0);
