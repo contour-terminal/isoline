@@ -1183,9 +1183,26 @@ python3 -I scripts/benchmark.py instructions --cells p20a-gc
 python3 -I scripts/benchmark.py run --cells p20a-gc
 ```
 
-> **Placeholder, filled by the P20a gate:** the `p20a-gc` table (each kernel's instructions on
-> `isoline-interpreter-tailcall`, `wamr-gc`, `wasmtime-gc` and `wasmtime-gc-null`) and the non-GC baseline's
-> verdict, from the reference machine.
+**The P20a gate, on the reference machine** (callgrind, `benchmark.py gate --cells p20a-gc` at `7265bd0a`, each
+tree built by `benchmark.py build --builds clang`): every kernel strictly below `wamr-gc`, the gate's exit 0.
+
+| kernel | `isoline-interpreter-tailcall` / `wamr-gc` |
+|---|---|
+| `gc-array-copy` | 0.899 |
+| `gc-struct-fields` | 0.857 |
+| `gc-vtable-dispatch` | 0.776 |
+| `gc-i31` | 0.772 |
+| `gc-binary-trees` | 0.716 |
+| `gc-casts` | 0.632 |
+| `gc-linked-list` | 0.627 |
+| `gc-packed-strings` | 0.512 |
+| `gc-array-sum` | 0.487 |
+| `gc-large-retained-heap` | 0.370 |
+
+The non-GC baseline at the same head, against its master base `ff160412` (130 rows): the threaded interpreter
+4.1–8.8 % below master (x86-64's threaded jumps take one add, 464f6a87), the switch interpreter −2.4 % to
++0.6 %, every other row within 0.5 %. `host-to-guest-call`, the generic `Store::call()`, is at or below master on every
+engine (f1771514: a store without GC object types skips the handle path).
 
 On the M1 Max (Release, not the reference machine), the reference interpreter's checksums equal Wasmtime's and
 `wamr-gc`'s on every kernel, at 2–19 ms per iteration; `gc-large-retained-heap`'s `run(200)` takes 1.8 s on it
