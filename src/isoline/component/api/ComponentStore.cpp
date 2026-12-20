@@ -1101,9 +1101,11 @@ std::expected<ResourceValue, canonical::Trap> ComponentStore::newObject(HostReso
     }
     catch (...)
     {
+        // uncovered-begin(object-bad-alloc)
         objects.destroy(rep);
         throw;
     }
+    // uncovered-end(object-bad-alloc)
     if (!own)
         // No own names it: the object goes with the refusal.
         objects.destroy(rep);
@@ -1132,7 +1134,9 @@ std::expected<std::unique_ptr<IHostObject>, canonical::Trap> ComponentStore::rel
     if (hostHolds(value) != 1 || type.objects()->find(*_state, rep) == nullptr)
         return std::unexpected { canonical::trapOf(canonical::TrapCode::UnknownHandle, rep) };
     if (auto released = detail::release(*_state, std::span { &value, 1 }); !released)
+        // uncovered-begin(own-just-found)
         return std::unexpected { canonical::trapOf(canonical::TrapCode::UnknownHandle, rep) };
+    // uncovered-end(own-just-found)
     return type.objects()->take(*_state, rep);
 }
 

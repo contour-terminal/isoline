@@ -116,7 +116,8 @@ struct Rig
     {
         require(linker.defineResource("r", type));
         define<Own<Counter>(uint32_t)>(
-            "make", "v",
+            "make",
+            "v",
             [this](HostComponentContext& context, uint32_t value) noexcept -> HostResult<Own<Counter>> {
                 auto call = HostCall { context };
                 ++call.state<TestState>().calls;
@@ -127,7 +128,8 @@ struct Rig
                     });
             });
         define<uint32_t(Borrow<Counter>)>(
-            "peek", "self",
+            "peek",
+            "self",
             [this](HostComponentContext& context, Borrow<Counter> self) noexcept -> HostResult<uint32_t> {
                 auto* const counter = HostCall { context }.object<Counter>(type, self);
                 if (counter == nullptr)
@@ -135,7 +137,8 @@ struct Rig
                 return counter->value();
             });
         define<uint32_t(Own<Counter>)>(
-            "consume", "x",
+            "consume",
+            "x",
             [this](HostComponentContext& context, Own<Counter> own) noexcept -> HostResult<uint32_t> {
                 auto taken = HostCall { context }.release(type, own);
                 if (!taken)
@@ -245,7 +248,8 @@ TEST_CASE("HostObjects.releaseMovesOwnership")
     CHECK(rig.store->object(rig.type, rig.lastRep) == nullptr);
     CHECK(rig.type.objects()->size() == 0);
     // The store holds the own no more: nothing of it is left to drop or destroy.
-    auto own = rig.store->hostResource(rig.type, rig.lastRep, isoline::component::canonical::Ownership::Borrow);
+    auto own =
+        rig.store->hostResource(rig.type, rig.lastRep, isoline::component::canonical::Ownership::Borrow);
     REQUIRE(own.has_value());
     own->ownership = isoline::component::canonical::Ownership::Own;
     CHECK(rig.store->hostHolds(*own) == 0);
@@ -264,6 +268,33 @@ TEST_CASE("HostObjects.releaseRefusesWhatTheHostDoesNotHold")
     REQUIRE_FALSE(refused.has_value());
     CHECK(rig.store->object(rig.type, rig.lastRep) != nullptr);
     CHECK(rig.destructions->count == 0);
+}
+
+TEST_CASE("HostObjects.aMovedFromStoreRefuses")
+{
+    auto rig = Rig {};
+    std::ignore = handleOf(rig.call<uint32_t(uint32_t)>("make", 3));
+    auto moved = ComponentStore { std::move(*rig.store) };
+    // The moved-from store has no state: it makes, finds and releases nothing, and the object is not lost.
+    auto const made = rig.store->newObject(rig.type, std::make_unique<Counter>(0, rig.destructions));
+    REQUIRE_FALSE(made.has_value());
+    CHECK(made.error().code == isoline::component::canonical::TrapCode::StoreDeleted);
+    CHECK(rig.destructions->count == 1);
+    CHECK(rig.store->object(rig.type, rig.lastRep) == nullptr);
+    auto const released = rig.store->release(rig.type, rig.lastRep);
+    REQUIRE_FALSE(released.has_value());
+    CHECK(released.error().code == isoline::component::canonical::TrapCode::StoreDeleted);
+    CHECK(moved.object(rig.type, rig.lastRep) != nullptr);
+}
+
+TEST_CASE("HostObjects.releaseOfATypeTheStoreNeverBoundTraps")
+{
+    auto rig = Rig {};
+    // A store that instantiated nothing has no instance of the type bound: no own of it can be held there.
+    auto other = ComponentStore { rig.harness.engine, rig.harness.allocator, ComponentConfig {} };
+    auto const released = other.release(rig.type, 0);
+    REQUIRE_FALSE(released.has_value());
+    CHECK(released.error().code == isoline::component::canonical::TrapCode::WrongResource);
 }
 
 TEST_CASE("HostObjects.capIsHandleBudget")
