@@ -497,6 +497,9 @@ namespace
             std::string cppName;                 ///< Its name in its class.
             std::string result;                  ///< The typed result, `void` for none.
             std::vector<std::string> paramTypes; ///< The typed parameters, without `self`.
+            /// How each is declared: its type, or for an export's value only read (valuesOnly()) a const
+            /// reference to it, as the guest call copies it into the guest and never takes it.
+            std::vector<std::string> paramDeclarations;
             std::vector<std::string> paramNames; ///< Their C++ names.
             std::vector<std::string> arguments;  ///< How each is passed on: moved, unless trivially copyable.
             std::vector<std::string> witNames;   ///< Their WIT names.
@@ -541,9 +544,12 @@ namespace
                 auto text = typeText(type, passed);
                 if (!text)
                     return std::unexpected { text.error() };
+                auto const byReference =
+                    direction == Direction::Export && !isTriviallyCopyable(type, passed) && valuesOnly(type);
                 pieces.paramTypes.push_back(*text);
+                pieces.paramDeclarations.push_back(byReference ? *text + " const&" : *text);
                 pieces.paramNames.push_back(*paramName);
-                pieces.arguments.push_back(isTriviallyCopyable(type, passed)
+                pieces.arguments.push_back(isTriviallyCopyable(type, passed) || byReference
                                                ? *paramName
                                                : std::format("std::move({})", *paramName));
                 pieces.witNames.push_back(witParam);
@@ -565,9 +571,11 @@ namespace
                                                           std::string_view prefix)
         {
             auto text = std::string { prefix };
-            for (auto const index: std::views::iota(std::size_t { 0 }, pieces.paramTypes.size()))
-                text += std::format(
-                    "{}{} {}", text.empty() ? "" : ", ", pieces.paramTypes[index], pieces.paramNames[index]);
+            for (auto const index: std::views::iota(std::size_t { 0 }, pieces.paramDeclarations.size()))
+                text += std::format("{}{} {}",
+                                    text.empty() ? "" : ", ",
+                                    pieces.paramDeclarations[index],
+                                    pieces.paramNames[index]);
             return text;
         }
 
@@ -609,6 +617,37 @@ namespace
                     case TypeKind::Borrow:
                     case TypeKind::Enum:
                     case TypeKind::Flags: continue;
+                    default: break;
+                }
+                stack.insert(stack.end(), type.children.begin(), type.children.end());
+                for (auto const& payload: type.payloads)
+                    if (payload)
+                        stack.push_back(*payload);
+            }
+            return true;
+        }
+
+        /// Whether @p root's C++ type holds values alone: no resource handle, stream, future or error
+        /// context, which passing it on would take.
+        [[nodiscard]] bool valuesOnly(TypeId root) const
+        {
+            auto stack = std::vector<TypeId> { root };
+            auto seen = std::set<TypeId> {};
+            while (!stack.empty())
+            {
+                auto const id = _printer.underlying(stack.back());
+                stack.pop_back();
+                if (!seen.insert(id).second)
+                    continue;
+                auto const& type = _resolve.typeAt(id);
+                switch (type.kind)
+                {
+                    case TypeKind::Resource:
+                    case TypeKind::Own:
+                    case TypeKind::Borrow:
+                    case TypeKind::Future:
+                    case TypeKind::Stream:
+                    case TypeKind::ErrorContext: return false;
                     default: break;
                 }
                 stack.insert(stack.end(), type.children.begin(), type.children.end());
@@ -851,6 +890,14 @@ namespace
             for (auto const& [member, signature]: members)
                 constructorParameters +=
                     std::format("typed::TypedFunction<{}> {}, ", signature, member.substr(1));
+            // An interface of no functions has nothing to observe: its Exports holds nothing.
+            if (members.empty())
+            {
+                out.line("    Exports() = default;");
+                out.line("};");
+                out.line("");
+                return {};
+            }
             out.line(std::format("    Exports({}typed::ICallObserver* observer);", constructorParameters));
             out.line("");
             for (auto const& [member, signature]: members)
@@ -1126,11 +1173,14 @@ namespace
                         std::format("typed::TypedFunction<{}> {}, ", signatureOf(pieces, ""), pieces.cppName);
                     initializers += std::format("_{0} {{ std::move({0}) }}, ", pieces.cppName);
                 }
-                out.line(std::format("Exports::Exports({}typed::ICallObserver* observer):", parameters));
-                out.line(std::format("    {}_observer {{ observer }}", initializers));
-                out.open("");
-                out.close();
-                out.line("");
+                if (!all.empty())
+                {
+                    out.line(std::format("Exports::Exports({}typed::ICallObserver* observer):", parameters));
+                    out.line(std::format("    {}_observer {{ observer }}", initializers));
+                    out.open("");
+                    out.close();
+                    out.line("");
+                }
                 out.line(std::format("std::optional<Exports> Exports::bind({}::ComponentInstance& instance,",
                                      Api));
                 out.line(std::format("                                     ::{}::ResourceTypes const& types,",
@@ -1151,8 +1201,13 @@ namespace
                     arguments += std::format("std::move(*{}), ", pieces.cppName);
                 }
                 if (all.empty())
-                    out.line("static_cast<void>(instance), static_cast<void>(types);");
-                out.line(std::format("return Exports {{ {}observer }};", arguments));
+                {
+                    out.line("static_cast<void>(instance), static_cast<void>(types), "
+                             "static_cast<void>(observer);");
+                    out.line("return Exports {};");
+                }
+                else
+                    out.line(std::format("return Exports {{ {}observer }};", arguments));
                 out.close();
                 for (auto const [index, functionId]: core::views::enumerate(interface.functions))
                 {

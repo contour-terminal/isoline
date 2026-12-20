@@ -270,3 +270,40 @@ TEST_CASE("Generator.unknownBlockingRowRefused")
     CHECK(files.error().code == WitErrorCode::UnknownName);
     CHECK(files.error().subject == "blocking function wasi:io/poll@0.2.9#[method]pollable.wait");
 }
+
+namespace
+{
+
+/// The files of `fuzz:e/w`, whose package is @p source.
+[[nodiscard]] std::vector<GeneratedFile> fuzzWorldFiles(std::string_view source)
+{
+    auto const packages = std::vector { testing::packageOf("e.wit", source) };
+    auto const graph = resolve(packages, GateConfig {}, WitLimits {});
+    REQUIRE(graph.has_value());
+    return generated(
+        *graph,
+        "fuzz:e/w",
+        GeneratorOptions { .cppNamespace = "n", .includePrefix = "p", .headerComment = "// test" });
+}
+
+} // namespace
+
+TEST_CASE("Generator.emptyExportHoldsNothing")
+{
+    // A finding of Generator.generatedCodeAlwaysCompiles: an unread _observer, -Wunused-private-field.
+    auto const files = fuzzWorldFiles("package fuzz:e;\ninterface b {}\nworld w { export b; }\n");
+    CHECK_FALSE(contentsOf(files, "e/b.hpp").contains("_observer"));
+    CHECK(contentsOf(files, "e/b.cpp").contains("return Exports {};"));
+}
+
+TEST_CASE("Generator.exportTakesValuesByReference")
+{
+    // A finding of Generator.generatedCodeAlwaysCompiles: a string taken by value and moved into a call that
+    // only reads it (performance-unnecessary-value-param). An own handle is still taken, and moved on.
+    auto const files = fuzzWorldFiles("package fuzz:e;\ninterface b {\n  resource r;\n"
+                                      "  f: func(s: string, l: list<u32>, o: own<r>, n: u32);\n}\n"
+                                      "world w { export b; }\n");
+    auto const& source = contentsOf(files, "e/b.cpp");
+    CHECK(source.contains("std::string const& s, std::vector<uint32_t> const& l"));
+    CHECK(source.contains("return _f(s, l, std::move(o), n);"));
+}
