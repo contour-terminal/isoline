@@ -33,6 +33,8 @@ TEST_CASE("Names.caseRules")
         { .wit = "insecure-seed", .position = NamePosition::Namespace, .cpp = "insecureSeed" },
         { .wit = "ipv4-address", .position = NamePosition::Type, .cpp = "Ipv4Address" },
         { .wit = "%use", .position = NamePosition::Field, .cpp = "use" },
+        // Not WIT, which has no empty word: the C++ name skips it.
+        { .wit = "a--b", .position = NamePosition::Function, .cpp = "aB" },
     });
     for (auto const& item: Cases)
     {

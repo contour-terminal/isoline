@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <filesystem>
 #include <format>
@@ -16,6 +17,7 @@
 
 #include <isoline/wit/Functions.hpp>
 #include <isoline/wit/Resolve.hpp>
+#include <isoline/wit/generator/Emitter.hpp>
 #include <isoline/wit/generator/Generator.hpp>
 #include <isoline/wit/testing/WitSources.hpp>
 
@@ -306,4 +308,120 @@ TEST_CASE("Generator.exportTakesValuesByReference")
     auto const& source = contentsOf(files, "e/b.cpp");
     CHECK(source.contains("std::string const& s, std::vector<uint32_t> const& l"));
     CHECK(source.contains("return _f(s, l, std::move(o), n);"));
+}
+
+namespace
+{
+
+/// A WIT package `fuzz:e` whose world `w` the generator refuses, and why.
+struct RefusedWorldRow
+{
+    std::string_view what;   ///< What the package does wrong.
+    std::string_view source; ///< The package.
+    WitErrorCode code;       ///< What the generator refuses it with.
+};
+
+/// Packages that resolve but cannot be generated: two WIT names that map to one C++ name, in every scope that
+/// claims names (where WIT's strong uniqueness already refuses names that differ in case only, a C++
+/// keyword's escape is the collision), and the error-context type, which the bindings have no C++ type for,
+/// in every position. Enumerators cannot collide: their names are capitalized, and no reserved word is.
+constexpr auto RefusedWorldRows = std::to_array<RefusedWorldRow>({
+    { .what = "two interfaces as one namespace",
+      .source = "package fuzz:e;\ninterface a-b {}\ninterface a-B {}\nworld w { import a-b; import a-B; }\n",
+      .code = WitErrorCode::NameCollision },
+    { .what = "two types as one name",
+      .source = "package fuzz:e;\ninterface b { type t-u = u32; type t-U = u32; }\nworld w { import b; }\n",
+      .code = WitErrorCode::NameCollision },
+    { .what = "two record fields as one member",
+      .source =
+          "package fuzz:e;\ninterface b { record r { new: u32, new-field: u32 } }\nworld w { import b; }\n",
+      .code = WitErrorCode::NameCollision },
+    { .what = "two imported functions as one",
+      .source = "package fuzz:e;\ninterface b { f-g: func(); f-G: func(); }\nworld w { import b; }\n",
+      .code = WitErrorCode::NameCollision },
+    { .what = "two parameters as one",
+      .source =
+          "package fuzz:e;\ninterface b { f: func(new: u32, new-parameter: u32); }\nworld w { import b; }\n",
+      .code = WitErrorCode::NameCollision },
+    { .what = "a static function as a freestanding one",
+      .source = "package fuzz:e;\ninterface b { resource r { f: static func(); } r-F: func(); }\n"
+                "world w { import b; }\n",
+      .code = WitErrorCode::NameCollision },
+    { .what = "two methods as one",
+      .source = "package fuzz:e;\ninterface b { resource r { new: func(); new-function: func(); } }\n"
+                "world w { import b; }\n",
+      .code = WitErrorCode::NameCollision },
+    { .what = "two exported functions as one",
+      .source = "package fuzz:e;\ninterface b { f-g: func(); f-G: func(); }\nworld w { export b; }\n",
+      .code = WitErrorCode::NameCollision },
+    { .what = "error-context in a record field",
+      .source =
+          "package fuzz:e;\ninterface b { record r { a: list<error-context> } }\nworld w { import b; }\n",
+      .code = WitErrorCode::UnsupportedFeature },
+    { .what = "error-context in a variant case",
+      .source =
+          "package fuzz:e;\ninterface b { variant v { a(list<error-context>) } }\nworld w { import b; }\n",
+      .code = WitErrorCode::UnsupportedFeature },
+    { .what = "error-context behind an alias",
+      .source = "package fuzz:e;\ninterface b { type t = list<error-context>; }\nworld w { import b; }\n",
+      .code = WitErrorCode::UnsupportedFeature },
+    { .what = "error-context as a parameter",
+      .source = "package fuzz:e;\ninterface b { f: func(e: error-context); }\nworld w { import b; }\n",
+      .code = WitErrorCode::UnsupportedFeature },
+    { .what = "error-context as a result",
+      .source = "package fuzz:e;\ninterface b { f: func() -> error-context; }\nworld w { import b; }\n",
+      .code = WitErrorCode::UnsupportedFeature },
+});
+
+} // namespace
+
+TEST_CASE("Generator.refusesWhatHasNoBinding")
+{
+    for (auto const& row: RefusedWorldRows)
+    {
+        INFO(row.what);
+        auto const packages = std::vector { testing::packageOf("e.wit", row.source) };
+        auto const graph = resolve(packages, GateConfig {}, WitLimits {});
+        if (!graph)
+        {
+            FAIL_CHECK(messageOf(graph.error().code) << " " << graph.error().subject);
+            continue;
+        }
+        auto const files = generate(
+            *graph,
+            *graph->findWorld("fuzz:e/w"),
+            GeneratorOptions { .cppNamespace = "n", .includePrefix = "p", .headerComment = "// test" });
+        if (files.has_value())
+        {
+            FAIL_CHECK("generated");
+            continue;
+        }
+        CHECK(files.error().code == row.code);
+    }
+}
+
+TEST_CASE("Generator.fallibleConstructorAdoptsWhatItMade")
+{
+    // `constructor() -> result<r, e>`: the host makes the object or the error; the glue adopts the object.
+    auto const files = fuzzWorldFiles("package fuzz:e;\ninterface b {\n  resource r {\n"
+                                      "    constructor(n: u32) -> result<r, string>;\n  }\n}\n"
+                                      "world w { import b; }\n");
+    CHECK(
+        contentsOf(files, "e/b.hpp").contains("std::expected<std::unique_ptr<::n::e::b::IR>, std::string>"));
+    auto const& source = contentsOf(files, "e/b.cpp");
+    CHECK(source.contains("return std::unexpected { adopted.error() };"));
+    CHECK(source.contains("auto adopted = call.adopt(type, std::move(**made));"));
+}
+
+TEST_CASE("Emitter.blocksIndent")
+{
+    auto out = Emitter {};
+    out.open("struct S");
+    out.line("int x;");
+    out.line("");
+    out.open("");
+    out.close();
+    out.close("};");
+    CHECK(out.take() == "struct S\n{\n    int x;\n\n    {\n    }\n};\n");
+    CHECK(out.take().empty());
 }
