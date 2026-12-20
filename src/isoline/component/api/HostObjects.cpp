@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/component/api/HostObjects.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -22,8 +23,11 @@ uint32_t HostObjectTable::insert(StoreState const& store, std::unique_ptr<IHostO
     else
     {
         rep = static_cast<uint32_t>(_slots.size());
-        // The free list's room for every slot, so that take() and destroy() never allocate.
-        _free.reserve(_slots.size() + 1);
+        // The free list's room for every slot, so that take() and destroy() never allocate; grown
+        // geometrically, as reserve() allocates exactly what it is asked for, which would copy the whole list
+        // at every new slot.
+        if (_free.capacity() <= _slots.size())
+            _free.reserve(std::max<std::size_t>(_slots.size() + 1, 2 * _free.capacity()));
         _slots.emplace_back();
     }
     _slots[rep] = Slot { .object = std::move(object), .store = &store };
