@@ -749,6 +749,7 @@ and one that deletes a registered table's row, which must fail.
 - `api/ExecutionEngines.cpp`: `Rows`, indexed by ExecutionEngine, read through engines::rowOf(), which checks the index; its rows name each engine's executor factory
 - `interpreter/Lowering.cpp`: `operands`, not a table: lowerSimdKernel()'s buffer of up to three popped operand entries, whose first member is their kind
 - `interpreter/LoweringTable.hpp`: `table`, the working copy of a consteval spread (spreadLoweringRows(), spreadTerminators()) that becomes LoweringTable or the continuation table
+- `interpreter/AggregateOperations.hpp`: `kinds`, the working copy of an immediately invoked builder, indexed by binary::AbstractHeapType, that becomes CastKinds: runtime::CastTable folded to a kind mask per heap, which castHolds() alone reads
 - `runtime/ConstantExpression.cpp`: `ArithmeticTable`, keyed by Opcode, a subset: extended-const's six operations, whose bit-level evaluators only the file runs
 - `runtime/ConstantExpression.cpp`: `AllocationTable`, keyed by Opcode, a subset: the five GC instructions a constant expression allocates with, whose allocations only the file runs
 - `runtime/Store.cpp`: `claims`, keyed by Limit, a subset in Limit order; local to Store::checkInstanceDemand(), its rows hold the demand computed per call
