@@ -966,6 +966,28 @@ std::expected<void, CallError> Store::callThrough(Function const& function,
 {
     if (!function.isOf(*_id))
         return std::unexpected { CallError { .detail = ForeignHandle {}, .refusedGrowth = {} } };
+    // Until the store has a struct or array type it holds no GC object, so no argument is a handle: the
+    // arguments enter as the host passed them, unscanned. Code without GC pays nothing for it.
+    if (_runtime.hasObjectTypes()) [[unlikely]]
+        return callWithObjects(function, args, results);
+    auto const invoked = runtime::invokeChecked(_runtime, *_executor, function.address(), args, results);
+    if (!invoked.outcome) [[unlikely]]
+        return std::unexpected { failedCall(invoked) };
+    // Numbers and vectors are the embedder's as they are; a reference among the results is escaped, and
+    // perhaps rooted: a host function the call reached may have interned the store's first struct or array
+    // type, and made an object that a result now holds.
+    for (auto const& value: results)
+    {
+        if (std::holds_alternative<Ref>(value)) [[unlikely]]
+            return holdResults(results, invoked.refusedGrowth);
+    }
+    return {};
+}
+
+std::expected<void, CallError> Store::callWithObjects(Function const& function,
+                                                      std::span<Value const> args,
+                                                      std::span<Value> results) noexcept
+{
     // The host holds handles (D9): an object among the arguments is resolved once a paused collection is
     // complete, as the entry would complete it, so that no collection runs between the resolution and the
     // entry. Only a call with an object pays for the copy.
@@ -987,27 +1009,35 @@ std::expected<void, CallError> Store::callThrough(Function const& function,
         entryArgs = resolved;
     }
     auto const invoked = runtime::invokeChecked(_runtime, *_executor, function.address(), entryArgs, results);
-    if (invoked.outcome)
-    {
-        // The embedder holds them now: an exnref among them must survive later sweeps, and an object is its
-        // handle in the innermost RootScope.
-        for (auto const& value: results)
-            _runtime.markEscaped(value);
-        if (!toHandles(results))
-            return std::unexpected { CallError { .detail = Trap { TrapCode::AllocationLimitExceeded },
-                                                 .refusedGrowth = invoked.refusedGrowth } };
-        return {};
-    }
+    if (!invoked.outcome)
+        return std::unexpected { failedCall(invoked) };
+    return holdResults(results, invoked.refusedGrowth);
+}
+
+std::expected<void, CallError> Store::holdResults(std::span<Value> results,
+                                                  GrowthRecord const& refusedGrowth) noexcept
+{
+    // The embedder holds them now: an exnref among them must survive later sweeps, and an object is its
+    // handle in the innermost RootScope.
+    for (auto const& value: results)
+        _runtime.markEscaped(value);
+    if (_runtime.hasObjectTypes() && !toHandles(results))
+        return std::unexpected { CallError { .detail = Trap { TrapCode::AllocationLimitExceeded },
+                                             .refusedGrowth = refusedGrowth } };
+    return {};
+}
+
+CallError Store::failedCall(runtime::InvocationResult const& invoked) noexcept
+{
     // A refused call ran nothing: what is wrong with it is the mismatch its checks found. A Function
     // names a function its store holds, so the refusal always names one.
     if (invoked.entry == runtime::Entry::Refused)
     {
         auto const& failure = std::get<HostFailure>(invoked.outcome.error());
         ISOLINE_INVARIANT(failure.mismatch.has_value());
-        return std::unexpected { CallError { .detail = *failure.mismatch,
-                                             .refusedGrowth = invoked.refusedGrowth } };
+        return CallError { .detail = *failure.mismatch, .refusedGrowth = invoked.refusedGrowth };
     }
-    return std::unexpected { callError(invoked.outcome.error(), invoked.refusedGrowth) };
+    return callError(invoked.outcome.error(), invoked.refusedGrowth);
 }
 
 execution::TypedTarget const* Store::typedTarget(Function const& function)

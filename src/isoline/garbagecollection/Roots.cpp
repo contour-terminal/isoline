@@ -75,8 +75,6 @@ namespace detail
 
 IRootTracer::~IRootTracer() = default;
 
-IRootSource::~IRootSource() = default;
-
 RootVisitor::RootVisitor(Heap const& heap, IRootTracer& tracer, CollectionPacer& pacer) noexcept:
     RootVisitor { heap, tracer, pacer, 0 }
 {
@@ -164,13 +162,13 @@ RootWalk ValueSpanRoots::visitRoots(RootVisitor& visitor)
 
 RootSourceList::~RootSourceList()
 {
-    // A registration outliving its list would unlink from freed memory.
+    // A registration outliving its list would unlink from freed memory; a lead left linked, be read by none.
     ISOLINE_INVARIANT(_lead == nullptr && _first == nullptr);
 }
 
 RootWalk RootSourceList::visitRoots(RootVisitor& visitor)
 {
-    if (_lead != nullptr && _lead->_source->visitRoots(visitor) == RootWalk::Stop)
+    if (_lead != nullptr && _lead->visitRoots(visitor) == RootWalk::Stop)
         return RootWalk::Stop;
     for (auto const* registration = _first; registration != nullptr; registration = registration->_next)
     {
@@ -180,19 +178,9 @@ RootWalk RootSourceList::visitRoots(RootVisitor& visitor)
     return RootWalk::Continue;
 }
 
-RootSourceRegistration::RootSourceRegistration(RootSourceList& list, IRootSource& source) noexcept:
-    _list { &list }, _source { &source }, _previous { list._last }
-{
-    if (_previous != nullptr)
-        _previous->_next = this;
-    else
-        list._first = this;
-    list._last = this;
-}
-
 bool RootSourceList::holdsCellIn(std::span<std::byte const> bytes) const noexcept
 {
-    if (_lead != nullptr && _lead->_source->holdsCellIn(bytes))
+    if (_lead != nullptr && _lead->holdsCellIn(bytes))
         return true;
     for (auto const* registration = _first; registration != nullptr; registration = registration->_next)
     {
@@ -208,26 +196,6 @@ std::size_t RootSourceList::size() const noexcept
     for (auto const* registration = _first; registration != nullptr; registration = registration->_next)
         ++count;
     return count;
-}
-
-RootSourceRegistration::~RootSourceRegistration()
-{
-    // A detached registration is unlinked whenever its holder is not running (RootSourceList::linkAlone()
-    // makes it the list's lead, unlinkAlone() clears that), so it ends in no list, and must not read the
-    // list: its store may be gone already, as when an executor and its typed lane outlive the store they
-    // served.
-    if (_linking == Linking::Alone)
-    {
-        return;
-    }
-    if (_previous != nullptr)
-        _previous->_next = _next;
-    else
-        _list->_first = _next;
-    if (_next != nullptr)
-        _next->_previous = _previous;
-    else
-        _list->_last = _previous;
 }
 
 RootWalk visitRoots(RootSources const& sources, RootVisitor& visitor)
