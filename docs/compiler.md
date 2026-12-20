@@ -1008,16 +1008,94 @@ pass has to keep them:
     inlining candidate unless the slot is kept per virtual frame;
   - must keep the exit recorded before `Throw`, `ThrowReference` and `CallHost` on every host path, and a
     `Discarded` site for every host tail call.
-- **P20b** (GC in the compilers) extends these maps rather than replacing them:
-  - sites per call, keyed on its own feature as `SiteTables` is keyed on exception handling, and a root set that
-    grows from `exnref` to every GC reference; a second slot form, if it needs one, is a new column
-    ([P20's asks](design/p5b-compiler-language-completion.md#p20s-asks-answers));
-  - the root cells: one per root for the whole function, written at the definition; moving collection adds the
-    safepoint redefinitions (a root reloaded from its cell after a safepoint), which P5b leaves out;
-  - the context slot keyed on `contextReload`: a frame P20b reads the instance of must be in a module that keeps
-    it, which means adding its trigger to `ContextSlotReaders`, as `try_table` was added;
-  - exit recording on every stub that may collect, not just the three that may unwind today, and on the host
-    path's inner `CallHost`, once a collection can run under a host (P20a), which then needs a site of its own.
+- **P20b** (GC in the compilers) extended these maps rather than replacing them, as
+  [Garbage collection](#garbage-collection-p20b) below says:
+  - a root set that grows from `exnref` to every GC reference where the compile holds the feature, in the same
+    one-word root cells and the same `StackMapEntry`, with a count of opaque items for the roots a map does not
+    read;
+  - the safepoint redefinitions: a root a collection may move is reloaded from its cell after every safepoint,
+    never kept in a register across one;
+  - exit recording on the stub that may collect (`AllocateObject`), beside the three that may unwind.
+
+## Garbage collection (P20b)
+
+The compiled engine runs WebAssembly 3.0's GC on both targets and in both modes: the `GarbageCollection` row of
+`CompilerFeatureTable` is `Compiled` on every target (P20b Task 26), and the pinned suite's GC files run on compiled
+code under the copying collector and under the stress collector (`spec.compiled-stress.<mode>.*`). The object
+layout, the heap and the collectors are the interpreters' ([garbage-collection.md](garbage-collection.md)); this
+section is what the compiler adds.
+
+**The IR.** Translation lowers each GC instruction to a few operations of `intermediate/Operations.def`:
+`heapBase`, `reserveObject` and `reserveArray` (inline allocation), `allocateStruct` and `allocateArray` (the
+runtime's), `loadField` and `storeField`, `writeBarrier`, `arrayLength`, `checkArrayIndex`, `testCast`,
+`bulkArray`, `ref.eq`, `ref.i31`, `i31.get` and `convertView`. A null is translation's to trap on (`trapIf` of
+`ref.is_null`), so a field access traps only on a corrupt heap. Casts read the supertype display of the object's
+header TypeId (P20 D11); `call_indirect` of a non-final expected type takes the `CastSlow` stub where the equality
+fast path fails.
+
+**The heap view.** Compiled code reads the heap through the store's `runtime::GcHeapView`, which the instance
+context points at: the active half's base, its first offset and its bound, the bump pointer and the limit of
+inline allocation, the type displays, and a zero word a cast reads in place of a header for a reference with
+none. `heapBase` reads the context, so it is read again after every safepoint, as a memory's base is after a
+call: a collection may move or flip the heap and an intern may move the displays.
+
+**Inline allocation.** `struct.new`, `struct.new_default` and `array.new_fixed` of at most 512 bytes
+(`InlineObjectBytes`) reserve their object inline (`reserveObject`), and `array.new` and `array.new_default` of a
+run-time length do so by their computed size (`reserveArray`): the code advances the view's bump pointer up to its
+limit, charges the reference's steps to the execution state's countdown, and writes the header and the nonzero
+fields, as every byte from the bump pointer to the limit is zero. The limit is never past the active half, the
+bytes the collection trigger has left, or `runtime::InlineAllocationWindowBytes` (64 KiB) past the bump pointer,
+so inline allocation never needs a collection; the store adopts what it advanced by whenever the code settles its
+budget. Where the window is used up, or for an array past one granule of elements, the code calls the
+`AllocateObject` stub, which runs the reference interpreter's allocation over the operands it finds in the host
+scratch, rooted while it runs.
+
+**Safepoints.** A collection starts only in the runtime: at the `AllocateObject` stub, a throw, a call (whose
+callee may collect) and the atomic wait that may suspend a fiber. Each records its exit frame first. `BulkArray`
+(`array.fill`, `array.copy`, `array.init_data`, `array.init_elem`) polls per granule and may trap but never
+collects, and neither does `CastSlow`.
+
+**Stack maps and root cells.** A compile whose features hold GC roots every reference of the `any` hierarchy and
+every `externref` beside the `exnref`s, whether its module uses the feature or not, since any frame of the store
+may hold an object (`compiler::rootMotionFor()`). Each root gets a one-word root cell, written at its definition;
+a safepoint's `StackMapEntry` lists the cells that are roots there and counts the items it does not read
+(`opaqueCount`). A slot may be listed twice where one cell backs two items: each is a logical root, the cell is
+forwarded once (D18). Since a collection moves what a root holds, no root stays in a register across a
+safepoint where it is live past it: it is reloaded from its cell after (`SafepointRoots::MovingEvery`,
+`MovingLive`; without GC, `Fixed` keeps P5b's code byte for byte). At a collection, `CompiledRoots` (registered by
+each invocation) walks the invocation's Wasm frames along the frame-pointer chain from its exit frame
+(`execution::FrameWalker`, return addresses stripped of their pointer authentication on arm64), looks each frame's
+site up and visits its map's cells; a fiber's suspended invocation is walked from the exit frame its wait parked.
+
+**Root policies** (P20 D6), a row of `RootPolicyTable` by the mode (`ModeRootPolicyTable`):
+
+| Mode | Policy | A root dead past the safepoint |
+|---|---|---|
+| Deterministic | `AbstractStack`: every traced local and operand, as the interpreters report them | kept: its cell is a slot of the map |
+| Production | `Live`: only the references live past the safepoint, as Wasmtime and V8 keep them | counted among the opaque items, its cell not read |
+
+Both count the same logical roots, so poll positions follow the reference's. Deterministic mode reaches
+`AllocationLimitExceeded` at the same allocation as the interpreters; Production keeps a subset alive, so it may
+only succeed where they trap with it, never the reverse, which the differential's lane 2 holds it to
+(`Comparison.hpp`'s `LaneRootRules`). `api::EngineIdentity` records the policy, so an AOT artifact of one mode is
+never loaded for the other.
+
+**The barrier hook** (P20 D4). Translation puts a `writeBarrier(object)` right before every `storeField` of a
+reference, in the same block with no collection site between: `struct.set`, `array.set`, and the field writes
+of an inline allocation; a `bulkArray` of a reference array (`array.fill`, `array.copy`, `array.init_elem`) has one
+of its destination before it. The verifier
+refuses a reference store without it (`VerifierErrorCode::StoreWithoutBarrier`). The copying collector needs no
+barrier (`BarrierKind::None`), which lowers to nothing, so the hook costs no instruction today; a generational
+collector would lower it without a new seam. `EngineIdentity::collectorBarrier` records it.
+
+**Heap-bound checks** (P20 D12). Every compiled field access checks the object's offset against the active half:
+`offset - activeHalfStart` plus the bytes it reaches, unsigned, against the view's bound, a subtract and a compare,
+trapping `HeapCorrupted` past it, which valid code never meets: a collector or compiler bug cannot read or write
+outside the heap. An array access checks the index against the array's length (`checkArrayIndex`), traps with the
+spec's trap past it, and clamps the index to zero under misspeculation where the Spectre guard is on (`cmov` on
+x86-64, `csel` and `csdb` on arm64, as P5 clamps a table index); the element's end is checked against the bound
+too. Eliding the bound check with a guard reservation is P20 Task 23b, a contingency taken only if the P20b bar
+misses on a row where the check is measured to be the cost.
 
 ## Compile memory and the artifact cap
 

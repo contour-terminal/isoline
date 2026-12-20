@@ -1187,6 +1187,35 @@ python3 -I scripts/benchmark.py run --cells p20a-gc
 > `isoline-interpreter-tailcall`, `wamr-gc`, `wasmtime-gc` and `wasmtime-gc-null`) and the non-GC baseline's
 > verdict, from the reference machine.
 
+**The compiled GC rows (P20b).** `isoline-compiled` runs the ten kernels since P20b added GC to
+`COMPILED_FEATURES` (so do the guard-page rows, `isoline-compiled-guard-parity` and `-capped`, as information).
+The `p20b-gc` cells are `isoline-compiled` against `wasmtime-gc`, the bar at most 1.00 plus the A/A spread, by
+callgrind's instructions on the reference machine (x86-64), arm64 following; the non-GC rows hold to
+`benchmarks/baseline-instructions.json` within P4's noise rule. A miss attributed to the heap-bound check
+([compiler.md](compiler.md#garbage-collection-p20b)) takes P20 Task 23b, a guard reservation in its place, and is
+measured again.
+
+```sh
+python3 -I scripts/benchmark.py build
+python3 -I scripts/benchmark.py instructions --cells p20b-gc --json out/p20b-gc-instructions.json
+python3 -I scripts/benchmark.py run --cells p20b-gc
+python3 -I scripts/benchmark.py gate --cells p20b-gc --instructions out/p20b-gc-instructions.json
+python3 -I scripts/benchmark.py report --cells p20b-gc --instructions out/p20b-gc-instructions.json
+python3 -I scripts/benchmark.py instructions --compare
+```
+
+`report --cells p20b-gc` writes its table between the markers below.
+
+<!-- benchmark:p20b-gc:begin -->
+| kernel | `isoline-compiled` | `wasmtime-gc` | ratio | verdict |
+|---|---|---|---|---|
+| every kernel of the gc group | to be measured | to be measured | to be measured | to be measured |
+<!-- benchmark:p20b-gc:end -->
+
+> **Placeholder, filled by the P20b gate:** the `p20b-gc` table (each kernel's instructions on `isoline-compiled`,
+> `wasmtime-gc` and `wasmtime-gc-null`, the ratio and the A/A spread), the wall clock published beside it, the
+> non-GC baseline's verdict, and `CollectionLatency.interruptP99`'s `compiled` row, from the reference machine.
+
 On the M1 Max (Release, not the reference machine), the reference interpreter's checksums equal Wasmtime's and
 `wamr-gc`'s on every kernel, at 2–19 ms per iteration; `gc-large-retained-heap`'s `run(200)` takes 1.8 s on it
 against Wasmtime's 1.7 s. Those are a smoke run's, not a bar's.

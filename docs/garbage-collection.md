@@ -35,7 +35,9 @@ targets, so `compiler::compiledFeatures()` holds it and the engine's row leaves 
 code reads the heap through the store's `runtime::GcHeapView` (its base, bound, bump pointer and type displays,
 rewritten at every safepoint that moves, flips or grows the heap), allocates inline up to the view's limit, and
 records a stack map at every safepoint, so a collection finds and updates the references of compiled frames as it
-does the interpreters' ([compiler.md](compiler.md)). Every command of the suite runs on compiled code in both
+does the interpreters'. Its root policy follows the mode (the abstract stack in Deterministic, the live references
+in Production), every field access is checked against the heap's bound, and every reference store carries the
+write-barrier hook ([compiler.md](compiler.md#garbage-collection-p20b)). Every command of the suite runs on compiled code in both
 modes, and again under the stress collector (`spec.compiled-stress.<mode>.*`).
 
 **The C API refuses GC values until P17b.** GC's heaps have rows (`ISOLINE_HEAP_ANY`, `_EQ`, `_I31`, `_STRUCT`,
@@ -314,7 +316,8 @@ reclaimed, as P3's sweep did.
 
 **The measured latency.** `CollectionLatency.interruptP99` (`benchmarks/CollectionLatency_test.cpp`) raises
 interrupts at random points of collections over a large live heap, `gc-large-retained-heap`'s shape, each in a
-store of its own, on both interpreters, and measures the time from `interrupt()` to the call's return; the bar is
+store of its own, on both interpreters and, where the host runs compiled code, the compiled engine (P20b), and
+measures the time from `interrupt()` to the call's return; the bar is
 p99 ≤ 10 ms. A smoke run on an M1 Max (Release, 31 MiB live in a 128 MiB heap, 100 interrupts per interpreter, a
 collection taking 1.8 ms on the reference interpreter and 3.4 ms on the fast one) measured p50 11.5 µs and 10.9 µs,
 p99 10.5 ms and 12.8 ms: the machine ran other builds at a load of 87 on 10 cores, and its tail is the scheduler's
@@ -322,6 +325,9 @@ p99 10.5 ms and 12.8 ms: the machine ran other builds at a load of 87 on 10 core
 
 > **Placeholder, filled by the P20a gate:** the p99 over 10,000 interrupts at 512 MiB live with `maxGcHeapBytes`
 > 2 GiB, both interpreters, Release, on the reference machine, with the machine named.
+
+> **Placeholder, filled by the P20b gate:** the same run's `compiled` row (P20 Task 27 repeats Task 19's
+> measurement on the compiled engine), to be measured.
 
 ## Host roots and handles
 
