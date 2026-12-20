@@ -474,7 +474,9 @@ namespace aggregates
                            bytesOf(kind),
                            runtime::GranuleOrder::Ascending,
                            GranulePolls::WhenSeveral,
-                           [&](uint64_t first, uint64_t count) noexcept {
+                           [&]([[maybe_unused]] uint64_t first, [[maybe_unused]] uint64_t count) noexcept {
+                               // array.new_default's elements are the allocation's defaults: its granules
+                               // poll alone.
                                if constexpr (Id == OperationId::ArrayNew)
                                    fillElements(elementAt(object, kind, first), kind, element.data(), count);
                            });
