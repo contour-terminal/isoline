@@ -86,7 +86,9 @@ namespace
         component::api::HostComponentContext context, StreamShares shares, core::net::NetError failure)
     {
         co_await core::async::ResumeOn { *shares.loop };
-        if ((co_await core::async::thisCoroStopToken()).stop_requested())
+        // Awaited apart: GCC 14 cannot parse `(co_await …).stop_requested()` in a template.
+        auto const stop = co_await core::async::thisCoroStopToken();
+        if (stop.stop_requested())
             throw core::async::OperationCancelled {};
         auto resumed = typed::HostCall { context };
         co_return failedResult<T>(resumed, shares, failure);
@@ -187,7 +189,9 @@ namespace
         while (!reader->isSettled())
             co_await reader->fill();
         co_await core::async::ResumeOn { *shares.loop };
-        if ((co_await core::async::thisCoroStopToken()).stop_requested())
+        // Awaited apart: GCC 14 cannot parse `(co_await …).stop_requested()` in a template.
+        auto const stop = co_await core::async::thisCoroStopToken();
+        if (stop.stop_requested())
             throw core::async::OperationCancelled {};
         auto resumed = typed::HostCall { context };
         co_return readNow(resumed, *reader, shares, maxBytes);
