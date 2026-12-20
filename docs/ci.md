@@ -265,6 +265,10 @@ condition, `github.event.pull_request.draft != true` (`DRAFT_SKIP`). A draft's c
 be merged or queued anyway. Marking it ready for review (`ready_for_review`) starts the run that counts, in the
 lane and groups its labels give.
 
+A milestone's fuzz campaign (`fuzz-campaign.yml`, [docs/fuzzing.md](fuzzing.md#a-milestones-campaign)) is no
+nightly run of these: GitHub's own schedule starts it, late or not, while a row of the milestone is not done, and its
+`custody-check` job reads back every log and artifact of the run before it is green.
+
 ## The nightly runs
 
 Three workflows test master every night: Build's nightly lane, the whole differential corpus

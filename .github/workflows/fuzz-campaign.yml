@@ -1,0 +1,279 @@
+name: Fuzz campaign
+
+# A milestone's fuzz campaign on GitHub-hosted runners (P15a D6; docs/fuzzing.md, "A milestone's campaign"):
+# ubuntu-24.04 for the x86-64 rows, ubuntu-24.04-arm for the native arm64 ones, free for a public repository. The
+# rows, their budgets and what is still missing come from scripts/fuzz-campaign.py over the fuzz-target table
+# (tests/fuzz/targets.txt) and the ledger in the corpora repository; nothing here names a row.
+#
+# Crash custody (D5): every fuzzer output (its stdout and stderr, crash, timeout and OOM inputs) stays in
+# out/fuzz/campaign/ on the runner and leaves it only inside one age bundle per job, to
+# .github/fuzzing-recipients.txt. A job uploads that bundle, its counts lines and its corpus delta, which merged
+# only what replays clean under ASan (public by D5); no step prints fuzzer output, and none traces its commands.
+# The custody-check job reads back what GitHub stored of the run, every job's log and every artifact, and fails if
+# the canary's marker shows outside a bundle. The canary (CanaryCrashFuzzer.cpp) crashes on its marker in every run,
+# so the check always has something to find.
+#
+# Owner inputs (#186): the corpora repository (the variable ISOLINE_FUZZ_CORPORA_REPOSITORY, by default
+# contour-terminal/isoline-fuzz-corpora) and its deploy key with write access (the secret
+# ISOLINE_FUZZ_CORPORA_DEPLOY_KEY), and the age recipients. A scheduled run does nothing until the recipients are in;
+# a dispatched one fails.
+
+on:
+  workflow_dispatch:
+    inputs:
+      milestone:
+        description: "The milestone whose rows to fuzz (tests/fuzz/targets.txt's milestone column)"
+        type: string
+        default: m-contour
+      hours-per-job:
+        description: "Each job's fuzzing wall hours, on four cores (at most 5: a hosted job ends at six hours)"
+        type: number
+        default: 5
+  # Nightly while any row of the milestone is not done: the matrix job ends the run when it is.
+  schedule:
+    - cron: "23 1 * * *"
+
+permissions:
+  contents: read
+
+# One campaign run of a milestone at a time: each starts from the corpora and the ledger the last one pushed.
+concurrency:
+  group: fuzz-campaign-${{ inputs.milestone || 'm-contour' }}
+  cancel-in-progress: false
+
+env:
+  LLVM_VERSION: "22"
+  MILESTONE: ${{ inputs.milestone || 'm-contour' }}
+  HOURS_PER_JOB: ${{ inputs.hours-per-job || 5 }}
+  CORPORA_REPOSITORY: ${{ vars.ISOLINE_FUZZ_CORPORA_REPOSITORY || 'contour-terminal/isoline-fuzz-corpora' }}
+
+jobs:
+  matrix:
+    name: Plan the campaign
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      enabled: ${{ steps.plan.outputs.enabled }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The status asks whether each fix commit is an ancestor of the one fuzzed.
+          fetch-depth: 0
+      - name: Plan
+        id: plan
+        run: |
+          set -euo pipefail
+          if ! python3 -I scripts/fuzz-campaign.py check-recipients .github/fuzzing-recipients.txt; then
+            if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+              echo "::notice::no age recipient in .github/fuzzing-recipients.txt yet (owner input 2 of #186): no campaign"
+              echo "enabled=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error::.github/fuzzing-recipients.txt names no age recipient: nothing could leave the runners sealed"
+            exit 1
+          fi
+          git clone --quiet --depth 1 "https://github.com/$CORPORA_REPOSITORY" "$RUNNER_TEMP/corpora"
+          done=$(python3 -I scripts/fuzz-campaign.py status --json --milestone "$MILESTONE" \
+            --corpora "$RUNNER_TEMP/corpora" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["done"])')
+          if [ "$done" = True ] && [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            echo "::notice::every row of $MILESTONE is done: no campaign"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          matrix=$(python3 -I scripts/fuzz-campaign.py matrix --milestone "$MILESTONE" \
+            --hours-per-job "$HOURS_PER_JOB" --corpora "$RUNNER_TEMP/corpora")
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+          python3 -I -c 'import json, sys; print(len(json.loads(sys.argv[1])["include"]), "jobs")' "$matrix"
+
+  campaign:
+    name: ${{ matrix.name }}
+    needs: matrix
+    if: needs.matrix.outputs.enabled == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.matrix.outputs.matrix) }}
+    env:
+      TASK: ${{ matrix.task }}
+      ROW: ${{ matrix.row }}
+      KIND: ${{ matrix.build-kind }}
+      NAME: ${{ matrix.name }}
+      HOURS: ${{ matrix.hours }}
+      JOBS: ${{ matrix.jobs }}
+      BUILDS: ${{ join(matrix.builds, ' ') }}
+      # What the job uploads, and nothing else: the bundle, the counts lines, the corpus delta.
+      UPLOAD: ${{ github.workspace }}/out/fuzz/upload
+      CORPORA: ${{ github.workspace }}/out/fuzz/corpora
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
+        uses: ./.github/actions/install-llvm
+        timeout-minutes: 8
+        with:
+          version: ${{ env.LLVM_VERSION }}
+          packages: ninja-build
+      - name: Fetch age and the corpora
+        # age from scripts/tools.lock, verified by its SHA-256; the corpora repository read-only (it is public).
+        run: |
+          set -euo pipefail
+          age=$(python3 -I scripts/fetch-tools.py --tool age)
+          python3 -I scripts/fetch-tools.py --check-version "$age" --tool age
+          echo "ISOLINE_AGE=$age" >> "$GITHUB_ENV"
+          mkdir -p "$UPLOAD"
+          git clone --quiet --depth 1 "https://github.com/$CORPORA_REPOSITORY" "$CORPORA"
+      - name: Build
+        # The entry's builds, preset:target each: the run's own tree, the asan tree its merge replays through and
+        # the coverage tree its checkpoint measures (or a replay's presets). Compiler output only.
+        run: |
+          set -euo pipefail
+          configured=" "
+          for build in $BUILDS; do
+            preset="${build%%:*}"
+            target="${build#*:}"
+            if [[ "$configured" != *" $preset "* ]]; then
+              cmake --preset "$preset" -DCMAKE_C_COMPILER="clang-$LLVM_VERSION" \
+                -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION" -DISOLINE_FETCH_DEPS=ON -DISOLINE_CLANG_TIDY=OFF
+              configured+="$preset "
+            fi
+            cmake --build --preset "$preset" --target "$target"
+          done
+      - name: Fuzz
+        # One fork-mode run under the row's caps in a system memory scope; the driver prints a counts line.
+        if: matrix.task == 'fuzz' || matrix.task == 'canary'
+        run: >
+          python3 -I scripts/fuzz-campaign.py run --row "$ROW" --build-kind "$KIND" --hours "$HOURS"
+          --jobs "$JOBS" --host-kind hosted --scope system --corpora "$CORPORA" --counts "$UPLOAD/$NAME.counts.jsonl"
+      - name: Merge
+        # The new entries replayed under ASan (a failing one stays in the bundle's artifacts), then -merge=1.
+        if: matrix.task == 'fuzz'
+        run: >
+          python3 -I scripts/fuzz-campaign.py merge --row "$ROW" --delta "$UPLOAD/delta/$ROW"
+          --corpora "$CORPORA" --counts "$UPLOAD/$NAME.counts.jsonl"
+      - name: Checkpoint
+        # The merged corpus through the coverage build, when the row's hours crossed a checkpoint window (D4).
+        if: matrix.task == 'fuzz'
+        run: >
+          LLVM_PROFDATA="llvm-profdata-$LLVM_VERSION" LLVM_COV="llvm-cov-$LLVM_VERSION"
+          python3 -I scripts/fuzz-campaign.py checkpoint --row "$ROW" --if-due
+          --corpora "$CORPORA" --counts "$UPLOAD/$NAME.counts.jsonl"
+      - name: Replay
+        # D4.5: the merged corpus and the regressions under each replay preset.
+        if: matrix.task == 'replay'
+        run: |
+          set -euo pipefail
+          for build in $BUILDS; do
+            python3 -I scripts/fuzz-campaign.py replay --row "$ROW" --preset "${build%%:*}" \
+              --corpora "$CORPORA" --counts "$UPLOAD/$NAME.counts.jsonl"
+          done
+      - name: Seal
+        # Whatever happened above: the run's logs and artifacts, one age bundle.
+        if: always()
+        run: >
+          python3 -I scripts/fuzz-campaign.py seal "out/fuzz/campaign/$ROW" --recipients .github/fuzzing-recipients.txt
+          --output "$UPLOAD/$NAME.age" --age "$ISOLINE_AGE"
+      - name: Upload the bundle, the counts and the corpus delta
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: campaign-${{ matrix.name }}
+          path: |
+            ${{ env.UPLOAD }}/*.age
+            ${{ env.UPLOAD }}/*.counts.jsonl
+            ${{ env.UPLOAD }}/delta/
+          if-no-files-found: ignore
+
+  collect:
+    name: Collect the ledger and the corpora
+    needs: [matrix, campaign]
+    if: always() && needs.matrix.outputs.enabled == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: campaign-*
+          path: ${{ runner.temp }}/campaign
+      - name: Push the ledger and the corpora
+        # The counts lines through the ledger's schema (counts and fingerprints only), the deltas into each row's
+        # corpus within its limit, pushed with the deploy key, whose only write access is the corpora repository.
+        # The canary's counts are the custody check's, never the ledger's.
+        env:
+          DEPLOY_KEY: ${{ secrets.ISOLINE_FUZZ_CORPORA_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DEPLOY_KEY" ]; then
+            echo "::error::no ISOLINE_FUZZ_CORPORA_DEPLOY_KEY secret (owner input 1 of #186)"
+            exit 1
+          fi
+          key="$RUNNER_TEMP/deploy-key"
+          (umask 077 && printf '%s\n' "$DEPLOY_KEY" > "$key")
+          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          corpora="$RUNNER_TEMP/corpora"
+          git clone --quiet "git@github.com:$CORPORA_REPOSITORY.git" "$corpora"
+          mapfile -t counts < <(find "$RUNNER_TEMP/campaign" -name '*.counts.jsonl' ! -name 'canary.counts.jsonl')
+          mapfile -t deltas < <(find "$RUNNER_TEMP/campaign" -type d -name delta)
+          python3 -I scripts/fuzz-campaign.py ingest "${counts[@]}" --deltas "${deltas[@]}" --corpora "$corpora"
+          git -C "$corpora" add --all
+          if git -C "$corpora" diff --cached --quiet; then
+            echo "nothing to push"
+            exit 0
+          fi
+          git -C "$corpora" -c user.name="isoline fuzz campaign" -c user.email="fuzz-campaign@invalid" \
+            commit --quiet -m "campaign: run $GITHUB_RUN_ID of $GITHUB_SHA"
+          git -C "$corpora" push --quiet
+          rm -f "$key"
+      - name: Summary
+        # D4 per row from the ledger just pushed: counts only.
+        run: |
+          set -euo pipefail
+          {
+            echo "### $MILESTONE"
+            echo '```'
+            python3 -I scripts/fuzz-campaign.py status --milestone "$MILESTONE" --corpora "$RUNNER_TEMP/corpora"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  custody-check:
+    name: Custody check
+    needs: [matrix, campaign, collect]
+    if: always() && needs.matrix.outputs.enabled == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Download every artifact of the run
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          path: ${{ runner.temp }}/stored/artifacts
+      - name: Download every job's log of the run
+        # What GitHub stored, not what the YAML declares: each finished job's log of this attempt.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          logs="$RUNNER_TEMP/stored/logs"
+          mkdir -p "$logs"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
+            --jq '.jobs[] | select(.status == "completed") | .id' > "$RUNNER_TEMP/jobs"
+          while read -r job; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$job/logs" > "$logs/$job.log"
+          done < "$RUNNER_TEMP/jobs"
+          echo "$(wc -l < "$RUNNER_TEMP/jobs") job logs"
+      - name: Check
+        # The canary's marker (tests/fuzz/seeds/canary/marker) raw, in hex, as libFuzzer's byte list or in Base64
+        # anywhere outside a .age bundle fails the run; so does a canary that found nothing.
+        run: |
+          set -euo pipefail
+          canary=$(find "$RUNNER_TEMP/stored/artifacts" -name canary.counts.jsonl | head -n 1)
+          if [ -z "$canary" ]; then
+            echo "::error::the canary uploaded no counts: the check has nothing to find"
+            exit 1
+          fi
+          python3 -I scripts/fuzz-campaign.py custody-check "$RUNNER_TEMP/stored" \
+            --marker-file tests/fuzz/seeds/canary/marker --canary-counts "$canary"
