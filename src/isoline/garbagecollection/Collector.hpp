@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <functional>
@@ -161,6 +162,11 @@ class IExceptionSpace
 {
   public:
     virtual ~IExceptionSpace();
+
+    /// How many slots the arena has, live or free: the most exceptions a collection can reach, so that a
+    /// collector reserves its worklist for them before it walks, deep in a stub's reserve as it may run
+    /// (StackBounds.stubReserveCoversEveryStub), where no allocation should be.
+    [[nodiscard]] virtual std::size_t slotCount() const noexcept = 0;
 
     /// Records that the collection reached the live exception at @p address.
     /// @param address The exception's store address.

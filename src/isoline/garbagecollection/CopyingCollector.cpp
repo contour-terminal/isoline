@@ -110,6 +110,10 @@ std::expected<void, CollectionStop> CopyingCollector::collect(CollectionCause /*
     auto& heap = context.heap.get();
     auto const lead = leadFor(heap, context.pendingBytes);
     auto const fromExtent = heap.gapBytes() + heap.usedBytes();
+    // The worklist's room for every exception the collection may reach, so that its walk allocates nothing:
+    // it may run deep in the Throw stub's reserve. The arena's slots stay as they are until it completes, as
+    // the mutator runs only once it has (D7). First, as a refusal (bad_alloc) then changes nothing.
+    _exceptions.reserve(context.exceptions.get().slotCount());
     // Reserved before anything moves: a refusal leaves every root and every object as it was (D4).
     if (!heap.beginCollection(heap.bound()))
         return std::unexpected { CollectionStop::ReservationRefused };

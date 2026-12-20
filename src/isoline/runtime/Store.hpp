@@ -1560,7 +1560,8 @@ class Store
     /// single allocation that either happens or does not.
     struct ExceptionEntry
     {
-        ExceptionInstance instance; ///< The exception; empty when Free.
+        /// The exception; empty when Free, from the end of the collection that reclaimed it.
+        ExceptionInstance instance;
         ExceptionSlot slot = ExceptionSlot::Held;
     };
 

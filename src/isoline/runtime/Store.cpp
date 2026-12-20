@@ -815,43 +815,66 @@ std::expected<TagAddr, LimitExceeded> Store::addTag(TypeId typeId)
 
 std::expected<ExnAddr, Trap> Store::addException(TagAddr tag, std::vector<Value> payload)
 {
-    requireUnobserved();
-    // Every entry completes a paused collection first (D7): a guest's throw, or a host's, never meets one.
-    Require(!isCollectionPaused());
-    Require(tag < _tags.size());
-    // A host may allocate one, so its payload is checked as host results are, references included:
-    // what a handler pushes is read by the tag's params, and no forged funcref or exnref may enter.
-    Require(checkValues(*this, payload, type(_tags[tag].typeId).params).has_value());
-    // A host's null enters as its hierarchy's bottom, as every engine stores it.
-    normalizeNulls(payload, StoreKinds { this });
-    // A throw is a safepoint (D5): a stress collector collects at every one, the payload rooted.
-    if (auto const stressed = stressSafepoint(payload); !stressed)
-        return std::unexpected { stressed.error() };
-    if (!exceptionFits(payload.size()))
-    {
+    // Three steps, each a lambda: inlined where the build optimizes, so that a throw calls one function (as
+    // three calls they cost eh-deep-throw 0.15 % more instructions, eh-cxx-expressions 0.3 %); a frame each
+    // where it does not (the debug and sanitizer builds, where every local takes a stack slot of its own), so
+    // that a collection runs under this frame's few locals alone, deep in the Throw stub's reserve
+    // (StackBounds.stubReserveCoversEveryStub).
+    auto const check = [this, tag](std::span<Value> values) {
+        requireUnobserved();
+        // Every entry completes a paused collection first (D7): a guest's throw, or a host's, never meets
+        // one.
+        Require(!isCollectionPaused());
+        Require(tag < _tags.size());
+        // A host may allocate one, so its payload is checked as host results are, references included:
+        // what a handler pushes is read by the tag's params, and no forged funcref or exnref may enter.
+        Require(checkValues(*this, values, type(_tags[tag].typeId).params).has_value());
+        // A host's null enters as its hierarchy's bottom, as every engine stores it.
+        normalizeNulls(values, StoreKinds { this });
+    };
+    auto const makeRoom = [this](std::span<Value> values) -> std::expected<void, Trap> {
+        // A throw is a safepoint (D5): a stress collector collects at every one, the payload rooted.
+        if (auto const stressed = stressSafepoint(values); !stressed)
+            return stressed;
+        if (exceptionFits(values.size()))
+            return {};
         // Under a host function too: what it holds is a handle (D9). Compiled frames are walked on every
         // stack, from each waiting invocation's parked exit frame (execution::CompiledRoots; P12 D6, #238).
         if (auto const collected =
-                collectWith(garbagecollection::CollectionCause::ExceptionArenaFull, payload, 0);
+                collectWith(garbagecollection::CollectionCause::ExceptionArenaFull, values, 0);
             !collected)
-            return std::unexpected { collected.error() };
-        if (!exceptionFits(payload.size()))
+            return collected;
+        if (!exceptionFits(values.size()))
             return trap(TrapCode::ExceptionLimitExceeded);
-    }
-    // The one step that may throw (bad_alloc) comes first, so that a failure changes nothing.
-    auto const values = payload.size();
-    auto entry = ExceptionEntry { .instance = { .tag = tag, .payload = std::move(payload) } };
-    auto address = ExnAddr { 0 };
-    if (_freeExceptions.empty())
-        address = append(_exceptions, std::move(entry));
-    else
-    {
-        address = _freeExceptions.back();
-        _freeExceptions.pop_back();
-        _exceptions[address] = std::move(entry);
-    }
-    _exceptionValues += values;
-    return address;
+        return {};
+    };
+    auto const keep = [this, tag](std::vector<Value> values) {
+        // The one step that may throw (bad_alloc) comes first, so that a failure changes nothing.
+        auto const count = values.size();
+        auto entry = ExceptionEntry { .instance = { .tag = tag, .payload = std::move(values) } };
+        auto address = ExnAddr { 0 };
+        if (_freeExceptions.empty())
+        {
+            // The free list's room for every slot, the new one too, taken here so that a collection's
+            // reclaimUnreached() never allocates: it may run deep in a stub's reserve. Before the append, so
+            // that a refusal changes nothing; doubled, so that the appends cost amortized constant time.
+            if (_freeExceptions.capacity() <= _exceptions.size())
+                _freeExceptions.reserve(std::max(_exceptions.size() + 1, 2 * _freeExceptions.capacity()));
+            address = append(_exceptions, std::move(entry));
+        }
+        else
+        {
+            address = _freeExceptions.back();
+            _freeExceptions.pop_back();
+            _exceptions[address] = std::move(entry);
+        }
+        _exceptionValues += count;
+        return address;
+    };
+    check(payload);
+    if (auto const room = makeRoom(payload); !room)
+        return std::unexpected { room.error() };
+    return keep(std::move(payload));
 }
 
 void Store::markEscaped(Value const& value) noexcept
@@ -909,7 +932,7 @@ class Store::Collection
     Collection(Collection&&) = delete;
     Collection& operator=(Collection const&) = delete;
     Collection& operator=(Collection&&) = delete;
-    ~Collection() = default;
+    ~Collection() { _exceptions.releaseReclaimed(); }
 
     /// What the collector works on.
     [[nodiscard]] garbagecollection::CollectionContext& context() noexcept { return _context; }
@@ -932,6 +955,8 @@ class Store::Collection
     {
       public:
         explicit ExceptionSpace(Store& store) noexcept: _store { &store } {}
+
+        [[nodiscard]] std::size_t slotCount() const noexcept override { return _store->_exceptions.size(); }
 
         [[nodiscard]] garbagecollection::ExceptionReach reach(uint32_t address) noexcept override
         {
@@ -966,10 +991,13 @@ class Store::Collection
 
         void reclaimUnreached() noexcept override
         {
-            // Lists every Free slot highest first, so that allocations reuse the lowest address first. The
-            // reservation comes first: past it, nothing may fail and lose a slot.
+            // Lists every Free slot highest first, so that allocations reuse the lowest address first.
+            // Nothing here allocates or frees, deep in the collector's frames as it runs, which may be the
+            // Throw stub's (its reserve; StackBounds.stubReserveCoversEveryStub): addException() keeps the
+            // free list's capacity for every slot, and a reclaimed payload is released at the collection's
+            // end (releaseReclaimed()), where the store's frame is the deepest.
             auto& store = *_store;
-            store._freeExceptions.reserve(store._exceptions.size());
+            ISOLINE_INVARIANT(store._freeExceptions.capacity() >= store._exceptions.size());
             store._freeExceptions.clear();
             for (auto const address:
                  std::views::iota(ExnAddr { 0 }, static_cast<ExnAddr>(store._exceptions.size()))
@@ -981,7 +1009,8 @@ class Store::Collection
                 if (entry.slot != ExceptionSlot::Free)
                 {
                     store._exceptionValues -= entry.instance.payload.size();
-                    entry = ExceptionEntry { .instance = {}, .slot = ExceptionSlot::Free };
+                    entry.slot = ExceptionSlot::Free;
+                    ++_reclaimed;
                 }
                 store._freeExceptions.push_back(address);
             }
@@ -990,8 +1019,25 @@ class Store::Collection
 
         void forgetReached() noexcept override { std::ranges::fill(_store->_exceptionMarks, uint8_t { 0 }); }
 
+        /// Releases the payloads of the exceptions reclaimUnreached() reclaimed, which it left in their Free
+        /// slots: run once the collector returned, so that the frees run in the store's frame, not the
+        /// collector's.
+        void releaseReclaimed() noexcept
+        {
+            if (_reclaimed == 0)
+                return;
+            auto& exceptions = _store->_exceptions;
+            for (auto const address: std::views::iota(ExnAddr { 0 }, static_cast<ExnAddr>(exceptions.size())))
+            {
+                if (auto& entry = exceptions[address]; entry.slot == ExceptionSlot::Free)
+                    entry.instance = {};
+            }
+            _reclaimed = 0;
+        }
+
       private:
         Store* _store;
+        std::size_t _reclaimed = 0; ///< The exceptions reclaimed whose payloads are not yet released.
     };
 
     /// The store's own roots (garbagecollection::RootCategory::Store), escaped exceptions aside: each global,
