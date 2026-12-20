@@ -9,6 +9,7 @@ runs too when an `age` executable is at hand (ISOLINE_AGE, PATH, or scripts/fetc
 import base64
 import contextlib
 import hashlib
+import hmac
 import importlib.util
 import io
 import json
@@ -44,6 +45,10 @@ HEAD = "a" * 40
 FIX = "f" * 40
 OLD = "0" * 40
 MARKER = b"ISOLINE-CANARY-1"
+RUN_ID = "12345-1-interpreter-deterministic-asan-0"
+# A corpus limit of one MiB, so a test exceeds it with small files.
+SMALL_LIMIT = dict(POLICY, **{"corpus-limit-mb": "1"})
+MIB = 1 << 20
 
 
 class FakeGit:
@@ -131,17 +136,17 @@ def runRecord(row, hours, kind="asan", commit=HEAD):
     return {"type": "run", "row": row, "target": BY_NAME[row]["target"], "build_kind": kind, "commit": commit,
             "host_kind": "hosted", "arch": BY_NAME[row]["hosts"].split("|")[0], "cpu_seconds": hours * 3600.0,
             "wall_seconds": 1.0, "jobs": 4, "executions": 1, "corpus_files": 1, "new_corpus_files": 0,
-            "findings": 0, "reports": 0, "time": "2026-12-20T00:00:00Z"}
+            "findings": 0, "reports": 0, "run_id": RUN_ID, "time": "2026-12-20T00:00:00Z"}
 
 
 def checkpointRecord(row, hours, edges, commit=HEAD):
     return {"type": "checkpoint", "row": row, "commit": commit, "cpu_hours": float(hours), "edges": edges,
-            "corpus_files": 1, "time": "2026-12-20T00:00:00Z"}
+            "corpus_files": 1, "run_id": RUN_ID, "time": "2026-12-20T00:00:00Z"}
 
 
 def replayRecords(row, commit=HEAD, failures=0):
     return [{"type": "replay", "row": row, "preset": preset, "commit": commit, "inputs": 1, "failures": failures,
-             "time": "2026-12-20T00:00:00Z"} for preset in POLICY["replay-presets"].split("|")]
+             "run_id": RUN_ID, "time": "2026-12-20T00:00:00Z"} for preset in POLICY["replay-presets"].split("|")]
 
 
 def completeRow(row="interpreter-deterministic", lastEdges=1004, commit=HEAD):
@@ -174,9 +179,10 @@ class Workspace(unittest.TestCase):
     def tearDown(self):
         self.directory.cleanup()
 
-    def campaignWith(self, runner, git=None, sealer=None):
-        return campaign.Campaign(campaign.Config(source=ROOT, out=self.out, corpora=self.corpora,
-                                                 rows=ROWS, kinds=KINDS, policy=POLICY),
+    def campaignWith(self, runner, git=None, sealer=None, policy=POLICY, findingKey=None, source=ROOT):
+        return campaign.Campaign(campaign.Config(source=source, out=self.out, corpora=self.corpora,
+                                                 rows=ROWS, kinds=KINDS, policy=policy, runId=RUN_ID,
+                                                 findingKey=findingKey),
                                  runner=runner, clock=FakeClock(), git=git or FakeGit(),
                                  sealer=sealer or XorSealer(), stdout=self.stdout)
 
@@ -550,12 +556,11 @@ with open(os.path.join(corpus, "entry"), "wb") as entry:
             with self.subTest(bad=bad):
                 with self.assertRaises(campaign.CampaignError):
                     campaign.validateRecord(bad)
-        # ingest appends only valid lines, all or none.
+        # ingest appends only valid lines, a job's counts file all or none.
         counts = self.root / "counts.jsonl"
         counts.write_text(json.dumps(good) + "\n" + json.dumps(dict(good, input="AAAA")) + "\n", encoding="utf-8")
         driver = self.campaignWith(FakeRunner())
-        with self.assertRaises(campaign.CampaignError):
-            driver.ingest([counts])
+        self.assertEqual(len(driver.ingest([counts])), 1, "the file is refused")
         self.assertEqual(self.ledger(), [])
         counts.write_text(json.dumps(good) + "\n", encoding="utf-8")
         driver.ingest([counts])
@@ -575,14 +580,225 @@ with open(os.path.join(corpus, "entry"), "wb") as entry:
                 bad = self.root / f"bad-{name}"
                 (bad / name).mkdir(parents=True)
                 (bad / name / ("crash-1" if name != "no-such-row" else entry)).write_bytes(b"x")
-                with self.assertRaises(campaign.CampaignError):
-                    driver.ingest([], deltas=[bad])
+                self.assertEqual(len(driver.ingest([], deltas=[bad])), 1, "the delta is refused")
+                self.assertFalse((self.corpora / name / "crash-1").exists())
+        self.assertFalse((self.corpora / "no-such-row").exists())
         large = self.root / "large"
         (large / "interpreter-deterministic").mkdir(parents=True)
         (large / "interpreter-deterministic" / ("1" * 40)).write_bytes(bytes(65 << 20))
-        with self.assertRaises(campaign.CampaignError):
-            driver.ingest([], deltas=[large])
+        self.assertEqual(len(driver.ingest([], deltas=[large])), 1)
         self.assertFalse((self.corpora / "interpreter-deterministic" / ("1" * 40)).exists())
+
+
+class ReviewFixes(Workspace):
+    """The review findings of #444: the corpus limit, ingest's idempotence and allowlist, the counts' range, the
+    keyed fingerprints, the custody check's evidence and the run's deadline."""
+
+    def deltaOf(self, name, row, entries):
+        """A job's corpus delta: DIR/<row>/<sha1> per (sha1, size) of @p entries."""
+        directory = self.root / name / "delta"
+        (directory / row).mkdir(parents=True)
+        for sha1, size in entries:
+            (directory / row / sha1).write_bytes(bytes(size))
+        return directory
+
+    def countsOf(self, name, records):
+        path = self.root / f"{name}.counts.jsonl"
+        path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+        return path
+
+    def test_merge_over_the_limit_writes_no_delta_but_its_record(self):
+        row = "interpreter-deterministic"
+        paths = campaign.RunPaths(self.out, row)
+        paths.corpus.mkdir(parents=True)
+        (paths.corpus / ("a" * 40)).write_bytes(bytes(MIB + 1))
+
+        def effect(command):
+            if "-merge=1" in command.argv:
+                destination = pathlib.Path(command.argv[command.argv.index("-merge=1") + 1])
+                for entry in paths.corpus.iterdir():
+                    shutil.copy(entry, destination / entry.name)
+            return 0
+
+        delta = self.root / "delta" / row
+        with self.assertRaises(campaign.CampaignError):
+            self.campaignWith(FakeRunner(effect=effect), policy=SMALL_LIMIT).merge(row, delta=delta)
+        self.assertEqual(list(delta.iterdir()) if delta.exists() else [], [], "no delta past the limit")
+        [record] = self.ledger()
+        self.assertEqual((record["type"], record["corpus_bytes"]), ("merge", MIB + 1))
+        self.assertIn("corpus-limit", rowOf(statusOf(self.ledger(), policy=SMALL_LIMIT), row)["blockers"])
+
+    def test_ingest_refuses_one_rows_delta_alone(self):
+        # Two shards each under the limit, together past it; another row's delta and the counts still go in.
+        over, other = "interpreter-deterministic", "interpreter-production"
+        first = self.deltaOf("shard-0", over, [("1" * 40, MIB // 2 + 1)])
+        second = self.deltaOf("shard-1", over, [("2" * 40, MIB // 2 + 1)])
+        third = self.deltaOf("shard-2", other, [("3" * 40, 16)])
+        counts = self.countsOf("shard-0", [runRecord(over, 1)])
+        driver = self.campaignWith(FakeRunner(), policy=SMALL_LIMIT)
+        refusals = driver.ingest([counts], deltas=[first, second, third])
+        self.assertEqual(len(refusals), 1)
+        self.assertIn(over, refusals[0])
+        self.assertFalse((self.corpora / over).exists() and list((self.corpora / over).iterdir()))
+        self.assertTrue((self.corpora / other / ("3" * 40)).exists())
+        ledger = self.ledger()
+        self.assertIn(runRecord(over, 1), ledger, "the counts are kept")
+        sizes = {record["row"]: record["corpus_bytes"] for record in ledger if record["type"] == "corpus"}
+        self.assertEqual(sizes, {over: 2 * (MIB // 2 + 1), other: 16})
+        status = statusOf(ledger, policy=SMALL_LIMIT)
+        self.assertIn("corpus-limit", rowOf(status, over)["blockers"])
+        self.assertNotIn("corpus-limit", rowOf(status, other)["blockers"])
+        # Minimized below the limit, the row's measured size clears the blocker.
+        driver.measure(over)
+        self.assertNotIn("corpus-limit", rowOf(statusOf(self.ledger(), policy=SMALL_LIMIT), over)["blockers"])
+
+    def test_a_shard_over_the_limit_blocks_its_row(self):
+        row = "interpreter-deterministic"
+        merge = {"type": "merge", "row": row, "commit": HEAD, "replayed": 1, "quarantined": 0, "added": 1,
+                 "corpus_files": 1, "corpus_bytes": MIB + 1, "run_id": RUN_ID, "time": "2026-12-20T00:00:00Z"}
+        self.campaignWith(FakeRunner(), policy=SMALL_LIMIT).ingest([self.countsOf("shard", [merge])])
+        self.assertIn("corpus-limit", rowOf(statusOf(self.ledger(), policy=SMALL_LIMIT), row)["blockers"])
+
+    def test_ingest_is_idempotent(self):
+        row = "interpreter-deterministic"
+        counts = self.countsOf("shard", [runRecord(row, 2), checkpointRecord(row, 2, 10)])
+        driver = self.campaignWith(FakeRunner())
+        driver.ingest([counts])
+        driver.ingest([counts])
+        self.assertEqual([record["type"] for record in self.ledger()], ["run", "checkpoint"])
+        self.assertEqual(rowOf(statusOf(self.ledger()), row)["cpu_hours"], 2)
+        # Another job's identical counts are its own lines.
+        driver.ingest([self.countsOf("other", [dict(runRecord(row, 2), run_id="12345-1-other-shard")])])
+        self.assertEqual(rowOf(statusOf(self.ledger()), row)["cpu_hours"], 4)
+        # A run_id is required, and holds no other text.
+        for bad in ({key: value for key, value in runRecord(row, 1).items() if key != "run_id"},
+                    dict(runRecord(row, 1), run_id="a b")):
+            with self.subTest(bad=bad), self.assertRaises(campaign.CampaignError):
+                campaign.validateRecord(bad)
+        # The driver stamps every record with its run id.
+        self.campaignWith(FakeRunner()).run(row, "asan", hours=0.01, jobs=1, hostKind="local", scope="none",
+                                            arch="x86-64")
+        self.assertEqual(self.ledger()[-1]["run_id"], RUN_ID)
+
+    def test_ingest_takes_only_a_jobs_records(self):
+        row = "interpreter-deterministic"
+        waiver = {"type": "waiver", "row": row, "reference": "https://example.invalid/x",
+                  "time": "2026-12-20T00:00:00Z"}
+        finding = {"type": "finding", "state": "open", "fingerprint": "1" * 64, "row": row,
+                   "target": "isoline_differential_fuzzer", "kind": "crash", "size": 3, "security": "no",
+                   "time": "2026-12-20T00:00:00Z"}
+        driver = self.campaignWith(FakeRunner())
+        for record in (waiver, finding):
+            with self.subTest(type=record["type"]):
+                self.assertEqual(len(driver.ingest([self.countsOf(record["type"], [runRecord(row, 1), record])])), 1)
+        self.assertEqual(self.ledger(), [])
+        self.assertFalse((self.corpora / "findings.jsonl").exists())
+        good = self.countsOf("good", [runRecord(row, 1), *replayRecords(row)])
+        self.assertEqual(driver.ingest([good]), [])
+        self.assertEqual(len(self.ledger()), 3)
+
+    def test_counts_are_finite_and_below_two_to_the_53(self):
+        good = runRecord("interpreter-deterministic", 1)
+        campaign.validateRecord(dict(good, executions=2 ** 53 - 1))
+        for value in (2 ** 53, float("nan"), float("inf"), 1e300):
+            with self.subTest(value=value), self.assertRaises(campaign.CampaignError):
+                campaign.validateRecord(dict(good, executions=value))
+        # NaN as JSON text, too.
+        counts = self.root / "nan.counts.jsonl"
+        counts.write_text(json.dumps(good).replace('"executions": 1', '"executions": NaN') + "\n", encoding="utf-8")
+        self.assertEqual(len(self.campaignWith(FakeRunner()).ingest([counts])), 1)
+
+        # A fuzzer-printed count past 2^53 is no count; the run's record stays valid.
+        def effect(command):
+            log = pathlib.Path(self.out / "fuzz" / "campaign" / "interpreter-deterministic" / "logs")
+            for path in log.glob("run-*.log"):
+                path.write_bytes(b"#99999999999999999999: cov: 1\n#77: cov: 2\n")
+            return 0
+
+        record = self.campaignWith(FakeRunner(effect=effect)).run("interpreter-deterministic", "asan", hours=0.01,
+                                                                  jobs=1, hostKind="local", scope="none",
+                                                                  arch="x86-64")
+        self.assertLess(record["executions"], 2 ** 53)
+
+    def test_security_findings_use_a_keyed_digest(self):
+        source = self.root / "source"
+        (source / "tests" / "fuzz" / "regressions" / "differential").mkdir(parents=True)
+        (source / "src").mkdir()
+        (source / "src" / "Thing_test.cpp").write_text('TEST_CASE("Thing.fixed")\n', encoding="utf-8")
+        minimized = self.root / "minimized"
+        minimized.write_bytes(b"\x01")
+        row = "interpreter-deterministic"
+        with self.assertRaises(campaign.CampaignError):
+            self.campaignWith(FakeRunner(), source=source).openFinding(row, minimized, "crash", security="yes")
+        key = b"the owner's finding key"
+        driver = self.campaignWith(FakeRunner(), findingKey=key, source=source)
+        fingerprint = driver.openFinding(row, minimized, "crash", security="yes")
+        self.assertEqual(fingerprint, hmac.new(key, b"\x01", hashlib.sha256).hexdigest())
+        self.assertNotEqual(fingerprint, hashlib.sha256(b"\x01").hexdigest())
+        [record] = [json.loads(line) for line in (self.corpora / "findings.jsonl").read_text().splitlines()]
+        self.assertNotIn("size", record, "a security finding's size would narrow a brute force")
+        regression = "tests/fuzz/regressions/differential/finding"
+        (source / regression).write_bytes(b"\x01")
+        driver.fixFinding(fingerprint, FIX, regression, "Thing.fixed")
+        # A finding that is no security one keeps the plain digest and its size.
+        other = self.root / "other"
+        other.write_bytes(b"\x02\x03")
+        self.assertEqual(driver.openFinding(row, other, "crash", security="no"),
+                         hashlib.sha256(b"\x02\x03").hexdigest())
+
+    def custody(self, directory, *extra):
+        marker = self.root / "marker"
+        marker.write_bytes(MARKER)
+        return subprocess.run([sys.executable, "-I", str(SCRIPTS / "fuzz-campaign.py"), "custody-check",
+                               str(directory), "--marker-file", str(marker), *extra],
+                              capture_output=True, text=True, cwd=ROOT)
+
+    def test_custody_check_needs_every_log_and_the_canarys_bundle(self):
+        stored = self.root / "stored"
+        logs = stored / "logs"
+        logs.mkdir(parents=True)
+        (stored / "artifacts" / "campaign-other").mkdir(parents=True)
+        (stored / "artifacts" / "campaign-other" / "other.age").write_bytes(b"sealed")
+        self.assertNotEqual(self.custody(stored, "--logs", str(logs), "--expected-logs", "3").returncode, 0,
+                            "no canary bundle, no logs")
+        (stored / "artifacts" / "campaign-canary").mkdir()
+        (stored / "artifacts" / "campaign-canary" / "canary.age").write_bytes(b"sealed")
+        result = self.custody(stored, "--logs", str(logs), "--expected-logs", "3")
+        self.assertNotEqual(result.returncode, 0, "zero logs of three")
+        self.assertIn("logs", result.stdout)
+        for index in range(3):
+            (logs / f"{index}.log").write_text("counts only\n", encoding="utf-8")
+        result = self.custody(stored, "--logs", str(logs), "--expected-logs", "3")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_run_ends_before_the_deadline(self):
+        now = FakeClock().now()
+        runner = FakeRunner()
+        driver = self.campaignWith(runner)
+        driver.run("interpreter-deterministic", "asan", hours=5, jobs=1, hostKind="local", scope="none",
+                   arch="x86-64", deadline=now + 1800)
+        self.assertIn("-max_total_time=1800", runner.commands[-1].argv)
+        driver.run("interpreter-deterministic", "asan", hours=0.25, jobs=1, hostKind="local", scope="none",
+                   arch="x86-64", deadline=now + 7200)
+        self.assertIn("-max_total_time=900", runner.commands[-1].argv)
+        with self.assertRaises(campaign.CampaignError):
+            driver.run("interpreter-deterministic", "asan", hours=5, jobs=1, hostKind="local", scope="none",
+                       arch="x86-64", deadline=now - 1)
+
+    def test_checkpoints_run_once_per_fuzzed_row(self):
+        status = statusOf([])
+        entries = campaign.matrixFor(status, ROWS, KINDS, POLICY, hoursPerJob=1.0)
+        checkpoints = campaign.checkpointMatrix(entries, ROWS, KINDS)
+        fuzzed = sorted({entry["row"] for entry in entries if entry["task"] == "fuzz"})
+        self.assertEqual(sorted(entry["row"] for entry in checkpoints), fuzzed)
+        for entry in checkpoints:
+            row = BY_NAME[entry["row"]]
+            self.assertEqual(entry["builds"], [f"{KINDS['coverage']['preset']}:{row['target']}"])
+            self.assertEqual(entry["runner"], campaign.HOSTED_RUNNERS[row["hosts"].split("|")[0]][0])
+        plan = campaign.campaignPlan(entries, checkpoints)
+        self.assertEqual(plan["fuzz"], {"include": entries})
+        self.assertEqual(plan["checkpoints"], {"include": checkpoints})
+        self.assertEqual(plan["expected_logs"], len(entries) + len(checkpoints) + 2, "and matrix and collect")
 
 class Matrix(unittest.TestCase):
     def matrix(self, records=(), hoursPerJob=1.0):
