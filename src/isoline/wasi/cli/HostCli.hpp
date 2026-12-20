@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+// wasi:cli (P14a Task 13): the environment and the arguments the guest was granted, its exit, its standard
+// streams (pumped through, D10) and its terminals.
+
+#include <core/net/EventLoop.hpp>
+#include <core/net/StandardStreams.hpp>
+
+#include <cstdint>
+#include <expected>
+#include <memory>
+#include <optional>
+#include <string>
+#include <tuple>
+#include <vector>
+
+#include <isoline/wasi/Pump.hpp>
+#include <isoline/wasi/WasiContext.hpp>
+#include <isoline/wasi/WasiLimits.hpp>
+#include <isoline/wasi/WasiServices.hpp>
+#include <isoline/wasi/cli/ErrorMapping.hpp>
+#include <isoline/wasi/generated/ResourceTypes.hpp>
+#include <isoline/wasi/generated/cli/environment.hpp>
+#include <isoline/wasi/generated/cli/exit.hpp>
+#include <isoline/wasi/generated/cli/stderrInterface.hpp>
+#include <isoline/wasi/generated/cli/stdinInterface.hpp>
+#include <isoline/wasi/generated/cli/stdoutInterface.hpp>
+#include <isoline/wasi/generated/cli/terminalInput.hpp>
+#include <isoline/wasi/generated/cli/terminalOutput.hpp>
+#include <isoline/wasi/generated/cli/terminalStderr.hpp>
+#include <isoline/wasi/generated/cli/terminalStdin.hpp>
+#include <isoline/wasi/generated/cli/terminalStdout.hpp>
+
+namespace isoline::wasi::cli
+{
+
+/// What a standard stream's pump carries: `future<result<_, error-code>>`.
+using CliFuture = PumpFuture<ErrorCode>;
+
+/// Standard input as a pump's source: the bytes an earlier stream left first, then the input stream. It holds
+/// the input while it lives (StandardInputState::claim()), and gives back what the guest never took.
+class StandardInputSource final: public IByteSource<ErrorCode>
+{
+  public:
+    /// @param state Standard input's state, claimed for this source.
+    /// @param input The input stream; outlives the source.
+    StandardInputSource(std::shared_ptr<StandardInputState> state, core::net::IInputStream& input) noexcept;
+    StandardInputSource(StandardInputSource const&) = delete;
+    StandardInputSource& operator=(StandardInputSource const&) = delete;
+    StandardInputSource(StandardInputSource&&) = delete;
+    StandardInputSource& operator=(StandardInputSource&&) = delete;
+
+    /// Releases the input.
+    ~StandardInputSource() override;
+
+    [[nodiscard]] core::async::Task<std::expected<ByteChunk, ErrorCode>> read(std::size_t maxBytes) override;
+    void unread(std::vector<std::byte> bytes) noexcept override;
+
+  private:
+    std::shared_ptr<StandardInputState> _state;
+    core::net::IInputStream* _input;
+};
+
+/// A standard output stream as a pump's sink: each chunk written through.
+class OutputStreamSink final: public IByteSink<ErrorCode>
+{
+  public:
+    /// @param output The stream; outlives the sink.
+    explicit OutputStreamSink(core::net::IOutputStream& output) noexcept: _output { &output } {}
+
+    [[nodiscard]] core::async::Task<std::expected<std::size_t, ErrorCode>> write(
+        std::vector<std::byte> bytes) override;
+    [[nodiscard]] core::async::Task<std::expected<void, ErrorCode>> finish() override;
+
+  private:
+    core::net::IOutputStream* _output;
+};
+
+/// wasi:cli/environment: what the context's grants hold.
+class HostEnvironment final: public generated::cli::environment::IHost
+{
+  public:
+    [[nodiscard]] typed::HostResult<std::vector<std::tuple<std::string, std::string>>> getEnvironment(
+        typed::HostCall& call) noexcept override;
+    [[nodiscard]] typed::HostResult<std::vector<std::string>> getArguments(
+        typed::HostCall& call) noexcept override;
+    [[nodiscard]] typed::HostResult<std::optional<std::string>> getInitialCwd(
+        typed::HostCall& call) noexcept override;
+};
+
+/// wasi:cli/exit: records the exit in the context, then fails the call (ExitRequested), which locks the store
+/// down; the embedder reads the request before the failure (D10).
+class HostExit final: public generated::cli::exit::IHost
+{
+  public:
+    [[nodiscard]] typed::HostResult<void> exit(
+        typed::HostCall& call, std::expected<typed::Unit, typed::Unit> status) noexcept override;
+    [[nodiscard]] typed::HostResult<void> exitWithCode(typed::HostCall& call,
+                                                       uint8_t statusCode) noexcept override;
+};
+
+/// wasi:cli/stdin: a pump of standard input; a second stream while one reads ends at once with `io`.
+class HostStdin final: public generated::cli::stdinInterface::IHost
+{
+  public:
+    /// @param services The services (their loop and standard input), which outlive the host.
+    /// @param limits The caps.
+    HostStdin(WasiServices const& services, WasiLimits const& limits) noexcept;
+
+    [[nodiscard]] typed::HostResult<std::tuple<component::api::HostStream<uint8_t>, CliFuture>> readViaStream(
+        typed::HostCall& call) noexcept override;
+
+  private:
+    core::net::EventLoop* _loop;
+    core::net::IInputStream* _input;
+    std::size_t _maxChunk;
+};
+
+/// wasi:cli/stdout.
+class HostStdout final: public generated::cli::stdoutInterface::IHost
+{
+  public:
+    /// @param services The services (their loop and standard output), which outlive the host.
+    /// @param limits The caps.
+    HostStdout(WasiServices const& services, WasiLimits const& limits) noexcept;
+
+    [[nodiscard]] typed::HostResult<CliFuture> writeViaStream(
+        typed::HostCall& call, component::api::typed::PassedStream<uint8_t> data) noexcept override;
+
+  private:
+    core::net::EventLoop* _loop;
+    core::net::IOutputStream* _output;
+    std::size_t _maxChunk;
+};
+
+/// wasi:cli/stderr.
+class HostStderr final: public generated::cli::stderrInterface::IHost
+{
+  public:
+    /// @param services The services (their loop and standard error), which outlive the host.
+    /// @param limits The caps.
+    HostStderr(WasiServices const& services, WasiLimits const& limits) noexcept;
+
+    [[nodiscard]] typed::HostResult<CliFuture> writeViaStream(
+        typed::HostCall& call, component::api::typed::PassedStream<uint8_t> data) noexcept override;
+
+  private:
+    core::net::EventLoop* _loop;
+    core::net::IOutputStream* _output;
+    std::size_t _maxChunk;
+};
+
+/// A terminal-input handle: it carries nothing but its existence.
+class TerminalInput final: public generated::cli::terminalInput::ITerminalInput
+{
+};
+
+/// A terminal-output handle: it carries nothing but its existence.
+class TerminalOutput final: public generated::cli::terminalOutput::ITerminalOutput
+{
+};
+
+/// wasi:cli/terminal-stdin, terminal-stdout and terminal-stderr: a handle for each standard stream that
+/// TerminalPresence says is a terminal, none otherwise.
+class HostTerminals final:
+    public generated::cli::terminalStdin::IHost,
+    public generated::cli::terminalStdout::IHost,
+    public generated::cli::terminalStderr::IHost
+{
+  public:
+    /// @param services Which standard streams are terminals.
+    /// @param types The world's resource types, which outlive the host.
+    HostTerminals(WasiServices const& services, generated::ResourceTypes const& types) noexcept;
+
+    [[nodiscard]] typed::HostResult<std::optional<typed::Own<generated::cli::terminalInput::ITerminalInput>>>
+    getTerminalStdin(typed::HostCall& call) noexcept override;
+    [[nodiscard]] typed::HostResult<
+        std::optional<typed::Own<generated::cli::terminalOutput::ITerminalOutput>>>
+    getTerminalStdout(typed::HostCall& call) noexcept override;
+    [[nodiscard]] typed::HostResult<
+        std::optional<typed::Own<generated::cli::terminalOutput::ITerminalOutput>>>
+    getTerminalStderr(typed::HostCall& call) noexcept override;
+
+  private:
+    /// An output handle when @p presence says Present.
+    [[nodiscard]] typed::HostResult<
+        std::optional<typed::Own<generated::cli::terminalOutput::ITerminalOutput>>>
+    output(typed::HostCall& call, Terminal presence) const noexcept;
+
+    TerminalPresence _presence;
+    generated::ResourceTypes const* _types;
+};
+
+} // namespace isoline::wasi::cli

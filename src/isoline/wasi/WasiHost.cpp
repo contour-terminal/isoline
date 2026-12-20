@@ -3,6 +3,7 @@
 
 #include <utility>
 
+#include <isoline/wasi/cli/HostCli.hpp>
 #include <isoline/wasi/clocks/HostClocks.hpp>
 #include <isoline/wasi/generated/clocks/monotonicClock.hpp>
 #include <isoline/wasi/generated/clocks/systemClock.hpp>
@@ -36,7 +37,41 @@ std::expected<void, component::api::LinkerError> WasiHost::define(component::api
         .and_then([&] { return generated::clocks::types::define(linker, types, nullptr, recorder); })
         .and_then(
             [&] { return generated::clocks::monotonicClock::define(linker, types, monotonic, recorder); })
-        .and_then([&] { return generated::clocks::systemClock::define(linker, types, system, recorder); });
+        .and_then([&] { return generated::clocks::systemClock::define(linker, types, system, recorder); })
+        .and_then([&] { return defineCli(linker); });
+}
+
+std::expected<void, component::api::LinkerError> WasiHost::defineCli(component::api::Linker& linker) const
+{
+    namespace cliBindings = generated::cli;
+    auto* const recorder = _services.recorder;
+    auto const& types = *_types;
+    auto const terminals = std::make_shared<cli::HostTerminals>(_services, types);
+    return cliBindings::types::define(linker, types, nullptr, recorder)
+        .and_then([&] {
+            return cliBindings::environment::define(
+                linker, types, std::make_shared<cli::HostEnvironment>(), recorder);
+        })
+        .and_then([&] {
+            return cliBindings::exit::define(linker, types, std::make_shared<cli::HostExit>(), recorder);
+        })
+        .and_then([&] {
+            return cliBindings::stdinInterface::define(
+                linker, types, std::make_shared<cli::HostStdin>(_services, _limits), recorder);
+        })
+        .and_then([&] {
+            return cliBindings::stdoutInterface::define(
+                linker, types, std::make_shared<cli::HostStdout>(_services, _limits), recorder);
+        })
+        .and_then([&] {
+            return cliBindings::stderrInterface::define(
+                linker, types, std::make_shared<cli::HostStderr>(_services, _limits), recorder);
+        })
+        .and_then([&] { return cliBindings::terminalInput::define(linker, types, nullptr, recorder); })
+        .and_then([&] { return cliBindings::terminalOutput::define(linker, types, nullptr, recorder); })
+        .and_then([&] { return cliBindings::terminalStdin::define(linker, types, terminals, recorder); })
+        .and_then([&] { return cliBindings::terminalStdout::define(linker, types, terminals, recorder); })
+        .and_then([&] { return cliBindings::terminalStderr::define(linker, types, terminals, recorder); });
 }
 
 } // namespace isoline::wasi

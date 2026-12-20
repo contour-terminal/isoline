@@ -8,9 +8,11 @@
 #include <core/fs/FsError.hpp>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -130,6 +132,45 @@ struct InsecureSeed
     uint64_t second = 0; ///< Its second.
 };
 
+/// Whether a stream may read standard input now.
+enum class StdinClaim : uint8_t
+{
+    Refused, ///< Another stream reads it.
+    Claimed, ///< This one does, until it releases it.
+};
+
+/// Standard input as wasi:cli/stdin streams read it (Task 13): one stream at a time, and the bytes a stream
+/// read but its guest never took (it dropped the stream), which the next stream gets first. Shared by the
+/// context and the stream reading it; any thread.
+class StandardInputState
+{
+  public:
+    /// @param maxRemainder The most bytes kept for the next stream (WasiLimits::maxStdinRemainder).
+    explicit StandardInputState(std::size_t maxRemainder) noexcept: _maxRemainder { maxRemainder } {}
+
+    /// Claims the input for one stream.
+    /// @return Claimed; or Refused while another stream holds it.
+    [[nodiscard]] StdinClaim claim() noexcept;
+
+    /// The stream holding the input lets it go.
+    void release() noexcept;
+
+    /// Takes at most @p maxBytes of the bytes kept, the oldest first.
+    [[nodiscard]] std::vector<std::byte> takeRemainder(std::size_t maxBytes);
+
+    /// Keeps @p bytes, read but not taken, before those kept already; past maxRemainder the newest are lost.
+    void giveBack(std::vector<std::byte> bytes);
+
+    /// The most bytes it keeps.
+    [[nodiscard]] std::size_t maxRemainder() const noexcept { return _maxRemainder; }
+
+  private:
+    std::mutex _mutex;
+    std::size_t _maxRemainder;
+    std::vector<std::byte> _remainder {};
+    bool _isClaimed = false;
+};
+
 /// The WASI state of one component store (D8), its embedder state.
 class WasiContext final: public component::api::IEmbedderState
 {
@@ -159,6 +200,12 @@ class WasiContext final: public component::api::IEmbedderState
     /// The caps.
     [[nodiscard]] WasiLimits const& limits() const noexcept { return _limits; }
 
+    /// Standard input's state, which the stream reading it shares.
+    [[nodiscard]] std::shared_ptr<StandardInputState> const& standardInput() const noexcept
+    {
+        return _standardInput;
+    }
+
     /// The insecure seed, drawn when the context was made.
     [[nodiscard]] InsecureSeed insecureSeed() const noexcept { return _insecureSeed; }
 
@@ -179,7 +226,8 @@ class WasiContext final: public component::api::IEmbedderState
         _grants { std::move(grants) },
         _limits { limits },
         _preopens { std::move(preopens) },
-        _insecureSeed { seed }
+        _insecureSeed { seed },
+        _standardInput { std::make_shared<StandardInputState>(limits.maxStdinRemainder) }
     {
     }
 
@@ -188,6 +236,7 @@ class WasiContext final: public component::api::IEmbedderState
     WasiLimits _limits;
     std::vector<Preopen> _preopens;
     InsecureSeed _insecureSeed;
+    std::shared_ptr<StandardInputState> _standardInput;
     std::optional<ExitRequest> _exitRequest {};
 };
 

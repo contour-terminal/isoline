@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
@@ -71,13 +72,15 @@ class MemoryInputStream final: public core::net::IInputStream
     std::size_t _offset = 0;
 };
 
-/// A standard output stream that keeps what is written.
+/// A standard output stream that keeps what is written, or fails every write once told to.
 class MemoryOutputStream final: public core::net::IOutputStream
 {
   public:
     [[nodiscard]] core::async::Task<std::expected<std::size_t, core::net::NetError>> write(
         std::vector<std::byte> bytes) override
     {
+        if (_failure)
+            co_return std::unexpected { *_failure };
         for (auto const byte: bytes)
             _text.push_back(static_cast<char>(byte));
         co_return bytes.size();
@@ -86,15 +89,23 @@ class MemoryOutputStream final: public core::net::IOutputStream
     /// What was written.
     [[nodiscard]] std::string const& text() const noexcept { return _text; }
 
+    /// Fails every write from now on with @p failure.
+    void failWith(core::net::NetError failure) { _failure = std::move(failure); }
+
   private:
     std::string _text;
+    std::optional<core::net::NetError> _failure {};
 };
 
 /// The services of a test, and the doubles behind them.
 class WasiFixture
 {
   public:
-    WasiFixture(): _loop { _clock } {}
+    /// The services over the doubles; standard input holds @p standardInput.
+    explicit WasiFixture(std::string standardInput = {}):
+        _loop { _clock }, _input { std::move(standardInput) }, _inputStream { &_input }
+    {
+    }
 
     /// The services; @p recorder sees every bound call when not null.
     [[nodiscard]] WasiServices services(ICallRecorder* recorder = nullptr) noexcept
@@ -106,12 +117,24 @@ class WasiFixture
                               .random = _random,
                               .insecureRandom = _insecureRandom,
                               .wallClock = _wallClock,
-                              .standardInput = _input,
+                              .standardInput = *_inputStream,
                               .standardOutput = _output,
                               .standardError = _error,
-                              .terminals = {},
+                              .terminals = _terminals,
                               .recorder = recorder };
     }
+
+    /// Has the services read standard input from @p input, which outlives them, instead.
+    void useInput(core::net::IInputStream& input) noexcept { _inputStream = &input; }
+
+    /// Has the services report @p terminals.
+    void useTerminals(TerminalPresence terminals) noexcept { _terminals = terminals; }
+
+    /// Standard output.
+    [[nodiscard]] MemoryOutputStream& standardOutput() noexcept { return _output; }
+
+    /// Standard error.
+    [[nodiscard]] MemoryOutputStream& standardError() noexcept { return _error; }
 
     /// Runs @p task over the file system's executors to its end.
     template <typename T>
@@ -146,9 +169,11 @@ class WasiFixture
     core::platform::ManualWallClock _wallClock {};
     SequenceRandom _random { 1 };
     SequenceRandom _insecureRandom { 101 };
-    MemoryInputStream _input { "" };
+    MemoryInputStream _input;
+    core::net::IInputStream* _inputStream;
     MemoryOutputStream _output {};
     MemoryOutputStream _error {};
+    TerminalPresence _terminals {};
 };
 
 } // namespace isoline::wasi::testing

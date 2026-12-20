@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/wasi/WasiContext.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstring>
 #include <span>
+#include <utility>
 
 namespace isoline::wasi
 {
@@ -81,6 +83,38 @@ core::async::Task<std::expected<std::unique_ptr<WasiContext>, WasiSetupError>> W
     }
     auto const seed = drawSeed(services.insecureRandom);
     co_return std::make_unique<WasiContext>(Made {}, std::move(grants), limits, std::move(preopens), seed);
+}
+
+StdinClaim StandardInputState::claim() noexcept
+{
+    auto const lock = std::scoped_lock { _mutex };
+    if (std::exchange(_isClaimed, true))
+        return StdinClaim::Refused;
+    return StdinClaim::Claimed;
+}
+
+void StandardInputState::release() noexcept
+{
+    auto const lock = std::scoped_lock { _mutex };
+    _isClaimed = false;
+}
+
+std::vector<std::byte> StandardInputState::takeRemainder(std::size_t maxBytes)
+{
+    auto const lock = std::scoped_lock { _mutex };
+    auto const count = std::min(maxBytes, _remainder.size());
+    auto taken =
+        std::vector<std::byte>(_remainder.begin(), _remainder.begin() + static_cast<std::ptrdiff_t>(count));
+    _remainder.erase(_remainder.begin(), _remainder.begin() + static_cast<std::ptrdiff_t>(count));
+    return taken;
+}
+
+void StandardInputState::giveBack(std::vector<std::byte> bytes)
+{
+    auto const lock = std::scoped_lock { _mutex };
+    bytes.insert(bytes.end(), _remainder.begin(), _remainder.end());
+    bytes.resize(std::min(bytes.size(), _maxRemainder));
+    _remainder = std::move(bytes);
 }
 
 void WasiContext::requestExit(ExitRequest request) noexcept

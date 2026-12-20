@@ -22,9 +22,10 @@ class WasiHost
     /// world's resource types once.
     WasiHost(WasiServices services, WasiLimits limits);
 
-    /// Defines every interface of the union world this build implements on @p linker (P14a: wasi:random and
-    /// wasi:clocks so far; never wasi:sockets or wasi:http, whose imports stay unsatisfied, D13). Every
-    /// definition reaches the host's implementations through shares, so @p linker may outlive the host.
+    /// Defines every interface of the union world this build implements on @p linker (P14a: wasi:random,
+    /// wasi:clocks and wasi:cli so far; never wasi:sockets or wasi:http, whose imports stay unsatisfied,
+    /// D13). Every definition reaches the host's implementations through shares, so @p linker may outlive the
+    /// host.
     /// @return Nothing; or the linker's refusal (a name defined twice).
     [[nodiscard]] std::expected<void, component::api::LinkerError> define(
         component::api::Linker& linker) const;
@@ -39,6 +40,10 @@ class WasiHost
     [[nodiscard]] WasiLimits const& limits() const noexcept { return _limits; }
 
   private:
+    /// Defines wasi:cli's imports.
+    [[nodiscard]] std::expected<void, component::api::LinkerError> defineCli(
+        component::api::Linker& linker) const;
+
     WasiServices _services;
     WasiLimits _limits;
     std::shared_ptr<generated::ResourceTypes const> _types;
