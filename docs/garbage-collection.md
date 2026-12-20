@@ -319,8 +319,11 @@ collection taking 1.8 ms on the reference interpreter and 3.4 ms on the fast one
 p99 10.5 ms and 12.8 ms: the machine ran other builds at a load of 87 on 10 cores, and its tail is the scheduler's
 10 ms quantum, not the collector's work between polls. It shows the test works, not the bar.
 
-> **Placeholder, filled by the P20a gate:** the p99 over 10,000 interrupts at 512 MiB live with `maxGcHeapBytes`
-> 2 GiB, both interpreters, Release, on the reference machine, with the machine named.
+**Measured on the reference machine** (AMD Ryzen 9 9950X3D, Linux, Release, alone on one core): with 512 MiB
+live and `maxGcHeapBytes` 2 GiB, a full collection takes about 250 ms, and the p99 from `interrupt()` to the
+call's return is **4.2 ms** on the reference interpreter and **4.1 ms** on the fast one, under half the 10 ms bar
+(1,000 interrupts per interpreter at `7bc458f4`; the P20a gate ruled 1,000 rather than 10,000 samples, since
+each sample needs a fresh 512 MiB store).
 
 ## Host roots and handles
 

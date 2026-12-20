@@ -1220,5 +1220,13 @@ ISOLINE_COLLECTION_LATENCY_LIVE_MIB=512 ISOLINE_COLLECTION_LATENCY_INTERRUPTS=10
     out/clang-release/benchmarks/isoline_benchmark_test "CollectionLatency.interruptP99"
 ```
 
-> **Placeholder, filled by the P20a gate:** the reference machine's p50, p99 and slowest at 512 MiB live with
-> `maxGcHeapBytes` 2 GiB, 10,000 interrupts per interpreter.
+**Measured on the reference machine** (AMD Ryzen 9 9950X3D, Linux, Release, alone on core 7, `7bc458f4`;
+`ISOLINE_COLLECTION_LATENCY_LIVE_MIB=512`, `ISOLINE_COLLECTION_LATENCY_INTERRUPTS=1000`: the P20a gate ruled
+1,000 samples rather than 10,000, since an interrupt is sticky and each sample builds a fresh 512 MiB store):
+
+| engine | live | a full collection | interrupts (outside a collection) | p50 | p99 | slowest |
+|---|---:|---:|---:|---:|---:|---:|
+| reference interpreter | 511 MiB | 239.4 ms | 1,000 (233) | 96.0 µs | **4.22 ms** | 5.22 ms |
+| fast interpreter | 511 MiB | 260.6 ms | 1,000 (311) | 95.4 µs | **4.10 ms** | 4.94 ms |
+
+Both are under half the 10 ms bar, while a full collection of the heap takes about 250 ms.
