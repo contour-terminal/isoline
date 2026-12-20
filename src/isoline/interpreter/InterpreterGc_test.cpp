@@ -439,6 +439,132 @@ TEST_CASE("InterpreterGc.arrayCopyPollsPerGranule")
     CHECK(granulePolls(6, 0) == 2 + 2);
 }
 
+TEST_CASE("InterpreterGc.bulkElementsOfEveryWidth")
+{
+    // array.new, array.fill and array.copy, up and down within one array, leave every element of every
+    // numeric width as the reference does, element by element: the fills at the element's width and the
+    // copies as one memmove a granule (D5).
+    struct Width
+    {
+        uint8_t storage;  ///< The element's storage type.
+        ValueType result; ///< What array.get reads it as.
+        uint8_t get;      ///< array.get, or array.get_u for a packed one.
+        uint64_t mask;    ///< The bits an element keeps.
+    };
+    auto const width =
+        GENERATE(Width { .storage = 0x78, .result = binary::I32, .get = 0x0D, .mask = 0xFF },
+                 Width { .storage = 0x77, .result = binary::I32, .get = 0x0D, .mask = 0xFFFF },
+                 Width { .storage = 0x7F, .result = binary::I32, .get = 0x0B, .mask = 0xFFFF'FFFF },
+                 Width { .storage = 0x7E,
+                         .result = ValueType { .kind = binary::ValueKind::I64 },
+                         .get = 0x0B,
+                         .mask = ~uint64_t { 0 } });
+    auto const wide = width.storage == 0x7E;
+    auto const constant = [wide](uint64_t value) {
+        return wide ? isoline::binary::testing::i64Const(static_cast<int64_t>(value))
+                    : i32Const(static_cast<int32_t>(value));
+    };
+    constexpr auto Values =
+        std::array<uint64_t, 3> { 0x1122'3344'5566'7788, 0x99AA'BBCC'DDEE'FF01, 0x0203'0405'0607'0809 };
+    auto module = ModuleBuilder {};
+    module.typeEntry({ 0x5E, width.storage, 0x01 }); // type 0: (array (mut T))
+    module.type(FuncType { .params = { binary::I32 }, .results = { width.result } }); // type 1
+    module.function(1,
+                    { binary::concreteRef(0, binary::Nullable::Yes) },
+                    code({ constant(Values[0]),
+                           i32Const(8),
+                           gc(0x06, { 0x00 }), // array.new: V0 x 8
+                           localSet(1),
+                           localGet(1),
+                           i32Const(2),
+                           constant(Values[1]),
+                           i32Const(3),
+                           gc(0x10, { 0x00 }), // array.fill: elements 2, 3, 4 V1
+                           localGet(1),
+                           i32Const(0),
+                           constant(Values[2]),
+                           gc(0x0E, { 0x00 }), // array.set: element 0 V2
+                           localGet(1),
+                           i32Const(1),
+                           localGet(1),
+                           i32Const(0),
+                           i32Const(5),
+                           gc(0x11, { 0x00, 0x00 }), // array.copy up: elements 1..5 from 0..4
+                           localGet(1),
+                           i32Const(0),
+                           localGet(1),
+                           i32Const(3),
+                           i32Const(4),
+                           gc(0x11, { 0x00, 0x00 }), // array.copy down: elements 0..3 from 3..6
+                           localGet(1),
+                           localGet(0),
+                           gc(width.get, { 0x00 }) }));
+    auto const engine = referenceAndInterpreterOfEachDispatch();
+    auto harness = Harness { module, engine };
+    // [V2 V0 V1 V1 V1 V0 V0 V0] after the set, [V2 V2 V0 V1 V1 V1 V0 V0] after the copy up.
+    constexpr auto Expected = std::array<std::size_t, 8> { 1, 1, 1, 0, 1, 1, 0, 0 };
+    for (auto const [index, value]: core::views::enumerate(Expected))
+    {
+        INFO("element " << index);
+        auto const bits = Values.at(value) & width.mask;
+        auto const expected =
+            wide ? Value { isoline::runtime::I64 { bits } } : Value { I32 { static_cast<uint32_t>(bits) } };
+        CHECK(harness.result(0, { i32(static_cast<int32_t>(index)) }) == expected);
+    }
+}
+
+TEST_CASE("InterpreterGc.arrayCopyAcrossGranules")
+{
+    // An overlapping array.copy of more than one granule, up by one element and back down, moves every
+    // element across the granules' edges as the reference does element by element: up from the last granule
+    // down, down from the first up (D5).
+    constexpr auto Granule = int32_t { 65'536 };
+    constexpr auto Length = (2 * Granule) + 2;
+    auto module = ModuleBuilder {};
+    module.typeEntry({ 0x5E, 0x78, 0x01 }); // type 0: (array (mut i8))
+    module.type(FuncType { .params = { binary::I32 }, .results = { binary::I32 } }); // type 1
+    auto const made = code({ i32Const(Length),
+                             gc(0x07, { 0x00 }),
+                             localSet(1),
+                             localGet(1),
+                             i32Const(Granule - 1),
+                             i32Const(7),
+                             gc(0x0E, { 0x00 }), // the last element of the first granule
+                             localGet(1),
+                             i32Const((2 * Granule) - 1),
+                             i32Const(9),
+                             gc(0x0E, { 0x00 }) }); // the last element of the second granule
+    auto const up = code({ localGet(1),
+                           i32Const(1),
+                           localGet(1),
+                           i32Const(0),
+                           i32Const(Length - 1),
+                           gc(0x11, { 0x00, 0x00 }) });
+    auto const down = code({ localGet(1),
+                             i32Const(0),
+                             localGet(1),
+                             i32Const(1),
+                             i32Const(Length - 1),
+                             gc(0x11, { 0x00, 0x00 }) });
+    auto const read = code({ localGet(1), localGet(0), gc(0x0D, { 0x00 }) });
+    auto const arrayLocal = binary::concreteRef(0, binary::Nullable::Yes);
+    module.function(1, { arrayLocal }, code({ made, up, read }));
+    module.function(1, { arrayLocal }, code({ made, up, down, read }));
+    auto const engine = referenceAndInterpreterOfEachDispatch();
+    auto harness = Harness { module, engine };
+    auto const at = [&](uint32_t function, int32_t index) {
+        return harness.result(function, { i32(index) });
+    };
+    CHECK(at(0, Granule - 1) == i32(0));
+    CHECK(at(0, Granule) == i32(7));
+    CHECK(at(0, 2 * Granule) == i32(9));
+    CHECK(at(0, Length - 1) == i32(0));
+    CHECK(at(1, Granule - 1) == i32(7));
+    CHECK(at(1, Granule) == i32(0));
+    CHECK(at(1, (2 * Granule) - 1) == i32(9));
+    CHECK(at(1, 2 * Granule) == i32(0));
+}
+
 TEST_CASE("InterpreterGc.packedFields")
 {
     // Review Focus 5: an i8 field and an i16 field of a struct, and an i8 element, written 0x8080: the _s

@@ -10,6 +10,7 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <type_traits>
 #include <utility>
 #include <variant>
 
@@ -272,10 +273,16 @@ namespace aggregates
                           runtime::GranuleOrder::Ascending,
                           GranulePolls::Always,
                           [&](uint64_t first, uint64_t items) noexcept {
-                              for (auto const index: std::views::iota(first, first + items))
-                                  storeLittleEndian(elementAt(object, kind, destination + index),
-                                                    kind,
-                                                    data.subspan(source + (index * size), size));
+                              // A little-endian host stores the segment's bytes as they are: one memcpy.
+                              if constexpr (std::endian::native == std::endian::little)
+                                  std::memcpy(elementAt(object, kind, destination + first),
+                                              data.data() + source + (first * size),
+                                              items * size);
+                              else
+                                  for (auto const index: std::views::iota(first, first + items))
+                                      storeLittleEndian(elementAt(object, kind, destination + index),
+                                                        kind,
+                                                        data.subspan(source + (index * size), size));
                           });
     }
 
@@ -294,6 +301,8 @@ namespace aggregates
         auto& context = *state.context;
         auto const items = elementsOf(state, segment);
         auto* const object = objectIn(context.heap, reference.address);
+        auto const told =
+            store == ElementStore::Assignment && context.barrier != garbagecollection::BarrierKind::None;
         return inGranules(state,
                           count,
                           bytesOf(StorageKind::Ref),
@@ -304,10 +313,35 @@ namespace aggregates
                               {
                                   auto* const at = elementAt(object, StorageKind::Ref, destination + index);
                                   storeBits(at, runtime::wordOf(items[source + index]));
-                                  if (store == ElementStore::Assignment)
+                                  if (told) [[unlikely]]
                                       barrier(context, reference, object, at);
                               }
                           });
+    }
+
+    /// Writes @p count copies of the element of storage kind @p kind in @p element's bytes (one element's,
+    /// stored as storeStored() stores it) from @p at on: the elements of one granule of array.new or
+    /// array.fill, filled at the element's width rather than through storeStored()'s switch per element.
+    inline void fillElements(std::byte* at,
+                             StorageKind kind,
+                             std::byte const* element,
+                             uint64_t count) noexcept
+    {
+        auto const fillAs = [at, element, count]<typename T>(std::type_identity<T>) noexcept {
+            auto const bits = loadBits<T>(element);
+            for (auto const index: std::views::iota(uint64_t { 0 }, count))
+                storeBits(at + (index * sizeof(T)), bits);
+        };
+        switch (bytesOf(kind))
+        {
+            case 1: std::memset(at, std::to_integer<int>(element[0]), count); return;
+            case 2: fillAs(std::type_identity<uint16_t> {}); return;
+            case 4: fillAs(std::type_identity<uint32_t> {}); return;
+            case 8: fillAs(std::type_identity<uint64_t> {}); return;
+            default: break;
+        }
+        for (auto const index: std::views::iota(uint64_t { 0 }, count))
+            std::memcpy(at + (index * bytesOf(kind)), element, bytesOf(kind));
     }
 
     /// Leaves with @p trap: what an operation's allocation or poll stopped it with.
@@ -407,6 +441,10 @@ namespace aggregates
         else
         {
             // array.new_default's allocation wrote the defaults; its granules poll all the same (D5).
+            // array.new's value is encoded once, each granule then a fill at its width.
+            auto element = std::array<std::byte, 2 * sizeof(Slot)> {};
+            if constexpr (Id == OperationId::ArrayNew)
+                storeStored(element.data(), kind, fp + base);
             auto const filled =
                 inGranules(state,
                            length,
@@ -415,8 +453,7 @@ namespace aggregates
                            GranulePolls::WhenSeveral,
                            [&](uint64_t first, uint64_t count) noexcept {
                                if constexpr (Id == OperationId::ArrayNew)
-                                   for (auto const index: std::views::iota(first, first + count))
-                                       storeStored(elementAt(object, kind, index), kind, fp + base);
+                                   fillElements(elementAt(object, kind, first), kind, element.data(), count);
                            });
             if (!filled) [[unlikely]]
                 return leave(state, filled.error());
@@ -524,20 +561,22 @@ namespace aggregates
             return trapFlow(runtime::TrapCode::ArrayOutOfBounds);
         auto const kind = storageKindOfWord(immediateOperand<Id, 0>(pc));
         auto& context = *state.context;
-        auto const filled = inGranules(state,
-                                       count,
-                                       bytesOf(kind),
-                                       runtime::GranuleOrder::Ascending,
-                                       GranulePolls::Always,
-                                       [&](uint64_t first, uint64_t items) noexcept {
-                                           for (auto const index: std::views::iota(first, first + items))
-                                           {
-                                               auto* const at = elementAt(object, kind, offset + index);
-                                               storeStored(at, kind, value);
-                                               if (kind == StorageKind::Ref)
-                                                   barrier(context, reference, object, at);
-                                           }
-                                       });
+        // The value as an element stores it, encoded once: each granule is then a fill at its width.
+        auto element = std::array<std::byte, 2 * sizeof(Slot)> {};
+        storeStored(element.data(), kind, value);
+        auto const told = kind == StorageKind::Ref && context.barrier != garbagecollection::BarrierKind::None;
+        auto const filled = inGranules(
+            state,
+            count,
+            bytesOf(kind),
+            runtime::GranuleOrder::Ascending,
+            GranulePolls::Always,
+            [&](uint64_t first, uint64_t items) noexcept {
+                fillElements(elementAt(object, kind, offset + first), kind, element.data(), items);
+                if (told) [[unlikely]]
+                    for (auto const index: std::views::iota(first, first + items))
+                        barrier(context, reference, object, elementAt(object, kind, offset + index));
+            });
         if (!filled) [[unlikely]]
             return leave(state, filled.error());
         return next<Id>(state);
@@ -545,7 +584,7 @@ namespace aggregates
 
     /// array.copy: the count of elements of the source array from its offset to the destination array from
     /// its offset, in granules, downwards when the destination lies above the source (runtime::copyOrder()),
-    /// element by element in the granules' direction; both ranges checked first.
+    /// each granule one memmove; both ranges checked first.
     template <OperationId Id>
     [[nodiscard]] ISOLINE_INTERPRETER_BODY Flow arrayCopyOperation(State& state) noexcept
     {
@@ -567,25 +606,31 @@ namespace aggregates
             return trapFlow(runtime::TrapCode::ArrayOutOfBounds);
         auto const kind = storageKindOfWord(immediateOperand<Id, 0>(state.pc));
         auto const order = runtime::copyOrder(sourceOffset, destinationOffset);
-        auto const copied =
-            inGranules(state,
-                       count,
-                       bytesOf(kind),
-                       order,
-                       GranulePolls::Always,
-                       [&](uint64_t first, uint64_t items) noexcept {
-                           auto const copyOne = [&](uint64_t index) noexcept {
-                               auto* const at = elementAt(to, kind, destinationOffset + index);
-                               std::memmove(at, elementAt(from, kind, sourceOffset + index), bytesOf(kind));
-                               if (kind == StorageKind::Ref)
-                                   barrier(context, destination, to, at);
-                           };
-                           auto const indices = std::views::iota(first, first + items);
-                           if (order == runtime::GranuleOrder::Ascending)
-                               std::ranges::for_each(indices, copyOne);
-                           else
-                               std::ranges::for_each(indices | std::views::reverse, copyOne);
-                       });
+        auto const told = kind == StorageKind::Ref && context.barrier != garbagecollection::BarrierKind::None;
+        auto const copied = inGranules(
+            state,
+            count,
+            bytesOf(kind),
+            order,
+            GranulePolls::Always,
+            [&](uint64_t first, uint64_t items) noexcept {
+                // The granule as one memmove, overlapping or not: what copying its elements one
+                // by one in the granules' direction leaves, as the reference copies them.
+                std::memmove(elementAt(to, kind, destinationOffset + first),
+                             elementAt(from, kind, sourceOffset + first),
+                             items * bytesOf(kind));
+                if (!told) [[likely]]
+                    return;
+                // The barrier is told of every reference stored, in the order they were.
+                auto const tell = [&](uint64_t index) noexcept {
+                    barrier(context, destination, to, elementAt(to, kind, destinationOffset + index));
+                };
+                auto const indices = std::views::iota(first, first + items);
+                if (order == runtime::GranuleOrder::Ascending)
+                    std::ranges::for_each(indices, tell);
+                else
+                    std::ranges::for_each(indices | std::views::reverse, tell);
+            });
         if (!copied) [[unlikely]]
             return leave(state, copied.error());
         return next<Id>(state);
