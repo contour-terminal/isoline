@@ -2,7 +2,9 @@
 #include <core/platform/NativeFileSystem.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -19,6 +21,7 @@
 #include <utility>
 #include <vector>
 
+#include "FuzzRowOptions.hpp"
 #include "FuzzTargets.hpp"
 #include "ModuleGenerator.hpp"
 #include "PinnedInputs.hpp"
@@ -35,6 +38,7 @@
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/execution/testing/RequireGuardPages.hpp>
+#include <isoline/garbagecollection/CollectionPoll.hpp>
 #include <isoline/interpreter/Lowering.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 
@@ -440,6 +444,67 @@ TEST_CASE("DifferentialFuzzer.boundsTheWideFunctionTail")
     CHECK(functions <= ownFunctions + differential::budgetedFunctions());
     CHECK(differential::budgetedFunctions() * differential::FunctionMicroseconds
           <= differential::FuzzTimeoutSeconds * 1'000'000 / differential::TimeoutShare);
+}
+
+TEST_CASE("DifferentialFuzzer.boundsTheStressLanesCollections")
+{
+    // P20a's campaign: gc-stress inputs whose modules define 32,774 globals timed out on both runners under
+    // ASan, every safepoint's stress collection walking every global (thousands of them, which charge no
+    // step, D5), as did one of a few roots that collected 77,200 times. A store's stress collections now stop
+    // at differential::stressCollectionBudget(), and each input replays under its row as an agreement.
+    auto const path = GENERATE(std::string_view { "differential/timeout-stress-global-roots.bin" },
+                               std::string_view { "differential/timeout-stress-every-allocation.bin" });
+    CAPTURE(path);
+    auto const input = fileBytes(regressionsRoot() / path);
+    auto const options = fuzz::parseFuzzRowOptions(
+        std::to_array<std::string_view>({ "-isoline_participants=reference,interpreter",
+                                          "-isoline_features=gc",
+                                          "-isoline_collector=stress" }));
+    REQUIRE(options.has_value());
+    CHECK(fuzz::runDifferential(input, fuzz::selectionFor(*options, fuzz::EngineSet::Explicit))
+          == differential::Verdict::Agree);
+
+    // The reference's stores: each stressed one collects within its budget, and more than the plain one.
+    auto const& deterministic =
+        fuzz::DifferentialLanes[std::to_underlying(differential::Lane::Deterministic)];
+    auto const split = fuzz::splitDifferentialInput(input);
+    auto const module =
+        fuzz::differentialModule(split,
+                                 deterministic,
+                                 fuzz::EngineSet::Explicit,
+                                 fuzz::featureSetRow(fuzz::FeatureSetName::GarbageCollection).modes);
+    auto const participants =
+        differential::underStressCollector(std::to_array({ differential::referenceParticipant() }));
+    auto const runner = differential::DifferentialRunner {
+        participants,
+        differential::Lane::Deterministic,
+        differential::laneLimitsFor(module, participants.size(), differential::thisBuild().slowdown),
+        {}
+    };
+    auto const observations = runner.observe(module, differential::seedBytes(split.seed));
+    REQUIRE(observations.has_value());
+    auto const collectionsOf = [](differential::ParticipantObservation const& participant) {
+        REQUIRE(participant.observation.has_value());
+        auto collections = participant.observation->instantiated.collections;
+        for (auto const& call: participant.observation->calls)
+            collections += call.collections;
+        return collections;
+    };
+    auto plain = uint64_t { 0 };
+    for (auto const& participant: *observations)
+    {
+        CAPTURE(participant.participant);
+        auto const collections = collectionsOf(participant);
+        if (participant.collector == differential::ParticipantCollector::Copying)
+        {
+            plain = std::max(plain, collections);
+            continue;
+        }
+        CHECK(collections > plain);
+        CHECK(collections <= plain
+                                 + (differential::stressCollectionBudget(differential::thisBuild().slowdown)
+                                    / garbagecollection::CollectionPollItems));
+    }
 }
 
 TEST_CASE("CompileFuzzer.compilesGeneratedModules")

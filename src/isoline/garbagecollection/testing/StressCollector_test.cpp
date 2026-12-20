@@ -23,6 +23,7 @@
 using isoline::garbagecollection::arrayBytes;
 using isoline::garbagecollection::BarrierKind;
 using isoline::garbagecollection::CollectionCause;
+using isoline::garbagecollection::CollectionPollItems;
 using isoline::garbagecollection::CollectionSchedule;
 using isoline::garbagecollection::CollectionTrigger;
 using isoline::garbagecollection::CollectorTraits;
@@ -40,6 +41,8 @@ using isoline::garbagecollection::PollMode;
 using isoline::garbagecollection::testing::makeStressCollector;
 using isoline::garbagecollection::testing::RecordedStore;
 using isoline::garbagecollection::testing::RecordingBarrier;
+using isoline::garbagecollection::testing::StressBudget;
+using isoline::garbagecollection::testing::StressCollector;
 using isoline::garbagecollection::testing::shapes::arrayRef;
 using isoline::garbagecollection::testing::shapes::FirstField;
 using isoline::garbagecollection::testing::shapes::KeepingHeapMemory;
@@ -270,6 +273,59 @@ TEST_CASE("StressCollector.passesNearTheLimitAsAPlainRunDoes")
     };
     CHECK(run(*makeCopyingCollector(FromSpace::Release)));
     CHECK(run(*makeStressCollector()));
+}
+
+TEST_CASE("StressCollector.stopsAtItsBudget")
+{
+    // P20a's campaign: a stress collection at every safepoint, over tens of thousands of roots, took inputs
+    // past the fuzz timeout, as stress collections charge no steps (D5). A budget bounds them: each costs one
+    // CollectionPollItems, and one more per poll its slices make; once it is spent, the collector collects at
+    // no safepoint, but still whenever the store asks for a reason, as a plain run's does.
+    auto stress = StressCollector { makeCopyingCollector(FromSpace::Poison),
+                                    StressBudget { .units = (3 * CollectionPollItems) + 1 } };
+    auto memory = HostHeapMemory {};
+    auto world = World { memory };
+    auto trigger = CollectionTrigger { uint64_t { 1 } << 30 };
+    world.store.cells.emplace_back(structRef(world.leaf(7)));
+    for ([[maybe_unused]] auto const index: std::views::iota(0, 3))
+    {
+        auto const half = world.heap.activeHalf();
+        CHECK(stress.traits().schedule == CollectionSchedule::EverySafepoint);
+        safepoint(stress, world, trigger);
+        CHECK(world.heap.activeHalf() != half);
+    }
+    CHECK(stress.spentUnits() == 3 * CollectionPollItems);
+    CHECK(stress.isSpent());
+    CHECK(stress.traits().schedule == CollectionSchedule::Trigger);
+    auto const half = world.heap.activeHalf();
+    safepoint(stress, world, trigger);
+    CHECK(world.heap.activeHalf() == half);
+    // A stress collection asked for all the same collects nothing.
+    auto poll = ScriptedPoll {};
+    auto context = world.context(poll);
+    REQUIRE(stress.collect(CollectionCause::Stress, context));
+    CHECK(world.heap.activeHalf() == half);
+    // A real one still collects, and spends nothing.
+    REQUIRE(stress.collect(CollectionCause::HeapFull, context));
+    CHECK(world.heap.activeHalf() != half);
+    CHECK(stress.spentUnits() == 3 * CollectionPollItems);
+    CHECK(world.leafValue(refOf(world.store.cells.front()).address) == 7);
+
+    // Each poll of a stress collection, a resumed slice's too, costs one CollectionPollItems more.
+    auto wide = StressCollector { makeCopyingCollector(FromSpace::Poison), StressBudget {} };
+    world.store.visits.assign(5'000, 0);
+    REQUIRE(wide.collect(CollectionCause::Stress, context));
+    CHECK(wide.spentUnits() == 2 * CollectionPollItems);
+    world.store.visits.assign(9'000, 0);
+    auto interrupted = ScriptedPoll { 1, ScriptedPoll::Repeat::Once };
+    auto pausing = world.context(interrupted);
+    CHECK_FALSE(wide.collect(CollectionCause::Stress, pausing));
+    REQUIRE(wide.isPaused());
+    CHECK(wide.spentUnits() == 4 * CollectionPollItems);
+    REQUIRE(wide.resumeCollection(context, PollMode::Polls));
+    CHECK(wide.spentUnits() == 5 * CollectionPollItems);
+    // Unbudgeted, it never runs out.
+    CHECK_FALSE(StressCollector { makeCopyingCollector(FromSpace::Poison) }.isSpent());
 }
 
 TEST_CASE("RecordingBarrier.recordsEveryStoreInOrder")

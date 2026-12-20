@@ -17,7 +17,6 @@
 
 #include "ObservedReference.hpp"
 #include <isoline/garbagecollection/Collector.hpp>
-#include <isoline/garbagecollection/testing/StressCollector.hpp>
 #include <isoline/numerics/RelaxedResults.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
@@ -75,14 +74,23 @@ using LoweredCode = std::expected<std::shared_ptr<runtime::ModuleCode const>, Lo
 enum class ParticipantCollector : uint8_t
 {
     Copying, ///< The default: the Cheney copying collector (D4).
-    /// garbagecollection::testing::makeStressCollector(): a collection at every safepoint, moving every
-    /// object, which neither charges steps nor resets the trigger (D5), so that a participant under it
-    /// observes what it does without it, but for the collector-dependent fields (CollectorDependence).
+    /// makeBudgetedStressCollector(): a collection at every safepoint, moving every object, which neither
+    /// charges steps nor resets the trigger (D5), so that a participant under it observes what it does
+    /// without it, but for the collector-dependent fields (CollectorDependence); until the stress
+    /// collections spent the store's budget of collection work (WorkBudget.hpp's stressCollectionBudget()).
     Stress,
 };
 
 /// The last ParticipantCollector enumerator; it must name whichever enumerator is listed last above.
 inline constexpr auto LastParticipantCollector = ParticipantCollector::Stress;
+
+/// What the stress lane's stores collect with (ParticipantCollector::Stress): a stress collector over a
+/// poisoning copying collector whose stress collections stop once they spent stressCollectionBudget() of
+/// this build (WorkBudget.hpp), so that a stress input's work is bounded as its steps are: a collection at
+/// every one of thousands of safepoints over tens of thousands of roots took P20a's campaign past the fuzz
+/// timeout. Defined in WorkBudget.cpp.
+/// @return A new one.
+[[nodiscard]] std::unique_ptr<garbagecollection::ICollector> makeBudgetedStressCollector();
 
 /// One collector: its name, as a participant's name gets it appended, and what builds it.
 struct ParticipantCollectorRow
@@ -99,9 +107,7 @@ inline constexpr auto ParticipantCollectors = std::to_array<ParticipantCollector
       .factory =
           garbagecollection::CollectorTable[std::to_underlying(garbagecollection::CollectorKind::Copying)]
               .factory },
-    { .collector = ParticipantCollector::Stress,
-      .name = "stress",
-      .factory = garbagecollection::testing::makeStressCollector },
+    { .collector = ParticipantCollector::Stress, .name = "stress", .factory = makeBudgetedStressCollector },
 });
 
 static_assert(ParticipantCollectors.size() == std::to_underlying(LastParticipantCollector) + 1
