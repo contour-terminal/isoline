@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <cstdint>
+#include <optional>
+
+#include <isoline/api/Types.hpp>
+
+namespace isoline::wasi
+{
+
+/// The HostFailure codes (kind Embedder) the WASI host fails a call with, one per cause. They end the call
+/// and lock the store down: a WIT error value is the guest's, these are the host's.
+enum class WasiHostFailure : uint8_t
+{
+    HostMemoryExhausted = 0xC1, ///< The host had no memory for the call's result.
+};
+
+/// The failure of a call for @p code.
+[[nodiscard]] inline isoline::api::HostFailure hostFailure(WasiHostFailure code) noexcept
+{
+    return isoline::api::HostFailure { .kind = isoline::api::HostFailureKind::Embedder,
+                                       .code = static_cast<uint32_t>(code),
+                                       .mismatch = std::nullopt };
+}
+
+} // namespace isoline::wasi

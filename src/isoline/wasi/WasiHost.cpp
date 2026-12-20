@@ -3,6 +3,15 @@
 
 #include <utility>
 
+#include <isoline/wasi/clocks/HostClocks.hpp>
+#include <isoline/wasi/generated/clocks/monotonicClock.hpp>
+#include <isoline/wasi/generated/clocks/systemClock.hpp>
+#include <isoline/wasi/generated/clocks/types.hpp>
+#include <isoline/wasi/generated/random/insecure.hpp>
+#include <isoline/wasi/generated/random/insecureSeed.hpp>
+#include <isoline/wasi/generated/random/random.hpp>
+#include <isoline/wasi/random/HostRandom.hpp>
+
 namespace isoline::wasi
 {
 
@@ -15,8 +24,19 @@ WasiHost::WasiHost(WasiServices services, WasiLimits limits):
 
 std::expected<void, component::api::LinkerError> WasiHost::define(component::api::Linker& linker) const
 {
-    static_cast<void>(linker);
-    return {};
+    auto* const recorder = _services.recorder;
+    auto const& types = *_types;
+    auto const randomHost = std::make_shared<random::HostRandom>(_services, _limits);
+    auto const monotonic = std::make_shared<clocks::HostMonotonicClock>(_services);
+    auto const system = std::make_shared<clocks::HostSystemClock>(_services);
+    return generated::random::random::define(linker, types, randomHost, recorder)
+        .and_then([&] { return generated::random::insecure::define(linker, types, randomHost, recorder); })
+        .and_then(
+            [&] { return generated::random::insecureSeed::define(linker, types, randomHost, recorder); })
+        .and_then([&] { return generated::clocks::types::define(linker, types, nullptr, recorder); })
+        .and_then(
+            [&] { return generated::clocks::monotonicClock::define(linker, types, monotonic, recorder); })
+        .and_then([&] { return generated::clocks::systemClock::define(linker, types, system, recorder); });
 }
 
 } // namespace isoline::wasi

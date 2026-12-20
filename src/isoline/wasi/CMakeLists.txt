@@ -22,12 +22,17 @@ target_sources(isoline_wasi
         NativeWasiServices.cpp
         WasiContext.cpp
         WasiHost.cpp
+        clocks/HostClocks.cpp
+        random/HostRandom.cpp
         ${isolineWasiGeneratedSources}
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
             CallRecorder.hpp
             Grants.hpp
+            HostFailures.hpp
+            clocks/HostClocks.hpp
+            random/HostRandom.hpp
             NativeWasiServices.hpp
             WasiContext.hpp
             WasiHost.hpp
@@ -36,6 +41,12 @@ target_sources(isoline_wasi
             ${isolineWasiHeaders})
 target_link_libraries(isoline_wasi PUBLIC isoline::component isoline::component_async_task core::async core::base
                                           core::fs core::net)
+# The clocks' resolutions: this operating system's row.
+if(WIN32)
+    target_sources(isoline_wasi PRIVATE clocks/ClockResolutionRowsWindows.cpp)
+else()
+    target_sources(isoline_wasi PRIVATE clocks/ClockResolutionRowsPosix.cpp)
+endif()
 isoline_apply_target_policy(isoline_wasi)
 isoline_apply_language_features(isoline_wasi)
 
