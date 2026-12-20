@@ -1735,14 +1735,55 @@ TEST_CASE("Differential.stressLaneOfARow")
     CHECK(participants[0].collector == differential::ParticipantCollector::Copying);
     CHECK(participants[1].collector == differential::ParticipantCollector::Stress);
     CHECK(participants[1].name == "reference.stress");
-    // An engine that defers GC (the compiled engine, until P20b) is refused for a gc row, on any host.
-    auto const compiled = fuzz::parseFuzzRowOptions(std::to_array<std::string_view>(
+    // A participant that defers GC (the compiled engine's typed one) is refused for a gc row, on any host,
+    // and so is `every`.
+    for (auto const participants: { std::string_view { "-isoline_participants=reference,compiled-typed" },
+                                    std::string_view { "-isoline_participants=every" } })
+    {
+        CAPTURE(participants);
+        auto const deferring = fuzz::parseFuzzRowOptions(
+            std::to_array<std::string_view>({ participants, "-isoline_features=gc" }));
+        REQUIRE(deferring.has_value());
+        auto const refused =
+            fuzz::checkParticipants(*deferring, fuzz::thisParticipantHost(differential::EngineSet::Explicit));
+        REQUIRE_FALSE(refused.has_value());
+        CHECK(refused.error().kind == fuzz::FuzzRowOptionsErrorKind::GarbageCollectionDeferred);
+    }
+}
+
+TEST_CASE("Differential.compiledJoinsGcLanes")
+{
+    // P20b (D17): the compiled engine runs GC, so a gc row may name its explicit participant, and its runs
+    // over GC modules agree with the reference in every active lane: lane 1 exactly, lane 2 by D6's verdict.
+    // The P20b campaign's gc-compiled-x86-64 and gc-compiled-arm64 rows (tests/fuzz/targets.txt) are this
+    // case under libFuzzer.
+    if (!differential::hasCompiledEngine())
+        return;
+    auto const options = fuzz::parseFuzzRowOptions(std::to_array<std::string_view>(
         { "-isoline_participants=reference,compiled-explicit", "-isoline_features=gc" }));
-    REQUIRE(compiled.has_value());
-    auto const refused =
-        fuzz::checkParticipants(*compiled, fuzz::thisParticipantHost(differential::EngineSet::Explicit));
-    REQUIRE_FALSE(refused.has_value());
-    CHECK(refused.error().kind == fuzz::FuzzRowOptionsErrorKind::GarbageCollectionDeferred);
+    REQUIRE(options.has_value());
+    REQUIRE(fuzz::checkParticipants(*options, fuzz::thisParticipantHost(differential::EngineSet::Explicit))
+                .has_value());
+    auto const selection = fuzz::selectionFor(*options, differential::EngineSet::Explicit);
+    CHECK(selection.participants(differential::Lane::Deterministic).size() == 2);
+
+    constexpr auto Seeds = uint32_t { 40 };
+    auto agreed = uint32_t { 0 };
+    for (auto const index: std::views::iota(uint32_t { 3 }, Seeds + 3))
+    {
+        auto input = std::vector<std::byte>(fuzz::ArgumentSeedBytes);
+        std::ranges::copy(differential::seedBytes(index), input.begin());
+        std::ranges::copy(entropyOf(index), std::back_inserter(input));
+        auto const verdict = fuzz::runDifferential(input, selection);
+        if (!verdict)
+            UNSCOPED_INFO("entropy " << index << ": " << verdict.error().participant << " differs in "
+                                     << verdict.error().field << ": expected " << verdict.error().expected
+                                     << ", actual " << verdict.error().actual);
+        CHECK(verdict.has_value());
+        agreed += verdict == differential::Verdict::Agree ? 1 : 0;
+    }
+    // Not vacuous: a run the compiled engine refused would be Inconclusive.
+    CHECK(agreed == Seeds);
 }
 
 TEST_CASE("Differential.interpreterJoinsGcLanes")

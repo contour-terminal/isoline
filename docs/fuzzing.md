@@ -691,9 +691,10 @@ other function:
   pinned before GC builds the module it did.
 
 A lane opts into GC by feature set `gc` (`-isoline_features=gc`). Only participants whose
-`ParticipantNameRow::garbageCollection` is `Runs` may take part: the reference and the fast interpreter on every
-dispatch (P20 Task 17). The compiled engine's rows flip with P20b. `every` is refused, and so is a participant that
-defers GC.
+`ParticipantNameRow::garbageCollection` is `Runs` may take part: the reference, the fast interpreter on every
+dispatch (P20 Task 17) and, since P20b, the compiled engine's explicit and guard-page participants. `every` is
+refused, and so is a participant that defers GC: the compiled engine's typed one, whose typed entries leave a GC
+module's live bytes other than the reference's.
 
 What a GC reference shows (`tests/differential/ObservedReference.hpp`) is never its offset. Each struct and array
 that a result, a global, a table, or an exception payload refers to is observed once (`Observation::references`):
@@ -733,6 +734,14 @@ libFuzzer: each input's GC module, its first 8 bytes the argument seed, called e
 and on the Wasmtime `ISOLINE_WASMTIME` names, which `fuzz.yml` fetches for every run: 100. Without
 `ISOLINE_WASMTIME` it runs the reference alone; its first line and its `stat::wasmtime_oracle_compared` say
 which, and a run that compared nothing counts no hour. `tests/fuzz/campaigns/p20a.json` is the ledger.
+
+**The P20b campaign** (P20 D17) runs the same GC modules against the compiled engine: three rows, milestone
+`p20b`, feature set `gc`, participants `reference,compiled-explicit`, none of them in the smoke run.
+`gc-compiled-x86-64` compares them on x86-64 in both lanes (lane 2 by D6's verdict, `Comparison.hpp`'s
+`LaneRootRules`): 100 CPU-hours. `gc-compiled-arm64` compares them on arm64 in lane 1, natively, as the compiled
+engine's code is its host's: 100. `gc-compiled-stress` is the pair on the stress lane, on both hosts: 25.
+`Differential.compiledJoinsGcLanes` is the first two rows' unit twin. `tests/fuzz/campaigns/p20b.json` is the
+ledger.
 
 ## Guard pages
 

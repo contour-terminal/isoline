@@ -63,7 +63,7 @@ on:
         type: number
         default: 4
       runs:
-        description: "The runs to fuzz, by row of tests/fuzz/targets.txt (differential, differential-production, differential-guard, differential-guard-production, compile, load, text, disassembler, object, threads-t1, threads-t2, threads-t2s, threads-t2-tsan, the M-Contour rows, and the P20a rows gc-interpreter, gc-stress and gc-wasmtime), separated by commas; all for every smoke row of the runner's host"
+        description: "The runs to fuzz, by row of tests/fuzz/targets.txt (differential, differential-production, differential-guard, differential-guard-production, compile, load, text, disassembler, object, threads-t1, threads-t2, threads-t2s, threads-t2-tsan, the M-Contour rows, and the P20a rows gc-interpreter, gc-stress and gc-wasmtime, and the P20b rows gc-compiled-x86-64, gc-compiled-arm64 and gc-compiled-stress), separated by commas; all for every smoke row of the runner's host"
         type: string
         default: differential
       rss-mb:
