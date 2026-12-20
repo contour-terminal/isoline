@@ -518,19 +518,32 @@ constexpr auto ArrayNewModule = std::string_view { R"((module
     (i32.add (local.get $s) (array.len (local.get $a)))))
 )" };
 
-/// The functions of ArrayNewModule, and the bytes of one element of the array each makes.
+/// How an ArrayNewModule function's array gets its elements.
+enum class ElementSource : uint8_t
+{
+    Default, ///< array.new_default: the inline window's zero, or a null word per element.
+    Value,   ///< array.new: the value, stored by the inline path's loop.
+};
+
+/// The longest array.new the inline path fills (the translator's InlineFillElements): a longer one takes the
+/// AllocateObject stub, whose fill writes a granule at a time.
+constexpr auto InlineFillElements = 64U;
+
+/// The functions of ArrayNewModule, the bytes of one element of the array each makes, and its elements'
+/// source.
 struct ArrayNewFunction
 {
     uint32_t codeIndex = 0;
     uint64_t elementBytes = 0;
+    ElementSource source = ElementSource::Default;
 };
 
 constexpr auto ArrayNewFunctions = std::to_array<ArrayNewFunction>({
-    { .codeIndex = 0, .elementBytes = 4 },
-    { .codeIndex = 1, .elementBytes = 1 },
-    { .codeIndex = 2, .elementBytes = 8 },
-    { .codeIndex = 3, .elementBytes = 4 },
-    { .codeIndex = 4, .elementBytes = 8 },
+    { .codeIndex = 0, .elementBytes = 4, .source = ElementSource::Value },
+    { .codeIndex = 1, .elementBytes = 1, .source = ElementSource::Value },
+    { .codeIndex = 2, .elementBytes = 8, .source = ElementSource::Default },
+    { .codeIndex = 3, .elementBytes = 4, .source = ElementSource::Default },
+    { .codeIndex = 4, .elementBytes = 8, .source = ElementSource::Value },
 });
 
 /// Checks that @p function of ArrayNewModule, called twice with @p length and @p value, returns and charges
@@ -558,17 +571,24 @@ constexpr auto ArrayNewFunctions = std::to_array<ArrayNewFunction>({
 
 TEST_CASE("CompiledGc.inlineArrayNewOfRunTimeLength")
 {
-    // array.new and array.new_default of a length the guest computes are placed inline (reserveArray) up to
-    // the window, their elements filled by a loop without a poll or, for array.new_default, a reference
-    // array's null words stored alone: the result and the steps are the reference's (⌈bytes / 64⌉, D5), and
-    // the array was placed inline, once the store's heap is set up.
+    // array.new_default of a length the guest computes, and array.new of one up to InlineFillElements, are
+    // placed inline (reserveArray) up to the window, their elements filled by a loop without a poll or, for
+    // array.new_default, a reference array's null words stored alone; a longer array.new takes the stub. The
+    // result and the steps are the reference's either way (⌈bytes / 64⌉, D5), and the array was placed
+    // inline where it may be, once the store's heap is set up.
     skipUnlessRunnable();
     for (auto const& function: ArrayNewFunctions)
-        for (auto const length: { 0U, 1U, 5U, 7U, 8U, 63U, 64U, 1'000U })
+        for (auto const length: { 0U, 1U, 5U, 7U, 8U, 63U, 64U, 65U, 1'000U })
         {
             auto const bytes = inlineBytesOfArrayNew(function, length, 0x1'0203U);
-            CHECK(bytes != 0);
             CHECK(bytes % 8 == 0);
+            if (function.source == ElementSource::Value && length > InlineFillElements)
+            {
+                // Only function 4's shared one-element array, if anything, was placed inline.
+                CHECK(bytes < 16 + (length * function.elementBytes));
+                continue;
+            }
+            CHECK(bytes != 0);
             CHECK(bytes >= 16 + (length * function.elementBytes));
         }
 }

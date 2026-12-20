@@ -252,6 +252,11 @@ namespace
     /// and its test, the branch around it, the heap's base, the header's stores, and both jumps to the join.
     constexpr auto InlineAllocationValues = uint64_t { 32 };
 
+    /// The longest array.new whose elements the inline fast path fills (Translation::reserveInline()): its
+    /// loop stores one element an iteration, each through checkArrayIndex, where the runtime's fills a
+    /// granule at a time, so that a longer one costs more inline than the runtime's call does.
+    constexpr auto InlineFillElements = uint32_t { 64 };
+
     /// The pool entries the inline fast path of array.new or array.new_default takes beyond
     /// InlineAllocationValues: its bytes worked out from the length, and the loop that fills its elements.
     constexpr auto InlineFillValues = uint64_t { 32 };
@@ -3426,6 +3431,20 @@ namespace
         if (!isAligned)
             bytes = emitValue(
                 Operation::I64And, Type::I64, std::array { bytes, constant(Type::I64, ~(Alignment - 1)) });
+        if (immediates[1] == immediateOf(intermediate::ArraySource::Fill))
+        {
+            // An array.new past InlineFillElements asks for more than the inline window ever holds, so that
+            // reserveArray refuses it and the runtime fills it.
+            auto const isLong = emitValue(
+                Operation::I32GtU,
+                Type::I32,
+                std::array { top(operands).back(), constant(Type::I32, uint64_t { InlineFillElements }) });
+            bytes = emitValue(
+                Operation::Select,
+                Type::I64,
+                std::array {
+                    constant(Type::I64, runtime::InlineAllocationWindowBytes + Alignment), bytes, isLong });
+        }
         return emitValue(
             Operation::ReserveArray, Type::Ref, std::array { bytes }, std::array { immediates[0] });
     }
