@@ -147,11 +147,11 @@ changes only by a new row with a new name):
 | `gc-large-retained-heap` | 256 MiB live through many collections: Cheney's worst case |
 
 `BenchmarkGuests.gcChecksumsMatchWasmtime` holds every kernel's `run(0)` and `run(3)` to the pinned Wasmtime's,
-on every engine that runs GC (a row of its `GcEngineNames`: the reference interpreter and the fast interpreter on
-every dispatch), and every other engine to refusing it. Their group, `gc`, is measured where `--guests`
+on every engine that runs GC (a row of its `GcEngineNames`: the reference interpreter, the fast interpreter on
+every dispatch and the compiled engine), and every other engine to refusing it. Their group, `gc`, is measured where `--guests`
 or `--cells` names it. Its columns are `wasmtime-gc`, `wasmtime-gc-null` (information) and `wamr-gc`, and its
 gates `p20a-gc` (the fast interpreter strictly below `wamr-gc`) and `p20b-gc` (the compiled engine at most
-`wasmtime-gc`), counted on the reference machine (x86-64). The compiled engine runs none until P20b adds GC to
+`wasmtime-gc`), counted on the reference machine (x86-64). The compiled runners run them since P20b added GC to
 `COMPILED_FEATURES`.
 
 CI's *The benchmark guests match their sources* job runs `benchmarks/build-guests.sh --check`. It rebuilds every
