@@ -362,45 +362,34 @@ class RootSourceList final: public IRootSource
     [[nodiscard]] bool holdsCellIn(std::span<std::byte const> bytes) const noexcept override;
 
     /// Whether no source is registered.
-    [[nodiscard]] bool empty() const noexcept { return _first == nullptr; }
+    [[nodiscard]] bool empty() const noexcept { return _lead == nullptr && _first == nullptr; }
 
     /// How many sources are registered.
     /// @return Their count.
     [[nodiscard]] std::size_t size() const noexcept;
 
-    /// Links @p registration, made detached, as the list's only one: the typed lane's fast path, which
-    /// registers its one invocation's roots with two stores rather than a call. Precondition (checked):
-    /// the list is empty.
+    /// Links @p registration, made detached, as the list's lead, visited before every other: the typed lane's
+    /// fast path, which registers its one invocation's roots with one store rather than a call. Its
+    /// invocation is the outermost, so every registration made while it is
+    /// linked is a later one. Precondition: the list is empty, which its caller checked on the way in
+    /// (execution::TypedLane::admits() asks empty()).
     /// @param registration A detached registration with this list.
-    void linkAlone(RootSourceRegistration& registration) noexcept
-    {
-        Require(_first == nullptr);
-        _first = &registration;
-        _last = &registration;
-    }
+    void linkAlone(RootSourceRegistration& registration) noexcept { _lead = &registration; }
 
-    /// Unlinks @p registration, which linkAlone() linked, leaving the list empty. Precondition (checked): it
-    /// is the list's only one.
+    /// Unlinks @p registration, which linkAlone() linked. Precondition (checked): it is the lead.
     /// @param registration The registration.
     void unlinkAlone(RootSourceRegistration const& registration) noexcept
     {
-        Require(_first == &registration && _last == &registration);
-        _first = nullptr;
-        _last = nullptr;
-    }
-
-    /// Whether @p registration is the list's only one.
-    /// @param registration A registration with this list.
-    /// @return Whether it is.
-    [[nodiscard]] bool holdsAlone(RootSourceRegistration const& registration) const noexcept
-    {
-        return _first == &registration && _last == &registration;
+        Require(_lead == &registration);
+        _lead = nullptr;
     }
 
   private:
     friend class RootSourceRegistration;
 
-    RootSourceRegistration* _first = nullptr; ///< The earliest registration; non-owning.
+    /// The registration linkAlone() linked, visited first; none where it is not linked. Non-owning.
+    RootSourceRegistration* _lead = nullptr;
+    RootSourceRegistration* _first = nullptr; ///< The earliest registration made by construction; non-owning.
     RootSourceRegistration* _last = nullptr;  ///< The latest registration; non-owning.
 };
 

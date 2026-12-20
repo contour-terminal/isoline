@@ -165,11 +165,13 @@ RootWalk ValueSpanRoots::visitRoots(RootVisitor& visitor)
 RootSourceList::~RootSourceList()
 {
     // A registration outliving its list would unlink from freed memory.
-    ISOLINE_INVARIANT(_first == nullptr);
+    ISOLINE_INVARIANT(_lead == nullptr && _first == nullptr);
 }
 
 RootWalk RootSourceList::visitRoots(RootVisitor& visitor)
 {
+    if (_lead != nullptr && _lead->_source->visitRoots(visitor) == RootWalk::Stop)
+        return RootWalk::Stop;
     for (auto const* registration = _first; registration != nullptr; registration = registration->_next)
     {
         if (registration->_source->visitRoots(visitor) == RootWalk::Stop)
@@ -190,6 +192,8 @@ RootSourceRegistration::RootSourceRegistration(RootSourceList& list, IRootSource
 
 bool RootSourceList::holdsCellIn(std::span<std::byte const> bytes) const noexcept
 {
+    if (_lead != nullptr && _lead->_source->holdsCellIn(bytes))
+        return true;
     for (auto const* registration = _first; registration != nullptr; registration = registration->_next)
     {
         if (registration->_source->holdsCellIn(bytes))
@@ -200,7 +204,7 @@ bool RootSourceList::holdsCellIn(std::span<std::byte const> bytes) const noexcep
 
 std::size_t RootSourceList::size() const noexcept
 {
-    auto count = std::size_t { 0 };
+    auto count = std::size_t { _lead != nullptr ? 1U : 0U };
     for (auto const* registration = _first; registration != nullptr; registration = registration->_next)
         ++count;
     return count;
@@ -208,9 +212,12 @@ std::size_t RootSourceList::size() const noexcept
 
 RootSourceRegistration::~RootSourceRegistration()
 {
-    // A detached registration, never linked or unlinked again (RootSourceList::linkAlone()), is in no list.
+    // A detached registration (RootSourceList::linkAlone()) is in no chain, and unlinked before it ends.
     if (_previous == nullptr && _list->_first != this)
+    {
+        ISOLINE_INVARIANT(_list->_lead != this);
         return;
+    }
     if (_previous != nullptr)
         _previous->_next = _next;
     else

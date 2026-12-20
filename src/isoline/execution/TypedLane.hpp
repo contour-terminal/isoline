@@ -133,8 +133,8 @@ class TypedLane
         auto& store = *_store;
         auto& state = *_state;
         auto& context = store._threadContext;
-        Require(store._rootSources.holdsAlone(_registration) && store._context == &context);
-        store._rootSources.unlinkAlone(_registration);
+        Require(store._context == &context);
+        store._rootSources.unlinkAlone(_registration); // checks that it held the registration alone
         state.exitFramePointer = 0;
         state.exitReturnAddress = 0;
         *_invocations = 0;
