@@ -610,6 +610,26 @@ namespace
             for (auto const id: declarationOrder(plan.id))
                 if (auto emitted = emitType(out, id, rows); !emitted)
                     return std::unexpected { emitted.error() };
+            // The typed rows of the types follow them at once: a stream, a future or a function below
+            // instantiates TypeOf of its types, which must see the row's specialization first.
+            if (!rows.empty())
+            {
+                out.line("} // namespace " + plan.cppNamespace);
+                out.line("");
+                out.line("namespace isoline::component::api::typed");
+                out.line("{");
+                for (auto const& row: rows)
+                {
+                    out.line("");
+                    out.line(row);
+                }
+                out.line("");
+                out.line("} // namespace isoline::component::api::typed");
+                out.line("");
+                out.line("namespace " + plan.cppNamespace);
+                out.line("{");
+                out.line("");
+            }
             auto hostScope = NameScope {};
             auto hostLines = std::vector<std::string> {};
             for (auto const typeId: interface.types)
@@ -707,19 +727,6 @@ namespace
                 if (auto exports = exportsDeclaration(out, plan); !exports)
                     return std::unexpected { exports.error() };
             out.line("} // namespace " + plan.cppNamespace);
-            if (!rows.empty())
-            {
-                out.line("");
-                out.line("namespace isoline::component::api::typed");
-                out.line("{");
-                for (auto const& row: rows)
-                {
-                    out.line("");
-                    out.line(row);
-                }
-                out.line("");
-                out.line("} // namespace isoline::component::api::typed");
-            }
             return GeneratedFile { .path = plan.file + ".hpp", .contents = out.take() };
         }
 
@@ -800,10 +807,13 @@ namespace
             return std::format("std::array<std::string_view, {}> {{ {} }}", count, names);
         }
 
+        /// Emits `defineFunction<index>()`, which defines one function on the linker: one function each, so
+        /// that define() is a table of them rather than one function of every lambda.
         void defineFunction(Emitter& out,
                             InterfacePlan const& plan,
                             FunctionId id,
-                            FunctionPieces const& pieces) const
+                            FunctionPieces const& pieces,
+                            std::size_t index) const
         {
             auto const& function = _resolve.functionAt(id);
             auto const isMethod = function.kind == ast::FunctionKind::Method;
@@ -812,6 +822,15 @@ namespace
             auto const member = function.resource ? _resourceMembers.at(*function.resource) : std::string {};
             auto const signature = isMethod ? signatureOf(pieces, std::format("typed::Borrow<{}>", resource))
                                             : signatureOf(pieces, "");
+            out.line(std::format("/// Defines `{}#{}`.", plan.witPath, pieces.linkerName));
+            out.line(std::format(
+                "[[nodiscard]] std::expected<void, {}::LinkerError> defineFunction{}({}::Linker& linker,",
+                Api,
+                index,
+                Api));
+            out.line(std::format("    ::{}::ResourceTypes const& types,", _options.cppNamespace));
+            out.line(std::format("    std::shared_ptr<IHost> const& {},", isMethod ? "/* host */" : "host"));
+            out.line("    typed::ICallObserver* observer)");
             out.open("");
             out.line(std::format("auto const names = {};", namesArray(pieces, function.kind)));
             out.line(std::format("auto const spec = typed::{}<{}>(linker, types.bound, names);",
@@ -891,9 +910,99 @@ namespace
                 out.line(std::format(
                     "            return host->{}({});", pieces.cppName, movedArguments(pieces, "call")));
             out.line("        }));");
-            out.line("if (!defined)");
-            out.line("    return defined;");
+            out.line("return defined;");
             out.close();
+            out.line("");
+        }
+
+        /// The definitions of an imported interface: a definer per function, then define().
+        [[nodiscard]] WitResult<void> importDefinitions(Emitter& out, InterfacePlan const& plan) const
+        {
+            auto const& interface = _resolve.interfaceAt(plan.id);
+            // A parameter nothing below uses is unnamed: an interface of types alone defines nothing,
+            // one of resources without functions calls no definer.
+            auto const& types = interface.types;
+            auto const isResource = [&](TypeId type) {
+                return _resolve.typeAt(type).kind == TypeKind::Resource;
+            };
+            auto const hasResources = std::ranges::any_of(types, isResource);
+            auto const hasFunctions =
+                !interface.functions.empty() || std::ranges::any_of(types, [&](TypeId type) {
+                    return isResource(type) && !_resolve.typeAt(type).functions.empty();
+                });
+            auto const named = [](bool used, std::string_view name) {
+                return used ? std::string { name } : std::format("/* {} */", name);
+            };
+            auto hostScope = NameScope {};
+            auto functions = std::vector<FunctionId> {};
+            for (auto const typeId: interface.types)
+                if (_resolve.typeAt(typeId).kind == TypeKind::Resource)
+                    functions.insert(functions.end(),
+                                     _resolve.typeAt(typeId).functions.begin(),
+                                     _resolve.typeAt(typeId).functions.end());
+            functions.insert(functions.end(), interface.functions.begin(), interface.functions.end());
+            if (!functions.empty())
+            {
+                out.line("namespace");
+                out.line("{");
+                out.line("");
+                auto methodScopes = std::map<TypeId, NameScope> {};
+                for (auto const& [index, functionId]: core::views::enumerate(functions))
+                {
+                    auto const& function = _resolve.functionAt(functionId);
+                    auto& scope = function.kind == ast::FunctionKind::Method
+                                      ? methodScopes[*function.resource]
+                                      : hostScope;
+                    auto pieces = piecesOf(functionId, scope, Direction::Import);
+                    if (!pieces)
+                        return std::unexpected { pieces.error() };
+                    defineFunction(out, plan, functionId, *pieces, static_cast<std::size_t>(index));
+                }
+                out.line("} // namespace");
+                out.line("");
+            }
+            out.line(std::format("std::expected<void, {}::LinkerError> define({}::Linker& {},",
+                                 Api,
+                                 Api,
+                                 named(hasResources || hasFunctions, "linker")));
+            out.line(std::format("                                       ::{}::ResourceTypes const& {},",
+                                 _options.cppNamespace,
+                                 named(hasResources || hasFunctions, "types")));
+            out.line(std::format("                                       std::shared_ptr<IHost> const& {},",
+                                 named(hasFunctions, "host")));
+            out.line(std::format("                                       typed::ICallObserver* {})",
+                                 named(hasFunctions, "observer")));
+            out.open("");
+            for (auto const typeId: interface.types)
+            {
+                if (_resolve.typeAt(typeId).kind != TypeKind::Resource)
+                    continue;
+                out.line(std::format("if (auto defined = linker.defineResource(\"{}\", types.{}); !defined)",
+                                     _resourcePaths.at(typeId),
+                                     _resourceMembers.at(typeId)));
+                out.line("    return defined;");
+            }
+            if (!functions.empty())
+            {
+                out.line(std::format("using Definer = std::expected<void, {}::LinkerError> (*)({}::Linker&, "
+                                     "::{}::ResourceTypes const&, std::shared_ptr<IHost> const&, "
+                                     "typed::ICallObserver*);",
+                                     Api,
+                                     Api,
+                                     _options.cppNamespace));
+                out.line(std::format("static constexpr auto Definers = std::array<Definer, {}> {{",
+                                     functions.size()));
+                for (auto const index: std::views::iota(std::size_t { 0 }, functions.size()))
+                    out.line(std::format("    &defineFunction{},", index));
+                out.line("};");
+                out.line("for (auto const definer: Definers)");
+                out.line("    if (auto defined = definer(linker, types, host, observer); !defined)");
+                out.line("        return defined;");
+            }
+            out.line("return {};");
+            out.close();
+            out.line("");
+            return {};
         }
 
         [[nodiscard]] WitResult<GeneratedFile> interfaceSource(InterfacePlan const& plan)
@@ -915,49 +1024,8 @@ namespace
             out.line("{");
             out.line("");
             if (plan.directions.contains(Direction::Import))
-            {
-                out.line(
-                    std::format("std::expected<void, {}::LinkerError> define({}::Linker& linker,", Api, Api));
-                out.line(
-                    std::format("                                       ::{}::ResourceTypes const& types,",
-                                _options.cppNamespace));
-                out.line("                                       std::shared_ptr<IHost> const& host,");
-                out.line("                                       typed::ICallObserver* observer)");
-                out.open("");
-                for (auto const typeId: interface.types)
-                {
-                    if (_resolve.typeAt(typeId).kind != TypeKind::Resource)
-                        continue;
-                    out.line(
-                        std::format("if (auto defined = linker.defineResource(\"{}\", types.{}); !defined)",
-                                    _resourcePaths.at(typeId),
-                                    _resourceMembers.at(typeId)));
-                    out.line("    return defined;");
-                }
-                auto hostScope = NameScope {};
-                auto functions = std::vector<FunctionId> {};
-                for (auto const typeId: interface.types)
-                    if (_resolve.typeAt(typeId).kind == TypeKind::Resource)
-                        functions.insert(functions.end(),
-                                         _resolve.typeAt(typeId).functions.begin(),
-                                         _resolve.typeAt(typeId).functions.end());
-                functions.insert(functions.end(), interface.functions.begin(), interface.functions.end());
-                auto methodScopes = std::map<TypeId, NameScope> {};
-                for (auto const functionId: functions)
-                {
-                    auto const& function = _resolve.functionAt(functionId);
-                    auto& scope = function.kind == ast::FunctionKind::Method
-                                      ? methodScopes[*function.resource]
-                                      : hostScope;
-                    auto pieces = piecesOf(functionId, scope, Direction::Import);
-                    if (!pieces)
-                        return std::unexpected { pieces.error() };
-                    defineFunction(out, plan, functionId, *pieces);
-                }
-                out.line("return {};");
-                out.close();
-                out.line("");
-            }
+                if (auto defined = importDefinitions(out, plan); !defined)
+                    return std::unexpected { defined.error() };
             if (plan.directions.contains(Direction::Export))
             {
                 auto scope = NameScope {};

@@ -82,6 +82,40 @@ using Shape = std::variant<typed::Case<"circle", uint32_t>, typed::Case<"dot", t
 /// `ids`
 using Ids = std::vector<uint64_t>;
 
+} // namespace toy::generated::example::types
+
+namespace isoline::component::api::typed
+{
+
+template <>
+struct Enum<::toy::generated::example::types::ErrorCode>
+{
+    static constexpr auto Labels = std::to_array<std::string_view>({ "not-found", "HTTP-request-URI-too-long", "default" });
+};
+
+template <>
+struct Flags<::toy::generated::example::types::Permissions>
+{
+    static constexpr auto Labels = std::to_array<std::string_view>({ "read", "write", "execute" });
+};
+
+template <>
+struct Record<::toy::generated::example::types::Point>
+{
+    static constexpr auto Fields = std::tuple { field("x", &::toy::generated::example::types::Point::x), field("y", &::toy::generated::example::types::Point::y) };
+};
+
+template <>
+struct Record<::toy::generated::example::types::Everything>
+{
+    static constexpr auto Fields = std::tuple { field("flag", &::toy::generated::example::types::Everything::flag), field("small", &::toy::generated::example::types::Everything::smallField), field("byte", &::toy::generated::example::types::Everything::byte), field("short", &::toy::generated::example::types::Everything::shortField), field("half", &::toy::generated::example::types::Everything::half), field("word", &::toy::generated::example::types::Everything::word), field("unsigned", &::toy::generated::example::types::Everything::unsignedField), field("wide", &::toy::generated::example::types::Everything::wide), field("big", &::toy::generated::example::types::Everything::big), field("single", &::toy::generated::example::types::Everything::single), field("double", &::toy::generated::example::types::Everything::doubleField), field("letter", &::toy::generated::example::types::Everything::letter), field("text", &::toy::generated::example::types::Everything::text), field("bytes", &::toy::generated::example::types::Everything::bytes), field("maybe", &::toy::generated::example::types::Everything::maybe), field("outcome", &::toy::generated::example::types::Everything::outcome), field("empty", &::toy::generated::example::types::Everything::empty), field("pair", &::toy::generated::example::types::Everything::pair), field("lookup", &::toy::generated::example::types::Everything::lookup), field("where", &::toy::generated::example::types::Everything::where), field("permissions", &::toy::generated::example::types::Everything::permissions) };
+};
+
+} // namespace isoline::component::api::typed
+
+namespace toy::generated::example::types
+{
+
 /// `counter`
 class ICounter: public ::isoline::component::api::IHostObject
 {
@@ -128,32 +162,3 @@ class IHost
                                                        typed::ICallObserver* observer);
 
 } // namespace toy::generated::example::types
-
-namespace isoline::component::api::typed
-{
-
-template <>
-struct Enum<::toy::generated::example::types::ErrorCode>
-{
-    static constexpr auto Labels = std::to_array<std::string_view>({ "not-found", "HTTP-request-URI-too-long", "default" });
-};
-
-template <>
-struct Flags<::toy::generated::example::types::Permissions>
-{
-    static constexpr auto Labels = std::to_array<std::string_view>({ "read", "write", "execute" });
-};
-
-template <>
-struct Record<::toy::generated::example::types::Point>
-{
-    static constexpr auto Fields = std::tuple { field("x", &::toy::generated::example::types::Point::x), field("y", &::toy::generated::example::types::Point::y) };
-};
-
-template <>
-struct Record<::toy::generated::example::types::Everything>
-{
-    static constexpr auto Fields = std::tuple { field("flag", &::toy::generated::example::types::Everything::flag), field("small", &::toy::generated::example::types::Everything::smallField), field("byte", &::toy::generated::example::types::Everything::byte), field("short", &::toy::generated::example::types::Everything::shortField), field("half", &::toy::generated::example::types::Everything::half), field("word", &::toy::generated::example::types::Everything::word), field("unsigned", &::toy::generated::example::types::Everything::unsignedField), field("wide", &::toy::generated::example::types::Everything::wide), field("big", &::toy::generated::example::types::Everything::big), field("single", &::toy::generated::example::types::Everything::single), field("double", &::toy::generated::example::types::Everything::doubleField), field("letter", &::toy::generated::example::types::Everything::letter), field("text", &::toy::generated::example::types::Everything::text), field("bytes", &::toy::generated::example::types::Everything::bytes), field("maybe", &::toy::generated::example::types::Everything::maybe), field("outcome", &::toy::generated::example::types::Everything::outcome), field("empty", &::toy::generated::example::types::Everything::empty), field("pair", &::toy::generated::example::types::Everything::pair), field("lookup", &::toy::generated::example::types::Everything::lookup), field("where", &::toy::generated::example::types::Everything::where), field("permissions", &::toy::generated::example::types::Everything::permissions) };
-};
-
-} // namespace isoline::component::api::typed

@@ -1600,6 +1600,33 @@ destroys it last. Generated bindings (`isoline-wit-generator`) reach both throug
 (`api/Bindings.hpp`): `state<T>()`, `adopt()`, `object()` and `release()`, in the typed `Own<R>` and `Borrow<R>`
 handles.
 
+### Generating bindings for a world
+
+`isoline-wit-generator` turns a WIT world into C++ host bindings: per interface a header and a source (its types,
+an abstract class per resource, an `IHost` of its functions and a `define(Linker&, ResourceTypes const&,
+std::shared_ptr<IHost> const&, typed::ICallObserver*)`; for an exported interface an `Exports` binder), one
+`ResourceTypes` per world and the `BoundFunctions` manifest.
+
+```sh
+isoline-wit-generator --world my:app/host@1.0.0 --namespace my::bindings --include-prefix my/bindings \
+                      --output out/my/bindings wit/my-app wit/deps/wasi-random
+```
+
+Each trailing argument is one WIT package directory (its `.wit` files; subdirectories are not read). A WIT error
+is printed `file:line:column: message: subject` and exits 1; a malformed command line exits 2. `--features a,b`
+enables `@unstable` features. In CMake, `isoline_wit_generate()` (`cmake/IsolineWitGenerate.cmake`) runs the tool
+at build time and compiles the bindings into a target:
+
+```cmake
+isoline_wit_generate(TARGET my_host WIT wit/my-app wit/deps/wasi-random WORLD my:app/host@1.0.0
+                     NAMESPACE my::bindings OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/bindings")
+```
+
+The headers land below `OUTPUT/<INCLUDE_PREFIX>` (by default the namespace with `::` as `/`), `OUTPUT` joins the
+target's include path, and the sources are compiled as one joined source (`--single-source`), as their names are
+known only once the tool has run. Isoline's own WASI bindings are generated the same way and checked in
+(`src/isoline/wasi/generated/`; `wasi-bindings-up-to-date` keeps them current).
+
 ### Component limits
 
 Every cap a component, its store and its calls are held to, with its default:

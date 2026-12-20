@@ -21,6 +21,13 @@ target_link_libraries(isoline_wit_generator PUBLIC isoline::wit)
 isoline_apply_target_policy(isoline_wit_generator)
 isoline_apply_language_features(isoline_wit_generator)
 
+# The tool (D3): reads WIT package directories through core::fs and writes a world's bindings. The checked-in WASI
+# bindings (src/isoline/wasi/generated/) and isoline_wit_generate() (cmake/IsolineWitGenerate.cmake) are its output.
+add_executable(isoline-wit-generator main.cpp)
+target_link_libraries(isoline-wit-generator PRIVATE isoline::wit_generator isoline::wit_loader core::cli core::net
+                                                    core::async core::fs core::platform)
+isoline_apply_target_policy(isoline-wit-generator)
+
 if(ISOLINE_TESTING)
     # The generator's cases are the WIT reader's test binary's too.
     target_sources(isoline_wit_test PRIVATE Names_test.cpp TypeMapping_test.cpp Generator_test.cpp)
@@ -38,4 +45,28 @@ if(ISOLINE_TESTING)
     isoline_apply_target_policy(isoline_wit_bindings_test TEST)
     add_test(NAME isoline_wit_bindings_test COMMAND isoline_wit_bindings_test)
     set_tests_properties(isoline_wit_bindings_test PROPERTIES LABELS unit TIMEOUT 300)
+
+    # GeneratorTool.cmakeFunction: the same cases over the toy world's bindings as isoline_wit_generate() makes them
+    # at build time, so that an embedder's way to bindings is built and run, not only the checked-in golden copy.
+    # A cross build runs the tool through its emulator.
+    add_executable(isoline_wit_generate_test "${PROJECT_SOURCE_DIR}/tests/wit/roundtrip/ToyBindings_test.cpp")
+    isoline_wit_generate(TARGET isoline_wit_generate_test
+                         WIT "${PROJECT_SOURCE_DIR}/tests/wit/roundtrip"
+                         WORLD toy:example/toy@0.1.0
+                         NAMESPACE toy::generated
+                         INCLUDE_PREFIX toy
+                         OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/toy-generated")
+    target_link_libraries(isoline_wit_generate_test PRIVATE isoline::component_text isoline::text core::platform
+                          Catch2::Catch2WithMain)
+    isoline_apply_target_policy(isoline_wit_generate_test TEST)
+    add_test(NAME GeneratorTool.cmakeFunction COMMAND isoline_wit_generate_test)
+    set_tests_properties(GeneratorTool.cmakeFunction PROPERTIES LABELS unit TIMEOUT 300)
+
+    # GeneratorTool.errorIsPositioned: a WIT error is reported as file:line:column, with exit status 1.
+    add_test(NAME GeneratorTool.errorIsPositioned
+             COMMAND ${CMAKE_COMMAND} "-DTOOL=$<TARGET_FILE:isoline-wit-generator>"
+                     "-DEMULATOR=${CMAKE_CROSSCOMPILING_EMULATOR}" "-DSOURCE_ROOT=${PROJECT_SOURCE_DIR}"
+                     "-DSCRATCH=${CMAKE_CURRENT_BINARY_DIR}/tool-error"
+                     -P "${PROJECT_SOURCE_DIR}/tests/wit/GeneratorTool_test.cmake")
+    set_tests_properties(GeneratorTool.errorIsPositioned PROPERTIES LABELS unit TIMEOUT 60)
 endif()
