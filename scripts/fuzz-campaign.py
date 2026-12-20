@@ -19,7 +19,9 @@ credit, the checkpoint window, the extension, the replay presets, the corpus lim
     finding open --row R --input F --kind crash|timeout|oom|leak|other [--security yes|no]
     finding fix --fingerprint SHA256 --commit C --regression PATH --unit-test NAME
     waive --row R --reference URL     the owner's written plateau waiver (D4.2)
-    ingest FILE...                    appends counts lines (a campaign job's) to the ledger, all or none
+    ingest [FILE...] [--deltas DIR...]
+                                      appends counts lines (a campaign job's) to the ledger and its corpus deltas
+                                      (DIR/<row>/<sha1>) to the corpora, all or none
     status [--json] [--milestone M] [--commit SHA]
                                       D4 per row and overall: the contract P9 reads (schema 1)
     matrix --milestone M --hours-per-job H
@@ -893,14 +895,37 @@ class Campaign:
         self.append({"type": "waiver", "row": rowName, "reference": reference})
         self.say(f"{rowName} plateau waived")
 
-    def ingest(self, paths):
+    def ingest(self, paths, deltas=()):
+        """Appends campaign jobs' counts lines to the ledger and their corpus deltas (each a directory of
+        <row>/<libFuzzer's SHA-1 name> files, already ASan-replayed) to the corpora, all or none."""
         records = [record for path in paths for record in readRecords(pathlib.Path(path))]
+        copies = []
+        for delta in map(pathlib.Path, deltas):
+            for directory in sorted(path for path in delta.iterdir() if path.is_dir()) if delta.is_dir() else []:
+                self.row(directory.name)
+                for entry in filesIn(directory):
+                    if not re.fullmatch(r"[0-9a-f]{40}", entry.name):
+                        raise CampaignError(f"{directory.name}: a corpus entry is named by its SHA-1, not"
+                                            f" {entry.name[:48]}")
+                    copies.append((entry, self._config.corpora / directory.name / entry.name))
+        limit = int(self._config.policy["corpus-limit-mb"]) << 20
+        for row in sorted({target.parent.name for _, target in copies}):
+            directory = self._config.corpora / row
+            existing = {path.name: path.stat().st_size for path in filesIn(directory)}
+            for source, target in copies:
+                if target.parent.name == row:
+                    existing[target.name] = source.stat().st_size
+            if sum(existing.values()) > limit:
+                raise CampaignError(f"row {row}'s corpus would hold {sum(existing.values())} bytes, past the {limit}"
+                                    f" of corpus-limit-mb: minimize it (-merge=1 into an empty directory)")
+        for source, target in copies:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
         self._config.corpora.mkdir(parents=True, exist_ok=True)
         with open(self._config.corpora / LEDGER, "a", encoding="utf-8") as ledger:
             for record in records:
                 ledger.write(json.dumps(record) + "\n")
-        self.say(f"ingested {len(records)} records")
-
+        self.say(f"ingested {len(records)} records and {len(copies)} corpus entries")
 
 def printStatus(status, stdout):
     for row in status["rows"]:
@@ -955,7 +980,8 @@ def parseArguments(argv):
     waive.add_argument("--row", required=True)
     waive.add_argument("--reference", required=True)
     ingest = commands.add_parser("ingest", parents=[common])
-    ingest.add_argument("files", nargs="+", type=pathlib.Path)
+    ingest.add_argument("files", nargs="*", type=pathlib.Path)
+    ingest.add_argument("--deltas", nargs="*", type=pathlib.Path, default=[])
     status = commands.add_parser("status", parents=[common])
     status.add_argument("--json", action="store_true")
     status.add_argument("--milestone", default="m-contour")
@@ -1007,7 +1033,7 @@ def main(argv):
         elif command == "waive":
             driver.waive(arguments.row, arguments.reference)
         elif command == "ingest":
-            driver.ingest(arguments.files)
+            driver.ingest(arguments.files, arguments.deltas)
         elif command == "status":
             status = driver.status(arguments.milestone, arguments.commit)
             if arguments.json:

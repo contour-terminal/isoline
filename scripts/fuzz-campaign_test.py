@@ -562,6 +562,28 @@ with open(os.path.join(corpus, "entry"), "wb") as entry:
         self.assertEqual(self.ledger(), [good])
 
 
+    def test_ingest_copies_deltas_within_the_limit(self):
+        deltas = self.root / "artifact" / "delta"
+        (deltas / "interpreter-deterministic").mkdir(parents=True)
+        entry = "0" * 40
+        (deltas / "interpreter-deterministic" / entry).write_bytes(b"public entry")
+        driver = self.campaignWith(FakeRunner())
+        driver.ingest([], deltas=[deltas])
+        self.assertEqual((self.corpora / "interpreter-deterministic" / entry).read_bytes(), b"public entry")
+        for name in ("no-such-row", "interpreter-deterministic"):
+            with self.subTest(name=name):
+                bad = self.root / f"bad-{name}"
+                (bad / name).mkdir(parents=True)
+                (bad / name / ("crash-1" if name != "no-such-row" else entry)).write_bytes(b"x")
+                with self.assertRaises(campaign.CampaignError):
+                    driver.ingest([], deltas=[bad])
+        large = self.root / "large"
+        (large / "interpreter-deterministic").mkdir(parents=True)
+        (large / "interpreter-deterministic" / ("1" * 40)).write_bytes(bytes(65 << 20))
+        with self.assertRaises(campaign.CampaignError):
+            driver.ingest([], deltas=[large])
+        self.assertFalse((self.corpora / "interpreter-deterministic" / ("1" * 40)).exists())
+
 class Matrix(unittest.TestCase):
     def matrix(self, records=(), hoursPerJob=1.0):
         status = statusOf(records)
