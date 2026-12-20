@@ -84,6 +84,8 @@ using isoline::runtime::Trap;
 using isoline::runtime::TrapCode;
 using isoline::runtime::Value;
 using isoline::runtime::testing::PollCounter;
+using isoline::runtime::testing::runOnSmallStack;
+using isoline::runtime::testing::SmallStackBytes;
 
 namespace binary = isoline::binary;
 
@@ -256,11 +258,16 @@ struct Observed
     [[nodiscard]] bool operator==(Observed const&) const = default;
 };
 
-/// Runs f(@p n) of the guest recursing by @p recursion on @p engine in a store of @p limits.
+/// Runs f(@p n) of the guest recursing by @p recursion on @p engine in a store of @p limits, on a small
+/// thread (SmallStackBytes): host re-entry nests up to maxNestedInvocations invocations on the host stack,
+/// which the small thread holds by its row, where the test's main thread need not (Windows gives it 1 MiB,
+/// less than the default 100 nestings of a debug or MSVC build's reference interpreter).
 [[nodiscard]] Observed observe(Recursion recursion, EngineUnderTest engine, StoreLimits limits, int32_t n)
 {
     auto guest = Recursive { recursion, engine, limits };
-    auto outcome = guest.run(n);
+    auto outcome = std::expected<std::vector<Value>, Abrupt> {};
+    auto const ran = runOnSmallStack(SmallStackBytes, [&] { outcome = guest.run(n); });
+    REQUIRE(ran.has_value());
     return Observed { .outcome = std::move(outcome),
                       .steps = guest.store().used(Limit::Steps),
                       .entries = guest.entries(),
@@ -997,8 +1004,12 @@ TEST_CASE("Calls.nestedInvocationsHoldSmallChunks")
                              EngineUnderTest { .dispatch = dispatch, .slotMemory = &memory },
                              {} };
     auto const levels = StoreLimits {}.maxNestedInvocations;
-    CHECK(guest.run(static_cast<int32_t>(levels) - 1)
-          == std::vector<Value> { i32(static_cast<int32_t>(levels) - 1) });
+    // On a small thread, which holds the levels by its row, as observe() runs them.
+    auto outcome = std::expected<std::vector<Value>, Abrupt> {};
+    auto const ran =
+        runOnSmallStack(SmallStackBytes, [&] { outcome = guest.run(static_cast<int32_t>(levels) - 1); });
+    REQUIRE(ran.has_value());
+    CHECK(outcome == std::vector<Value> { i32(static_cast<int32_t>(levels) - 1) });
     // The outermost invocation's first chunk is kept; the nested ones, which take no spare storage, free
     // theirs.
     CHECK(memory.allocations() == levels);

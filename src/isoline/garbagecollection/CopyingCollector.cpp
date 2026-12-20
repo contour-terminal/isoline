@@ -269,9 +269,10 @@ RootWalk CopyingCollector::scanObject(CollectionContext& context, Tracer& tracer
         else if (layout.elementKind == StorageKind::Ref)
         {
             auto const length = uint64_t { loadWord(copy + ArrayLengthOffset) };
-            auto const first = firstElementFrom(begin, layout.fixedBytes, layout.elementBytes);
-            auto const last = std::min(length, firstElementFrom(end, layout.fixedBytes, layout.elementBytes));
-            for (auto const element: std::views::iota(std::min(first, last), last))
+            auto const firstElement = firstElementFrom(begin, layout.fixedBytes, layout.elementBytes);
+            auto const lastElement =
+                std::min(length, firstElementFrom(end, layout.fixedBytes, layout.elementBytes));
+            for (auto const element: std::views::iota(std::min(firstElement, lastElement), lastElement))
                 traceField(layout.fixedBytes + (element * layout.elementBytes));
         }
         if (!advanced)

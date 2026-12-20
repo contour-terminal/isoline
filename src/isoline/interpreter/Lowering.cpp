@@ -1687,11 +1687,11 @@ namespace
                 case Opcode::ExternConvertAny: {
                     auto reference = pop();
                     emit(operation, { reference.slot, readable(reference) }, {});
-                    auto type = reference.type;
-                    type.heap = { .kind = instruction.opcode == Opcode::AnyConvertExtern
-                                              ? binary::AbstractHeapType::Any
-                                              : binary::AbstractHeapType::Extern };
-                    push(Entry { .type = type });
+                    auto converted = reference.type;
+                    converted.heap = { .kind = instruction.opcode == Opcode::AnyConvertExtern
+                                                   ? binary::AbstractHeapType::Any
+                                                   : binary::AbstractHeapType::Extern };
+                    push(Entry { .type = converted });
                     return;
                 }
                 default: break; // uncovered(aggregate-without-case)

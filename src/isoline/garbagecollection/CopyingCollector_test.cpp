@@ -1112,7 +1112,7 @@ TEST_CASE("CopyingCollector.resumeContinuesInALaterRootCategory")
     CHECK(slices == expected);
     CHECK(world.store.walks == 1);
     CHECK(table.walks == slices);
-    CHECK(world.heap.usedBytes() == 3 * 16);
+    CHECK(world.heap.usedBytes() == uint64_t { 3 } * 16);
     for (auto const index: std::views::iota(uint32_t { 0 }, uint32_t { 3 }))
         CHECK(world.leafValue(refOf(world.store.cells[index]).address) == index + 1);
 }

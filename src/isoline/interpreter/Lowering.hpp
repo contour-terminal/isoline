@@ -30,10 +30,10 @@ namespace isoline::interpreter
 /// may come from a run no single push paid for: 3 more. A branch pops at most its condition and looks its
 /// label up at most twice (once more where a comparison before it does not fuse) and binds it once: 4,
 /// within the 6 of an instruction, since only br_on_null, br_on_cast and br_on_cast_fail of the branches also
-/// push, and each looks up and binds once. A br_table's label is a body unit of its own and costs its look-up and binding: 2. A
-/// block's else or end shrinks at most one run, within the end's own 3. Laying out a frame, O(params +
-/// local runs + results) per function, and a type's slots, once per module, are not counted: local runs
-/// are body units, and the params and results are bounded by the type section's limits
+/// push, and each looks up and binds once. A br_table's label is a body unit of its own and costs its look-up
+/// and binding: 2. A block's else or end shrinks at most one run, within the end's own 3. Laying out a frame,
+/// O(params + local runs + results) per function, and a type's slots, once per module, are not counted: local
+/// runs are body units, and the params and results are bounded by the type section's limits
 /// (binary::DecodeLimits::maxParams, maxResults). Neither are the visits of the index list and the
 /// forwarding chains, at most one per push, each chain's head an O(1) look-up in a table indexed by local
 /// (whatever locals the body forwards: no hash a module could cluster), nor that table's initialization,

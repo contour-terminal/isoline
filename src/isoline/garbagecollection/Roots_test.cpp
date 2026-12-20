@@ -83,8 +83,10 @@ constexpr auto RowWord = uint64_t { 0x0000'0020'0000'0004 };
 /// A cell of every shape, each holding the reference it was made with.
 struct Cells
 {
-    Value value;
+    // The 16-byte-aligned RawValue first: after the 24-byte Value it would need 8 bytes of padding, which
+    // MSVC's C4324 reports.
     RawValue raw;
+    Value value;
     std::array<uint64_t, 2> slots;
     uint64_t word;
     std::array<uint64_t, 2> twoWords;
@@ -93,8 +95,8 @@ struct Cells
 
     /// Cells holding @p reference.
     explicit Cells(Ref const& reference):
-        value { reference },
         raw { isoline::runtime::encodeValue(reference) },
+        value { reference },
         slots { raw.words },
         word { refWordOf(reference) },
         twoWords { refWordOf(reference), CodeWord },
