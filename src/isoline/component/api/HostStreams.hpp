@@ -946,4 +946,63 @@ template <typename T> struct TypeOf<HostStream<T>>: detail::HostEndRow<HostStrea
 template <typename T> struct TypeOf<HostFuture<T>>: detail::HostEndRow<HostFuture<T>, T, types::ValueKind::Future> {};
 // clang-format on
 
+namespace detail
+{
+    template <typename Handle, typename T, types::ValueKind Kind>
+    struct PassedEndRow;
+} // namespace detail
+
+/// A `stream<T>`'s or a `future<T>`'s readable end passed to a host function, not claimed yet (P14a Task 9):
+/// what a generated binding's parameter of that type is. The host claims it in the call
+/// (HostStream<T>::adopt() or HostFuture<T>::adopt() with value()); one it leaves is dropped when the call
+/// returns, its writer told.
+template <typename T, types::ValueKind Kind>
+class PassedEnd
+{
+  public:
+    /// The end.
+    [[nodiscard]] canonical::EndValue const& value() const noexcept { return _value; }
+
+  private:
+    template <typename, typename, types::ValueKind>
+    friend struct detail::PassedEndRow;
+
+    explicit PassedEnd(canonical::EndValue value) noexcept: _value { value } {}
+
+    canonical::EndValue _value;
+};
+
+/// A passed `stream<T>` end.
+template <typename T>
+using PassedStream = PassedEnd<T, types::ValueKind::Stream>;
+
+/// A passed `future<T>` end.
+template <typename T>
+using PassedFuture = PassedEnd<T, types::ValueKind::Future>;
+
+namespace detail
+{
+    /// The typed row of a PassedEnd: read only, as the end is the guest's until the host claims it.
+    template <typename Handle, typename T, types::ValueKind Kind>
+    struct PassedEndRow: HostEndRow<HostStream<Unit>, T, Kind>
+    {
+        static void write(canonical::ValueBuilder& builder, Handle const& value)
+        {
+            builder.endValue(value.value());
+        }
+
+        [[nodiscard]] static std::optional<Handle> read(canonical::ValueView view)
+        {
+            if (view.kind() != Kind)
+                return std::nullopt;
+            return Handle { view.endValue() };
+        }
+    };
+} // namespace detail
+
+template <typename T, types::ValueKind Kind>
+struct TypeOf<PassedEnd<T, Kind>>: detail::PassedEndRow<PassedEnd<T, Kind>, T, Kind>
+{
+};
+
 } // namespace isoline::component::api::typed

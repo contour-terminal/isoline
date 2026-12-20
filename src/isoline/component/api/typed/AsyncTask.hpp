@@ -246,11 +246,29 @@ namespace detail
             std::is_same_v<Yield, Result>
             || std::is_same_v<Yield, std::expected<Result, isoline::api::HostFailure>>;
 
-        /// Whether @p F, called with the parameters, makes a Task of what a body yields.
+        /// Whether @p F takes the call's HostComponentContext before the parameters.
+        template <typename F>
+        static constexpr bool TakesContext = std::is_invocable_v<F&, HostComponentContext&, Params...>;
+
+        /// A body that takes the context, bound to one call's: what drive() calls with the parameters alone.
+        /// The context holds only while the Task runs inside the call's start, to its first suspension.
+        template <typename F>
+        struct ContextBody
+        {
+            std::shared_ptr<F> body;       ///< The body.
+            HostComponentContext* context; ///< The call's context.
+
+            auto operator()(Params... values) { return std::invoke(*body, *context, std::move(values)...); }
+        };
+
+        /// Whether @p F, called with the parameters (optionally preceded by the context), makes a Task of
+        /// what a body yields.
         template <typename F>
         [[nodiscard]] static consteval bool isBody() noexcept
         {
-            if constexpr (std::is_invocable_v<F&, Params...>)
+            if constexpr (TakesContext<F>)
+                return isBody<ContextBody<F>>();
+            else if constexpr (std::is_invocable_v<F&, Params...>)
             {
                 using Made = std::invoke_result_t<F&, Params...>;
                 if constexpr (TaskOf<Made>::IsTask)
@@ -266,37 +284,68 @@ namespace detail
         template <typename F>
         [[nodiscard]] static std::shared_ptr<IAsyncHostComponentFunction> make(std::shared_ptr<F> body)
         {
-            return makeTypedAsyncHostFunction<Result(Params...)>(
-                [body = std::move(body)](Params... values, TypedCompletion<Result> completion) noexcept
-                    -> std::expected<void, isoline::api::HostFailure> {
-                    try
-                    {
-                        auto source = core::async::StopSource {};
-                        auto token = source.get_token();
-                        auto asked = std::make_shared<std::atomic<CancelAsked>>(CancelAsked::No);
-                        completion.onCancel([stop = std::make_shared<TaskStop>(
-                                                 std::move(source), asked)]() noexcept { stop->cancel(); });
-                        drive<Result>(std::move(token),
-                                      std::move(asked),
-                                      body,
-                                      std::move(completion),
-                                      std::move(values)...);
-                        return {};
-                    }
-                    catch (...)
-                    {
-                        // uncovered-begin(host-memory)
-                        return std::unexpected { taskThrew() };
-                    }
-                    // uncovered-end(host-memory)
-                });
+            if constexpr (TakesContext<F>)
+                return makeTypedAsyncHostFunction<Result(Params...)>(
+                    [body = std::move(body)](HostComponentContext& context,
+                                             Params... values,
+                                             TypedCompletion<Result> completion) noexcept
+                        -> std::expected<void, isoline::api::HostFailure> {
+                        try
+                        {
+                            return start(std::make_shared<ContextBody<F>>(ContextBody<F> { body, &context }),
+                                         std::move(completion),
+                                         std::move(values)...);
+                        }
+                        catch (...)
+                        {
+                            // uncovered-begin(host-memory)
+                            return std::unexpected { taskThrew() };
+                        }
+                        // uncovered-end(host-memory)
+                    });
+            else
+                return makeTypedAsyncHostFunction<Result(Params...)>(
+                    [body = std::move(body)](Params... values, TypedCompletion<Result> completion) noexcept
+                        -> std::expected<void, isoline::api::HostFailure> {
+                        try
+                        {
+                            return start(body, std::move(completion), std::move(values)...);
+                        }
+                        catch (...)
+                        {
+                            // uncovered-begin(host-memory)
+                            return std::unexpected { taskThrew() };
+                        }
+                        // uncovered-end(host-memory)
+                    });
+        }
+
+        /// Starts one call: its stop, its cancellation, and the driver of @p body's Task.
+        /// @throws std::bad_alloc When the call's records cannot be stored.
+        template <typename F>
+        static std::expected<void, isoline::api::HostFailure> start(std::shared_ptr<F> body,
+                                                                    TypedCompletion<Result> completion,
+                                                                    Params... values)
+        {
+            auto source = core::async::StopSource {};
+            auto token = source.get_token();
+            auto asked = std::make_shared<std::atomic<CancelAsked>>(CancelAsked::No);
+            completion.onCancel(
+                [stop = std::make_shared<TaskStop>(std::move(source), asked)]() noexcept { stop->cancel(); });
+            drive<Result>(std::move(token),
+                          std::move(asked),
+                          std::move(body),
+                          std::move(completion),
+                          std::move(values)...);
+            return {};
         }
     };
 } // namespace detail
 
 /// Whether makeTaskHostFunction<Signature>() takes @p F: a callable, called with the parameters (by value,
-/// as rvalues), that makes a core::async::Task of the result type, or of it or a HostFailure
-/// (std::expected<Result, isoline::api::HostFailure>); void for no result.
+/// as rvalues), optionally preceded by the call's HostComponentContext& (good until the Task's first
+/// suspension only, as the call's start returns then), that makes a core::async::Task of the result type, or
+/// of it or a HostFailure (std::expected<Result, isoline::api::HostFailure>); void for no result.
 template <typename Signature, typename F>
 concept canMakeTaskHostFunction = detail::TaskSignature<Signature>::template isBody<F>();
 
@@ -323,6 +372,15 @@ template <typename Signature, typename F>
 [[nodiscard]] std::shared_ptr<IAsyncHostComponentFunction> makeTaskHostFunction(F function)
 {
     return detail::TaskSignature<Signature>::make(std::make_shared<F>(std::move(function)));
+}
+
+/// A Task that yields @p failure at once: what a generated binding's asynchronous body returns when the call
+/// fails before its body runs (a handle naming no host object).
+template <typename R>
+[[nodiscard]] core::async::Task<std::expected<R, isoline::api::HostFailure>> failedTask(
+    isoline::api::HostFailure failure)
+{
+    co_return std::unexpected { failure };
 }
 
 } // namespace isoline::component::api::typed
