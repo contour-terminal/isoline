@@ -265,7 +265,12 @@ namespace
             case Pattern::AnyEqRef:
             case Pattern::AnyI31Ref:
             case Pattern::AnyStructRef:
-            case Pattern::AnyArrayRef: return std::string { referencePatternOf(expected.pattern)->keyword };
+            case Pattern::AnyArrayRef: {
+                // Every reference pattern has its row; GCC 14's -O3 inlining sees the lookup's null path, so
+                // it is handled rather than dereferenced.
+                auto const* const row = referencePatternOf(expected.pattern);
+                return row != nullptr ? std::string { row->keyword } : std::string { "ref" };
+            }
             case Pattern::AnyNullRef: return "ref.null";
             case Pattern::Lanes: return describeLanes(expected);
             case Pattern::Either: return describeEither(expected);
@@ -313,8 +318,11 @@ bool matches(ExpectedValue const& expected, Value const& actual)
         case Pattern::AnyArrayRef: {
             if (actualRef == nullptr)
                 return false;
+            auto const* const row = referencePatternOf(expected.pattern);
+            if (row == nullptr)
+                return false;
             auto const heaps = heapsMatchedBy(*actualRef);
-            return std::ranges::find(heaps, referencePatternOf(expected.pattern)->heap) != heaps.end();
+            return std::ranges::find(heaps, row->heap) != heaps.end();
         }
         case Pattern::AnyNullRef: return actualRef && actualRef->kind == runtime::RefKind::Null;
         case Pattern::Lanes: return lanesMatch(expected, actual);
