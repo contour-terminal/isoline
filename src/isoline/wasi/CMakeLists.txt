@@ -27,6 +27,7 @@ target_sources(isoline_wasi
         clocks/HostClocks.cpp
         filesystem/ErrorMapping.cpp
         filesystem/HostDescriptor.cpp
+        filesystem/HostDirectories.cpp
         filesystem/HostPaths.cpp
         random/HostRandom.cpp
         ${isolineWasiGeneratedSources}
