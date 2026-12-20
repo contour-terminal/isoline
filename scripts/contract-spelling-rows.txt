@@ -624,7 +624,7 @@ runtime/Store.cpp | Store::resumePausedCollection | 1 | calls a function that ma
 runtime/Store.cpp | Store::reserveObject | 2 | calls a function that may throw
 runtime/Store.cpp | Store::allocateStruct | 2 | calls a function that may throw
 runtime/Store.cpp | Store::allocateDefaultStruct | 2 | calls a function that may throw
-runtime/Store.cpp | Store::allocateArray | 6 | calls a function that may throw
+runtime/Store.cpp | Store::arrayReservationOf | 6 | calls a function that may throw
 runtime/Store.cpp | Store::addModuleInstance | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::bindForwarder | 1 | calls a function that may throw
 runtime/Store.cpp | Store::exception | 1 | a throwing interface

@@ -1390,6 +1390,21 @@ std::expected<Ref, Trap> Store::allocateArray(TypeId type,
                                               ArrayInit const& init,
                                               std::span<Value> pending)
 {
+    auto const reservation = arrayReservationOf(type, length, init, pending.size());
+    auto const offset = reserveObject(reservation.bytes, pending, reservation.demand);
+    if (!offset)
+        return std::unexpected { offset.error() };
+    initializeArray(*offset, type, length, init, pending);
+    return Ref { .kind = RefKind::Array,
+                 .heap = { .kind = binary::AbstractHeapType::Any },
+                 .address = *offset };
+}
+
+Store::ArrayReservation Store::arrayReservationOf(TypeId type,
+                                                  uint32_t length,
+                                                  ArrayInit const& init,
+                                                  std::size_t pendingValues) const
+{
     Require(type < _types.size());
     auto const* const arrayType = std::get_if<binary::ArrayType>(&_types[type]->composite);
     Require(arrayType != nullptr);
@@ -1397,22 +1412,31 @@ std::expected<Ref, Trap> Store::allocateArray(TypeId type,
     auto const elementBytes = uint64_t { layout.elementBytes } * length;
     switch (init.fill)
     {
-        case ArrayFill::Default: Require(pending.empty()); break;
-        case ArrayFill::Repeat: Require(pending.size() == 1); break;
-        case ArrayFill::Each: Require(pending.size() == length); break;
-        case ArrayFill::Bytes: Require(pending.empty() && init.bytes.size() == elementBytes); break;
+        case ArrayFill::Default: Require(pendingValues == 0); break;
+        case ArrayFill::Repeat: Require(pendingValues == 1); break;
+        case ArrayFill::Each: Require(pendingValues == length); break;
+        case ArrayFill::Bytes: Require(pendingValues == 0 && init.bytes.size() == elementBytes); break;
     }
-    auto const bytes = garbagecollection::arrayBytes(layout, length);
     // A default array, or one short enough for generated code's fill, is what an inline allocation takes.
-    auto const demand = init.fill == ArrayFill::Default || length <= InlineFillElements
-                            ? WindowDemand::Counted
-                            : WindowDemand::None;
-    auto const offset = reserveObject(bytes, pending, demand);
-    if (!offset)
-        return std::unexpected { offset.error() };
-    auto* const object = _heap.at(*offset);
+    return ArrayReservation { .bytes = garbagecollection::arrayBytes(layout, length),
+                              .demand = init.fill == ArrayFill::Default || length <= InlineFillElements
+                                            ? WindowDemand::Counted
+                                            : WindowDemand::None };
+}
+
+void Store::initializeArray(garbagecollection::HeapOffset offset,
+                            TypeId type,
+                            uint32_t length,
+                            ArrayInit const& init,
+                            std::span<Value const> pending)
+{
+    auto const* const arrayType = std::get_if<binary::ArrayType>(&_types[type]->composite);
+    auto const& layout = *_layouts[type];
+    auto const elementBytes = uint64_t { layout.elementBytes } * length;
+    auto const bytes = garbagecollection::arrayBytes(layout, length);
+    auto* const object = _heap.at(offset);
     // The bytes the inline window's publish zeroed ahead of the bump pointer are zero still: only the rest.
-    auto const zeroed = std::min(std::max(_reservationZeroedEnd, uint64_t { *offset }) - *offset, bytes);
+    auto const zeroed = std::min(std::max(_reservationZeroedEnd, uint64_t { offset }) - offset, bytes);
     auto const zero = [&](uint64_t from, uint64_t to) {
         from = std::max(from, zeroed);
         if (from < to)
@@ -1466,9 +1490,6 @@ std::expected<Ref, Trap> Store::allocateArray(TypeId type,
                 std::memcpy(elements, init.bytes.data(), init.bytes.size());
             break;
     }
-    return Ref { .kind = RefKind::Array,
-                 .heap = { .kind = binary::AbstractHeapType::Any },
-                 .address = *offset };
 }
 
 uint32_t Store::addModuleInstance(ModuleInstance instance)

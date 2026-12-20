@@ -1646,6 +1646,41 @@ class Store
                                                                                    std::span<Value> pending,
                                                                                    WindowDemand demand);
 
+    /// What allocateArray() reserves for an array: its bytes, and what it asks of the inline window.
+    struct ArrayReservation
+    {
+        uint64_t bytes;      ///< The array's size (its layout's).
+        WindowDemand demand; ///< Counted for a default array or one generated code's fill takes.
+    };
+
+    /// The reservation of an array of @p type and @p length filled as @p init says from @p pendingValues
+    /// values, its preconditions checked. A frame of its own, as initializeArray() is: allocateArray()'s own
+    /// stays small under reserveObject(), deep in a compiled AllocateObject's stub reserve.
+    /// @param type The array's type, an array type of the store.
+    /// @param length Its length.
+    /// @param init How its elements are filled.
+    /// @param pendingValues How many values allocateArray() was given.
+    /// @return Its reservation.
+    [[nodiscard]] ArrayReservation arrayReservationOf(TypeId type,
+                                                      uint32_t length,
+                                                      ArrayInit const& init,
+                                                      std::size_t pendingValues) const;
+
+    /// Writes the array allocateArray() reserved at @p offset: its header, and its elements as @p init says
+    /// (of @p pending's values where it names them). A frame of its own, entered once reserveObject()
+    /// returned: its locals are not on the stack while the reservation collects or zeroes the inline window
+    /// ahead, deep in the stub reserve of a compiled AllocateObject (StackBounds.stubReserveCoversEveryStub).
+    /// @param offset The array's heap offset.
+    /// @param type Its type, an array type.
+    /// @param length Its length.
+    /// @param init How its elements are filled.
+    /// @param pending The values it is filled with, as allocateArray() took them.
+    void initializeArray(garbagecollection::HeapOffset offset,
+                         TypeId type,
+                         uint32_t length,
+                         ArrayInit const& init,
+                         std::span<Value const> pending);
+
     /// Whether a change of the heap left its active region where it was (a bump, an intern) or moved it (a
     /// growth, a collection): what publishHeapView() keeps of the zeroed window past the bump pointer.
     enum class HeapRegion : uint8_t
