@@ -38,6 +38,8 @@ target_sources(isoline_wasi
         policy/PolicedResolver.cpp
         policy/PolicedSocketFactory.cpp
         random/HostRandom.cpp
+        sockets/ErrorMapping.cpp
+        sockets/HostNameLookup.cpp
         ${isolineWasiGeneratedSources}
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
@@ -59,6 +61,8 @@ target_sources(isoline_wasi
             policy/PolicedResolver.hpp
             policy/PolicedSocketFactory.hpp
             random/HostRandom.hpp
+            sockets/ErrorMapping.hpp
+            sockets/HostNameLookup.hpp
             NativeWasiServices.hpp
             StandardStreams.hpp
             StoreThread.hpp
