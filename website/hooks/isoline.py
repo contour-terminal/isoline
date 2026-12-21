@@ -43,6 +43,7 @@ DOCUMENTS = {
     "reference/c-api.md": "docs/c-api.md",
     "reference/cli.md": "docs/cli.md",
     "reference/cache.md": "docs/cache.md",
+    "reference/wasi.md": "docs/wasi.md",
     "reference/modules.md": "docs/modules.md",
     "reference/performance.md": "docs/performance.md",
     "internals/component-model.md": "docs/design/component-model.md",

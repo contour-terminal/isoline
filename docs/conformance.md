@@ -234,7 +234,7 @@ by the rights check core-cpp's descriptor makes for every operation a right it l
 whose answer is `not-permitted` everywhere, and the stream reports it through its future. No pinned guest expects
 otherwise: the filesystem group passes 14 of 14.
 
-#### The mechanical 100 % check (D11)
+#### The mechanical 100% check (D11)
 
 Every bound function is an obligation, one per (path, direction): `Coverage.witEqualsBound` holds the generator's
 `BoundFunctions` equal to the vendored WIT's, and `scripts/wasi-coverage.py` (CTest `wasi-coverage`, label `wasi-suite`)

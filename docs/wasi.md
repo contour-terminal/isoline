@@ -46,7 +46,7 @@ other 0.2 import is refused, and a component exporting only `wasi:cli/run@0.2.x`
 
 Every function the host binds is listed by the generator's `BoundFunctions` manifest, and each is reached by the
 pinned wasi-testsuite or covered by a named unit test on every OS: the mechanical 100 % check
-([conformance.md](conformance.md#the-mechanical-100--check-d11)).
+([conformance.md](conformance.md#the-mechanical-100-check-d11)).
 
 ### `@unstable` is excluded
 

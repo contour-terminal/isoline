@@ -99,7 +99,9 @@ nav:
       - Memory: embedding/memory.md
       - Threads: embedding/threads.md
       - Determinism: embedding/determinism.md
-  - Components: components.md
+  - Components and WASI:
+      - Hosting components: components.md
+      - The WASI host's reference: reference/wasi.md
   - AOT cache:
       - The cache and its trust model: cache/embedding.md
       - The cache's contract: reference/cache.md
