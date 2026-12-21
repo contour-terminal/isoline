@@ -22,26 +22,26 @@ namespace isoline
 /// enumerator here and a row there.
 enum class Feature : uint8_t
 {
-    SignExtension,
-    NonTrappingFloatToInt,
-    MultiValue,
-    ReferenceTypes,
-    BulkMemory,
-    Simd,
-    RelaxedSimd,
-    TailCall,
-    ExtendedConst,
-    TypedFunctionReferences,
-    MultiMemory,
-    ExceptionHandling,
-    Memory64,
-    BranchHinting,
-    Annotations,
-    WideArithmetic,
-    CompactImports,
-    CustomPageSizes,
-    Threads,
-    GarbageCollection,
+    SignExtension,           ///< Sign-extension operators (Wasm 2.0).
+    NonTrappingFloatToInt,   ///< Saturating float-to-int conversions (Wasm 2.0).
+    MultiValue,              ///< Functions and blocks with several results (Wasm 2.0).
+    ReferenceTypes,          ///< funcref and externref values, tables of them (Wasm 2.0).
+    BulkMemory,              ///< Bulk memory and table operations (Wasm 2.0).
+    Simd,                    ///< 128-bit SIMD (Wasm 2.0).
+    RelaxedSimd,             ///< Relaxed SIMD, whose results may differ by host (Wasm 3.0).
+    TailCall,                ///< Tail calls (Wasm 3.0).
+    ExtendedConst,           ///< Extended constant expressions (Wasm 3.0).
+    TypedFunctionReferences, ///< Typed function references (Wasm 3.0).
+    MultiMemory,             ///< Several memories per module (Wasm 3.0).
+    ExceptionHandling,       ///< Exceptions with exnref (Wasm 3.0).
+    Memory64,                ///< 64-bit memories and tables (Wasm 3.0).
+    BranchHinting,           ///< Branch hints (Wasm 3.0).
+    Annotations,             ///< Custom annotations in the text format (Wasm 3.0).
+    WideArithmetic,          ///< 128-bit add, subtract and wide multiply (a proposal).
+    CompactImports,          ///< Compact import sections (a proposal).
+    CustomPageSizes,         ///< Memories with a page size other than 64 KiB (a proposal).
+    Threads,                 ///< Shared memories and atomics (a proposal).
+    GarbageCollection,       ///< Structs, arrays and i31 references (Wasm 3.0).
 };
 
 /// The last Feature enumerator; it must name whichever enumerator is listed last above.
