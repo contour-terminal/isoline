@@ -89,6 +89,10 @@ TEST_CASE("RequestWatchdog.turnStopsTheOthersDeadlines", "[threading]")
     CHECK(eventually([&] { return spinner->state() == InterruptState::Interrupted; }));
     std::this_thread::sleep_for(20ms);
     CHECK(starved->state() == InterruptState::Running);
+    // The end of another turn than the one running is no end of it: the starved store still waits.
+    watchdog.turnEnded(spinnerTicket + 1);
+    std::this_thread::sleep_for(20ms);
+    CHECK(starved->state() == InterruptState::Running);
     // The turn took 1020 ms: the starved store's deadline moves from 1 s to 2020 ms.
     watchdog.turnEnded(spinnerTicket);
     clock.advance(990ms);

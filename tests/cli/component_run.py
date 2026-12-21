@@ -369,6 +369,118 @@ def case_invalid_component_refused(context):
     text = "(component (core module (func (result i32))))"
     expect(context.run(context.write_guest("invalid", text)), 126, stdout=b"")
 
+
+# `run`'s refusals of its command line and its host, one row each: the options, the exit status, and what standard
+# error says.
+RUN_REFUSAL_ROWS = (
+    (("--allow-connect", "nonsense"), 125, "is not ADDRESS[/PREFIX]:PORT[-PORT]"),
+    (("--engine", "interpreter", "--bounds", "guard-pages"), 125, "--bounds guard-pages needs --engine compiled"),
+    (("--tls-trust=",), 125, "--tls-trust: no file given"),
+)
+
+
+def case_option_refusals(context):
+    path = context.write_guest("hello", guest("hi"))
+    for options, status, words in RUN_REFUSAL_ROWS:
+        expect(context.run(*options, path), status, stdout=b"", stderr_contains=(words,))
+
+
+def case_key_unavailable(context):
+    # The user directory the key directory lies in is a file: the key cannot be opened, so nothing runs.
+    blocker = context.scratch / "blocker"
+    blocker.write_text("", encoding="utf-8")
+    context.environment[context.key_home_variable] = str(blocker)
+    expect(context.run(context.write_guest("hello", guest("hi"))), 125, stdout=b"", stderr_contains=(str(blocker),))
+
+
+# A command whose `run` takes an argument: not a wasi:cli/command, whose `run` takes none.
+RUN_TAKES_AN_ARGUMENT = """(component
+  (core module $m (func (export "run") (param i32)))
+  (core instance $i (instantiate $m))
+  (func $run (param "x" u32) (canon lift (core func $i "run")))
+  (instance $r (export "run" (func $run)))
+  (export "wasi:cli/run@0.3.2" (instance $r)))
+"""
+
+
+def case_run_takes_an_argument(context):
+    expect(context.run(context.write_guest("argument", RUN_TAKES_AN_ARGUMENT)), 126, stdout=b"",
+           stderr_contains=("not a wasi:cli/command component: wasi:cli/run@0.3.2#run takes arguments",))
+
+
+# A command that writes one byte into a stream of its own whose readable end it keeps, and waits for the write: no
+# one ever reads it, so the store has nothing left to run and nothing to wait for.
+STUCK = """(component
+  (type $s (stream u8))
+  (core module $libc (memory (export "mem") 1))
+  (core instance $libc (instantiate $libc))
+  (alias core export $libc "mem" (core memory $mem))
+  (core func $new (canon stream.new $s))
+  (core func $write (canon stream.write $s async (memory $mem)))
+  (core func $set-new (canon waitable-set.new))
+  (core func $join (canon waitable.join))
+  (core func $wait (canon waitable-set.wait (memory $mem)))
+  (core func $return (canon task.return (result (result))))
+  (core module $m
+    (import "" "new" (func $new (result i64)))
+    (import "" "write" (func $write (param i32 i32 i32) (result i32)))
+    (import "" "set-new" (func $set-new (result i32)))
+    (import "" "join" (func $join (param i32 i32)))
+    (import "" "wait" (func $wait (param i32 i32) (result i32)))
+    (import "" "return" (func $return (param i32)))
+    (func (export "run")
+      (local $out i32) (local $set i32)
+      (local.set $out (i32.wrap_i64 (i64.shr_u (call $new) (i64.const 32))))
+      (drop (call $write (local.get $out) (i32.const 0) (i32.const 1)))
+      (local.set $set (call $set-new))
+      (call $join (local.get $out) (local.get $set))
+      (drop (call $wait (local.get $set) (i32.const 16)))
+      (call $return (i32.const 0))))
+  (core instance $i (instantiate $m (with "" (instance
+    (export "new" (func $new))
+    (export "write" (func $write))
+    (export "set-new" (func $set-new))
+    (export "join" (func $join))
+    (export "wait" (func $wait))
+    (export "return" (func $return))))))
+  (func $run async (result (result)) (canon lift (core func $i "run") async))
+  (instance $run-instance (export "run" (func $run)))
+  (export "wasi:cli/run@0.3.2" (instance $run-instance)))
+"""
+
+
+def case_stuck_is_a_host_failure(context):
+    expect(context.run(context.write_guest("stuck", STUCK)), 125, stdout=b"",
+           stderr_contains=("waits for nothing that can happen",))
+
+
+# A command whose `run` has no result, which calls ACTION: it can end only by asking to exit.
+NO_RESULT = """(component
+  (import "wasi:cli/exit@0.3.2" (instance $exit
+    (export "exit-with-code" (func (param "status-code" u8)))))
+  (alias export $exit "exit-with-code" (func $exit-with-code))
+  (core func $exit-with-code-l (canon lower (func $exit-with-code)))
+  (core func $return (canon task.return))
+  (core module $m
+    (import "" "exit-with-code" (func $exit-with-code (param i32)))
+    (import "" "return" (func $return))
+    (func (export "run") @ACTION@))
+  (core instance $i (instantiate $m (with "" (instance
+    (export "exit-with-code" (func $exit-with-code-l))
+    (export "return" (func $return))))))
+  (func $run async (canon lift (core func $i "run") async))
+  (instance $run-instance (export "run" (func $run)))
+  (export "wasi:cli/run@0.3.2" (instance $run-instance)))
+"""
+
+
+def case_no_result(context):
+    exits = NO_RESULT.replace("@ACTION@", "(call $exit-with-code (i32.const 7)) (call $return)")
+    expect(context.run(context.write_guest("exits", exits)), 7, stdout=b"")
+    returns = NO_RESULT.replace("@ACTION@", "(call $return)")
+    expect(context.run(context.write_guest("returns", returns)), 125, stdout=b"",
+           stderr_contains=("wasi:cli/run@0.3.2#run returned no result",))
+
 # `isoline serve` (P14b Task 15). POSIX only: the cases signal the child they started.
 SERVING = re.compile(r"^isoline: serving http://127\.0\.0\.1:(\d+)/$")
 
@@ -377,14 +489,14 @@ class Served:
     """An `isoline serve` child: started, its URL read from the first line of its standard error, stopped by SIGINT
     or killed by its PID."""
 
-    def __init__(self, context, *arguments):
+    def __init__(self, context, *arguments, listen="127.0.0.1:0", serving=None):
         if os.name != "posix":
             raise Skip("the serve cases signal their child, which is POSIX's")
-        self.process = subprocess.Popen([context.isoline, "serve", "--listen", "127.0.0.1:0", *map(str, arguments)],
+        self.process = subprocess.Popen([context.isoline, "serve", "--listen", listen, *map(str, arguments)],
                                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                         env=context.environment)
         self.first_line = self._line(TIMEOUT_SECONDS)
-        match = SERVING.match(self.first_line)
+        match = (serving or SERVING).match(self.first_line)
         if not match:
             self.kill()
             raise Failure(f"first stderr line {self.first_line!r}; rest {self.process.stderr.read()!r}")
@@ -434,9 +546,9 @@ class Served:
             self.process.wait()
 
 
-def served(context, *arguments):
+def served(context, *arguments, **options):
     try:
-        return Served(context, *arguments)
+        return Served(context, *arguments, **options)
     except OSError as error:
         raise Failure(f"cannot start isoline serve: {error}") from error
 
@@ -742,6 +854,90 @@ def case_serve_drain_overrun_interrupts(context):
     require("1 closed at the drain timeout, 1 stores interrupted" in stderr, f"stderr {stderr!r}")
 
 
+# `serve`'s refusals before it listens, one row each: the options, whether the input is the service guest (else a
+# command, which every option is checked before), the exit status, and what standard error says.
+SERVE_REFUSAL_ROWS = (
+    (("--env", "=value"), False, 125, "names no variable"),
+    (("--allow-connect", "nonsense"), False, 125, "is not ADDRESS[/PREFIX]:PORT[-PORT]"),
+    (("--listen", "nowhere"), False, 125, "--listen 'nowhere' is not ADDRESS:PORT"),
+    (("--drain-timeout", "soon"), False, 125, "--drain-timeout 'soon' is not a duration"),
+    (("--request-timeout", "soon"), False, 125, "--request-timeout 'soon' is not a duration"),
+    (("--post-response-grace", "soon"), False, 125, "--post-response-grace 'soon' is not a duration"),
+    (("--engine", "interpreter", "--bounds", "guard-pages"), False, 125,
+     "--bounds guard-pages needs --engine compiled"),
+    (("--max-concurrent-requests", "many"), False, 125, "--max-concurrent-requests many: not a count"),
+    (("--memory-budget", "lots"), False, 125, "--memory-budget 'lots' is not a size"),
+    (("--memory-budget", "1B"), False, 125, "below one request's worst case"),
+    (("--tls-trust=",), True, 125, "--tls-trust: no file given"),
+)
+
+
+def case_serve_refusals(context):
+    command = context.write_guest("hello", guest("hi"))
+    service = service_guest(context)
+    for options, is_service, status, words in SERVE_REFUSAL_ROWS:
+        result = context.run(*options, service if is_service else command, verb="serve")
+        expect(result, status, stdout=b"", stderr_contains=(words,))
+
+
+# What `serve` refuses as its input: the file, the text, the binary's kind, and the component.
+SERVE_INPUT_ROWS = (
+    ("missing", None, 127, "cannot read"),
+    ("malformed", "(component", 126, "error:"),
+    ("module", "(module)", 126, "not a wasi:http/service component: it is a core module"),
+    ("invalid", "(component (core module (func (result i32))))", 126, "error:"),
+)
+
+
+def case_serve_input_refusals(context):
+    for name, text, status, words in SERVE_INPUT_ROWS:
+        path = context.scratch / f"{name}.wat" if text is None else context.write_guest(name, text)
+        expect(context.run(path, verb="serve"), status, stdout=b"", stderr_contains=(words,))
+
+
+def case_serve_key_unavailable(context):
+    blocker = context.scratch / "blocker"
+    blocker.write_text("", encoding="utf-8")
+    context.environment[context.key_home_variable] = str(blocker)
+    expect(context.run(service_guest(context), verb="serve"), 125, stdout=b"", stderr_contains=(str(blocker),))
+
+
+def case_serve_first_store_refused(context):
+    # The store made before listening: an import this build lacks, and more directories than a store may hold.
+    text = service_guest(context).read_text(encoding="utf-8").replace(
+        "(component", '(component (import "wasi:nonesuch/types@0.3.2" (instance (export "f" (func))))', 1)
+    expect(context.run(context.write_guest("nonesuch", text), verb="serve"), 126, stdout=b"",
+           stderr_contains=("unsatisfied import `wasi:nonesuch/types@0.3.2`",))
+    grants = [argument for index in range(257) for argument in ("--dir", f"{context.scratch}::/d{index}")]
+    expect(context.run(*grants, service_guest(context), verb="serve"), 125, stdout=b"",
+           stderr_contains=("too many granted directories",))
+
+
+def case_serve_listen_refused(context):
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as taken:
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        address = f"127.0.0.1:{taken.getsockname()[1]}"
+        expect(context.run("--listen", address, service_guest(context), verb="serve"), 125, stdout=b"",
+               stderr_contains=(f"cannot listen on {address}",))
+
+
+SERVING_IPV6 = re.compile(r"^isoline: serving http://\[::1\]:(\d+)/$")
+
+
+def case_serve_ipv6_url(context):
+    if not socket.has_ipv6:
+        raise Skip("no IPv6 here")
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as probe:
+            probe.bind(("::1", 0))
+    except OSError as error:
+        raise Skip(f"no IPv6 loopback: {error}") from error
+    server = served(context, service_guest(context), listen="[::1]:0", serving=SERVING_IPV6)
+    code, stderr = server.interrupt()
+    require(code == 0, f"exit {code}; stderr {stderr!r}")
+
+
 CASES = {
     "helloWorld": case_hello_world,
     "exitStatusPassThrough": case_exit_status_pass_through,
@@ -762,6 +958,11 @@ CASES = {
     "invalidComponentRefused": case_invalid_component_refused,
     "handlerOnlyIs126": case_handler_only_is_126,
     "defaultDeniesNetwork": case_default_denies_network,
+    "optionRefusals": case_option_refusals,
+    "keyUnavailable": case_key_unavailable,
+    "runTakesAnArgument": case_run_takes_an_argument,
+    "stuckIsAHostFailure": case_stuck_is_a_host_failure,
+    "noResult": case_no_result,
 }
 
 # `serve`'s cases, registered as Serve.<name>.
@@ -780,6 +981,12 @@ SERVE_CASES = {
     "queueThen503": case_serve_queue_then_503,
     "memoryBudgetAdmits": case_serve_memory_budget_admits,
     "drainOverrunInterrupts": case_serve_drain_overrun_interrupts,
+    "refusals": case_serve_refusals,
+    "inputRefusals": case_serve_input_refusals,
+    "keyUnavailable": case_serve_key_unavailable,
+    "firstStoreRefused": case_serve_first_store_refused,
+    "listenRefused": case_serve_listen_refused,
+    "ipv6Url": case_serve_ipv6_url,
 }
 
 # Every case by its CTest name.

@@ -142,6 +142,11 @@ TEST_CASE("ServeBounds.memoryBudgetAdmits")
     CHECK(ServeAdmission { loop, AdmissionBounds { .memoryBudget = 50 * MiB, .perStoreBytes = 100 * MiB } }
               .slots()
           == 0);
+    // Stores of no bytes are held to the concurrency cap alone.
+    CHECK(
+        ServeAdmission { loop, AdmissionBounds { .maxConcurrent = 3, .memoryBudget = 0, .perStoreBytes = 0 } }
+            .slots()
+        == 3);
 }
 
 TEST_CASE("ServeBounds.liveLeasesPruned")

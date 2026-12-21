@@ -27,6 +27,7 @@
 
 #include <isoline/cli/ComponentSupport.hpp>
 #include <isoline/cli/ServeLifecycle.hpp>
+#include <isoline/cli/VerbArguments.hpp>
 
 using isoline::cli::ServeEnd;
 using isoline::cli::ServeLifecycleOptions;
@@ -413,6 +414,44 @@ TEST_CASE("ServeOptions.parse")
     CHECK_FALSE(parseDuration("s").has_value());
     CHECK_FALSE(parseDuration("1h").has_value());
     CHECK_FALSE(parseDuration("99999999999999999999s").has_value());
+    // A count that fits, whose milliseconds do not.
+    CHECK(parseDuration("99999999999999m").error() == "'99999999999999m' is too long");
+}
+
+TEST_CASE("ServeOptions.lifecycle")
+{
+    // Each row: --max-connections and --drain-timeout as given (empty: the default), and the refusal; none
+    // where the options are taken.
+    struct Row
+    {
+        std::string_view connections;
+        std::string_view drain;
+        std::string_view refusal;
+    };
+    using isoline::cli::VerbOption;
+    for (auto const& [connections, drain, refusal]:
+         { Row { "", "", "" },
+           Row { "0", "", "--max-connections 0: not a count of at least 1" },
+           Row { "many", "", "--max-connections many: not a count of at least 1" },
+           Row { "", "soon", "--drain-timeout 'soon' is not a duration: a count and ms, s or m" } })
+    {
+        auto arguments =
+            isoline::cli::VerbArguments { .input = "service.wasm", .options = {}, .trailing = {} };
+        if (!connections.empty())
+            arguments.options[static_cast<std::size_t>(VerbOption::MaxConnections)] =
+                std::string { connections };
+        if (!drain.empty())
+            arguments.options[static_cast<std::size_t>(VerbOption::DrainTimeout)] = std::string { drain };
+        auto const options = isoline::cli::serveLifecycleOptionsFrom(arguments);
+        if (refusal.empty())
+        {
+            REQUIRE(options.has_value());
+            CHECK(options->maxConnections == 1024);
+            CHECK(options->drainTimeout == std::chrono::seconds { 10 });
+        }
+        else
+            CHECK(options.error() == refusal);
+    }
 }
 
 TEST_CASE("Serve.stdinReadsEof")
