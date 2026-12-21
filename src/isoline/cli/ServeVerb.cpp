@@ -339,7 +339,8 @@ namespace
         auto componentLimits =
             component::ComponentLimits { .maxComponentBytes = context.limits.maxModuleBytes };
         applyServeLimits(componentLimits, engineConfig);
-        auto const perStoreBytes = worstCaseStoreBytes(componentLimits, engineConfig);
+        auto const limits = wasi::WasiLimits {};
+        auto const perStoreBytes = worstCaseStoreBytes(componentLimits, engineConfig, limits);
         auto const bounds = admissionBoundsFrom(arguments, perStoreBytes);
         if (!bounds)
             co_return fail(Refusal::CommandLine, std::format("{}: error: {}", input, bounds.error()));
@@ -380,7 +381,6 @@ namespace
         auto const& logPath = arguments.option(VerbOption::WasiCallLog);
         auto closedInput = ClosedStandardInput {};
         auto const services = serviceServices(native->services(logPath ? &log : nullptr), closedInput);
-        auto const limits = wasi::WasiLimits {};
         auto network = ComponentNetwork { *loop, services.resolver, std::move(*policy), std::move(*tls) };
         auto const host = wasi::WasiHost { services, limits };
         auto const http = wasi::http::WasiHttp { host, network.services() };

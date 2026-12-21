@@ -51,11 +51,12 @@ void applyServeLimits(component::ComponentLimits& component, api::EngineConfig& 
 }
 
 uint64_t worstCaseStoreBytes(component::ComponentLimits const& component,
-                             api::EngineConfig const& engine) noexcept
+                             api::EngineConfig const& engine,
+                             wasi::WasiLimits const& wasi) noexcept
 {
     auto const perFiber = engine.nativeStackBytes + component.fiberHostReserveBytes;
     auto const fibers = std::min(component.maxFiberStackBytes, uint64_t { component.maxThreads } * perFiber);
-    return engine.store.maxMemoryBytes + fibers;
+    return engine.store.maxMemoryBytes + fibers + uint64_t { wasi.maxHttpHostBytes };
 }
 
 ServeAdmission::ServeAdmission(core::net::EventLoop& loop, AdmissionBounds bounds) noexcept:

@@ -136,13 +136,14 @@ class HttpRig
         std::shared_ptr<FieldsData> headers = std::make_shared<FieldsData>(),
         std::shared_ptr<OptionsData> options = nullptr)
     {
-        auto own = _call->adopt<generated::http::types::IRequest>(
-            resourceTypes().httpTypesRequest,
-            std::make_unique<HostRequest>(std::move(line),
-                                          std::move(headers),
-                                          std::move(options),
-                                          ConsumedBody {},
-                                          _types.environment()));
+        auto own =
+            _call->adopt<generated::http::types::IRequest>(resourceTypes().httpTypesRequest,
+                                                           std::make_unique<HostRequest>(std::move(line),
+                                                                                         std::move(headers),
+                                                                                         std::move(options),
+                                                                                         ConsumedBody {},
+                                                                                         _types.environment(),
+                                                                                         HostBytesCharge {}));
         REQUIRE(own.has_value());
         return std::move(*own);
     }
@@ -154,7 +155,7 @@ class HttpRig
         auto own = _call->adopt<generated::http::types::IResponse>(
             resourceTypes().httpTypesResponse,
             std::make_unique<HostResponse>(
-                status, std::move(headers), ConsumedBody {}, _types.environment()));
+                status, std::move(headers), ConsumedBody {}, _types.environment(), HostBytesCharge {}));
         REQUIRE(own.has_value());
         return std::move(*own);
     }

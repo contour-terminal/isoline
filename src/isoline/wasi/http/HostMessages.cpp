@@ -311,17 +311,48 @@ typed::HostResult<typed::Own<generated::http::types::IRequestOptions>> HostReque
 
 // ----- request -----
 
+std::size_t heldBytesOf(RequestLine const& line) noexcept
+{
+    auto const otherOf = [](auto const& variant) -> std::size_t {
+        auto const* const other = std::get_if<typed::Case<"other", std::string>>(&variant);
+        return other != nullptr ? other->value.size() : 0;
+    };
+    auto bytes = otherOf(line.method);
+    if (line.pathWithQuery)
+        bytes += line.pathWithQuery->size();
+    if (line.scheme)
+        bytes += otherOf(*line.scheme);
+    if (line.authority)
+        bytes += line.authority->size();
+    return bytes;
+}
+
+std::size_t requestHeldBytes(RequestLine const& line) noexcept
+{
+    return sizeof(HostRequest) + heldBytesOf(line);
+}
+
 HostRequest::HostRequest(RequestLine line,
                          std::shared_ptr<FieldsData> headers,
                          std::shared_ptr<OptionsData> options,
                          MessageBody body,
-                         MessageEnvironment environment):
+                         MessageEnvironment environment,
+                         HostBytesCharge charge):
     _line { std::move(line) },
     _headers { std::move(headers) },
     _options { std::move(options) },
     _body { std::move(body) },
-    _environment { std::move(environment) }
+    _environment { std::move(environment) },
+    _charge { std::move(charge) }
 {
+}
+
+std::expected<typed::Unit, typed::Unit> HostRequest::changeLine(RequestLine next) noexcept
+{
+    if (_charge.resize(requestHeldBytes(next)) == BudgetAnswer::Refused)
+        return std::unexpected { typed::Unit {} };
+    _line = std::move(next);
+    return typed::Unit {};
 }
 
 typed::HostResult<Method> HostRequest::getMethod(typed::HostCall& /*call*/) noexcept
@@ -332,10 +363,11 @@ typed::HostResult<Method> HostRequest::getMethod(typed::HostCall& /*call*/) noex
 typed::HostResult<SetResult> HostRequest::setMethod(typed::HostCall& /*call*/, Method method) noexcept
 {
     return guarded([&] {
-        auto const accepted = isValidMethod(method);
-        if (accepted)
-            _line.method = normalizedMethod(std::move(method));
-        return typed::HostResult<SetResult> { setResult(accepted) };
+        if (!isValidMethod(method))
+            return typed::HostResult<SetResult> { setResult(false) };
+        auto next = _line;
+        next.method = normalizedMethod(std::move(method));
+        return typed::HostResult<SetResult> { changeLine(std::move(next)) };
     });
 }
 
@@ -349,11 +381,12 @@ typed::HostResult<SetResult> HostRequest::setPathWithQuery(typed::HostCall& /*ca
                                                            std::optional<std::string> pathWithQuery) noexcept
 {
     return guarded([&] {
-        auto const accepted = !pathWithQuery || isValidPathWithQuery(*pathWithQuery);
-        if (accepted)
-            _line.pathWithQuery = pathWithQuery && pathWithQuery->empty() ? std::optional<std::string> { "/" }
-                                                                          : std::move(pathWithQuery);
-        return typed::HostResult<SetResult> { setResult(accepted) };
+        if (pathWithQuery && !isValidPathWithQuery(*pathWithQuery))
+            return typed::HostResult<SetResult> { setResult(false) };
+        auto next = _line;
+        next.pathWithQuery = pathWithQuery && pathWithQuery->empty() ? std::optional<std::string> { "/" }
+                                                                     : std::move(pathWithQuery);
+        return typed::HostResult<SetResult> { changeLine(std::move(next)) };
     });
 }
 
@@ -366,10 +399,11 @@ typed::HostResult<SetResult> HostRequest::setScheme(typed::HostCall& /*call*/,
                                                     std::optional<Scheme> scheme) noexcept
 {
     return guarded([&] {
-        auto const accepted = !scheme || isValidScheme(*scheme);
-        if (accepted)
-            _line.scheme = scheme ? std::optional { normalizedScheme(std::move(*scheme)) } : std::nullopt;
-        return typed::HostResult<SetResult> { setResult(accepted) };
+        if (scheme && !isValidScheme(*scheme))
+            return typed::HostResult<SetResult> { setResult(false) };
+        auto next = _line;
+        next.scheme = scheme ? std::optional { normalizedScheme(std::move(*scheme)) } : std::nullopt;
+        return typed::HostResult<SetResult> { changeLine(std::move(next)) };
     });
 }
 
@@ -382,10 +416,11 @@ typed::HostResult<SetResult> HostRequest::setAuthority(typed::HostCall& /*call*/
                                                        std::optional<std::string> authority) noexcept
 {
     return guarded([&] {
-        auto const accepted = !authority || isValidAuthority(*authority);
-        if (accepted)
-            _line.authority = std::move(authority);
-        return typed::HostResult<SetResult> { setResult(accepted) };
+        if (authority && !isValidAuthority(*authority))
+            return typed::HostResult<SetResult> { setResult(false) };
+        auto next = _line;
+        next.authority = std::move(authority);
+        return typed::HostResult<SetResult> { changeLine(std::move(next)) };
     });
 }
 
@@ -416,11 +451,13 @@ typed::HostResult<typed::Own<generated::http::types::IFields>> HostRequest::getH
 HostResponse::HostResponse(StatusCode status,
                            std::shared_ptr<FieldsData> headers,
                            MessageBody body,
-                           MessageEnvironment environment):
+                           MessageEnvironment environment,
+                           HostBytesCharge charge):
     _status { status },
     _headers { std::move(headers) },
     _body { std::move(body) },
-    _environment { std::move(environment) }
+    _environment { std::move(environment) },
+    _charge { std::move(charge) }
 {
 }
 

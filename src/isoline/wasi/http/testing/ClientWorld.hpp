@@ -348,7 +348,8 @@ class ClientWorld
                                           std::move(headers),
                                           std::move(options),
                                           ConsumedBody {},
-                                          _types->environment()));
+                                          _types->environment(),
+                                          HostBytesCharge {}));
         REQUIRE(own.has_value());
         return std::move(*own);
     }
@@ -388,7 +389,9 @@ class ClientWorld
         auto released = call().release(_host->resourceTypes().httpTypesResponse, own);
         REQUIRE(released.has_value());
         auto& response = dynamic_cast<HostResponse&>(**released);
-        auto answer = Answer { .status = response.status(), .headers = *response.headers() };
+        auto const& headers = *response.headers();
+        auto answer = Answer { .status = response.status(),
+                               .headers = FieldsData { .entries = headers.entries, .bytes = headers.bytes } };
         auto body = response.takeBody();
         auto* const incoming = std::get_if<IncomingBody>(&body);
         REQUIRE(incoming != nullptr);

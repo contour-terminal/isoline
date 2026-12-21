@@ -581,6 +581,41 @@ TEST_CASE("HttpMemory.headerBomb")
     }
 }
 
+TEST_CASE("HttpMemory.manyFields")
+{
+    // The guest fills one fields to the head's limit, then clones it until refused: each clone is within the
+    // head's limits, but the store's fields, requests and responses together are held to maxHttpHostBytes,
+    // and the host's allocations for them with it.
+    auto const limits = core::http::HttpLimits {};
+    auto wasiLimits = isoline::wasi::WasiLimits {};
+    wasiLimits.maxHttpHostBytes = std::size_t { 1 } << 20U;
+    auto rig = HttpRig { limits, wasiLimits };
+    auto own = rig.newFields();
+    auto& fields = rig.fieldsOf(own);
+    auto const value = repeated(4096, 'v');
+    while (outcomeOf(fields.append(rig.call(), "a", FieldValue { value.begin(), value.end() })) == "ok")
+        ;
+    REQUIRE(fields.data()->bytes * 2 > limits.maxHeadBytes);
+    auto const scope = AllocationScope {};
+    auto clones =
+        std::vector<isoline::component::api::typed::Own<isoline::wasi::generated::http::types::IFields>> {};
+    auto refused = false;
+    while (clones.size() < 200)
+    {
+        auto clone = fields.clone(rig.call());
+        if (!clone)
+        {
+            refused = true;
+            break;
+        }
+        clones.push_back(std::move(*clone));
+    }
+    INFO("clones: " << clones.size());
+    CHECK(refused);
+    CHECK(clones.size() * fields.data()->bytes <= wasiLimits.maxHttpHostBytes);
+    CHECK(scope.peakBytes() <= 2 * wasiLimits.maxHttpHostBytes);
+}
+
 TEST_CASE("HttpMemory.trailerBomb")
 {
     // A chunked response whose trailer section is a mebibyte: its head and body are taken, the trailers are

@@ -216,7 +216,8 @@ core::async::Task<typed::HostResult<SendAnswer>> HostClient::send(typed::HostCal
             sent->head.status,
             std::make_shared<FieldsData>(fieldsDataOf(sent->head.fields)),
             IncomingBody { .reader = std::shared_ptr<core::http::IBodyReader> { std::move(sent->body) } },
-            _environment));
+            _environment,
+            HostBytesCharge {})); // A peer's: bounded by core::http's limits.
     if (!own)
         co_return std::unexpected { own.error() };
     co_return SendAnswer { std::move(*own) };

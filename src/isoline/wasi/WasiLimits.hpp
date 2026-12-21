@@ -30,6 +30,10 @@ struct WasiLimits
     uint32_t maxListenBacklog = 4'096; ///< The largest listen backlog; a guest's larger one is clamped to it.
     uint32_t maxQueuedDatagramOperations =
         64; ///< A UDP socket's sends or receives queued per direction (D4).
+    /// The host bytes a store's wasi:http fields, requests and responses hold together (P14b): their lines,
+    /// entries and start-line parts. Each fields is bounded by core::http's head limits, but a guest may make
+    /// any number of them; past this cap a constructor or clone fails and a mutation is refused.
+    std::size_t maxHttpHostBytes = std::size_t { 4 } << 20U;
 };
 
 } // namespace isoline::wasi

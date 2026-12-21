@@ -776,7 +776,8 @@ class Program
                                                            fields->data(),
                                                            nullptr,
                                                            http::ConsumedBody {},
-                                                           _host->types().environment());
+                                                           _host->types().environment(),
+                                                           isoline::wasi::HostBytesCharge {});
         auto own = _call.adopt<Request>(_host->resourceTypes().httpTypesRequest, std::move(request));
         if (!own)
             return finding("the store refused to adopt a request");

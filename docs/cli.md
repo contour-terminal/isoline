@@ -171,7 +171,8 @@ wasi:http/service component"); an address that cannot be listened on is 125. A t
 
 Every request's store is held to serve's own limits: 16 fibers whose stacks take at most 64 MiB together, 64 MiB
 of memory over all its memories (whatever they declare) and 1,000,000 table elements. A store's worst case is
-those 64 MiB of memory plus its fibers' stacks; a request is admitted while fewer than `--max-concurrent-requests`
+those 64 MiB of memory plus its fibers' stacks and the 4 MiB its wasi:http fields, requests and responses may hold
+(`maxHttpHostBytes`); a request is admitted while fewer than `--max-concurrent-requests`
 hold a store and the worst cases fit `--memory-budget`, and holds its slot until its store is destroyed. The
 second line on standard error says what a store may take and how many fit. The request deadline and the grace are
 kept by a thread of the tool's own, because a guest spinning on the serve's one loop thread stops everything else

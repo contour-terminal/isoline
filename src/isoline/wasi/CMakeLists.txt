@@ -52,6 +52,7 @@ target_sources(isoline_wasi
         FILES
             CallRecorder.hpp
             Grants.hpp
+            HostBytes.hpp
             HostFailures.hpp
             Pump.hpp
             cli/ErrorMapping.hpp

@@ -214,7 +214,7 @@ TEST_CASE("Bodies.guestBodyWithTrailers")
     wire.loop.spawn(guestWrites(channel, { "a", "bc" }, ChunkEnd::Reached));
     auto trailers = FieldsData {};
     trailers.entries.push_back(FieldEntry { .name = "x", .value = bytesOf("1") });
-    channel->resolveTrailers(std::optional<FieldsData> { trailers });
+    channel->resolveTrailers(std::optional<FieldsData> { std::move(trailers) });
     wire.loop.drain();
     REQUIRE(result.has_value());
     CHECK(result->has_value());

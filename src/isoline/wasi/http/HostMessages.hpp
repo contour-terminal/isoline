@@ -161,6 +161,9 @@ struct RequestLine
     std::optional<std::string> authority {};     ///< None.
 };
 
+/// The host bytes @p line's parts hold beyond the line itself: its strings.
+[[nodiscard]] std::size_t heldBytesOf(RequestLine const& line) noexcept;
+
 /// One `request` handle.
 class HostRequest final: public generated::http::types::IRequest
 {
@@ -170,11 +173,14 @@ class HostRequest final: public generated::http::types::IRequest
     /// @param options The options, if the request has any (shared with get-options' children).
     /// @param body The body.
     /// @param environment The resource types and the limits.
+    /// @param charge What it holds against its store's WasiLimits::maxHttpHostBytes, already charged for
+    ///        itself and @p line: a guest's request's (`request.new`); none for one a peer sent.
     HostRequest(RequestLine line,
                 std::shared_ptr<FieldsData> headers,
                 std::shared_ptr<OptionsData> options,
                 MessageBody body,
-                MessageEnvironment environment);
+                MessageEnvironment environment,
+                HostBytesCharge charge);
 
     [[nodiscard]] typed::HostResult<Method> getMethod(typed::HostCall& call) noexcept override;
     [[nodiscard]] typed::HostResult<std::expected<typed::Unit, typed::Unit>> setMethod(
@@ -208,12 +214,20 @@ class HostRequest final: public generated::http::types::IRequest
     [[nodiscard]] MessageBody takeBody() noexcept { return std::exchange(_body, ConsumedBody {}); }
 
   private:
+    /// Makes the start-line @p next, unless its strings would take the store past its budget.
+    /// @return Whether it was made, as the setters answer.
+    [[nodiscard]] std::expected<typed::Unit, typed::Unit> changeLine(RequestLine next) noexcept;
+
     RequestLine _line;
     std::shared_ptr<FieldsData> _headers;
     std::shared_ptr<OptionsData> _options;
     MessageBody _body;
     MessageEnvironment _environment;
+    HostBytesCharge _charge;
 };
+
+/// The host bytes a request of @p line holds: itself and its start-line's strings.
+[[nodiscard]] std::size_t requestHeldBytes(RequestLine const& line) noexcept;
 
 /// One `response` handle.
 class HostResponse final: public generated::http::types::IResponse
@@ -223,10 +237,13 @@ class HostResponse final: public generated::http::types::IResponse
     /// @param headers The headers, immutable from now on (shared with get-headers' children).
     /// @param body The body.
     /// @param environment The resource types and the limits.
+    /// @param charge What it holds against its store's WasiLimits::maxHttpHostBytes, already charged for
+    ///        itself: a guest's response's (`response.new`); none for one a peer sent.
     HostResponse(StatusCode status,
                  std::shared_ptr<FieldsData> headers,
                  MessageBody body,
-                 MessageEnvironment environment);
+                 MessageEnvironment environment,
+                 HostBytesCharge charge);
 
     [[nodiscard]] typed::HostResult<StatusCode> getStatusCode(typed::HostCall& call) noexcept override;
     [[nodiscard]] typed::HostResult<std::expected<typed::Unit, typed::Unit>> setStatusCode(
@@ -248,6 +265,7 @@ class HostResponse final: public generated::http::types::IResponse
     std::shared_ptr<FieldsData> _headers;
     MessageBody _body;
     MessageEnvironment _environment;
+    HostBytesCharge _charge;
 };
 
 /// An immutable fields handle onto @p data, owned by the guest: what `get-headers` returns.

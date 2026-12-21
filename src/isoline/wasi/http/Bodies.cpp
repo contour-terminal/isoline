@@ -155,7 +155,10 @@ namespace
                 if (!released)
                     return std::unexpected { released.error() };
                 auto const* fields = dynamic_cast<HostFields const*>(released->get());
-                _channel->resolveTrailers(std::optional<FieldsData> { *fields->data() });
+                // The entries go to the wire: a copy for the channel, uncharged (one per body).
+                auto const& data = *fields->data();
+                _channel->resolveTrailers(
+                    std::optional<FieldsData> { FieldsData { .entries = data.entries, .bytes = data.bytes } });
                 return {};
             }
             catch (std::bad_alloc const&)

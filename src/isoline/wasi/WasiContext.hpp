@@ -22,6 +22,7 @@
 #include <isoline/component/api/ComponentStore.hpp>
 #include <isoline/meta/EnumRows.hpp>
 #include <isoline/wasi/Grants.hpp>
+#include <isoline/wasi/HostBytes.hpp>
 #include <isoline/wasi/StandardStreams.hpp>
 #include <isoline/wasi/WasiLimits.hpp>
 #include <isoline/wasi/WasiServices.hpp>
@@ -257,6 +258,10 @@ class WasiContext final: public component::api::IEmbedderState
         return _standardError;
     }
 
+    /// The host bytes this store's wasi:http fields, requests and responses hold, held to
+    /// WasiLimits::maxHttpHostBytes; shared with each of them, which may outlive the context.
+    [[nodiscard]] std::shared_ptr<HostByteBudget> const& httpBytes() const noexcept { return _httpBytes; }
+
     /// Standard input as WASI 0.2.9's input-streams read it, over standardInput()'s state.
     [[nodiscard]] std::shared_ptr<StandardInputReader> const& standardInputReader() const noexcept
     {
@@ -289,7 +294,8 @@ class WasiContext final: public component::api::IEmbedderState
         _standardError { std::make_shared<OrderedOutput>(
             services.loop, services.standardError, limits.maxOutputBacklog) },
         _standardInputReader { std::make_shared<StandardInputReader>(
-            services.loop, _standardInput, services.standardInput, limits.maxReadChunk) }
+            services.loop, _standardInput, services.standardInput, limits.maxReadChunk) },
+        _httpBytes { std::make_shared<HostByteBudget>(limits.maxHttpHostBytes) }
     {
     }
 
@@ -302,6 +308,7 @@ class WasiContext final: public component::api::IEmbedderState
     std::shared_ptr<OrderedOutput> _standardOutput;
     std::shared_ptr<OrderedOutput> _standardError;
     std::shared_ptr<StandardInputReader> _standardInputReader;
+    std::shared_ptr<HostByteBudget> _httpBytes;
     std::optional<ExitRequest> _exitRequest {};
 };
 

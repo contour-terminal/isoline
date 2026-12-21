@@ -16,6 +16,7 @@
 #include <isoline/api/Engine.hpp>
 #include <isoline/component/Limits.hpp>
 #include <isoline/meta/EnumRows.hpp>
+#include <isoline/wasi/WasiLimits.hpp>
 
 // `serve`'s resource bounds (P14b D9, Task 16): every request's store held to serve's own limits, and
 // admitted only while the stores' worst case fits the memory budget and the concurrency cap; the rest wait in
@@ -61,14 +62,17 @@ static_assert(meta::firstMisplacedRow<LastServeLimit>(ServeLimitRows, &ServeLimi
 /// @param engine The engine's configuration, whose store limits every store has.
 void applyServeLimits(component::ComponentLimits& component, api::EngineConfig& engine) noexcept;
 
-/// The most host memory one request's store may take under @p component and @p engine's limits: every memory
-/// at the store's cap (whatever its declared maximum, which the cap bounds) and its fibers' stacks at their
-/// budget (or at the fibers' count times one stack, where that is less).
+/// The most host memory one request's store may take under @p component, @p engine and @p wasi's limits:
+/// every memory at the store's cap (whatever its declared maximum, which the cap bounds), its fibers' stacks
+/// at their budget (or at the fibers' count times one stack, where that is less), and its wasi:http fields,
+/// requests and responses at WasiLimits::maxHttpHostBytes.
 /// @param component The component limits.
 /// @param engine The engine's configuration.
+/// @param wasi The WASI limits of the request's context.
 /// @return The bytes.
 [[nodiscard]] uint64_t worstCaseStoreBytes(component::ComponentLimits const& component,
-                                           api::EngineConfig const& engine) noexcept;
+                                           api::EngineConfig const& engine,
+                                           wasi::WasiLimits const& wasi) noexcept;
 
 /// What admission decided for a request.
 enum class Admission : uint8_t

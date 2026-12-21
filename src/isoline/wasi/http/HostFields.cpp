@@ -3,8 +3,10 @@
 
 #include <algorithm>
 #include <ranges>
+#include <tuple>
 #include <utility>
 
+#include <isoline/wasi/HostFailures.hpp>
 #include <isoline/wasi/http/Guarded.hpp>
 
 namespace isoline::wasi::http
@@ -82,10 +84,10 @@ namespace
         std::size_t longestLine = 0;    ///< The longest of them.
     };
 
-    /// Whether @p data may take @p change: no line past the line limit, the bytes within the section's, and
-    /// the entries within the count.
+    /// Whether @p data may take @p change: no line past the line limit, the bytes within the section's, the
+    /// entries within the count, and what it then holds within its store's budget, which is charged for it.
     /// @return The bytes after it; or SizeExceeded.
-    [[nodiscard]] std::expected<std::size_t, HeaderRefusal> sizeAfter(FieldsData const& data,
+    [[nodiscard]] std::expected<std::size_t, HeaderRefusal> sizeAfter(FieldsData& data,
                                                                       FieldsChange const& change,
                                                                       FieldsLimits const& limits) noexcept
     {
@@ -93,6 +95,8 @@ namespace
         auto const entries = data.entries.size() - change.removedEntries + change.addedEntries;
         if (change.longestLine > limits.maxLineBytes || bytes > limits.maxSectionBytes
             || entries > limits.maxEntries)
+            return std::unexpected { HeaderRefusal::SizeExceeded };
+        if (data.charge.resize(heldBytesOf(bytes, entries)) == BudgetAnswer::Refused)
             return std::unexpected { HeaderRefusal::SizeExceeded };
         return bytes;
     }
@@ -179,6 +183,20 @@ FieldsData fieldsDataOf(core::http::Fields const& fields)
                                             .value = FieldValue { field.value.begin(), field.value.end() } });
     }
     return data;
+}
+
+std::shared_ptr<FieldsData> chargedFieldsData(FieldsData data, std::shared_ptr<HostByteBudget> budget)
+{
+    data.charge = HostBytesCharge { std::move(budget) };
+    if (data.charge.resize(heldBytesOf(data.bytes, data.entries.size())) == BudgetAnswer::Refused)
+        return nullptr;
+    return std::make_shared<FieldsData>(std::move(data));
+}
+
+std::shared_ptr<FieldsData> copyOf(FieldsData const& data)
+{
+    return chargedFieldsData(FieldsData { .entries = data.entries, .bytes = data.bytes },
+                             data.charge.budget());
 }
 
 HostFields::HostFields(std::shared_ptr<FieldsData> data,
@@ -269,7 +287,9 @@ typed::HostResult<std::expected<std::vector<FieldValue>, HeaderError>> HostField
     return guarded([&]() -> typed::HostResult<Result> {
         if (auto const admitted = admitsName(name); !admitted)
             return Result { refused(admitted.error()) };
-        return Result { eraseNamed(*_data, name) };
+        auto values = eraseNamed(*_data, name);
+        std::ignore = _data->charge.resize(heldBytesOf(_data->bytes, _data->entries.size())); // It shrank.
+        return Result { std::move(values) };
     });
 }
 
@@ -312,8 +332,11 @@ typed::HostResult<typed::Own<generated::http::types::IFields>> HostFields::clone
 {
     using Result = typed::Own<generated::http::types::IFields>;
     return guarded([&]() -> typed::HostResult<Result> {
-        auto copy = std::make_unique<HostFields>(
-            std::make_shared<FieldsData>(*_data), FieldsMutability::Mutable, _environment);
+        // The guest may clone any number of times: each copy is charged against the store's budget.
+        auto data = copyOf(*_data);
+        if (data == nullptr)
+            return std::unexpected { hostFailure(WasiHostFailure::HostMemoryExhausted) };
+        auto copy = std::make_unique<HostFields>(std::move(data), FieldsMutability::Mutable, _environment);
         return call.adopt<generated::http::types::IFields>(_environment.type, std::move(copy));
     });
 }

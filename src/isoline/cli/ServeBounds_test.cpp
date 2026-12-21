@@ -60,7 +60,9 @@ TEST_CASE("ServeBounds.worstCaseFromLimits")
     auto const fibers = std::min<uint64_t>(component.maxFiberStackBytes,
                                            uint64_t { component.maxThreads }
                                                * (engine.nativeStackBytes + component.fiberHostReserveBytes));
-    CHECK(worstCaseStoreBytes(component, engine) == (64 * MiB) + fibers);
+    // And the store's wasi:http fields, requests and responses at their cap.
+    auto const wasi = isoline::wasi::WasiLimits {};
+    CHECK(worstCaseStoreBytes(component, engine, wasi) == (64 * MiB) + fibers + wasi.maxHttpHostBytes);
 
     // A limit already lower stays.
     auto small = isoline::component::ComponentLimits { .maxThreads = 4 };

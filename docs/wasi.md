@@ -286,6 +286,7 @@ each `WasiContext`):
 | `maxInFlightLookups` | 8 | the process's lookups running at once (the native services'); the rest wait their turn |
 | `maxListenBacklog` | 4,096 | a guest's larger backlog is clamped to it |
 | `maxQueuedDatagramOperations` | 64 | a UDP socket's sends or receives queued per direction; one more is `out-of-memory` |
+| `maxHttpHostBytes` | 4 MiB | a store's wasi:http fields, requests and responses together; past it a constructor or `clone` traps, a mutation or `from-list` is `size-exceeded`, a request setter is refused |
 
 The store's own limits (handles, tasks, memory) bound the rest ([embedding.md](embedding.md#component-limits)).
 

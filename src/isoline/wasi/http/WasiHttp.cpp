@@ -7,6 +7,7 @@
 #include <variant>
 
 #include <isoline/wasi/HostFailures.hpp>
+#include <isoline/wasi/WasiContext.hpp>
 #include <isoline/wasi/http/Guarded.hpp>
 #include <isoline/wasi/http/HostService.hpp>
 
@@ -23,12 +24,14 @@ HostHttpTypes::HostHttpTypes(WasiHost const& host, WasiHttpServices http):
 {
 }
 
-typed::HostResult<std::unique_ptr<types::IFields>> HostHttpTypes::makeFields(
-    typed::HostCall& /*call*/) noexcept
+typed::HostResult<std::unique_ptr<types::IFields>> HostHttpTypes::makeFields(typed::HostCall& call) noexcept
 {
-    return guarded([&] {
-        return typed::HostResult<std::unique_ptr<types::IFields>> { std::make_unique<HostFields>(
-            std::make_shared<FieldsData>(), FieldsMutability::Mutable, _environment.fields()) };
+    return guarded([&]() -> typed::HostResult<std::unique_ptr<types::IFields>> {
+        auto data = chargedFieldsData(FieldsData {}, call.state<WasiContext>().httpBytes());
+        if (data == nullptr)
+            return std::unexpected { hostFailure(WasiHostFailure::HostMemoryExhausted) };
+        return std::make_unique<HostFields>(
+            std::move(data), FieldsMutability::Mutable, _environment.fields());
     });
 }
 
@@ -40,12 +43,13 @@ typed::HostResult<std::expected<typed::Own<types::IFields>, HeaderError>> HostHt
         auto data = fieldsDataOf(std::move(entries), _environment.limits);
         if (!data)
             return Result { std::unexpect, headerErrorOf(data.error()) };
+        auto charged = chargedFieldsData(std::move(*data), call.state<WasiContext>().httpBytes());
+        if (charged == nullptr)
+            return Result { std::unexpect, headerErrorOf(HeaderRefusal::SizeExceeded) };
         return call
-            .adopt<types::IFields>(
-                _environment.fieldsType,
-                std::make_unique<HostFields>(std::make_shared<FieldsData>(std::move(*data)),
-                                             FieldsMutability::Mutable,
-                                             _environment.fields()))
+            .adopt<types::IFields>(_environment.fieldsType,
+                                   std::make_unique<HostFields>(
+                                       std::move(charged), FieldsMutability::Mutable, _environment.fields()))
             .transform([](auto own) { return Result { std::move(own) }; });
     });
 }
@@ -82,6 +86,9 @@ HostHttpTypes::requestNew(typed::HostCall& call,
                 return std::unexpected { released.error() };
             optionsData = dynamic_cast<HostRequestOptions const&>(**released).data();
         }
+        auto charge = HostBytesCharge { call.state<WasiContext>().httpBytes() };
+        if (charge.resize(requestHeldBytes(RequestLine {})) == BudgetAnswer::Refused)
+            return std::unexpected { hostFailure(WasiHostFailure::HostMemoryExhausted) };
         auto body = adoptedBody(call, contents, trailers);
         if (!body)
             return std::unexpected { body.error() };
@@ -90,7 +97,8 @@ HostHttpTypes::requestNew(typed::HostCall& call,
                                                                              std::move(*data),
                                                                              std::move(optionsData),
                                                                              std::move(body->body),
-                                                                             _environment));
+                                                                             _environment,
+                                                                             std::move(charge)));
         if (!own)
             return std::unexpected { own.error() };
         return Result { std::move(*own), std::move(body->result) };
@@ -121,13 +129,18 @@ HostHttpTypes::responseNew(typed::HostCall& call,
         auto data = releasedHeaders(call, headers);
         if (!data)
             return std::unexpected { data.error() };
+        auto charge = HostBytesCharge { call.state<WasiContext>().httpBytes() };
+        if (charge.resize(sizeof(HostResponse)) == BudgetAnswer::Refused)
+            return std::unexpected { hostFailure(WasiHostFailure::HostMemoryExhausted) };
         auto body = adoptedBody(call, contents, trailers);
         if (!body)
             return std::unexpected { body.error() };
-        auto own = call.adopt<types::IResponse>(
-            _host->resourceTypes().httpTypesResponse,
-            std::make_unique<HostResponse>(
-                StatusCode { 200 }, std::move(*data), std::move(body->body), _environment));
+        auto own = call.adopt<types::IResponse>(_host->resourceTypes().httpTypesResponse,
+                                                std::make_unique<HostResponse>(StatusCode { 200 },
+                                                                               std::move(*data),
+                                                                               std::move(body->body),
+                                                                               _environment,
+                                                                               std::move(charge)));
         if (!own)
             return std::unexpected { own.error() };
         return Result { std::move(*own), std::move(body->result) };

@@ -19,6 +19,7 @@
 #include <vector>
 
 #include <isoline/component/api/ComponentStore.hpp>
+#include <isoline/wasi/HostBytes.hpp>
 #include <isoline/wasi/generated/http/types.hpp>
 #include <isoline/wasi/http/ErrorMapping.hpp>
 
@@ -67,11 +68,30 @@ struct FieldEntry
 };
 
 /// The entries every handle onto one fields shares (D5), and the bytes they count against the limits.
+/// Move-only: a copy is a new fields, charged anew (copyOf()).
 struct FieldsData
 {
     std::vector<FieldEntry> entries; ///< In order.
     std::size_t bytes = 0;           ///< Their lines' bytes together (`name: value` and CRLF each).
+    /// What they hold against the store's WasiLimits::maxHttpHostBytes: a guest's fields' only (one made from
+    /// what a peer sent is bounded by core::http's limits and charges nothing).
+    HostBytesCharge charge {};
 };
+
+/// The host bytes a fields of @p bytes in @p entries entries holds: its lines, its entries and itself.
+[[nodiscard]] constexpr std::size_t heldBytesOf(std::size_t bytes, std::size_t entries) noexcept
+{
+    return sizeof(FieldsData) + bytes + (entries * sizeof(FieldEntry));
+}
+
+/// @p data as a guest's fields, charged against @p budget.
+/// @return Them, shared; or null when the budget refuses them.
+[[nodiscard]] std::shared_ptr<FieldsData> chargedFieldsData(FieldsData data,
+                                                            std::shared_ptr<HostByteBudget> budget);
+
+/// A copy of @p data's entries, charged against the budget @p data is charged against (if any).
+/// @return It, shared; or null when the budget refuses it.
+[[nodiscard]] std::shared_ptr<FieldsData> copyOf(FieldsData const& data);
 
 /// The bounds a fields is held to: core::http's head limits (D5). The entry count is bounded as well as the
 /// bytes, as core::http bounds a head's field lines: each entry is a host object that the bytes alone do not
