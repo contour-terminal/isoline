@@ -66,19 +66,16 @@ class RefusingConnector final: public core::net::IConnector
 class HttpRig
 {
   public:
-    /// The rig; the fields are held to @p limits.
-    explicit HttpRig(core::http::HttpLimits limits = {}):
+    /// The rig; the fields are held to @p limits, the store's context to @p wasiLimits.
+    explicit HttpRig(core::http::HttpLimits limits = {}, WasiLimits wasiLimits = {}):
         _host { _fixture.services(), WasiLimits {} },
-        _http { _host,
-                WasiHttpServices { .connector = _connector, .refusals = _refusals, .limits = limits } },
-        _types { _host,
-                 WasiHttpServices { .connector = _connector, .refusals = _refusals, .limits = limits } }
+        _http { _host, WasiHttpServices { .connector = _connector, .limits = limits } },
+        _types { _host, WasiHttpServices { .connector = _connector, .limits = limits } }
     {
         namespace api = isoline::component::api;
         auto const component = _harness.load(isoline::wasi::testing::componentBytes(HttpTypesGuest));
         REQUIRE(_http.define(_linker).has_value());
-        auto context =
-            _fixture.run(WasiContext::create(_fixture.services(), Grants {}, WasiLimits {}, nullptr));
+        auto context = _fixture.run(WasiContext::create(_fixture.services(), Grants {}, wasiLimits, nullptr));
         REQUIRE(context.has_value());
         _store = std::make_unique<api::ComponentStore>(
             _harness.engine, _harness.allocator, api::ComponentConfig {}, std::move(*context));
@@ -174,7 +171,6 @@ class HttpRig
     isoline::wasi::testing::WasiFixture _fixture;
     component::api::testing::ApiHarness _harness;
     RefusingConnector _connector;
-    policy::DialRefusals _refusals;
     WasiHost _host;
     WasiHttp _http;
     HostHttpTypes _types;

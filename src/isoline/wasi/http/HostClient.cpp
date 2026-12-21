@@ -142,7 +142,6 @@ std::chrono::milliseconds deadlineOf(std::optional<Duration> timeout,
 HostClient::HostClient(WasiHost const& host, MessageEnvironment environment, ClientServices services):
     _host { &host },
     _environment { std::move(environment) },
-    _refusals { &services.refusals },
     _timeouts { services.options.timeouts },
     _client { host.services().loop, services.connector, services.tls, services.options }
 {
@@ -188,8 +187,6 @@ core::async::Task<typed::HostResult<SendAnswer>> HostClient::send(typed::HostCal
     if (!body)
         co_return std::unexpected { hostFailure(WasiHostFailure::HostEndRefused) };
     outgoing.body = std::move(body->source);
-    auto const host = outgoing.origin.host;
-    auto const port = outgoing.origin.effectivePort();
     released->reset();
 
     auto context = call.context();
@@ -204,7 +201,7 @@ core::async::Task<typed::HostResult<SendAnswer>> HostClient::send(typed::HostCal
     {
         auto error = errorCodeOf(sent.error());
         if (sent.error().code == core::http::HttpErrorCode::InternalError
-            && _refusals->take(host, port) == policy::DialVerdict::DestinationDenied)
+            && policy::dialVerdictOf(sent.error().detail) == policy::DialVerdict::DestinationDenied)
             error = errorOf(core::http::HttpErrorCode::DestinationIpProhibited);
         if (body->result)
             body->result->resolve(BodyResult { std::unexpect, error });

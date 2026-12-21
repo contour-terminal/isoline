@@ -216,12 +216,10 @@ WasiHttp::WasiHttp(WasiHost const& host, WasiHttpServices http):
     _host { &host },
     _http { http },
     _environment { HostHttpTypes { host, http }.environment() },
-    _client { std::make_shared<HostClient>(host,
-                                           _environment,
-                                           ClientServices { .connector = http.connector,
-                                                            .refusals = http.refusals,
-                                                            .tls = http.tls,
-                                                            .options = clientOptionsOf(http) }) }
+    _client { std::make_shared<HostClient>(
+        host,
+        _environment,
+        ClientServices { .connector = http.connector, .tls = http.tls, .options = clientOptionsOf(http) }) }
 {
 }
 

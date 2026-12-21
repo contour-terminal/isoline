@@ -27,7 +27,6 @@ namespace isoline::wasi::http
 struct WasiHttpServices
 {
     core::net::IConnector& connector;      ///< The policed connector the client dials through (D3).
-    policy::DialRefusals& refusals;        ///< Where that connector records a denied destination.
     core::net::ITlsContext* tls = nullptr; ///< The client TLS context (makeClientTls()); null: `https` fails.
     core::http::HttpClientOptions
         client {};                    ///< The client's pool and default deadlines; its limits are @c limits.

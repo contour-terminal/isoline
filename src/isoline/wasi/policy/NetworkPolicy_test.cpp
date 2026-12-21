@@ -254,7 +254,10 @@ TEST_CASE("Policy.parseIpAddresses")
                                       "12345::",
                                       "g::",
                                       "1:2:3:4:5:6:7:8:9",
-                                      "::1%eth0" })
+                                      "::1%eth0",
+                                      "010.0.0.1",
+                                      "1.2.3.04",
+                                      "::ffff:1.2.3.04" })
     {
         INFO(refused);
         CHECK_FALSE(parseIpAddress(refused).has_value());

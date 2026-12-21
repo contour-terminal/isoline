@@ -163,14 +163,14 @@ ComponentNetwork::ComponentNetwork(core::net::EventLoop& loop,
                                    wasi::policy::NetworkPolicy policy,
                                    std::shared_ptr<core::net::ITlsContext> tls):
     _system { core::net::makeConnector(loop, _literals) },
-    _policed { wasi::policy::makePolicedConnector(*_system, resolver, loop, std::move(policy), _refusals) },
+    _policed { wasi::policy::makePolicedConnector(*_system, resolver, loop, std::move(policy)) },
     _tls { std::move(tls) }
 {
 }
 
 wasi::http::WasiHttpServices ComponentNetwork::services() noexcept
 {
-    return wasi::http::WasiHttpServices { .connector = *_policed, .refusals = _refusals, .tls = _tls.get() };
+    return wasi::http::WasiHttpServices { .connector = *_policed, .tls = _tls.get() };
 }
 
 core::async::Task<std::expected<std::shared_ptr<core::net::ITlsContext>, Failure>> clientTlsFor(

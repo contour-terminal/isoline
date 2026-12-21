@@ -302,15 +302,13 @@ class ClientWorld
         _resolver { policy::makePolicedResolver(names, policy, _gate) },
         _system { core::net::makeConnector(loop, _literals) },
         dialler { *_system },
-        _connector { policy::makePolicedConnector(dialler, *_resolver, loop, std::move(policy), _refusals) }
+        _connector { policy::makePolicedConnector(dialler, *_resolver, loop, std::move(policy)) }
     {
         fixture.useLoop(loop);
         fixture.useResolver(*_resolver);
         _host.emplace(fixture.services(), WasiLimits {});
-        _http.emplace(*_host,
-                      WasiHttpServices {
-                          .connector = *_connector, .refusals = _refusals, .tls = tls, .client = options });
-        _types.emplace(*_host, WasiHttpServices { .connector = *_connector, .refusals = _refusals });
+        _http.emplace(*_host, WasiHttpServices { .connector = *_connector, .tls = tls, .client = options });
+        _types.emplace(*_host, WasiHttpServices { .connector = *_connector });
         auto const component = _harness.load(isoline::wasi::testing::componentBytes(HttpTypesGuest));
         REQUIRE(_http->define(_linker).has_value());
         auto context =
@@ -449,7 +447,6 @@ class ClientWorld
     CountingConnector dialler; ///< What the policed connector dials through.
 
   private:
-    policy::DialRefusals _refusals {};
     std::unique_ptr<core::net::IConnector> _connector;
     component::api::testing::ApiHarness _harness {};
     std::optional<WasiHost> _host {};

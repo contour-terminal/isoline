@@ -222,12 +222,8 @@ class Host
         _loader { _engine },
         _validator { _engine },
         _host { _fixture.services(), isoline::wasi::WasiLimits {} },
-        _http { _host,
-                http::WasiHttpServices {
-                    .connector = _connector, .refusals = _refusals, .limits = fuzzLimits() } },
-        _types { _host,
-                 http::WasiHttpServices {
-                     .connector = _connector, .refusals = _refusals, .limits = fuzzLimits() } }
+        _http { _host, http::WasiHttpServices { .connector = _connector, .limits = fuzzLimits() } },
+        _types { _host, http::WasiHttpServices { .connector = _connector, .limits = fuzzLimits() } }
     {
         auto bytes = isoline::text::compileText(
             HttpTypesGuest, isoline::text::TextLimits {}, isoline::component::text::Forms);
@@ -275,7 +271,6 @@ class Host
     isoline::api::HeapMemoryAllocator _allocator {};
     isoline::wasi::testing::WasiFixture _fixture {};
     RefusingConnector _connector {};
-    isoline::wasi::policy::DialRefusals _refusals {};
     isoline::wasi::WasiHost _host;
     http::WasiHttp _http;
     http::HostHttpTypes _types;

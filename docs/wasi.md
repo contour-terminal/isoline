@@ -359,7 +359,8 @@ ASCII form is `invalid-argument`.
 **`wasi:http`'s `error-code`** (`http::HttpErrorRows`, `http/ErrorMapping.hpp`): each `core::http::HttpErrorCode`
 is the case of the same name, both ways, with its payload (`DNS-error`'s, `TLS-alert-received`'s, the field and
 body sizes). Beside them: a connector's refusal is `destination-IP-prohibited` (core::http reports it as
-`internal-error`; the connector records it in `DialRefusals`), a response body the connection dropped before its
+`internal-error`; the connector's error names the denial, which the client reads back from that request's own
+failure, so no record is shared between requests or stores), a response body the connection dropped before its
 end resolves the response's future `connection-terminated`, and `header-error` (`HeaderErrorRows`: `immutable`,
 `invalid-syntax`, `forbidden`, `size-exceeded`) and `request-options-error` (`RequestOptionsErrorRows`) are the P13
 map's.

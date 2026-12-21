@@ -168,14 +168,14 @@ class ServiceWorld
                           ServiceOptions options = {}):
         _resolver { policy::makePolicedResolver(_names, policy, _gate) },
         _system { core::net::makeConnector(loop, _literals) },
-        _connector { policy::makePolicedConnector(*_system, *_resolver, loop, std::move(policy), _refusals) },
+        _connector { policy::makePolicedConnector(*_system, *_resolver, loop, std::move(policy)) },
         _client { loop, *_system, nullptr, core::http::HttpClientOptions {} }
     {
         namespace fixtures = isoline::component::runtime::testing;
         fixture.useLoop(loop);
         fixture.useResolver(*_resolver);
         _host.emplace(fixture.services(&log), WasiLimits {});
-        _http.emplace(*_host, WasiHttpServices { .connector = *_connector, .refusals = _refusals });
+        _http.emplace(*_host, WasiHttpServices { .connector = *_connector });
         REQUIRE(_host->define(_linker).has_value());
         REQUIRE(_http->define(_linker).has_value());
         REQUIRE(_http->defineForwardingHandler(_linker).has_value());
@@ -345,7 +345,6 @@ class ServiceWorld
     std::unique_ptr<core::net::IAsyncAddressResolver> _resolver;
     core::net::InlineAddressResolver _literals {};
     std::unique_ptr<core::net::IConnector> _system;
-    policy::DialRefusals _refusals {};
     std::unique_ptr<core::net::IConnector> _connector;
     core::http::HttpClient _client;
     component::api::testing::ApiHarness _harness {};

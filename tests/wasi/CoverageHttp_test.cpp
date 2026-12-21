@@ -31,10 +31,9 @@ TEST_CASE("CoverageHttp.linkerSatisfiesEveryImport")
     auto fixture = isoline::wasi::testing::WasiFixture {};
     auto const host = isoline::wasi::WasiHost { fixture.services(), isoline::wasi::WasiLimits {} };
     auto connector = isoline::wasi::http::testing::RefusingConnector {};
-    auto refusals = isoline::wasi::policy::DialRefusals {};
-    auto const http = isoline::wasi::http::WasiHttp {
-        host, isoline::wasi::http::WasiHttpServices { .connector = connector, .refusals = refusals }
-    };
+    auto const http =
+        isoline::wasi::http::WasiHttp { host,
+                                        isoline::wasi::http::WasiHttpServices { .connector = connector } };
     auto linker = api::Linker { api::ComponentConfig {} };
     REQUIRE(host.define(linker).has_value());
     REQUIRE(http.define(linker).has_value());

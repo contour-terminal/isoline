@@ -9,33 +9,18 @@
 #include <chrono>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace isoline::wasi::policy
 {
 
-DialRefusals::DialRefusals(std::size_t capacity) noexcept: _capacity { std::max<std::size_t>(capacity, 1) }
+DialVerdict dialVerdictOf(std::string_view detail) noexcept
 {
-}
-
-void DialRefusals::record(std::string_view host, uint16_t port)
-{
-    auto const lock = std::scoped_lock { _mutex };
-    if (_records.size() == _capacity)
-        _records.pop_front();
-    _records.push_back(Record { .host = std::string { host }, .port = port });
-}
-
-DialVerdict DialRefusals::take(std::string_view host, uint16_t port)
-{
-    auto const lock = std::scoped_lock { _mutex };
-    auto const found = std::ranges::find_if(
-        _records, [&](Record const& record) { return record.port == port && record.host == host; });
-    if (found == _records.end())
-        return DialVerdict::NotRefused;
-    _records.erase(found);
-    return DialVerdict::DestinationDenied;
+    return detail.contains(DeniedDestinationContext) ? DialVerdict::DestinationDenied
+                                                     : DialVerdict::NotRefused;
 }
 
 namespace
@@ -62,7 +47,20 @@ namespace
         co_return resolved;
     }
 
-    /// The literals of @p candidates a Connect row of @p policy admits, in order (D2).
+    /// The literal @p candidate is dialled as: a link-local IPv6 address with its zone (`fe80::1%3`), which
+    /// the inner connector's numeric lookup keeps (core-cpp's own literal parser refuses a zone, as the
+    /// address would lose it).
+    [[nodiscard]] std::string literalOf(core::net::ResolvedEndpoint const& candidate,
+                                        core::net::IpSocketAddress const& address)
+    {
+        auto literal = core::net::formatPeerAddress(candidate);
+        if (std::holds_alternative<core::net::Ipv6Address>(address.address) && address.scopeId != 0)
+            literal += "%" + std::to_string(address.scopeId);
+        return literal;
+    }
+
+    /// The literals of @p candidates a Connect row of @p policy admits, in order (D2); never one no host can
+    /// be connected to (an unspecified, multicast or broadcast address).
     [[nodiscard]] std::vector<std::string> admitted(
         NetworkPolicy const& policy,
         std::vector<core::net::ResolvedEndpoint> const& candidates,
@@ -75,8 +73,10 @@ namespace
             if (!address)
                 continue;
             address->port = port;
+            if (isUnspecifiedAddress(*address) || isNotUnicastAddress(*address))
+                continue;
             if (policy.permits(NetworkOperation::Connect, *address))
-                literals.push_back(core::net::formatPeerAddress(candidate));
+                literals.push_back(literalOf(candidate, *address));
         }
         return literals;
     }
@@ -88,13 +88,8 @@ namespace
         PolicedConnector(core::net::IConnector& inner,
                          core::net::IAsyncAddressResolver& resolver,
                          core::net::EventLoop& loop,
-                         NetworkPolicy policy,
-                         DialRefusals& refusals) noexcept:
-            _inner { &inner },
-            _resolver { &resolver },
-            _loop { &loop },
-            _policy { std::move(policy) },
-            _refusals { &refusals }
+                         NetworkPolicy policy) noexcept:
+            _inner { &inner }, _resolver { &resolver }, _loop { &loop }, _policy { std::move(policy) }
         {
         }
 
@@ -109,13 +104,10 @@ namespace
                 co_return std::unexpected { std::move(candidates.error()) };
             auto const literals = admitted(_policy, *candidates, port);
             if (literals.empty())
-            {
-                _refusals->record(host, port);
-                co_return std::unexpected { core::net::makeNetError(
-                    core::net::NetErrorCode::PermissionDenied,
-                    0,
-                    "the network policy denies every address of " + host) };
-            }
+                co_return std::unexpected { core::net::makeNetError(core::net::NetErrorCode::PermissionDenied,
+                                                                    0,
+                                                                    std::string { DeniedDestinationContext }
+                                                                        + host) };
             auto failure = core::net::makeNetError(core::net::NetErrorCode::Timeout);
             for (auto const& literal: literals)
             {
@@ -141,17 +133,15 @@ namespace
         core::net::IAsyncAddressResolver* _resolver;
         core::net::EventLoop* _loop;
         NetworkPolicy _policy;
-        DialRefusals* _refusals;
     };
 } // namespace
 
 std::unique_ptr<core::net::IConnector> makePolicedConnector(core::net::IConnector& inner,
                                                             core::net::IAsyncAddressResolver& resolver,
                                                             core::net::EventLoop& loop,
-                                                            NetworkPolicy policy,
-                                                            DialRefusals& refusals)
+                                                            NetworkPolicy policy)
 {
-    return std::make_unique<PolicedConnector>(inner, resolver, loop, std::move(policy), refusals);
+    return std::make_unique<PolicedConnector>(inner, resolver, loop, std::move(policy));
 }
 
 } // namespace isoline::wasi::policy

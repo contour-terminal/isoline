@@ -17,24 +17,6 @@ namespace
     using core::net::AddressFamily;
     using core::net::IpSocketAddress;
 
-    /// Whether @p address is all zeros (`0.0.0.0`, `::`).
-    [[nodiscard]] bool isUnspecified(IpSocketAddress const& address) noexcept
-    {
-        if (auto const* const v4 = std::get_if<core::net::Ipv4Address>(&address.address))
-            return std::ranges::all_of(v4->octets, [](uint8_t octet) { return octet == 0; });
-        auto const& v6 = std::get<core::net::Ipv6Address>(address.address);
-        return std::ranges::all_of(v6.segments, [](uint16_t segment) { return segment == 0; });
-    }
-
-    /// Whether @p address is a multicast one, or the IPv4 limited broadcast.
-    [[nodiscard]] bool isNotUnicast(IpSocketAddress const& address) noexcept
-    {
-        if (auto const* const v4 = std::get_if<core::net::Ipv4Address>(&address.address))
-            return (v4->octets[0] & 0xF0U) == 0xE0U
-                   || std::ranges::all_of(v4->octets, [](uint8_t octet) { return octet == 0xFF; });
-        return (std::get<core::net::Ipv6Address>(address.address).segments[0] & 0xFF00U) == 0xFF00U;
-    }
-
     /// Whether @p address breaks @p rule for a socket of @p family.
     [[nodiscard]] bool breaks(AddressRule rule, AddressFamily family, IpSocketAddress const& address) noexcept
     {
@@ -42,8 +24,8 @@ namespace
         {
             case AddressRule::WrongFamily: return address.family() != family;
             case AddressRule::Ipv4Mapped: return policy::isIpv4Mapped(address);
-            case AddressRule::NotUnicast: return isNotUnicast(address);
-            case AddressRule::Unspecified: return isUnspecified(address);
+            case AddressRule::NotUnicast: return policy::isNotUnicastAddress(address);
+            case AddressRule::Unspecified: return policy::isUnspecifiedAddress(address);
             case AddressRule::PortZero: return address.port == 0;
         }
         return false;

@@ -267,7 +267,12 @@ TEST_CASE("Bodies.declaredLengthRows")
     CHECK(lengthOf({ "7", "8" }) == std::nullopt);
     CHECK(lengthOf({ "x" }) == std::nullopt);
     CHECK(lengthOf({ "" }) == std::nullopt);
-    CHECK(lengthOf({ "1 " }) == std::nullopt);
+    // The field's optional whitespace (RFC 9110 section 5.5) is no part of the value: trimmed, not dropped.
+    CHECK(lengthOf({ "1 " }) == 1);
+    CHECK(lengthOf({ " 10" }) == 10);
+    CHECK(lengthOf({ "\t7\t", "7" }) == 7);
+    CHECK(lengthOf({ "1 0" }) == std::nullopt);
+    CHECK(lengthOf({ " " }) == std::nullopt);
 }
 
 TEST_CASE("Bodies.lyingLengthIsBodySize")

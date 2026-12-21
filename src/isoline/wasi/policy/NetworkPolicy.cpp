@@ -143,7 +143,9 @@ namespace
             if (count == address.octets.size())
                 return std::nullopt;
             auto const piece = std::string_view { part.begin(), part.end() };
-            if (piece.size() > 3)
+            // No leading zero: `010` is octal to inet_aton and decimal here, so the policy and the dial would
+            // read different addresses.
+            if (piece.size() > 3 || (piece.size() > 1 && piece.front() == '0'))
                 return std::nullopt;
             auto const octet = parseDecimal<uint8_t>(piece, uint8_t { 255 });
             if (!octet)
@@ -385,6 +387,24 @@ bool isIpv4Mapped(IpSocketAddress const& address) noexcept
 {
     return std::holds_alternative<Ipv6Address>(address.address)
            && std::holds_alternative<Ipv4Address>(unmapped(address.address));
+}
+
+bool isUnspecifiedAddress(IpSocketAddress const& address) noexcept
+{
+    auto const plain = unmapped(address.address);
+    if (auto const* const v4 = std::get_if<Ipv4Address>(&plain))
+        return std::ranges::all_of(v4->octets, [](uint8_t octet) { return octet == 0; });
+    return std::ranges::all_of(std::get<Ipv6Address>(plain).segments,
+                               [](uint16_t segment) { return segment == 0; });
+}
+
+bool isNotUnicastAddress(IpSocketAddress const& address) noexcept
+{
+    auto const plain = unmapped(address.address);
+    if (auto const* const v4 = std::get_if<Ipv4Address>(&plain))
+        return (v4->octets[0] & 0xF0U) == 0xE0U
+               || std::ranges::all_of(v4->octets, [](uint8_t octet) { return octet == 0xFF; });
+    return (std::get<Ipv6Address>(plain).segments[0] & 0xFF00U) == 0xFF00U;
 }
 
 std::optional<IpAddress> parseIpAddress(std::string_view text) noexcept

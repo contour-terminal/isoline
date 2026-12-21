@@ -107,7 +107,7 @@ struct ConnectorWorld
     ConnectorWorld(std::vector<IpSocketAddress> const& answer, NetworkPolicy policy):
         names { answer },
         resolver { makePolicedResolver(names, policy, gate) },
-        connector { makePolicedConnector(inner, *resolver, loop, std::move(policy), refusals) }
+        connector { makePolicedConnector(inner, *resolver, loop, std::move(policy)) }
     {
     }
 
@@ -122,10 +122,17 @@ struct ConnectorWorld
     FixedResolver names;
     LookupGate gate { 4 };
     RecordingConnector inner;
-    DialRefusals refusals;
     std::unique_ptr<core::net::IAsyncAddressResolver> resolver;
     std::unique_ptr<core::net::IConnector> connector;
 };
+
+/// The verdict on the failed dial @p result, as the wasi:http client reads it from core::http's detail, which
+/// is the NetError's words (REQUIREd to have failed).
+[[nodiscard]] DialVerdict verdictOf(core::net::SocketResult const& result)
+{
+    REQUIRE_FALSE(result.has_value());
+    return dialVerdictOf(result.error().toString());
+}
 
 /// The code @p result failed with (REQUIREd to have failed).
 [[nodiscard]] NetErrorCode codeOf(core::net::SocketResult const& result)
@@ -139,21 +146,21 @@ struct ConnectorWorld
 TEST_CASE("PolicedConnector.dialsLiteral")
 {
     auto world = ConnectorWorld { { v4(127, 0, 0, 1, 0) }, policyOf({ "127.0.0.0/8:*" }) };
-    CHECK(codeOf(world.dial("localhost", 8080)) == NetErrorCode::ConnRefused);
+    auto const dialled = world.dial("localhost", 8080);
+    CHECK(codeOf(dialled) == NetErrorCode::ConnRefused);
     CHECK(world.names.hosts == std::vector<std::string> { "localhost" });
     REQUIRE(world.inner.dialled.size() == 1);
     CHECK(world.inner.dialled.front() == std::pair<std::string, uint16_t> { "127.0.0.1", 8080 });
-    CHECK(world.refusals.take("localhost", 8080) == DialVerdict::NotRefused);
+    CHECK(verdictOf(dialled) == DialVerdict::NotRefused);
 }
 
 TEST_CASE("PolicedConnector.deniedDestinationDialsNothing")
 {
     auto world = ConnectorWorld { { v4(10, 0, 0, 1, 0) }, policyOf({ "127.0.0.0/8:*" }) };
-    CHECK(codeOf(world.dial("a.test", 80)) == NetErrorCode::PermissionDenied);
+    auto const denied = world.dial("a.test", 80);
+    CHECK(codeOf(denied) == NetErrorCode::PermissionDenied);
     CHECK(world.inner.dialled.empty());
-    CHECK(world.refusals.take("a.test", 80) == DialVerdict::DestinationDenied);
-    // Taken once.
-    CHECK(world.refusals.take("a.test", 80) == DialVerdict::NotRefused);
+    CHECK(verdictOf(denied) == DialVerdict::DestinationDenied);
     // The port is the rule's too.
     auto ports = ConnectorWorld { { v4(127, 0, 0, 1, 0) }, policyOf({ "127.0.0.1:80" }) };
     CHECK(codeOf(ports.dial("localhost", 81)) == NetErrorCode::PermissionDenied);
@@ -172,8 +179,7 @@ TEST_CASE("PolicedConnector.deniedCandidatesSkipped")
 TEST_CASE("PolicedConnector.literalIsNoLookup")
 {
     auto world = ConnectorWorld { { v4(127, 0, 0, 1, 0) }, policyOf({ "127.0.0.0/8:*", "[::1]:*" }) };
-    CHECK(codeOf(world.dial("10.0.0.1", 80)) == NetErrorCode::PermissionDenied);
-    CHECK(world.refusals.take("10.0.0.1", 80) == DialVerdict::DestinationDenied);
+    CHECK(verdictOf(world.dial("10.0.0.1", 80)) == DialVerdict::DestinationDenied);
     std::ignore = world.dial("::1", 80);
     std::ignore = world.dial("127.0.0.9", 80);
     CHECK(world.names.hosts.empty());
@@ -191,19 +197,60 @@ TEST_CASE("PolicedConnector.deniedLookupIsDnsError")
 {
     auto world = ConnectorWorld { { v4(127, 0, 0, 1, 0) }, policyOf({ "*:*" }, { "allowed.test" }) };
     // core::http reports AddressError as DNS-error: a denied name looks like one that did not resolve.
-    CHECK(codeOf(world.dial("denied.test", 80)) == NetErrorCode::AddressError);
+    auto const looked = world.dial("denied.test", 80);
+    CHECK(codeOf(looked) == NetErrorCode::AddressError);
     CHECK(world.names.hosts.empty());
     CHECK(world.inner.dialled.empty());
-    CHECK(world.refusals.take("denied.test", 80) == DialVerdict::NotRefused);
+    CHECK(verdictOf(looked) == DialVerdict::NotRefused);
 }
 
-TEST_CASE("PolicedConnector.refusalsBounded")
+TEST_CASE("PolicedConnector.verdictIsTheDialsOwn")
 {
-    auto refusals = DialRefusals { 2 };
-    refusals.record("a", 1);
-    refusals.record("b", 2);
-    refusals.record("c", 3);
-    CHECK(refusals.take("a", 1) == DialVerdict::NotRefused);
-    CHECK(refusals.take("b", 2) == DialVerdict::DestinationDenied);
-    CHECK(refusals.take("c", 3) == DialVerdict::DestinationDenied);
+    // The verdict travels with each dial's failure, never through a record one WasiHost's stores share: a
+    // denied dial leaves nothing behind for another dial of the same host and port to take.
+    auto world = ConnectorWorld { { v4(127, 0, 0, 1, 0) }, policyOf({ "127.0.0.1:80" }) };
+    CHECK(verdictOf(world.dial("localhost", 81)) == DialVerdict::DestinationDenied);
+    CHECK(verdictOf(world.dial("localhost", 80)) == DialVerdict::NotRefused);
+    CHECK(verdictOf(world.dial("localhost", 81)) == DialVerdict::DestinationDenied);
+    CHECK(dialVerdictOf("internal-error: connection refused") == DialVerdict::NotRefused);
+}
+
+TEST_CASE("PolicedConnector.nonUnicastNeverDialled")
+{
+    // An unspecified, multicast or broadcast address is no destination, whatever a rule admits (as a socket's
+    // connect refuses it): a literal and a name's answer alike.
+    auto const all = policyOf({ "0.0.0.0/0:*", "[::]/0:*" });
+    for (auto const* const literal: { "0.0.0.0", "224.0.0.1", "255.255.255.255", "::", "ff02::1" })
+    {
+        INFO(literal);
+        auto world = ConnectorWorld { {}, all };
+        auto const denied = world.dial(literal, 80);
+        CHECK(codeOf(denied) == NetErrorCode::PermissionDenied);
+        CHECK(world.inner.dialled.empty());
+        CHECK(verdictOf(denied) == DialVerdict::DestinationDenied);
+    }
+    // 0.0.0.0 dials the local host on most systems: a rule that covers it by its prefix does not admit it.
+    auto zero = ConnectorWorld { {}, policyOf({ "0.0.0.0/5:*" }) };
+    CHECK(codeOf(zero.dial("0.0.0.0", 80)) == NetErrorCode::PermissionDenied);
+    CHECK(zero.inner.dialled.empty());
+    // A name that resolves to 0.0.0.0 is denied; its unicast addresses are dialled.
+    auto answered = ConnectorWorld { { v4(0, 0, 0, 0, 0), v4(10, 0, 0, 1, 0) }, all };
+    std::ignore = answered.dial("zero.test", 80);
+    CHECK(answered.inner.dialled == std::vector<std::pair<std::string, uint16_t>> { { "10.0.0.1", 80 } });
+    auto only = ConnectorWorld { { v4(0, 0, 0, 0, 0) }, all };
+    CHECK(codeOf(only.dial("zero.test", 80)) == NetErrorCode::PermissionDenied);
+    CHECK(only.inner.dialled.empty());
+}
+
+TEST_CASE("PolicedConnector.linkLocalKeepsZone")
+{
+    // A link-local answer is dialled with its zone: without it the dial has no interface to go out on.
+    auto const linkLocal =
+        IpSocketAddress { .address = core::net::Ipv6Address { .segments = { 0xfe80, 0, 0, 0, 0, 0, 0, 1 } },
+                          .port = 0,
+                          .scopeId = 3 };
+    auto world = ConnectorWorld { { linkLocal }, policyOf({ "[fe80::]/10:*" }) };
+    std::ignore = world.dial("printer.test", 631);
+    REQUIRE(world.inner.dialled.size() == 1);
+    CHECK(world.inner.dialled.front().first == "fe80::1%3");
 }

@@ -127,6 +127,17 @@ class NetworkPolicy
 /// @return Whether it is one.
 [[nodiscard]] bool isIpv4Mapped(core::net::IpSocketAddress const& address) noexcept;
 
+/// Whether @p address is all zeros (`0.0.0.0`, `::`), an IPv4-mapped one as its IPv4 address: no host's.
+/// @param address The address.
+/// @return Whether it is.
+[[nodiscard]] bool isUnspecifiedAddress(core::net::IpSocketAddress const& address) noexcept;
+
+/// Whether @p address is a multicast one or the IPv4 limited broadcast, an IPv4-mapped one as its IPv4
+/// address: no single host's.
+/// @param address The address.
+/// @return Whether it is.
+[[nodiscard]] bool isNotUnicastAddress(core::net::IpSocketAddress const& address) noexcept;
+
 /// Parses an IP address literal: dotted-decimal IPv4 (four decimal octets), or IPv6 in RFC 4291 text (`::`
 /// once, an IPv4 tail), without brackets and without a zone.
 /// @param text The literal.

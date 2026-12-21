@@ -72,7 +72,6 @@ makeClientTls(TlsSettings settings, TlsServices services);
 struct ClientServices
 {
     core::net::IConnector& connector; ///< The policed connector (policy::makePolicedConnector()).
-    policy::DialRefusals& refusals;   ///< Where the policed connector records a denied destination.
     core::net::ITlsContext* tls =
         nullptr; ///< The client TLS context; null: `https` is `configuration-error`.
     core::http::HttpClientOptions options {}; ///< The pool and the default deadlines.
@@ -84,7 +83,7 @@ class HostClient final: public generated::http::client::IHost
   public:
     /// @param host The WasiHost whose loop, limits and resource types it uses (outlives it).
     /// @param environment The message handles' environment.
-    /// @param services The connector, the refusals and the TLS context (each outlives it).
+    /// @param services The connector and the TLS context (each outlives it).
     HostClient(WasiHost const& host, MessageEnvironment environment, ClientServices services);
 
     /// Sends the guest's request (D7): its body streamed as the guest writes it, the response returned once
@@ -99,7 +98,6 @@ class HostClient final: public generated::http::client::IHost
   private:
     WasiHost const* _host;
     MessageEnvironment _environment;
-    policy::DialRefusals* _refusals;
     core::http::HttpTimeouts _timeouts;
     core::http::HttpClient _client;
 };

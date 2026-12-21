@@ -241,11 +241,13 @@ std::optional<uint64_t> declaredLength(FieldsData const& headers)
         if (!isContentLength(entry.name))
             continue;
         auto value = uint64_t { 0 };
-        auto const text = std::string { entry.value.begin(), entry.value.end() };
+        // The value as a head carries it: its optional whitespace (RFC 9110 section 5.5) trimmed, as the
+        // field is sent, never the reason to drop the length.
+        auto const text = wireValueOf(entry.value);
         auto const* const first = text.data();
         auto const* const last = first + text.size();
         auto const [end, error] = std::from_chars(first, last, value);
-        if (entry.value.empty() || error != std::errc {} || end != last || (length && *length != value))
+        if (text.empty() || error != std::errc {} || end != last || (length && *length != value))
             return std::nullopt;
         length = value;
     }

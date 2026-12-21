@@ -99,7 +99,6 @@ class ComponentNetwork
   private:
     core::net::InlineAddressResolver _literals {};
     std::unique_ptr<core::net::IConnector> _system;
-    wasi::policy::DialRefusals _refusals {};
     std::unique_ptr<core::net::IConnector> _policed;
     std::shared_ptr<core::net::ITlsContext> _tls;
 };
