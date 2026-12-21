@@ -4,15 +4,16 @@
 wasi-testsuite run or covered by a substitute test that passed, on every OS given.
 
     wasi-coverage.py --bound src/isoline/wasi/generated/BoundFunctions.cpp --substitutes tests/wasi/Substitutes.hpp
-                     --logs <os>=<call-log file or directory>... --junit <os>=<Catch2 JUnit report>...
-                     [--scope p14a|all] [--output docs/wasi-coverage.md]
+                     --logs <os>=<call-log file or directory>... --junit <os>=<Catch2 JUnit report or directory>...
+                     [--scope all|p14a] [--output docs/wasi-coverage.md]
 
 The obligations are BoundFunctions' rows, one per (path, direction); Coverage.witEqualsBound holds them equal to the
-vendored WIT. They are two tables, never one count: WASI 0.3.2's functions in scope (p14a: wasi:cli, wasi:clocks,
-wasi:filesystem, wasi:random; all: every package), and the functions of the WASI 0.2.9 interfaces D13's exception
+vendored WIT. They are two tables, never one count: WASI 0.3.2's functions in scope (all, the default since P14b
+Task 18: every package; p14a: wasi:cli, wasi:clocks, wasi:filesystem, wasi:random), and the functions of the WASI 0.2.9 interfaces D13's exception
 serves (paths `…@0.2.9#…`, and wasi:io, which has one version, bare). A call log holds one `<path> import|export` line
 per function a run reached (`--wasi-call-log`); a directory's *.log files are one OS's run. A substitute counts on an
-OS only when that OS's JUnit report shows its test passed (skipped is missing).
+OS only when that OS's JUnit report shows its test passed (skipped is missing); a directory's *.xml files are one OS's
+reports, one per test binary (isoline_wasi_test and isoline_wasi_http_test).
 
 It writes the table (obligation by OS: `suite`, `substitute <test>`, or `—`) and exits 1 on a `—`, on a substitute
 whose path is not bound, and on a stale substitute (one the suite reached on every OS); 0 otherwise, and 77 when a
@@ -31,7 +32,8 @@ P14A_PACKAGES = ("wasi:cli/", "wasi:clocks/", "wasi:filesystem/", "wasi:random/"
 BOUND_ROW = re.compile(r'BoundFunction \{ "([^"]+)", BindingDirection::(Import|Export)')
 SUBSTITUTE_ROW = re.compile(
     r'\{\s*\.function =\s*"([^"]+)",\s*\.direction =\s*BindingDirection::(Import|Export),\s*'
-    r'\.testName =\s*"([^"]+)",\s*\.services =\s*Services::(\w+),\s*\.reason =\s*"([^"]*)"\s*\}')
+    r'\.testName =\s*"([^"]+)",\s*(?:\.binary =\s*TestBinary::\w+,\s*)?\.services =\s*Services::(\w+),\s*'
+    r'\.reason =\s*"([^"]*)"\s*\}')
 
 
 def is_layer(path):
@@ -66,12 +68,15 @@ def reached_of(location):
     return reached
 
 
-def passed_of(report):
-    """The names of the tests a Catch2 JUnit report shows passed."""
+def passed_of(location):
+    """The names of the tests one OS's Catch2 JUnit report(s) show passed."""
+    location = Path(location)
+    reports = sorted(location.glob("*.xml")) if location.is_dir() else [location]
     passed = set()
-    for case in ElementTree.parse(report).getroot().iter("testcase"):
-        if not any(child.tag in ("failure", "error", "skipped") for child in case):
-            passed.add(case.get("name"))
+    for report in reports:
+        for case in ElementTree.parse(report).getroot().iter("testcase"):
+            if not any(child.tag in ("failure", "error", "skipped") for child in case):
+                passed.add(case.get("name"))
     return passed
 
 
@@ -91,7 +96,7 @@ def main():
     parser.add_argument("--substitutes", required=True)
     parser.add_argument("--logs", nargs="+", required=True)
     parser.add_argument("--junit", nargs="+", required=True)
-    parser.add_argument("--scope", choices=("p14a", "all"), default="p14a")
+    parser.add_argument("--scope", choices=("all", "p14a"), default="all")
     parser.add_argument("--output")
     options = parser.parse_args()
 

@@ -107,6 +107,8 @@ TEST_CASE("Tcp.bindConnectListenAccept")
     bindLoopback(world, listening);
     REQUIRE(world.await("listen", { 0 }) == 0);
     CHECK(listening.state() == TcpState::Listening);
+    auto call = world.call();
+    CHECK(*listening.getIsListening(call));
     auto const port = localPortOf(world, listening);
     CHECK(port != 0);
     CHECK(world.await("local-port", { 0 }) == port);
@@ -114,7 +116,7 @@ TEST_CASE("Tcp.bindConnectListenAccept")
     auto client = world.tcp();
     REQUIRE(world.connect(*client, witV4(127, 0, 0, 1, port)).has_value());
     CHECK(client->state() == TcpState::Connected);
-    auto call = world.call();
+    CHECK_FALSE(*client->getIsListening(call));
     auto const remote = client->getRemoteAddress(call);
     REQUIRE(remote.has_value());
     REQUIRE(remote->has_value());

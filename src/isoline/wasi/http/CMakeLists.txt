@@ -50,7 +50,10 @@ if(ISOLINE_TESTING)
     if(NOT ISOLINE_WITH_TLS)
         list(FILTER isolineWasiHttpTestSources EXCLUDE REGEX "/Tls_test\\.cpp$")
     endif()
-    add_executable(isoline_wasi_http_test ${isolineWasiHttpTestSources})
+    # The mechanical 100 % check's static half for wasi:sockets and wasi:http (P14b Task 18) reads the dummy worlds
+    # from the source tree.
+    add_executable(isoline_wasi_http_test ${isolineWasiHttpTestSources}
+                                          "${PROJECT_SOURCE_DIR}/tests/wasi/CoverageHttp_test.cpp")
     target_link_libraries(isoline_wasi_http_test PRIVATE isoline::wasi_http isoline::component_text isoline::text
                                                          isoline_file_testing core::net core::testing
                                                          Catch2::Catch2WithMain)
@@ -61,7 +64,8 @@ if(ISOLINE_TESTING)
     if(NOT isolineWasiTestsuiteDir)
         set(isolineWasiTestsuiteDir "${CMAKE_BINARY_DIR}/wasi-testsuite")
     endif()
-    target_compile_definitions(isoline_wasi_http_test PRIVATE ISOLINE_WASI_TESTSUITE_DIR="${isolineWasiTestsuiteDir}")
+    target_compile_definitions(isoline_wasi_http_test PRIVATE ISOLINE_WASI_TESTSUITE_DIR="${isolineWasiTestsuiteDir}"
+                                                              ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
     isoline_apply_target_policy(isoline_wasi_http_test TEST)
     add_test(NAME isoline_wasi_http_test COMMAND isoline_wasi_http_test)
     if(ISOLINE_WITH_TLS)

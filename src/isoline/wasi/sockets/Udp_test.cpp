@@ -199,6 +199,15 @@ TEST_CASE("Udp.queueCap")
     CHECK(std::get<1>(socket->queued()) == 0);
 }
 
+TEST_CASE("Udp.addressFamilyIsTheCreatedOne")
+{
+    // A substitute of the 100 % check (tests/wasi/Substitutes.hpp): no pinned guest asks.
+    auto udp = UdpWorld {};
+    auto call = udp.world.call();
+    CHECK(*udp.udp()->getAddressFamily(call) == types::IpAddressFamily::Ipv4);
+    CHECK(*udp.udp(AddressFamily::Ipv6)->getAddressFamily(call) == types::IpAddressFamily::Ipv6);
+}
+
 TEST_CASE("Udp.unconnectedSendNone")
 {
     auto udp = UdpWorld {};

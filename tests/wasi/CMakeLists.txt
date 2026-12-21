@@ -73,20 +73,25 @@ if(NOT CMAKE_CROSSCOMPILING AND TARGET isoline)
     set_tests_properties(wasi-suite-skips-are-zero PROPERTIES LABELS "wasi-suite" TIMEOUT 60 SKIP_RETURN_CODE 77
                          FIXTURES_REQUIRED wasi-suite-reports)
 
-    # The mechanical 100 % check (P14a D11, Task 19) on this OS: every bound function in scope reached by the groups'
-    # runs (their call logs) or covered by a substitute (tests/wasi/Substitutes.hpp) that passed in isoline_wasi_test's
-    # JUnit report. It writes the table to the build tree; docs/wasi-coverage.md is CI's merge of every OS's.
-    if(TARGET isoline_wasi_test)
+    # The mechanical 100 % check (P14a D11, Task 19; every package since P14b Task 18) on this OS: every bound function
+    # reached by the groups' runs (their call logs) or covered by a substitute (tests/wasi/Substitutes.hpp) that passed
+    # in the JUnit reports of isoline_wasi_test and isoline_wasi_http_test, one directory of them per OS. It writes the
+    # table to the build tree; docs/wasi-coverage.md is CI's merge of every OS's.
+    if(TARGET isoline_wasi_test AND TARGET isoline_wasi_http_test)
         string(TOLOWER "${CMAKE_SYSTEM_NAME}" isolineWasiCoverageSystem)
-        set(isolineWasiCoverageJunit "${isolineWasiSuiteWork}/junit-${isolineWasiCoverageSystem}.xml")
+        set(isolineWasiCoverageJunit "${isolineWasiSuiteWork}/junit-${isolineWasiCoverageSystem}")
         # Catch2 writes no report into a directory that does not exist, and the groups make it only when the
-        # suite is fetched: without the suite (CI's coverage and sanitizer lanes) the report needs it all the same.
-        add_test(NAME wasi-coverage-work COMMAND "${CMAKE_COMMAND}" -E make_directory "${isolineWasiSuiteWork}")
+        # suite is fetched: without the suite (CI's coverage and sanitizer lanes) the reports need it all the same.
+        add_test(NAME wasi-coverage-work COMMAND "${CMAKE_COMMAND}" -E make_directory "${isolineWasiCoverageJunit}")
         set_tests_properties(wasi-coverage-work PROPERTIES LABELS "wasi-suite" FIXTURES_SETUP wasi-coverage-work)
-        add_test(NAME wasi-coverage-junit
-                 COMMAND isoline_wasi_test --reporter "junit::out=${isolineWasiCoverageJunit}")
-        set_tests_properties(wasi-coverage-junit PROPERTIES LABELS "wasi-suite" TIMEOUT 300
-                             FIXTURES_SETUP wasi-coverage-junit FIXTURES_REQUIRED wasi-coverage-work)
+        foreach(isolineWasiCoverageBinary IN ITEMS isoline_wasi_test isoline_wasi_http_test)
+            add_test(NAME wasi-coverage-junit-${isolineWasiCoverageBinary}
+                     COMMAND ${isolineWasiCoverageBinary}
+                             --reporter "junit::out=${isolineWasiCoverageJunit}/${isolineWasiCoverageBinary}.xml")
+            set_tests_properties(wasi-coverage-junit-${isolineWasiCoverageBinary} PROPERTIES
+                                 LABELS "wasi-suite" TIMEOUT 300
+                                 FIXTURES_SETUP wasi-coverage-junit FIXTURES_REQUIRED wasi-coverage-work)
+        endforeach()
         add_test(NAME wasi-coverage
                  COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/wasi-coverage.py"
                          --bound "${PROJECT_SOURCE_DIR}/src/isoline/wasi/generated/BoundFunctions.cpp"

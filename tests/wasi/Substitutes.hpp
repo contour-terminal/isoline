@@ -25,14 +25,24 @@ enum class Services : uint8_t
     Native,   ///< The host's own file system, standard streams or terminals.
 };
 
+/// The test binary a substitute's test is in: each checks its own rows' names
+/// (Coverage.substitutesNameRealTests, CoverageHttp.substitutesNameRealTests), and CTest wasi-coverage reads
+/// both binaries' JUnit reports.
+enum class TestBinary : uint8_t
+{
+    Wasi,     ///< isoline_wasi_test.
+    WasiHttp, ///< isoline_wasi_http_test: wasi:http's host, which isoline_wasi_test does not link.
+};
+
 /// One obligation the suite does not reach, and the test that covers it.
 struct SubstituteRow
 {
     std::string_view function;                         ///< The bound path, as BoundFunctions spells it.
     component::api::typed::BindingDirection direction; ///< Import or export.
-    std::string_view testName; ///< The Catch2 test of isoline_wasi_test that covers it.
-    Services services;         ///< What the test runs over.
-    std::string_view reason;   ///< Why the suite does not reach it.
+    std::string_view testName;                         ///< The Catch2 test that covers it.
+    TestBinary binary = TestBinary::Wasi;              ///< The binary the test is in.
+    Services services = Services::InMemory;            ///< What the test runs over.
+    std::string_view reason;                           ///< Why the suite does not reach it.
 };
 
 using component::api::typed::BindingDirection;
@@ -49,6 +59,32 @@ inline constexpr auto Substitutes = std::to_array<SubstituteRow>({
       .testName = "Escape.readlinkAnswersInsideTheGrant",
       .services = Services::Native,
       .reason = "no pinned guest reads a link" },
+    { .function = "wasi:sockets/ip-name-lookup#resolve-addresses",
+      .direction = BindingDirection::Import,
+      .testName = "NameLookup.localhostLoopback",
+      .services = Services::Native,
+      .reason = "no pinned guest resolves a name: the sockets guests connect to literal addresses" },
+    { .function = "wasi:sockets/types#tcp-socket.get-is-listening",
+      .direction = BindingDirection::Import,
+      .testName = "Tcp.bindConnectListenAccept",
+      .services = Services::Native,
+      .reason = "no pinned guest asks whether a socket listens" },
+    { .function = "wasi:sockets/types#tcp-socket.get-remote-address",
+      .direction = BindingDirection::Import,
+      .testName = "Tcp.bindConnectListenAccept",
+      .services = Services::Native,
+      .reason = "no pinned guest asks a TCP socket for its peer" },
+    { .function = "wasi:sockets/types#udp-socket.get-address-family",
+      .direction = BindingDirection::Import,
+      .testName = "Udp.addressFamilyIsTheCreatedOne",
+      .services = Services::Native,
+      .reason = "no pinned guest asks a UDP socket for its family" },
+    { .function = "wasi:http/handler#handle",
+      .direction = BindingDirection::Import,
+      .testName = "Middleware.forwardsThroughClient",
+      .binary = TestBinary::WasiHttp,
+      .services = Services::Native,
+      .reason = "only a wasi:http/middleware imports a handler, and the pinned guests are services" },
     { .function = "wasi:cli/exit@0.2.9#exit",
       .direction = BindingDirection::Import,
       .testName = "Wasi029.exitIsTheContexts",
@@ -74,21 +110,6 @@ inline constexpr auto Substitutes = std::to_array<SubstituteRow>({
       .testName = "Wasi029.writerDrainsBetweenCalls",
       .services = Services::InMemory,
       .reason = "the 0.2.9 layer: no pinned guest asks a pollable" },
-    { .function = "wasi:io/streams#output-stream.check-write",
-      .direction = BindingDirection::Import,
-      .testName = "Wasi029Layer.stdoutWritesReachTheFile",
-      .services = Services::Native,
-      .reason = "the 0.2.9 layer: Rust's std reaches it only to report a panic" },
-    { .function = "wasi:io/streams#output-stream.write",
-      .direction = BindingDirection::Import,
-      .testName = "Wasi029Layer.stdoutWritesReachTheFile",
-      .services = Services::Native,
-      .reason = "the 0.2.9 layer: Rust's std reaches it only to report a panic" },
-    { .function = "wasi:io/streams#output-stream.blocking-flush",
-      .direction = BindingDirection::Import,
-      .testName = "Wasi029Layer.stdoutWritesReachTheFile",
-      .services = Services::Native,
-      .reason = "the 0.2.9 layer: Rust's std reaches it only to report a panic" },
     { .function = "wasi:cli/environment@0.2.9#get-environment",
       .direction = BindingDirection::Import,
       .testName = "Wasi029Layer.environmentIsTheContexts",
@@ -194,11 +215,6 @@ inline constexpr auto Substitutes = std::to_array<SubstituteRow>({
       .testName = "Wasi029Layer.stdinReadsSkipsAndSplices",
       .services = Services::Native,
       .reason = "the 0.2.9 layer: Rust's std reads stdin through wasi:cli/stdin@0.3.2" },
-    { .function = "wasi:cli/stdout@0.2.9#get-stdout",
-      .direction = BindingDirection::Import,
-      .testName = "Wasi029Layer.stdoutWritesReachTheFile",
-      .services = Services::Native,
-      .reason = "the 0.2.9 layer: Rust's std prints through wasi:cli/stdout@0.3.2" },
     { .function = "wasi:cli/terminal-stdin@0.2.9#get-terminal-stdin",
       .direction = BindingDirection::Import,
       .testName = "Wasi029Layer.terminalsOfFilesAreAbsent",
@@ -224,12 +240,14 @@ struct ServiceRequirementRow
 };
 
 /// Every prefix that needs native services. wasi:io/streams is the 0.2.9 layer's standard streams and nothing
-/// else.
+/// else; wasi:sockets and wasi:http reach the host's network (loopback in their tests).
 inline constexpr auto ServiceRequirementRows = std::to_array<ServiceRequirementRow>({
     { .interfacePrefix = "wasi:filesystem/", .required = Services::Native },
     { .interfacePrefix = "wasi:cli/std", .required = Services::Native },
     { .interfacePrefix = "wasi:cli/terminal-", .required = Services::Native },
     { .interfacePrefix = "wasi:io/streams", .required = Services::Native },
+    { .interfacePrefix = "wasi:sockets/", .required = Services::Native },
+    { .interfacePrefix = "wasi:http/", .required = Services::Native },
 });
 
 } // namespace isoline::wasi::conformance
