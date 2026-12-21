@@ -120,6 +120,297 @@ namespace
                | std::views::transform([](uint32_t index) { return BlockId { index }; });
     }
 
+    /// No entry: a value that is not traced, or a use that is no safepoint's edge argument.
+    constexpr auto NoSite = std::numeric_limits<uint32_t>::max();
+
+    /// Whether every value translation recorded as traced (Function::tracedValues()) is a root of every
+    /// safepoint it is live past: used after it in its block, live out of the block, or passed along one of
+    /// its exception edges. Only the roots a safepoint lists are spilled to their cells and reloaded, so a
+    /// traced value live past one unlisted would keep a reference a collection moved, or an exnref the store
+    /// swept (ReferenceNotRooted). The roots are no uses: a safepoint lists dead roots too
+    /// (RootPolicy::AbstractStack). Liveness is worked out per traced value, by a backward walk from its uses
+    /// to its definition, so a function without traced values costs nothing and one without safepoints one
+    /// walk of its instructions.
+    class TracedRoots
+    {
+      public:
+        /// The check of @p function, whose values' @p definitions the structure phase recorded, counting its
+        /// work on @p poll.
+        TracedRoots(Function const& function,
+                    std::span<Definition const> definitions,
+                    InterruptionPoll& poll):
+            _function { function },
+            _definitions { definitions },
+            _poll { poll },
+            _sites { &function.memory() },
+            _siteBegins(function.blockCount() + 1, 0, &function.memory()),
+            _siteOf(function.instructionCount(), NoSite, &function.memory()),
+            _rootPool { &function.memory() },
+            _tracedIndex(function.valueCount(), NoSite, &function.memory()),
+            _useBegins(function.tracedValues().size() + 1, 0, &function.memory()),
+            _uses { &function.memory() },
+            _liveIn(function.blockCount(), 0, &function.memory()),
+            _liveOut(function.blockCount(), 0, &function.memory()),
+            _used(function.blockCount(), 0, &function.memory()),
+            _lastUse(function.blockCount(), 0, &function.memory()),
+            _checked(function.blockCount(), 0, &function.memory()),
+            _worklist { &function.memory() },
+            _touched { &function.memory() }
+        {
+        }
+
+        /// The check: nothing where every traced value is rooted, or where the poll stopped it; the first
+        /// safepoint found to leave one unrooted otherwise.
+        [[nodiscard]] std::expected<void, VerifierError> check()
+        {
+            auto const traced = _function.tracedValues();
+            if (traced.empty() || !readSites() || _sites.empty() || !readUses())
+                return {};
+            auto const graph = controlFlowGraphOf(_function, _function.memory());
+            for (auto const [listed, value]: core::views::enumerate(traced))
+            {
+                auto const at = static_cast<uint32_t>(listed);
+                if (_tracedIndex[std::to_underlying(value)] != at)
+                    continue; // undefined, or listed again later
+                if (auto checked = checkValue(value, at, graph); !checked)
+                    return checked;
+                if (_poll.control() == WalkControl::Stop)
+                    return {};
+            }
+            return {};
+        }
+
+      private:
+        /// One use of a traced value: where, and whether it is an exception edge's argument of a safepoint,
+        /// which the landing pad reads after whatever the safepoint collected.
+        struct Use
+        {
+            uint32_t block = 0;    ///< The using instruction's block.
+            uint32_t position = 0; ///< Its position there, as a Definition's.
+            /// The safepoint whose edge passes the value, by its index among the sites; NoSite for another
+            /// use.
+            uint32_t safepoint = NoSite;
+        };
+
+        /// One safepoint: where it is, and its roots, sorted, in the shared pool.
+        struct Site
+        {
+            uint32_t block = 0;       ///< Its block.
+            uint32_t position = 0;    ///< Its position there, as a Definition's.
+            uint32_t instruction = 0; ///< Its instruction.
+            uint32_t rootsBegin = 0;  ///< Its first root in the pool.
+            uint32_t rootsCount = 0;  ///< Its roots.
+        };
+
+        /// Reads the safepoints, block by block in order, each with its roots sorted.
+        /// @return Whether it read them all; false where the poll stopped it.
+        [[nodiscard]] bool readSites()
+        {
+            for (auto const block: blocksOf(_function))
+            {
+                for (auto const [listed, index]: core::views::enumerate(_function.block(block).instructions))
+                {
+                    if (_poll.take(1) == WalkControl::Stop)
+                        return false;
+                    auto const& instruction = _function.instruction(index);
+                    auto const safepoint = instruction.operation == Operation::Removed
+                                               ? std::nullopt
+                                               : _function.safepointOf(instruction);
+                    if (!safepoint)
+                        continue;
+                    auto const roots = _function.operands(safepoint->roots);
+                    auto const begin = static_cast<uint32_t>(_rootPool.size());
+                    _rootPool.insert(_rootPool.end(), roots.begin(), roots.end());
+                    std::ranges::sort(std::span { _rootPool }.subspan(begin));
+                    _siteOf[index] = static_cast<uint32_t>(_sites.size());
+                    _sites.push_back(Site { .block = std::to_underlying(block),
+                                            .position = static_cast<uint32_t>(listed + 1),
+                                            .instruction = index,
+                                            .rootsBegin = begin,
+                                            .rootsCount = static_cast<uint32_t>(roots.size()) });
+                }
+                _siteBegins[std::to_underlying(block) + 1] = static_cast<uint32_t>(_sites.size());
+            }
+            return true;
+        }
+
+        /// Calls @p visit with every use of a value: each operand of each instruction but a safepoint's
+        /// roots.
+        template <typename Visit>
+        void forEachUse(Visit const& visit)
+        {
+            for (auto const block: blocksOf(_function))
+                for (auto const [listed, index]: core::views::enumerate(_function.block(block).instructions))
+                {
+                    if (_poll.take(1) == WalkControl::Stop)
+                        return;
+                    auto const& instruction = _function.instruction(index);
+                    if (instruction.operation == Operation::Removed)
+                        continue;
+                    auto const use = Use { .block = std::to_underlying(block),
+                                           .position = static_cast<uint32_t>(listed + 1) };
+                    auto const operands = _function.operands(instruction.operands);
+                    auto const safepoint = _siteOf[index];
+                    if (safepoint == NoSite)
+                    {
+                        for (auto const operand: operands)
+                            visit(operand, use);
+                        continue;
+                    }
+                    // A safepoint's own operands, then its roots, then its edges' arguments.
+                    auto const own =
+                        _function.safepointOf(instruction)->roots.begin - instruction.operands.begin;
+                    for (auto const operand: operands.first(own))
+                        visit(operand, use);
+                    auto const edge =
+                        Use { .block = use.block, .position = use.position, .safepoint = safepoint };
+                    for (auto const operand: operands.subspan(own + _sites[safepoint].rootsCount))
+                        visit(operand, edge);
+                }
+        }
+
+        /// Numbers the traced values that have a definition, and lays out their uses value by value.
+        /// @return Whether it read them all; false where the poll stopped it.
+        [[nodiscard]] bool readUses()
+        {
+            for (auto const [listed, value]: core::views::enumerate(_function.tracedValues()))
+                if (_definitions[std::to_underlying(value)].isDefined())
+                    _tracedIndex[std::to_underlying(value)] = static_cast<uint32_t>(listed);
+            forEachUse([this](ValueId value, Use const&) {
+                if (auto const at = _tracedIndex[std::to_underlying(value)]; at != NoSite)
+                    ++_useBegins[at + 1];
+            });
+            for (auto const at: std::views::iota(std::size_t { 1 }, _useBegins.size()))
+                _useBegins[at] += _useBegins[at - 1];
+            _uses.assign(_useBegins.back(), Use {});
+            auto filled =
+                std::pmr::vector<uint32_t>(_useBegins.begin(), _useBegins.end() - 1, &_function.memory());
+            forEachUse([&](ValueId value, Use const& use) {
+                if (auto const at = _tracedIndex[std::to_underlying(value)]; at != NoSite)
+                    _uses[filled[at]++] = use;
+            });
+            return _poll.control() == WalkControl::Continue;
+        }
+
+        /// Whether @p site leaves @p value out of its roots.
+        [[nodiscard]] bool isUnrooted(Site const& site, ValueId value) const
+        {
+            return !std::ranges::binary_search(
+                std::span { _rootPool }.subspan(site.rootsBegin, site.rootsCount), value);
+        }
+
+        /// The refusal of @p site.
+        [[nodiscard]] static std::unexpected<VerifierError> unrooted(Site const& site) noexcept
+        {
+            return std::unexpected { VerifierError { .code = VerifierErrorCode::ReferenceNotRooted,
+                                                     .block = BlockId { site.block },
+                                                     .instruction = site.instruction } };
+        }
+
+        /// Marks @p from live in, and every block on a path from its predecessors back to @p definition's
+        /// block live out, and those before it live in, stamped @p stamp.
+        void walkBack(uint32_t from, uint32_t definition, uint32_t stamp, ControlFlowGraph const& graph)
+        {
+            _liveIn[from] = stamp;
+            _worklist.assign(1, from);
+            while (!_worklist.empty() && _poll.take(1) == WalkControl::Continue)
+            {
+                auto const block = _worklist.back();
+                _worklist.pop_back();
+                _touched.push_back(block);
+                for (auto const predecessor: graph.predecessors(BlockId { block }))
+                {
+                    auto const into = std::to_underlying(predecessor);
+                    _liveOut[into] = stamp;
+                    _touched.push_back(into);
+                    if (into == definition || _liveIn[into] == stamp)
+                        continue;
+                    _liveIn[into] = stamp;
+                    _worklist.push_back(into);
+                }
+            }
+        }
+
+        /// The safepoints of @p block that @p value, defined at @p start there (0 where it is live in) and
+        /// stamped @p stamp, is live past: after its definition and before its last use, or the block's end
+        /// where it is live out.
+        [[nodiscard]] std::expected<void, VerifierError> checkBlock(ValueId value,
+                                                                    uint32_t block,
+                                                                    uint32_t start,
+                                                                    uint32_t stamp)
+        {
+            auto end = start;
+            if (_liveOut[block] == stamp)
+                end = std::numeric_limits<uint32_t>::max();
+            else if (_used[block] == stamp)
+                end = _lastUse[block];
+            auto const sites =
+                std::span { _sites }.subspan(_siteBegins[block], _siteBegins[block + 1] - _siteBegins[block]);
+            for (auto const& site: sites)
+                if (start < site.position && site.position < end && isUnrooted(site, value))
+                    return unrooted(site);
+            return {};
+        }
+
+        /// Whether @p value, the traced value numbered @p at, is a root of every safepoint it is live past.
+        [[nodiscard]] std::expected<void, VerifierError> checkValue(ValueId value,
+                                                                    uint32_t at,
+                                                                    ControlFlowGraph const& graph)
+        {
+            auto const stamp = at + 1;
+            auto const& definition = _definitions[std::to_underlying(value)];
+            _touched.assign(1, definition.block);
+            for (auto const& use:
+                 std::span { _uses }.subspan(_useBegins[at], _useBegins[at + 1] - _useBegins[at]))
+            {
+                if (_poll.take(1) == WalkControl::Stop)
+                    return {};
+                if (use.safepoint != NoSite)
+                {
+                    // An edge's argument: live past its safepoint, into the landing pad.
+                    if (isUnrooted(_sites[use.safepoint], value))
+                        return unrooted(_sites[use.safepoint]);
+                    continue;
+                }
+                _lastUse[use.block] =
+                    _used[use.block] == stamp ? std::max(_lastUse[use.block], use.position) : use.position;
+                _used[use.block] = stamp;
+                _touched.push_back(use.block);
+                if (use.block != definition.block && _liveIn[use.block] != stamp)
+                    walkBack(use.block, definition.block, stamp, graph);
+            }
+            for (auto const block: _touched)
+            {
+                if (std::exchange(_checked[block], stamp) == stamp)
+                    continue;
+                auto const start = block == definition.block ? definition.position : 0;
+                if (auto checked = checkBlock(value, block, start, stamp); !checked)
+                    return checked;
+            }
+            return {};
+        }
+
+        Function const& _function;
+        std::span<Definition const> _definitions; ///< Per value, its definition.
+        InterruptionPoll& _poll;                  ///< The verification's count of its work.
+        std::pmr::vector<Site> _sites;            ///< The safepoints, block by block in order.
+        std::pmr::vector<uint32_t> _siteBegins;   ///< Per block and one past the last, its first site.
+        std::pmr::vector<uint32_t> _siteOf;       ///< Per instruction, its site; NoSite for no safepoint.
+        std::pmr::vector<ValueId> _rootPool;      ///< Every site's roots, each site's sorted.
+        std::pmr::vector<uint32_t> _tracedIndex;  ///< Per value, its index among the traced; NoSite if none.
+        std::pmr::vector<uint32_t> _useBegins;    ///< Per traced value and one past the last, its first use.
+        std::pmr::vector<Use> _uses;              ///< Every traced value's uses, value by value.
+        // Per block, stamped with the traced value's index + 1: where it is live in, live out, used (its
+        // last use there in _lastUse), and checked.
+        std::pmr::vector<uint32_t> _liveIn;
+        std::pmr::vector<uint32_t> _liveOut;
+        std::pmr::vector<uint32_t> _used;
+        std::pmr::vector<uint32_t> _lastUse;
+        std::pmr::vector<uint32_t> _checked;
+        std::pmr::vector<uint32_t> _worklist; ///< walkBack()'s blocks to visit.
+        std::pmr::vector<uint32_t> _touched;  ///< The blocks the value at hand is defined, used or live in.
+    };
+
     /// The checks of one function, sharing what they learn: the definitions of its values.
     class Verification
     {
@@ -183,7 +474,8 @@ namespace
                 .and_then([&] { return phase(&Verification::checkCountdown); })
                 .and_then([&] { return phase(&Verification::checkGuardedStorage); })
                 .and_then([&] { return phase(&Verification::checkHeapAddresses); })
-                .and_then([&] { return phase(&Verification::checkWriteBarriers); });
+                .and_then([&] { return phase(&Verification::checkWriteBarriers); })
+                .and_then([&] { return phase(&Verification::checkTracedRoots); });
         }
 
         /// Whether the interruption stopped the run before it was done.
@@ -1473,6 +1765,13 @@ namespace
                 }
             }
             return {};
+        }
+
+        /// Whether every value translation recorded as traced is a root of every safepoint it is live past
+        /// (TracedRoots).
+        [[nodiscard]] std::expected<void, VerifierError> checkTracedRoots() const
+        {
+            return TracedRoots { _function, _definitions, _poll }.check();
         }
 
         /// The work of checking the instruction at @p index: itself, its operands and its immediates (a

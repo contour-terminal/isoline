@@ -1722,7 +1722,9 @@ namespace
         auto const index = std::size_t { std::to_underlying(value) };
         if (_valueRoots.size() <= index)
             _valueRoots.resize(std::max<std::size_t>(index + 1, _function.valueCount()), RootReference::No);
-        _valueRoots[index] = reference;
+        // The function keeps the record for the verifier (ReferenceNotRooted), once per value.
+        if (std::exchange(_valueRoots[index], reference) == RootReference::No)
+            _function.markTraced(value);
     }
 
     RootReference Translation::rootOf(ValueId value) const noexcept

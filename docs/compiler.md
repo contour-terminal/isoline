@@ -1105,7 +1105,12 @@ a safepoint's `StackMapEntry` lists the cells that are roots there and counts th
 (`opaqueCount`). A slot may be listed twice where one cell backs two items: each is a logical root, the cell is
 forwarded once (D18). Since a collection moves what a root holds, no root stays in a register across a
 safepoint where it is live past it: it is reloaded from its cell after (`SafepointRoots::MovingEvery`,
-`MovingLive`; without GC, `Fixed` keeps P5b's code byte for byte). At a collection, `CompiledRoots` (registered by
+`MovingLive`; without GC, `Fixed` keeps P5b's code byte for byte). Since only listed roots are spilled and
+reloaded, the verifier holds the lists complete, in every build: translation records each value it traces
+(`Function::markTraced()`, by `rootReferenceOf()` and its `TracedHeapTable`), and a traced value live past a
+safepoint that does not list it is refused (`VerifierErrorCode::ReferenceNotRooted`), so a later pass that
+stretches a reference's life across a call fails the compile instead of leaving a from-space offset in a
+register. At a collection, `CompiledRoots` (registered by
 each invocation) walks the invocation's Wasm frames along the frame-pointer chain from its exit frame
 (`execution::FrameWalker`, return addresses stripped of their pointer authentication on arm64), looks each frame's
 site up and visits its map's cells; a fiber's suspended invocation is walked from the exit frame its wait parked.

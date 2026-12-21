@@ -613,6 +613,17 @@ TEST_CASE("Verifier.rejectsEachErrorCode")
                                                      std::array<uint64_t, 2> { 8, 8 });
                   fixture.builder.ret({});
               } },
+        { .code = VerifierErrorCode::ReferenceNotRooted,
+          .build =
+              [](Fixture& fixture) {
+                  // A traced reference live past a call that does not list it among its roots.
+                  auto const object = fixture.builder.addParameter(fixture.entry, Type::Ref);
+                  fixture.function.markTraced(object);
+                  std::ignore = fixture.builder.emitSafepoint(
+                      Operation::Call, {}, {}, std::array { uint64_t { 0 } }, SafepointSite {}, {}, {});
+                  std::ignore = fixture.builder.emit(Operation::RefIsNull, I32Result, std::array { object });
+                  fixture.builder.ret({});
+              } },
     };
     REQUIRE(rows.size() == VerifierErrorCodeCount);
     auto covered = std::set<VerifierErrorCode> {};
@@ -785,6 +796,8 @@ TEST_CASE("Verifier.everyCodeHasItsExactText")
           .text = "derived heap address used across a safepoint" },
         { .code = VerifierErrorCode::StoreWithoutBarrier,
           .text = "reference store without its write barrier" },
+        { .code = VerifierErrorCode::ReferenceNotRooted,
+          .text = "traced reference live past a safepoint that does not root it" },
     });
     REQUIRE(expected.size() == VerifierErrorCodeCount);
     for (auto const index: std::views::iota(std::size_t { 0 }, VerifierErrorCodeCount))
@@ -2700,6 +2713,225 @@ TEST_CASE("Verifier.referenceStoreWithoutBarrierRefused")
         storeField(fixture, heapBase(fixture), object, fixture.i32(1), 8);
         fixture.builder.ret({});
         CHECK(verify(fixture.function).has_value());
+    }
+}
+
+namespace
+{
+
+/// A call of function 0 that is a safepoint listing @p roots, with no exception edge.
+void safepointCall(Fixture& fixture, std::span<ValueId const> roots)
+{
+    std::ignore = fixture.builder.emitSafepoint(
+        Operation::Call, {}, {}, std::array { uint64_t { 0 } }, SafepointSite {}, roots, {});
+}
+
+/// ref.is_null(@p reference): a use of it.
+void use(Fixture& fixture, ValueId reference)
+{
+    std::ignore = fixture.builder.emit(Operation::RefIsNull, I32Result, std::array { reference });
+}
+
+} // namespace
+
+TEST_CASE("Verifier.tracedReferenceUnrootedAcrossSafepointRefused")
+{
+    // Only the roots a safepoint lists are spilled to their cells and reloaded after it, so a reference
+    // translation traces (Function::markTraced()) that is live past a safepoint must be among its roots: a
+    // collection there moves its object (P20 D6). A reference it does not trace, a function's, never moves.
+    auto const unlisted = std::span<ValueId const> {};
+    SECTION("listed at the call")
+    {
+        auto fixture = Fixture {};
+        auto const object = fixture.builder.addParameter(fixture.entry, Type::Ref);
+        fixture.function.markTraced(object);
+        safepointCall(fixture, std::array { object });
+        use(fixture, object);
+        fixture.builder.ret({});
+        auto const verified = verify(fixture.function);
+        INFO((verified ? std::string {} : describe(verified.error())));
+        CHECK(verified.has_value());
+    }
+    SECTION("unlisted, used after the call")
+    {
+        auto fixture = Fixture {};
+        auto const object = fixture.builder.addParameter(fixture.entry, Type::Ref);
+        fixture.function.markTraced(object);
+        safepointCall(fixture, unlisted);
+        auto const call = fixture.last();
+        use(fixture, object);
+        fixture.builder.ret({});
+        auto const refused = refusal(fixture.function);
+        CHECK(refused.code == VerifierErrorCode::ReferenceNotRooted);
+        CHECK(refused.instruction == std::optional { call });
+    }
+    SECTION("unlisted, dead after the call")
+    {
+        auto fixture = Fixture {};
+        auto const object = fixture.builder.addParameter(fixture.entry, Type::Ref);
+        fixture.function.markTraced(object);
+        use(fixture, object);
+        safepointCall(fixture, unlisted);
+        fixture.builder.ret({});
+        CHECK(verify(fixture.function).has_value());
+    }
+    SECTION("unlisted, live into a later block")
+    {
+        auto fixture = Fixture {};
+        auto const object = fixture.builder.addParameter(fixture.entry, Type::Ref);
+        fixture.function.markTraced(object);
+        safepointCall(fixture, unlisted);
+        auto const next = fixture.builder.createBlock();
+        fixture.builder.jump(next, {});
+        fixture.builder.switchTo(next);
+        use(fixture, object);
+        fixture.builder.ret({});
+        CHECK(refusal(fixture.function).code == VerifierErrorCode::ReferenceNotRooted);
+    }
+    SECTION("unlisted at a call in a block it passes through")
+    {
+        // Defined in the entry, used two blocks on: live through the middle one, whose call must list it.
+        auto fixture = Fixture {};
+        auto const object = fixture.builder.addParameter(fixture.entry, Type::Ref);
+        fixture.function.markTraced(object);
+        auto const middle = fixture.builder.createBlock();
+        auto const last = fixture.builder.createBlock();
+        fixture.builder.jump(middle, {});
+        fixture.builder.switchTo(middle);
+        safepointCall(fixture, unlisted);
+        fixture.builder.jump(last, {});
+        fixture.builder.switchTo(last);
+        use(fixture, object);
+        fixture.builder.ret({});
+        CHECK(refusal(fixture.function).code == VerifierErrorCode::ReferenceNotRooted);
+    }
+    SECTION("unlisted, passed to a block after the call")
+    {
+        auto fixture = Fixture {};
+        auto const object = fixture.builder.addParameter(fixture.entry, Type::Ref);
+        fixture.function.markTraced(object);
+        safepointCall(fixture, unlisted);
+        auto const next = fixture.builder.createBlock();
+        auto const parameter = fixture.builder.addParameter(next, Type::Ref);
+        fixture.builder.jump(next, std::array { object });
+        fixture.builder.switchTo(next);
+        use(fixture, parameter);
+        fixture.builder.ret({});
+        CHECK(refusal(fixture.function).code == VerifierErrorCode::ReferenceNotRooted);
+    }
+    SECTION("the call's own result, unlisted")
+    {
+        auto fixture = Fixture {};
+        auto const object = allocate(fixture);
+        fixture.function.markTraced(object);
+        use(fixture, object);
+        fixture.builder.ret({});
+        CHECK(verify(fixture.function).has_value());
+    }
+    SECTION("a reference not traced, unlisted")
+    {
+        auto fixture = Fixture {};
+        auto const function = fixture.builder.addParameter(fixture.entry, Type::Ref);
+        safepointCall(fixture, unlisted);
+        use(fixture, function);
+        fixture.builder.ret({});
+        CHECK(verify(fixture.function).has_value());
+    }
+    SECTION("unlisted, passed along an exception edge")
+    {
+        // The landing pad reads its parameter after whatever the call collected.
+        enum class Listed : uint8_t
+        {
+            No,
+            Yes,
+        };
+        auto const verified = [](Listed listed) {
+            auto fixture = Fixture {};
+            auto& builder = fixture.builder;
+            std::ignore = fixture.function.addHandler(
+                isoline::compiler::HandlerRecord { .labelDepth = 1, .clausesBegin = 0, .clausesCount = 1 });
+            fixture.function.addCatch(
+                isoline::compiler::CatchRecord { .kind = isoline::binary::CatchKind::CatchAll });
+            auto const object = builder.addParameter(fixture.entry, Type::Ref);
+            fixture.function.markTraced(object);
+            auto const pad = builder.createBlock();
+            auto const after = builder.createBlock();
+            auto const parameter = builder.addParameter(pad, Type::Ref);
+            builder.switchTo(pad);
+            use(fixture, parameter);
+            builder.ret({});
+            builder.switchTo(after);
+            builder.ret({});
+            builder.switchTo(fixture.entry);
+            auto const roots = std::array { object };
+            auto const edges = std::array { BranchTo { .block = pad, .arguments = roots } };
+            std::ignore = builder.emitSafepoint(
+                Operation::Call,
+                {},
+                {},
+                std::array { uint64_t { 0 } },
+                SafepointSite { .opaqueCount = 0, .labelDepth = 1, .handler = 0 },
+                listed == Listed::Yes ? std::span<ValueId const> { roots } : std::span<ValueId const> {},
+                edges);
+            builder.jump(after, {});
+            return verify(fixture.function);
+        };
+        auto const rooted = verified(Listed::Yes);
+        INFO((rooted ? std::string {} : describe(rooted.error())));
+        CHECK(rooted.has_value());
+        auto const refused = verified(Listed::No);
+        REQUIRE_FALSE(refused.has_value());
+        CHECK(refused.error().code == VerifierErrorCode::ReferenceNotRooted);
+    }
+    SECTION("compact() keeps the record, renumbered")
+    {
+        auto fixture = Fixture {};
+        std::ignore = fixture.i32(1);
+        auto const dropped =
+            fixture.builder.emit(Operation::RefNull, std::array { Type::Ref }, {}, constant(0))[0];
+        auto const object = fixture.builder.addParameter(fixture.entry, Type::Ref);
+        fixture.function.markTraced(dropped);
+        fixture.function.markTraced(object);
+        fixture.function.instruction(1).operation = Operation::Removed;
+        safepointCall(fixture, unlisted);
+        use(fixture, object);
+        fixture.builder.ret({});
+        fixture.function.compact();
+        REQUIRE(fixture.function.tracedValues().size() == 1);
+        CHECK(fixture.function.tracedValues()[0] == ValueId { 0 });
+        CHECK(refusal(fixture.function).code == VerifierErrorCode::ReferenceNotRooted);
+    }
+}
+
+TEST_CASE("Verifier.stopsInEachWalkOfTheTracedRoots")
+{
+    // Asked at every step, a Stop answered to each question in turn lands in every walk of the traced roots'
+    // check: the safepoints, the uses, the backward walk to the definition and the safepoints checked. Each
+    // stopped run found no fault, and the run no answer stops verifies.
+    auto fixture = Fixture {};
+    auto const object = fixture.builder.addParameter(fixture.entry, Type::Ref);
+    fixture.function.markTraced(object);
+    safepointCall(fixture, std::array { object });
+    auto const next = fixture.builder.createBlock();
+    fixture.builder.jump(next, {});
+    fixture.builder.switchTo(next);
+    safepointCall(fixture, std::array { object });
+    use(fixture, object);
+    fixture.builder.ret({});
+    REQUIRE(verify(fixture.function).has_value());
+    for (auto const continues: std::views::iota(uint64_t { 0 }))
+    {
+        INFO("stopped at question " << continues + 1);
+        REQUIRE(continues < 10'000);
+        auto const interruption = StoppingInterruption { continues, 1 };
+        auto const verified = verify(fixture.function, {}, interruption);
+        REQUIRE(verified.has_value());
+        if (*verified == WalkControl::Continue)
+        {
+            CHECK(continues > 10);
+            break;
+        }
+        CHECK(interruption.questions() > continues);
     }
 }
 

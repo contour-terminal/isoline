@@ -51,6 +51,7 @@ Function::Function(std::pmr::memory_resource& memory):
     _operands { &memory },
     _immediates { &memory },
     _valueTypes { &memory },
+    _tracedValues { &memory },
     _handlers { &memory },
     _catches { &memory }
 {
@@ -65,6 +66,7 @@ Function& Function::operator=(Function&& other) noexcept
     _operands = std::move(other._operands);
     _immediates = std::move(other._immediates);
     _valueTypes = std::move(other._valueTypes);
+    _tracedValues = std::move(other._tracedValues);
     _handlers = std::move(other._handlers);
     _catches = std::move(other._catches);
     return *this;
@@ -107,6 +109,12 @@ Type Function::typeOf(ValueId value) const noexcept
 {
     ISOLINE_PRECONDITION(std::to_underlying(value) < _valueTypes.size());
     return _valueTypes[std::to_underlying(value)];
+}
+
+void Function::markTraced(ValueId value)
+{
+    Require(std::to_underlying(value) < _valueTypes.size());
+    _tracedValues.push_back(value);
 }
 
 std::span<ValueId const> Function::operands(OperandRange range) const noexcept
@@ -387,6 +395,10 @@ WalkControl Function::compact(IInterruption const* interruption)
     _immediates = std::move(immediatePool);
     _instructions = std::move(instructionList);
     _valueTypes = std::move(valueTypes);
+    // A traced value whose definition was removed has no use left (renumber() Required so): it is dropped.
+    for (auto& value: _tracedValues)
+        value = ValueId { renumbered[std::to_underlying(value)] };
+    std::erase(_tracedValues, ValueId { Unnumbered });
     return WalkControl::Continue;
 }
 
@@ -636,6 +648,7 @@ WalkControl Function::release(InterruptionPoll& poll)
                                 giveBack(_operands, poll),
                                 giveBack(_immediates, poll),
                                 giveBack(_valueTypes, poll),
+                                giveBack(_tracedValues, poll),
                                 giveBack(_parameterCapacity, poll),
                                 giveBack(_blocks, poll),
                                 giveBack(_handlers, poll),

@@ -80,10 +80,14 @@ enum class VerifierErrorCode : uint8_t
     /// A storeField of a Ref without a writeBarrier of its object before it in its block, no collection site
     /// between (P20b, D4).
     StoreWithoutBarrier,
+    /// A value translation recorded as a traced reference (Function::tracedValues()) is live past a safepoint
+    /// that does not list it among its roots: a collection there would leave it pointing where its object no
+    /// longer is (P20 D6), or let an exception it names be swept (P5b D16).
+    ReferenceNotRooted,
 };
 
 /// The last VerifierErrorCode enumerator.
-inline constexpr auto LastVerifierErrorCode = VerifierErrorCode::StoreWithoutBarrier;
+inline constexpr auto LastVerifierErrorCode = VerifierErrorCode::ReferenceNotRooted;
 
 /// How many VerifierErrorCode enumerators there are.
 inline constexpr auto VerifierErrorCodeCount = std::size_t { std::to_underlying(LastVerifierErrorCode) } + 1;
@@ -137,6 +141,8 @@ inline constexpr auto VerifierErrorTable = std::to_array<VerifierErrorRow>({
     { .code = VerifierErrorCode::DerivedAddressAcrossSafepoint,
       .text = "derived heap address used across a safepoint" },
     { .code = VerifierErrorCode::StoreWithoutBarrier, .text = "reference store without its write barrier" },
+    { .code = VerifierErrorCode::ReferenceNotRooted,
+      .text = "traced reference live past a safepoint that does not root it" },
 });
 
 static_assert(
