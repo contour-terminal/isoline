@@ -137,7 +137,9 @@ TEST_CASE("WasiContext.limitsChecked")
     REQUIRE_FALSE(tooLarge.has_value());
     CHECK(tooLarge.error().failure == WasiSetupFailure::EnvironmentTooLarge);
     large.environment.back().value.pop_back();
-    CHECK(fixture.run(WasiContext::create(fixture.services(), large, limits, nullptr)).has_value());
+    auto const fits = fixture.run(WasiContext::create(fixture.services(), large, limits, nullptr));
+    REQUIRE(fits.has_value());
+    CHECK((*fits)->limits().maxEnvironmentBytes == limits.maxEnvironmentBytes);
 
     auto arguments = grantsOf({});
     arguments.arguments.emplace_back(limits.maxArgumentBytes, 'a');

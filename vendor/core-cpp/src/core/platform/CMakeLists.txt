@@ -86,6 +86,15 @@ else()
     set(_coreCppPlatformCacheHomeCases posix/CacheHomeCases_test.cpp)
 endif()
 
+# UniqueFd.hpp is the module's one POSIX-only public header: it owns a POSIX file descriptor, which
+# Windows does not have, so it refuses to compile there (its own #error) and is in no file set a
+# Windows or WebAssembly build installs. It reaches HEADERS through a variable of its own, as
+# ThreadPoolExecutor.hpp does in src/core/async/CMakeLists.txt.
+set(_coreCppPlatformPosixHeaders "")
+if(CORE_CPP_PLATFORM_POSIX)
+    set(_coreCppPlatformPosixHeaders UniqueFd.hpp)
+endif()
+
 # Sockets back SystemPipe on Windows: a loopback pair mapped to a waitable event.
 set(_coreCppPlatformLibs "")
 if(APPLE)
@@ -112,6 +121,7 @@ core_cpp_add_module(platform KIND STATIC
         PathUtils.hpp
         PlatformError.hpp
         ProcessEnvironment.hpp
+        SignalClaim.hpp
         SignalHandler.hpp
         StringUtils.hpp
         SystemInfo.hpp
@@ -122,6 +132,7 @@ core_cpp_add_module(platform KIND STATIC
         Wakeup.hpp
         WinsockInit.hpp
         WorkingDirectory.hpp
+        ${_coreCppPlatformPosixHeaders}
         detail/CpuCounterProbe.hpp
         detail/LinuxPerfPlan.hpp
         detail/LogindPlan.hpp
@@ -141,6 +152,7 @@ core_cpp_add_module(platform KIND STATIC
         NativeFileSystem.cpp
         detail/DurableFiles.hpp
         detail/LinuxPerfPlan.cpp
+        SignalClaim.cpp
         SignalHandler.cpp
         SystemInfo.cpp
         SystemPipe.cpp
@@ -198,6 +210,7 @@ core_cpp_add_test(platform
         LinuxPerfPlan_test.cpp
         MachineId_test.cpp
         MessageQueue_test.cpp
+        SignalClaim_test.cpp
         SignalHandler_test.cpp
         SystemInfo_test.cpp
         SystemPipe_test.cpp
@@ -207,6 +220,8 @@ core_cpp_add_test(platform
         ${_coreCppPlatformCacheHomeCases}
         Wakeup_test.cpp
     DEFINITIONS ${_coreCppPlatformPowerDefinitions}
+    SOURCES_POSIX
+        posix/UniqueFd_test.cpp
     SOURCES_WINDOWS
         windows/CpuCounters_test.cpp
         windows/DnsHostName_test.cpp

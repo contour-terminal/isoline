@@ -56,6 +56,10 @@ class StandardInputSource final: public IByteSource<ErrorCode>
     [[nodiscard]] core::async::Task<std::expected<ByteChunk, ErrorCode>> read(std::size_t maxBytes) override;
     void unread(std::vector<std::byte> bytes) noexcept override;
 
+    /// Nothing: core-cpp's input stream has no way to retire a read, so a read waiting on the input ends
+    /// when the input moves, and the input stays claimed until then.
+    void abandon() noexcept override {} // uncovered(read-abandoned-in-flight)
+
   private:
     StandardInputClaim _claim;
     core::net::IInputStream* _input;
@@ -172,8 +176,10 @@ template <typename Interface, typename Object>
     }
     catch (std::bad_alloc const&)
     {
+        // uncovered-begin(out-of-memory)
         return std::unexpected { hostFailure(WasiHostFailure::HostMemoryExhausted) };
     }
+    // uncovered-end(out-of-memory)
 }
 
 /// A terminal-input handle: it carries nothing but its existence.

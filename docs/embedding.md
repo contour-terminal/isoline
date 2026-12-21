@@ -1611,8 +1611,9 @@ handles.
 
 ### The WASI host
 
-The WASI 0.3 host (`isoline::wasi`, library `isoline::wasi`) serves `wasi:cli`, `wasi:clocks`, `wasi:random` and
-`wasi:filesystem` at 0.3.2, and the WASI 0.2.9 interfaces of D13's exception; [wasi.md](wasi.md) says what it
+The WASI 0.3 host (`isoline::wasi`, library `isoline::wasi`) serves `wasi:cli`, `wasi:clocks`, `wasi:random`,
+`wasi:filesystem` and `wasi:sockets` at 0.3.2, and the WASI 0.2.9 interfaces of D13's exception; `wasi:http` is its
+own library (`isoline::wasi_http`, below); [wasi.md](wasi.md) says what it
 implements, what a guest is granted and what it is told on failure. Serving it takes four pieces, each made once
 and fully configured at construction:
 
@@ -1625,15 +1626,16 @@ and fully configured at construction:
   them.
 - **`makeNativeWasiServices(loop, blocking)`** (`wasi/NativeWasiServices.hpp`) makes the operating system's: the
   native file system, the system's random source (for both sources), its wall clock and the process's standard
-  streams over `loop` and `blocking` (at least two threads), returned as an owning `NativeWasiServices` whose
-  `services()` is the struct above. It fails (`FileSystemFailed`) only when the native file system cannot be made.
+  streams over `loop` and `blocking` (at least two threads), and the network's policed seams (below), returned as an
+  owning `NativeWasiServices` whose `services()` is the struct above. Its `NativeNetworkOptions` carry the network
+  policy (deny-all by default) and the process-wide lookup cap. It fails (`FileSystemFailed`) only when the native file system cannot be made.
   An overload takes a file system the caller owns, so that the key-directory guard below compares handles of one
   file system.
 - **`WasiHost`** (`wasi/WasiHost.hpp`), one per process and shared by every store: `WasiHost { services, limits }`
   makes the world's resource types once, and `define(linker)` defines every interface of this build on a
   component `Linker`. Each definition holds the host's implementations by share, so the linker may outlive the
-  host. An import of `wasi:sockets`, `wasi:http` or anything else this build lacks stays unsatisfied, and
-  instantiation refuses it, naming it.
+  host. An import of `wasi:http` stays unsatisfied until `WasiHttp` defines it (below); one of anything else
+  this build lacks too, and instantiation refuses it, naming it.
 - **`WasiContext`** (`wasi/WasiContext.hpp`), one per store: the grants (`wasi::Grants`: arguments, environment,
   directories, initial working directory), the preopens opened from them, standard input's remainder, the exit the
   guest asked for and the insecure seed. `co_await WasiContext::create(services, grants, limits, &guard)` opens each
@@ -1648,6 +1650,36 @@ and fully configured at construction:
 and the open. `isoline run` passes `policy::KeyDirectoryGuard` (no grant may be, contain or lie beneath the
 directory holding its key); an embedder with a directory of its own to protect writes its own guard, or passes
 null for none. A refusal is `WasiSetupFailure::GrantRefused` with its `GrantRefusal`.
+
+**The network's seams** (`wasi/policy/`, P14b D2, D3). The host never opens a socket or looks a name up itself: it
+goes through two members of `WasiServices`, and wasi:http through a connector, each of which checks the WasiHost's
+one `policy::NetworkPolicy` (connect, bind and listen rows over CIDR prefixes and port ranges, lookup rules over
+ASCII names; `NetworkPolicy::denyAll()`, `allowAll()`, or rows) on the address at the moment of the operation, so
+a refusal never reaches the operating system:
+
+- **`policy::ISocketFactory`** (`WasiServices::sockets`) opens the TCP and UDP sockets; `makePolicedSocketFactory(loop,
+  policy)` checks every bind, connect, listen and send to an explicit remote on the sockets it returns, the implicit
+  bind of an unbound listen by `ImplicitBindRows`. A test supplies a spy.
+- **The policed resolver** (`WasiServices::resolver`, `makePolicedResolver(inner, policy, gate)`) refuses names the
+  lookup rules deny, drops IPv4-mapped answers, and holds each lookup to a `LookupGate`, first in, first out, that
+  the process's resolvers share, so stalled lookups never take the blocking pool file I/O needs.
+- **The policed connector** (`makePolicedConnector(inner, resolver, loop, policy, refusals)`) is wasi:http's: it
+  resolves through the policed resolver, checks `Connect` on each address and dials admitted literals only,
+  recording a denied destination in `DialRefusals`.
+
+The lint `wasi-no-ambient-io` holds `src/isoline/wasi/` to these seams. Since the policy is fixed when the seams are
+built, it is one per WasiHost: an embedder that needs two policies makes two hosts, never one per store.
+
+**wasi:http** (`wasi/http/WasiHttp.hpp`): `WasiHttp { host, WasiHttpServices { connector, refusals, tls, client,
+limits } }` shares the WasiHost's services, limits and resource types, and its one `HostClient` (one connection
+pool per WasiHost, so a pooled connection never crosses policies). `define(linker)` defines `wasi:http/types` and
+`wasi:http/client`; `defineForwardingHandler(linker)` defines a middleware's imported `wasi:http/handler` as the
+client's `send`. `makeClientTls(settings, services)` makes the client TLS context in a build with
+`ISOLINE_WITH_TLS` (null without, and an `https` request is `configuration-error`). To serve a
+`wasi:http/service`, `ComponentHttpHandler` is a `core::http::IHttpHandler` that asks an `IRequestStoreFactory`
+for a fresh store per request, may tie an `IRequestLease` to it (`isoline serve` ties its admission slot and
+deadline), and calls the guest's `handle` export. `src/isoline/cli/ServeVerb.cpp` is the reference;
+`cli::ComponentNetwork` builds the connector seam over a WasiHost's resolver.
 
 `isoline run` (`src/isoline/cli/ComponentRun.cpp`) is the reference: native services over its loop, the key
 guard, a `WasiHost` defined on a linker, a `ComponentStore` holding the context, and `callAsync` of

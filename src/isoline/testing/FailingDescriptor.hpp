@@ -6,6 +6,7 @@
 /// need and no file system produces on demand: an access the handle cannot report, a write that fails
 /// halfway, and a change of the tree at a chosen moment.
 
+#include <core/SecretBytes.hpp>
 #include <core/async/Task.hpp>
 #include <core/fs/AccessScope.hpp>
 #include <core/fs/Descriptor.hpp>
@@ -119,6 +120,13 @@ class FailingDescriptor final: public core::fs::IDescriptor
                                                                            std::uint64_t offset) override;
     [[nodiscard]] core::async::Task<core::fs::FsResult<std::size_t>> append(
         std::vector<std::byte> bytes) override;
+    /// Forwards to the inner descriptor: a secret write is neither counted nor failed, so the one copy of the
+    /// bytes stays in the SecretBytes the inner write wipes.
+    [[nodiscard]] core::async::Task<core::fs::FsResult<std::size_t>> writeSecret(
+        core::SecretBytes bytes, std::uint64_t offset) override;
+    /// Forwards to the inner descriptor, as writeSecret() does.
+    [[nodiscard]] core::async::Task<core::fs::FsResult<std::size_t>> appendSecret(
+        core::SecretBytes bytes) override;
     [[nodiscard]] core::async::Task<core::fs::FsResult<void>> advise(std::uint64_t offset,
                                                                      std::uint64_t length,
                                                                      core::fs::Advice advice) override;

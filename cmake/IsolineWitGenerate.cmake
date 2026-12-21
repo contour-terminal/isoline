@@ -14,6 +14,9 @@
 #
 # A symlinked .wit file is no part of a package, as the tool's loader skips it too; and no two calls may share an
 # output directory, as each one's build empties it first.
+# `if(... IN_LIST ...)` below: a cmake -P script starts with no policies set (CMP0057 OLD).
+cmake_policy(SET CMP0057 NEW)
+
 
 # isoline_wit_read_sources(<out> <file>…): those of the .wit files the tool reads: the regular ones only, as the
 # loader skips a symlinked one, which must not trigger a regeneration either.

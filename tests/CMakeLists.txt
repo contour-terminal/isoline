@@ -1220,12 +1220,23 @@ if(NOT ISOLINE_SANITIZE STREQUAL "thread")
     add_test(NAME isoline_text_memory_test COMMAND isoline_text_memory_test)
     set_tests_properties(isoline_text_memory_test PROPERTIES LABELS unit TIMEOUT ${isolineMemoryTestTimeout})
 
-    # What reading WIT and serving a WASI guest may hold (P14a Task 20), measured the same way: a binary of its own,
+    # What reading WIT and serving a WASI guest may hold (P14a Task 20) and what a guest may make it hold at the
+    # network boundary (P14b Task 19), measured the same way: a binary of its own,
     # since only it links the WIT reader and the WASI host, which the other memory tests must not.
     add_executable(isoline_wasi_memory_test
-                   memory/AllocationCounter.cpp memory/WasiMemory_test.cpp memory/WitMemory_test.cpp)
-    target_link_libraries(isoline_wasi_memory_test PRIVATE isoline::wasi isoline::wit isoline_file_testing
-                          isoline::component_text isoline::text core::testing_dialogs Catch2::Catch2WithMain)
+                   memory/AllocationCounter.cpp memory/WasiMemory_test.cpp memory/WasiNetworkMemory_test.cpp
+                   memory/WasiHttpMemory_test.cpp memory/WitMemory_test.cpp)
+    target_link_libraries(isoline_wasi_memory_test PRIVATE isoline::wasi isoline::wasi_http isoline::wit
+                          isoline_file_testing isoline::component_text isoline::text core::net core::testing
+                          core::testing_dialogs Catch2::Catch2WithMain)
+    # ServiceWorld.hpp, which the http cases share with isoline_wasi_http_test, names where
+    # wasi-testsuite-fetch puts the pinned suite; the memory cases run none of its guests.
+    set(isolineMemoryWasiTestsuiteDir "${ISOLINE_WASI_TESTSUITE_DIR}")
+    if(NOT isolineMemoryWasiTestsuiteDir)
+        set(isolineMemoryWasiTestsuiteDir "${CMAKE_BINARY_DIR}/wasi-testsuite")
+    endif()
+    target_compile_definitions(isoline_wasi_memory_test
+                               PRIVATE ISOLINE_WASI_TESTSUITE_DIR="${isolineMemoryWasiTestsuiteDir}")
     isoline_apply_target_policy(isoline_wasi_memory_test TEST)
     isoline_add_capped_test(NAME isoline_wasi_memory_test TARGET isoline_wasi_memory_test LABELS unit
                             TIMEOUT ${isolineMemoryTestTimeout})
@@ -1374,7 +1385,8 @@ if(isolineHostRunsCompiledCode AND Python3_Interpreter_FOUND)
                              SKIP_RETURN_CODE 77)
     endforeach()
 endif()
-# `run` for wasi:cli/command components (P14a Task 17), end to end in real processes (cli/component_run.py): each
+# `run` for wasi:cli/command components (P14a Task 17) and `serve` for wasi:http/service ones (P14b Task 15), end to
+# end in real processes (cli/component_run.py): each
 # case writes its guests as component text and runs the real tool in a home of its own. Not under an emulator: the
 # cases spawn the tool with POSIX paths.
 if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
@@ -1386,13 +1398,16 @@ if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
     endif()
     string(REGEX REPLACE "\n+$" "" isolineComponentCaseNames "${isolineComponentCaseNames}")
     string(REPLACE "\n" ";" isolineComponentCases "${isolineComponentCaseNames}")
+    # The cases name themselves (RunComponent.*, Serve.*); the Serve cases' guests are the pinned wasi-testsuite's,
+    # and they skip until wasi-testsuite-fetch ran.
     foreach(isolineComponentCase IN LISTS isolineComponentCases)
-        add_test(NAME RunComponent.${isolineComponentCase}
+        add_test(NAME ${isolineComponentCase}
                  COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/cli/component_run.py"
                          --isoline "$<TARGET_FILE:isoline>"
                          --scratch "${CMAKE_CURRENT_BINARY_DIR}/cli-component/${isolineComponentCase}"
+                         --suite "${ISOLINE_WASI_TESTSUITE_DIR}"
                          ${isolineComponentCase})
-        set_tests_properties(RunComponent.${isolineComponentCase} PROPERTIES LABELS "cli;unit" TIMEOUT 600
+        set_tests_properties(${isolineComponentCase} PROPERTIES LABELS "cli;unit" TIMEOUT 600
                              SKIP_RETURN_CODE 77)
     endforeach()
 endif()

@@ -15,7 +15,10 @@
 /// - **Nothing blocks the caller.** The blocking call runs on the executor the file system was built
 ///   with (@c async::offload), and the caller resumes on its home executor.
 /// - **Paths are UTF-8**, relative, and checked against the file system's @c PathPolicy.
+/// - **One file system and one descriptor serve many threads at once**, as @c IDescriptor and
+///   @c IDescriptorFileSystem state; an @c IDirectoryStream serves one call at a time.
 
+#include <core/SecretBytes.hpp>
 #include <core/async/Task.hpp>
 #include <core/fs/AccessScope.hpp>
 #include <core/fs/FsError.hpp>
@@ -255,6 +258,47 @@ class IDirectoryStream
 ///
 /// A descriptor passed as `newDirectory` or `other` is borrowed for the call; it must be one of the
 /// same file system instance, or the answer is `CrossDevice` (`false` for @c isSameObject).
+///
+/// **Threads.** Every operation may be called on one descriptor from any number of threads at once,
+/// and any number of the tasks they return may be in flight together: reads and writes at any
+/// offsets, appends, stats, syncs, and every `*At` operation, each thread on the same names or on
+/// names of its own. So may a descriptor borrowed as `newDirectory` or `other` be in use elsewhere
+/// meanwhile. What a caller gets:
+/// - **No call corrupts the descriptor or another call's result.** Each completes, or fails with
+///   its own @c FsError, as it would alone on the state the system has when it runs.
+/// - **No order between calls in flight together**, and no atomicity beyond the one system call
+///   each makes: two calls on one name are ordered as the system orders them (one `createDirectoryAt`
+///   wins, the other is `Exist`); a path walked while another call renames on it meets the rename
+///   or not; writes to overlapping ranges overlap as `pwrite` does. Concurrent `append`s never
+///   overwrite one another: each writes at the end the file has when it is made. The in-memory
+///   model is stronger: one lock orders its every operation.
+/// - **Each @c readDirectory returns a stream of its own**, positioned at the start and moved only
+///   by its own @c IDirectoryStream::next, so any number of threads may list one directory at once.
+///   One stream is not to be shared: it takes one call at a time.
+///
+/// What remains the caller's:
+/// - **Destroying a descriptor while another thread is in a call on it** is a data race, as for any
+///   object. Once the call has returned its task, the descriptor may go: a task still in flight
+///   keeps what it uses (the native handle, the model's node), never the descriptor.
+/// - The executors and the clock the file system was built with must take calls from every thread
+///   that calls it: `home` and `blocking` take a `submit` from each caller's thread and from each
+///   other's (@c async::ThreadPoolExecutor does), and the wall clock is read on the caller's thread
+///   for `SetToNow` on Windows, and on `blocking` by the in-memory model
+///   (@c platform::SystemWallClock may be read from any thread).
+///
+/// Why it holds: a native call captures, on the caller's thread, the descriptor's handle (shared,
+/// never reassigned), its flags and type (fixed at the open) and the file system's context
+/// (immutable after construction), and makes its system calls on `blocking` with nothing else.
+/// Reads and writes are positioned (`pread`/`pwrite`; an offset in an `OVERLAPPED` on Windows), so
+/// no file position is shared; a path is walked over handles the call opens for itself. The state
+/// calls do share is guarded: a handle's lifetime by its reference count; Linux's append, where the
+/// kernel lacks `RWF_APPEND`, by the descriptor's append lock; a directory stream's position, which
+/// is its own, by the stream's lock; and the owner-only staging counter, which is atomic. Every
+/// other POSIX system appends through a second, `O_APPEND` handle, and Windows through a
+/// `FILE_APPEND_DATA` one, where the kernel places each write at the end. The in-memory model makes
+/// every operation under its one lock. Each implementation is held to this by a `[threading]` case
+/// under ThreadSanitizer (`posix/ConcurrentUse_test.cpp`, `windows/ConcurrentUse_test.cpp`,
+/// `testing/InMemoryDescriptorFileSystem_test.cpp`).
 class IDescriptor
 {
   public:
@@ -417,6 +461,34 @@ class IDescriptor
     /// @param other The descriptor to compare with.
     /// @return Whether both refer to one object.
     [[nodiscard]] virtual async::Task<FsResult<bool>> isSameObject(IDescriptor* other) = 0;
+
+    // writeSecret and appendSecret come last, after every older member, so that every older member
+    // keeps its vtable slot.
+
+    /// Writes a secret at @p offset, as @c write does, and wipes the one copy of it the call holds
+    /// (core-cpp#107). Needs `Write`.
+    ///
+    /// @c write takes a `std::vector` by value, because the bytes must outlive the caller's call
+    /// expression while the task is in flight; but that vector is freed without a wipe, and its
+    /// caller cannot reach it. Here the call holds the bytes as a @c SecretBytes, and drops them --
+    /// wiping them -- as soon as the write returns, on the thread that made it. Where the write
+    /// never runs, the task wipes them when it is destroyed: after a stop that kept it from running,
+    /// and when it is dropped before it ran.
+    ///
+    /// Pure virtual, as both @c async::IExecutor::submit overloads are: an implementation that does
+    /// not take a secret, a decorator in particular, fails to build rather than answering at run
+    /// time. An implementation keeps the bytes in the @c SecretBytes and copies them nowhere else.
+    /// @param bytes What to write.
+    /// @param offset Where.
+    /// @return How many bytes were written.
+    [[nodiscard]] virtual async::Task<FsResult<std::size_t>> writeSecret(SecretBytes bytes,
+                                                                         std::uint64_t offset) = 0;
+
+    /// Writes a secret at the end of the file, as @c append does, and wipes the one copy of it the
+    /// call holds, as @c writeSecret does. Needs `Write`.
+    /// @param bytes What to write.
+    /// @return How many bytes were written.
+    [[nodiscard]] virtual async::Task<FsResult<std::size_t>> appendSecret(SecretBytes bytes) = 0;
 };
 
 /// How two opened directories relate in the real directory tree. `Same` is zero, so a
@@ -430,6 +502,15 @@ enum class Relation : std::uint8_t
 };
 
 /// Opens preopened directories, the roots every other descriptor descends from.
+///
+/// **Threads.** @c openPreopen, @c openHostFile and @c relation may be called on one file system from
+/// any number of threads at once, together with any operation of any of its descriptors, as
+/// @c IDescriptor states for those; @c relation's two descriptors may be in use elsewhere meanwhile.
+/// The native file system holds nothing that changes after its construction, where it draws its
+/// metadata secret, probes the kernel and reads the process's owner; the in-memory model keeps its
+/// nodes under its one lock. So the rules are @c IDescriptor's: destroying the file system while
+/// another thread is in a call on it is a data race; its descriptors and their tasks in flight may
+/// outlive it.
 class IDescriptorFileSystem
 {
   public:

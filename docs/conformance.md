@@ -163,8 +163,9 @@ comm -3 pinned.txt listed.txt
 ### WASI
 
 Isoline's WASI host interfaces target WASI 0.3, pinned to one tag of its WIT definitions. The core-cpp
-services that will serve them (`core::fs`, `core::net`, `core::http`, vendored from core-cpp, v0.25.1 and later)
-were mapped function by function against that tag.
+services that will serve them (`core::fs`, `core::net`, `core::http`, vendored from core-cpp v0.26.0)
+were mapped function by function against that tag. wasi:sockets' name lookup makes a host name ASCII with
+`core::text::toAsciiDomainName` under its `wasi` profile (UTS #46 Nontransitional, libunicode 0.10.0).
 
 | Interface | Repository | Tag | Commit |
 |---|---|---|---|
@@ -173,11 +174,15 @@ were mapped function by function against that tag.
 | wasi-testsuite sources (the runner) | [WebAssembly/wasi-testsuite](https://github.com/WebAssembly/wasi-testsuite) | (none; `main`) | `a7b7e2a67db7db64cd012701642c8bcf388be255` |
 | wasi-testsuite prebuilt guests (`tests/rust/testsuite/wasm32-wasip3/`, 55 guests) | [WebAssembly/wasi-testsuite](https://github.com/WebAssembly/wasi-testsuite) | (none; `prod/testsuite-base`) | `de056c60895ff589996da758c91200cda41feebe` |
 
-**Scope (P14a).** This build implements `wasi:cli`, `wasi:clocks`, `wasi:random` and `wasi:filesystem` at 0.3.2,
-whole but for `wasi:clocks/timezone` (`@unstable(feature = clocks-timezone)`, excluded: WIT's unstable items are
-dropped unless their feature is enabled), and the fourteen WASI 0.2.9 interfaces of D13's exception (below).
-`wasi:sockets` and `wasi:http` follow with P14b: their imports stay unsatisfied, and a component importing one is
-refused at instantiation, naming it. [wasi.md](wasi.md) has what each interface does, the grants and the permission
+**Scope: all of WASI 0.3.** This build implements every package of WASI 0.3.2, `wasi:cli`, `wasi:clocks`,
+`wasi:random`, `wasi:filesystem` (P14a), `wasi:sockets` and `wasi:http` (P14b: the client, the `wasi:http/service`
+world through `isoline serve`, and the middleware world's imported handler), whole but for `wasi:clocks/timezone`
+(`@unstable(feature = clocks-timezone)`, excluded: WIT's unstable items are dropped unless their feature is
+enabled), and the fourteen WASI 0.2.9 interfaces of D13's exception (below); every network operation is denied
+unless the command line grants it. **The claim** is D11's: every one of the 128 bound functions is reached by the
+pinned wasi-testsuite or covered by a named test that passed over native services, on Linux, macOS and Windows,
+in the TLS build (`ISOLINE_WITH_TLS`), as `.github/workflows/wasi-coverage.yml` merges them; a build without TLS
+answers `https` with `configuration-error` and is not what the claim covers. [wasi.md](wasi.md) has what each interface does, the grants and the permission
 model, and the error mappings.
 
 The WIT is vendored verbatim into `wit/wasi/<release>/<package>/` by `scripts/vendor-wasi-wit.py`, which reads
@@ -190,9 +195,12 @@ wasi-testsuite is fetched into the build tree, never committed, by the target `w
 the runner's Python packages by the hashes of `tests/wasi/requirements.lock`; `wasi-testsuite-lock` (label `lint`)
 checks those pins offline. `tests/wasi/README.md` records what each pinned guest imports.
 
-`tests/wasi/run-wasi-testsuite.py` runs the pinned guests against `isoline run`, one CTest per group (label
-`wasi-suite`): `wasi-suite-cli`, `-clocks`, `-random` and `-filesystem` in this build (sockets and http follow with
-P14b). It stages one suite directory per group from `tests/wasi/SuiteGroups.py` (every guest listed exactly once,
+`tests/wasi/run-wasi-testsuite.py` runs the pinned guests against `isoline run`, and those of the
+`wasi:http/service` world against `isoline serve --listen 127.0.0.1:0`, one CTest per group (label `wasi-suite`):
+`wasi-suite-cli`, `-clocks`, `-random`, `-filesystem`, `-sockets` and `-http`. The adapter grants the network by
+proposal, as the reference adapter does: `sockets` tests get `--inherit-network`, `http` tests may connect to the
+runner's loopback servers (`--allow-connect 127.0.0.1:*`, `[::1]:*`) and look up `localhost`, and receive the
+runner's `HTTP_SERVER_*` through `--env`. It stages one suite directory per group from `tests/wasi/SuiteGroups.py` (every guest listed exactly once,
 `SuiteGroups.complete`), loads each guest once with `isoline run --prepare-only`, and runs the upstream runner from
 the fetched venv with `tests/wasi/isoline_adapter.py`, its per-test timeout 30 s times
 `ISOLINE_WASI_SUITE_TIMEOUT_SCALE` (4 sanitized, 10 cross). Without a fetched suite each test skips with
@@ -203,7 +211,8 @@ standard library), which D13's exception below serves; `NeedsWasi029Layer` is th
 import outside it.
 
 At the pin (clang-asan, Linux, 2026-12-20) no guest is skipped: `wasi-suite-cli` passes 7 of 7, `-clocks` 3 of 3,
-`-random` 1 of 1, and `-filesystem` 14 of 14. Each guest runs in a directory of its own with its own copy of its root:
+`-random` 1 of 1, and `-filesystem` 14 of 14; with P14b (macOS arm64, TLS off, 2026-12-21) `-sockets` passes 12 of
+12 and `-http` 18 of 18, `http-client-path-none` and `http-service-uri` among them, which Wasmtime expects to fail. Each guest runs in a directory of its own with its own copy of its root:
 the upstream runner shares a root between the guests of a directory and its cleanup leaves the `*.cleanup` symbolic
 links they make, so one guest's `parent.cleanup` was the next one's unexpected entry (`filesystem-read-directory`).
 Where the WIT says an operation "is similar to" a POSIX call and is silent on an error, the host answers that call's:
@@ -230,22 +239,36 @@ Every bound function is an obligation, one per (path, direction): `Coverage.witE
 `BoundFunctions` equal to the vendored WIT's, and `scripts/wasi-coverage.py` (CTest `wasi-coverage`, label `wasi-suite`)
 requires each to be reached by the suite's run (its `--wasi-call-log`) or covered by a row of
 `tests/wasi/Substitutes.hpp` whose test passed in that OS's JUnit report, over native services where
-`ServiceRequirementRows` says the function touches the host. The obligations are two tables, never one count: WASI
-0.3.2's in scope (P14a: 49 of `wasi:cli`, `wasi:clocks`, `wasi:filesystem`, `wasi:random`) and the 33 functions of D13's
-14 interfaces (12 of them have functions; `terminal-input` and `terminal-output` hold only a resource). At the pin
-(clang-asan, Linux, 2026-12-20) both are whole: WASI 0.3.2 49 of 49 (47 reached, `exit-with-code` and `readlink-at`
-substituted), and the 0.2.9 layer 33 of 33, every one substituted. The pinned guests reach the layer only to report a
+`ServiceRequirementRows` says the function touches the host (every `wasi:filesystem`, standard-stream, terminal,
+`wasi:sockets` and `wasi:http` one). The obligations are two tables, never one count: WASI 0.3.2's, all six packages in
+scope since P14b Task 18 (`--scope all`, the default; 128 obligations: `wasi:cli` 12, `wasi:clocks` 6, `wasi:filesystem`
+26, `wasi:http` 38, `wasi:random` 5, `wasi:sockets` 41, `wasi:http/handler#handle` counted as export and import), and the
+33 functions of D13's 14 interfaces (12 of them have functions; `terminal-input` and `terminal-output` hold only a
+resource). At the P14a pin (clang-asan, Linux, 2026-12-20) P14a's 49 were whole (47 reached, `exit-with-code` and
+`readlink-at` substituted), and the 0.2.9 layer 33 of 33, every one substituted. With P14b (macOS arm64, 2026-12-21)
+both are whole again: 128 of 128 and 33 of 33. P14b's 79 are reached by the
+`sockets` and `http` groups but for five, substituted over native services: `resolve-addresses` (the sockets guests
+connect to literal addresses; `NameLookup.localhostLoopback` resolves through the system), TCP `get-is-listening` and
+`get-remote-address` (`Tcp.bindConnectListenAccept`), UDP `get-address-family` (`Udp.addressFamilyIsTheCreatedOne`),
+and `wasi:http/handler#handle` as an import, which only a `wasi:http/middleware` has (`Middleware.forwardsThroughClient`,
+in `isoline_wasi_http_test`: a row's `binary` names the test binary, each binary checks its own rows' names, and the
+CTest reads both binaries' JUnit reports from one directory per OS). P14a's pinned guests reach the layer only to report a
 panic (its message through `get-stderr`, `check-write`, `write` and `blocking-flush`, and `get-environment` for
-`RUST_BACKTRACE`), so a run in which every guest passes reaches none of it. The `Wasi029Layer.*` cases call the layer's
+`RUST_BACKTRACE`), so a run in which every guest passes reaches none of it; P14b's `sockets-echo` prints through
+`wasi:cli/stdout@0.2.9`, so `get-stdout`, `check-write`, `write` and `blocking-flush` are the suite's since then and
+their substitutes are gone (`wasi-coverage` fails on a substitute the suite reaches on every OS). The `Wasi029Layer.*` cases call the layer's
 own hosts: wasi:io's streams and error and the standard-stream and terminal getters over core-cpp's native streams on
 files of a temporary directory (`testing/NativeStandardStreams.hpp`; a file is a blocking handle on every OS, its reads
 and writes run on the fixture's loop, and a standard output opened for reading only gives the OS's own write failure),
-and the monotonic clock and the environment over the fixture's doubles. Two dummy worlds (`tests/wasi/worlds/dummy.wit`:
-P14a's WASI 0.3.2 packages without `wasi:sockets`, and the 14 interfaces of the 0.2.9 layer) are checked in as
-components made by the pinned wasm-tools (`tests/wasi/worlds/make-dummy-worlds.sh`, reproducible byte for byte), and
-`Coverage.linkerSatisfiesEveryImport` holds the host's linker to satisfying every import of each. Across operating
-systems, the workflow `.github/workflows/wasi-coverage.yml` runs the groups and `isoline_wasi_test` on Linux, macOS and
-Windows, uploads each OS's call logs and JUnit report, and merges them with `wasi-coverage.py`, which fails on a
+and the monotonic clock and the environment over the fixture's doubles. Three dummy worlds (`tests/wasi/worlds/dummy.wit`:
+P14a's WASI 0.3.2 packages without `wasi:sockets`, P14b's `wasi:sockets` and `wasi:http` imports, and the 14 interfaces
+of the 0.2.9 layer) are checked in as components made by the pinned wasm-tools (`tests/wasi/worlds/make-dummy-worlds.sh`,
+reproducible byte for byte), and `Coverage.linkerSatisfiesEveryImport` (P14a's and the layer's) and
+`CoverageHttp.linkerSatisfiesEveryImport` (P14b's, its linker with wasi:http and the forwarding handler a middleware imports defined too) hold the host's linker to
+satisfying every import of each. Across operating
+systems, the workflow `.github/workflows/wasi-coverage.yml` builds with TLS (`ISOLINE_WITH_TLS`), runs the groups,
+`isoline_wasi_test` and `isoline_wasi_http_test` on Linux, macOS and Windows, uploads each OS's call logs and JUnit
+reports, and merges them with `wasi-coverage.py`, which fails on a
 function some OS neither reached nor covered by a passed substitute. The merged table, `docs/wasi-coverage.md`, is that
 job's artifact and is not checked in: a local run holds one OS's results, and a copy in the tree would go stale with
 every test renamed or row added, with no gate to notice; the CTest writes this OS's table to

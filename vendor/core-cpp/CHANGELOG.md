@@ -9,8 +9,73 @@ workflow refuses one without a section here.
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-21
+
+### Breaking
+
+- **`core::tui::KeyCode`'s special keys have new values** ([#69](https://github.com/contour-terminal/core-cpp/issues/69)):
+  the non-printable keys start at `0x110000` instead of `0x10000`, and the Kitty keys at `0x120000` instead of
+  `0x20000`; the names and their order within each range are unchanged. Code that names the enumerators needs no
+  change. Code that stored a `KeyCode` as a number, or compared one with a literal, re-derives it from the names.
+- **`IDescriptor` has two new pure virtuals, `writeSecret(core::SecretBytes, std::uint64_t)` and
+  `appendSecret(core::SecretBytes)`** ([#107](https://github.com/contour-terminal/core-cpp/issues/107)). Migration:
+  an implementation outside core-cpp, a test double or decorator included, overrides both (a decorator forwards
+  them), keeping the bytes in the `SecretBytes` and copying them nowhere else. They are declared after every older
+  member, so the older vtable slots do not move, but the vtable grows: every `IDescriptor` implementer and caller
+  rebuilds. Of the consumers, only Isoline implements `IDescriptor` (its test doubles).
+
 ### Added
 
+- **Termination requests as an awaitable** (`<core/net/TerminationRequests.hpp>`): `makeTerminationRequests(loop)`
+  answers an `ITerminationRequests` whose `waitForRequest()` completes with the next `TerminationRequest`
+  (`Interrupt`, `Terminate`, `ConsoleClose`) made to the process, for a server that stops on SIGINT or SIGTERM or
+  at a closed Windows console. On POSIX a `sigaction` handler (`SA_RESTART`) writes one byte per request into a
+  self-pipe the loop watches, async-signal-safely, so a signal the kernel delivers to any thread -- one created
+  before the factory included -- is received; on Windows a console control handler wakes the loop through a
+  `platform::Wakeup`. Requests made while nothing waits are kept, oldest first. At most one is alive per process,
+  and it answers `TerminationSetupError::AlreadyHandled` while a `platform::SignalHandler` holds SIGINT;
+  destruction restores the previous dispositions, last installed first. A Windows console close, logoff or
+  shutdown ends the process once its handler returns, so that handler waits for `ITerminationRequests::acknowledge()`
+  -- or destruction -- for at most `ConsoleCloseGrace` (4.5 s), and a `ConsoleClose` the program serves is
+  delivered; `acknowledge()` does nothing on POSIX.
+- **`platform::SignalClaim`** (`<core/platform/SignalClaim.hpp>`): process-wide ownership of signals, all or none,
+  so two handlers for one signal are refused rather than silently replacing each other, and
+  **`SignalHandler::holds(signal)`**. `SignalHandler::initialize()` now claims the signals it handles and takes
+  SIGINT only when nothing else holds it; while termination requests are alive it keeps its job-control signals
+  and neither installs nor resets SIGINT. Its registry is never destroyed, so a process that exits with a
+  `SignalHandler` never restored, or termination requests still alive, no longer aborts in static destruction
+  (`mutex lock failed`).
+- **`SelfSignedOptions::subjectNameEntries`** (`SubjectNameEntries::DnsOnly`): every subject name written as a DNS
+  entry, an address literal included, for a test that a client's IP-literal check ignores an address carried only
+  as text. The default, `ByForm`, is the classification by parse as before.
+- **`core::text`, a new module: IDNA domain names to ASCII, `core::text::toAsciiDomainName()`** (Isoline
+  P14b), built with `CORE_CPP_WITH_TEXT` (on for a top-level build, off for a consumer until it asks),
+  natively. UTS #46 ToASCII (Nontransitional) under a `DomainNameOptions` row, with three named profiles in
+  `DomainNameProfiles`: `whatwg` (non-strict, as the `url` crate, with the URL Standard's forbidden domain
+  code points refused), `wasi` (`whatwg` plus the DNS length, a trailing dot accepted) and `conformance`
+  (the flags `IdnaTestV2.txt` is written for). The Unicode data and algorithms are libunicode's UTS #46
+  (`libunicode/idna.h`); core-cpp carries no Unicode tables. The libunicode row now serves `core::text`
+  too, and needs libunicode 0.10.0 (the first with `idna.h`) when `core::text` is built.
+- **Every sanitizer a build runs proves it is live** ([#146](https://github.com/contour-terminal/core-cpp/issues/146)):
+  `core-cpp.sanitizer-canary.<sanitizer>` does one thing each of AddressSanitizer, UndefinedBehaviorSanitizer and
+  ThreadSanitizer must stop, for each of them `CORE_CPP_SANITIZERS` names, and passes only on that sanitizer's
+  report. The CI legs also check that each canary they exist for is registered, so a sanitizer leg whose flag
+  went missing now fails instead of passing while checking nothing.
+- **`ListenOptions::queueDepth` asks for an accept queue that deep on every platform**
+  ([#74](https://github.com/contour-terminal/core-cpp/issues/74)): `ListenOptions { .queueDepth = 4096 }` passes
+  `4096` to `::listen` on POSIX, where the kernel lowers it to `somaxconn`, and `SOMAXCONN_HINT(4096)` (`-4096`)
+  on Windows, which clamps it to [200, 65535]. fastcached measured a plain backlog of 128 overflowing under a
+  300-connect loopback burst on Windows, and `SOMAXCONN` still overflowing, where the hint held 600 at once. A
+  depth of zero or less asks for the platform's lowest (1 on POSIX, 200 on Windows). Unset, a set `backlog`
+  is passed as it is, fastcached's hand-spelled `-4096` included; one left at its default is read as that depth
+  ([#139](https://github.com/contour-terminal/core-cpp/issues/139), under Changed). The spelling is data -- `ListenBacklogSpellings` (`<core/net/ListenBacklog.hpp>`), one row
+  per `ListenBacklogDialect` -- and `listenArgumentForDepth(depth, dialect)` and `listenArgumentOf(options,
+  dialect)` are the pure mappings, tested for every dialect on every host. `listenUnix()` still passes its
+  backlog as it is: nothing documents `SOMAXCONN_HINT` for Windows' AF_UNIX.
+- **The API reference documents every public declaration, and a Doxygen warning fails the Docs workflow**
+  ([#10](https://github.com/contour-terminal/core-cpp/issues/10)): the 415 declarations and comments Doxygen
+  reported are documented or corrected (comments only, no code), `CORE_LIFETIMEBOUND` is predefined empty so a
+  parameter after it keeps its name, and `docs/Doxyfile` sets `WARN_AS_ERROR = FAIL_ON_WARNINGS`.
 - **`core::Sha256` hashes on the CPU's SHA-256 instructions** ([#112](https://github.com/contour-terminal/core-cpp/issues/112)):
   the x86 SHA extensions (with SSSE3 and SSE4.1) in an x86-64 build, the ARMv8 SHA-256 instructions in an arm64
   one, and the portable code everywhere else. Nothing changes for a caller: a default hasher uses the process's
@@ -29,6 +94,194 @@ workflow refuses one without a section here.
   the operating system's report (`sysctlbyname()` on macOS, `getauxval()` on Linux, `elf_aux_info()` on FreeBSD,
   `IsProcessorFeaturePresent()` on Windows); nothing elsewhere. The architecture is the compiler's, so an
   x86-64 process under Rosetta reports what Rosetta offers.
+- **`core::tui::cutToDisplayWidth(text, width)`**: the longest prefix of whole grapheme clusters that fits in a
+  number of display columns.
+- **`core::fs` states its thread-safety guarantee** ([#108](https://github.com/contour-terminal/core-cpp/issues/108)).
+  `IDescriptor` and `IDescriptorFileSystem` now document that one descriptor and one file system may be called
+  from any number of threads at once, every operation included, with their tasks in flight together; that one
+  `IDirectoryStream` takes one call at a time while each `readDirectory()` has a position of its own; that nothing
+  is ordered between concurrent calls beyond the system call each makes (the in-memory model orders them by its
+  lock); and that destroying a descriptor or file system during a call on it stays the caller's to prevent. The
+  native POSIX and Windows file systems and the in-memory model already behaved so; a `[threading]` case per
+  implementation now holds them to it under ThreadSanitizer. No code changed.
+- **`core::cli`: options among the operands, and option names with their prefix only, per command**
+  ([#106](https://github.com/contour-terminal/core-cpp/issues/106)). `Command::optionPlacement =
+  OptionPlacement::Anywhere` reads a known option wherever it stands until a `--` (`compile in.wat -o out.wasm`);
+  `Command::optionNames = OptionNameSpelling::PrefixRequired` takes an option only as `-NAME` or `--NAME`, so a
+  bare word equal to an option's name is an operand. The defaults are the behaviour so far.
+- **`core::async::post(executor, fn)`** (`<core/async/Post.hpp>`,
+  [#56](https://github.com/contour-terminal/core-cpp/issues/56)): runs a callable on any `IExecutor` --
+  `ThreadPoolExecutor`, `EventLoop`, `Strand`, `testing::ManualExecutor` -- in one allocation, a minimal
+  coroutine frame that holds the callable by value and is handed over as `ParkedWork`. It runs once, or,
+  where the executor abandons queued work (a strand's `close()`, a loop's teardown), is destroyed uncalled
+  with its captures released. What the callable throws takes the way a `Strand` task's throw takes. A free
+  function, so `IExecutor` and the `post` members of `Strand` and `EventLoop` are unchanged.
+- **`core-cpp.await-in-assertions`**, a `tree-level` check with a self-test
+  (`scripts/check-await-in-assertions.py`, run by the `style` job), refusing a `co_await` or `co_yield`
+  inside a Catch2 assertion macro (`REQUIRE`, `CHECK`, their `_FALSE`, `_THAT`, `_THROWS*` and
+  `STATIC_` forms, `INFO`, `CAPTURE` and the rest of its table) under `src/` or `tests/`
+  ([#78](https://github.com/contour-terminal/core-cpp/issues/78)). Under GCC, Catch2 also passes the
+  expression to `__builtin_constant_p`, which evaluates it a second time, so the await runs twice; it
+  hung contour's `vthost_test` on GCC 15. Await into a local, then assert on the local
+  (`.agent/rules/testing.md`). `AsyncBufferedReader_test.cpp`'s one such assertion now does.
+- **`core::platform::UniqueFd`** (`<core/platform/UniqueFd.hpp>`, POSIX only), part of
+  [#72](https://github.com/contour-terminal/core-cpp/issues/72): a move-only owner of one file
+  descriptor whose every member is `noexcept`. `-1` is none; `get()`, `isOpen()`, `reset()`,
+  `reset(fd)`, `release()`, and `close()`, which returns the `errno` of a failed close as a
+  `std::error_code`. A close is one `close(2)` call and is never retried on `EINTR`, which on Linux
+  could close a descriptor another thread had just been given. `BasicUniqueFd<Closer>` takes the
+  closer as a seam.
+- **A vcpkg port, as an overlay in this repository** (`packaging/vcpkg/ports`,
+  [#55](https://github.com/contour-terminal/core-cpp/issues/55)): `vcpkg install core-cpp
+  --overlay-ports=packaging/vcpkg/ports` builds core-cpp top-level with `CORE_CPP_FETCH_DEPS=OFF` and installs
+  the `core-cpp` package. The features `tui-core`, `tui`, `images`, `tls`, `tracy` and `testing` map to
+  `CORE_CPP_WITH_TUI_CORE`, `CORE_CPP_WITH_TUI`, `CORE_CPP_WITH_IMAGES`, `CORE_CPP_WITH_TLS`,
+  `CORE_CPP_WITH_TRACY` and `CORE_CPP_CATCH2_MAIN`, with libunicode, stb, OpenSSL, Tracy and Catch2 from vcpkg;
+  `tui` and `images` are the defaults, as they are core-cpp's. A dynamic triplet builds it shared. libunicode,
+  which the vcpkg registry lacks, has an overlay port beside it. `CORE_CPP_VCPKG_SOURCE_DIR` builds an unreleased
+  tree instead of the tag, which CI's new `vcpkg-port` job does on `x64-windows` before running
+  `tests/consumer-install` against the installation. Submitting the ports to microsoft/vcpkg is still to come
+  ([Installing with vcpkg](https://contour-terminal.github.io/core-cpp/getting-started/install/#installing-with-vcpkg-overlay-port)).
+- **`core::fs::IDescriptor::writeSecret()` and `appendSecret()` write a secret and wipe the copy they hold**
+  ([#107](https://github.com/contour-terminal/core-cpp/issues/107)). `write()` and `append()` take a
+  `std::vector<std::byte>` by value, so writing a key left a heap copy that was freed without a wipe, out of the
+  caller's reach. The new calls take a `core::SecretBytes` (`<core/SecretBytes.hpp>`), a move-only copy of the bytes
+  in a buffer it owns and wipes with `secureZero` before freeing. The job drops it as soon as the write returns, on
+  the blocking executor; where the write never runs (a stop before the hop, a task dropped unstarted) the task wipes
+  it when it is destroyed. The native file systems and the in-memory model implement both. They are pure virtual:
+  see **Breaking**.
+
+### Changed
+
+- **FreeBSD's trust locations follow its OpenSSL** (`trustBundleLocations()`): `/etc/ssl/cert.pem`, then the hashed
+  `/etc/ssl/certs` directory certctl keeps from the base system's trust store, and only then
+  `/usr/local/share/certs/ca-root-nss.crt`, the ca_root_nss package's own bundle, which used to come before the
+  directory. A FreeBSD system without the package's `/etc/ssl/cert.pem` now reads what `certctl` trusts --
+  `certctl untrust` included -- rather than the package bundle. Every Linux bundle still comes before the directory.
+  A directory with no `<hash>.<n>` entry counts as absent, so a jail whose certctl trusted nothing still reads the
+  package bundle.
+- **An IP-literal TLS peer is checked in its canonical spelling**: `0:0::1` reaches the platform chain verifiers
+  as `::1`, the text they compare with the certificate's address.
+- **`generateSelfSignedCertificate()` states both TLS purposes**: the certificate carries extendedKeyUsage
+  `serverAuth, clientAuth`. OpenSSL accepted one without it; Security.framework's SSL policy refuses such a leaf
+  ("not permitted for this usage"), so a generated certificate trusted on macOS could not be verified there.
+- **A listener that asks for no depth gets a deep accept queue on Windows too** ([#139](https://github.com/contour-terminal/core-cpp/issues/139)):
+  a `ListenOptions::backlog` left at its default, `DefaultListenBacklog` (128), with no `queueDepth`, is read as that
+  depth and spelled per platform: the plain 128 on POSIX as before, and on Windows its lowest hint,
+  `SOMAXCONN_HINT(200)`, instead of the plain 128 a 300-connect burst overflowed (#74). The positional
+  `listen(loop, host, port)` gets it too. Any other backlog is still passed as it is;
+  one set to exactly 128 is read as the depth too, deeper on Windows, never shallower. `listenUnix` is unchanged.
+- **`core::tui`'s renderers and parsers are under the root's complexity threshold**
+  ([#22](https://github.com/contour-terminal/core-cpp/issues/22)): `InputField::render`, `StyledText::fromMarkdown`,
+  `Screen::flushInline`, `VtParser::dispatchCsi`, `MarkdownRenderer::renderInline` and `renderTableCompact`,
+  `CompletionPopup::render`, `MarkdownTable::stripInlineMarkdown` and `QuestionComponent::processInput` went from 53
+  to 110 down to 10 or below, behaviour unchanged and pinned by characterization tests. `src/core/tui/.clang-tidy`'s
+  threshold drops from 210 to 140, the largest of the nine syntax-highlighter lexers still over 50 (127) with room
+  for LLVM releases to measure it differently.
+- **`ITcpSocket::listen(depth)` spells its depth per platform**, as `ListenOptions::queueDepth` does
+  ([#74](https://github.com/contour-terminal/core-cpp/issues/74)): on Windows it now asks with `SOMAXCONN_HINT`, so
+  any depth holds at least 200 there, and on every platform a depth of 0 now asks for 1.
+
+### Fixed
+
+- **A Win32 high surrogate no longer pairs across other user input** ([#144](https://github.com/contour-terminal/core-cpp/issues/144)):
+  a key of any encoding (ASCII, UTF-8, Alt, SS3, legacy CSI, Kitty CSI u), a mouse report or a focus change between
+  the two halves now drops the held one, as a paste and another Win32 key already did; a terminal reply between them
+  does not, so it never loses a character the user typed.
+- **A Win32 high surrogate typed before a bracketed paste no longer pairs with a low one typed after it**
+  ([#142](https://github.com/contour-terminal/core-cpp/issues/142)): `VtParser` dropped a lone half when another Win32
+  key came, but held it across a paste, so the two halves made a character nobody typed. A paste's start now drops it.
+- **A sanitized build instruments the dependencies it fetches** ([#38](https://github.com/contour-terminal/core-cpp/issues/38)):
+  under `CORE_CPP_SANITIZERS`, every library CPM builds from source (Catch2, libunicode, Tracy) gets the same
+  sanitizer flags as core-cpp's own code. MSVC refused to link the `cl-debug-asan` tests against uninstrumented ones
+  (LNK2038, `annotate_string`).
+- **The POSIX socket-option table builds where a keepalive option is not defined**
+  ([#96](https://github.com/contour-terminal/core-cpp/issues/96)): Mac OS X before 10.8 (a MacPorts build of contour)
+  has no `TCP_KEEPINTVL` or `TCP_KEEPCNT`, and stopped there. Each such option's rows (and the idle time's, on a
+  system with neither `TCP_KEEPIDLE` nor `TCP_KEEPALIVE`) are now left out, so the option reads as `Unsupported`.
+  `armKeepAlive` then answers `Unsupported` before setting the flag, never arming a socket on intervals it did not ask
+  for, and a dial's `KeepAlive::Yes` leaves the connection without keepalive there.
+- **`NativeFileSystem::writeFile` and `appendFile` report bytes that never reached the file**
+  ([#79](https://github.com/contour-terminal/core-cpp/issues/79)). They checked the stream after `write()`, which
+  for a small payload only fills its buffer; the bytes reached the file at the flush on close, in the destructor,
+  where a full disk (ENOSPC), a quota (EDQUOT) or a network file system's refusal was discarded and both returned
+  success. They now close the stream before the check and name the operating system's reason.
+- **`core::readFileAsString` reads files whose size is not known in advance**
+  ([#72](https://github.com/contour-terminal/core-cpp/issues/72), part 1). It read `file_size()` bytes, so the files of
+  `/proc` and `/sys`, FIFOs and character devices, which report a size of 0 and make their bytes when read, came back
+  empty with no sign of it. It now reads to the end, with the size only a hint for the capacity.
+- **`VtParser` decodes the legacy Shift+Tab, `CSI Z`** ([#63](https://github.com/contour-terminal/core-cpp/issues/63)).
+  xterm and most terminals send `ESC [ Z` for Shift+Tab when the Kitty keyboard protocol is not in effect, and it
+  produced no event; it now yields `KeyEvent { Tab, Shift }`, the event the Kitty form yields, plus any modifier its
+  parameter carries.
+- **A typed character reaches `InputField` whatever its code point** ([#69](https://github.com/contour-terminal/core-cpp/issues/69)).
+  `KeyCode` numbered its special keys inside the code point space (Enter at U+10000, Kitty's keys from U+20000), so
+  `isPrintable()` rejected every character past the BMP (emoji, CJK Extension B) and the Private Use Area (Nerd
+  Font and powerline glyphs), and `InputField` and `InputDialog` dropped them; worse, a typed U+10000 to U+10003
+  *was* Enter, Tab, Backspace and Delete. The special keys now lie past U+10FFFF, so `keyCodeFromCodepoint()` never
+  yields one, and `isPrintable()` accepts every scalar value that is not a control, a surrogate or a noncharacter.
+  In the Kitty keyboard protocol a key code in U+E000..U+F8FF is still a functional key or nothing, as the protocol
+  reserves that range; a code past the BMP is now text, and a shifted key or a Win32-input-mode character that is no
+  printable character is ignored rather than read as a key, a numpad key's included. `InputDialog` now moves and
+  deletes by character rather than by byte, so deleting a multi-byte character no longer leaves part of it behind.
+  The enumerators' **values** change (see **Breaking**).
+- **A focus change survives a blur handler that destroys the new focus**
+  ([#70](https://github.com/contour-terminal/core-cpp/issues/70)). `Screen::setFocus()` ran the old focus's
+  `onBlur()`, then told the new one it gained the focus, on freed memory when the blur had destroyed it (a field
+  that commits on blur, and a view rebuilt from the new state). The new focus is now told only while it still holds
+  the focus; otherwise the focus is left unset.
+- **A component that is no longer drawn takes no clicks** ([#67](https://github.com/contour-terminal/core-cpp/issues/67)).
+  A component whose area, clipped to its parent, is empty kept the screen bounds of the last frame that drew it, so
+  a click on cells that now show something else still reached it. It now has empty bounds until it is drawn again.
+- **Box titles and list labels are measured and cut in display columns** ([#68](https://github.com/contour-terminal/core-cpp/issues/68)).
+  `Canvas::drawBox` cut its title by bytes and centred it by its byte count, so a multi-byte title lost characters,
+  sat off-centre, or vanished; `List::render` shortened a label by bytes and could write a lone UTF-8 lead byte
+  before the ellipsis. Both now cut at grapheme-cluster boundaries in display columns.
+- **`core::tui::displayWidth()` counts display columns, and `truncate()` cuts at grapheme clusters.**
+  `displayWidth()` counted code points, so a wide character (CJK, most emoji) counted one column instead of two;
+  `truncate()` could cut inside a cluster. Code that laid text out with them now gets the columns the terminal
+  draws. `truncateToDisplayWidth()` (`MarkdownTable.hpp`) no longer pops bytes, which could leave a partial UTF-8
+  sequence.
+- **In the inline viewport, an overlay below the main content gets its mouse events**
+  ([#66](https://github.com/contour-terminal/core-cpp/issues/66)). Events below the main content were dropped
+  before hit testing, and the main content's height is measured before overlays are drawn, so the lower rows of an
+  overlay reaching below it took no click, scroll or hover. The tooltip stays excluded.
+- **`AcceptLoopHealth` delivers its changes one at a time, in record order** ([#61](https://github.com/contour-terminal/core-cpp/issues/61)).
+  The listener ran outside the lock with nothing serialising it, so a listener that read `snapshot()` and acted on
+  it could be overtaken by another loop's report: a recovery's "clear" landed after a degradation's "raise", and the
+  consumer read all-serving while a surface was degraded. A delivery lock, apart from the state lock, now holds each
+  report from its change until the listener and the forward are told; the listener may still read `snapshot()`, and
+  must not `record()` into the same registry.
+- **`hmacSha256()` wipes the copies of the key it makes** ([#107](https://github.com/contour-terminal/core-cpp/issues/107)):
+  the key block, the padded block, both hashers, the inner digest and an over-long key's own hasher and digest
+  are cleared with `secureZero` before it returns, where they used to stay on the stack.
+- **`CORE_CPP_WITH_IMAGES` configures with `CORE_CPP_FETCH_DEPS=OFF` when stb is installed.** The stb row had no
+  `find_package()`, so a build that may not fetch -- a vcpkg port, a distribution -- could have images only by
+  defining `stb_image` itself. The row now finds an installed stb through `find_package(Stb)`, the find module
+  vcpkg's stb port ships (a packager without one puts their own on `CMAKE_MODULE_PATH`), and builds `stb_image`
+  over its `Stb_INCLUDE_DIR`; without one it is fetched as before. `core-cpp.system-stb` holds it.
+- **`InputDialog` no longer types a NUL byte for a keypad digit with NumLock off**
+  ([#136](https://github.com/contour-terminal/core-cpp/issues/136)). In the Kitty keyboard protocol a keypad digit
+  or the decimal key with NumLock off arrives with no text (`CSI 57399 u` for keypad 0), and `InputDialog` asked
+  only whether the key *can* type text, so it inserted the event's code point 0 into the value. The new
+  `typedCodepoint(KeyEvent)` answers whether this press types a character and which, and `InputDialog` and
+  `InputField` both ask it. Nor does it type a shortcut's letter any more (Ctrl+A typed `a`): `typedCodepoint()` refuses a press with Ctrl or Alt held, as `InputField` already did.
+- **A non-ASCII character pasted in Win32 input mode arrives as UTF-8**
+  ([#137](https://github.com/contour-terminal/core-cpp/issues/137)). With bracketed paste and Win32 input mode both
+  on, Windows Terminal can put `CSI Vk;Sc;Uc;Kd;Cs;Rc _` key sequences inside a paste, and `VtParser` replaced each
+  key-down with the low byte of its UTF-16 unit: `é` became the lone byte 0xE9, which is not UTF-8, `€` became
+  0xAC, and a character past the BMP two garbled bytes. Each unit is now converted to UTF-8 with its surrogates
+  paired, by `detail::Utf16ToUtf8`; a surrogate with no partner, and a reported value that is no UTF-16 unit,
+  become U+FFFD, so what the Win32 sequences decode to is always valid UTF-8 (literal paste bytes are copied as they are).
+
+### Performance
+
+- **Arming a readiness registration no longer walks every registration** ([#76](https://github.com/contour-terminal/core-cpp/issues/76)).
+  `EpollBackend::arm` and `KqueueBackend::arm` looked for a second registration on the same descriptor by scanning
+  all of them, once per accepted connection, so the cost grew with the connections a loop held (in morph's
+  10,000-user benchmark, 37 % of the I/O thread). They now keep an index of the armed descriptors. kqueue on an
+  M1 Max, attach + arm + disarm + detach of one more descriptor (`core-cpp-bench-readiness-arm`): 36.5 µs with
+  10,000 armed before, 0.84 µs after, flat in the count.
 
 ## [0.25.1] - 2026-11-30
 

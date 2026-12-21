@@ -149,7 +149,7 @@ class GuestRig
             auto const ticked = _store->tick();
             if (ticked && *ticked == isoline::component::api::TickResult::Ran)
                 ++moved;
-            moved += _fixture->loop().drain();
+            moved += _fixture->eventLoop().runUntilIdle();
             while (_fixture->files().step())
                 ++moved;
             idleRounds = moved == 0 ? idleRounds + 1 : 0;

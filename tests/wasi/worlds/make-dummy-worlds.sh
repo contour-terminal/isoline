@@ -22,7 +22,7 @@ for version in 0.3.2 0.2.9; do
         cp "$package"/*.wit "$work/deps/$name-$version/"
     done
 done
-for world in p14a wasi029; do
+for world in p14a p14b wasi029; do
     "$tool" component embed --dummy-names standard32 --world "isoline:dummy/$world" "$work" -o "$work/$world.core.wasm"
     "$tool" component new "$work/$world.core.wasm" -o "$here/$world.dummy.wasm"
 done

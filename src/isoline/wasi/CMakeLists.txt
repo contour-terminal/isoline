@@ -4,8 +4,7 @@
 # (generated/, checked in, D3) and the host that implements them over injected services. It links the component
 # model and core-cpp's fs, net, async and base: no OpenSSL, no core::http and no WIT reader.
 #
-# The generated sources of every package but wasi:http, which P14b's isoline_wasi_http compiles; until then only
-# isoline_wasi_bindings_check (WasiBindings.compileClean) builds them.
+# The generated sources of every package but wasi:http, which isoline_wasi_http (http/, P14b) compiles.
 file(GLOB_RECURSE isolineWasiGeneratedSources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/generated/*.cpp")
 file(GLOB_RECURSE isolineWasiGeneratedHeaders CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/generated/*.hpp")
 set(isolineWasiHttpSources ${isolineWasiGeneratedSources})
@@ -13,6 +12,8 @@ list(FILTER isolineWasiHttpSources INCLUDE REGEX "/generated/http/")
 list(FILTER isolineWasiGeneratedSources EXCLUDE REGEX "/generated/http/")
 set(isolineWasiHeaders ${isolineWasiGeneratedHeaders})
 list(FILTER isolineWasiHeaders EXCLUDE REGEX "/generated/http/")
+set(isolineWasiHttpHeaders ${isolineWasiGeneratedHeaders})
+list(FILTER isolineWasiHttpHeaders INCLUDE REGEX "/generated/http/")
 
 add_library(isoline_wasi STATIC)
 add_library(isoline::wasi ALIAS isoline_wasi)
@@ -34,13 +35,24 @@ target_sources(isoline_wasi
         filesystem/HostDirectories.cpp
         filesystem/HostPaths.cpp
         policy/KeyDirectoryGuard.cpp
+        policy/NetworkPolicy.cpp
+        policy/PolicedConnector.cpp
+        policy/PolicedResolver.cpp
+        policy/PolicedSocketFactory.cpp
         random/HostRandom.cpp
+        sockets/Addresses.cpp
+        sockets/ContextQuota.cpp
+        sockets/ErrorMapping.cpp
+        sockets/HostNameLookup.cpp
+        sockets/HostTcpSocket.cpp
+        sockets/HostUdpSocket.cpp
         ${isolineWasiGeneratedSources}
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
             CallRecorder.hpp
             Grants.hpp
+            HostBytes.hpp
             HostFailures.hpp
             Pump.hpp
             cli/ErrorMapping.hpp
@@ -50,8 +62,21 @@ target_sources(isoline_wasi
             compat/Wasi029.hpp
             filesystem/ErrorMapping.hpp
             filesystem/HostDescriptor.hpp
+            policy/ImplicitBindRows.hpp
             policy/KeyDirectoryGuard.hpp
+            policy/NetworkPolicy.hpp
+            policy/PolicedConnector.hpp
+            policy/PolicedResolver.hpp
+            policy/PolicedSocketFactory.hpp
             random/HostRandom.hpp
+            sockets/Addresses.hpp
+            sockets/ContextQuota.hpp
+            sockets/ErrorMapping.hpp
+            sockets/HostNameLookup.hpp
+            sockets/HostTcpSocket.hpp
+            sockets/HostUdpSocket.hpp
+            sockets/SocketOptions.hpp
+            sockets/TcpStates.hpp
             NativeWasiServices.hpp
             StandardStreams.hpp
             StoreThread.hpp
@@ -61,12 +86,14 @@ target_sources(isoline_wasi
             WasiServices.hpp
             ${isolineWasiHeaders})
 target_link_libraries(isoline_wasi PUBLIC isoline::component isoline::component_async_task core::async core::base
-                                          core::fs core::net)
-# The clocks' resolutions and the broken-pipe codes: this operating system's rows.
+                                          core::fs core::net core::text)
+# The clocks' resolutions, the broken-pipe codes and the sockets' system codes: this operating system's rows.
 if(WIN32)
-    target_sources(isoline_wasi PRIVATE clocks/ClockResolutionRowsWindows.cpp cli/PipeRowsWindows.cpp)
+    target_sources(isoline_wasi PRIVATE clocks/ClockResolutionRowsWindows.cpp cli/PipeRowsWindows.cpp
+                                        sockets/SocketSystemRowsWindows.cpp)
 else()
-    target_sources(isoline_wasi PRIVATE clocks/ClockResolutionRowsPosix.cpp cli/PipeRowsPosix.cpp)
+    target_sources(isoline_wasi PRIVATE clocks/ClockResolutionRowsPosix.cpp cli/PipeRowsPosix.cpp
+                                        sockets/SocketSystemRowsPosix.cpp)
 endif()
 isoline_apply_target_policy(isoline_wasi)
 isoline_apply_language_features(isoline_wasi)
@@ -81,6 +108,8 @@ endif()
 if(ISOLINE_TESTING)
     # The host's unit tests, a binary of their own (label unit), over testing/WasiFixture.hpp.
     file(GLOB_RECURSE isolineWasiTestSources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*_test.cpp")
+    # wasi:http's are isoline_wasi_http_test's (http/CMakeLists.txt).
+    list(FILTER isolineWasiTestSources EXCLUDE REGEX "/http/[^/]*_test\\.cpp$")
     # The escape cases' swap (testing/SwapRows.hpp): Linux exchanges atomically, every other system renames.
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         set(isolineWasiSwapRows testing/SwapRowsLinux.cpp)
@@ -104,6 +133,13 @@ if(ISOLINE_TESTING)
              COMMAND ${CMAKE_COMMAND} "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}"
                      -P "${PROJECT_SOURCE_DIR}/tests/wasi/lint-ambient-io.cmake")
     set_tests_properties(wasi-no-ambient-io PROPERTIES LABELS lint TIMEOUT 60)
+    # Lint.noDirectNetworkFactories (P14b D3): the lint refuses a socket, a resolver or a connector made past the
+    # policed seams, and lets the seams make them.
+    add_test(NAME Lint.noDirectNetworkFactories
+             COMMAND ${CMAKE_COMMAND} "-DLINT=${PROJECT_SOURCE_DIR}/tests/wasi/lint-ambient-io.cmake"
+                     "-DSCRATCH=${CMAKE_CURRENT_BINARY_DIR}/lint-network"
+                     -P "${PROJECT_SOURCE_DIR}/tests/wasi/LintAmbientIo_test.cmake")
+    set_tests_properties(Lint.noDirectNetworkFactories PROPERTIES LABELS lint TIMEOUT 60)
 
     # WasiBindings.compileClean (D3, D4): every generated header compiled alone, one translation unit each, and
     # wasi:http's sources, under the build's warnings, -Werror and clang-tidy. A header that does not include what
@@ -168,3 +204,6 @@ if(NOT CMAKE_CROSSCOMPILING)
         set_tests_properties(wasi-bindings-up-to-date PROPERTIES LABELS lint TIMEOUT 120)
     endif()
 endif()
+
+# wasi:http (P14b): its own target, the only WASI one that links core::http.
+add_subdirectory(http)

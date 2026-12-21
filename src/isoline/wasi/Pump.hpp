@@ -20,6 +20,7 @@
 #include <expected>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <span>
 #include <tuple>
@@ -62,6 +63,11 @@ class IByteSource
     /// the oldest first. A source that cannot keep them forgets them.
     /// @param bytes The bytes.
     virtual void unread(std::vector<std::byte> bytes) noexcept = 0;
+
+    /// The guest dropped the stream while a read may wait: makes a waiting read return now, its result
+    /// unheard, so that the pump ends and releases the source. A read that never waits long has nothing to
+    /// do. Called on the loop's thread; no read starts after it.
+    virtual void abandon() noexcept = 0;
 
   protected:
     IByteSource() = default;
@@ -222,7 +228,7 @@ namespace detail
                 case PumpPhase::Failed: return Value { std::unexpect, *_state->error };
             }
             if (finish == component::api::Finish::Yes)
-                return component::api::FutureCancelled {};
+                return component::api::FutureCancelled {}; // uncovered(future-read-cancelled)
             _state->futureWaker = waker;
             return component::api::FuturePending {};
         }
@@ -237,10 +243,12 @@ namespace detail
     struct ToGuestState
     {
         /// @param loop The loop the coroutine runs on, the demand queue's executor.
-        explicit ToGuestState(core::net::EventLoop& loop):
-            demand { loop, core::async::AsyncQueueOptions { .capacity = 1 } }
+        explicit ToGuestState(core::net::EventLoop& eventLoop):
+            loop { &eventLoop }, demand { eventLoop, core::async::AsyncQueueOptions { .capacity = 1 } }
         {
         }
+
+        core::net::EventLoop* loop; ///< Where the coroutine runs.
 
         std::mutex mutex;                                 ///< Guards everything below but the queue.
         std::vector<std::byte> ready;                     ///< Read, not yet taken by the guest.
@@ -250,6 +258,7 @@ namespace detail
         std::optional<component::api::Waker> futureWaker; ///< The guest's read of the future.
         SourceRead read = SourceRead::Idle;               ///< Whether a read of the source is wanted or runs.
         core::async::AsyncQueue<uint8_t> demand;          ///< A read is wanted; closed when abandoned.
+        std::weak_ptr<IByteSource<Error>> source;         ///< What the coroutine reads, while it does.
     };
 
     /// The guest's stream of a pump to it.
@@ -267,7 +276,8 @@ namespace detail
         ToGuestProducer& operator=(ToGuestProducer&&) = delete;
 
         /// The guest dropped the stream (or the store ended): the coroutine stops and gives back what it
-        /// read.
+        /// read. A read of the source that waits (a connection whose peer sends nothing) is abandoned on the
+        /// loop's thread, so that the source is released now rather than when its input moves.
         ~ToGuestProducer() override
         {
             auto const lock = std::scoped_lock { _state->mutex };
@@ -276,7 +286,9 @@ namespace detail
             _state->streamWaker.reset();
             _state->demand.close();
             if (auto const& waker = _state->futureWaker)
-                waker->wake();
+                waker->wake(); // uncovered(future-waiting-at-drop)
+            if (_state->read == SourceRead::Wanted)
+                abandonSource();
         }
 
         [[nodiscard]] std::expected<component::api::Progress, isoline::runtime::HostFailure> produce(
@@ -312,6 +324,25 @@ namespace detail
         }
 
       private:
+        /// Abandons the source's waiting read on the loop's thread. Under the lock.
+        void abandonSource() noexcept
+        {
+            try
+            {
+                _state->loop->post([source = _state->source] {
+                    if (auto const held = source.lock())
+                        held->abandon();
+                });
+            }
+            catch (std::bad_alloc const&)
+            {
+                // No memory to post: the read ends when the source's input moves, as before.
+                // uncovered-begin(out-of-memory)
+                return;
+            }
+            // uncovered-end(out-of-memory)
+        }
+
         std::shared_ptr<ToGuestState<Error>> _state;
     };
 
@@ -327,6 +358,13 @@ namespace detail
             auto const wanted = co_await state->demand.pop();
             if (!wanted)
                 break;
+            {
+                // A demand the guest dropped the stream after: no read starts (its abandon() has run, or
+                // runs on this thread after this turn).
+                auto const lock = std::scoped_lock { state->mutex };
+                if (state->phase == PumpPhase::Abandoned)
+                    break; // uncovered(demand-after-drop)
+            }
             auto chunk = co_await source->read(maxChunk);
             auto const lock = std::scoped_lock { state->mutex };
             state->read = SourceRead::Idle;
@@ -346,7 +384,7 @@ namespace detail
             if (state->phase != PumpPhase::Running)
             {
                 if (auto const& waker = state->futureWaker)
-                    waker->wake();
+                    waker->wake(); // uncovered(future-waiting-at-end)
                 co_return;
             }
         }
@@ -416,6 +454,7 @@ namespace detail
                 case ChunkWrite::None:
                 case ChunkWrite::WrittenUnheard: break;
                 case ChunkWrite::Written: return component::api::Progress::Completed;
+                // uncovered-begin(chunk-in-flight-reread)
                 case ChunkWrite::Writing:
                 case ChunkWrite::WritingUnheard:
                     if (finish == component::api::Finish::Yes)
@@ -427,9 +466,10 @@ namespace detail
                     _state->chunk = chunk;
                     _state->streamWaker = waker;
                     return component::api::Progress::Pending;
+                    // uncovered-end(chunk-in-flight-reread)
             }
             if (finish == component::api::Finish::Yes)
-                return component::api::Progress::Cancelled;
+                return component::api::Progress::Cancelled; // uncovered(cancel-after-chunk)
             if (source.remaining() == 0)
                 return component::api::Progress::Completed;
             auto bytes = readBytes(
@@ -470,7 +510,7 @@ namespace detail
             if (state->phase == PumpPhase::Failed)
             {
                 if (auto const& waker = state->futureWaker)
-                    waker->wake();
+                    waker->wake(); // uncovered(future-waiting-at-end)
                 co_return;
             }
         }
@@ -509,6 +549,20 @@ template <typename Error>
     return GuestReadable<Error> { std::move(*stream), std::move(*future) };
 }
 
+/// A future failed with @p error: what a function that cannot write gives the guest (a second send of a TCP
+/// socket).
+/// @return It; or the store's refusal.
+template <typename Error>
+[[nodiscard]] std::expected<PumpFuture<Error>, component::api::ComponentCallError> failedFuture(
+    component::api::ComponentStore& store, core::net::EventLoop& loop, Error error)
+{
+    auto state = std::make_shared<detail::ToGuestState<Error>>(loop);
+    state->phase = detail::PumpPhase::Failed;
+    state->error = std::move(error);
+    return PumpFuture<Error>::create(
+        store, std::make_shared<detail::PumpFutureProducer<Error, detail::ToGuestState<Error>>>(state));
+}
+
 /// Copies @p source into a stream the guest reads, a chunk of at most @p maxChunk bytes whenever the guest
 /// asks for bytes and none are ready, until the source ends, fails, or the guest drops the stream; the
 /// future resolves then (ok, or the source's error). The coroutine runs on @p loop and holds @p source's
@@ -522,6 +576,7 @@ template <typename Error>
     std::size_t maxChunk)
 {
     auto state = std::make_shared<detail::ToGuestState<Error>>(loop);
+    state->source = source;
     auto stream = component::api::HostStream<uint8_t>::create(
         store, std::make_shared<detail::ToGuestProducer<Error>>(state));
     if (!stream)
@@ -550,17 +605,17 @@ template <typename Error>
 {
     auto stream = component::api::HostStream<uint8_t>::adopt(store, data.value());
     if (!stream)
-        return std::unexpected { std::move(stream.error()) };
+        return std::unexpected { std::move(stream.error()) }; // uncovered(store-refused-end)
     auto state = std::make_shared<detail::FromGuestState<Error>>(loop);
     auto future = PumpFuture<Error>::create(
         store, std::make_shared<detail::PumpFutureProducer<Error, detail::FromGuestState<Error>>>(state));
     if (!future)
-        return std::unexpected { std::move(future.error()) };
+        return std::unexpected { std::move(future.error()) }; // uncovered(store-refused-end)
     if (auto piped = component::api::HostStream<uint8_t>::pipe(
             *stream,
             std::make_shared<detail::FromGuestConsumer<Error>>(state, std::max<std::size_t>(maxChunk, 1)));
         !piped)
-        return std::unexpected { std::move(piped.error()) };
+        return std::unexpected { std::move(piped.error()) }; // uncovered(store-refused-end)
     detail::spawnOn(loop, detail::runFromGuest<Error>(state, std::move(sink)));
     return std::move(*future);
 }

@@ -432,6 +432,14 @@ class BrokenDescriptor final: public fs::IDescriptor
     {
         co_return std::unexpected { fs::FsError {} };
     }
+    [[nodiscard]] Answer<std::size_t> writeSecret(core::SecretBytes /*bytes*/, uint64_t /*offset*/) override
+    {
+        co_return std::unexpected { fs::FsError {} };
+    }
+    [[nodiscard]] Answer<std::size_t> appendSecret(core::SecretBytes /*bytes*/) override
+    {
+        co_return std::unexpected { fs::FsError {} };
+    }
     [[nodiscard]] Answer<void> advise(uint64_t /*offset*/,
                                       uint64_t /*length*/,
                                       fs::Advice /*advice*/) override

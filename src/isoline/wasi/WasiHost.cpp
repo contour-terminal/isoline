@@ -13,7 +13,11 @@
 #include <isoline/wasi/generated/random/insecure.hpp>
 #include <isoline/wasi/generated/random/insecureSeed.hpp>
 #include <isoline/wasi/generated/random/random.hpp>
+#include <isoline/wasi/generated/sockets/ipNameLookup.hpp>
+#include <isoline/wasi/generated/sockets/types.hpp>
 #include <isoline/wasi/random/HostRandom.hpp>
+#include <isoline/wasi/sockets/HostNameLookup.hpp>
+#include <isoline/wasi/sockets/HostTcpSocket.hpp>
 
 namespace isoline::wasi
 {
@@ -49,6 +53,17 @@ std::expected<void, component::api::LinkerError> WasiHost::define(component::api
                 std::make_shared<filesystem::HostPreopens>(
                     filesystem::descriptorEnvironment(_services, _limits, types)),
                 recorder);
+        })
+        .and_then([&] {
+            return generated::sockets::types::define(
+                linker,
+                types,
+                std::make_shared<sockets::HostSockets>(sockets::socketEnvironment(_services, _limits, types)),
+                recorder);
+        })
+        .and_then([&] {
+            return generated::sockets::ipNameLookup::define(
+                linker, types, std::make_shared<sockets::HostNameLookup>(_services, _limits), recorder);
         })
         .and_then([&] {
             return compat::defineWasi029(linker, compat::makeWasi029Hosts(_services, _limits, types));

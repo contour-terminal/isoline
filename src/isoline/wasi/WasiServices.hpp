@@ -2,19 +2,22 @@
 #pragma once
 // What the WASI host reaches the operating system through (P14a D8): every clock, random source, file system
 // and standard stream is injected, so that nothing in isoline::wasi reads the process's environment, time,
-// randomness or files on its own (the lint wasi-no-ambient-io holds it to that).
+// randomness or files on its own (the lint wasi-no-ambient-io holds it to that). The network too (P14b D3):
+// every lookup and every socket passes the WasiHost's network policy, in the resolver and the socket factory.
 
 #include <core/Random.hpp>
 #include <core/async/IExecutor.hpp>
 #include <core/fs/Descriptor.hpp>
 #include <core/fs/PathPolicy.hpp>
 #include <core/net/EventLoop.hpp>
+#include <core/net/IAsyncAddressResolver.hpp>
 #include <core/net/StandardStreams.hpp>
 #include <core/platform/Clock.hpp>
 
 #include <cstdint>
 
 #include <isoline/component/api/Bindings.hpp>
+#include <isoline/wasi/policy/PolicedSocketFactory.hpp>
 
 namespace isoline::wasi
 {
@@ -64,8 +67,12 @@ struct WasiServices
     core::net::IInputStream& standardInput;      ///< wasi:cli/stdin.
     core::net::IOutputStream& standardOutput;    ///< wasi:cli/stdout, written through.
     core::net::IOutputStream& standardError;     ///< wasi:cli/stderr, written through.
-    TerminalPresence terminals {};               ///< Which standard streams are terminals.
-    ICallRecorder* recorder = nullptr;           ///< Sees every bound call; none when null.
+    /// wasi:sockets/ip-name-lookup: policed (P14b D3), the WasiHost's network policy inside it; Grants has
+    /// none.
+    core::net::IAsyncAddressResolver& resolver;
+    policy::ISocketFactory& sockets;   ///< wasi:sockets TCP and UDP: policed (P14b D3) as the resolver is.
+    TerminalPresence terminals {};     ///< Which standard streams are terminals.
+    ICallRecorder* recorder = nullptr; ///< Sees every bound call; none when null.
 };
 
 } // namespace isoline::wasi

@@ -11,21 +11,17 @@
 #include <catch2/interfaces/catch_interfaces_testcase.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
-#include <filesystem>
-#include <fstream>
 #include <iterator>
 #include <set>
 #include <string>
 #include <string_view>
 #include <utility>
-#include <variant>
-#include <vector>
 
+#include "DummyWorlds.hpp"
 #include "Substitutes.hpp"
 #include <isoline/component/api/Linker.hpp>
-#include <isoline/component/api/testing/ApiFixtures.hpp>
-#include <isoline/component/runtime/testing/StoreFixtures.hpp>
 #include <isoline/wasi/WasiHost.hpp>
 #include <isoline/wasi/compat/Wasi029.hpp>
 #include <isoline/wasi/generated/BoundFunctions.hpp>
@@ -38,6 +34,7 @@
 using isoline::component::api::typed::BindingDirection;
 using isoline::wasi::conformance::ServiceRequirementRows;
 using isoline::wasi::conformance::Substitutes;
+using isoline::wasi::conformance::TestBinary;
 namespace wit = isoline::wit;
 
 namespace
@@ -107,18 +104,23 @@ using Obligation = std::pair<std::string, BindingDirection>;
     });
 }
 
-/// The bytes of the checked-in dummy world @p name (tests/wasi/worlds/make-dummy-worlds.sh).
-[[nodiscard]] std::vector<std::byte> dummyWorld(std::string_view name)
+/// One WASI 0.3.2 package and its obligations: every function, wasi:http/handler#handle both ways, without
+/// the `@unstable` clocks-timezone (Coverage.excludedAreUnstable).
+struct PackageCount
 {
-    auto const path = std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "wasi" / "worlds"
-                      / (std::string { name } + ".dummy.wasm");
-    auto file = std::ifstream { path, std::ios::binary };
-    REQUIRE(file.good());
-    auto bytes = std::vector<std::byte> {};
-    for (auto const character: std::vector<char> { std::istreambuf_iterator<char> { file }, {} })
-        bytes.push_back(static_cast<std::byte>(character));
-    return bytes;
-}
+    std::string_view prefix;     ///< The package's prefix of a bound path.
+    std::size_t obligations = 0; ///< Its obligations.
+};
+
+/// The six packages Isoline serves, P14a's four and P14b's two: 128 obligations, all in scope.
+constexpr auto PackageCounts = std::to_array<PackageCount>({
+    { .prefix = "wasi:cli/", .obligations = 12 },
+    { .prefix = "wasi:clocks/", .obligations = 6 },
+    { .prefix = "wasi:filesystem/", .obligations = 26 },
+    { .prefix = "wasi:http/", .obligations = 38 },
+    { .prefix = "wasi:random/", .obligations = 5 },
+    { .prefix = "wasi:sockets/", .obligations = 41 },
+});
 
 } // namespace
 
@@ -126,29 +128,14 @@ TEST_CASE("Coverage.linkerSatisfiesEveryImport")
 {
     // Each dummy world imports every interface of what Isoline implements: P14a's WASI 0.3.2 packages, and
     // the 0.2.9 layer. The host's linker satisfies every import of each, by a definition or by types alone.
+    // P14b's packages are CoverageHttp.linkerSatisfiesEveryImport's, in the binary that links wasi:http.
     namespace api = isoline::component::api;
     auto fixture = isoline::wasi::testing::WasiFixture {};
     auto host = isoline::wasi::WasiHost { fixture.services(), isoline::wasi::WasiLimits {} };
     auto linker = api::Linker { api::ComponentConfig {} };
     REQUIRE(host.define(linker).has_value());
-    auto harness = api::testing::ApiHarness {};
-    auto const config = api::ComponentConfig {
-        .features =
-            isoline::component::runtime::testing::asyncOptions(isoline::api::ExecutionEngine::Reference)
-                .features.with(isoline::component::ComponentFeature::MoreAsyncBuiltins)
-    };
     for (auto const world: { "p14a", "wasi029" })
-    {
-        auto const component = harness.load(dummyWorld(world), config);
-        auto const resolutions = linker.resolve(component);
-        CHECK_FALSE(resolutions.empty());
-        for (auto const& resolution: resolutions)
-        {
-            INFO(world << ": " << resolution.name);
-            CHECK((std::holds_alternative<api::Satisfied>(resolution.outcome)
-                   || std::holds_alternative<api::SatisfiedByTypes>(resolution.outcome)));
-        }
-    }
+        isoline::wasi::conformance::requireEveryImportSatisfied(linker, world);
 }
 
 TEST_CASE("Coverage.witEqualsBound")
@@ -169,17 +156,24 @@ TEST_CASE("Coverage.witEqualsBound")
     for (auto const& [path, direction]: bound)
         if (!fromWit.contains({ path, direction }))
             FAIL_CHECK("bound, not in the WIT: " << path);
-    // The split (D11, D13): 128 obligations of WASI 0.3.2 (127 functions, wasi:http/handler#handle both
-    // ways), and 33 of the 0.2.9 layer, which share 7 unversioned paths with 0.3.2 (hence the WIT's 154).
+    // The split (D11, D13): 128 obligations of WASI 0.3.2, over six packages (127 functions,
+    // wasi:http/handler#handle both ways), and 33 of the 0.2.9 layer, which share 7 unversioned paths with
+    // 0.3.2 (hence the WIT's 154).
     CHECK(fromWit.size() == 154);
     CHECK(current.size() == 128);
     CHECK(layer.size() == 33);
-    auto inScope = std::size_t { 0 };
-    for (auto const& [path, direction]: current)
-        for (auto const package: { "wasi:cli/", "wasi:clocks/", "wasi:filesystem/", "wasi:random/" })
-            if (path.starts_with(package))
-                ++inScope;
-    CHECK(inScope == 49);
+    // Every one of them is in scope (Task 18): each package's own count, and none outside the six.
+    auto counted = std::size_t { 0 };
+    for (auto const& package: PackageCounts)
+    {
+        auto const obligations = std::ranges::count_if(current, [&package](Obligation const& obligation) {
+            return obligation.first.starts_with(package.prefix);
+        });
+        INFO(package.prefix);
+        CHECK(std::cmp_equal(obligations, package.obligations));
+        counted += static_cast<std::size_t>(obligations);
+    }
+    CHECK(counted == current.size());
     // Every layer function is one of D13's 14 interfaces'; terminal-input and terminal-output have resources
     // and no function, so 12 of them hold the 33.
     auto rowInterfaces = std::set<std::string> {};
@@ -223,7 +217,8 @@ TEST_CASE("Coverage.substitutesNameRealTests")
     for (auto const& row: Substitutes)
     {
         INFO(row.function << " -> " << row.testName);
-        CHECK(names.contains(std::string { row.testName }));
+        // A test of isoline_wasi_http_test is CoverageHttp.substitutesNameRealTests' to find.
+        CHECK((row.binary != TestBinary::Wasi || names.contains(std::string { row.testName })));
         CHECK(isBound(row));
         CHECK_FALSE(row.reason.empty());
         CHECK(seen.emplace(std::string { row.function }, row.direction).second);

@@ -35,6 +35,7 @@ cache/DirectoryCacheStorage.cpp | DirectoryCacheStorage::open | 2 | allocates (s
 cache/Envelope.cpp | sealObject | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 cache/KeyCustody.cpp | openUserDirectory | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 cache/KeyCustody.cpp | loadOrCreateKey | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+cli/ServeVerb.cpp | admissionBoundsFrom | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/api/Component.cpp | loadCoreModules | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/api/ComponentStore.cpp | exportedFunctionType | 2 | a throwing interface
 component/api/ComponentStore.cpp | callError | 1 | a throwing interface
@@ -656,4 +657,6 @@ validate/Validator.cpp | validateWatched | 1 | allocates (std::bad_alloc reaches
 validate/Validator.cpp | validateModule | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 validate/Validator.cpp | ModuleValidator::checkTypeSection | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 
+wasi/http/WasiHttp.cpp | HostHttpTypes::consumed | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+wasi/policy/NetworkPolicy.cpp | parseAddressPattern | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 wit/generator/Generator.cpp | Generator::declarationOrder | 1 | allocates (std::bad_alloc reaches the P17 boundary)
