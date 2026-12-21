@@ -4,7 +4,10 @@
 
 **Owner's decisions (binding):** approach **B**, a prebuilt launcher stub per target into which `build-exe`
 injects the payload, with no external tool at build time; phase 1 targets **Linux and macOS, each on x86-64 and
-arm64**; Windows is phase 2; approach A (`--link`) later; C and D are out.
+arm64**; Windows is phase 2; approach A (`--link`) later; C and D are out. Answers of 2026-12-21: each
+release archive carries its own host's stub and the other targets' stubs come in a separate per-release
+stubs archive (D13); a separate release-pipeline ticket comes first and #19 depends on it (D13, Phasing);
+every stub embeds the licence notices, shown by `--isoline:licenses` (D16).
 
 **Read with:** [cache.md](../../cache.md) (the object, its checks, the build identity),
 [cli.md](../../cli.md), [wasi.md](../../wasi.md) and, for the network rows and `serve`, the same pages on
@@ -52,7 +55,9 @@ Three gaps remain: the trust model, components, and compiling for another target
 
 ## Anti-goals
 
-- **No network access at build time.** `build-exe` never downloads a stub.
+- **No implicit network access at build time.** `build-exe` downloads nothing unless asked to with
+  `--fetch-stubs`, and then only the release's stubs archive, checked against a digest pinned in the tool
+  (D13).
 - **No external tools at build time:** no `codesign`, `ld`, `cc` or `objcopy`.
 - **No per-user key in a shipped binary.** Its trust does not depend on the HMAC key of the machine that
   built it.
@@ -418,8 +423,9 @@ The rule fails closed. It refuses a grant of the whole home directory, as `run` 
 
 ### D11. Overrides: a shipped binary takes no more than its author allowed
 
-- **Without `--allow-overrides` (the default), the stub parses no argument at all.** Every argument after
-  `argv[0]` goes to the guest verbatim, `--dir` and `--isoline:…` included. There is no stub option to abuse.
+- **Without `--allow-overrides` (the default), the stub parses no argument but one.** Every argument after
+  `argv[0]` goes to the guest verbatim, `--dir` and `--isoline:…` included, except `--isoline:licenses`
+  (D16). That one only prints and exits, so it grants nothing. There is no stub option to abuse.
 - **`--allow-overrides CLASS[=narrow|widen]`** (repeatable; `all` stands for every class, with `widen`).
   - The classes are rows: `directories`, `environment`, `network`, `limits`, `cwd`. Argument
     pass-through is the policy's own field, not an override.
@@ -443,13 +449,16 @@ The rule fails closed. It refuses a grant of the whole home directory, as `run` 
 | --- | --- |
 | `-o`, `--output FILE` | required; written atomically with mode `0755` (cli.md's output rules) |
 | `--target TARGET` | `linux-x86_64`, `linux-arm64`, `macos-x86_64`, `macos-arm64`; default: the host |
-| `--stub FILE` | use this stub instead of the installed one for `--target` (tests, custom builds) |
+| `--stub FILE` | use this stub for `--target` (tests, custom builds) |
+| `--stubs DIR` | look for the stubs of other targets in DIR, an unpacked stubs archive (D13) |
+| `--fetch-stubs` | download this release's stubs archive if a target's stub is missing, verified against the pinned digest (D13) |
 | `--cpu-features baseline\|native\|LIST`, `--bounds`, `--mode`, `--features` | the engine (D4), as `aot`'s |
 | policy options | D9's table |
 | `--allow-overrides CLASS[=narrow\|widen]` | D11 |
 | `--identifier NAME` | the macOS signature's identifier (default: the output's base name) |
 | `--print-entitlements` | write the hardened-runtime entitlements plist to standard output and exit |
-| `--list-targets` | the targets whose stubs are installed, with their versions, and exit |
+| `--list-targets` | the targets whose stubs are found (D13's order, without fetching), with their versions, and exit |
+| `--print-licenses` | the licence notices of `--target`'s stub (D16), and exit |
 
 `build-exe` decides everything a runtime could refuse at build time:
 - the component is a `wasi:cli/command` (or a service, with `--serve`);
@@ -457,7 +466,8 @@ The rule fails closed. It refuses a grant of the whole home directory, as `run` 
 - each grant's syntax and anchor are valid.
 
 It refuses with `run`'s exit codes and words. New `cli::Refusals` rows:
-- the stub is missing;
+- the stub is missing (the message names `--stubs` and `--fetch-stubs`);
+- the fetched stubs archive does not match its pinned digest, or this build pins none;
 - the stub is not an Isoline stub;
 - the stub belongs to another Isoline;
 - the bundle is too large.
@@ -471,7 +481,8 @@ The tests and the end users use it to answer "what will this binary be allowed?"
 1. Find the bundle (D6/D7), check its digest and the identities (D3).
 2. Install the fault handler and build the engine from the objects' identity.
 3. Load: the component (D5), or the core module.
-4. Parse overrides, only if allowed (D11).
+4. Parse overrides, only if allowed (D11). `--isoline:licenses` as the first argument is handled before
+   step 1: it prints and exits 0 even when the bundle is damaged (D16).
 5. Open grants through the guard (D10), using the WASI native services over core-cpp's loop, as
    `ComponentRun` does.
 6. Run, and pass the guest's exit status through.
@@ -501,18 +512,42 @@ behind interfaces rather than forking them, so `run` and the stub cannot drift. 
   - Cross-built on the Linux CI hosts where they can be (linux-arm64 through the existing aarch64
     toolchain, then run under qemu-user); macOS stubs on the macOS runners (`macos-15` for arm64,
     `macos-15-intel` for x86-64).
-- **Naming and location.** Stubs are named `isoline-stub-<target>`. They are installed in
-  `<prefix>/lib/isoline/stubs/`, found relative to the running `isoline` executable (`../lib/isoline/stubs/`),
-  or named with `--stub`. There is no search path and no environment variable **(our call)**.
+- **Naming.** Stubs are named `isoline-stub-<target>`.
+- **Distribution (owner, 2026-12-21).** There are two kinds:
+  - **The host's stub** is inside each release archive, so `build-exe` for the host target works offline
+    with nothing else installed. It is installed in `<prefix>/lib/isoline/stubs/`.
+  - **The other targets' stubs** come in one separate per-release archive, `isoline-stubs-<version>.tar.xz`
+    (all four targets, so that one archive serves every host). Each stub has a SHA-256 in the archive's
+    `SHA256SUMS`, and the archive's own SHA-256 is published with the release.
+- **Discovery.** `build-exe` looks for the stub of `--target` in this order, and the first hit wins:
+  1. `--stub FILE`;
+  2. `--stubs DIR` (an unpacked stubs archive);
+  3. `../lib/isoline/stubs/`, relative to the running `isoline` executable: the host's stub, plus any
+     stubs the user unpacked there;
+  4. with `--fetch-stubs` only, the stubs cache `<cache dir>/stubs/<version>/` (the tool's cache directory,
+     cli.md). On a miss, the tool downloads the release's stubs archive into it.
+
+  There is no search path and no environment variable **(our call)**. Every stub found by any route still
+  passes D3's source-identity check, so a stub of another release is refused whichever way it came.
+- **The fetch.** It happens only with `--fetch-stubs`, never implicitly.
+  - The archive's URL and SHA-256 are **pinned into the tool at release time** as generated constants. The
+    release therefore builds the stubs archive before it links the tool.
+  - The download goes over core-cpp's HTTP client. The digest is checked before anything is unpacked, and
+    the archive is unpacked into a fresh temporary directory, which is renamed into the cache.
+  - A tool built outside a release pins no digest, and its `--fetch-stubs` is refused with exit 125 ("this
+    build has no release stubs to fetch: use `--stubs`").
+  - An `https` fetch needs a TLS build (`ISOLINE_WITH_TLS`, off by default). Release tools must be built with
+    it, which the release ticket records.
 - **Versioning.** A stub is valid for exactly the Isoline whose source identity it carries (D3). There is no
   version range and no compatibility matrix: each release ships its own stubs.
-- **Release.** A new workflow, `release.yml`, does the following:
-  1. Builds the tool and the four stubs from one commit.
-  2. Runs T1 and T2 against them.
-  3. Records every artefact's SHA-256.
-  4. Publishes them.
+- **Release (owner, 2026-12-21): a separate ticket comes first.** That ticket creates `release.yml`, which
+  builds the release archives (tool plus host stub per host), the stubs archive and the checksums, and
+  publishes them. #19 **depends on it** and only adds its part:
+  - the `isoline_stub` targets and their presets;
+  - the order "stubs archive before the tool's link", for the pinned digest;
+  - T1 and T2 as release gates.
 
-  How the stubs are packaged is open question 1.
+  Until that ticket lands, CI builds the stubs and runs T1/T2 without publishing anything.
 
 ### D14. The runtime-only library and size
 
@@ -553,19 +588,39 @@ behind interfaces rather than forking them, so `run` and the stub cannot drift. 
 | T7 | **Start cost.** Time from `exec` to the guest's first instruction, against `isoline run` on a cache hit. Reported, not gated. | benchmark |
 | T8 | **Fuzzing.** Fuzzers for the bundle parser (descriptor, header, policy) and for the ELF and Mach-O injectors on mutated stubs. The injectors must refuse or produce a file that the reader accepts. | `tests/fuzz/` (`isoline_bundle_fuzzer`, `isoline_inject_fuzzer`) |
 | T9 | **Key-directory guard.** D10's cases, including a key directory that does not exist yet. | unit |
+| T10 | **Stubs and notices.** D13's discovery order. A fetched archive with a wrong digest is refused before it is unpacked, against a local test server. A build without a pinned digest refuses `--fetch-stubs`. `--isoline:licenses` prints and exits 0 under every policy and with a damaged bundle, while any other first argument still reaches the guest. The notice build fails for a linked dependency without a row. | unit + integration |
 
 The ELF and Mach-O writers sit behind an injected file interface, so the format surgery is unit-tested on
 in-memory stubs without a real toolchain. Small checked-in fixture stubs (a minimal static ELF and a minimal
 signed Mach-O per architecture) serve as seeds.
 
+### D16. Licence notices (owner, 2026-12-21)
+
+- **Every stub embeds the combined licence notices** of Isoline and every dependency linked into it:
+  core-cpp and its own dependencies, libc++/libc++abi, musl on Linux, and OpenSSL where TLS is linked.
+- **The notices are data.** A row table names, for each linkable dependency, its notice file in the source
+  tree. The stub's build concatenates the rows of what it actually links into one text, and the build
+  fails if a dependency is linked with no row. The text sits in the stub's read-only data, outside the
+  bundle, so `build-exe` neither copies nor changes it.
+- **`app --isoline:licenses`** prints the text to standard output and exits 0.
+  - It is recognised only as the first argument, spelled exactly so.
+  - It works in every policy, `--allow-overrides` or not, and before the bundle is checked, because it only
+    prints.
+  - The one cost to the guest: an application cannot receive `--isoline:licenses` as its first argument.
+    The user documentation says so.
+- `isoline inspect` prints the same text for a built executable, and `build-exe --print-licenses` prints it
+  for a target's stub before building.
+
 ### Phasing
 
+0. **Dependency: the release-pipeline ticket** (`release.yml`: archives, checksums, the stubs archive), to
+   be filed by the owner. Phase 1b's release gates need it. Everything else can proceed in CI first.
 1. **Phase 1a, prerequisites:** the source identity (D3); `Precompiler` and cross-target compiling with
    T2's core (D4); `precompileComponent` and `BundleCoreModuleLoader` (D5); the musl build of the runtime
    (D13).
 2. **Phase 1b, Linux and macOS executables:** the bundle and policy formats; the ELF and Mach-O injectors
-   and the signer; the stub; `build-exe`; `inspect`; overrides; T1 and T3–T9; `release.yml` with the four
-   stubs. The network and `serve` rows land as soon as P14b is on master.
+   and the signer; the stub; `build-exe`; `inspect`; overrides; T1 and T3–T9; the stub
+   discovery and `--fetch-stubs`; the licence notices (D16); the stubs plugged into `release.yml`. The network and `serve` rows land as soon as P14b is on master.
 3. **Phase 1c (optional):** code mapped from an `r-x` segment (D8), if a measurement or notarisation asks
    for it.
 4. **Phase 2:** the stub without the compiler (D14).
@@ -575,15 +630,8 @@ signed Mach-O per architecture) serve as seeds.
 
 ## Open questions for the owner
 
-1. **Stub distribution.** Ship all four stubs in every release archive (about 4 × 9 MB extra per archive,
-   always cross-capable), or publish them as a separate per-release `isoline-stubs-<version>` archive that
-   the user unpacks beside the tool? `build-exe` never downloads either way.
-2. **The release pipeline.** None exists (C8). Should #19 create `release.yml` (D13), or should a separate
-   release ticket create it first, with #19 only adding the stubs to it?
-3. **Licence notices in shipped binaries.** A built executable contains Isoline (Apache-2.0), core-cpp,
-   libc++ and, on Linux, musl. Should the stub embed the notices (for example, a `--isoline:licenses` that
-   works even without overrides, which would take one argument away from the guest), or does the
-   documentation make that the author's duty?
+None remain. The owner answered all three on 2026-12-21, as stub distribution (D13), the release pipeline
+(D13, Phasing) and licence notices (D16).
 
 ## Left to the builder
 
