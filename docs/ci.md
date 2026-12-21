@@ -9,7 +9,7 @@ event, and holds the groups and the sharded jobs' matrices as data.
 <!-- groups-table:begin -->
 | Lane | Runs on | What it runs | Groups |
 | --- | --- | --- | --- |
-| **quick** | every pull request push, every merge group, every master push | the required checks: ASan and macOS, on fewer shards, each running the quick share of its suite, and clang-format; the vendor and guest checks | none, unless labelled or matched |
+| **quick** | every pull request push, every merge group, every master push | the required checks: ASan and macOS, on fewer shards, each running the quick share of its suite, clang-format and the documentation site; the vendor and guest checks | none, unless labelled or matched |
 | **full** | a dispatch, a pull request labelled `ci:full`, a merge group with any pull request so labelled | every job, every test, every architecture | `coverage`, `fuzz-smoke`, `tsan`, `gcc`, `modules`, `cxx26`, `qemu`, `hardening`, `simd-sde`, `linux-arm64`, `macos`, `windows`, `windows-arm64` |
 | **nightly** | a timer of ours by a dispatch, at night (the schedule, Build 01:23 UTC and Benchmark arm64 03:07 UTC, where it did not) | the full lane | `bench-arm64`, `coverage`, `fuzz-smoke`, `tsan`, `gcc`, `modules`, `cxx26`, `qemu`, `hardening`, `simd-sde`, `linux-arm64`, `macos`, `windows`, `windows-arm64` |
 

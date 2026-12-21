@@ -4,11 +4,13 @@
 # The website's gate: everything a page shows is built and run, as a reader would, and then the site is built. CI runs
 # this script too (.github/workflows/pages.yml), so what passes here passes there.
 #
-# Usage: scripts/site-gate.sh [--jobs <n>] [--build-dir <directory>] [--pages-only]
+# Usage: scripts/site-gate.sh [--jobs <n>] [--build-dir <directory>] [--lint-clang <clang++>] [--pages-only]
 #
 #   --jobs <n>               compile with n jobs; default: every processor
 #   --build-dir <directory>  where its trees are kept between runs, and where the site goes (<directory>/site);
 #                            default $ISOLINE_SITE_GATE_DIR, else ~/.cache/isoline-site-gate
+#   --lint-clang <clang++>   the export lint's pinned Clang (scripts/fetch-tools.py --tool llvm-lint), with which
+#                            ctest -L docs also holds the API reference's surface to the header set
 #   --pages-only             only the pages and the site, no C++: for work on the text
 #
 # 1. The pages hold no code of their own (scripts/check-site-pages.py).
@@ -30,14 +32,17 @@ set -eu
 buildDirectory="${ISOLINE_SITE_GATE_DIR:-$HOME/.cache/isoline-site-gate}"
 jobs="$(getconf _NPROCESSORS_ONLN)"
 pagesOnly=no
+lintClang=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --jobs) [ $# -ge 2 ] || { echo "site-gate: --jobs needs a number" >&2; exit 2; }
                 jobs="$2"; shift 2 ;;
         --build-dir) [ $# -ge 2 ] || { echo "site-gate: --build-dir needs a directory" >&2; exit 2; }
                      buildDirectory="$2"; shift 2 ;;
+        --lint-clang) [ $# -ge 2 ] || { echo "site-gate: --lint-clang needs a compiler" >&2; exit 2; }
+                      lintClang="$2"; shift 2 ;;
         --pages-only) pagesOnly=yes; shift ;;
-        -h|--help) sed -n '3,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '3,28p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "site-gate: unknown argument $1" >&2; exit 2 ;;
     esac
 done
@@ -74,7 +79,8 @@ if [ "$pagesOnly" = no ]; then
     step "the example programs and the terminal transcripts"
     tree="$buildDirectory/start/isoline-build"
     cmake -S "$source" -B "$tree" -DISOLINE_TESTING=ON -DISOLINE_BUILD_EXAMPLES=ON -DISOLINE_FETCH_DEPS=ON \
-          -DISOLINE_DOCS_PYTHON="$venv/bin/python" -DISOLINE_DOXYGEN="$doxygen"
+          -DISOLINE_DOCS_PYTHON="$venv/bin/python" -DISOLINE_DOXYGEN="$doxygen" \
+          -DISOLINE_MODULE_LINT_CLANG="$lintClang"
     cmake --build "$tree" --target docs_examples isoline
     ctest --test-dir "$tree" -L '^docs-examples$' --no-tests=error --output-on-failure
     step "the docs checks"

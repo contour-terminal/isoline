@@ -1,13 +1,15 @@
-# The website (website/, mkdocs.yml): its gate, scripts/site-gate.sh, on every change that could break a page or what
-# it shows, and from master its publication at https://contour-terminal.github.io/isoline/.
+# The website (website/, mkdocs.yml): from master, its publication at https://contour-terminal.github.io/isoline/,
+# after its gate, scripts/site-gate.sh, passes again on what is published. A pull request's run of the gate is the
+# Build workflow's required check *Documentation site* (the docs job), so this workflow runs on no pull request.
 #
 # Publishing needs two things only a maintainer sets: Settings > Pages deploying from "GitHub Actions", and the
 # repository variable ISOLINE_PAGES, "on". Without the variable the site is built and checked, and not published.
 name: Website
 
 on:
-  pull_request:
-    paths: &paths
+  push:
+    branches: [master]
+    paths:
       - ".github/workflows/pages.yml"
       - "CMakeLists.txt"
       - "cmake/**"
@@ -37,9 +39,6 @@ on:
       - "scripts/testdata/mkdocs-snippets/**"
       - "tests/CMakeLists.txt"
       - "website/**"
-  push:
-    branches: [master]
-    paths: *paths
   workflow_dispatch:
   # Weekly, the links job alone: whether the links that leave the site still answer. It never publishes.
   schedule:
@@ -48,15 +47,15 @@ on:
 permissions:
   contents: read
 
-# A pull request's newer push replaces its run. Runs on master queue: a deployment is never cut short.
+# Runs queue: a deployment is never cut short.
 concurrency:
   group: website-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 jobs:
   site:
     name: Website
-    if: github.event_name != 'schedule' && github.event.pull_request.draft != true
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
