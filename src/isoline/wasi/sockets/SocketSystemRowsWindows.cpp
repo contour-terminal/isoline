@@ -5,6 +5,9 @@
 // Windows'.
 #include <array>
 
+// winsock2.h includes windows.h, which defines min and max as macros, which break
+// std::numeric_limits<…>::max() in the headers that follow.
+#define NOMINMAX
 #include <winsock2.h>
 
 #include <isoline/wasi/sockets/ErrorMapping.hpp>
