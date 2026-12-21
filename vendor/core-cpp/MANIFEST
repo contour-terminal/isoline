@@ -1,17 +1,17 @@
 # core-cpp vendored copy -- verify it with:
 #   cmake -DMODE=check -DDEST=<this directory> -P <this directory>/cmake/CoreCppVendor.cmake
 # repository https://github.com/contour-terminal/core-cpp
-# ref fcb906aa7eaef7797e636ab43cb874aea0b4ad1c
-# commit fcb906aa7eaef7797e636ab43cb874aea0b4ad1c
+# ref v0.27.0
+# commit 5e398f2ff5c3a39dcdbc5274a9b9fd162108bf66
 # modules base;log;cli;codec;platform;async;net;fs;http;text;testing
 # files 818
 d4f644033cc91b1a12f83b37021ba829c9d9514ee3865a51b1631c0710476f27  .clang-format
 6b8a5bb84a1852971462993aab6050705bb3398c2d3129f3abd7030f5fece381  .clang-tidy
-bfbdd743d4958cd1651d529a536cedc9be41bf6b0a37150bc196607085901c28  CHANGELOG.md
-dbb0b3f95a0cbb1325afa0772b38b3acf12073942a173891e1c13f49db5f8891  CMakeLists.txt
+1c0c972d8f839d8592a80fc2364577c5f9f534735aba5f8d6edd45d14d0de736  CHANGELOG.md
+915c457b7f99f5382712a2c116a1f40efee506745b3d2eb707e8c601a69df8c2  CMakeLists.txt
 c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4  LICENSE
 6787547b268a03c5e1c7d2fae2656afc0853322957054643f02ff92b318ce9c9  NOTICE
-5729b4e6e828ccc5c070a72fc6d966403c0a26632108a7ee21c2618e743f1748  README.md
+00ef8ac14416af790cf4167e66f44e3813f23a55d758704f606dda313410fa20  README.md
 d6edb3f2ca5cb0ca677d237cb5692526cc2bae5294bee906d4c94be45b957547  cmake/CPM.cmake
 847adef48e7a7a7c6c2af446511432757820841b6b0ee6fff0f53191e30375b1  cmake/CoreCppDependencies.cmake
 e4038c5a2c746aaca4206b7a9d2597ed2b681315a8e1fb267d16c724f0c7a071  cmake/CoreCppExport.hpp.in
