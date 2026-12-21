@@ -69,4 +69,12 @@ if(ISOLINE_TESTING)
                      "-DSCRATCH=${CMAKE_CURRENT_BINARY_DIR}/tool-error"
                      -P "${PROJECT_SOURCE_DIR}/tests/wit/GeneratorTool_test.cmake")
     set_tests_properties(GeneratorTool.errorIsPositioned PROPERTIES LABELS unit TIMEOUT 60)
+
+    # GeneratorTool.generateFunctionGuards: isoline_wit_generate() skips symlinked .wit files, as the loader does, and
+    # refuses two calls sharing an output directory.
+    add_test(NAME GeneratorTool.generateFunctionGuards
+             COMMAND ${CMAKE_COMMAND} "-DSOURCE_ROOT=${PROJECT_SOURCE_DIR}"
+                     "-DSCRATCH=${CMAKE_CURRENT_BINARY_DIR}/generate-function"
+                     -P "${PROJECT_SOURCE_DIR}/tests/wit/GenerateFunction_test.cmake")
+    set_tests_properties(GeneratorTool.generateFunctionGuards PROPERTIES LABELS unit TIMEOUT 60)
 endif()
