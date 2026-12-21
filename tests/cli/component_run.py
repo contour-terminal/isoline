@@ -570,6 +570,133 @@ def case_serve_not_a_service_is_126(context):
     expect(result, 126, stdout=b"", stderr_contains=("not a wasi:http/service component",))
 
 
+# The wasi:http service guest of the host's own tests (src/isoline/wasi/http/testing/HttpServiceGuest.hpp), read
+# from the header so that one text serves both: `/ok` answers, `/spin` loops for ever before answering, `/linger`
+# waits for ever after its response.
+SERVICE_GUEST_HEADER = Path(__file__).resolve().parents[2] / "src/isoline/wasi/http/testing/HttpServiceGuest.hpp"
+
+
+def service_guest(context):
+    text = SERVICE_GUEST_HEADER.read_text(encoding="utf-8")
+    marker = 'HttpServiceGuest = std::string_view { R"('
+    start = text.index(marker) + len(marker)
+    return context.write_guest("service", text[start:text.index(')" };', start)])
+
+
+def concurrently(*calls):
+    """Runs each call on a thread of its own: their results, in order, and when each ended (monotonic)."""
+    results = [None] * len(calls)
+    ended = [None] * len(calls)
+
+    def run(index, call):
+        try:
+            results[index] = call()
+        except OSError as error:
+            results[index] = error
+        ended[index] = time.monotonic()
+
+    threads = [threading.Thread(target=run, args=(index, call)) for index, call in enumerate(calls)]
+    for thread in threads:
+        thread.start()
+        time.sleep(0.05)
+    for thread in threads:
+        thread.join(TIMEOUT_SECONDS)
+    return results, ended
+
+
+def case_serve_cpu_spinner_interrupted(context):
+    server = served(context, "--request-timeout", "1s", service_guest(context))
+    try:
+        started = time.monotonic()
+        (spin, ok), _ = concurrently(lambda: server.request("GET", "/spin"), lambda: server.request("GET", "/ok"))
+        elapsed = time.monotonic() - started
+    finally:
+        code, stderr = server.interrupt()
+    require(spin[0] == 500, f"/spin answered {spin!r}")
+    require(ok == (200, b"ok\n"), f"/ok answered {ok!r}")
+    require(elapsed < 3.0, f"took {elapsed:.3f} s")
+    require(code == 0, f"exit {code}; stderr {stderr!r}")
+
+
+def case_serve_lingering_task_ended(context):
+    # One store at a time: the next request gets one only once the lingering store went, after the grace.
+    server = served(context, "--max-concurrent-requests", "1", "--post-response-grace", "500ms",
+                    service_guest(context))
+    try:
+        require(server.request("GET", "/linger") == (200, b"ok\n"), "/linger was not answered")
+        started = time.monotonic()
+        answer = server.request("GET", "/ok")
+        elapsed = time.monotonic() - started
+    finally:
+        code, stderr = server.interrupt()
+    require(answer == (200, b"ok\n"), f"/ok answered {answer!r}")
+    require(elapsed < 3.0, f"the next store came after {elapsed:.3f} s")
+    require(code == 0, f"exit {code}; stderr {stderr!r}")
+
+
+def case_serve_stores_freed_after_response(context):
+    server = served(context, "--max-concurrent-requests", "1", "--max-queued-requests", "1", service_guest(context))
+    try:
+        answers = [server.request("GET", "/ok") for _ in range(50)]
+    finally:
+        code, stderr = server.interrupt()
+    require(all(answer == (200, b"ok\n") for answer in answers), f"answers {set(answers)!r}")
+    require(code == 0, f"exit {code}; stderr {stderr!r}")
+
+
+def case_serve_queue_then_503(context):
+    server = served(context, "--max-concurrent-requests", "1", "--max-queued-requests", "1",
+                    "--post-response-grace", "1s", service_guest(context))
+    try:
+        results, _ = concurrently(*[lambda: server.request("GET", "/linger")] * 3)
+    finally:
+        code, stderr = server.interrupt()
+    statuses = sorted(result[0] if isinstance(result, tuple) else 0 for result in results)
+    require(statuses == [200, 200, 503], f"statuses {statuses!r}; results {results!r}")
+    require(code == 0, f"exit {code}; stderr {stderr!r}")
+
+
+STORE_BYTES = re.compile(r"^isoline: each request's store may take (\d+) bytes")
+
+
+def case_serve_memory_budget_admits(context):
+    guest_path = service_guest(context)
+    probe = served(context, guest_path)
+    line = probe._line(TIMEOUT_SECONDS)
+    probe.interrupt()
+    match = STORE_BYTES.match(line)
+    require(match, f"second stderr line {line!r}")
+    budget = int(match.group(1)) * 5 // 2
+    server = served(context, "--memory-budget", f"{budget}B", "--post-response-grace", "1s", guest_path)
+    try:
+        started = time.monotonic()
+        results, ended = concurrently(*[lambda: server.request("GET", "/linger")] * 3)
+    finally:
+        code, stderr = server.interrupt()
+    require(all(result == (200, b"ok\n") for result in results), f"results {results!r}")
+    times = sorted(end - started for end in ended)
+    require(times[2] - times[0] >= 0.8, f"the third store was not queued: {times!r}")
+    require(code == 0, f"exit {code}; stderr {stderr!r}")
+
+
+def case_serve_drain_overrun_interrupts(context):
+    server = served(context, "--drain-timeout", "1s", context.suite_guest("http-service-echo"))
+    try:
+        # A request whose body never ends: its store waits for it when the drain runs out.
+        connection = raw_request(server.port, b"POST /echo HTTP/1.1\r\nHost: t\r\nContent-Length: 10\r\n\r\nhello")
+        time.sleep(0.5)
+        asked = time.monotonic()
+        server.process.send_signal(signal.SIGINT)
+        code, stderr = server.wait()
+        elapsed = time.monotonic() - asked
+        connection.close()
+    finally:
+        server.kill()
+    require(code == 0, f"exit {code}; stderr {stderr!r}")
+    require(elapsed < 4.0, f"exited after {elapsed:.3f} s")
+    require("1 closed at the drain timeout, 1 stores interrupted" in stderr, f"stderr {stderr!r}")
+
+
 CASES = {
     "helloWorld": case_hello_world,
     "exitStatusPassThrough": case_exit_status_pass_through,
@@ -600,6 +727,12 @@ SERVE_CASES = {
     "envAndCliImports": case_serve_env_and_cli_imports,
     "callLogWritten": case_serve_call_log_written,
     "notAServiceIs126": case_serve_not_a_service_is_126,
+    "cpuSpinnerInterrupted": case_serve_cpu_spinner_interrupted,
+    "lingeringTaskEnded": case_serve_lingering_task_ended,
+    "storesFreedAfterResponse": case_serve_stores_freed_after_response,
+    "queueThen503": case_serve_queue_then_503,
+    "memoryBudgetAdmits": case_serve_memory_budget_admits,
+    "drainOverrunInterrupts": case_serve_drain_overrun_interrupts,
 }
 
 # Every case by its CTest name.

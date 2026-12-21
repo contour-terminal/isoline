@@ -365,7 +365,12 @@ inline constexpr auto ServeOptions = std::to_array<VerbOption>({ VerbOption::Eng
                                                                  VerbOption::TlsTrust,
                                                                  VerbOption::Listen,
                                                                  VerbOption::MaxConnections,
-                                                                 VerbOption::DrainTimeout });
+                                                                 VerbOption::DrainTimeout,
+                                                                 VerbOption::MaxConcurrentRequests,
+                                                                 VerbOption::MaxQueuedRequests,
+                                                                 VerbOption::RequestTimeout,
+                                                                 VerbOption::PostResponseGrace,
+                                                                 VerbOption::MemoryBudget });
 
 /// One verb of the tool.
 struct VerbRow

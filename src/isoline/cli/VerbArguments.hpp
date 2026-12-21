@@ -51,10 +51,15 @@ enum class VerbOption : uint8_t
     Listen,            ///< `--listen`: where `serve` accepts connections (P14b D9).
     MaxConnections,    ///< `--max-connections`: the connections `serve` holds at once (P14b D9).
     DrainTimeout,      ///< `--drain-timeout`: how long `serve` drains its requests once asked to stop (D9).
+    MaxConcurrentRequests, ///< `--max-concurrent-requests`: the requests `serve` gives a store at once (D9).
+    MaxQueuedRequests,     ///< `--max-queued-requests`: the requests `serve` lets wait for one (D9).
+    RequestTimeout,        ///< `--request-timeout`: a request's deadline, its store interrupted past it (D9).
+    PostResponseGrace,     ///< `--post-response-grace`: how long a store runs on after its response (D9).
+    MemoryBudget, ///< `--memory-budget`: the bytes `serve`'s stores may take together, worst case (D9).
 };
 
 /// The last VerbOption enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastVerbOption = VerbOption::DrainTimeout;
+inline constexpr auto LastVerbOption = VerbOption::MemoryBudget;
 
 /// Whether an option takes a value.
 enum class OptionKind : uint8_t
@@ -329,6 +334,53 @@ inline constexpr auto VerbOptions = std::to_array<VerbOptionRow>({
       .choices = {},
       .choiceName = {},
       .help = "How long serve lets its requests finish once asked to stop: 10s by default (ms, s or m)." },
+    { .option = VerbOption::MaxConcurrentRequests,
+      .shortName = '\0',
+      .name = "max-concurrent-requests",
+      .kind = OptionKind::Value,
+      .placeholder = "COUNT",
+      .defaultValue = "256",
+      .choices = {},
+      .choiceName = {},
+      .help = "The requests serve gives a store at once: 256 by default; a further one waits in the queue.",
+      .minimum = 1 },
+    { .option = VerbOption::MaxQueuedRequests,
+      .shortName = '\0',
+      .name = "max-queued-requests",
+      .kind = OptionKind::Value,
+      .placeholder = "COUNT",
+      .defaultValue = "1024",
+      .choices = {},
+      .choiceName = {},
+      .help = "The requests that may wait for a store: 1024 by default; a further one is answered 503." },
+    { .option = VerbOption::RequestTimeout,
+      .shortName = '\0',
+      .name = "request-timeout",
+      .kind = OptionKind::Value,
+      .placeholder = "DURATION",
+      .defaultValue = "30s",
+      .choices = {},
+      .choiceName = {},
+      .help = "A request's deadline: 30s by default; its store is interrupted past it." },
+    { .option = VerbOption::PostResponseGrace,
+      .shortName = '\0',
+      .name = "post-response-grace",
+      .kind = OptionKind::Value,
+      .placeholder = "DURATION",
+      .defaultValue = "1s",
+      .choices = {},
+      .choiceName = {},
+      .help = "How long a store runs on after its response ended: 1s by default; then it goes." },
+    { .option = VerbOption::MemoryBudget,
+      .shortName = '\0',
+      .name = "memory-budget",
+      .kind = OptionKind::Value,
+      .placeholder = "BYTES",
+      .defaultValue = "4GiB",
+      .choices = {},
+      .choiceName = {},
+      .help = "The memory serve's stores may take together, each counted at its worst case: 4GiB by default "
+              "(B, KiB, MiB or GiB)." },
 });
 
 static_assert(meta::firstMisplacedRow<LastVerbOption>(VerbOptions, &VerbOptionRow::option)

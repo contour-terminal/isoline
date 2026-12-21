@@ -13,6 +13,7 @@
 #include <core/http/Message.hpp>
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <expected>
 #include <memory>
@@ -30,11 +31,45 @@ namespace isoline::wasi::http
 
 class WasiHttp;
 
+/// What an embedder ties to the life of a request's store (`serve`'s admission slot and deadline, Task 16):
+/// destroyed after the store.
+class IRequestLease
+{
+  public:
+    IRequestLease() = default;
+    virtual ~IRequestLease() = default;
+    IRequestLease(IRequestLease const&) = delete;
+    IRequestLease& operator=(IRequestLease const&) = delete;
+    IRequestLease(IRequestLease&&) = delete;
+    IRequestLease& operator=(IRequestLease&&) = delete;
+
+    /// The response's body was sent to its end (or cut off): the store runs on for at most @p grace, then
+    /// goes. Called on the loop's thread, once at most.
+    /// @param grace How long the store may still run (ServiceOptions::postResponseGrace).
+    virtual void responseEnded(std::chrono::milliseconds grace) noexcept = 0;
+};
+
 /// One request's store and the service component's instance in it (D9).
 struct RequestStore
 {
+    std::shared_ptr<IRequestLease> lease {}; ///< Ends after the store (declared first); none: nothing tied.
     std::unique_ptr<component::api::ComponentStore> store; ///< The store, its WasiContext the embedder's.
     component::api::ComponentInstance instance;            ///< The instance, of a linker with wasi:http.
+};
+
+/// Why a request got no store: the status it is answered with (503 when `serve` has no room), and why.
+struct StoreRefusal
+{
+    uint16_t status = 500; ///< The response's status.
+    std::string reason {}; ///< What went wrong, for a diagnostic.
+};
+
+/// How a service's requests are served (D9).
+struct ServiceOptions
+{
+    /// How long a store may run on after its response's body ended, for the guest's tasks that outlive
+    /// `handle`; then it goes, whatever still runs in it. Zero: at once.
+    std::chrono::milliseconds postResponseGrace { 0 };
 };
 
 /// Makes the store each request is served by (D9: a fresh one per request).
@@ -49,8 +84,8 @@ class IRequestStoreFactory
     IRequestStoreFactory& operator=(IRequestStoreFactory&&) = delete;
 
     /// A new store with the service component instantiated in it. Called on the loop's thread.
-    /// @return It; or why not, which the request is answered 500 for.
-    [[nodiscard]] virtual core::async::Task<std::expected<RequestStore, std::string>> create() = 0;
+    /// @return It; or why not, and the status the request is answered with.
+    [[nodiscard]] virtual core::async::Task<std::expected<RequestStore, StoreRefusal>> create() = 0;
 };
 
 /// One `error-code` case a guest's `handle` may return, and the status it is answered with.
@@ -98,7 +133,10 @@ class ComponentHttpHandler final: public core::http::IHttpHandler
   public:
     /// @param http The wasi:http host every store's linker was defined with (outlives it).
     /// @param stores Makes each request's store (outlives it).
-    ComponentHttpHandler(WasiHttp const& http, IRequestStoreFactory& stores) noexcept;
+    /// @param options How the requests are served.
+    ComponentHttpHandler(WasiHttp const& http,
+                         IRequestStoreFactory& stores,
+                         ServiceOptions options = {}) noexcept;
 
     [[nodiscard]] core::async::Task<core::http::HttpResult<core::http::OutgoingResponse>> handle(
         core::http::IncomingRequest request) override;
@@ -106,6 +144,7 @@ class ComponentHttpHandler final: public core::http::IHttpHandler
   private:
     WasiHttp const* _http;
     IRequestStoreFactory* _stores;
+    ServiceOptions _options;
 };
 
 /// The middleware's imported `wasi:http/handler#handle` (D9): the request sent by the client, under the

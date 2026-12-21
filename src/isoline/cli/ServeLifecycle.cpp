@@ -47,6 +47,24 @@ namespace
         { .suffix = "m", .milliseconds = 60'000 },
     });
 
+    /// One unit a size may be given in.
+    struct ByteUnitRow
+    {
+        std::string_view suffix; ///< What follows the count.
+        uint64_t bytes;          ///< The unit's size.
+    };
+
+    /// The units of a size (`64MiB`, `4GiB`). Adding one is adding a row.
+    constexpr auto ByteUnitRows = std::to_array<ByteUnitRow>({
+        { .suffix = "B", .bytes = 1 },
+        { .suffix = "KiB", .bytes = uint64_t { 1 } << 10 },
+        { .suffix = "MiB", .bytes = uint64_t { 1 } << 20 },
+        { .suffix = "GiB", .bytes = uint64_t { 1 } << 30 },
+    });
+
+    /// The largest size accepted: 1 TiB, far from overflowing.
+    constexpr auto MaxByteSize = uint64_t { 1 } << 40;
+
     /// The longest duration accepted: a day, well past any timeout serve takes, and far from overflowing.
     constexpr auto MaxDurationMilliseconds = uint64_t { 24 } * 60 * 60 * 1'000;
 
@@ -451,6 +469,7 @@ core::async::Task<ServeEnd> serveUntilTerminated(core::net::EventLoop* loop,
                                                  ServeLifecycleOptions options)
 {
     auto const drainTimeout = options.drainTimeout;
+    auto const onDrainOverrun = options.onDrainOverrun;
     auto registry = std::make_shared<ConnectionRegistry>();
     auto const tracking = std::make_shared<TrackingHandler>(*handler, registry);
     auto accepting = std::make_shared<AcceptState>();
@@ -463,7 +482,11 @@ core::async::Task<ServeEnd> serveUntilTerminated(core::net::EventLoop* loop,
     auto const drained = co_await waitUntil(
         loop, [&registry] { return registry->connections() == 0; }, loop->clock().now() + drainTimeout);
     if (!drained)
+    {
         end.closedAtTimeout = registry->closeAll();
+        if (onDrainOverrun)
+            end.interrupted = onDrainOverrun();
+    }
     // The connections' flows end once their sockets are closed; a handler that has not returned is abandoned.
     std::ignore = co_await waitUntil(
         loop,
@@ -496,6 +519,19 @@ std::expected<ListenAddress, std::string> parseListenAddress(std::string_view te
         || port > 65'535)
         return std::unexpected { std::format("'{}' is not a port (0 to 65535)", portText) };
     return ListenAddress { .host = std::string { host }, .port = static_cast<uint16_t>(port) };
+}
+
+std::expected<uint64_t, std::string> parseByteSize(std::string_view text)
+{
+    auto count = uint64_t { 0 };
+    auto const [end, error] = std::from_chars(text.data(), text.data() + text.size(), count);
+    auto const unit = text.substr(static_cast<std::size_t>(end - text.data()));
+    auto const row = std::ranges::find(ByteUnitRows, unit, &ByteUnitRow::suffix);
+    if (end == text.data() || error != std::errc {} || row == ByteUnitRows.end())
+        return std::unexpected { std::format("'{}' is not a size: a count and B, KiB, MiB or GiB", text) };
+    if (count > MaxByteSize / row->bytes)
+        return std::unexpected { std::format("'{}' is too large", text) };
+    return count * row->bytes;
 }
 
 std::expected<std::chrono::milliseconds, std::string> parseDuration(std::string_view text)

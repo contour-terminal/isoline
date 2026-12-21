@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <string>
 #include <string_view>
 
@@ -35,6 +36,9 @@ struct ServeLifecycleOptions
     /// How each connection is served (its timeouts and limits). Its admission is not used: maxConnections
     /// bounds the connections, by not accepting.
     core::http::HttpServerOptions http {};
+    /// What the drain timeout does beside closing the connections still open: `serve` interrupts every live
+    /// store (Task 16). Returns how many it interrupted; none: nothing.
+    std::function<std::size_t()> onDrainOverrun {};
 };
 
 /// Where serve listens (`--listen`): a host's address literal and a port, 0 for one the system picks.
@@ -48,6 +52,11 @@ struct ListenAddress
 /// @param text The value.
 /// @return The address; or what is wrong with it.
 [[nodiscard]] std::expected<ListenAddress, std::string> parseListenAddress(std::string_view text);
+
+/// Parses a size in bytes: a count and its unit, `B`, `KiB`, `MiB` or `GiB` (`64MiB`, `4GiB`).
+/// @param text The value.
+/// @return The bytes; or what is wrong with it.
+[[nodiscard]] std::expected<uint64_t, std::string> parseByteSize(std::string_view text);
 
 /// Parses a duration: a count and its unit, `ms`, `s` or `m` (`500ms`, `10s`, `1m`).
 /// @param text The value.
@@ -66,6 +75,7 @@ struct ServeEnd
     core::net::TerminationRequest request = core::net::TerminationRequest::Interrupt; ///< What ended it.
     std::size_t closedIdle = 0;      ///< Idle keep-alive connections closed at once, when it was asked.
     std::size_t closedAtTimeout = 0; ///< Connections still busy at the drain timeout, closed then.
+    std::size_t interrupted = 0;     ///< Stores ServeLifecycleOptions::onDrainOverrun interrupted then.
     /// Requests whose handler had not returned when the serve gave up waiting for them after the drain
     /// timeout (Task 16 interrupts them).
     std::size_t abandoned = 0;

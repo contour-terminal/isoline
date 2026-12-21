@@ -160,11 +160,24 @@ wasi:http/service component"); an address that cannot be listened on is 125. A t
 | `--listen ADDRESS:PORT` | `127.0.0.1:8080` | where to accept connections; port 0 picks a free one |
 | `--max-connections COUNT` | 1024 | connections held at once; a further one waits, unaccepted |
 | `--drain-timeout DURATION` | `10s` | how long requests in flight may finish once asked to stop (`ms`, `s`, `m`) |
+| `--max-concurrent-requests COUNT` | 256 | requests that hold a store at once; a further one waits in the queue |
+| `--max-queued-requests COUNT` | 1024 | requests that may wait for a store, each at most the head timeout (10 s); a further one is answered 503 |
+| `--request-timeout DURATION` | `30s` | a request's deadline: its store is interrupted past it (a 500 before the head, an aborted connection after) |
+| `--post-response-grace DURATION` | `1s` | how long a store runs on after its response's body ended, for the guest's tasks that outlive `handle` |
+| `--memory-budget BYTES` | `4GiB` | what the live stores may take together, each counted at its worst case (`B`, `KiB`, `MiB`, `GiB`) |
+
+Every request's store is held to serve's own limits: 16 fibers whose stacks take at most 64 MiB together, 64 MiB
+of memory over all its memories (whatever they declare) and 1,000,000 table elements. A store's worst case is
+those 64 MiB of memory plus its fibers' stacks; a request is admitted while fewer than `--max-concurrent-requests`
+hold a store and the worst cases fit `--memory-budget`, and holds its slot until its store is destroyed. The
+second line on standard error says what a store may take and how many fit. The request deadline and the grace are
+kept by a thread of the tool's own, because a guest spinning on the serve's one loop thread stops everything else
+that runs there: past either, the store is interrupted.
 
 SIGINT or SIGTERM (Ctrl-C, Ctrl-Break or a closed console on Windows) stops the serve: it stops accepting, closes
 idle keep-alive connections at once, lets the requests in flight finish within `--drain-timeout`, each connection
-closed once its response is written, closes what remains, writes the call log and exits 0, saying so on standard
-error.
+closed once its response is written, closes what remains and interrupts their stores, writes the call log and
+exits 0, saying so on standard error.
 
 ## Inputs, outputs and diagnostics
 

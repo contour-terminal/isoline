@@ -432,3 +432,14 @@ TEST_CASE("Serve.stdinReadsEof")
     CHECK((*read)->bytes.empty());
     CHECK((*read)->end == core::net::InputEnd::Reached);
 }
+
+TEST_CASE("ServeOptions.byteSize")
+{
+    using isoline::cli::parseByteSize;
+    CHECK(parseByteSize("4GiB") == uint64_t { 4 } << 30);
+    CHECK(parseByteSize("64MiB") == uint64_t { 64 } << 20);
+    CHECK(parseByteSize("512B") == 512);
+    CHECK_FALSE(parseByteSize("4G").has_value());
+    CHECK_FALSE(parseByteSize("GiB").has_value());
+    CHECK_FALSE(parseByteSize("2048GiB").has_value());
+}

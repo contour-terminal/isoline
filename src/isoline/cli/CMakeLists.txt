@@ -41,7 +41,9 @@ target_sources(isoline_cli
         IsolineApp.cpp
         NetworkOptions.cpp
         RunFailures.cpp
+        RequestWatchdog.cpp
         RunVerb.cpp
+        ServeBounds.cpp
         ServeLifecycle.cpp
         ServeVerb.cpp
         ToolCache.cpp
@@ -64,7 +66,9 @@ target_sources(isoline_cli
             GrantOptions.hpp
             IsolineApp.hpp
             NetworkOptions.hpp
+            RequestWatchdog.hpp
             RunFailures.hpp
+            ServeBounds.hpp
             ServeLifecycle.hpp
             ToolCache.hpp
             ToolEnvironment.hpp

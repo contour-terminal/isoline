@@ -8,6 +8,8 @@
 #include <utility>
 #include <variant>
 
+#include <isoline/component/runtime/ComponentStore.hpp>
+#include <isoline/component/runtime/Scheduler.hpp>
 #include <isoline/wasi/StoreThread.hpp>
 #include <isoline/wasi/generated/BoundFunctions.hpp>
 #include <isoline/wasi/http/Bodies.hpp>
@@ -163,6 +165,31 @@ namespace
         }
     }
 
+    /// How often a lingering store is looked at.
+    constexpr auto LingerPoll = std::chrono::milliseconds { 1 };
+
+    /// Holds @p run for at most @p grace after its response ended, so that the guest's tasks that outlive
+    /// `handle` may finish (driveBody() turns the store while the run lives): it lets go once no thread of the
+    /// store lives (a call's record ends at its task.return, so pendingCallCount() cannot tell), the store
+    /// failed, or the grace ran out, whatever still runs (D9).
+    [[nodiscard]] core::async::Task<void> linger(core::net::EventLoop* loop,
+                                                 std::shared_ptr<RequestRun> run,
+                                                 std::chrono::milliseconds grace)
+    {
+        run->call.reset();
+        auto const deadline = loop->clock().now() + grace;
+        while (run->state == RunState::Running && run->store.store->runtime().scheduler().liveThreads() > 0
+               && loop->clock().now() < deadline)
+            co_await loop->delay(LingerPoll);
+    }
+
+    /// Where a response's end is reported, and how long its store lingers.
+    struct ResponseEnd
+    {
+        core::net::EventLoop* loop = nullptr;  ///< Where the store lingers.
+        std::chrono::milliseconds grace { 0 }; ///< ServiceOptions::postResponseGrace.
+    };
+
     /// A response body as the connection sends it: the guest's body source (or an incoming body's, a
     /// middleware's), holding the request's run (its store lives until the connection is done with the body),
     /// cut off once the store failed, and resolving the response's result future with how the body went (D6).
@@ -171,8 +198,9 @@ namespace
       public:
         ResponseBodySource(std::unique_ptr<core::http::IBodySource> body,
                            std::shared_ptr<BodyResultState> result,
-                           std::shared_ptr<RequestRun> run) noexcept:
-            _body { std::move(body) }, _result { std::move(result) }, _run { std::move(run) }
+                           std::shared_ptr<RequestRun> run,
+                           ResponseEnd end) noexcept:
+            _body { std::move(body) }, _result { std::move(result) }, _run { std::move(run) }, _end { end }
         {
         }
         ResponseBodySource(ResponseBodySource const&) = delete;
@@ -180,13 +208,17 @@ namespace
         ResponseBodySource(ResponseBodySource&&) = delete;
         ResponseBodySource& operator=(ResponseBodySource&&) = delete;
 
-        /// The body first (it closes the channel), then the result, then the run and its store.
+        /// The body first (it closes the channel), then the result; the run and its store go after the grace.
         ~ResponseBodySource() override
         {
             _body.reset();
             settle(BodyResult {
                 std::unexpect,
                 ErrorCode { std::in_place_index<caseIndexOf<ErrorCode>("connection-terminated")> } });
+            if (_run->store.lease)
+                _run->store.lease->responseEnded(_end.grace);
+            if (_end.grace > std::chrono::milliseconds { 0 } && _run->state == RunState::Running)
+                _end.loop->spawn(linger(_end.loop, std::move(_run), _end.grace));
             _run.reset();
         }
 
@@ -233,6 +265,7 @@ namespace
         std::unique_ptr<core::http::IBodySource> _body;
         std::shared_ptr<BodyResultState> _result;
         std::shared_ptr<RequestRun> _run;
+        ResponseEnd _end;
     };
 
     /// Records `handle` reached as an export, as the generated export binder would (D11).
@@ -299,7 +332,8 @@ namespace
     /// is turned (driveBody()).
     [[nodiscard]] std::optional<core::http::OutgoingResponse> outgoingOf(WasiHttp const& http,
                                                                          std::shared_ptr<RequestRun> run,
-                                                                         typed::Own<types::IResponse>& own)
+                                                                         typed::Own<types::IResponse>& own,
+                                                                         std::chrono::milliseconds grace)
     {
         auto& host = http.host();
         auto context = api::HostComponentContext { *run->store.store };
@@ -334,8 +368,10 @@ namespace
             // uncovered(service-response-consumed): consume-body takes the response's own with its body
             return response;
         loop.spawn(driveBody(&loop, run));
-        response.body =
-            std::make_unique<ResponseBodySource>(std::move(source), std::move(result), std::move(run));
+        response.body = std::make_unique<ResponseBodySource>(std::move(source),
+                                                             std::move(result),
+                                                             std::move(run),
+                                                             ResponseEnd { .loop = &loop, .grace = grace });
         return response;
     }
 } // namespace
@@ -359,8 +395,10 @@ RequestLine requestLineOf(core::http::RequestHead const& head)
     return line;
 }
 
-ComponentHttpHandler::ComponentHttpHandler(WasiHttp const& http, IRequestStoreFactory& stores) noexcept:
-    _http { &http }, _stores { &stores }
+ComponentHttpHandler::ComponentHttpHandler(WasiHttp const& http,
+                                           IRequestStoreFactory& stores,
+                                           ServiceOptions options) noexcept:
+    _http { &http }, _stores { &stores }, _options { options }
 {
 }
 
@@ -371,7 +409,7 @@ core::async::Task<core::http::HttpResult<core::http::OutgoingResponse>> Componen
     requireStoreOnLoopThread(loop);
     auto created = co_await _stores->create();
     if (!created)
-        co_return statusResponse(500);
+        co_return statusResponse(created.error().status);
     auto run = std::make_shared<RequestRun>(std::move(*created));
     if (startHandle(*_http, *run, std::move(request)) == HandleStart::Refused)
         co_return statusResponse(500);
@@ -388,7 +426,7 @@ core::async::Task<core::http::HttpResult<core::http::OutgoingResponse>> Componen
         co_return statusResponse(500);
     if (!*answer)
         co_return statusResponse(responseStatusOf(answer->error()));
-    auto response = outgoingOf(*_http, std::move(run), **answer);
+    auto response = outgoingOf(*_http, std::move(run), **answer, _options.postResponseGrace);
     if (!response)
         co_return statusResponse(500);
     co_return std::move(*response);

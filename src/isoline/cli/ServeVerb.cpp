@@ -4,7 +4,10 @@
 #include <core/net/EventLoop.hpp>
 #include <core/net/Sockets.hpp>
 #include <core/net/TerminationRequests.hpp>
+#include <core/platform/Clock.hpp>
 
+#include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cstddef>
 #include <expected>
@@ -14,6 +17,7 @@
 #include <ostream>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -22,6 +26,8 @@
 #include <isoline/cli/EngineChoice.hpp>
 #include <isoline/cli/GrantOptions.hpp>
 #include <isoline/cli/NetworkOptions.hpp>
+#include <isoline/cli/RequestWatchdog.hpp>
+#include <isoline/cli/ServeBounds.hpp>
 #include <isoline/cli/ServeLifecycle.hpp>
 #include <isoline/cli/ToolCache.hpp>
 #include <isoline/cli/VerbSupport.hpp>
@@ -113,23 +119,100 @@ namespace
         co_return wasi::http::RequestStore { .store = std::move(store), .instance = std::move(*instance) };
     }
 
-    /// A store per request (D9).
+    /// What every request's lease reaches: the admission, the watchdog and its clock, the request deadline,
+    /// and the leases alive.
+    struct LeaseParts
+    {
+        ServeAdmission* admission;           ///< Where the request's slot is released.
+        RequestWatchdog* watchdog;           ///< What interrupts the store at its deadline.
+        core::platform::IClock const* clock; ///< The watchdog's clock.
+        std::chrono::milliseconds timeout;   ///< `--request-timeout`.
+    };
+
+    /// Ties a request's store to its admission slot and its deadline (Task 16): armed for the request timeout
+    /// when made, re-armed for the grace once the response ended, and, once the store is gone, disarmed and
+    /// its slot released.
+    class ServeLease final: public wasi::http::IRequestLease
+    {
+      public:
+        ServeLease(LeaseParts parts, std::shared_ptr<api::Interrupter> interrupter):
+            _parts { parts },
+            _interrupter { std::move(interrupter) },
+            _ticket { _parts.watchdog->arm(_parts.clock->now() + _parts.timeout, _interrupter) }
+        {
+        }
+
+        ServeLease(ServeLease const&) = delete;
+        ServeLease& operator=(ServeLease const&) = delete;
+        ServeLease(ServeLease&&) = delete;
+        ServeLease& operator=(ServeLease&&) = delete;
+
+        ~ServeLease() override
+        {
+            _parts.watchdog->disarm(_ticket);
+            _parts.admission->release();
+        }
+
+        void responseEnded(std::chrono::milliseconds grace) noexcept override
+        {
+            _parts.watchdog->disarm(_ticket);
+            try
+            {
+                _ticket = _parts.watchdog->arm(_parts.clock->now() + grace, _interrupter);
+            }
+            catch (...) // uncovered(lease-rearm-fails): arming allocates a map node
+            {
+                _interrupter->interrupt();
+            }
+        }
+
+        /// Interrupts the store now (the drain ran out).
+        void interrupt() const noexcept { _interrupter->interrupt(); }
+
+      private:
+        LeaseParts _parts;
+        std::shared_ptr<api::Interrupter> _interrupter;
+        uint64_t _ticket;
+    };
+
+    /// A store per request (D9), each admitted first (503 when there is no room) and leased (Task 16).
     class ServeStores final: public wasi::http::IRequestStoreFactory
     {
       public:
-        explicit ServeStores(StoreParts parts) noexcept: _parts { parts } {}
+        ServeStores(StoreParts parts, LeaseParts leases) noexcept: _parts { parts }, _leases { leases } {}
 
-        [[nodiscard]] core::async::Task<std::expected<wasi::http::RequestStore, std::string>> create()
-            override
+        [[nodiscard]] core::async::Task<std::expected<wasi::http::RequestStore, wasi::http::StoreRefusal>>
+        create() override
         {
+            if (co_await _leases.admission->admit() == Admission::Refused)
+                co_return std::unexpected { wasi::http::StoreRefusal { .status = 503, .reason = "no room" } };
             auto made = co_await makeStore(_parts);
             if (!made)
-                co_return std::unexpected { std::move(made.error().message) };
+            {
+                _leases.admission->release();
+                co_return std::unexpected { wasi::http::StoreRefusal {
+                    .reason = std::move(made.error().message) } };
+            }
+            auto lease = std::make_shared<ServeLease>(_leases, made->store->interrupter());
+            _live.push_back(lease);
+            made->lease = std::move(lease);
             co_return std::move(*made);
+        }
+
+        /// Interrupts every store still alive. @return How many.
+        [[nodiscard]] std::size_t interruptAll()
+        {
+            std::erase_if(_live, [](std::weak_ptr<ServeLease> const& lease) { return lease.expired(); });
+            for (auto const& weak: _live)
+                if (auto const lease = weak.lock())
+                    lease->interrupt();
+            return _live.size();
         }
 
       private:
         StoreParts _parts;
+        LeaseParts _leases;
+        std::vector<std::weak_ptr<ServeLease>> _live;
     };
 
     /// The services of a service's stores: the native ones, standard input at its end (the service world has
@@ -153,15 +236,44 @@ namespace
                                     .recorder = native.recorder };
     }
 
+    /// The admission bounds the command line asks for, over stores of @p perStoreBytes each, waiting at most
+    /// the head timeout.
+    [[nodiscard]] std::expected<AdmissionBounds, std::string> admissionBoundsFrom(
+        VerbArguments const& arguments, uint64_t perStoreBytes)
+    {
+        auto bounds = AdmissionBounds { .perStoreBytes = perStoreBytes,
+                                        .maxWait = core::http::HttpServerOptions {}.headTimeout };
+        for (auto const& [option, field]:
+             { std::pair { VerbOption::MaxConcurrentRequests, &bounds.maxConcurrent },
+               std::pair { VerbOption::MaxQueuedRequests, &bounds.maxQueued } })
+        {
+            auto const text = arguments.value(option);
+            auto const [end, error] = std::from_chars(text.data(), text.data() + text.size(), *field);
+            if (text.empty() || error != std::errc {} || end != text.data() + text.size())
+                return std::unexpected { std::format("--{} {}: not a count", rowOf(option).name, text) };
+        }
+        if (bounds.maxConcurrent == 0)
+            return std::unexpected { std::string { "--max-concurrent-requests: at least 1" } };
+        auto const budget = parseByteSize(arguments.value(VerbOption::MemoryBudget));
+        if (!budget)
+            return std::unexpected { std::format("--memory-budget {}", budget.error()) };
+        bounds.memoryBudget = *budget;
+        if (bounds.memoryBudget < perStoreBytes)
+            return std::unexpected { std::format(
+                "--memory-budget {}: below one request's worst case, {} bytes", *budget, perStoreBytes) };
+        return bounds;
+    }
+
     /// The words of a serve's end.
     [[nodiscard]] std::string endWords(ServeEnd const& end)
     {
         return std::format(
             "isoline: {} requested: stopped serving ({} idle connections closed, {} closed at the "
-            "drain timeout, {} requests abandoned)",
+            "drain timeout, {} stores interrupted, {} requests abandoned)",
             core::net::toString(end.request),
             end.closedIdle,
             end.closedAtTimeout,
+            end.interrupted,
             end.abandoned);
     }
 
@@ -195,6 +307,14 @@ namespace
         auto const lifecycle = serveLifecycleOptionsFrom(arguments);
         if (!lifecycle)
             co_return fail(Refusal::CommandLine, std::format("{}: error: {}", input, lifecycle.error()));
+        auto const requestTimeout = parseDuration(arguments.value(VerbOption::RequestTimeout));
+        if (!requestTimeout)
+            co_return fail(Refusal::CommandLine,
+                           std::format("{}: error: --request-timeout {}", input, requestTimeout.error()));
+        auto const grace = parseDuration(arguments.value(VerbOption::PostResponseGrace));
+        if (!grace)
+            co_return fail(Refusal::CommandLine,
+                           std::format("{}: error: --post-response-grace {}", input, grace.error()));
 
         auto const maxBytes = readLimitOf(input, context);
         auto read = inputOf(co_await context.files.read(input, maxBytes), input, maxBytes);
@@ -218,11 +338,18 @@ namespace
             engineConfigFrom(arguments, context.features, context.limits, context.environment);
         if (!choice)
             co_return std::unexpected { choice.error() };
-        auto const engine = api::Engine { choice->config };
-        auto const config = componentApi::ComponentConfig {
-            .features = componentRunFeatures(),
-            .limits = component::ComponentLimits { .maxComponentBytes = context.limits.maxModuleBytes }
-        };
+        // Every request's store under serve's own limits (ServeLimitRows, Task 16).
+        auto engineConfig = choice->config;
+        auto componentLimits =
+            component::ComponentLimits { .maxComponentBytes = context.limits.maxModuleBytes };
+        applyServeLimits(componentLimits, engineConfig);
+        auto const perStoreBytes = worstCaseStoreBytes(componentLimits, engineConfig);
+        auto const bounds = admissionBoundsFrom(arguments, perStoreBytes);
+        if (!bounds)
+            co_return fail(Refusal::CommandLine, std::format("{}: error: {}", input, bounds.error()));
+        auto const engine = api::Engine { engineConfig };
+        auto const config =
+            componentApi::ComponentConfig { .features = componentRunFeatures(), .limits = componentLimits };
         auto loader = componentApi::EngineCoreModuleLoader { engine };
         auto validator = componentApi::EngineCoreModuleValidator { engine };
         auto component = componentApi::Component::load(engine, *read, config, loader, validator);
@@ -293,11 +420,30 @@ namespace
         context.diagnostics << "isoline: serving " << urlOf(*listenAddress, (*listener)->boundPort()) << '\n'
                             << std::flush;
 
+        context.diagnostics << std::format(
+            "isoline: each request's store may take {} bytes; {} at once\n",
+            perStoreBytes,
+            std::min(bounds->maxConcurrent, ServeAdmission { *loop, *bounds }.slots()))
+                            << std::flush;
+
         auto const spawnedBefore = loop->spawnedCount();
-        auto stores = ServeStores { parts };
-        auto handler = wasi::http::ComponentHttpHandler { http, stores };
-        auto const end =
-            co_await serveUntilTerminated(loop, listener->get(), &handler, termination->get(), *lifecycle);
+        auto const& clock = core::platform::defaultSteadyClock();
+        auto watchdog = RequestWatchdog { clock };
+        auto admission = ServeAdmission { *loop, *bounds };
+        auto stores = ServeStores { parts,
+                                    LeaseParts { .admission = &admission,
+                                                 .watchdog = &watchdog,
+                                                 .clock = &clock,
+                                                 .timeout = *requestTimeout } };
+        auto handler = wasi::http::ComponentHttpHandler {
+            http, stores, wasi::http::ServiceOptions { .postResponseGrace = *grace }
+        };
+        auto serving = *lifecycle;
+        serving.onDrainOverrun = [&stores] {
+            return stores.interruptAll();
+        };
+        auto const end = co_await serveUntilTerminated(
+            loop, listener->get(), &handler, termination->get(), std::move(serving));
         // The stores still streaming a response hold flows on the loop, which end with their connections.
         auto const deadline = loop->clock().now() + PumpDrainDeadline;
         while (loop->spawnedCount() > spawnedBefore && loop->clock().now() < deadline)

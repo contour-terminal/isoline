@@ -215,3 +215,80 @@ TEST_CASE("Service.schemeAndAuthoritySet")
     // The guest asserts that the request's scheme and authority are set, and answers 200.
     CHECK(world.ask(Asked { .target = "/whoami" }).status == 200);
 }
+
+namespace
+{
+
+/// A lease that counts what the handler tells it.
+class CountingLease final: public IRequestLease
+{
+  public:
+    void responseEnded(std::chrono::milliseconds grace) noexcept override
+    {
+        ++ended;
+        lastGrace = grace;
+    }
+
+    std::size_t ended = 0;                      ///< responseEnded()'s calls.
+    std::chrono::milliseconds lastGrace { -1 }; ///< The grace it was last told.
+};
+
+/// Waits, on @p world's loop and at most two seconds, until @p done holds.
+template <typename Predicate>
+[[nodiscard]] bool eventually(ServiceWorld& world, Predicate done)
+{
+    auto const wait = [](ServiceWorld* on, Predicate until) -> core::async::Task<void> {
+        while (!until())
+            co_await on->loop.delay(std::chrono::milliseconds { 1 });
+    };
+    return core::net::testing::blockOnWithin(
+        world.loop, wait(&world, done), std::chrono::milliseconds { 2000 });
+}
+
+} // namespace
+
+// A store the factory refuses is answered with the refusal's status: `serve`'s 503 when it has no room (Task
+// 16).
+TEST_CASE("Service.refusedStoreStatus")
+{
+    auto world = ServiceWorld { componentBytes(HttpServiceGuest) };
+    world.stores().refusal = StoreRefusal { .status = 503, .reason = "full" };
+    CHECK(world.ask(Asked { .target = "/ok" }).status == 503);
+}
+
+// The lease hears the response's end, with the grace, and outlives the store, which goes once the guest's
+// task ended.
+TEST_CASE("Service.leaseOutlivesStore")
+{
+    auto lease = std::make_shared<CountingLease>();
+    auto world = ServiceWorld { componentBytes(HttpServiceGuest),
+                                policyOf({ "127.0.0.0/8:*" }),
+                                ServiceOptions { .postResponseGrace = std::chrono::milliseconds { 5000 } } };
+    world.stores().lease = lease;
+    CHECK(world.ask(Asked { .target = "/ok" }).status == 200);
+    world.stores().lease.reset();
+    CHECK(eventually(world, [&lease] { return lease.use_count() == 1; }));
+    CHECK(lease->ended == 1);
+    CHECK(lease->lastGrace == std::chrono::milliseconds { 5000 });
+}
+
+// A guest task that never ends after the response keeps its store for the grace, and no longer (D9).
+TEST_CASE("Service.lingeringStoreEndsAfterGrace")
+{
+    auto lease = std::make_shared<CountingLease>();
+    auto world = ServiceWorld { componentBytes(HttpServiceGuest),
+                                policyOf({ "127.0.0.0/8:*" }),
+                                ServiceOptions { .postResponseGrace = std::chrono::milliseconds { 300 } } };
+    world.stores().lease = lease;
+    auto const served = world.ask(Asked { .target = "/linger" });
+    CHECK(served.status == 200);
+    CHECK(served.body == "ok\n");
+    world.stores().lease.reset();
+    // Within the grace, the store (which holds the lease) still lives; after it, it is gone.
+    auto const pause = [](ServiceWorld* on) -> core::async::Task<void> {
+        co_await on->loop.delay(std::chrono::milliseconds { 100 });
+    };
+    REQUIRE(core::net::testing::blockOnWithin(world.loop, pause(&world), std::chrono::milliseconds { 2000 }));
+    CHECK(lease.use_count() > 1);
+    CHECK(eventually(world, [&lease] { return lease.use_count() == 1; }));
+}

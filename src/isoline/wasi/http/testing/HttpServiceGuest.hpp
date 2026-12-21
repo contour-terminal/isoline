@@ -14,6 +14,9 @@ namespace isoline::wasi::http::testing
 /// - `/timeout`, `/internal` and `/refused` return `err(connection-timeout)`, `err(internal-error(none))` and
 ///   `err(connection-refused)`;
 /// - `/abort` returns a response, writes `partial` to its body, and traps once the connection took it;
+/// - `/spin` loops for ever before it returns (serve's request deadline, Task 16);
+/// - `/linger` answers as any other path, then waits for ever on a stream nobody reads (serve's post-response
+///   grace, Task 16);
 /// - any other path returns a response whose body is `ok\n`, trailers `ok(none)`.
 /// The task.return of `result<own<response>, error-code>` is flat: the case, the own or the error's case,
 /// then the error's payload (i32, i64, and four i32), zero here.
@@ -113,6 +116,12 @@ inline constexpr auto HttpServiceGuest = std::string_view { R"((component
       (drop (call $wait (local.get $set) (i32.const 65000)))
       (call $join (local.get $end) (i32.const 0))
       (i32.load (i32.const 65004)))
+    ;; Waits for ever: a write into a stream whose readable end nobody reads.
+    (func $forever
+      (local $pair i64) (local $out i32)
+      (local.set $pair (call $s-new))
+      (local.set $out (i32.wrap_i64 (i64.shr_u (local.get $pair) (i64.const 32))))
+      (drop (call $await (local.get $out) (call $s-write (local.get $out) (i32.const 1040) (i32.const 1)))))
     (func $fail (param $case i32)
       (call $return (i32.const 1) (local.get $case) (i32.const 0) (i64.const 0)
         (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 0)))
@@ -128,6 +137,7 @@ inline constexpr auto HttpServiceGuest = std::string_view { R"((component
       (if (i32.eq (local.get $which) (i32.const 116)) (then (call $fail (i32.const 8)) (return))) ;; t
       (if (i32.eq (local.get $which) (i32.const 105)) (then (call $fail (i32.const 38)) (return))) ;; i
       (if (i32.eq (local.get $which) (i32.const 114)) (then (call $fail (i32.const 6)) (return))) ;; r
+      (if (i32.eq (local.get $which) (i32.const 115)) (then (loop $spin (br $spin)))) ;; s
       (local.set $pair (call $s-new))
       (local.set $body-in (i32.wrap_i64 (local.get $pair)))
       (local.set $body-out (i32.wrap_i64 (i64.shr_u (local.get $pair) (i64.const 32))))
@@ -146,7 +156,8 @@ inline constexpr auto HttpServiceGuest = std::string_view { R"((component
       (call $s-drop-w (local.get $body-out))
       ;; ok(none): every byte of the value is zero.
       (drop (call $await (local.get $trailers-out) (call $tf-write (local.get $trailers-out) (i32.const 64400))))
-      (call $tf-drop-w (local.get $trailers-out))))
+      (call $tf-drop-w (local.get $trailers-out))
+      (if (i32.eq (local.get $which) (i32.const 108)) (then (call $forever))))) ;; l
   (core instance $i (instantiate $m (with "" (instance
     (export "mem" (memory $mem))
     (export "return" (func $return))

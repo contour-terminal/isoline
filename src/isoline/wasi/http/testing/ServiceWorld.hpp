@@ -109,21 +109,27 @@ class StoreFactory final: public IRequestStoreFactory
     {
     }
 
-    [[nodiscard]] core::async::Task<std::expected<RequestStore, std::string>> create() override
+    [[nodiscard]] core::async::Task<std::expected<RequestStore, StoreRefusal>> create() override
     {
+        if (refusal)
+            co_return std::unexpected { *refusal };
         auto context = co_await WasiContext::create(_services, Grants {}, WasiLimits {}, nullptr);
         if (!context)
-            co_return std::unexpected { std::string { "no WASI context" } };
+            co_return std::unexpected { StoreRefusal { .reason = "no WASI context" } };
         auto store = std::make_unique<component::api::ComponentStore>(
             _harness->engine, _harness->allocator, component::api::ComponentConfig {}, std::move(*context));
         auto instance = store->instantiate(*_component, *_linker);
         if (!instance)
-            co_return std::unexpected { std::string { "not instantiated" } };
+            co_return std::unexpected { StoreRefusal { .reason = "not instantiated" } };
         ++created;
-        co_return RequestStore { .store = std::move(store), .instance = std::move(*instance) };
+        co_return RequestStore { .lease = lease,
+                                 .store = std::move(store),
+                                 .instance = std::move(*instance) };
     }
 
-    std::size_t created = 0; ///< The stores it made.
+    std::size_t created = 0;                 ///< The stores it made.
+    std::optional<StoreRefusal> refusal {};  ///< When set, every store is refused so.
+    std::shared_ptr<IRequestLease> lease {}; ///< Tied to every store it makes.
 
   private:
     component::api::testing::ApiHarness* _harness;
@@ -158,7 +164,8 @@ class ServiceWorld
     /// @param guest The service component's bytes.
     /// @param policy The WasiHost's network policy (a middleware's forwarding): connects to 127.0.0.0/8.
     explicit ServiceWorld(std::span<std::byte const> guest,
-                          policy::NetworkPolicy policy = policyOf({ "127.0.0.0/8:*" })):
+                          policy::NetworkPolicy policy = policyOf({ "127.0.0.0/8:*" }),
+                          ServiceOptions options = {}):
         _resolver { policy::makePolicedResolver(_names, policy, _gate) },
         _system { core::net::makeConnector(loop, _literals) },
         _connector { policy::makePolicedConnector(*_system, *_resolver, loop, std::move(policy), _refusals) },
@@ -178,7 +185,7 @@ class ServiceWorld
                 .features = fixtures::asyncOptions(isoline::api::ExecutionEngine::Reference)
                                 .features.with(isoline::component::ComponentFeature::MoreAsyncBuiltins) }));
         _stores.emplace(_harness, *_component, _linker, fixture.services(&log));
-        _handler.emplace(*_http, *_stores);
+        _handler.emplace(*_http, *_stores, options);
         auto listener = core::net::listen(loop, "127.0.0.1", 0);
         REQUIRE(listener.has_value());
         _listener = std::move(*listener);
@@ -271,6 +278,9 @@ class ServiceWorld
 
     /// The stores made so far.
     [[nodiscard]] std::size_t storesMade() const noexcept { return _stores->created; }
+
+    /// The store factory.
+    [[nodiscard]] StoreFactory& stores() noexcept { return *_stores; }
 
     /// The handler.
     [[nodiscard]] ComponentHttpHandler& handler() noexcept { return *_handler; }
