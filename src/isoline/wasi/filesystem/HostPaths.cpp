@@ -6,6 +6,7 @@
 #include <core/async/ResumeOn.hpp>
 #include <core/fs/PathPolicy.hpp>
 
+#include <algorithm>
 #include <array>
 #include <new>
 #include <utility>
@@ -183,6 +184,12 @@ HostDescriptor::openAt(typed::HostCall call,
     co_return Result { std::move(*own) };
 }
 
+std::string guestLinkTarget(std::string target, core::fs::PathPolicy const& policy)
+{
+    std::ranges::replace_if(target, [&](char const c) { return policy.targetSeparators.contains(c); }, '/');
+    return target;
+}
+
 core::async::Task<typed::HostResult<std::expected<std::string, ErrorCode>>> HostDescriptor::readlinkAt(
     typed::HostCall /*call*/, std::string path)
 {
@@ -195,7 +202,7 @@ core::async::Task<typed::HostResult<std::expected<std::string, ErrorCode>>> Host
     // A target that names a root is no walk's, and tells the guest where the host's files are (P13 Task 18b).
     if (core::fs::isRootedLinkTarget(*target, *pathPolicy))
         co_return Result { std::unexpect, fsErrorOf(core::fs::FsErrorCode::NotPermitted) };
-    co_return Result { std::move(*target) };
+    co_return Result { guestLinkTarget(std::move(*target), *pathPolicy) };
 }
 
 core::async::Task<typed::HostResult<std::expected<typed::Unit, ErrorCode>>> HostDescriptor::removeDirectoryAt(

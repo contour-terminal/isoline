@@ -8,6 +8,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <format>
@@ -333,6 +334,49 @@ TEST_CASE("Paths.readlinkRootedIsNotPermitted")
     auto const relative = readlink(posix, "relative");
     REQUIRE(relative.has_value());
     CHECK(*relative == "a/b");
+}
+
+TEST_CASE("Paths.readlinkSpellsSlash")
+{
+    // WASI separates with `/` alone: a Windows target's `\` reads `/`, a POSIX one's is a name's byte.
+    struct Row
+    {
+        std::string_view target;
+        fs::PathPolicy const* policy;
+        std::string_view read;
+    };
+    auto const rows = std::to_array<Row>({
+        { .target = "a\\b", .policy = &fs::windowsPathPolicy(), .read = "a/b" },
+        { .target = "..\\x/y", .policy = &fs::windowsPathPolicy(), .read = "../x/y" },
+        { .target = "a/b", .policy = &fs::windowsPathPolicy(), .read = "a/b" },
+        { .target = "a\\b", .policy = &fs::posixPathPolicy(), .read = "a\\b" },
+        { .target = "", .policy = &fs::posixPathPolicy(), .read = "" },
+    });
+    for (auto const& row: rows)
+    {
+        INFO(row.target);
+        CHECK(filesystem::guestLinkTarget(std::string { row.target }, *row.policy) == row.read);
+    }
+
+    // And readlink-at answers so, the climbing target included: the walk, not readlink, contains it.
+    auto world = World {};
+    auto& model = world.fixture.files().model();
+    model.addSymlink("backslash", "a\\b");
+    model.addSymlink("climbing", "..\\x");
+    auto windows = world.own(world.root(), fs::windowsPathPolicy());
+    auto posix = world.own(world.root());
+    auto readlink = [&](typed::Own<types::IDescriptor> const& directory, std::string path) {
+        return world.drive(world.host(directory).readlinkAt(world.call(), std::move(path)));
+    };
+    auto const backslash = readlink(windows, "backslash");
+    REQUIRE(backslash.has_value());
+    CHECK(*backslash == "a/b");
+    auto const climbing = readlink(windows, "climbing");
+    REQUIRE(climbing.has_value());
+    CHECK(*climbing == "../x");
+    auto const kept = readlink(posix, "backslash");
+    REQUIRE(kept.has_value());
+    CHECK(*kept == "a\\b");
 }
 
 TEST_CASE("Paths.isSameObject")

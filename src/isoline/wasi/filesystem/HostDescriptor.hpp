@@ -6,6 +6,7 @@
 // so the guest may drop the handle under it.
 
 #include <core/fs/Descriptor.hpp>
+#include <core/fs/PathPolicy.hpp>
 #include <core/net/EventLoop.hpp>
 
 #include <cstdint>
@@ -45,6 +46,14 @@ struct DescriptorEnvironment
 [[nodiscard]] DescriptorEnvironment descriptorEnvironment(WasiServices const& services,
                                                           WasiLimits const& limits,
                                                           generated::ResourceTypes const& types) noexcept;
+
+/// A symbolic link's @p target as the guest reads it: every one of @p policy's target separators spelled `/`,
+/// WASI's only separator. Under the Windows rules `a\b` reads `a/b`; under the POSIX rules `\` is a name's
+/// byte and stays. It reads the target only: whether it is rooted is asked of the target as stored, before.
+/// @param target The link's target, as stored.
+/// @param policy The host file system's name rules.
+/// @return The target, spelled with `/`.
+[[nodiscard]] std::string guestLinkTarget(std::string target, core::fs::PathPolicy const& policy);
 
 /// A file read at advancing offsets: a pump's source. It holds a share of the descriptor (D7).
 class FileSource final: public IByteSource<ErrorCode>
