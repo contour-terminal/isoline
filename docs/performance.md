@@ -1304,10 +1304,14 @@ memories, copies the data segments and runs the start functions, and destroys it
 on the wasi-testsuite's `http-service.wasm`, loaded once. It prints each phase's median microseconds per store over
 five timed runs of 1,000 stores after a warm-up run:
 
+<!-- command: examples/website/commands/performance.sh#serve-instantiation -->
 ```sh
-out/<preset>/benchmarks/isoline-benchmark-serve-instantiation \
-    --component out/<preset>/wasi-testsuite/prebuilt/http-service.wasm [--engine compiled|interpreter] [--dir <dir>]
+out/clang-release/benchmarks/isoline-benchmark-serve-instantiation \
+    --component out/clang-release/wasi-testsuite/prebuilt/http-service.wasm --engine compiled
 ```
+
+`--engine interpreter` measures the interpreter instead, and `--dir <dir>` grants each store one read-only
+directory.
 
 | engine | context | instantiate | destroy | request |
 |---|---:|---:|---:|---:|

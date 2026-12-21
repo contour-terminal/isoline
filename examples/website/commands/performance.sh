@@ -38,3 +38,7 @@ python3 -I scripts/benchmark.py instructions --compare
 ISOLINE_COLLECTION_LATENCY_LIVE_MIB=512 ISOLINE_COLLECTION_LATENCY_INTERRUPTS=10000 \
     out/clang-release/benchmarks/isoline_benchmark_test "CollectionLatency.interruptP99"
 # --8<-- [end:collection-latency]
+# --8<-- [start:serve-instantiation]
+out/clang-release/benchmarks/isoline-benchmark-serve-instantiation \
+    --component out/clang-release/wasi-testsuite/prebuilt/http-service.wasm --engine compiled
+# --8<-- [end:serve-instantiation]
