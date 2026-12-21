@@ -51,7 +51,9 @@ enum class BodyOf : uint8_t
 [[nodiscard]] std::optional<uint64_t> declaredLength(FieldsData const& headers);
 
 /// @p headers as a message head's fields: every framing field (core::http::isFramingField:
-/// `content-length`, `te`, …) left out, as the connection writes its own (D5).
+/// `content-length`, `te`, …) left out, as the connection writes its own (D5), and every forbidden one
+/// (ForbiddenFieldRows: `host` and the hop-by-hop fields), which only an incoming message a middleware
+/// forwards carries, and which are the connection's too (D9).
 [[nodiscard]] core::http::Fields headFieldsOf(FieldsData const& headers);
 
 /// The state of a message's result future (D6): resolved once, by the send's writeBody, by the guest's `res`
@@ -193,6 +195,40 @@ class GuestBodySource final: public core::http::IBodySource
     std::optional<uint64_t> _knownLength;
     BodyOf _of;
     uint64_t _sent = 0;
+};
+
+/// An incoming body as a body source (D9: a middleware forwards the request it was handed, or the response it
+/// received): chunked, its trailers the reader's, a chunk of at most @p maxChunk bytes at a time.
+class IncomingBodySource final: public core::http::IBodySource
+{
+  public:
+    /// @param reader The body (its share).
+    /// @param maxChunk The most bytes of one chunk.
+    IncomingBodySource(std::shared_ptr<core::http::IBodyReader> reader, std::size_t maxChunk) noexcept:
+        _reader { std::move(reader) }, _maxChunk { maxChunk }
+    {
+    }
+
+    [[nodiscard]] std::optional<uint64_t> knownLength() const noexcept override { return std::nullopt; }
+
+    [[nodiscard]] core::http::TrailerIntent trailerIntent() const noexcept override
+    {
+        return core::http::TrailerIntent::Possible;
+    }
+
+    [[nodiscard]] core::async::Task<core::http::HttpResult<core::http::BodyChunk>> next() override
+    {
+        return _reader->read(_maxChunk);
+    }
+
+    [[nodiscard]] core::async::Task<core::http::HttpResult<core::http::Fields>> trailers() override
+    {
+        return _reader->trailers();
+    }
+
+  private:
+    std::shared_ptr<core::http::IBodyReader> _reader;
+    std::size_t _maxChunk;
 };
 
 /// Feeds @p channel from @p body: pipes its stream (none: ends at once) and its trailers future. Called on

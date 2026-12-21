@@ -90,38 +90,6 @@ namespace
         return origin;
     }
 
-    /// An incoming body (a middleware forwarding the request it was handed, D9) as a body source: chunked,
-    /// its trailers the reader's.
-    class IncomingBodySource final: public core::http::IBodySource
-    {
-      public:
-        explicit IncomingBodySource(std::shared_ptr<core::http::IBodyReader> reader, std::size_t maxChunk):
-            _reader { std::move(reader) }, _maxChunk { maxChunk }
-        {
-        }
-
-        [[nodiscard]] std::optional<uint64_t> knownLength() const noexcept override { return std::nullopt; }
-
-        [[nodiscard]] core::http::TrailerIntent trailerIntent() const noexcept override
-        {
-            return core::http::TrailerIntent::Possible;
-        }
-
-        [[nodiscard]] core::async::Task<core::http::HttpResult<core::http::BodyChunk>> next() override
-        {
-            return _reader->read(_maxChunk);
-        }
-
-        [[nodiscard]] core::async::Task<core::http::HttpResult<core::http::Fields>> trailers() override
-        {
-            return _reader->trailers();
-        }
-
-      private:
-        std::shared_ptr<core::http::IBodyReader> _reader;
-        std::size_t _maxChunk;
-    };
-
     /// What a request's body is sent as.
     struct SentBody
     {

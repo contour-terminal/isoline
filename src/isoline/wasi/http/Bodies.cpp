@@ -256,7 +256,7 @@ core::http::Fields headFieldsOf(FieldsData const& headers)
 {
     auto fields = core::http::Fields {};
     for (auto const& entry: headers.entries)
-        if (!core::http::isFramingField(entry.name))
+        if (!core::http::isFramingField(entry.name) && !isForbiddenField(entry.name))
             std::ignore = fields.append(entry.name, std::string { entry.value.begin(), entry.value.end() });
     return fields;
 }

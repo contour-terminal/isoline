@@ -12,6 +12,7 @@ target_sources(isoline_wasi_http
         HostClient.cpp
         HostFields.cpp
         HostMessages.cpp
+        HostService.cpp
         WasiHttp.cpp
         ${isolineWasiHttpSources}
     PUBLIC FILE_SET HEADERS
@@ -23,6 +24,7 @@ target_sources(isoline_wasi_http
             HostClient.hpp
             HostFields.hpp
             HostMessages.hpp
+            HostService.hpp
             WasiHttp.hpp
             ${isolineWasiHttpHeaders})
 target_link_libraries(isoline_wasi_http PUBLIC isoline::wasi core::http)
@@ -52,6 +54,14 @@ if(ISOLINE_TESTING)
     target_link_libraries(isoline_wasi_http_test PRIVATE isoline::wasi_http isoline::component_text isoline::text
                                                          isoline_file_testing core::net core::testing
                                                          Catch2::Catch2WithMain)
+    # The service cases run the pinned wasi-testsuite's http-service guests where the target
+    # wasi-testsuite-fetch put them, and skip without them (an offline build fetches nothing).
+    # tests/wasi/ declares the cache entry after this directory; its default is the same.
+    set(isolineWasiTestsuiteDir "${ISOLINE_WASI_TESTSUITE_DIR}")
+    if(NOT isolineWasiTestsuiteDir)
+        set(isolineWasiTestsuiteDir "${CMAKE_BINARY_DIR}/wasi-testsuite")
+    endif()
+    target_compile_definitions(isoline_wasi_http_test PRIVATE ISOLINE_WASI_TESTSUITE_DIR="${isolineWasiTestsuiteDir}")
     isoline_apply_target_policy(isoline_wasi_http_test TEST)
     add_test(NAME isoline_wasi_http_test COMMAND isoline_wasi_http_test)
     if(ISOLINE_WITH_TLS)

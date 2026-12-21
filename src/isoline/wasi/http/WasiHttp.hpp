@@ -125,12 +125,25 @@ class WasiHttp
     [[nodiscard]] std::expected<void, component::api::LinkerError> define(
         component::api::Linker& linker) const;
 
+    /// Defines the middleware world's imported `wasi:http/handler` on @p linker (D9): its `handle` sends the
+    /// request through client(), under the WasiHost's policy.
+    /// @return Nothing; or the linker's refusal (a name defined twice).
+    [[nodiscard]] std::expected<void, component::api::LinkerError> defineForwardingHandler(
+        component::api::Linker& linker) const;
+
     /// The client every store of the WasiHost sends through (D2: one pool per WasiHost).
     [[nodiscard]] HostClient& client() const noexcept { return *_client; }
+
+    /// The WasiHost it shares.
+    [[nodiscard]] WasiHost const& host() const noexcept { return *_host; }
+
+    /// The message handles' environment.
+    [[nodiscard]] MessageEnvironment const& environment() const noexcept { return _environment; }
 
   private:
     WasiHost const* _host;
     WasiHttpServices _http;
+    MessageEnvironment _environment;
     std::shared_ptr<HostClient> _client;
 };
 

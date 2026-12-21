@@ -8,6 +8,7 @@
 
 #include <isoline/wasi/HostFailures.hpp>
 #include <isoline/wasi/http/Guarded.hpp>
+#include <isoline/wasi/http/HostService.hpp>
 
 namespace isoline::wasi::http
 {
@@ -214,8 +215,9 @@ namespace
 WasiHttp::WasiHttp(WasiHost const& host, WasiHttpServices http):
     _host { &host },
     _http { http },
+    _environment { HostHttpTypes { host, http }.environment() },
     _client { std::make_shared<HostClient>(host,
-                                           HostHttpTypes { host, http }.environment(),
+                                           _environment,
                                            ClientServices { .connector = http.connector,
                                                             .refusals = http.refusals,
                                                             .tls = http.tls,
@@ -233,6 +235,15 @@ std::expected<void, component::api::LinkerError> WasiHttp::define(component::api
             return generated::http::client::define(
                 linker, _host->resourceTypes(), _client, _host->services().recorder);
         });
+}
+
+std::expected<void, component::api::LinkerError> WasiHttp::defineForwardingHandler(
+    component::api::Linker& linker) const
+{
+    return generated::http::handler::define(linker,
+                                            _host->resourceTypes(),
+                                            std::make_shared<ForwardingHandler>(_client),
+                                            _host->services().recorder);
 }
 
 } // namespace isoline::wasi::http

@@ -1,0 +1,217 @@
+// SPDX-License-Identifier: Apache-2.0
+// The wasi:http service and middleware worlds (P14b Task 14, D9): each request served by a fresh store and
+// the guest's `wasi:http/handler#handle` export, its response streamed back; a trap before the head is a
+// 500 for that store only, one after it aborts the connection; a guest error-code is a status by
+// ResponseStatusRows; a middleware's imported handler forwards through the client under the WasiHost's
+// policy. The pinned suite's http-service guests run where the suite was fetched (wasi-testsuite-fetch).
+
+#include <core/http/Message.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <cstddef>
+#include <string>
+#include <string_view>
+#include <variant>
+
+#include <isoline/wasi/http/HostService.hpp>
+#include <isoline/wasi/http/testing/ClientWorld.hpp>
+#include <isoline/wasi/http/testing/HttpServiceGuest.hpp>
+#include <isoline/wasi/http/testing/ServiceWorld.hpp>
+#include <isoline/wasi/testing/WasiGuest.hpp>
+
+using namespace isoline::wasi::http;
+using isoline::wasi::http::testing::Asked;
+using isoline::wasi::http::testing::HttpMiddlewareGuest;
+using isoline::wasi::http::testing::HttpServiceGuest;
+using isoline::wasi::http::testing::policyOf;
+using isoline::wasi::http::testing::Reply;
+using isoline::wasi::http::testing::ServiceWorld;
+using isoline::wasi::http::testing::suiteGuest;
+using isoline::wasi::http::testing::TestServer;
+using isoline::wasi::testing::componentBytes;
+
+namespace
+{
+
+/// The one value of the field @p name in @p fields; empty when it has none.
+[[nodiscard]] std::string fieldOf(core::http::Fields const& fields, std::string_view name)
+{
+    auto const values = fields.get(name);
+    return values.size() == 1 ? std::string { values.front() } : std::string {};
+}
+
+/// Whether @p lines (a CallLog's) name `wasi:http/handler#handle` reached as @p direction.
+[[nodiscard]] bool reachedHandle(std::string const& lines, std::string_view direction)
+{
+    return lines.contains("wasi:http/handler#handle " + std::string { direction } + "\n");
+}
+
+/// Why a case of the pinned suite's guests skips.
+constexpr auto NotFetched = "the pinned wasi-testsuite is not fetched (target wasi-testsuite-fetch)";
+
+} // namespace
+
+TEST_CASE("Service.requestLineOfIncomingHead")
+{
+    auto head = core::http::RequestHead {};
+    head.method = *core::http::Method::parse("PURGE");
+    head.target = *core::http::RequestTarget::parse("/a/b?c=d");
+    REQUIRE(head.fields.append("Host", "127.0.0.1:8080").has_value());
+    auto const line = requestLineOf(head);
+    REQUIRE(line.method.index() == std::variant_size_v<Method> - 1);
+    CHECK(std::get<std::variant_size_v<Method> - 1>(line.method).value == "PURGE");
+    CHECK(line.pathWithQuery == "/a/b?c=d");
+    REQUIRE(line.scheme.has_value());
+    CHECK(line.scheme->index() == 0); // HTTP
+    CHECK(line.authority == "127.0.0.1:8080");
+
+    head.method = *core::http::Method::parse("POST");
+    CHECK(requestLineOf(head).method.index() == 2);
+    head.fields = {};
+    CHECK_FALSE(requestLineOf(head).authority.has_value());
+}
+
+TEST_CASE("Service.errorStatusRows")
+{
+    auto world = ServiceWorld { componentBytes(HttpServiceGuest) };
+    CHECK(world.ask(Asked { .target = "/timeout" }).status == 504);
+    CHECK(world.ask(Asked { .target = "/internal" }).status == 500);
+    CHECK(world.ask(Asked { .target = "/refused" }).status == 502);
+    CHECK(responseStatusOf(ErrorCode { std::in_place_index<caseIndexOf<ErrorCode>("HTTP-response-timeout")> })
+          == 504);
+    CHECK(responseStatusOf(
+              ErrorCode { std::in_place_index<caseIndexOf<ErrorCode>("destination-IP-prohibited")> })
+          == 502);
+    CHECK(responseStatusOf(ErrorCode { std::in_place_index<caseIndexOf<ErrorCode>("loop-detected")> })
+          == 500);
+}
+
+TEST_CASE("Service.respondsWithGuestBody")
+{
+    auto world = ServiceWorld { componentBytes(HttpServiceGuest) };
+    auto const served = world.ask(Asked { .target = "/ok" });
+    CHECK(served.status == 200);
+    CHECK(served.body == "ok\n");
+    CHECK_FALSE(served.bodyError.has_value());
+}
+
+TEST_CASE("Service.trapIsolated")
+{
+    auto world = ServiceWorld { componentBytes(HttpServiceGuest) };
+    CHECK(world.ask(Asked { .target = "/boom" }).status == 500);
+    // The next request gets a store of its own, untouched by the trap.
+    auto const next = world.ask(Asked { .target = "/ok" });
+    CHECK(next.status == 200);
+    CHECK(next.body == "ok\n");
+    CHECK(world.storesMade() == 2);
+}
+
+TEST_CASE("Service.trapAfterHeadAborts")
+{
+    auto world = ServiceWorld { componentBytes(HttpServiceGuest) };
+    auto const served = world.ask(Asked { .target = "/abort" });
+    // The head went out before the trap: the status stays the guest's, and the body ends without its last
+    // chunk, the connection closed.
+    CHECK(served.status == 200);
+    CHECK(served.bodyError.has_value());
+    CHECK_FALSE(served.body.contains("ok"));
+}
+
+TEST_CASE("Service.exportReachedIsRecorded")
+{
+    auto world = ServiceWorld { componentBytes(HttpServiceGuest) };
+    CHECK_FALSE(reachedHandle(world.log.lines(), "export"));
+    CHECK(world.ask(Asked { .target = "/ok" }).status == 200);
+    CHECK(reachedHandle(world.log.lines(), "export"));
+    CHECK_FALSE(reachedHandle(world.log.lines(), "import"));
+}
+
+TEST_CASE("Middleware.forwardsThroughClient")
+{
+    auto world = ServiceWorld { componentBytes(HttpMiddlewareGuest) };
+    auto upstream = TestServer { world.loop, Reply { .status = 201, .body = "upstream" } };
+    auto const served = world.handle(Asked { .method = "POST", .target = "/x?y", .body = "sent" },
+                                     "127.0.0.1:" + std::to_string(upstream.port()));
+    CHECK(served.status == 201);
+    CHECK(served.body == "upstream");
+    REQUIRE(upstream.seen.size() == 1);
+    CHECK(upstream.seen.front().method == "POST");
+    CHECK(upstream.seen.front().target == "/x?y");
+    CHECK(upstream.seen.front().body == "sent");
+    CHECK(reachedHandle(world.log.lines(), "export"));
+    CHECK(reachedHandle(world.log.lines(), "import"));
+}
+
+TEST_CASE("Middleware.hopByHopFieldsNotForwarded")
+{
+    // An incoming request's fields reach a head again only when a middleware forwards it: its `host` and
+    // hop-by-hop fields (ForbiddenFieldRows) are the connection's, as its framing fields are.
+    auto incoming = core::http::Fields {};
+    REQUIRE(incoming.append("Host", "127.0.0.1:1").has_value());
+    REQUIRE(incoming.append("Connection", "keep-alive").has_value());
+    REQUIRE(incoming.append("Content-Length", "3").has_value());
+    REQUIRE(incoming.append("X-Kept", "1").has_value());
+    auto const head = headFieldsOf(fieldsDataOf(incoming));
+    REQUIRE(head.entries().size() == 1);
+    CHECK(fieldOf(head, "x-kept") == "1");
+}
+
+TEST_CASE("Middleware.deniedIsBadGateway")
+{
+    auto world = ServiceWorld { componentBytes(HttpMiddlewareGuest), policyOf({ "127.0.0.1:1" }) };
+    auto upstream = TestServer { world.loop, Reply {} };
+    auto const served = world.handle(Asked {}, "127.0.0.1:" + std::to_string(upstream.port()));
+    CHECK(served.status == 502);
+    CHECK(upstream.accepts == 0);
+}
+
+TEST_CASE("Service.staticAndNotFound")
+{
+    auto const guest = suiteGuest("http-service");
+    if (!guest)
+        SKIP(NotFetched);
+    auto world = ServiceWorld { *guest };
+    for ([[maybe_unused]] auto const round: { 1, 2 })
+    {
+        auto const served = world.ask(Asked { .target = "/" });
+        CHECK(served.status == 200);
+        CHECK(fieldOf(served.fields, "content-type") == "text/plain");
+        CHECK(served.body == "hey\n");
+    }
+    CHECK(world.ask(Asked { .target = "/whatever" }).status == 404);
+    CHECK(world.ask(Asked { .method = "POST", .target = "/whatever", .body = "" }).status == 405);
+}
+
+TEST_CASE("Service.echoStreamsBody")
+{
+    auto const guest = suiteGuest("http-service-echo");
+    if (!guest)
+        SKIP(NotFetched);
+    auto world = ServiceWorld { *guest };
+    auto body = std::string {};
+    for (auto const at: std::views::iota(std::size_t { 0 }, std::size_t { 1024 } * 1024))
+        body.push_back(static_cast<char>('a' + (at % 26)));
+    auto const served = world.ask(Asked { .method = "POST", .target = "/echo", .body = body });
+    CHECK(served.status == 200);
+    CHECK(fieldOf(served.fields, "content-type") == "application/octet-stream");
+    CHECK(served.body.size() == body.size());
+    CHECK(served.body == body);
+    auto const empty = world.ask(Asked { .method = "POST", .target = "/echo", .body = "" });
+    CHECK(empty.status == 200);
+    CHECK(empty.body.empty());
+    auto const reflected =
+        world.ask(Asked { .target = "/reflect-header", .fields = { { "x-echo", "ping" } } });
+    CHECK(reflected.status == 200);
+    CHECK(fieldOf(reflected.fields, "x-echoed") == "ping");
+}
+
+TEST_CASE("Service.schemeAndAuthoritySet")
+{
+    auto const guest = suiteGuest("http-service-uri");
+    if (!guest)
+        SKIP(NotFetched);
+    auto world = ServiceWorld { *guest };
+    // The guest asserts that the request's scheme and authority are set, and answers 200.
+    CHECK(world.ask(Asked { .target = "/whoami" }).status == 200);
+}
