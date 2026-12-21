@@ -103,6 +103,9 @@ nav:
   - AOT cache:
       - The cache and its trust model: cache/embedding.md
       - The cache's contract: reference/cache.md
+  - Performance:
+      - How it is measured: benchmarks/methodology.md
+      - The report: reference/performance.md
   - Platforms: platforms.md
   - Security: security-model.md
   - Reference:

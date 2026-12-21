@@ -44,6 +44,7 @@ DOCUMENTS = {
     "reference/cli.md": "docs/cli.md",
     "reference/cache.md": "docs/cache.md",
     "reference/modules.md": "docs/modules.md",
+    "reference/performance.md": "docs/performance.md",
     "internals/component-model.md": "docs/design/component-model.md",
     "reference/conformance.md": "docs/conformance.md",
     "reference/cross-compiling.md": "docs/cross-compiling.md",
