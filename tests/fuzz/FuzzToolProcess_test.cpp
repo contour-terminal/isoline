@@ -98,6 +98,7 @@ void makeBlocking(std::filesystem::path const& path)
         case FuzzTool::DisassemblerFuzzer:
         case FuzzTool::ThreadsFuzzer:
         case FuzzTool::GarbageCollectionOracleFuzzer: break;
+        case FuzzTool::CApiSequenceFuzzer: break;
     }
     if constexpr (ThisBuild == FuzzBuild::LibFuzzer)
     {

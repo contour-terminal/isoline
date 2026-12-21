@@ -30,10 +30,11 @@ enum class FuzzTool : uint8_t
     ModuleWriter,                  ///< isoline-fuzz-module.
     SeedWriter,                    ///< isoline-fuzz-seeds.
     GarbageCollectionOracleFuzzer, ///< isoline_garbage_collection_oracle_fuzzer.
+    CApiSequenceFuzzer,            ///< isoline_c_api_sequence_fuzzer.
 };
 
 /// The last FuzzTool enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastFuzzTool = FuzzTool::GarbageCollectionOracleFuzzer;
+inline constexpr auto LastFuzzTool = FuzzTool::CApiSequenceFuzzer;
 
 /// What a fuzz tool is.
 enum class FuzzToolKind : uint8_t
@@ -283,6 +284,19 @@ inline constexpr auto FuzzTools = std::to_array<FuzzToolRow>({
       // Room for every export's Wasmtime run killed at its backstop and rerun
       // (GarbageCollectionOracleFuzzer.cpp).
       .libFuzzerTimeout = std::chrono::seconds { 360 } },
+    { .tool = FuzzTool::CApiSequenceFuzzer,
+      .kind = FuzzToolKind::Fuzzer,
+      .name = "isoline_c_api_sequence_fuzzer",
+      .summary = "Runs each input as a script of at most 256 calls of the C API, its arguments hostile: NULLs, "
+                 "handles of another store or a deleted one, sizes that lie, nonzero reserved bytes, unknown "
+                 "option keys, calls from inside a host function. A precondition of the C++ code reached from C, "
+                 "a crash or a leak is a finding; a refusal is not.",
+      .operands = ReplayOperands,
+      .operandCount = OperandCount::AtLeast,
+      .inputs = "c_api_sequence",
+      .maxLength = 4096,
+      .seeds = "",
+      .environment = "" },
 });
 
 static_assert(meta::firstMisplacedRow<LastFuzzTool>(FuzzTools, &FuzzToolRow::tool) == meta::NoMisplacedRow,

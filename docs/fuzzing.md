@@ -287,6 +287,15 @@ every operation each handle's entries must be the model's; so no CR, LF or NUL i
 never changes, the limits hold, and a child keeps its entries once its parent is dropped. Its seeds are short
 programs that reach each refusal (`tests/fuzz/seeds/wasi_http_fields/`).
 
+`isoline_c_api_sequence_fuzzer` (row `c-api-sequence`; P17a Task 18) runs each input as a script of at most 256 calls
+of the C API (`CApiSequenceFuzzer.cpp`), one row of `CApiOperationRows.hpp` per family of entry, its arguments chosen
+among hostile ones: NULLs, handles of another store or of a deleted one, sizes that lie about the data behind them,
+nonzero reserved bytes, unknown option keys, and calls from inside a host function on the store that runs it. It
+links `isoline_c_static`, so its fail handler is the library's: a precondition of the C++ code reached from C is a
+finding (named before the abort), as are a crash and a leak; a refusal is not. The script never uses a handle after
+its own `_delete()`, which the C API leaves undefined. Adding an entry point to it is adding a row; its inputs
+(`tests/fuzz/regressions/c_api_sequence/`) reach each refusal, a deleted store's function called among them.
+
 Adding a target is adding its source and a row; adding a run of a target is adding a row. The M-Contour rows
 (milestone `m-contour`, one engine pair and one lane each, 50 CPU-hours per row: 100 per engine pair, spec §2) are
 the gate P9 waits for; they are no smoke rows, as the every-engine rows the smoke run fuzzes compare what they do.
