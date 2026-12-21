@@ -365,6 +365,7 @@ compiler/arm64/Trampoline.cpp | verifyFixedHardening | 1 | allocates (std::bad_a
 compiler/intermediate/Dominators.cpp | ControlFlowGraph::ControlFlowGraph | 4 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/intermediate/Function.cpp | Function::removeBlocks | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/intermediate/Function.cpp | Function::compact | 3 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/intermediate/Function.cpp | Function::markTraced | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/intermediate/Function.cpp | Builder::replaceOperands | 1 | a throwing interface
 compiler/intermediate/Function.cpp | Builder::replaceImmediates | 1 | a throwing interface
 compiler/intermediate/Function.cpp | Builder::splitLastResult | 2 | allocates (std::bad_alloc reaches the P17 boundary)
