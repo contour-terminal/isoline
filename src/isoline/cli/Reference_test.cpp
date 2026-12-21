@@ -3,6 +3,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <cstddef>
 #include <format>
 #include <optional>
 #include <ranges>
@@ -107,6 +108,32 @@ TEST_CASE("Reference.everyOptionListed")
     }
     for (auto const& choice: isoline::cli::FeatureChoices)
         CHECK(options.contains(std::format("`{}`", choice.name)));
+}
+
+TEST_CASE("Reference.everyRowHasItsHeadersCells")
+{
+    // A `|` in a cell that is not escaped would split it: each row has as many cell edges as its header.
+    auto const edgesOf = [](std::string_view line) {
+        auto edges = 0;
+        for (auto const index: std::views::iota(std::size_t { 0 }, line.size()))
+            if (line[index] == '|' && (index == 0 || line[index - 1] != '\\'))
+                ++edges;
+        return edges;
+    };
+    for (auto const name: isoline::cli::ReferenceBlocks)
+    {
+        CAPTURE(name);
+        auto const text = block(name);
+        auto lines = text | std::views::split('\n')
+                     | std::views::transform([](auto const& line) { return std::string_view { line }; })
+                     | std::views::filter([](std::string_view line) { return !line.empty(); });
+        auto const header = edgesOf(*lines.begin());
+        for (auto const line: lines)
+        {
+            CAPTURE(line);
+            CHECK(edgesOf(line) == header);
+        }
+    }
 }
 
 TEST_CASE("Reference.unknownBlockRefused")

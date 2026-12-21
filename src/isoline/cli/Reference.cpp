@@ -88,9 +88,9 @@ namespace
             auto const defaultValue =
                 row.defaultValue.empty() ? std::string { "none" } : std::format("`{}`", row.defaultValue);
             text += std::format("| {} | {} | {} | {} | {} |\n",
-                                spelling(row),
-                                choices(row),
-                                defaultValue,
+                                cell(spelling(row)),
+                                cell(choices(row)),
+                                cell(defaultValue),
                                 verbs,
                                 cell(row.help));
         }
