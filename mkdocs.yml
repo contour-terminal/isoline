@@ -103,6 +103,8 @@ nav:
   - AOT cache:
       - The cache and its trust model: cache/embedding.md
       - The cache's contract: reference/cache.md
+  - Platforms: platforms.md
+  - Security: security-model.md
   - Reference:
       - API names: reference/api-names.md
       - API reference: https://contour-terminal.github.io/isoline/api/

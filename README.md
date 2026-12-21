@@ -131,11 +131,13 @@ programs.
 
 ## Platforms
 
+<!-- --8<-- [start:platforms] -->
 | | Platforms |
 |---|---|
 | **Main targets** | Linux x86-64 and arm64, macOS arm64, Windows x86-64 |
 | **Also tested** | Windows arm64, macOS x86-64, s390x (interpreter only) |
 | **Should work** | other 64-bit platforms, with the interpreter |
+<!-- --8<-- [end:platforms] -->
 
 FreeBSD support is on hold. [docs/platform.md](docs/platform.md) has the details for each platform.
 

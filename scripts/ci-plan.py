@@ -504,6 +504,8 @@ DOCS_NAMED_NOT_READ = {
     "website/embedding/index.md": "the website's pages are the docs job's, which runs on a docs-only change too",
     "website/internals/component-model.md": "a bare component-model.md names it too; the site's stub of"
                                             " docs/design/component-model.md, which the docs job builds",
+    "website/platforms.md": "the website's pages are the docs job's, which runs on a docs-only change too",
+    "website/security-model.md": "the website's pages are the docs job's, which runs on a docs-only change too",
     "website/reference/cli.md": "a bare cli.md names it too; the site's stub of docs/cli.md, which the docs job builds",
     "website/reference/conformance.md": "a bare conformance.md names it too; the site's stub of docs/conformance.md,"
                                         " which the docs job builds",
