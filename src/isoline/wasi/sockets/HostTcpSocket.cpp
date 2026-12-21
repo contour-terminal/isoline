@@ -8,12 +8,16 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <deque>
 #include <expected>
+#include <limits>
 #include <mutex>
 #include <new>
 #include <optional>
 #include <span>
+#include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 
@@ -22,6 +26,7 @@
 #include <isoline/wasi/WasiContext.hpp>
 #include <isoline/wasi/sockets/Addresses.hpp>
 #include <isoline/wasi/sockets/ErrorMapping.hpp>
+#include <isoline/wasi/sockets/SocketOptions.hpp>
 
 namespace isoline::wasi::sockets
 {
@@ -65,6 +70,113 @@ namespace
     [[nodiscard]] isoline::api::HostFailure endRefused() noexcept
     {
         return hostFailure(WasiHostFailure::HostEndRefused);
+    }
+
+    /// Reads the connection into the guest's receive stream: a chunk per demand (Pump.hpp), the end at the
+    /// peer's FIN.
+    class TcpSource final: public IByteSource<types::ErrorCode>
+    {
+      public:
+        explicit TcpSource(std::shared_ptr<core::net::ISocket> socket) noexcept: _socket { std::move(socket) }
+        {
+        }
+
+        [[nodiscard]] core::async::Task<std::expected<ByteChunk, types::ErrorCode>> read(
+            std::size_t maxBytes) override
+        {
+            auto const socket = _socket;
+            auto bytes = std::vector<std::byte>(maxBytes);
+            auto const count = co_await socket->read(bytes);
+            if (!count && count.error().code != core::net::NetErrorCode::Eof)
+                co_return std::unexpected { socketErrorCodeOf(count.error()) };
+            bytes.resize(count.value_or(0));
+            auto const end = bytes.empty() ? ChunkEnd::Reached : ChunkEnd::More;
+            co_return ByteChunk { .bytes = std::move(bytes), .end = end };
+        }
+
+        /// receive is called once ever, so nothing reads on: what the guest left is discarded, as a
+        /// `shutdown(SHUT_RD)` discards the receive queue (WIT).
+        void unread(std::vector<std::byte> /*bytes*/) noexcept override {}
+
+      private:
+        std::shared_ptr<core::net::ISocket> _socket;
+    };
+
+    /// Writes the guest's send stream into the connection, each chunk through; at the stream's end, shuts the
+    /// write side down (the FIN, WIT).
+    class TcpSink final: public IByteSink<types::ErrorCode>
+    {
+      public:
+        explicit TcpSink(std::shared_ptr<core::net::ISocket> socket) noexcept: _socket { std::move(socket) }
+        {
+        }
+
+        [[nodiscard]] core::async::Task<std::expected<std::size_t, types::ErrorCode>> write(
+            std::vector<std::byte> bytes) override
+        {
+            auto const socket = _socket;
+            auto const written = co_await socket->write(bytes);
+            if (!written)
+                co_return std::unexpected { socketErrorCodeOf(written.error()) };
+            co_return *written;
+        }
+
+        [[nodiscard]] core::async::Task<std::expected<void, types::ErrorCode>> finish() override
+        {
+            auto const socket = _socket;
+            auto const shut = co_await socket->shutdownWrite();
+            if (!shut)
+                co_return std::unexpected { socketErrorCodeOf(shut.error()) };
+            co_return std::expected<void, types::ErrorCode> {};
+        }
+
+      private:
+        std::shared_ptr<core::net::ISocket> _socket;
+    };
+
+    /// Calls @p function with the object a socket's options are now asked of: the connection, the listener,
+    /// or the unconnected socket.
+    template <typename Function>
+    [[nodiscard]] auto withOptionObject(TcpCore& core, Function&& function)
+    {
+        if (core.connection)
+            return std::forward<Function>(function)(*core.connection);
+        if (core.listener)
+            return std::forward<Function>(function)(*core.listener->listener());
+        return std::forward<Function>(function)(*core.unconnected);
+    }
+
+    /// Whether @p core's state admits the option function @p prefix of @p row (`get-`, `set-`).
+    [[nodiscard]] bool admitsOption(TcpCore const& core, std::string_view prefix, WitOptionRow const& row)
+    {
+        return admits(std::string { prefix } + std::string { row.stem }, core.state);
+    }
+
+    /// Reads @p stem's option of @p core as @p Value, saturated to its range.
+    template <typename Value>
+    [[nodiscard]] std::expected<Value, types::ErrorCode> getOption(TcpCore& core, std::string_view stem)
+    {
+        auto const& row = optionRow(TcpOptionRows, stem);
+        if (!admitsOption(core, "get-", row))
+            return std::unexpected { codeOf(SocketError::InvalidState) };
+        return withOptionObject(core, [&row](auto const& object) { return readOption(object, row); })
+            .transform([](uint64_t value) {
+                return static_cast<Value>(
+                    std::min<uint64_t>(value, static_cast<uint64_t>(std::numeric_limits<Value>::max())));
+            });
+    }
+
+    /// Sets @p stem's option of @p core to @p value.
+    [[nodiscard]] UnitAnswer setOption(TcpCore& core, std::string_view stem, uint64_t value)
+    {
+        auto const& row = optionRow(TcpOptionRows, stem);
+        if (!admitsOption(core, "set-", row))
+            return UnitAnswer { std::unexpect, codeOf(SocketError::InvalidState) };
+        auto set =
+            withOptionObject(core, [&row, value](auto& object) { return writeOption(object, row, value); });
+        if (!set)
+            return UnitAnswer { std::unexpect, std::move(set.error()) };
+        return Unit {};
     }
 
     /// A failed connect leaves the socket Closed; so does one cancelled (its subtask's stop) while in flight.
@@ -379,25 +491,65 @@ typed::HostResult<std::expected<api::HostStream<SocketOwn>, types::ErrorCode>> H
 }
 
 typed::HostResult<api::HostFuture<UnitAnswer>> HostTcpSocket::send(
-    typed::HostCall& call, api::typed::PassedStream<uint8_t> /*data*/) noexcept
+    typed::HostCall& call, api::typed::PassedStream<uint8_t> data) noexcept
 {
-    // Task 8.
-    auto future = failedFuture<types::ErrorCode>(
-        call.context().store(), *_environment.loop, codeOf(SocketError::NotSupported));
-    if (!future)
-        return std::unexpected { endRefused() };
-    return std::move(*future);
+    try
+    {
+        auto& store = call.context().store();
+        // "invalid-state: The socket is not in the connected state. / send has already been called on this
+        // socket." (WIT) The guest's stream is dropped with the call.
+        if (!admits("send", _core->state) || std::exchange(_core->send, StreamUse::Used) == StreamUse::Used)
+        {
+            auto failed =
+                failedFuture<types::ErrorCode>(store, *_environment.loop, codeOf(SocketError::InvalidState));
+            if (!failed)
+                return std::unexpected { endRefused() };
+            return std::move(*failed);
+        }
+        auto future = pumpFromGuest<types::ErrorCode>(store,
+                                                      *_environment.loop,
+                                                      data,
+                                                      std::make_shared<TcpSink>(_core->connection),
+                                                      _environment.limits.maxReadChunk);
+        if (!future)
+            return std::unexpected { endRefused() };
+        return std::move(*future);
+    }
+    catch (std::bad_alloc const&)
+    {
+        return std::unexpected { outOfMemory() };
+    }
 }
 
 typed::HostResult<std::tuple<api::HostStream<uint8_t>, api::HostFuture<UnitAnswer>>> HostTcpSocket::receive(
     typed::HostCall& call) noexcept
 {
-    // Task 8.
-    auto streams = failedToGuest<types::ErrorCode>(
-        call.context().store(), *_environment.loop, codeOf(SocketError::NotSupported));
-    if (!streams)
-        return std::unexpected { endRefused() };
-    return std::move(*streams);
+    try
+    {
+        auto& store = call.context().store();
+        // "receive may be called only once per socket. Subsequent calls return a closed stream and a future
+        // resolved to err(invalid-state)." (WIT)
+        if (!admits("receive", _core->state)
+            || std::exchange(_core->receive, StreamUse::Used) == StreamUse::Used)
+        {
+            auto failed =
+                failedToGuest<types::ErrorCode>(store, *_environment.loop, codeOf(SocketError::InvalidState));
+            if (!failed)
+                return std::unexpected { endRefused() };
+            return std::move(*failed);
+        }
+        auto streams = pumpToGuest<types::ErrorCode>(store,
+                                                     *_environment.loop,
+                                                     std::make_shared<TcpSource>(_core->connection),
+                                                     _environment.limits.maxReadChunk);
+        if (!streams)
+            return std::unexpected { endRefused() };
+        return std::move(*streams);
+    }
+    catch (std::bad_alloc const&)
+    {
+        return std::unexpected { outOfMemory() };
+    }
 }
 
 typed::HostResult<std::expected<types::IpSocketAddress, types::ErrorCode>> HostTcpSocket::getLocalAddress(
@@ -448,92 +600,89 @@ typed::HostResult<UnitAnswer> HostTcpSocket::setListenBacklogSize(typed::HostCal
     return Unit {};
 }
 
-// The options: Task 8.
+// The options, by TcpOptionRows.
 
 typed::HostResult<std::expected<bool, types::ErrorCode>> HostTcpSocket::getKeepAliveEnabled(
     typed::HostCall& /*call*/) noexcept
 {
-    return std::expected<bool, types::ErrorCode> { std::unexpect, codeOf(SocketError::NotSupported) };
+    return getOption<bool>(*_core, "keep-alive-enabled");
 }
 
 typed::HostResult<UnitAnswer> HostTcpSocket::setKeepAliveEnabled(typed::HostCall& /*call*/,
-                                                                 bool /*value*/) noexcept
+                                                                 bool value) noexcept
 {
-    return UnitAnswer { std::unexpect, codeOf(SocketError::NotSupported) };
+    return setOption(*_core, "keep-alive-enabled", value ? 1 : 0);
 }
 
 typed::HostResult<std::expected<types::Duration, types::ErrorCode>> HostTcpSocket::getKeepAliveIdleTime(
     typed::HostCall& /*call*/) noexcept
 {
-    return std::expected<types::Duration, types::ErrorCode> { std::unexpect,
-                                                              codeOf(SocketError::NotSupported) };
+    return getOption<types::Duration>(*_core, "keep-alive-idle-time");
 }
 
 typed::HostResult<UnitAnswer> HostTcpSocket::setKeepAliveIdleTime(typed::HostCall& /*call*/,
-                                                                  types::Duration /*value*/) noexcept
+                                                                  types::Duration value) noexcept
 {
-    return UnitAnswer { std::unexpect, codeOf(SocketError::NotSupported) };
+    return setOption(*_core, "keep-alive-idle-time", value);
 }
 
 typed::HostResult<std::expected<types::Duration, types::ErrorCode>> HostTcpSocket::getKeepAliveInterval(
     typed::HostCall& /*call*/) noexcept
 {
-    return std::expected<types::Duration, types::ErrorCode> { std::unexpect,
-                                                              codeOf(SocketError::NotSupported) };
+    return getOption<types::Duration>(*_core, "keep-alive-interval");
 }
 
 typed::HostResult<UnitAnswer> HostTcpSocket::setKeepAliveInterval(typed::HostCall& /*call*/,
-                                                                  types::Duration /*value*/) noexcept
+                                                                  types::Duration value) noexcept
 {
-    return UnitAnswer { std::unexpect, codeOf(SocketError::NotSupported) };
+    return setOption(*_core, "keep-alive-interval", value);
 }
 
 typed::HostResult<std::expected<uint32_t, types::ErrorCode>> HostTcpSocket::getKeepAliveCount(
     typed::HostCall& /*call*/) noexcept
 {
-    return std::expected<uint32_t, types::ErrorCode> { std::unexpect, codeOf(SocketError::NotSupported) };
+    return getOption<uint32_t>(*_core, "keep-alive-count");
 }
 
 typed::HostResult<UnitAnswer> HostTcpSocket::setKeepAliveCount(typed::HostCall& /*call*/,
-                                                               uint32_t /*value*/) noexcept
+                                                               uint32_t value) noexcept
 {
-    return UnitAnswer { std::unexpect, codeOf(SocketError::NotSupported) };
+    return setOption(*_core, "keep-alive-count", value);
 }
 
 typed::HostResult<std::expected<uint8_t, types::ErrorCode>> HostTcpSocket::getHopLimit(
     typed::HostCall& /*call*/) noexcept
 {
-    return std::expected<uint8_t, types::ErrorCode> { std::unexpect, codeOf(SocketError::NotSupported) };
+    return getOption<uint8_t>(*_core, "hop-limit");
 }
 
-typed::HostResult<UnitAnswer> HostTcpSocket::setHopLimit(typed::HostCall& /*call*/,
-                                                         uint8_t /*value*/) noexcept
+typed::HostResult<UnitAnswer> HostTcpSocket::setHopLimit(typed::HostCall& /*call*/, uint8_t value) noexcept
 {
-    return UnitAnswer { std::unexpect, codeOf(SocketError::NotSupported) };
+    return setOption(*_core, "hop-limit", value);
 }
 
 typed::HostResult<std::expected<uint64_t, types::ErrorCode>> HostTcpSocket::getReceiveBufferSize(
     typed::HostCall& /*call*/) noexcept
 {
-    return std::expected<uint64_t, types::ErrorCode> { std::unexpect, codeOf(SocketError::NotSupported) };
+    return getOption<uint64_t>(*_core, "receive-buffer-size");
 }
 
 typed::HostResult<UnitAnswer> HostTcpSocket::setReceiveBufferSize(typed::HostCall& /*call*/,
-                                                                  uint64_t /*value*/) noexcept
+                                                                  uint64_t value) noexcept
 {
-    return UnitAnswer { std::unexpect, codeOf(SocketError::NotSupported) };
+    return setOption(*_core, "receive-buffer-size", value);
 }
 
 typed::HostResult<std::expected<uint64_t, types::ErrorCode>> HostTcpSocket::getSendBufferSize(
     typed::HostCall& /*call*/) noexcept
 {
-    return std::expected<uint64_t, types::ErrorCode> { std::unexpect, codeOf(SocketError::NotSupported) };
+    return getOption<uint64_t>(*_core, "send-buffer-size");
 }
 
 typed::HostResult<UnitAnswer> HostTcpSocket::setSendBufferSize(typed::HostCall& /*call*/,
-                                                               uint64_t /*value*/) noexcept
+                                                               uint64_t value) noexcept
 {
-    return UnitAnswer { std::unexpect, codeOf(SocketError::NotSupported) };
+    return setOption(*_core, "send-buffer-size", value);
 }
 
 typed::HostResult<std::expected<SocketOwn, types::ErrorCode>> HostSockets::tcpSocketCreate(
