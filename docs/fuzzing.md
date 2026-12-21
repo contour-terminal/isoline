@@ -279,6 +279,14 @@ vendored WIT, the wit-parser corpus, and what campaigns added (`tests/fuzz/seeds
 files that resolve are also generated at build time and compiled as one translation unit under `-Werror`
 (`Generator.generatedCodeAlwaysCompiles`, `WriteWitBindingBatch.cpp`).
 
+`isoline_wasi_http_fields_fuzzer` (row `wasi-http-fields`; P14b Task 19) runs each input as a program of wasi:http
+`fields` operations and of the requests that take fields as their headers and hand out immutable children
+(`WasiHttpFieldsFuzzer.cpp`), against a model written apart from the host: RFC 9110's name and value syntax, WASI's
+forbidden names, and the section's byte, line and entry limits, set small so that short programs reach each. After
+every operation each handle's entries must be the model's; so no CR, LF or NUL is ever accepted, an immutable child
+never changes, the limits hold, and a child keeps its entries once its parent is dropped. Its seeds are short
+programs that reach each refusal (`tests/fuzz/seeds/wasi_http_fields/`).
+
 Adding a target is adding its source and a row; adding a run of a target is adding a row. The M-Contour rows
 (milestone `m-contour`, one engine pair and one lane each, 50 CPU-hours per row: 100 per engine pair, spec §2) are
 the gate P9 waits for; they are no smoke rows, as the every-engine rows the smoke run fuzzes compare what they do.
