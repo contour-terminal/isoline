@@ -4,7 +4,7 @@ A *component* is WebAssembly with a typed interface: its imports and exports are
 records, variants and resources, described in WIT, instead of a core module's numbers and one shared memory. This
 page shows how a C++ application loads a component, calls it, and gives it functions and resources of its own. It
 does not cover WASI, which is a set of components' interfaces the `isoline` tool provides
-([WASI](https://github.com/contour-terminal/isoline/blob/master/docs/wasi.md)), nor every limit and failure: [the
+([WASI and its permissions](wasi/permissions.md)), nor every limit and failure: [the
 embedding contract's Components section](reference/embedding.md#components) is the complete reference, and each
 section here links the part it shortens.
 

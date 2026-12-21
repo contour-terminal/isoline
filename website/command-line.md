@@ -30,11 +30,11 @@ program's `_start` function, if it has one.
 Isoline remembers the native code it makes, so the second run of the same `.wasm` or `.wat` file starts
 faster.
 
-!!! note "What `run` can't do yet"
+!!! note "Programs that need the outside world"
 
-    Programs that need something from the outside, such as files or the clock, don't run from the command
-    line yet. That support (WASI 0.3) is being built. In [your own application](embedding/host-functions.md)
-    you can already give a guest any function you like.
+    A program that needs files, the clock, the network or its environment is a WASI component, and `run`
+    gives it only what you grant on the command line: [WASI and its permissions](wasi/permissions.md) shows
+    how. In [your own application](embedding/host-functions.md) you can give a guest any function you like.
 
 ## Convert between text and binary
 

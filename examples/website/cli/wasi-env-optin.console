@@ -1,0 +1,4 @@
+$ isoline run peek.wat
+$ isoline run --env GREETING=hello --env LANGUAGE=en peek.wat
+GREETING=hello
+LANGUAGE=en

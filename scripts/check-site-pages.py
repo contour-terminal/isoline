@@ -96,6 +96,10 @@ COMPONENT_REASON = ("the component API (isoline::component) is built only in Iso
 CACHE_REASON = ("the cache is an installed library of its own (isoline::cache), engine-free so that a key holder links "
                 "it without a compiler, and so outside module isoline (website/cache/embedding.md)")
 
+## Why an example may include a header of the WASI host.
+WASI_REASON = ("the WASI host (isoline::wasi) is built only in Isoline's own tree, over the component API, neither "
+               "installed nor in module isoline: its example is that tree's (website/wasi/permissions.md)")
+
 ## Headers an example may include beyond the module's, and why. isoline::text is internal (the P16 ruling of
 ## 2026-11-27) and has no module row, but the website's guests are text, compiled where the reader sees them (#403).
 EXTRA_PUBLIC_INCLUDES = {
@@ -106,6 +110,12 @@ EXTRA_PUBLIC_INCLUDES = {
     "isoline/component/api/Linker.hpp": COMPONENT_REASON,
     "isoline/component/api/Typed.hpp": COMPONENT_REASON,
     "isoline/component/text/Forms.hpp": COMPONENT_REASON,
+    "isoline/component/Features.hpp": COMPONENT_REASON,
+    "isoline/wasi/Grants.hpp": WASI_REASON,
+    "isoline/wasi/NativeWasiServices.hpp": WASI_REASON,
+    "isoline/wasi/WasiContext.hpp": WASI_REASON,
+    "isoline/wasi/WasiHost.hpp": WASI_REASON,
+    "isoline/wasi/WasiLimits.hpp": WASI_REASON,
     "isoline/cache/Cache.hpp": CACHE_REASON,
     "isoline/cache/CacheKey.hpp": CACHE_REASON,
     "isoline/cache/Envelope.hpp": CACHE_REASON,

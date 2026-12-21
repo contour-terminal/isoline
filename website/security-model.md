@@ -22,7 +22,7 @@ A guest is a WebAssembly module or component. It reaches exactly what its host g
   pointer ([components](components.md)).
 - **With WASI**, what it is granted: by default its arguments, its standard streams, the clocks and random bytes;
   no environment variable, no directory and no network unless granted
-  ([WASI](https://github.com/contour-terminal/isoline/blob/master/docs/wasi.md#grants-what-a-guest-gets)).
+  ([WASI and its permissions](wasi/permissions.md#nothing-is-granted-unless-you-grant-it)).
 
 What it cannot do, and what each ends in:
 
@@ -58,7 +58,7 @@ per system and architecture, with the tables the code reads.
 guest names resolves beneath the directory handle it is relative to, on every OS: `..`, absolute paths and symbolic
 links that leave the grant are refused, and a race that swaps a granted directory is tested. No grant may be,
 contain or lie beneath the directory that holds the tool's key, so a guest can never read the key that vouches for
-compiled code ([the permission model](https://github.com/contour-terminal/isoline/blob/master/docs/wasi.md#the-permission-model)).
+compiled code ([the permission model](wasi/permissions.md#what-a-grant-cannot-reach)).
 
 ## Compiled code from the cache
 

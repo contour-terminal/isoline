@@ -507,6 +507,7 @@ DOCS_NAMED_NOT_READ = {
                                             " docs/design/component-model.md, which the docs job builds",
     "website/platforms.md": "the website's pages are the docs job's, which runs on a docs-only change too",
     "website/security-model.md": "the website's pages are the docs job's, which runs on a docs-only change too",
+    "website/wasi/permissions.md": "the website's pages are the docs job's, which runs on a docs-only change too",
     "website/reference/performance.md": "a bare performance.md names it too; the site's stub of docs/performance.md,"
                                         " which the docs job builds",
     "website/reference/cli.md": "a bare cli.md names it too; the site's stub of docs/cli.md, which the docs job builds",

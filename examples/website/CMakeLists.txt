@@ -42,6 +42,14 @@ if(TARGET isoline::component_text)
     isoline_add_doc_example(NAME website-async_host SOURCES async_host.cpp LIBRARIES isoline::component
                             EXPECTED async_host.expected.txt)
 endif()
+# Serving the WASI host from C++ (website/wasi/permissions.md): the peek guest of the transcripts, run with three
+# grants, one of them the directory data/. The WASI services block on a thread pool of their own.
+if(TARGET isoline::wasi AND TARGET isoline::component_text)
+    isoline_add_doc_example(NAME website-wasi_command SOURCES wasi_command.cpp
+                            LIBRARIES isoline::wasi isoline::component isoline::component_text isoline::text
+                                      Threads::Threads
+                            EXPECTED wasi_command.expected.txt DATA cli/peek.wat cli/data LABELS threading)
+endif()
 if(TARGET isoline::cache AND TARGET core::net AND hostRunsCompiledCode)
     isoline_add_doc_example(NAME website-precompiled_cache SOURCES precompiled_cache.cpp
                             LIBRARIES isoline::cache isoline::text core::net EXPECTED precompiled_cache.expected.txt)
@@ -79,11 +87,15 @@ if(TARGET isoline AND hostRunsCompiledCode AND NOT CMAKE_CROSSCOMPILING AND NOT 
             list(APPEND checkTranscript --env-printer "$<TARGET_FILE:docs_env_printer>")
         endif()
         file(GLOB transcripts CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cli/*.console")
-        # The fixtures every transcript finds beside it (check-transcript.py, FIXTURES): the guests, and an object
+        # The fixtures every transcript finds beside it (check-transcript.py, FIXTURES): the guests, an object
         # sealed under a key no run has (foreign.isoline; remade with `isoline aot gcd.wat -o foreign.isoline` under
-        # a throwaway key when the object format changes).
+        # a throwaway key when the object format changes), and the files the WASI guests are granted or kept from:
+        # data/, whose escape is a symbolic link to secret.txt beside it.
         file(GLOB guests CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cli/*.wat"
-             "${CMAKE_CURRENT_SOURCE_DIR}/cli/*.isoline")
+             "${CMAKE_CURRENT_SOURCE_DIR}/cli/*.isoline" "${CMAKE_CURRENT_SOURCE_DIR}/cli/*.txt")
+        file(GLOB_RECURSE grantedFiles CONFIGURE_DEPENDS LIST_DIRECTORIES false
+             "${CMAKE_CURRENT_SOURCE_DIR}/cli/data/*")
+        list(APPEND guests ${grantedFiles})
         foreach(transcript IN LISTS transcripts)
             cmake_path(GET transcript STEM name)
             add_test(NAME docs-transcript-${name} COMMAND ${checkTranscript} "${transcript}")

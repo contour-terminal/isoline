@@ -38,3 +38,5 @@ security-facts            website/security-model.md       generated-blocks-curre
 groups-table              docs/ci.md                      ci-plan-selftest         -
 api-names                 website/reference/api-names.md  docs-surface-current     -
 wasi-packages             docs/wasi.md                    generated-blocks-current python3 -I scripts/wasi-functions.py packages
+wasi-layer                website/wasi/permissions.md     generated-blocks-current python3 -I scripts/wasi-functions.py layer
+wasi-functions            website/wasi/permissions.md     generated-blocks-current python3 -I scripts/wasi-functions.py functions
