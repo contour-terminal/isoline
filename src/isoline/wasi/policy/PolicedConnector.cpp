@@ -9,6 +9,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <format>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -39,6 +40,10 @@ namespace
     };
 
     /// A candidate's failure, by its code. Every code not listed is Reach::Local.
+    ///
+    /// The twin of core-cpp's private `CandidateReachRows` (core/net/ConnectFlow.cpp), which ranks the
+    /// candidates of core::net's own dial: keep the two in step until core-cpp exports a reach lookup this
+    /// table can be replaced by.
     constexpr auto ReachRows = std::array {
         ReachRow { .code = core::net::NetErrorCode::PermissionDenied, .reach = Reach::Denied },
         ReachRow { .code = core::net::NetErrorCode::ConnRefused, .reach = Reach::Network },
@@ -141,7 +146,7 @@ namespace
         {
             auto address = core::net::toIpSocketAddress(endpoint);
             if (!address)
-                continue; // uncovered(ip-endpoints-only)
+                continue;
             address->port = port;
             auto const admitted = !isUnspecifiedAddress(*address) && !isNotUnicastAddress(*address)
                                   && policy.permits(NetworkOperation::Connect, *address);
@@ -174,6 +179,11 @@ namespace
             if (!endpoints)
                 co_return std::unexpected { std::move(endpoints.error()) };
             auto const candidates = admissionsOf(_policy, *endpoints, port);
+            // An answer without an IP address leaves nothing for the policy to deny: the name did not
+            // resolve.
+            if (candidates.empty())
+                co_return std::unexpected { core::net::makeNetError(
+                    core::net::NetErrorCode::AddressError, 0, host + " resolved to no IP address") };
             if (std::ranges::none_of(candidates, [](Candidate const& candidate) noexcept {
                     return candidate.admission == Admission::Admitted;
                 }))
@@ -197,7 +207,16 @@ namespace
                     auto const left =
                         std::chrono::ceil<std::chrono::milliseconds>(*deadline - _loop->clock().now());
                     if (left <= std::chrono::milliseconds::zero())
-                        break; // uncovered(deadline-spent-between-attempts)
+                    {
+                        failure.offer(
+                            core::net::makeNetError(core::net::NetErrorCode::Timeout,
+                                                    0,
+                                                    std::format("connect to {}:{} timed out after {} ms",
+                                                                host,
+                                                                port,
+                                                                options.connectTimeout.count())));
+                        break;
+                    }
                     attempt.connectTimeout = left;
                 }
                 auto dialled = co_await _inner->connect(literal, port, attempt);
