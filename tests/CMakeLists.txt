@@ -1225,9 +1225,18 @@ if(NOT ISOLINE_SANITIZE STREQUAL "thread")
     # since only it links the WIT reader and the WASI host, which the other memory tests must not.
     add_executable(isoline_wasi_memory_test
                    memory/AllocationCounter.cpp memory/WasiMemory_test.cpp memory/WasiNetworkMemory_test.cpp
-                   memory/WitMemory_test.cpp)
-    target_link_libraries(isoline_wasi_memory_test PRIVATE isoline::wasi isoline::wit isoline_file_testing
-                          isoline::component_text isoline::text core::testing_dialogs Catch2::Catch2WithMain)
+                   memory/WasiHttpMemory_test.cpp memory/WitMemory_test.cpp)
+    target_link_libraries(isoline_wasi_memory_test PRIVATE isoline::wasi isoline::wasi_http isoline::wit
+                          isoline_file_testing isoline::component_text isoline::text core::net core::testing
+                          core::testing_dialogs Catch2::Catch2WithMain)
+    # ServiceWorld.hpp, which the http cases share with isoline_wasi_http_test, names where
+    # wasi-testsuite-fetch puts the pinned suite; the memory cases run none of its guests.
+    set(isolineMemoryWasiTestsuiteDir "${ISOLINE_WASI_TESTSUITE_DIR}")
+    if(NOT isolineMemoryWasiTestsuiteDir)
+        set(isolineMemoryWasiTestsuiteDir "${CMAKE_BINARY_DIR}/wasi-testsuite")
+    endif()
+    target_compile_definitions(isoline_wasi_memory_test
+                               PRIVATE ISOLINE_WASI_TESTSUITE_DIR="${isolineMemoryWasiTestsuiteDir}")
     isoline_apply_target_policy(isoline_wasi_memory_test TEST)
     isoline_add_capped_test(NAME isoline_wasi_memory_test TARGET isoline_wasi_memory_test LABELS unit
                             TIMEOUT ${isolineMemoryTestTimeout})
