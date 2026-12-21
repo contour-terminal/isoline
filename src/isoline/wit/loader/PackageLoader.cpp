@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -41,8 +42,8 @@ namespace
             auto chunk = co_await file->read(wanted, text.size());
             if (!chunk)
                 co_return std::unexpected { unreadable(path, chunk.error()) };
-            for (auto const byte: chunk->bytes)
-                text.push_back(static_cast<char>(byte));
+            auto const bytes = std::span<std::byte const> { chunk->bytes };
+            text.append(reinterpret_cast<char const*>(bytes.data()), bytes.size());
             if (text.size() > maxBytes)
                 co_return std::unexpected { WitError { .code = WitErrorCode::SourceTooLarge,
                                                        .file = std::move(path),

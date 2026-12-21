@@ -1144,6 +1144,16 @@ class Resolver
         std::vector<InterfaceId> needs; ///< The interfaces it needs.
     };
 
+    /// What resolving one world builds up, item by item: its entries, and the names written so far.
+    struct WorldScratch
+    {
+        std::vector<PendingEntry> entries; ///< The entries, in the order they were added.
+        /// The interfaces the world imports or exports by path, as written: each once per direction.
+        std::set<std::pair<Direction, InterfaceId>> writtenPaths;
+        /// The plain names the world writes, by direction, folded: each once per direction.
+        std::set<std::pair<Direction, std::string>> writtenNames;
+    };
+
     /// The name an entry's key spells: a plain name, or its interface's name.
     [[nodiscard]] std::string keyName(WorldKey const& key) const
     {
@@ -1192,10 +1202,8 @@ class Resolver
                                            .gate = item.gate,
                                            .docs = syntax.docs });
         auto scope = Scope {};
-        auto entries = std::vector<PendingEntry> {};
+        auto scratch = WorldScratch {};
         auto worldTypes = std::vector<TypeId> {};
-        _writtenPaths.clear();
-        _writtenNames.clear();
 
         // The world's own types first, so that its functions may name them in any order: the names its
         // `use` items bring in, then its definitions.
@@ -1233,11 +1241,11 @@ class Resolver
             auto const gate = effectiveGate(worldItem.gate, item.gate);
             if (presenceOf(gate) == Presence::Dropped)
                 continue;
-            auto added = resolveWorldItem(worldItem, gate, item, id, scope, usedTypes, entries);
+            auto added = resolveWorldItem(worldItem, gate, item, id, scope, usedTypes, scratch);
             if (!added)
                 return std::unexpected { std::move(added.error()) };
         }
-        _resolve._worlds[id].entries = elaborate(entries);
+        _resolve._worlds[id].entries = elaborate(scratch.entries);
         return id;
     }
 
@@ -1248,7 +1256,7 @@ class Resolver
         WorldId world,
         Scope const& scope,
         std::map<ast::WorldItem const*, std::pair<InterfaceId, std::vector<TypeId>>> const& usedTypes,
-        std::vector<PendingEntry>& entries)
+        WorldScratch& scratch)
     {
         auto const document = _pieces[item.piece].document;
         auto const position = worldItem.position;
@@ -1266,11 +1274,11 @@ class Resolver
             if (auto const* const plain = std::get_if<PlainName>(&key);
                 plain != nullptr && worldItem.kind != ast::WorldItemKind::Use
                 && worldItem.kind != ast::WorldItemKind::Type
-                && !_writtenNames.emplace(direction, folded(plain->name)).second)
+                && !scratch.writtenNames.emplace(direction, folded(plain->name)).second)
                 return std::unexpected { error(
                     WitErrorCode::DuplicateName, document, position, plain->name) };
             return addEntry(
-                entries,
+                scratch.entries,
                 PendingEntry {
                     .entry = WorldEntry { .direction = direction, .key = std::move(key), .item = value },
                     .needs = std::move(needs) },
@@ -1287,7 +1295,7 @@ class Resolver
                     return std::unexpected { interface.error() };
                 auto const direction =
                     worldItem.kind == Kind::ImportPath ? Direction::Import : Direction::Export;
-                if (!_writtenPaths.emplace(direction, *interface).second)
+                if (!scratch.writtenPaths.emplace(direction, *interface).second)
                     return std::unexpected { error(WitErrorCode::DuplicateName,
                                                    document,
                                                    position,
@@ -1357,7 +1365,7 @@ class Resolver
                            WorldEntryItem { .kind = EntryKind::Type, .id = found->second },
                            {});
             }
-            case Kind::Include: return include(worldItem, item, entries);
+            case Kind::Include: return include(worldItem, item, scratch.entries);
         }
         return {};
     }
@@ -1472,11 +1480,6 @@ class Resolver
     std::vector<Scope> _scopes;     ///< Each interface's type names, by InterfaceId.
     Resolve _resolve;               ///< The result.
     std::vector<std::size_t> _functionDocuments; ///< The file of each function, by FunctionId.
-    /// The interfaces the world being resolved imports or exports by path, as written: each once per
-    /// direction.
-    std::set<std::pair<Direction, InterfaceId>> _writtenPaths;
-    /// The plain names the world being resolved writes, by direction, folded: each once per direction.
-    std::set<std::pair<Direction, std::string>> _writtenNames;
 };
 
 WitResult<Resolve> resolve(std::span<PackageSource const> packages,
