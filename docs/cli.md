@@ -92,7 +92,8 @@ the lower limit rather than being refused.
 ### Components: `wasi:cli/command`
 
 `isoline run app.wasm [grants] [-- arguments]` instantiates a component over the WASI 0.3.2 host (wasi:cli,
-wasi:clocks, wasi:random and wasi:filesystem; wasi:sockets and wasi:http are not in this build) and calls its
+wasi:clocks, wasi:random, wasi:filesystem and wasi:sockets, every network operation denied; wasi:http is not in
+this build) and calls its
 `wasi:cli/run@0.3.2#run` (the WASI 0.2.9 interfaces `wasm32-wasip3` toolchains still link are served too, and
 `wasi:cli/run@0.2.0` is never called: [wasi.md](wasi.md) has what is implemented and the permission model). A
 component gets its arguments (the first is the component file's name, without its directory), the standard
