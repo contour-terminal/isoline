@@ -9,14 +9,32 @@ a guest is allowed, and what it is told when something fails.
 
 ## What is implemented
 
-| Package (`@0.3.2`) | Interfaces | Notes |
+The packages, the interfaces of each that have functions, and how many functions each binds, from the bound-function
+manifest (`src/isoline/wasi/generated/BoundFunctions.cpp`; every function by name:
+[`scripts/wasi-functions.py functions`](../scripts/wasi-functions.py)):
+
+<!-- wasi-packages:begin -->
+| Package | Interfaces with functions | Functions |
 | --- | --- | --- |
-| `wasi:cli` | `environment`, `exit`, `run` (export), `types`, `stdin`, `stdout`, `stderr`, `terminal-input`, `terminal-output`, `terminal-stdin`, `terminal-stdout`, `terminal-stderr` | standard output and error are written through, never buffered by the host |
-| `wasi:clocks` | `monotonic-clock`, `system-clock`, `types` | the monotonic clock is the event loop's; `timezone` is excluded (below) |
-| `wasi:random` | `random`, `insecure`, `insecure-seed` | both sources are the system's secure source; the seed is drawn once per store |
-| `wasi:filesystem` | `types`, `preopens` | every path beneath a granted directory (below) |
-| `wasi:sockets` | `types`, `ip-name-lookup` | every operation checked by the network policy (below) |
-| `wasi:http` | `types`, `client`, `handler` (export; and import in `middleware`) | over core-cpp's `core::http`, HTTP/1.1; `https` in a TLS build (below) |
+| `wasi:cli@0.3.2` | `environment`, `exit`, `run` (export), `stderr`, `stdin`, `stdout`, `terminal-stderr`, `terminal-stdin`, `terminal-stdout` | 12 |
+| `wasi:clocks@0.3.2` | `monotonic-clock`, `system-clock` | 6 |
+| `wasi:filesystem@0.3.2` | `preopens`, `types` | 26 |
+| `wasi:http@0.3.2` | `client`, `handler` (export and import), `types` | 38 |
+| `wasi:random@0.3.2` | `insecure`, `insecure-seed`, `random` | 5 |
+| `wasi:sockets@0.3.2` | `ip-name-lookup`, `types` | 41 |
+| all |  | 128 |
+<!-- wasi-packages:end -->
+
+What each package does beyond its WIT:
+
+- `wasi:cli`: standard output and error are written through, never buffered by the host; `types` declares only the
+  error code.
+- `wasi:clocks`: the monotonic clock is the event loop's; `timezone` is excluded (below).
+- `wasi:random`: both sources are the system's secure source; the seed is drawn once per store.
+- `wasi:filesystem`: every path beneath a granted directory (below).
+- `wasi:sockets`: every operation checked by the network policy (below).
+- `wasi:http`: over core-cpp's `core::http`, HTTP/1.1; `https` in a TLS build (below). `handler` is the export a
+  service serves by, and an import only a middleware has.
 
 All six packages are served, every function of them but the `@unstable` ones (below): 128 obligations, counting
 `wasi:http/handler#handle` as an export and, for a middleware, an import. WASI 0.1 (preview 1) and WASI 0.2 are not

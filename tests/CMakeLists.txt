@@ -801,11 +801,15 @@ if(Python3_Interpreter_FOUND)
     # A generated block that quotes a CMake file's message (scripts/quote-cmake-message.py).
     add_test(NAME quote-cmake-message-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/quote-cmake-message_test.py")
+    # The WASI host's tables of packages and functions, which generated blocks print (scripts/wasi-functions.py).
+    add_test(NAME wasi-functions-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/wasi-functions_test.py")
     # The built site's checker (scripts/check-site.py): links, fragments, reachability, the published version.
     add_test(NAME check-site-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-site_test.py")
     set_tests_properties(check-site-pages-selftest generated-blocks-current check-generated-blocks-selftest
-                         quote-cmake-message-selftest check-site-selftest PROPERTIES LABELS "docs;lint")
+                         quote-cmake-message-selftest wasi-functions-selftest check-site-selftest
+                         PROPERTIES LABELS "docs;lint")
     # The website's toolchain is pinned by version and hash, every transitive package included, and its MkDocs hook
     # stamps the site with this version and is published only on purpose (website/hooks/isoline.py).
     add_test(NAME docs-requirements-hashed

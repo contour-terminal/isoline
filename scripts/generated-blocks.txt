@@ -37,3 +37,4 @@ tiers                     website/platforms.md            generated-blocks-curre
 security-facts            website/security-model.md       generated-blocks-current -
 groups-table              docs/ci.md                      ci-plan-selftest         -
 api-names                 website/reference/api-names.md  docs-surface-current     -
+wasi-packages             docs/wasi.md                    generated-blocks-current python3 -I scripts/wasi-functions.py packages
