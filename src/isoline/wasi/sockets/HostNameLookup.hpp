@@ -8,19 +8,13 @@
 #include <core/net/IAsyncAddressResolver.hpp>
 
 #include <cstdint>
-#include <map>
 #include <memory>
-#include <mutex>
 #include <string>
 
 #include <isoline/wasi/WasiLimits.hpp>
 #include <isoline/wasi/WasiServices.hpp>
 #include <isoline/wasi/generated/sockets/ipNameLookup.hpp>
-
-namespace isoline::wasi
-{
-class WasiContext;
-} // namespace isoline::wasi
+#include <isoline/wasi/sockets/ContextQuota.hpp>
 
 namespace isoline::wasi::sockets
 {
@@ -30,20 +24,7 @@ using LookupAnswer = std::expected<std::vector<generated::sockets::ipNameLookup:
                                    generated::sockets::ipNameLookup::ErrorCode>;
 
 /// The lookups of each context not yet answered (one WasiHost's, shared with each lookup in flight).
-class PendingLookups
-{
-  public:
-    /// Counts a lookup of @p context in, unless @p context has @p limit pending already.
-    /// @return Whether it was counted.
-    [[nodiscard]] bool enter(WasiContext const* context, uint32_t limit);
-
-    /// Counts a lookup of @p context out.
-    void leave(WasiContext const* context) noexcept;
-
-  private:
-    std::mutex _mutex;
-    std::map<WasiContext const*, uint32_t> _pending; ///< Only contexts with a lookup pending have an entry.
-};
+using PendingLookups = ContextQuota;
 
 /// `wasi:sockets/ip-name-lookup` (Task 6). resolve-addresses answers an IP literal as it is, without a lookup
 /// and without the policy (WIT); a name is made ASCII by policy::toAsciiLookupName() (failure:

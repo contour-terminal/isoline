@@ -38,8 +38,11 @@ target_sources(isoline_wasi
         policy/PolicedResolver.cpp
         policy/PolicedSocketFactory.cpp
         random/HostRandom.cpp
+        sockets/Addresses.cpp
+        sockets/ContextQuota.cpp
         sockets/ErrorMapping.cpp
         sockets/HostNameLookup.cpp
+        sockets/HostTcpSocket.cpp
         ${isolineWasiGeneratedSources}
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
@@ -61,8 +64,12 @@ target_sources(isoline_wasi
             policy/PolicedResolver.hpp
             policy/PolicedSocketFactory.hpp
             random/HostRandom.hpp
+            sockets/Addresses.hpp
+            sockets/ContextQuota.hpp
             sockets/ErrorMapping.hpp
             sockets/HostNameLookup.hpp
+            sockets/HostTcpSocket.hpp
+            sockets/TcpStates.hpp
             NativeWasiServices.hpp
             StandardStreams.hpp
             StoreThread.hpp
@@ -73,11 +80,13 @@ target_sources(isoline_wasi
             ${isolineWasiHeaders})
 target_link_libraries(isoline_wasi PUBLIC isoline::component isoline::component_async_task core::async core::base
                                           core::fs core::net)
-# The clocks' resolutions and the broken-pipe codes: this operating system's rows.
+# The clocks' resolutions, the broken-pipe codes and the sockets' system codes: this operating system's rows.
 if(WIN32)
-    target_sources(isoline_wasi PRIVATE clocks/ClockResolutionRowsWindows.cpp cli/PipeRowsWindows.cpp)
+    target_sources(isoline_wasi PRIVATE clocks/ClockResolutionRowsWindows.cpp cli/PipeRowsWindows.cpp
+                                        sockets/SocketSystemRowsWindows.cpp)
 else()
-    target_sources(isoline_wasi PRIVATE clocks/ClockResolutionRowsPosix.cpp cli/PipeRowsPosix.cpp)
+    target_sources(isoline_wasi PRIVATE clocks/ClockResolutionRowsPosix.cpp cli/PipeRowsPosix.cpp
+                                        sockets/SocketSystemRowsPosix.cpp)
 endif()
 isoline_apply_target_policy(isoline_wasi)
 isoline_apply_language_features(isoline_wasi)
