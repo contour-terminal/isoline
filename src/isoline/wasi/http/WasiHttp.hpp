@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+// The wasi:http host (P14b, isoline_wasi_http): `wasi:http/types` over core::http, beside a WasiHost whose
+// services, limits and resource types it shares. The only WASI target that links core::http (and, under
+// ISOLINE_WITH_TLS, core::net_tls).
+
+#include <core/http/Framing.hpp>
+
+#include <expected>
+#include <memory>
+#include <optional>
+#include <string>
+#include <tuple>
+#include <vector>
+
+#include <isoline/component/api/Linker.hpp>
+#include <isoline/wasi/WasiHost.hpp>
+#include <isoline/wasi/generated/http/types.hpp>
+#include <isoline/wasi/http/HostMessages.hpp>
+
+namespace isoline::wasi::http
+{
+
+/// What the wasi:http host is built over, beside the WasiHost's services.
+struct WasiHttpServices
+{
+    core::http::HttpLimits limits {}; ///< The bounds of every message and fields (D5).
+};
+
+/// The implementation of `wasi:http/types`' constructors and static functions.
+class HostHttpTypes final: public generated::http::types::IHost
+{
+  public:
+    /// @param host The WasiHost whose services, limits and resource types it uses (outlives it).
+    /// @param http The wasi:http services.
+    HostHttpTypes(WasiHost const& host, WasiHttpServices http);
+
+    [[nodiscard]] typed::HostResult<std::unique_ptr<generated::http::types::IFields>> makeFields(
+        typed::HostCall& call) noexcept override;
+    [[nodiscard]] typed::HostResult<std::expected<typed::Own<generated::http::types::IFields>, HeaderError>>
+    fieldsFromList(typed::HostCall& call,
+                   std::vector<std::tuple<FieldName, FieldValue>> entries) noexcept override;
+    [[nodiscard]] typed::HostResult<
+        std::tuple<typed::Own<generated::http::types::IRequest>,
+                   component::api::HostFuture<std::expected<typed::Unit, ErrorCode>>>>
+    requestNew(typed::HostCall& call,
+               typed::Own<generated::http::types::IFields> headers,
+               std::optional<typed::PassedStream<uint8_t>> contents,
+               typed::PassedFuture<std::expected<std::optional<typed::Own<generated::http::types::IFields>>,
+                                                 ErrorCode>> trailers,
+               std::optional<typed::Own<generated::http::types::IRequestOptions>> options) noexcept override;
+    [[nodiscard]] typed::HostResult<
+        std::tuple<component::api::HostStream<uint8_t>,
+                   component::api::HostFuture<
+                       std::expected<std::optional<typed::Own<generated::http::types::IFields>>, ErrorCode>>>>
+    requestConsumeBody(typed::HostCall& call,
+                       typed::Own<generated::http::types::IRequest> thisParameter,
+                       typed::PassedFuture<std::expected<typed::Unit, ErrorCode>> res) noexcept override;
+    [[nodiscard]] typed::HostResult<std::unique_ptr<generated::http::types::IRequestOptions>>
+    makeRequestOptions(typed::HostCall& call) noexcept override;
+    [[nodiscard]] typed::HostResult<
+        std::tuple<typed::Own<generated::http::types::IResponse>,
+                   component::api::HostFuture<std::expected<typed::Unit, ErrorCode>>>>
+    responseNew(typed::HostCall& call,
+                typed::Own<generated::http::types::IFields> headers,
+                std::optional<typed::PassedStream<uint8_t>> contents,
+                typed::PassedFuture<std::expected<std::optional<typed::Own<generated::http::types::IFields>>,
+                                                  ErrorCode>> trailers) noexcept override;
+    [[nodiscard]] typed::HostResult<
+        std::tuple<component::api::HostStream<uint8_t>,
+                   component::api::HostFuture<
+                       std::expected<std::optional<typed::Own<generated::http::types::IFields>>, ErrorCode>>>>
+    responseConsumeBody(typed::HostCall& call,
+                        typed::Own<generated::http::types::IResponse> thisParameter,
+                        typed::PassedFuture<std::expected<typed::Unit, ErrorCode>> res) noexcept override;
+
+    /// The message handles' environment.
+    [[nodiscard]] MessageEnvironment const& environment() const noexcept { return _environment; }
+
+  private:
+    MessageEnvironment _environment;
+};
+
+/// The wasi:http host: defines its interfaces on a linker.
+class WasiHttp
+{
+  public:
+    /// @param host The WasiHost whose services, limits and resource types it shares (outlives it, and every
+    ///             linker it defines on).
+    /// @param http The wasi:http services.
+    WasiHttp(WasiHost const& host, WasiHttpServices http);
+
+    /// Defines `wasi:http/types` on @p linker.
+    /// @return Nothing; or the linker's refusal (a name defined twice).
+    [[nodiscard]] std::expected<void, component::api::LinkerError> define(
+        component::api::Linker& linker) const;
+
+  private:
+    WasiHost const* _host;
+    WasiHttpServices _http;
+};
+
+} // namespace isoline::wasi::http

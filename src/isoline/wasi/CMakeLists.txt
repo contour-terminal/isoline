@@ -4,8 +4,7 @@
 # (generated/, checked in, D3) and the host that implements them over injected services. It links the component
 # model and core-cpp's fs, net, async and base: no OpenSSL, no core::http and no WIT reader.
 #
-# The generated sources of every package but wasi:http, which P14b's isoline_wasi_http compiles; until then only
-# isoline_wasi_bindings_check (WasiBindings.compileClean) builds them.
+# The generated sources of every package but wasi:http, which isoline_wasi_http (http/, P14b) compiles.
 file(GLOB_RECURSE isolineWasiGeneratedSources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/generated/*.cpp")
 file(GLOB_RECURSE isolineWasiGeneratedHeaders CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/generated/*.hpp")
 set(isolineWasiHttpSources ${isolineWasiGeneratedSources})
@@ -13,6 +12,8 @@ list(FILTER isolineWasiHttpSources INCLUDE REGEX "/generated/http/")
 list(FILTER isolineWasiGeneratedSources EXCLUDE REGEX "/generated/http/")
 set(isolineWasiHeaders ${isolineWasiGeneratedHeaders})
 list(FILTER isolineWasiHeaders EXCLUDE REGEX "/generated/http/")
+set(isolineWasiHttpHeaders ${isolineWasiGeneratedHeaders})
+list(FILTER isolineWasiHttpHeaders INCLUDE REGEX "/generated/http/")
 
 add_library(isoline_wasi STATIC)
 add_library(isoline::wasi ALIAS isoline_wasi)
@@ -104,6 +105,8 @@ endif()
 if(ISOLINE_TESTING)
     # The host's unit tests, a binary of their own (label unit), over testing/WasiFixture.hpp.
     file(GLOB_RECURSE isolineWasiTestSources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*_test.cpp")
+    # wasi:http's are isoline_wasi_http_test's (http/CMakeLists.txt).
+    list(FILTER isolineWasiTestSources EXCLUDE REGEX "/http/[^/]*_test\\.cpp$")
     # The escape cases' swap (testing/SwapRows.hpp): Linux exchanges atomically, every other system renames.
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         set(isolineWasiSwapRows testing/SwapRowsLinux.cpp)
@@ -198,3 +201,6 @@ if(NOT CMAKE_CROSSCOMPILING)
         set_tests_properties(wasi-bindings-up-to-date PROPERTIES LABELS lint TIMEOUT 120)
     endif()
 endif()
+
+# wasi:http (P14b): its own target, the only WASI one that links core::http.
+add_subdirectory(http)
