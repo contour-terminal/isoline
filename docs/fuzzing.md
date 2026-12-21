@@ -752,7 +752,8 @@ which, and a run that compared nothing counts no hour. `tests/fuzz/campaigns/p20
 `LaneRootRules`): 100 CPU-hours. `gc-compiled-arm64` compares them on arm64 in lane 1, natively, as the compiled
 engine's code is its host's: 100. `gc-compiled-stress` is the pair on the stress lane, on both hosts: 25.
 `Differential.compiledJoinsGcLanes` is the first two rows' unit twin. `tests/fuzz/campaigns/p20b.json` is the
-ledger.
+ledger: the campaign ran at 100287cb (16 jobs, 112 + 112 + 32 CPU-hours) and found nothing; findings A–G, found
+before and in its first run, are fixed with tests.
 
 ## Guard pages
 

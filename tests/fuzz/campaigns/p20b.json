@@ -1,32 +1,32 @@
 {
     "campaign": "p20b",
     "plan": "P20 D17: the fuzz campaign is a merge gate of P20b (Task 27 Step 2): at least 100 CPU-hours each of the reference against the compiled engine on x86-64 (lanes 1 and 2) and on arm64 (lane 1), with the GC generator, plus the stress lane, with no open finding",
-    "commit": null,
-    "status": "planned",
+    "commit": "100287cb",
+    "status": "met",
     "gates": [
         {
             "run": "gc-compiled-x86-64",
             "lane": "both (deterministic and production)",
             "budgetCpuHours": 100,
             "what": "reference x compiled engine (compiled-explicit: Production or Deterministic per lane, every access checked explicitly, the host CPU's features) on GC modules (-isoline_features=gc), x86-64; lane 2 by D6's verdict (Comparison.hpp's LaneRootRules)",
-            "cpuHoursCounted": 0,
-            "status": "planned"
+            "cpuHoursCounted": 112.0,
+            "status": "met"
         },
         {
             "run": "gc-compiled-arm64",
             "lane": "deterministic",
             "budgetCpuHours": 100,
             "what": "reference x compiled engine on GC modules, arm64, natively on ubuntu-24.04-arm (the compiled engine's code is its host's)",
-            "cpuHoursCounted": 0,
-            "status": "planned"
+            "cpuHoursCounted": 112.0,
+            "status": "met"
         },
         {
             "run": "gc-compiled-stress",
             "lane": "both (deterministic and production)",
             "budgetCpuHours": 25,
             "what": "the stress lane (-isoline_collector=stress): the reference as it is, then the reference and the compiled engine under StressCollector (a collection at every allocation site), x86-64 and arm64",
-            "cpuHoursCounted": 0,
-            "status": "planned"
+            "cpuHoursCounted": 32.0,
+            "status": "met"
         }
     ],
     "dispatch": {
@@ -39,7 +39,168 @@
         ],
         "arithmetic": "each run: 4 processes on the runner's 4 cores for 14400 s, 16 CPU-hours; gc-compiled-x86-64 7 runs 112, gc-compiled-arm64 7 runs 112, gc-compiled-stress 2 runs 32; 16 jobs, 256 CPU-hours, about 4.5 hours of wall time when they run side by side (fuzz.yml sets no concurrency group)"
     },
-    "runs": [],
+    "runs": [
+        {
+            "run": 50671216606,
+            "gate": "gc-compiled-x86-64",
+            "runner": "ubuntu-24.04",
+            "ref": "feat/p20b-compiled-gc (100287cb)",
+            "processes": 4,
+            "cpuHours": 16.0,
+            "inputs": 567752,
+            "conclusion": "success"
+        },
+        {
+            "run": 50671219061,
+            "gate": "gc-compiled-x86-64",
+            "runner": "ubuntu-24.04",
+            "ref": "feat/p20b-compiled-gc (100287cb)",
+            "processes": 4,
+            "cpuHours": 16.0,
+            "inputs": 623762,
+            "conclusion": "success"
+        },
+        {
+            "run": 50671221510,
+            "gate": "gc-compiled-x86-64",
+            "runner": "ubuntu-24.04",
+            "ref": "feat/p20b-compiled-gc (100287cb)",
+            "processes": 4,
+            "cpuHours": 16.0,
+            "inputs": 436058,
+            "conclusion": "success"
+        },
+        {
+            "run": 50671223992,
+            "gate": "gc-compiled-x86-64",
+            "runner": "ubuntu-24.04",
+            "ref": "feat/p20b-compiled-gc (100287cb)",
+            "processes": 4,
+            "cpuHours": 16.0,
+            "inputs": 486578,
+            "conclusion": "success"
+        },
+        {
+            "run": 50671226605,
+            "gate": "gc-compiled-x86-64",
+            "runner": "ubuntu-24.04",
+            "ref": "feat/p20b-compiled-gc (100287cb)",
+            "processes": 4,
+            "cpuHours": 16.0,
+            "inputs": 648682,
+            "conclusion": "success"
+        },
+        {
+            "run": 50671229087,
+            "gate": "gc-compiled-x86-64",
+            "runner": "ubuntu-24.04",
+            "ref": "feat/p20b-compiled-gc (100287cb)",
+            "processes": 4,
+            "cpuHours": 16.0,
+            "inputs": 548475,
+            "conclusion": "success"
+        },
+        {
+            "run": 50671231346,
+            "gate": "gc-compiled-x86-64",
+            "runner": "ubuntu-24.04",
+            "ref": "feat/p20b-compiled-gc (100287cb)",
+            "processes": 4,
+            "cpuHours": 16.0,
+            "inputs": 658435,
+            "conclusion": "success"
+        },
+        {
+            "run": 50671234401,
+            "gate": "gc-compiled-arm64",
+            "runner": "ubuntu-24.04-arm",
+            "ref": "feat/p20b-compiled-gc (100287cb)",
+            "processes": 4,
+            "cpuHours": 16.0,
+            "inputs": 1129946,
+            "conclusion": "success"
+        },
+        {
+            "run": 50671237578,
+            "gate": "gc-compiled-arm64",
+            "runner": "ubuntu-24.04-arm",
+            "ref": "feat/p20b-compiled-gc (100287cb)",
+            "processes": 4,
+            "cpuHours": 16.0,
+            "inputs": 1121492,
+            "conclusion": "success"
+        },
+        {
+            "run": 50671240478,
+            "gate": "gc-compiled-arm64",
+            "runner": "ubuntu-24.04-arm",
+            "ref": "feat/p20b-compiled-gc (100287cb)",
+            "processes": 4,
+            "cpuHours": 16.0,
+            "inputs": 1839497,
+            "conclusion": "success"
+        },
+        {
+            "run": 50671243049,
+            "gate": "gc-compiled-arm64",
+            "runner": "ubuntu-24.04-arm",
+            "ref": "feat/p20b-compiled-gc (100287cb)",
+            "processes": 4,
+            "cpuHours": 16.0,
+            "inputs": 1041984,
+            "conclusion": "success"
+        },
+        {
+            "run": 50671245583,
+            "gate": "gc-compiled-arm64",
+            "runner": "ubuntu-24.04-arm",
+            "ref": "feat/p20b-compiled-gc (100287cb)",
+            "processes": 4,
+            "cpuHours": 16.0,
+            "inputs": 1707672,
+            "conclusion": "success"
+        },
+        {
+            "run": 50671248142,
+            "gate": "gc-compiled-arm64",
+            "runner": "ubuntu-24.04-arm",
+            "ref": "feat/p20b-compiled-gc (100287cb)",
+            "processes": 4,
+            "cpuHours": 16.0,
+            "inputs": 1073091,
+            "conclusion": "success"
+        },
+        {
+            "run": 50671250717,
+            "gate": "gc-compiled-arm64",
+            "runner": "ubuntu-24.04-arm",
+            "ref": "feat/p20b-compiled-gc (100287cb)",
+            "processes": 4,
+            "cpuHours": 16.0,
+            "inputs": 1049856,
+            "conclusion": "success"
+        },
+        {
+            "run": 50671253399,
+            "gate": "gc-compiled-stress",
+            "runner": "ubuntu-24.04",
+            "ref": "feat/p20b-compiled-gc (100287cb)",
+            "processes": 4,
+            "cpuHours": 16.0,
+            "inputs": 203955,
+            "conclusion": "success"
+        },
+        {
+            "run": 50671255811,
+            "gate": "gc-compiled-stress",
+            "runner": "ubuntu-24.04-arm",
+            "ref": "feat/p20b-compiled-gc (100287cb)",
+            "processes": 4,
+            "cpuHours": 16.0,
+            "inputs": 281219,
+            "conclusion": "success"
+        }
+    ],
     "findings": [
         {
             "id": "A",
