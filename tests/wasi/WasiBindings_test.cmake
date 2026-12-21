@@ -8,6 +8,9 @@
 #   ... -DMODE=write  (target wasi-bindings-regenerate) replaces the generated files in the tree.
 #
 # README.md and .clang-format are the directory's own, not the generator's.
+# `if(... IN_LIST ...)` below: a cmake -P script starts with no policies set (CMP0057 OLD).
+cmake_policy(SET CMP0057 NEW)
+
 
 foreach(variable TOOL SOURCE_ROOT SCRATCH MODE)
     if(NOT DEFINED ${variable} OR "${${variable}}" STREQUAL "")
