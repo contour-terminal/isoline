@@ -1174,6 +1174,12 @@ if(ISOLINE_MODULE_LINT_CLANG)
                      --work-directory "${CMAKE_CURRENT_BINARY_DIR}/check-module-exports-selftest")
     # Two dozen parses of a few lines each.
     set_tests_properties(check-module-exports-selftest PROPERTIES LABELS lint TIMEOUT 300 SKIP_RETURN_CODE 77)
+    # The walk the lint and the docs' tools share (walkSurface(), its AstIndex and visitors; D5 of the P16 plan).
+    add_test(NAME check-module-exports-visitor-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-module-exports-visitor_test.py"
+                     --clang "${ISOLINE_MODULE_LINT_CLANG}")
+    set_tests_properties(check-module-exports-visitor-selftest PROPERTIES LABELS "lint;docs" TIMEOUT 120
+                                                                        SKIP_RETURN_CODE 77)
     # The reflected module surface's comparison (meta-module-surface.reflection), on the lint's fixture module
     # and stand-ins for the reflection program (scripts/testdata/module-surface/): on every lane with the lint,
     # reflection native or not, since the comparison is Python.
