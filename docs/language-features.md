@@ -158,7 +158,17 @@ by the name at its invocation, so a macro invoked through another macro is not s
 | `src/**/*.{cpp,def,h}`, `tests/**/*.{cpp,hpp,h,def}` but the header's fixtures, and the seam's headers (`meta/reflection/`, `meta/contracts/`, `meta/fallback/`) | `ISOLINE_PRE`, `ISOLINE_POST` (rule `declaration-contract-unproven`) | the noexcept proof does not read them |
 | `src/isoline/**/*.hpp` | `ISOLINE_PRE`/`ISOLINE_POST` on a declaration that does not end with `;` after them (a body, member initializers, `= default`), or that is `inline`, `constexpr`, `consteval` or a template's, or that sits inside a class template's braces at any depth (rule `declaration-contract-inline`) | its consumers would compile the check under their own semantic |
 | installed headers (every `FILE_SET HEADERS` of `src/isoline/**/CMakeLists.txt`) | `#include <isoline/meta/…>` other than `EnumRows.hpp` | an installed header includes only `meta/EnumRows.hpp` |
+| `src/isoline/**/*.cpp` | `ISOLINE_PRECONDITION` or `ISOLINE_INVARIANT` inside a lambda's body, at any depth (rule `contract-in-lambda`): an introducer `[…]` that follows no operand, then optional template parameters and their requires clause, a parameter list, specifiers, `noexcept`, attributes, a requires clause and a trailing return type, then `{` | GCC 16.2 miscompiles a contract inside a lambda (below) |
 | `src/isoline/**/*.cpp`, tests and `testing/` directories left out | a `Require(` or `Guarantee(` beyond the file's throwing-site rows, fewer than they count, or a row whose file is gone or no longer defines its function (the name before a parameter list a definition's tail follows, not a call) | use `ISOLINE_PRECONDITION`/`ISOLINE_INVARIANT` in a `noexcept` function, or add a row |
+
+**No contract inside a lambda.** GCC 16.2 miscompiles a native contract assertion inside a lambda: it
+evaluates the check against the closure object instead of the `this` the lambda captured, so a check of
+a member reads a stack word. `CompletionQueue::close()` hit exactly this (#453). The rule
+`contract-in-lambda` keeps every check out of lambdas, including those that read only locals or
+parameters and are safe today: check the value before or after the lambda, or move the check into a plain
+block or a named function (`typeContextOf()` in `validate/Subtyping.cpp`, `frameCostOf()` in
+`execution/Unwinder.cpp`). The canaries under `tests/canary/` keep theirs, which pin the macro's
+behaviour in a lambda on purpose (above).
 
 Comments are never code, and literals are blanked for every pattern but an `#include`. On success the lint
 prints how many `Require()`s the installed headers keep (127, the component layer's among them). They are

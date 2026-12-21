@@ -1,0 +1,7 @@
+exit: 1
+src/isoline/api/Engine.cpp:12: contract-in-lambda: a contract inside a lambda, which GCC 16.2 miscompiles: it checks the closure object instead of the captured `this`. Check before or after the lambda, or in a plain block
+src/isoline/api/Engine.cpp:17: contract-in-lambda: a contract inside a lambda, which GCC 16.2 miscompiles: it checks the closure object instead of the captured `this`. Check before or after the lambda, or in a plain block
+src/isoline/api/Engine.cpp:24: contract-in-lambda: a contract inside a lambda, which GCC 16.2 miscompiles: it checks the closure object instead of the captured `this`. Check before or after the lambda, or in a plain block
+src/isoline/api/Engine.cpp:29: contract-in-lambda: a contract inside a lambda, which GCC 16.2 miscompiles: it checks the closure object instead of the captured `this`. Check before or after the lambda, or in a plain block
+src/isoline/api/Engine.cpp:33: contract-in-lambda: a contract inside a lambda, which GCC 16.2 miscompiles: it checks the closure object instead of the captured `this`. Check before or after the lambda, or in a plain block
+src/isoline/api/Engine.cpp:35: contract-in-lambda: a contract inside a lambda, which GCC 16.2 miscompiles: it checks the closure object instead of the captured `this`. Check before or after the lambda, or in a plain block

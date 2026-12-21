@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Checks how Isoline's sources spell their preconditions (docs/language-features.md).
 
-Three kinds of rule:
+Four kinds of rule:
 
 - RULES: what a set of files must not spell. Each row names the files it reads (globs under the
   repository, the paths it exempts, and whether it reads only the installed headers), the pattern it
@@ -21,6 +21,13 @@ Three kinds of rule:
   (<isoline/Contracts.hpp>), sits on a header's declaration that ends there, with `;`, and is not inline,
   constexpr, consteval, a template's, or a class template's member. Its function is then defined in an implementation file, which
   evaluates the contract under Isoline's pinned semantic, never under a consumer's.
+
+- The lambda rule (contract-in-lambda): no ISOLINE_PRECONDITION or ISOLINE_INVARIANT lexically inside a
+  lambda's body in src/isoline/**/*.cpp, at any depth, a plain block of it included. GCC 16.2 miscompiles a
+  native contract there, checking the closure object instead of the captured `this`. A lambda is an
+  introducer `[…]` that follows no operand (a subscript's `[` does), then optional template parameters and
+  their requires clause, a parameter list, specifiers, `noexcept(…)`, attributes, a requires clause and a
+  trailing return type, then `{`.
 
 Comments are never code, and string and character literals are blanked for every pattern but an
 `#include`. Any finding, or a row that is no row, fails the check (exit status 1); a missing rows file is
@@ -290,6 +297,189 @@ def inlineContractFindings(root):
     return result
 
 
+# The lambda rule (contract-in-lambda): GCC 16.2 miscompiles a native contract assertion inside a lambda,
+# evaluating it against the closure object instead of the `this` the lambda captured, so a check of a
+# member reads a stack word. The rule refuses ISOLINE_PRECONDITION and ISOLINE_INVARIANT lexically inside a
+# lambda's body, at any depth, in the implementation files (the canaries under tests/ keep theirs on purpose).
+LAMBDA_GLOBS = ("src/isoline/**/*.cpp",)
+LAMBDA_CHECK = re.compile(r"\bISOLINE_(?:PRECONDITION|INVARIANT)\b")
+LAMBDA_MESSAGE = ("a contract inside a lambda, which GCC 16.2 miscompiles: it checks the closure object instead "
+                  "of the captured `this`. Check before or after the lambda, or in a plain block")
+# What may stand before a `[` that subscripts: an identifier's last character, a closing bracket, or the `>`
+# of a template's arguments. Before an introducer stands an operator, `(`, `,`, `{`, `;`, or a keyword below.
+SUBSCRIPT_BEFORE = re.compile(r"[\w)\]>]")
+INTRODUCER_KEYWORDS = frozenset(("return", "co_return", "co_yield", "co_await", "case", "else", "do", "throw"))
+# A lambda's specifiers between its parameter list (or introducer) and its body; `noexcept(…)`, an attribute
+# and a trailing return type are skipped apart.
+LAMBDA_SPECIFIER = re.compile(r"\s*(?:mutable|constexpr|consteval|static)\b")
+
+
+def closingBracket(code, opening):
+    """The index of the bracket that closes the `(`, `[`, `{` or `<` at @p opening of @p code, or -1. Only
+    the bracket's own kind is counted, but for `<`, whose arguments may hold `(` and `)`, which are
+    balanced themselves."""
+    pairs = {"(": ")", "[": "]", "{": "}", "<": ">"}
+    opener, closer = code[opening], pairs[code[opening]]
+    depth = 0
+    index = opening
+    while index < len(code):
+        character = code[index]
+        if opener == "<" and character == "(":
+            index = closingBracket(code, index)
+            if index == -1:
+                return -1
+        elif character == opener:
+            depth += 1
+        elif character == closer:
+            depth -= 1
+            if depth == 0:
+                return index
+        elif opener == "<" and character in ";{}":
+            return -1
+        index += 1
+    return -1
+
+
+def isIntroducer(code, index):
+    """Whether the `[` at @p index of @p code may begin a lambda's introducer: not an attribute's `[[`, nor a
+    subscript, which follows an operand."""
+    if code.startswith("[[", index) or (index > 0 and code[index - 1] == "["):
+        return False
+    before = index - 1
+    while before >= 0 and code[before].isspace():
+        before -= 1
+    if before < 0 or not SUBSCRIPT_BEFORE.match(code[before]):
+        return True
+    word = re.search(r"\w+$", code[: before + 1])
+    return word is not None and word.group(0) in INTRODUCER_KEYWORDS
+
+
+REQUIRES = re.compile(r"requires\b")
+NOEXCEPT = re.compile(r"noexcept\b")
+
+
+def skipConstraint(code, index):
+    """The index after the requires clause's constraint at @p index of @p code, a template parameter list's:
+    primaries, each a parenthesized expression or a name with template arguments, joined by `&&` or `||`;
+    -1 if a bracket does not close."""
+    while True:
+        while index < len(code) and code[index].isspace():
+            index += 1
+        if code.startswith("(", index):
+            index = closingBracket(code, index)
+            if index == -1:
+                return -1
+            index += 1
+        else:
+            name = re.compile(r"[\w:]+\s*").match(code, index)
+            if name is None:
+                return index
+            index = name.end()
+            if code.startswith("<", index):
+                index = closingBracket(code, index)
+                if index == -1:
+                    return -1
+                index += 1
+        join = re.compile(r"\s*(?:&&|\|\|)").match(code, index)
+        if join is None:
+            return index
+        index = join.end()
+
+
+def lambdaBody(code, introducer):
+    """The `(start, end)` of the body of the lambda whose introducer `[` stands at @p introducer of @p code,
+    its braces included, or None if no lambda begins there: after the introducer's `]`, optional template
+    parameters, a parameter list, specifiers, `noexcept`, attributes, a requires clause and a trailing
+    return type, then `{`."""
+    index = closingBracket(code, introducer)
+    if index == -1:
+        return None
+    index += 1
+
+    def skipSpace(position):
+        while position < len(code) and code[position].isspace():
+            position += 1
+        return position
+
+    index = skipSpace(index)
+    if code.startswith("<", index):
+        closing = closingBracket(code, index)
+        if closing == -1:
+            return None
+        index = skipSpace(closing + 1)
+        if (keyword := REQUIRES.match(code, index)) is not None:
+            index = skipConstraint(code, skipSpace(keyword.end()))
+            if index == -1:
+                return None
+            index = skipSpace(index)
+    if code.startswith("(", index):
+        closing = closingBracket(code, index)
+        if closing == -1:
+            return None
+        index = skipSpace(closing + 1)
+    while index < len(code):
+        if (specifier := LAMBDA_SPECIFIER.match(code, index)) is not None:
+            index = skipSpace(specifier.end())
+        elif (keyword := REQUIRES.match(code, index)) is not None:
+            index = skipConstraint(code, keyword.end())
+            if index == -1:
+                return None
+            index = skipSpace(index)
+        elif (keyword := NOEXCEPT.match(code, index)) is not None:
+            index = skipSpace(keyword.end())
+            if code.startswith("(", index):
+                closing = closingBracket(code, index)
+                if closing == -1:
+                    return None
+                index = skipSpace(closing + 1)
+        elif code.startswith("[[", index):
+            closing = closingBracket(code, index)
+            if closing == -1:
+                return None
+            index = skipSpace(closing + 1)
+        elif code.startswith("->", index):
+            # The return type runs to the body's `{`; its parentheses and angle brackets are balanced.
+            index += 2
+            while index < len(code) and code[index] not in "{;":
+                if code[index] in "(<":
+                    closing = closingBracket(code, index)
+                    if closing == -1:
+                        return None
+                    index = closing
+                index += 1
+        else:
+            break
+    if not code.startswith("{", index):
+        return None
+    closing = closingBracket(code, index)
+    return None if closing == -1 else (index, closing)
+
+
+def lambdaBodies(code):
+    """The `(start, end)` of every lambda body of @p code, comments and literals blanked, nested ones
+    included."""
+    return [body for match in re.finditer(r"\[", code) if isIntroducer(code, match.start())
+            and (body := lambdaBody(code, match.start())) is not None]
+
+
+def lambdaContractFindings(root):
+    """Every ISOLINE_PRECONDITION or ISOLINE_INVARIANT inside a lambda's body, as
+    `<path>:<line>: contract-in-lambda: <message>`."""
+    result = []
+    paths = sorted({path for glob in LAMBDA_GLOBS for path in root.glob(glob) if path.is_file()})
+    for path in paths:
+        relative = path.relative_to(root).as_posix()
+        code = codeOnly(path.read_text(encoding="utf-8"))
+        if LAMBDA_CHECK.search(code) is None:
+            continue
+        bodies = lambdaBodies(code)
+        for match in LAMBDA_CHECK.finditer(code):
+            if any(start < match.start() < end for start, end in bodies):
+                line = code.count("\n", 0, match.start()) + 1
+                result.append(f"{relative}:{line}: contract-in-lambda: {LAMBDA_MESSAGE}")
+    return result
+
+
 @dataclasses.dataclass(frozen=True)
 class Row:
     """One throwing-site row: a function of a source file that keeps @p count Require()s, and why."""
@@ -427,7 +617,8 @@ def main(argv=None):
     if not problems:
         rowProblems, counted = rowFindings(root, rows)
         problems += rowProblems
-    problems = sorted(problems + ruleFindings(root, RULES, installed) + inlineContractFindings(root),
+    problems = sorted(problems + ruleFindings(root, RULES, installed) + inlineContractFindings(root)
+                      + lambdaContractFindings(root),
                       key=findingOrder)
     for problem in problems:
         print(problem)
