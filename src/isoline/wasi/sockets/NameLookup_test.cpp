@@ -247,8 +247,8 @@ TEST_CASE("NameLookup.answersDeduplicatedWithoutMapped")
     CHECK(inner.hosts() == std::vector<std::string> { "host.example" });
 }
 
-// Waits for core-cpp's toAsciiDomainName (P14b Task 2), vendored by Task 4's re-vendor.
-TEST_CASE("NameLookup.idnaApplied", "[.p14b-revendor]")
+// A Unicode name reaches the resolver as its IDNA ASCII form (core::text, the `wasi` profile).
+TEST_CASE("NameLookup.idnaApplied")
 {
     auto fixture = WasiFixture {};
     auto inner = ScriptedResolver {};

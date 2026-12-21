@@ -26,6 +26,10 @@ if(NOT TARGET core::base)
     set(CORE_CPP_WITH_TUI_OUTPUT OFF)
     set(CORE_CPP_WITH_TUI_CORE OFF)
     set(CORE_CPP_WITH_TLS ${ISOLINE_WITH_TLS})
+    # core::text: IDNA domain names for the wasi:sockets name lookup (P14b). It brings libunicode, which
+    # core-cpp finds or, with CORE_CPP_FETCH_DEPS, fetches through its own CPM row, built SYSTEM and with its
+    # own warning set: never Isoline's -Werror or clang-tidy.
+    set(CORE_CPP_WITH_TEXT ON)
     set(CORE_CPP_WITH_SYSTEMD OFF)
     set(CORE_CPP_FETCH_DEPS ${ISOLINE_FETCH_DEPS})
     # core-cpp includes its CPM.cmake bootstrap when it fetches a dependency; seeding the bootstrap

@@ -5,6 +5,7 @@
 // closed); name lookups are checked against lookup rules over ASCII names.
 
 #include <core/net/IpSocketAddress.hpp>
+#include <core/text/DomainName.hpp>
 
 #include <cstdint>
 #include <expected>
@@ -105,22 +106,14 @@ class NetworkPolicy
 [[nodiscard]] std::expected<NetworkRule, std::string> parseNetworkRule(NetworkOperation operation,
                                                                        std::string_view text);
 
-/// Why a name has no ASCII form.
-enum class DomainNameFailure : uint8_t
-{
-    Malformed,          ///< An empty label, a label over 63 bytes, a name over 253, or a forbidden character.
-    UnicodeUnsupported, ///< A name beyond ASCII, which waits for core-cpp's IDNA (toAsciiLookupName()).
-};
-
-/// The ASCII form of a host name under the `wasi` profile (D1): lowercase, every label 1–63 bytes, at most
-/// 253 bytes without one trailing dot, no forbidden host code point. Non-strict as WHATWG's URL standard: no
-/// STD3 rules and no hyphen checks, so `_dmarc.example` and `r3---sn-abc.example` pass.
-///
-/// The one seam IDNA enters by: a name beyond ASCII is refused here until core-cpp's
-/// `core::text::toAsciiDomainName(name, domainNameProfile("wasi"))` (P14b Task 2) is vendored.
-/// @param name The name, as the guest or the command line gave it.
-/// @return The ASCII name; or why there is none.
-[[nodiscard]] std::expected<std::string, DomainNameFailure> toAsciiLookupName(std::string_view name);
+/// The ASCII form of a host name under core-cpp's `wasi` IDNA profile (D1): UTS #46 ToASCII, Nontransitional,
+/// so lowercase and every Unicode label Punycode (`bücher` is `xn--bcher-kva`); every label 1–63 bytes, at
+/// most 253 bytes without one trailing dot, no forbidden domain code point. Non-strict as WHATWG's URL
+/// standard: no STD3 rules and no hyphen checks, so `_dmarc.example` and `r3---sn-abc.example` pass.
+/// @param name The name, in UTF-8, as the guest or the command line gave it.
+/// @return The ASCII name; or the first reason there is none.
+[[nodiscard]] std::expected<std::string, core::text::DomainNameError> toAsciiLookupName(
+    std::string_view name);
 
 /// Parses one rule of `--allow-lookup` (D10): a name, `*.SUFFIX` or `*`, the name and the suffix made ASCII
 /// by toAsciiLookupName().

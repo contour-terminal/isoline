@@ -21,6 +21,7 @@ using namespace isoline::wasi::policy;
 using core::net::IpSocketAddress;
 using core::net::Ipv4Address;
 using core::net::Ipv6Address;
+using core::text::DomainNameError;
 
 namespace
 {
@@ -154,9 +155,9 @@ TEST_CASE("Policy.lookupPatterns")
     CHECK_FALSE(parseLookupRule(std::string(64, 'a') + ".example").has_value());
 }
 
-// Waits for core-cpp's toAsciiDomainName (P14b Task 2), vendored by Task 4's re-vendor: until then a Unicode
-// name is refused by the seam (toAsciiLookupName) rather than converted.
-TEST_CASE("Policy.lookupPatternsUnicode", "[.p14b-revendor]")
+// A Unicode rule is made ASCII by IDNA (core::text, the `wasi` profile), so it matches the Punycode a guest's
+// Unicode name is converted to before the policy sees it.
+TEST_CASE("Policy.lookupPatternsUnicode")
 {
     auto const rule = parseLookupRule("*.bücher.example");
     REQUIRE(rule.has_value());
@@ -169,9 +170,9 @@ TEST_CASE("Policy.asciiLookupNames")
     CHECK(toAsciiLookupName("Example.COM") == "example.com");
     CHECK(toAsciiLookupName("_dmarc.example") == "_dmarc.example");
     CHECK(toAsciiLookupName("r3---sn-abc.example") == "r3---sn-abc.example");
-    CHECK(toAsciiLookupName("a..b") == std::unexpected { DomainNameFailure::Malformed });
-    CHECK(toAsciiLookupName("a b") == std::unexpected { DomainNameFailure::Malformed });
-    CHECK(toAsciiLookupName(std::string(64, 'a')) == std::unexpected { DomainNameFailure::Malformed });
+    CHECK(toAsciiLookupName("a..b") == std::unexpected { DomainNameError::EmptyLabel });
+    CHECK(toAsciiLookupName("a b") == std::unexpected { DomainNameError::ForbiddenCodePoint });
+    CHECK(toAsciiLookupName(std::string(64, 'a')) == std::unexpected { DomainNameError::LabelTooLong });
     CHECK(toAsciiLookupName(std::string(63, 'a')).has_value());
     // The longest name: 253 bytes without a trailing dot.
     auto const longest = std::string(63, 'a') + "." + std::string(63, 'b') + "." + std::string(63, 'c') + "."
@@ -179,8 +180,8 @@ TEST_CASE("Policy.asciiLookupNames")
     CHECK(longest.size() == 253);
     CHECK(toAsciiLookupName(longest).has_value());
     CHECK(toAsciiLookupName(longest + ".").has_value());
-    CHECK(toAsciiLookupName(longest + "d") == std::unexpected { DomainNameFailure::Malformed });
-    CHECK(toAsciiLookupName("bücher.example") == std::unexpected { DomainNameFailure::UnicodeUnsupported });
+    CHECK(toAsciiLookupName(longest + "d") == std::unexpected { DomainNameError::TooLong });
+    CHECK(toAsciiLookupName("Bücher.Example") == "xn--bcher-kva.example");
 }
 
 TEST_CASE("Policy.parseRows")

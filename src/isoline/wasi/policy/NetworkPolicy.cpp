@@ -21,15 +21,6 @@ namespace
     using core::net::Ipv4Address;
     using core::net::Ipv6Address;
 
-    /// The longest host name, without a trailing dot (RFC 1035 §2.3.4, the `wasi` profile's length check).
-    constexpr auto MaxNameBytes = std::size_t { 253 };
-    /// The longest label.
-    constexpr auto MaxLabelBytes = std::size_t { 63 };
-
-    /// The ASCII characters a host name may not hold: WHATWG's forbidden host code points, the controls and
-    /// space included (C0 controls and DEL are refused by range).
-    constexpr auto ForbiddenHostCharacters = std::string_view { " #%/:<>?@[\\]^|" };
-
     /// The bits of @p address, most significant first, as bytes.
     template <typename Address>
     [[nodiscard]] constexpr auto bytesOf(Address const& address) noexcept
@@ -317,13 +308,6 @@ namespace
         return PortRange { .first = *first, .last = *last };
     }
 
-    /// Whether @p character may stand in a host name's label.
-    [[nodiscard]] constexpr bool isHostCharacter(char character) noexcept
-    {
-        auto const code = static_cast<unsigned char>(character);
-        return code > 0x20 && code < 0x7f && !ForbiddenHostCharacters.contains(character);
-    }
-
 } // namespace
 
 NetworkPolicy::NetworkPolicy(std::vector<NetworkRule> rules, std::vector<LookupRule> lookups):
@@ -377,28 +361,9 @@ std::expected<NetworkRule, std::string> parseNetworkRule(NetworkOperation operat
     });
 }
 
-std::expected<std::string, DomainNameFailure> toAsciiLookupName(std::string_view name)
+std::expected<std::string, core::text::DomainNameError> toAsciiLookupName(std::string_view name)
 {
-    // TODO(P14b Task 4): convert through core::text::toAsciiDomainName(name, domainNameProfile("wasi")) once
-    // core-cpp's IDNA (Task 2) is re-vendored; until then a name beyond ASCII has no ASCII form here.
-    if (std::ranges::any_of(name,
-                            [](char character) { return static_cast<unsigned char>(character) >= 0x80; }))
-        return std::unexpected { DomainNameFailure::UnicodeUnsupported };
-
-    auto const bare = withoutTrailingDot(name);
-    if (bare.empty() || bare.size() > MaxNameBytes)
-        return std::unexpected { DomainNameFailure::Malformed };
-    for (auto const label: std::views::split(bare, '.'))
-    {
-        auto const size = static_cast<std::size_t>(std::ranges::distance(label));
-        if (size == 0 || size > MaxLabelBytes || !std::ranges::all_of(label, isHostCharacter))
-            return std::unexpected { DomainNameFailure::Malformed };
-    }
-    auto ascii = std::string { name };
-    for (auto& character: ascii)
-        if (character >= 'A' && character <= 'Z')
-            character = static_cast<char>(character - 'A' + 'a');
-    return ascii;
+    return core::text::toAsciiDomainName(name, core::text::domainNameProfile("wasi"));
 }
 
 std::expected<LookupRule, std::string> parseLookupRule(std::string_view text)
@@ -412,9 +377,7 @@ std::expected<LookupRule, std::string> parseLookupRule(std::string_view text)
         return std::unexpected { std::format("'{}': '*' stands alone or as the first label only", text) };
     auto ascii = toAsciiLookupName(name);
     if (!ascii)
-        return std::unexpected { ascii.error() == DomainNameFailure::UnicodeUnsupported
-                                     ? std::format("'{}': names beyond ASCII wait for IDNA", text)
-                                     : std::format("'{}' is not a host name, '*.SUFFIX' or '*'", text) };
+        return std::unexpected { std::format("'{}' is not a host name, '*.SUFFIX' or '*'", text) };
     return LookupRule { .name = isSuffix ? "*." + *ascii : std::move(*ascii) };
 }
 
