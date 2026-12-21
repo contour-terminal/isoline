@@ -2433,9 +2433,14 @@ jobs:
           lintClang="$(python3 -I scripts/fetch-tools.py --tool llvm-lint --cache "$GITHUB_WORKSPACE/$TOOLS_CACHE")"
           python3 -I scripts/fetch-tools.py --check-version "$lintClang" --tool llvm-lint
           echo "LINT_CLANG=$lintClang" >> "$GITHUB_ENV"
-          # GCC 14 where the image has it (a hosted Ubuntu, whose default GCC is too old for C++23); our own
-          # runner's image builds with its default compiler, which is newer.
-          if command -v g++-14 > /dev/null; then echo "CC=gcc-14" >> "$GITHUB_ENV"; echo "CXX=g++-14" >> "$GITHUB_ENV"; fi
+          # The pinned Clang where the image has it (our own runner's), else GCC 14 (a hosted Ubuntu, whose default
+          # GCC is too old for C++23). Not the default GCC 16 of our runner's image: its native contracts are the
+          # nightly GCC 16 lane's to check, not the site gate's.
+          if command -v "clang++-$LLVM_VERSION" > /dev/null; then
+              echo "CC=clang-$LLVM_VERSION" >> "$GITHUB_ENV"; echo "CXX=clang++-$LLVM_VERSION" >> "$GITHUB_ENV"
+          elif command -v g++-14 > /dev/null; then
+              echo "CC=gcc-14" >> "$GITHUB_ENV"; echo "CXX=g++-14" >> "$GITHUB_ENV"
+          fi
       - name: Run the website's gate
         run: scripts/site-gate.sh --build-dir "$RUNNER_TEMP/site-gate" --lint-clang "$LINT_CLANG"
 
