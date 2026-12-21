@@ -167,8 +167,18 @@ class Context:
         self.home.mkdir(parents=True)
 
     @property
+    def key_home(self):
+        """The user directory the key directory lies in: %LOCALAPPDATA% on Windows, beside the cache, and
+        $XDG_CONFIG_HOME elsewhere (src/isoline/cli/UserDirectories.hpp)."""
+        return self.scratch / "localappdata" if os.name == "nt" else self.config
+
+    @property
+    def key_home_variable(self):
+        return "LOCALAPPDATA" if os.name == "nt" else "XDG_CONFIG_HOME"
+
+    @property
     def key_directory(self):
-        return self.config / "isoline"
+        return self.key_home / "isoline" / "key" if os.name == "nt" else self.config / "isoline"
 
     def write_guest(self, name, text):
         path = self.scratch / f"{name}.wat"
@@ -185,8 +195,10 @@ def expect(result, status, stdout=None, stderr_contains=()):
     require(result.status == status, f"exit {result.status}, expected {status}; stderr: {result.stderr!r}")
     if stdout is not None:
         require(result.stdout == stdout, f"stdout {result.stdout[:80]!r}, expected {stdout[:80]!r}")
+    # A path is compared with its separators spelled `/`: on Windows the tool reports a grant as it opened it.
+    stderr = result.stderr.replace("\\", "/")
     for text in stderr_contains:
-        require(text in result.stderr, f"stderr {result.stderr!r} lacks {text!r}")
+        require(text.replace("\\", "/") in stderr, f"stderr {result.stderr!r} lacks {text!r}")
 
 
 def case_hello_world(context):
@@ -214,10 +226,10 @@ def case_run_err_is_1(context):
 def case_key_directory_grant_refused(context):
     path = context.write_guest("hello", guest("hi"))
     key = context.key_directory
-    for option, grant in (("--dir", context.config), ("--read-only-dir", key)):
+    for option, grant in (("--dir", context.key_home), ("--read-only-dir", key)):
         result = context.run(option, grant, path)
         expect(result, 125, stdout=b"", stderr_contains=(str(grant), str(key)))
-    # A symbolic link on the key's path: XDG_CONFIG_HOME names a link to data/config.
+    # A symbolic link on the key's path: the key's home variable names a link to data/config.
     data = context.scratch / "data"
     (data / "config").mkdir(parents=True)
     link = context.scratch / "linked-config"
@@ -225,16 +237,16 @@ def case_key_directory_grant_refused(context):
         link.symlink_to(data / "config", target_is_directory=True)
     except OSError as error:
         raise Skip(f"no symbolic link: {error}") from error
-    context.environment["XDG_CONFIG_HOME"] = str(link)
+    context.environment[context.key_home_variable] = str(link)
     expect(context.run("--read-only-dir", data, path), 125, stdout=b"", stderr_contains=(str(data),))
     require((data / "config" / "isoline").is_dir(), "the key directory was not made beneath the link")
 
 
 def case_key_created_before_grants(context):
     require(not context.key_directory.exists(), "a fresh home has a key directory")
-    context.config.mkdir(parents=True)
-    result = context.run("--no-cache", "--dir", context.config, context.write_guest("hello", guest("hi")))
-    expect(result, 125, stdout=b"", stderr_contains=(str(context.config),))
+    context.key_home.mkdir(parents=True)
+    result = context.run("--no-cache", "--dir", context.key_home, context.write_guest("hello", guest("hi")))
+    expect(result, 125, stdout=b"", stderr_contains=(str(context.key_home),))
     require(context.key_directory.is_dir(), "the key directory was not made before the grant was checked")
     if os.name == "posix":
         mode = stat.S_IMODE(context.key_directory.stat().st_mode)
