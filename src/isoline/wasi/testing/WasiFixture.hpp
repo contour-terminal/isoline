@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 // The WASI host's test world (P14a Task 11): services over the in-memory file system (POSIX names), a test
-// loop on a manual clock, deterministic random sources, a fixed wall clock and in-memory standard streams.
+// loop on a manual clock, deterministic random sources, a fixed wall clock and in-memory standard streams,
+// and a network that refuses everything (P14b Task 5) unless a test supplies its own.
 
 #include <core/Random.hpp>
 #include <core/async/Task.hpp>
 #include <core/fs/PathPolicy.hpp>
+#include <core/net/IAsyncAddressResolver.hpp>
+#include <core/net/IAsyncDatagramSocket.hpp>
+#include <core/net/ITcpSocket.hpp>
+#include <core/net/IpSocketAddress.hpp>
+#include <core/net/NetError.hpp>
 #include <core/net/StandardStreams.hpp>
 #include <core/net/testing/TestLoop.hpp>
 #include <core/platform/Clock.hpp>
@@ -13,6 +19,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -97,6 +104,50 @@ class MemoryOutputStream final: public core::net::IOutputStream
     std::optional<core::net::NetError> _failure {};
 };
 
+/// A resolver that refuses every lookup (PermissionDenied) and counts them: a test's network by default.
+class RefusingResolver final: public core::net::IAsyncAddressResolver
+{
+  public:
+    [[nodiscard]] core::async::Task<core::net::ResolveResult> resolve(std::string host,
+                                                                      std::uint16_t /*port*/,
+                                                                      core::net::EventLoop* /*loop*/) override
+    {
+        ++_lookups;
+        co_return std::unexpected { core::net::makeNetError(
+            core::net::NetErrorCode::PermissionDenied, 0, "no network in this test: " + host) };
+    }
+
+    /// The lookups asked for.
+    [[nodiscard]] std::size_t lookups() const noexcept { return _lookups; }
+
+  private:
+    std::size_t _lookups = 0;
+};
+
+/// A socket factory that opens nothing (PermissionDenied): a test's network by default.
+class RefusingSocketFactory final: public policy::ISocketFactory
+{
+  public:
+    [[nodiscard]] std::expected<std::shared_ptr<core::net::ITcpSocket>, core::net::NetError> openTcp(
+        core::net::AddressFamily /*family*/) override
+    {
+        return std::unexpected { refusal() };
+    }
+
+    [[nodiscard]] std::expected<std::shared_ptr<core::net::IAsyncDatagramSocket>, core::net::NetError>
+    openUdp(core::net::AddressFamily /*family*/) override
+    {
+        return std::unexpected { refusal() };
+    }
+
+  private:
+    [[nodiscard]] static core::net::NetError refusal()
+    {
+        return core::net::makeNetError(
+            core::net::NetErrorCode::PermissionDenied, 0, "no network in this test");
+    }
+};
+
 /// The services of a test, and the doubles behind them.
 class WasiFixture
 {
@@ -120,6 +171,8 @@ class WasiFixture
                               .standardInput = *_inputStream,
                               .standardOutput = *_outputStream,
                               .standardError = *_errorStream,
+                              .resolver = *_resolver,
+                              .sockets = *_sockets,
                               .terminals = _terminals,
                               .recorder = recorder };
     }
@@ -132,6 +185,15 @@ class WasiFixture
 
     /// Has the services write standard error to @p error, which outlives them, instead.
     void useError(core::net::IOutputStream& error) noexcept { _errorStream = &error; }
+
+    /// Has the services look names up through @p resolver, which outlives them, instead.
+    void useResolver(core::net::IAsyncAddressResolver& resolver) noexcept { _resolver = &resolver; }
+
+    /// Has the services open sockets through @p sockets, which outlives them, instead.
+    void useSockets(policy::ISocketFactory& sockets) noexcept { _sockets = &sockets; }
+
+    /// The refusing resolver (what the services look names up through unless useResolver() replaced it).
+    [[nodiscard]] RefusingResolver& refusingResolver() noexcept { return _refusingResolver; }
 
     /// Has the services report @p terminals.
     void useTerminals(TerminalPresence terminals) noexcept { _terminals = terminals; }
@@ -182,6 +244,10 @@ class WasiFixture
     core::net::IOutputStream* _outputStream = &_output;
     core::net::IOutputStream* _errorStream = &_error;
     TerminalPresence _terminals {};
+    RefusingResolver _refusingResolver {};
+    RefusingSocketFactory _refusingSockets {};
+    core::net::IAsyncAddressResolver* _resolver = &_refusingResolver;
+    policy::ISocketFactory* _sockets = &_refusingSockets;
 };
 
 } // namespace isoline::wasi::testing

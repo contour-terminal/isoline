@@ -77,6 +77,8 @@ namespace
                           .standardInput = base.standardInput,
                           .standardOutput = base.standardOutput,
                           .standardError = base.standardError,
+                          .resolver = base.resolver,
+                          .sockets = base.sockets,
                           .terminals = base.terminals,
                           .recorder = base.recorder };
 }

@@ -22,6 +22,14 @@ struct WasiLimits
     /// A standard output or error stream's bytes queued and not yet written: a WASI 0.2.9 output-stream's
     /// check-write permits no more.
     std::size_t maxOutputBacklog = std::size_t { 1 } << 20U;
+    uint32_t maxSockets = 1'024;     ///< The TCP and UDP sockets a context holds at once (P14b).
+    uint32_t maxPendingLookups = 64; ///< A context's name lookups not yet answered, waiting ones included.
+    /// The process's name lookups in flight at once (P14b D3): below the blocking pool's size, so that
+    /// stalled lookups never take every thread file I/O needs. Further ones wait first in, first out.
+    uint32_t maxInFlightLookups = 8;
+    uint32_t maxListenBacklog = 4'096; ///< The largest listen backlog; a guest's larger one is clamped to it.
+    uint32_t maxQueuedDatagramOperations =
+        64; ///< A UDP socket's sends or receives queued per direction (D4).
 };
 
 } // namespace isoline::wasi

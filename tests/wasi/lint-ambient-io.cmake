@@ -7,6 +7,10 @@
 #
 # NativeWasiServices.cpp is the one composition point that builds the native services, and is held to the rows
 # it does not need.
+#
+# The network (P14b D3) is one row more, with the sources it exempts: only the policed seams open sockets, and
+# only the composition point builds a resolver over the operating system's; every other source reaches the network
+# through WasiServices::sockets and WasiServices::resolver. A row of seamRows is "exempt sources@pattern@what".
 
 set(bannedRows
     "std::chrono::system_clock::now|the wall clock"
@@ -21,6 +25,11 @@ set(bannedRows
     "std::cout|standard output"
     "std::cerr|standard error"
     "std::cin|standard input")
+
+set(seamRows
+    "/policy/PolicedSocketFactory\\.cpp$@openTcpSocket|openAsyncDatagramSocket|openUdpSocket|openSharedPortUdpSocket|net::listen\\(|net::connect\\(@a socket past the policed factory"
+    "/NativeWasiServices\\.cpp$@ExecutorAddressResolver|ThreadedAddressResolver|InlineAddressResolver|SystemAddressResolver|defaultAddressResolver@a resolver past the policed one"
+    "/policy/PolicedConnector\\.cpp$@makeConnector@a connection past the policed connector")
 
 file(GLOB_RECURSE sources "${ROOT}/*.cpp" "${ROOT}/*.hpp")
 set(findings "")
@@ -37,6 +46,15 @@ foreach(source IN LISTS sources)
             list(POP_BACK parts what)
             list(JOIN parts "|" pattern)
             if(line MATCHES "${pattern}")
+                string(APPEND findings "  ${source}:${number}: ${what}: ${line}\n")
+            endif()
+        endforeach()
+        foreach(row IN LISTS seamRows)
+            string(REPLACE "@" ";" parts "${row}")
+            list(GET parts 0 exempt)
+            list(GET parts 1 pattern)
+            list(GET parts 2 what)
+            if(NOT source MATCHES "${exempt}" AND line MATCHES "${pattern}")
                 string(APPEND findings "  ${source}:${number}: ${what}: ${line}\n")
             endif()
         endforeach()

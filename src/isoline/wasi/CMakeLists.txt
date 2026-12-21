@@ -34,6 +34,9 @@ target_sources(isoline_wasi
         filesystem/HostDirectories.cpp
         filesystem/HostPaths.cpp
         policy/KeyDirectoryGuard.cpp
+        policy/NetworkPolicy.cpp
+        policy/PolicedResolver.cpp
+        policy/PolicedSocketFactory.cpp
         random/HostRandom.cpp
         ${isolineWasiGeneratedSources}
     PUBLIC FILE_SET HEADERS
@@ -50,7 +53,11 @@ target_sources(isoline_wasi
             compat/Wasi029.hpp
             filesystem/ErrorMapping.hpp
             filesystem/HostDescriptor.hpp
+            policy/ImplicitBindRows.hpp
             policy/KeyDirectoryGuard.hpp
+            policy/NetworkPolicy.hpp
+            policy/PolicedResolver.hpp
+            policy/PolicedSocketFactory.hpp
             random/HostRandom.hpp
             NativeWasiServices.hpp
             StandardStreams.hpp
@@ -104,6 +111,13 @@ if(ISOLINE_TESTING)
              COMMAND ${CMAKE_COMMAND} "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}"
                      -P "${PROJECT_SOURCE_DIR}/tests/wasi/lint-ambient-io.cmake")
     set_tests_properties(wasi-no-ambient-io PROPERTIES LABELS lint TIMEOUT 60)
+    # Lint.noDirectNetworkFactories (P14b D3): the lint refuses a socket, a resolver or a connector made past the
+    # policed seams, and lets the seams make them.
+    add_test(NAME Lint.noDirectNetworkFactories
+             COMMAND ${CMAKE_COMMAND} "-DLINT=${PROJECT_SOURCE_DIR}/tests/wasi/lint-ambient-io.cmake"
+                     "-DSCRATCH=${CMAKE_CURRENT_BINARY_DIR}/lint-network"
+                     -P "${PROJECT_SOURCE_DIR}/tests/wasi/LintAmbientIo_test.cmake")
+    set_tests_properties(Lint.noDirectNetworkFactories PROPERTIES LABELS lint TIMEOUT 60)
 
     # WasiBindings.compileClean (D3, D4): every generated header compiled alone, one translation unit each, and
     # wasi:http's sources, under the build's warnings, -Werror and clang-tidy. A header that does not include what
