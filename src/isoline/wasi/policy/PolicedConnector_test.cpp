@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // The connector seam (P14b D2, D3, Task 13): a name resolves through the policed resolver, every address is
 // checked as a Connect before anything is dialled, the dial is of the checked literal (never of the name
-// again), and a destination denied outright is recorded for the HTTP client to name.
+// again), and a destination denied outright fails with its code, PermissionDenied, for the HTTP client to
+// name (#449: never with words it has to match).
 
 #include <core/async/SyncRun.hpp>
 #include <core/async/Task.hpp>
@@ -15,7 +16,9 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <chrono>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -45,10 +48,10 @@ namespace
 class FixedResolver final: public core::net::IAsyncAddressResolver
 {
   public:
-    explicit FixedResolver(std::vector<IpSocketAddress> const& answer)
+    explicit FixedResolver(std::vector<IpSocketAddress> const& addresses)
     {
-        for (auto const& address: answer)
-            _answer.push_back(core::net::toEndpoint(address));
+        for (auto const& address: addresses)
+            answer.push_back(core::net::toEndpoint(address));
     }
 
     [[nodiscard]] core::async::Task<core::net::ResolveResult> resolve(std::string host,
@@ -56,28 +59,33 @@ class FixedResolver final: public core::net::IAsyncAddressResolver
                                                                       core::net::EventLoop* /*loop*/) override
     {
         hosts.push_back(std::move(host));
-        co_return _answer;
+        co_return answer;
     }
 
-    std::vector<std::string> hosts; ///< The names asked for.
-
-  private:
-    std::vector<ResolvedEndpoint> _answer;
+    std::vector<std::string> hosts;       ///< The names asked for.
+    std::vector<ResolvedEndpoint> answer; ///< What every name resolves to.
 };
 
-/// A connector that keeps what it was asked to dial and refuses every dial (ConnRefused): what the policed
-/// connector dials, without dialling.
+/// A connector that keeps what it was asked to dial and fails every dial, by default as refused
+/// (ConnRefused): what the policed connector dials, without dialling.
 class RecordingConnector final: public core::net::IConnector
 {
   public:
     [[nodiscard]] core::async::Task<core::net::SocketResult> connect(
         std::string host, std::uint16_t port, core::net::DialOptions /*options*/) override
     {
+        auto const failure = failures.find(host);
+        auto const code = failure != failures.end() ? failure->second : NetErrorCode::ConnRefused;
+        if (auto const delay = delays.find(host); delay != delays.end() && clock != nullptr)
+            clock->advance(delay->second);
         dialled.emplace_back(std::move(host), port);
-        co_return std::unexpected { core::net::makeNetError(NetErrorCode::ConnRefused) };
+        co_return std::unexpected { core::net::makeNetError(code) };
     }
 
     std::vector<std::pair<std::string, uint16_t>> dialled; ///< The hosts and ports dialled.
+    std::map<std::string, NetErrorCode> failures; ///< How a dial of a host fails, if not ConnRefused.
+    std::map<std::string, std::chrono::milliseconds> delays; ///< How long a dial of a host takes, if any.
+    core::platform::ManualClock* clock = nullptr;            ///< The clock a dial's delay advances.
 };
 
 /// The policy of @p rules (Connect rows) and @p lookups; each must parse.
@@ -117,6 +125,16 @@ struct ConnectorWorld
         return core::async::syncRun(connector->connect(std::move(host), port, core::net::DialOptions {}));
     }
 
+    /// Dials @p host : @p port within @p budget, all candidates together.
+    [[nodiscard]] core::net::SocketResult dialWithin(std::string host,
+                                                     uint16_t port,
+                                                     std::chrono::milliseconds budget) const
+    {
+        auto options = core::net::DialOptions {};
+        options.connectTimeout = budget;
+        return core::async::syncRun(connector->connect(std::move(host), port, options));
+    }
+
     core::platform::ManualClock clock;
     core::net::testing::TestLoop loop { clock };
     FixedResolver names;
@@ -125,14 +143,6 @@ struct ConnectorWorld
     std::unique_ptr<core::net::IAsyncAddressResolver> resolver;
     std::unique_ptr<core::net::IConnector> connector;
 };
-
-/// The verdict on the failed dial @p result, as the wasi:http client reads it from core::http's detail, which
-/// is the NetError's words (REQUIREd to have failed).
-[[nodiscard]] DialVerdict verdictOf(core::net::SocketResult const& result)
-{
-    REQUIRE_FALSE(result.has_value());
-    return dialVerdictOf(result.error().toString());
-}
 
 /// The code @p result failed with (REQUIREd to have failed).
 [[nodiscard]] NetErrorCode codeOf(core::net::SocketResult const& result)
@@ -151,7 +161,6 @@ TEST_CASE("PolicedConnector.dialsLiteral")
     CHECK(world.names.hosts == std::vector<std::string> { "localhost" });
     REQUIRE(world.inner.dialled.size() == 1);
     CHECK(world.inner.dialled.front() == std::pair<std::string, uint16_t> { "127.0.0.1", 8080 });
-    CHECK(verdictOf(dialled) == DialVerdict::NotRefused);
 }
 
 TEST_CASE("PolicedConnector.deniedDestinationDialsNothing")
@@ -160,7 +169,6 @@ TEST_CASE("PolicedConnector.deniedDestinationDialsNothing")
     auto const denied = world.dial("a.test", 80);
     CHECK(codeOf(denied) == NetErrorCode::PermissionDenied);
     CHECK(world.inner.dialled.empty());
-    CHECK(verdictOf(denied) == DialVerdict::DestinationDenied);
     // The port is the rule's too.
     auto ports = ConnectorWorld { { v4(127, 0, 0, 1, 0) }, policyOf({ "127.0.0.1:80" }) };
     CHECK(codeOf(ports.dial("localhost", 81)) == NetErrorCode::PermissionDenied);
@@ -179,7 +187,7 @@ TEST_CASE("PolicedConnector.deniedCandidatesSkipped")
 TEST_CASE("PolicedConnector.literalIsNoLookup")
 {
     auto world = ConnectorWorld { { v4(127, 0, 0, 1, 0) }, policyOf({ "127.0.0.0/8:*", "[::1]:*" }) };
-    CHECK(verdictOf(world.dial("10.0.0.1", 80)) == DialVerdict::DestinationDenied);
+    CHECK(codeOf(world.dial("10.0.0.1", 80)) == NetErrorCode::PermissionDenied);
     std::ignore = world.dial("::1", 80);
     std::ignore = world.dial("127.0.0.9", 80);
     CHECK(world.names.hosts.empty());
@@ -201,18 +209,58 @@ TEST_CASE("PolicedConnector.deniedLookupIsDnsError")
     CHECK(codeOf(looked) == NetErrorCode::AddressError);
     CHECK(world.names.hosts.empty());
     CHECK(world.inner.dialled.empty());
-    CHECK(verdictOf(looked) == DialVerdict::NotRefused);
 }
 
-TEST_CASE("PolicedConnector.verdictIsTheDialsOwn")
+TEST_CASE("PolicedConnector.refusalIsTheDialsOwn")
 {
-    // The verdict travels with each dial's failure, never through a record one WasiHost's stores share: a
-    // denied dial leaves nothing behind for another dial of the same host and port to take.
+    // The refusal travels with each dial's failure, as its code, never through a record one WasiHost's stores
+    // share: a denied dial leaves nothing behind for another dial of the same host and port to take.
     auto world = ConnectorWorld { { v4(127, 0, 0, 1, 0) }, policyOf({ "127.0.0.1:80" }) };
-    CHECK(verdictOf(world.dial("localhost", 81)) == DialVerdict::DestinationDenied);
-    CHECK(verdictOf(world.dial("localhost", 80)) == DialVerdict::NotRefused);
-    CHECK(verdictOf(world.dial("localhost", 81)) == DialVerdict::DestinationDenied);
-    CHECK(dialVerdictOf("internal-error: connection refused") == DialVerdict::NotRefused);
+    CHECK(codeOf(world.dial("localhost", 81)) == NetErrorCode::PermissionDenied);
+    CHECK(codeOf(world.dial("localhost", 80)) == NetErrorCode::ConnRefused);
+    CHECK(codeOf(world.dial("localhost", 81)) == NetErrorCode::PermissionDenied);
+}
+
+TEST_CASE("PolicedConnector.candidatesRankByReach")
+{
+    // Several candidates rank as core::net's own dial ranks them (core-cpp#153): a failure that reached the
+    // network or the peer over a denial over one of this machine's own, and the last within a rank. So one
+    // address that reached the network means the destination is not prohibited as a whole, and an address
+    // this machine cannot dial never hides another's denial, whatever order the resolver answered in.
+    auto const loopback = policyOf({ "127.0.0.0/8:*" });
+    auto const denied = v4(10, 0, 0, 1, 0);
+    auto const refused = v4(127, 0, 0, 2, 0);
+    auto const local = v4(127, 0, 0, 3, 0);
+    auto const osDenied = v4(127, 0, 0, 4, 0);
+    auto const unreachable = v4(127, 0, 0, 5, 0);
+    struct Case
+    {
+        std::vector<IpSocketAddress> answer;
+        NetErrorCode expected;
+    };
+    for (auto const& [answer, expected]: {
+             Case { .answer = { denied, denied }, .expected = NetErrorCode::PermissionDenied },
+             Case { .answer = { denied, refused }, .expected = NetErrorCode::ConnRefused },
+             Case { .answer = { refused, denied }, .expected = NetErrorCode::ConnRefused },
+             Case { .answer = { denied, local }, .expected = NetErrorCode::PermissionDenied },
+             Case { .answer = { local, denied }, .expected = NetErrorCode::PermissionDenied },
+             Case { .answer = { local, refused }, .expected = NetErrorCode::ConnRefused },
+             Case { .answer = { refused, local }, .expected = NetErrorCode::ConnRefused },
+             Case { .answer = { refused, osDenied }, .expected = NetErrorCode::ConnRefused },
+             Case { .answer = { osDenied, local }, .expected = NetErrorCode::PermissionDenied },
+             Case { .answer = { refused, unreachable }, .expected = NetErrorCode::HostUnreach },
+             Case { .answer = { unreachable, refused }, .expected = NetErrorCode::ConnRefused },
+         })
+    {
+        auto world = ConnectorWorld { answer, loopback };
+        world.inner.failures.insert_or_assign("127.0.0.3", NetErrorCode::Unsupported);
+        world.inner.failures.insert_or_assign("127.0.0.4", NetErrorCode::PermissionDenied);
+        world.inner.failures.insert_or_assign("127.0.0.5", NetErrorCode::HostUnreach);
+        auto const dialled = world.dial("several.test", 80);
+        CHECK(codeOf(dialled) == expected);
+        for (auto const& [host, port]: world.inner.dialled)
+            CHECK(host != "10.0.0.1"); // A denied candidate is never dialled.
+    }
 }
 
 TEST_CASE("PolicedConnector.nonUnicastNeverDialled")
@@ -227,7 +275,6 @@ TEST_CASE("PolicedConnector.nonUnicastNeverDialled")
         auto const denied = world.dial(literal, 80);
         CHECK(codeOf(denied) == NetErrorCode::PermissionDenied);
         CHECK(world.inner.dialled.empty());
-        CHECK(verdictOf(denied) == DialVerdict::DestinationDenied);
     }
     // 0.0.0.0 dials the local host on most systems: a rule that covers it by its prefix does not admit it.
     auto zero = ConnectorWorld { {}, policyOf({ "0.0.0.0/5:*" }) };
@@ -253,4 +300,39 @@ TEST_CASE("PolicedConnector.linkLocalKeepsZone")
     std::ignore = world.dial("printer.test", 631);
     REQUIRE(world.inner.dialled.size() == 1);
     CHECK(world.inner.dialled.front().first == "fe80::1%3");
+}
+
+TEST_CASE("PolicedConnector.deadlineSpentIsTimeout")
+{
+    // The budget runs out after an admitted candidate failed on this machine: the dial reports the timeout
+    // (as core::net's own dial does), not the denial before it, and the candidate after it is never dialled.
+    auto world = ConnectorWorld { { v4(10, 0, 0, 1, 0), v4(127, 0, 0, 3, 0), v4(127, 0, 0, 2, 0) },
+                                  policyOf({ "127.0.0.0/8:*" }) };
+    world.inner.clock = &world.clock;
+    world.inner.failures.insert_or_assign("127.0.0.3", NetErrorCode::Unsupported);
+    world.inner.delays.insert_or_assign("127.0.0.3", std::chrono::milliseconds { 1000 });
+    auto const dialled = world.dialWithin("late.test", 80, std::chrono::milliseconds { 500 });
+    CHECK(codeOf(dialled) == NetErrorCode::Timeout);
+    CHECK(world.inner.dialled == std::vector<std::pair<std::string, uint16_t>> { { "127.0.0.3", 80 } });
+}
+
+TEST_CASE("PolicedConnector.noCandidateIsAddressError")
+{
+    // A lookup that answered no IP address leaves nothing for the policy to deny: the name did not resolve
+    // (AddressError, which core::http reports as DNS-error), whatever resolver the connector was given.
+    auto const policy = policyOf({ "*:*" });
+    for (auto const& answer:
+         { std::vector<ResolvedEndpoint> {}, std::vector<ResolvedEndpoint> { ResolvedEndpoint {} } })
+    {
+        auto clock = core::platform::ManualClock {};
+        auto loop = core::net::testing::TestLoop { clock };
+        auto names = FixedResolver { {} };
+        names.answer = answer;
+        auto inner = RecordingConnector {};
+        auto const connector = makePolicedConnector(inner, names, loop, policy);
+        auto const dialled =
+            core::async::syncRun(connector->connect("empty.test", 80, core::net::DialOptions {}));
+        CHECK(codeOf(dialled) == NetErrorCode::AddressError);
+        CHECK(inner.dialled.empty());
+    }
 }

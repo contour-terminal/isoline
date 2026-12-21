@@ -375,14 +375,19 @@ reset). `invalid-argument` is the host's own checks'.
 `temporary-resolver-failure`, `AddressError` `permanent-resolver-failure`, every other `other`; a name without an
 ASCII form is `invalid-argument`.
 
-**`wasi:http`'s `error-code`** (`http::HttpErrorRows`, `http/ErrorMapping.hpp`): each `core::http::HttpErrorCode`
-is the case of the same name, both ways, with its payload (`DNS-error`'s, `TLS-alert-received`'s, the field and
-body sizes). Beside them: a connector's refusal is `destination-IP-prohibited` (core::http reports it as
-`internal-error`; the connector's error names the denial, which the client reads back from that request's own
-failure, so no record is shared between requests or stores), a response body the connection dropped before its
-end resolves the response's future `connection-terminated`, and `header-error` (`HeaderErrorRows`: `immutable`,
-`invalid-syntax`, `forbidden`, `size-exceeded`) and `request-options-error` (`RequestOptionsErrorRows`) are the P13
-map's.
+**`wasi:http`'s `error-code`** (`http::HttpErrorRows`, `http/ErrorMapping.hpp`): each `core::http::HttpErrorCode` is
+the case of the same name, both ways, with its payload (`DNS-error`'s, `TLS-alert-received`'s, the field and body
+sizes). Among them, a connector's refusal is `destination-IP-prohibited`: core::http maps a dial that failed with
+`PermissionDenied` to that case by its code (kept as `HttpError::transport`), never by its words, so no record is
+shared between requests or stores. The policed connector fails so when the network policy denies every address of
+the destination, and an OS refusal (`EACCES`) of an address the policy admitted gets the same case. A name with
+several addresses reports one failure, ranked as core::net's own dial ranks its candidates: one that reached the
+network or the peer (refused, reset, unreachable, timed out) over a denial over one of this machine's own (no IPv6,
+no descriptors), and the last one within a tier; a dial whose budget runs out between candidates is
+`connection-timeout`, and an answer without an IP address `DNS-error`. Beside them: a response body the connection
+dropped before its end resolves the response's future `connection-terminated`, and `header-error`
+(`HeaderErrorRows`: `immutable`, `invalid-syntax`, `forbidden`, `size-exceeded`) and `request-options-error`
+(`RequestOptionsErrorRows`) are the P13 map's.
 
 How `isoline run` turns a guest's exit, a trap and a host failure into its exit status:
 [cli.md](cli.md#exit-status).

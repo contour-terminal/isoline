@@ -99,10 +99,13 @@ class CountingConnector final: public core::net::IConnector
                                                                      core::net::DialOptions options) override
     {
         dialled.push_back(host);
-        return _inner->connect(std::move(host), port, options);
+        if (auto const failure = failures.find(host); failure != failures.end())
+            co_return std::unexpected { failure->second };
+        co_return co_await _inner->connect(std::move(host), port, options);
     }
 
-    std::vector<std::string> dialled; ///< The hosts dialled.
+    std::vector<std::string> dialled;                    ///< The hosts dialled.
+    std::map<std::string, core::net::NetError> failures; ///< Hosts whose dial fails as given, undialled.
 
   private:
     core::net::IConnector* _inner;

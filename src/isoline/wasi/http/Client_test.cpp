@@ -5,6 +5,7 @@
 
 #include <core/async/SyncRun.hpp>
 #include <core/async/testing/ManualExecutor.hpp>
+#include <core/net/NetError.hpp>
 #include <core/net/Sockets.hpp>
 #include <core/platform/testing/InMemoryFileSystem.hpp>
 #include <core/testing/Environment.hpp>
@@ -182,6 +183,27 @@ TEST_CASE("Client.policyDeniedDestination")
     CHECK(ClientWorld::caseOf(world.send(world.get("far.test:80"))) == "destination-IP-prohibited");
     CHECK(world.names.lookups == std::vector<std::string> { "far.test" });
     CHECK(world.dialler.dialled.empty());
+}
+
+TEST_CASE("Client.refusalIsItsCodeNotItsWords")
+{
+    // #449: a dial refused by a rule is destination-IP-prohibited by its code, PermissionDenied, whatever
+    // words its context has (the policy's, the OS's, none) -- and the policy's words on another code are not
+    // one.
+    for (auto const* const words: { "the network policy denies every address of 127.0.0.1", "EACCES", "" })
+    {
+        INFO(words);
+        auto world = ClientWorld {};
+        world.dialler.failures.insert_or_assign(
+            "127.0.0.1", core::net::makeNetError(core::net::NetErrorCode::PermissionDenied, 0, words));
+        CHECK(ClientWorld::caseOf(world.send(world.get("127.0.0.1:80"))) == "destination-IP-prohibited");
+    }
+    auto world = ClientWorld {};
+    world.dialler.failures.insert_or_assign(
+        "127.0.0.1",
+        core::net::makeNetError(
+            core::net::NetErrorCode::SystemError, 0, "the network policy denies every address of 127.0.0.1"));
+    CHECK(ClientWorld::caseOf(world.send(world.get("127.0.0.1:80"))) == "internal-error");
 }
 
 TEST_CASE("Client.deniedLookupIsDnsError")
