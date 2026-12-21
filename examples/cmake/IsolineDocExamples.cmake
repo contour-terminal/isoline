@@ -6,8 +6,6 @@
 
 include_guard(GLOBAL)
 
-set(ISOLINE_DOC_EXAMPLE_RUNNER "${CMAKE_CURRENT_LIST_DIR}/RunDocExample.cmake")
-
 # Every example program, for scripts/site-gate.sh, which builds nothing else of the tree.
 if(NOT TARGET docs_examples)
     add_custom_target(docs_examples)
@@ -56,6 +54,12 @@ function(isoline_add_doc_example)
 
     set(target "docs_example_${arg_NAME}")
     set(test "docs-example-${arg_NAME}")
+    # Beside this file, found from the function: a variable set where the file is included would be empty in every
+    # directory the include guard kept it from being included again, and `cmake -P ""` passes, running nothing.
+    set(runner "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/RunDocExample.cmake")
+    if(NOT EXISTS "${runner}")
+        message(FATAL_ERROR "isoline_add_doc_example(${arg_NAME}): no runner at '${runner}'")
+    endif()
     add_executable(${target} ${arg_SOURCES})
     target_link_libraries(${target} PRIVATE ${arg_LIBRARIES})
     isoline_example_policy(${target})
@@ -89,7 +93,7 @@ function(isoline_add_doc_example)
                      # A cross build's emulator, which CTest would put before the program but not before this
                      # script's program.
                      "-DEMULATOR=$<JOIN:$<TARGET_PROPERTY:${target},CROSSCOMPILING_EMULATOR>,|>"
-                     -P "${ISOLINE_DOC_EXAMPLE_RUNNER}")
+                     -P "${runner}")
     set_tests_properties(${test} PROPERTIES LABELS "unit;example;docs-examples;${arg_LABELS}"
                                             TIMEOUT ${arg_TIMEOUT})
 endfunction()
