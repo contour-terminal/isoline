@@ -18,23 +18,25 @@
 #include <core/net/PlatformLoop.hpp>
 #include <core/platform/Clock.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <expected>
 #include <filesystem>
-#include <fstream>
+#include <format>
 #include <functional>
 #include <iostream>
 #include <memory>
 #include <ranges>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <utility>
 #include <vector>
 
+#include <isoline/meta/EnumRows.hpp>
 #include <isoline/wit/Resolve.hpp>
 #include <isoline/wit/WitError.hpp>
 #include <isoline/wit/WitLimits.hpp>
@@ -195,24 +197,165 @@ void appendUnseenIncludes(std::string& joined,
     return kept;
 }
 
-/// Writes @p files below @p output.
-[[nodiscard]] std::expected<void, std::string> writeAll(
-    std::filesystem::path const& output, std::vector<isoline::wit::generator::GeneratedFile> const& files)
+/// Why the generated files could not be written.
+enum class WriteFailure : uint8_t
 {
-    for (auto const& file: files)
+    OutputUnreachable, ///< No ancestor of the output directory could be opened.
+    DirectoryFailed,   ///< A directory below it could not be made or opened.
+    FileFailed,        ///< A file could not be created.
+    WriteFailed,       ///< A file's bytes could not be written.
+};
+
+/// One row of WriteFailureRows: a failure and what it is reported as.
+struct WriteFailureRow
+{
+    WriteFailure failure;  ///< The failure; equal to the row's index.
+    std::string_view what; ///< What could not be done.
+};
+
+/// Every WriteFailure, in enumerator order.
+constexpr auto WriteFailureRows = std::to_array<WriteFailureRow>({
+    { .failure = WriteFailure::OutputUnreachable, .what = "cannot open the output directory" },
+    { .failure = WriteFailure::DirectoryFailed, .what = "cannot make the directory" },
+    { .failure = WriteFailure::FileFailed, .what = "cannot create" },
+    { .failure = WriteFailure::WriteFailed, .what = "cannot write" },
+});
+static_assert(isoline::meta::firstMisplacedRow<WriteFailure::WriteFailed>(WriteFailureRows,
+                                                                          &WriteFailureRow::failure)
+                  == isoline::meta::NoMisplacedRow,
+              "WriteFailureRows must hold one row per WriteFailure, at the index of its enumerator");
+
+/// A failure to write the generated files: what, where, and the file system's reason.
+struct WriteError
+{
+    WriteFailure failure;    ///< What failed.
+    std::string path;        ///< The path it failed on.
+    core::fs::FsError cause; ///< Why.
+};
+
+/// @p error as one line: `path: what: cause`.
+[[nodiscard]] std::string describe(WriteError const& error)
+{
+    return std::format("{}: {}: {}",
+                       error.path,
+                       WriteFailureRows[static_cast<std::size_t>(error.failure)].what,
+                       error.cause.toString());
+}
+
+/// The rights a directory the tool writes below is opened with.
+constexpr auto DirectoryRights = core::fs::DescriptorFlags::Read | core::fs::DescriptorFlags::MutateDirectory;
+
+/// Opens the directory @p name beneath @p parent, making it first where it is missing.
+[[nodiscard]] core::async::Task<std::expected<std::unique_ptr<core::fs::IDescriptor>, WriteError>> openOrMake(
+    core::fs::IDescriptor* parent, std::string name, std::filesystem::path where)
+{
+    if (auto made = co_await parent->createDirectoryAt(name, core::fs::CreationAccess::Default);
+        !made && made.error().code != core::fs::FsErrorCode::Exist)
+        co_return std::unexpected { WriteError { .failure = WriteFailure::DirectoryFailed,
+                                                 .path = where.generic_string(),
+                                                 .cause = made.error() } };
+    auto opened = co_await parent->openAt(
+        core::fs::SymlinkPolicy::Follow, std::move(name), core::fs::OpenFlags::Directory, DirectoryRights);
+    if (!opened)
+        co_return std::unexpected { WriteError { .failure = WriteFailure::DirectoryFailed,
+                                                 .path = where.generic_string(),
+                                                 .cause = opened.error() } };
+    co_return std::move(*opened);
+}
+
+/// Opens @p output, making it and every missing ancestor: the deepest ancestor that exists is opened as a
+/// root, and the rest made beneath it.
+[[nodiscard]] core::async::Task<std::expected<std::unique_ptr<core::fs::IDescriptor>, WriteError>> openOutput(
+    core::fs::IDescriptorFileSystem* fileSystem, std::filesystem::path output)
+{
+    auto missing = std::vector<std::filesystem::path> {};
+    auto base = output.empty() ? std::filesystem::path { "." } : output;
+    while (true)
     {
-        auto const path = output / std::filesystem::path { file.path };
-        auto error = std::error_code {};
-        std::filesystem::create_directories(path.parent_path(), error);
-        if (error)
-            return std::unexpected { path.parent_path().generic_string() + ": " + error.message() };
-        auto stream = std::ofstream { path, std::ios::binary | std::ios::trunc };
-        stream << file.contents;
-        stream.close();
-        if (!stream)
-            return std::unexpected { path.generic_string() + ": cannot write" };
+        auto root = co_await fileSystem->openPreopen(base, DirectoryRights);
+        if (root)
+        {
+            auto directory = std::move(*root);
+            auto where = base;
+            for (auto const& name: missing | std::views::reverse)
+            {
+                where /= name;
+                auto child = co_await openOrMake(directory.get(), name.generic_string(), where);
+                if (!child)
+                    co_return std::unexpected { std::move(child.error()) };
+                directory = std::move(*child);
+            }
+            co_return directory;
+        }
+        auto const parent = base.parent_path();
+        if (root.error().code != core::fs::FsErrorCode::NoEntry || !base.has_filename())
+            co_return std::unexpected { WriteError { .failure = WriteFailure::OutputUnreachable,
+                                                     .path = output.generic_string(),
+                                                     .cause = root.error() } };
+        missing.push_back(base.filename());
+        base = parent.empty() ? std::filesystem::path { "." } : parent;
     }
-    return {};
+}
+
+/// Writes @p file below @p output, whose descriptor is @p root.
+[[nodiscard]] core::async::Task<std::expected<void, WriteError>> writeFile(
+    core::fs::IDescriptor* root,
+    std::filesystem::path output,
+    isoline::wit::generator::GeneratedFile const* file)
+{
+    auto const relative = std::filesystem::path { file->path };
+    auto where = std::move(output);
+    auto directory = std::unique_ptr<core::fs::IDescriptor> {};
+    auto* parent = root;
+    for (auto const& name: relative.parent_path())
+    {
+        where /= name;
+        auto child = co_await openOrMake(parent, name.generic_string(), where);
+        if (!child)
+            co_return std::unexpected { std::move(child.error()) };
+        directory = std::move(*child);
+        parent = directory.get();
+    }
+    where /= relative.filename();
+    auto opened = co_await parent->openAt(core::fs::SymlinkPolicy::NoFollow,
+                                          relative.filename().generic_string(),
+                                          core::fs::OpenFlags::Create | core::fs::OpenFlags::Truncate,
+                                          core::fs::DescriptorFlags::Write);
+    if (!opened)
+        co_return std::unexpected { WriteError {
+            .failure = WriteFailure::FileFailed, .path = where.generic_string(), .cause = opened.error() } };
+    auto const bytes = std::as_bytes(std::span { file->contents });
+    auto offset = std::size_t { 0 };
+    while (offset < bytes.size())
+    {
+        auto const rest = bytes.subspan(offset);
+        auto written = co_await (*opened)->write(std::vector<std::byte>(rest.begin(), rest.end()), offset);
+        if (!written || *written == 0)
+            co_return std::unexpected { WriteError {
+                .failure = WriteFailure::WriteFailed,
+                .path = where.generic_string(),
+                .cause = written ? core::fs::FsError { .code = core::fs::FsErrorCode::Io,
+                                                       .systemCode = 0,
+                                                       .context = "no byte written" }
+                                 : written.error() } };
+        offset += *written;
+    }
+    co_return std::expected<void, WriteError> {};
+}
+
+/// Writes @p files below @p output through @p fileSystem, making the directories they need.
+[[nodiscard]] core::async::Task<std::expected<void, WriteError>> writeAll(
+    core::fs::IDescriptorFileSystem* fileSystem,
+    std::filesystem::path output,
+    std::vector<isoline::wit::generator::GeneratedFile> const* files)
+{
+    auto root = co_await openOutput(fileSystem, output);
+    if (!root)
+        co_return std::unexpected { std::move(root.error()) };
+    for (auto const& file: *files)
+        if (auto written = co_await writeFile(root->get(), output, &file); !written)
+            co_return std::unexpected { std::move(written.error()) };
+    co_return std::expected<void, WriteError> {};
 }
 
 /// The key core::cli stores an option's value under: the command's name, a dot and the option's.
@@ -289,9 +432,11 @@ void appendUnseenIncludes(std::string& joined,
     }
     if (auto const& single = flags->str(optionKey("single-source")); !single.empty())
         *files = joinedSources(std::move(*files), single);
-    if (auto written = writeAll(std::filesystem::path { flags->str(optionKey("output")) }, *files); !written)
+    if (auto written = loop.blockOn(
+            writeAll(fileSystem->get(), std::filesystem::path { flags->str(optionKey("output")) }, &*files));
+        !written)
     {
-        std::cerr << "isoline-wit-generator: " << written.error() << '\n';
+        std::cerr << "isoline-wit-generator: " << describe(written.error()) << '\n';
         return exitWith(ToolExit::Failed);
     }
     return exitWith(ToolExit::Written);
