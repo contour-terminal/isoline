@@ -101,7 +101,7 @@ jobs:
         run: python3 -I scripts/nightly-run.py yield build.yml "$GITHUB_RUN_ID"
 
   # The run's lane, its job groups and the sharded jobs' matrices (scripts/ci-plan.py): every job of the full lane
-  # outside a group waits on `lane == 'full'`, every group's job on its group being in `groups`, and the four
+  # outside a group waits on `lane == 'full'`, every group's job on its group being in `groups`, and the five
   # sharded jobs and their build jobs take their rows from here. A merge group's lane and groups follow its pull requests' labels, which
   # the event does not carry: the script finds the pull requests in the group's history and reads their labels
   # through the API, and runs the full lane when it cannot. A draft pull request's run plans nothing, so every job
@@ -132,6 +132,8 @@ jobs:
       msvc_build_matrix: ${{ steps.plan.outputs.msvc_build_matrix }}
       macos_matrix: ${{ steps.plan.outputs.macos_matrix }}
       macos_build_matrix: ${{ steps.plan.outputs.macos_build_matrix }}
+      coverage_matrix: ${{ steps.plan.outputs.coverage_matrix }}
+      coverage_build_matrix: ${{ steps.plan.outputs.coverage_build_matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -859,32 +861,35 @@ jobs:
       - name: Test
         run: ctest --preset gcc-s390x -j "$(nproc)" --output-on-failure
 
-  # The suite under coverage, sharded: each shard builds the tree, runs its share of the ctest entries and hands
-  # on its profiles merged into one; the first shard hands on the instrumented binaries too. The report job builds
-  # nothing: it holds the shards' profiles, over those binaries, to the ratchet, as a local run does.
-  # The build runs no clang-tidy: linux-clang-tidy is the tidy gate, and here it doubled each shard's
-  # build (47 minutes where the untidied ASan shards of the same run took 20, 2026-12-02; 90 on a slow runner).
+  # The suite under coverage, built once per architecture and tested in shards (docs/ci.md, "Build once, test in
+  # shards"; scripts/ci-plan.py, BUILD_JOBS["coverage"] and MATRICES["coverage"]): the build job compiles the
+  # instrumented tree and uploads it, each shard downloads it, runs its share of the ctest entries and hands on its
+  # profiles merged into one, and the report job, the configuration's verdict, holds the shards' profiles over the
+  # tree's binaries to the ratchet, as a local run does.
+  # Each shard compiled the whole tree itself until 2026-12-21: on PR #448 a cold build took 128 minutes in every
+  # one of the eight shards, so x86-64's shard 4 ran out of its cap and arm64's shard 1's runner was killed while
+  # linking. Now one runner per architecture compiles, and a shard pays a download and its tests alone.
+  # The build runs no clang-tidy: linux-clang-tidy is the tidy gate, and here it doubled the build (47 minutes where
+  # the untidied ASan build of the same run took 20, 2026-12-02; 90 on a slow runner). No compile cache either: Pace
+  # 0.8.0 caches no coverage build.
   # The shares are by measured cost, not ctest -I's every N-th entry, which piled the guard-page fuzz and
   # differential entries onto one shard: scripts/ctest-shards.py splits the preset's selection longest first by
-  # scripts/coverage-test-times.txt (91 minutes of tests serially on 2026-12-02), about 23 minutes a shard.
-  # A shard must end well within the cap; when one nears it, regenerate the table, then add a shard.
+  # scripts/coverage-test-times.txt (91 minutes of tests serially on 2026-12-02), about 23 minutes a shard on
+  # x86-64; arm64's runners are slower (a shard ran past 73 minutes of tests in run 49559944301, 2026-12-15). A
+  # shard must end well within the cap; when one nears it, regenerate the table, then add a shard.
   # The ratchet is x86-64's (coverage-baseline.txt); the arm64 rows' report covers the files only arm64
   # builds (its CPU feature probes), which coverage-baseline-arm64.txt ratchets, and is uploaded for merging.
-  # The cap is three hours: on arm64 the build took 46 minutes in run 49559944301 (2026-12-15), and the cap of two
-  # hours cancelled a shard after 73 minutes of tests.
-  linux-clang-coverage-shard:
-    name: Linux Clang (coverage, shard ${{ matrix.shard }}/4)${{ matrix.platform.suffix }}
+  # The build's cap is three hours, against the 128 minutes of a cold build; a shard's two, for its tests alone.
+  linux-clang-coverage-build:
+    name: Linux Clang (coverage, build)${{ matrix.suffix }}
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'coverage')
-    runs-on: ${{ matrix.platform.runner }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     strategy:
       fail-fast: false
-      matrix:
-        platform:
-          - { runner: ubuntu-24.04, suffix: "", key: "" }
-          - { runner: ubuntu-24.04-arm, suffix: " arm64", key: "-arm64" }
-        shard: [1, 2, 3, 4]
+      # scripts/ci-plan.py's rows (MATRICES["coverage"], one per architecture of the shards'): x86-64 and arm64.
+      matrix: ${{ fromJSON(needs.plan.outputs.coverage_build_matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
@@ -895,37 +900,76 @@ jobs:
           version: ${{ env.LLVM_VERSION }}
           packages: clang-tidy-${{ env.LLVM_VERSION }} ninja-build
       - name: Configure
+        # Two links at a time: an arm64 runner was shut down twice (exit 143, #448, 2026-12-21) while ninja linked
+        # several coverage-instrumented test binaries at once, about 72 minutes in; compiles keep every core.
         run: >
           cmake --preset clang-coverage
           -DCMAKE_C_COMPILER="clang-$LLVM_VERSION"
           -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"
+          -DCMAKE_JOB_POOLS=link=2
+          -DCMAKE_JOB_POOL_LINK=link
           -DISOLINE_CLANG_TIDY=OFF
           -DISOLINE_CLANG_TIDY_EXE="/usr/bin/clang-tidy-$LLVM_VERSION"
           -DISOLINE_FETCH_DEPS=ON
       - name: Build
-        # wasi-testsuite-fetch fetches the pinned wasi-testsuite (scripts/tools.lock), whose groups register the
-        # wasi-suite entries: the generated WASI bindings are covered by the suite's guests, as the owner ruled
+        # wasi-testsuite-fetch fetches the pinned wasi-testsuite (scripts/tools.lock) into the tree
+        # (out/clang-coverage/wasi-testsuite), which carries it to the shards: its groups register the wasi-suite
+        # entries, and the generated WASI bindings are covered by the suite's guests, as the owner ruled
         # (2026-12-21). About a minute of tests under coverage.
         run: |
           cmake --build --preset clang-coverage
           cmake --build --preset clang-coverage --target wasi-testsuite-fetch
-      - name: Pick the shard's tests
-        # The list's path is absolute: with --preset, ctest reads a relative one against the build tree.
-        run: |
-          ctest --preset clang-coverage --show-only=json-v1 > out/clang-coverage/tests.json
-          python3 -I scripts/ctest-shards.py shard --tests out/clang-coverage/tests.json \
-            --times scripts/coverage-test-times.txt \
-            --shard ${{ matrix.shard }} --shards 4 > "$SHARD_TESTS"
-          test -s "$SHARD_TESTS"
-        env:
-          SHARD_TESTS: ${{ github.workspace }}/out/clang-coverage/shard-tests.txt
+      # The whole tree, as the other build jobs save theirs: besides the instrumented binaries, CTestTestfile.cmake
+      # and the generated files, the tests build targets through it (the C headers', the compile-fail and the
+      # consumer checks), which a tree without its objects would recompile, under coverage and uncached, and some
+      # read its objects. The report job reads the same tree for llvm-cov's binaries. An x86-64 tree of 20 GB, its
+      # objects 5.4 GB of it, packed to 4.0 GB (measured locally, 2026-12-21; ASan's packs to 2.7).
+      - name: Save the build tree
+        uses: ./.github/actions/build-tree
+        with:
+          step: save
+          name: build-tree-${{ matrix.build }}
+          path: out/clang-coverage
+
+  # The coverage shards: each downloads its architecture's tree and runs its share of the entries, compiling
+  # nothing. A failed build fails every shard, which finds no tree to download, rather than skipping it.
+  linux-clang-coverage-shard:
+    name: Linux Clang (coverage, shard ${{ matrix.shard }}/${{ matrix.shards }})${{ matrix.suffix }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' && contains(fromJSON(needs.plan.outputs.sharded), 'coverage') && contains(fromJSON(needs.plan.outputs.groups), 'coverage') }}
+    needs: [plan, linux-clang-coverage-build]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      # scripts/ci-plan.py's rows (MATRICES["coverage"]): four shards per architecture, in either lane.
+      matrix: ${{ fromJSON(needs.plan.outputs.coverage_matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Restore the build tree
+        uses: ./.github/actions/build-tree
+        with:
+          step: restore
+          name: build-tree-${{ matrix.build }}
+          path: out/clang-coverage
+      # The build's toolchain, whose paths the tree's tests name: the consumer and install tests compile with it,
+      # the C headers' targets build through Ninja; and llvm-profdata, which merges the profiles.
+      - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
+        uses: ./.github/actions/install-llvm
+        # Three bounded attempts of a normally 30- to 53-second install (the action's).
+        timeout-minutes: 8
+        with:
+          version: ${{ env.LLVM_VERSION }}
+          packages: clang-tidy-${{ env.LLVM_VERSION }} ninja-build
       - name: Test
-        # The test preset writes each process's profile to out/clang-coverage/profiles/.
-        run: >
-          ctest --preset clang-coverage --tests-from-file "$SHARD_TESTS"
-          --output-on-failure --no-tests=error
-        env:
-          SHARD_TESTS: ${{ github.workspace }}/out/clang-coverage/shard-tests.txt
+        # The test preset writes each process's profile to out/clang-coverage/profiles/. Every entry in either lane
+        # (lane: full): the ratchet holds the whole suite.
+        uses: ./.github/actions/ctest-shard
+        with:
+          preset: clang-coverage
+          times: coverage
+          lane: full
+          shard: ${{ matrix.shard }}
+          shards: ${{ matrix.shards }}
       - name: Merge the profiles
         # One indexed profile per shard, a few MB in place of the processes' GBs; the report merges them again.
         run: |
@@ -935,35 +979,44 @@ jobs:
       - name: Upload the profile
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-profile${{ matrix.platform.key }}-${{ matrix.shard }}
+          name: coverage-profile-${{ matrix.arch }}-${{ matrix.shard }}
           path: out/clang-coverage/shard-profiles/shard${{ matrix.shard }}.profdata
           retention-days: 1
-      - name: Pack the instrumented binaries
-        if: ${{ matrix.shard == 1 }}
-        # Absolute paths (-P): every job checks out to the same directory, so they are the report job's too.
-        run: tar -cPf coverage-binaries.tar $(cat out/clang-coverage/coverage-binaries.txt)
-      - name: Upload the instrumented binaries
-        if: ${{ matrix.shard == 1 }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: coverage-binaries${{ matrix.platform.key }}
-          path: coverage-binaries.tar
-          retention-days: 1
 
+  # The coverage verdict, one per architecture: the build and every shard passed, then the report over their
+  # profiles. It runs after a failed build or shard too, to fail with it rather than be skipped: a skipped report
+  # would read as no failure to the nightly report.
   linux-clang-coverage:
     name: Linux Clang (coverage)${{ matrix.platform.suffix }}
-    needs: [plan, linux-clang-coverage-shard]
-    if: contains(fromJSON(needs.plan.outputs.groups), 'coverage')
+    needs: [plan, linux-clang-coverage-build, linux-clang-coverage-shard]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(needs.plan.outputs.groups), 'coverage') }}
     runs-on: ${{ matrix.platform.runner }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         platform:
-          - { runner: ubuntu-24.04, suffix: "", key: "", profiles: "coverage-profile-[0-9]*", target: isoline_coverage_check }
-          - { runner: ubuntu-24.04-arm, suffix: " arm64", key: "-arm64", profiles: "coverage-profile-arm64-*", target: isoline_coverage_report }
+          - { runner: ubuntu-24.04, suffix: "", arch: x64, target: isoline_coverage_check }
+          - { runner: ubuntu-24.04-arm, suffix: " arm64", arch: arm64, target: isoline_coverage_report }
     steps:
+      - name: Check that the build and every shard passed
+        env:
+          BUILD: ${{ needs.linux-clang-coverage-build.result }}
+          SHARDS: ${{ needs.linux-clang-coverage-shard.result }}
+          # A plan whose every build tests itself has no shard job (scripts/ci-plan.py, ours()); coverage has none
+          # such today.
+          SHARDED: ${{ contains(fromJSON(needs.plan.outputs.sharded || '[]'), 'coverage') }}
+        run: >
+          test "$BUILD" = success &&
+          { test "$SHARDS" = success || { test "$SHARDED" = false && test "$SHARDS" = skipped; }; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The build's tree, for the coverage target and its instrumented binaries; nothing is built.
+      - name: Restore the build tree
+        uses: ./.github/actions/build-tree
+        with:
+          step: restore
+          name: build-tree-coverage-${{ matrix.platform.arch }}
+          path: out/clang-coverage
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
         uses: ./.github/actions/install-llvm
         # Three bounded attempts of a normally 30- to 53-second install (the action's).
@@ -971,27 +1024,12 @@ jobs:
         with:
           version: ${{ env.LLVM_VERSION }}
           packages: clang-tidy-${{ env.LLVM_VERSION }} ninja-build
-      - name: Configure
-        # Configured as the shards are, for the coverage target and the list of binaries; nothing is built.
-        run: >
-          cmake --preset clang-coverage
-          -DCMAKE_C_COMPILER="clang-$LLVM_VERSION"
-          -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"
-          -DISOLINE_CLANG_TIDY=OFF
-          -DISOLINE_CLANG_TIDY_EXE="/usr/bin/clang-tidy-$LLVM_VERSION"
-          -DISOLINE_FETCH_DEPS=ON
       - name: Download the shards' profiles
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: ${{ matrix.platform.profiles }}
+          pattern: coverage-profile-${{ matrix.platform.arch }}-*
           path: out/clang-coverage/profiles
           merge-multiple: true
-      - name: Download the instrumented binaries
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: coverage-binaries${{ matrix.platform.key }}
-      - name: Unpack the instrumented binaries
-        run: tar -xPf coverage-binaries.tar
       - name: Coverage report and ratchet
         # The binaries the build lists and the filter are cmake/IsolineCoverage.cmake's, which a local run reads too.
         # The arm64 row writes the report without the ratchet.
@@ -1000,7 +1038,7 @@ jobs:
         # The files of the arm64 report that x86-64's ratchet does not name (its CPU feature probes, fault
         # context and cache maintenance) held to coverage-baseline-arm64.txt: the report filtered to them, then
         # the same check.
-        if: matrix.platform.key == '-arm64'
+        if: matrix.platform.arch == 'arm64'
         run: |
           jq --rawfile x64 coverage-baseline.txt --arg root "$GITHUB_WORKSPACE/" '
             ($x64 | split("\n") | map(select(startswith("src/")) | split(" ")[0])) as $held
@@ -1011,7 +1049,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-report${{ matrix.platform.key }}
+          name: coverage-report${{ matrix.platform.arch == 'arm64' && '-arm64' || '' }}
           path: |
             out/clang-coverage/coverage-summary.txt
             out/clang-coverage/coverage-totals.json
@@ -1019,7 +1057,7 @@ jobs:
             out/clang-coverage/coverage-html
       - name: Upload the coverage totals
         # The coverage badge's input alone, so that the badges job need not download the whole report.
-        if: ${{ !cancelled() && matrix.platform.key == '' && needs.plan.outputs.publish == 'true' }}
+        if: ${{ !cancelled() && matrix.platform.arch == 'x64' && needs.plan.outputs.publish == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-totals
