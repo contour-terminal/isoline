@@ -139,6 +139,16 @@ Task<FsResult<std::size_t>> FailingDescriptor::append(std::vector<std::byte> byt
     return _inner->append(std::move(bytes));
 }
 
+Task<FsResult<std::size_t>> FailingDescriptor::writeSecret(core::SecretBytes bytes, std::uint64_t offset)
+{
+    return _inner->writeSecret(std::move(bytes), offset);
+}
+
+Task<FsResult<std::size_t>> FailingDescriptor::appendSecret(core::SecretBytes bytes)
+{
+    return _inner->appendSecret(std::move(bytes));
+}
+
 Task<FsResult<void>> FailingDescriptor::advise(std::uint64_t offset,
                                                std::uint64_t length,
                                                core::fs::Advice advice)

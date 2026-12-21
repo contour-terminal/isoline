@@ -67,6 +67,37 @@ function(core_cpp_dependency_present name outVar)
     set(${outVar} ${present} PARENT_SCOPE)
 endfunction()
 
+## @brief Compiles every library a fetched dependency defined in @p directory, and in the directories
+## below it, with core-cpp's sanitizer flags (CORE_CPP_SANITIZERS).
+##
+## A sanitized build instruments everything it links, not only core-cpp's own code: MSVC refuses to
+## link objects whose container annotations differ (LNK2038 `annotate_string`, `annotate_vector`,
+## between an /fsanitize=address test and a Catch2 or libunicode built without it, core-cpp#38), and
+## elsewhere an uninstrumented library is a blind spot in what the sanitizer checks. Only what core-cpp
+## fetched is touched: what the parent provides or find_package() finds was built by someone else.
+## CORE_CPP_SANITIZERS is refused outside a top-level build, so a parent's targets never get here.
+function(core_cpp_instrument_fetched directory)
+    if(NOT CORE_CPP_SANITIZER_FLAGS)
+        return()
+    endif()
+    get_property(targets DIRECTORY "${directory}" PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(target IN LISTS targets)
+        get_target_property(type ${target} TYPE)
+        if(NOT type MATCHES "^(STATIC|SHARED|MODULE|OBJECT)_LIBRARY$")
+            continue()
+        endif()
+        # As core_cpp_apply_toolchain() instruments core-cpp's own targets.
+        target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${CORE_CPP_SANITIZER_FLAGS}>)
+        if(NOT CORE_CPP_MSVC_DRIVER AND type MATCHES "^(SHARED|MODULE)_LIBRARY$")
+            target_link_options(${target} PRIVATE ${CORE_CPP_SANITIZER_FLAGS})
+        endif()
+    endforeach()
+    get_property(subdirectories DIRECTORY "${directory}" PROPERTY SUBDIRECTORIES)
+    foreach(subdirectory IN LISTS subdirectories)
+        core_cpp_instrument_fetched("${subdirectory}")
+    endforeach()
+endfunction()
+
 ## @brief Resolves dependency @p name, or stops the configure saying why it cannot.
 ##
 ## A function rather than inline code, so that what find_package() and CPM leave
@@ -121,6 +152,10 @@ function(core_cpp_resolve_dependency name)
         include("${CORE_CPP_SOURCE_DIR}/cmake/CPM.cmake")
     endif()
     CPMAddPackage(${CORE_CPP_DEPENDENCY_${name}_CPM})
+    # A DOWNLOAD_ONLY package (stb) adds no directory, and so builds nothing to instrument.
+    if(NOT "DOWNLOAD_ONLY" IN_LIST CORE_CPP_DEPENDENCY_${name}_CPM)
+        core_cpp_instrument_fetched("${${CPM_LAST_PACKAGE_NAME}_SOURCE_DIR}")
+    endif()
     if(wrap)
         cmake_language(CALL ${wrap} ${name})
     endif()
@@ -217,8 +252,9 @@ core_cpp_dependency(OpenSSL
 # asked to be shared. A libunicode found rather than fetched is whatever that installation is.
 #
 # A first configure with CORE_CPP_WITH_TUI_CORE on and no installed libunicode fetches it from GitHub,
-# and libunicode's own configure then downloads UCD.zip from www.unicode.org -- the one fetch this
-# build makes outside GitHub (docs/getting-started/building.md).
+# and libunicode's own configure then downloads UCD.zip and idna/IdnaMappingTable.txt from
+# www.unicode.org -- the only host this build fetches from outside GitHub
+# (docs/getting-started/building.md).
 #
 # Under WASI, LIBUNICODE_SIMD_IMPLEMENTATION none: libunicode's default for a processor it does not know is
 # std::experimental::simd, which wasi-sdk's libc++ does not have. A WASI build takes the tables a native
@@ -265,29 +301,50 @@ function(core_cpp_libunicode_without_simd name)
         target_compile_options(${real} PRIVATE -Wno-unused-template)
     endif()
 endfunction()
+# core::text needs libunicode's UTS #46 (libunicode/idna.h), which no release has yet: the row pins the
+# commit of libunicode's feat/uts46-idna branch that adds it, which is to be released as 0.10.0 (an ABI
+# break: codepoint_properties grew). Before core-cpp merges this, 0.10.0 must be released, and the row's
+# GIT_TAG must name its tag.
+#
+# The version find_package() asks for is what the modules being built need: 0.10.0 for core::text,
+# 0.9.3 for the headless TUI alone, so a TUI-only consumer keeps the libunicode it has (the vcpkg
+# overlay port's, say) and a core-cpp package installed without core::text re-finds no newer one.
+set(_coreCppLibunicodeMinimum 0.9.3)
+if(CORE_CPP_WITH_TEXT)
+    set(_coreCppLibunicodeMinimum 0.10.0)
+endif()
 core_cpp_dependency(libunicode
-    WHEN CORE_CPP_WITH_TUI_CORE
+    WHEN CORE_CPP_NEEDS_LIBUNICODE
     TARGETS unicode::unicode
-    FIND_PACKAGE libunicode 0.9.3
-    CPM NAME libunicode VERSION 0.9.3 GITHUB_REPOSITORY contour-terminal/libunicode GIT_TAG v0.9.3
+    FIND_PACKAGE libunicode ${_coreCppLibunicodeMinimum}
+    CPM NAME libunicode VERSION 0.10.0 GITHUB_REPOSITORY contour-terminal/libunicode
+        GIT_TAG 21dace7636097dd04c86b3155f10d30f1b2c69e3
         EXCLUDE_FROM_ALL YES SYSTEM YES
         OPTIONS "LIBUNICODE_TESTING OFF" "LIBUNICODE_BENCHMARK OFF" "LIBUNICODE_TOOLS OFF"
                 "LIBUNICODE_EXAMPLES OFF" "PEDANTIC_COMPILER OFF" "PEDANTIC_COMPILER_WERROR OFF"
                 "BUILD_SHARED_LIBS OFF" ${_coreCppLibunicodePlatformOptions}
     WRAP core_cpp_libunicode_without_simd)
 
-## @brief WRAP of the stb row: the INTERFACE target over the DOWNLOAD_ONLY source tree.
+## @brief WRAP of the stb row: the INTERFACE target over the headers find_package() or CPM provided.
 ##
 ## stb is a set of single-header libraries with no build system, so there is nothing to add as a
-## subdirectory and nothing to find: the row fetches the sources and this turns them into a target.
-## SYSTEM, because stb_image.h and stb_image_resize2.h do not compile clean under core-cpp's
-## pedantic set and are not core-cpp's to fix.
+## subdirectory: an installed stb is a directory of headers a find module names in Stb_INCLUDE_DIR,
+## and a fetched one is the DOWNLOAD_ONLY source tree. This turns either into a target. SYSTEM,
+## because stb_image.h and stb_image_resize2.h do not compile clean under core-cpp's pedantic set and
+## are not core-cpp's to fix.
 function(core_cpp_stb_target name)
-    if(TARGET stb_image OR NOT ${name}_SOURCE_DIR)
+    if(TARGET stb_image)
+        return()
+    endif()
+    if(${name}_SOURCE_DIR)
+        set(includeDir "${${name}_SOURCE_DIR}")
+    elseif(Stb_INCLUDE_DIR)
+        set(includeDir "${Stb_INCLUDE_DIR}")
+    else()
         return()
     endif()
     add_library(stb_image INTERFACE)
-    target_include_directories(stb_image SYSTEM INTERFACE "${${name}_SOURCE_DIR}")
+    target_include_directories(stb_image SYSTEM INTERFACE "${includeDir}")
 endfunction()
 
 # stb, for core::tui's image loading and scaling (stb_image.h, stb_image_resize2.h). Pinned to a
@@ -295,15 +352,21 @@ endfunction()
 # can reproduce. The pin is the commit endo's own CPM cache holds, so this is the code endo's tui
 # was written against. Never fetched under Emscripten, where CORE_CPP_WITH_IMAGES is off.
 #
-# Fetch-only, with no FIND_PACKAGE: stb ships no build system, no config package and no version, so
-# there is nothing for find_package() to find and nothing a system copy could be checked against.
-# A parent project that already has stb satisfies the row the way any row is satisfied from
-# outside: by defining the `stb_image` target before core-cpp is added, which resolution step 1
-# finds. NO_FETCH is therefore not set -- without a fetch and without a parent's target there is no
-# stb at all, and CORE_CPP_WITH_IMAGES is the switch that says whether it is needed.
+# stb ships no build system, no config package and no version, so there is nothing a system copy
+# could be checked against. What an installation has is headers, and `find_package(Stb)` finds them
+# through a find module named Stb -- vcpkg's stb port ships it (Stb_FOUND, Stb_INCLUDE_DIR), and a
+# packager without one puts their own on CMAKE_MODULE_PATH. Without that row a build with
+# CORE_CPP_FETCH_DEPS=OFF could not have CORE_CPP_WITH_IMAGES at all, which is how vcpkg and a
+# distribution build (core-cpp#55; tests/cmake/check-system-stb.cmake). With no Stb module the
+# lookup finds nothing, quietly, and the row is fetched as before. A parent project that already has
+# stb defines the `stb_image` target before core-cpp is added, which resolution step 1 finds.
+# NO_FETCH is not set -- without a fetch, an installation or a parent's target there is no stb at
+# all, and CORE_CPP_WITH_IMAGES is the switch that says whether it is needed. stb_image is linked
+# $<BUILD_INTERFACE:...> (src/core/tui/CMakeLists.txt), so an installed package re-finds no stb.
 core_cpp_dependency(stb
     WHEN CORE_CPP_WITH_IMAGES
     TARGETS stb_image
+    FIND_PACKAGE Stb
     CPM NAME stb GITHUB_REPOSITORY nothings/stb
         GIT_TAG f1c79c02822848a9bed4315b12c8c8f3761e1296 DOWNLOAD_ONLY YES
     WRAP core_cpp_stb_target)
