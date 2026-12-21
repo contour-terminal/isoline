@@ -256,20 +256,21 @@ void CompletionQueue::detach() noexcept
 
 void CompletionQueue::close() noexcept
 {
-    auto const charged = [&]() noexcept -> std::optional<uint64_t> {
+    // A block, not a lambda: GCC 16.2 evaluates a contract assertion in a lambda against the closure instead
+    // of the `this` it captured, so the check below read a stack word beside it and failed at random.
+    auto charged = uint64_t { 0 };
+    {
         auto const lock = std::lock_guard { _mutex };
         if (_state == QueueState::Closed)
-            return std::nullopt;
+            return;
         ISOLINE_PRECONDITION(_attached == nullptr);
         _state = QueueState::Closed;
         _freeHead = NoSlot;
         _head = nullptr;
         _tail = nullptr;
-        return uint64_t { std::exchange(_outstanding, 0U) } * HostCallBytes;
-    }();
-    if (!charged)
-        return;
-    _budget->release(*charged);
+        charged = uint64_t { std::exchange(_outstanding, 0U) } * HostCallBytes;
+    }
+    _budget->release(charged);
     // In place, outside the lock, and without allocating: once Closed, no post or release reads a record
     // (each checks the state first, under the lock), and only this thread touches the deque's structure. The
     // works end here, and a work's end that posts or releases finds the queue closed.

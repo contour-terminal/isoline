@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -492,6 +493,24 @@ TEST_CASE("Completions.closedQueueIgnoresWakes")
     queue->wake();
     // Closing it again, as the store's end does, changes nothing either.
     queue->close();
+    CHECK(queue->outstanding() == 0);
+}
+
+TEST_CASE("Completions.closeChecksTheQueueNotTheStack")
+{
+    // GCC 16.2 evaluates a contract assertion in a lambda against the closure rather than the `this` it
+    // captured: close()'s check that nothing is attached once read a stack word beside its closure, and
+    // aborted every `isoline run` of a component. Non-zero bytes where that word lies make the misread fail
+    // on an enforcing build every time; the queue's own state, nothing attached, must be what is checked.
+    auto const queue = CompletionQueue::create(std::make_shared<LiveBytesBudget>(HostCallBytes));
+    auto waiter = CountingWaiter {};
+    auto record = WaitRecord { .waiter = &waiter };
+    std::ignore = queue->attach(record);
+    auto junk = std::array<uint8_t volatile, 512> {};
+    for (auto& byte: junk)
+        byte = 0xA5;
+    queue->close();
+    CHECK(junk[0] == 0xA5);
     CHECK(queue->outstanding() == 0);
 }
 
