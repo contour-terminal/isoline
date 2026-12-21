@@ -71,6 +71,20 @@ if(ISOLINE_TESTING)
                          --module "richards=${CMAKE_CURRENT_SOURCE_DIR}/guests/js-richards.wasm")
         set_tests_properties(isoline_cache_benchmark_smoke PROPERTIES LABELS perf TIMEOUT 300)
     endif()
+    # The per-request cost of `isoline serve` (docs/performance.md, "isoline serve: a store per request"): a
+    # store made and destroyed as serve's makeStore() does, on the wasi-testsuite's http-service.wasm. Built
+    # with the tests, as isoline_cache_benchmark is, so that it compiles everywhere; its entry is a smoke run
+    # that asserts no time, skipped (77) until wasi-testsuite-fetch ran. The numbers are taken by hand on a
+    # quiet machine.
+    add_executable(isoline-benchmark-serve-instantiation ServeInstantiationBenchmark.cpp)
+    target_link_libraries(isoline-benchmark-serve-instantiation PRIVATE isoline_benchmarks isoline::cli
+                                                                        core::platform)
+    isoline_apply_target_policy(isoline-benchmark-serve-instantiation)
+    add_test(NAME isoline-benchmark-serve-instantiation-runs
+             COMMAND isoline-benchmark-serve-instantiation --iterations 3 --engine interpreter
+                     --component "${ISOLINE_WASI_TESTSUITE_DIR}/prebuilt/http-service.wasm")
+    set_tests_properties(isoline-benchmark-serve-instantiation-runs PROPERTIES LABELS benchmark TIMEOUT 300
+                                                                                  SKIP_RETURN_CODE 77)
     # Isoline's column of the threads benchmarks (benchmark.py threads): the threads lanes' harness on real
     # threads, behind wasmtime-threads-runner's protocol. Built with the tests, whose harness it is.
     add_executable(isoline-threads-runner IsolineThreadsRunner.cpp)

@@ -1286,3 +1286,28 @@ ISOLINE_COLLECTION_LATENCY_LIVE_MIB=512 ISOLINE_COLLECTION_LATENCY_INTERRUPTS=10
 | fast interpreter | 511 MiB | 260.6 ms | 1,000 (311) | 95.4 µs | **4.10 ms** | 4.94 ms |
 
 Both are under half the 10 ms bar, while a full collection of the heap takes about 250 ms.
+
+## `isoline serve`: a store per request
+
+`isoline serve` gives every request a fresh store (P14b D9), and P8's cache removes compilation only: there is no
+pooling and no copy-on-write, so each request still opens its WASI context (its preopens reopened), maps the store's
+memories, copies the data segments and runs the start functions, and destroys it all after the response.
+`benchmarks/ServeInstantiationBenchmark.cpp` (`isoline-benchmark-serve-instantiation`, built with the tests; CTest
+`isoline-benchmark-serve-instantiation-runs`, label `benchmark`, a smoke run that asserts no time and skips until
+`wasi-testsuite-fetch` ran) does exactly what serve's `makeStore()` does, under serve's limits (`applyServeLimits()`),
+on the wasi-testsuite's `http-service.wasm`, loaded once. It prints each phase's median microseconds per store over
+five timed runs of 1,000 stores after a warm-up run:
+
+```sh
+out/<preset>/benchmarks/isoline-benchmark-serve-instantiation \
+    --component out/<preset>/wasi-testsuite/prebuilt/http-service.wasm [--engine compiled|interpreter] [--dir <dir>]
+```
+
+| engine | context | instantiate | destroy | request |
+|---|---:|---:|---:|---:|
+| compiled | pending measurement | | | |
+| interpreter | pending measurement | | | |
+
+`context` is `WasiContext::create()`; `instantiate` is the `ComponentStore` and `instantiate()`; `destroy` is the
+instance's and the store's destruction; `request` is the three together, what serve pays per request before and after
+its handler. The numbers are taken in a Release build on a quiet machine.
