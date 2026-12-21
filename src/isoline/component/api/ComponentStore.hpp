@@ -58,7 +58,8 @@ class HostResourceType
     HostResourceType(std::string name, std::shared_ptr<IHostResourceDestructor> destructor);
 
     /// A fresh object-backed resource type (P14a D6): each resource is a host object a store holds
-    /// (ComponentStore::newObject()), destroyed when its last own drops. Every copy shares its one object table.
+    /// (ComponentStore::newObject()), destroyed when its last own drops. Every copy shares its one object
+    /// table.
     /// @param name Its name, for messages.
     /// @return The type.
     /// @throws std::bad_alloc When the identity or the table cannot be stored.
@@ -601,7 +602,8 @@ class ComponentStore
                    isoline::api::IPollObserver* observer = nullptr);
 
     /// An empty, live store holding @p embedderState, as the constructor above.
-    /// @param embedderState What the embedder keeps per store (embedderState()); destroyed last, with the store.
+    /// @param embedderState What the embedder keeps per store (embedderState()); destroyed last, with the
+    /// store.
     ComponentStore(isoline::api::Engine const& engine,
                    isoline::api::IMemoryAllocator& allocator,
                    ComponentConfig const& config,
@@ -666,31 +668,34 @@ class ComponentStore
         return _state == nullptr ? nullptr : _state->embedderState.get();
     }
 
-    /// Keeps @p object as a resource of the object-backed @p type (P14a D6) and gives the host an own of it, which
-    /// it hands to the guest (a host function's result) or drops; the object is destroyed when its last own drops.
+    /// Keeps @p object as a resource of the object-backed @p type (P14a D6) and gives the host an own of it,
+    /// which it hands to the guest (a host function's result) or drops; the object is destroyed when its last
+    /// own drops.
     /// @param type An object-backed type (checked: HostResourceType::objectBacked()), one the store's
     ///             instantiations imported.
     /// @param object The object (checked: not null).
     /// @return The own; or WrongResource when no instantiation imported @p type, ResourceExhausted past
     ///         ComponentLimits::maxHostOwns: the object is destroyed.
     /// @throws std::bad_alloc When the object or the own cannot be stored: the object is destroyed.
-    [[nodiscard]] std::expected<ResourceValue, canonical::Trap> newObject(HostResourceType const& type,
-                                                                          std::unique_ptr<IHostObject> object);
+    [[nodiscard]] std::expected<ResourceValue, canonical::Trap> newObject(
+        HostResourceType const& type, std::unique_ptr<IHostObject> object);
 
-    /// The object a resource of the object-backed @p type stands for in this store: what a borrow, or an own the
-    /// host holds, names by its representation.
+    /// The object a resource of the object-backed @p type stands for in this store: what a borrow, or an own
+    /// the host holds, names by its representation.
     /// @return It; or null when @p type is not object-backed, the representation names no live object of this
     ///         store (another store's, a dropped one's), or the store is gone.
     [[nodiscard]] IHostObject* object(HostResourceType const& type, uint32_t rep) noexcept;
 
-    /// Takes the object of an own the host holds out of the store (P14a D6): an own parameter moved to the host
-    /// (`consume-body(this)`). The store holds the own no more and destroys nothing; the host owns the object.
+    /// Takes the object of an own the host holds out of the store (P14a D6): an own parameter moved to the
+    /// host
+    /// (`consume-body(this)`). The store holds the own no more and destroys nothing; the host owns the
+    /// object.
     /// @param type An object-backed type (checked).
     /// @param rep The own's representation.
     /// @return The object; or StoreDeleted, or WrongResource when the store has no such type, or
     ///         UnknownHandle when the host holds no own of it: nothing changed.
-    [[nodiscard]] std::expected<std::unique_ptr<IHostObject>, canonical::Trap> release(HostResourceType const& type,
-                                                                                     uint32_t rep);
+    [[nodiscard]] std::expected<std::unique_ptr<IHostObject>, canonical::Trap> release(
+        HostResourceType const& type, uint32_t rep);
 
     /// How many owns of @p own's resource (its type and rep) the host holds: what a drop or a call may
     /// still take.

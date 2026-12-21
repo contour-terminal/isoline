@@ -1087,7 +1087,7 @@ std::expected<void, ComponentCallError> ComponentStore::drop(ResourceValue value
 }
 
 std::expected<ResourceValue, canonical::Trap> ComponentStore::newObject(HostResourceType const& type,
-                                                                         std::unique_ptr<IHostObject> object)
+                                                                        std::unique_ptr<IHostObject> object)
 {
     Require(type.objects() != nullptr && object != nullptr);
     if (_state == nullptr)
@@ -1119,8 +1119,8 @@ IHostObject* ComponentStore::object(HostResourceType const& type, uint32_t rep) 
     return type.objects()->find(*_state, rep);
 }
 
-std::expected<std::unique_ptr<IHostObject>, canonical::Trap> ComponentStore::release(HostResourceType const& type,
-                                                                                    uint32_t rep)
+std::expected<std::unique_ptr<IHostObject>, canonical::Trap> ComponentStore::release(
+    HostResourceType const& type, uint32_t rep)
 {
     Require(type.objects() != nullptr);
     if (_state == nullptr)
