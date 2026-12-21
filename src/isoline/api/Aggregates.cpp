@@ -59,7 +59,9 @@ namespace
     {
         if (engines::runsObjects(*engines::rowOf(engine)))
             return std::nullopt;
+        // uncovered-begin(no-engine-without-gc)
         return DefineError { InvalidType { .reason = InvalidTypeReason::ObjectsUnrooted } };
+        // uncovered-end(no-engine-without-gc)
     }
 } // namespace
 
@@ -67,7 +69,7 @@ std::expected<StructTypeHandle, DefineError> Store::defineStructType(StructType 
 {
     completePausedCollection();
     if (auto const refused = objectTypeRefusal(_identity.engine))
-        return std::unexpected { *refused };
+        return std::unexpected { *refused }; // uncovered(no-engine-without-gc)
     if (std::ranges::any_of(type.fields, namesConcreteHeap))
         return std::unexpected { DefineError {
             InvalidType { .reason = InvalidTypeReason::ConcreteTypeIndex } } };
@@ -81,7 +83,7 @@ std::expected<ArrayTypeHandle, DefineError> Store::defineArrayType(ArrayType con
 {
     completePausedCollection();
     if (auto const refused = objectTypeRefusal(_identity.engine))
-        return std::unexpected { *refused };
+        return std::unexpected { *refused }; // uncovered(no-engine-without-gc)
     if (namesConcreteHeap(type.element))
         return std::unexpected { DefineError {
             InvalidType { .reason = InvalidTypeReason::ConcreteTypeIndex } } };

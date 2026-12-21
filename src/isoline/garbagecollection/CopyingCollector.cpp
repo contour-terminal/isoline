@@ -46,6 +46,34 @@ namespace
         return byte <= first ? 0 : (byte - first + width - 1) / width;
     }
 
+    /// The bytes copyObjectBytes() copies inline, without a call to memcpy: a granule's.
+    inline constexpr uint64_t InlineCopyBytes = CollectionGranuleBytes;
+
+    /// Copies @p bytes, a multiple of ObjectAlignment, from @p from to @p to. A copy of at most a granule,
+    /// as an object's header or a small struct's fields are, is two overlapping fixed-size copies that
+    /// compile to a few loads and stores; a larger one calls memcpy.
+    void copyObjectBytes(std::byte* to, std::byte const* from, uint64_t bytes) noexcept
+    {
+        static_assert(ObjectAlignment == 8 && InlineCopyBytes == 64);
+        auto const copyEnds = [&]<std::size_t Half>() {
+            std::memcpy(to, from, Half);
+            std::memcpy(to + bytes - Half, from + bytes - Half, Half);
+        };
+        // The smallest first: a header's 8 bytes, a small struct's fields; a struct without fields has none.
+        if (bytes == 8)
+            std::memcpy(to, from, 8);
+        else if (bytes == 16)
+            std::memcpy(to, from, 16);
+        else if (bytes == 0)
+            return;
+        else if (bytes <= 32)
+            copyEnds.template operator()<16>();
+        else if (bytes <= InlineCopyBytes)
+            copyEnds.template operator()<32>();
+        else
+            std::memcpy(to, from, static_cast<std::size_t>(bytes));
+    }
+
     /// Fills @p region with FromSpacePoison, so that a stale offset into it reads a pattern no object holds.
     void poison(std::span<std::byte> region) noexcept
     {
@@ -70,7 +98,7 @@ class CopyingCollector::Tracer final: public IRootTracer
         auto* const from = heap.at(offset);
         if (auto const forwarded = loadWord(from + ObjectForwardingOffset); forwarded != 0)
             return forwarded;
-        auto const& layout = _context->layouts.get().layoutOf(loadWord(from + ObjectTypeIdOffset));
+        auto const& layout = layoutOf(loadWord(from + ObjectTypeIdOffset));
         // To-space is as large as from-space's region, and each object is copied once: it always has room.
         auto const to = heap.tryBump(objectBytes(layout, from));
         ISOLINE_INVARIANT(to.has_value());
@@ -79,10 +107,24 @@ class CopyingCollector::Tracer final: public IRootTracer
         // word names its original, and no one reads the copy but the scan: the mutator runs only once the
         // collection completed (D7).
         auto* const copy = heap.at(*to);
-        std::memcpy(copy, from, static_cast<std::size_t>(layout.headerBytes));
+        copyObjectBytes(copy, from, layout.headerBytes);
         storeWord(copy + ObjectForwardingOffset, offset);
         storeWord(from + ObjectForwardingOffset, *to);
         return *to;
+    }
+
+    /// The layout of the objects of @p typeId, through a one-entry cache: the objects a collection copies
+    /// one after another are mostly of one type, and the scan reads the layout its forward() just read.
+    /// @param typeId The type's TypeId, from an object's header.
+    /// @return Its layout, which lives as long as the store.
+    [[nodiscard]] ObjectLayout const& layoutOf(uint32_t typeId) noexcept
+    {
+        if (_cachedLayout == nullptr || typeId != _cachedTypeId)
+        {
+            _cachedLayout = &_context->layouts.get().layoutOf(typeId);
+            _cachedTypeId = typeId;
+        }
+        return *_cachedLayout;
     }
 
     void reachException(uint32_t address) override
@@ -94,6 +136,8 @@ class CopyingCollector::Tracer final: public IRootTracer
   private:
     CopyingCollector* _collector;
     CollectionContext* _context;
+    ObjectLayout const* _cachedLayout = nullptr; ///< The layout layoutOf() last looked up; none yet.
+    uint32_t _cachedTypeId = 0;                  ///< The TypeId it is the layout of.
 };
 
 CollectorTraits CopyingCollector::traits() const noexcept
@@ -236,13 +280,37 @@ RootWalk CopyingCollector::scanObject(CollectionContext& context, Tracer& tracer
     auto& heap = context.heap.get();
     auto* const copy = heap.at(_scan.object);
     // The header was copied when the object was forwarded, and the forwarding word names the original.
-    auto const& layout = context.layouts.get().layoutOf(loadWord(copy + ObjectTypeIdOffset));
+    auto const& layout = tracer.layoutOf(loadWord(copy + ObjectTypeIdOffset));
     auto const bytes = objectBytes(layout, copy);
+    if (layout.elementBytes != 0 || bytes > CollectionGranuleBytes || _scan.granule != 0)
+        return scanGranules(context, tracer, pacer, layout, bytes);
+    // A struct of one granule, as most are: scanGranules()' work for it, without its bookkeeping. Its one
+    // unit is counted, or a stopping poll leaves it untouched, as scanGranules() would.
+    if (!pacer.advance(1))
+        return RootWalk::Stop;
+    auto const header = uint64_t { layout.headerBytes };
+    copyObjectBytes(copy + header, heap.at(loadWord(copy + ObjectForwardingOffset)) + header, bytes - header);
+    for (auto const field: layout.referenceFieldOffsets)
+        traceCellWith(heap, tracer, RootEncoding::ReferenceWord, copy + field);
+    // The copy complete, its forwarding word is a to-space object's: 0.
+    storeWord(copy + ObjectForwardingOffset, 0);
+    _scan = ScanCursor { .object = _scan.object + static_cast<HeapOffset>(bytes), .granule = 0 };
+    return RootWalk::Continue;
+}
+
+RootWalk CopyingCollector::scanGranules(CollectionContext& context,
+                                        Tracer& tracer,
+                                        CollectionPacer& pacer,
+                                        ObjectLayout const& layout,
+                                        uint64_t bytes)
+{
+    auto& heap = context.heap.get();
+    auto* const copy = heap.at(_scan.object);
     auto const header = uint64_t { layout.headerBytes };
     auto const* const original = heap.at(loadWord(copy + ObjectForwardingOffset));
     auto const granules = (bytes + CollectionGranuleBytes - 1) / CollectionGranuleBytes;
     auto const traceField = [&](uint64_t offset) {
-        traceCell(heap, tracer, RootEncoding::ReferenceWord, copy + offset);
+        traceCellWith(heap, tracer, RootEncoding::ReferenceWord, copy + offset);
     };
     while (_scan.granule < granules)
     {
@@ -254,10 +322,10 @@ RootWalk CopyingCollector::scanObject(CollectionContext& context, Tracer& tracer
         _scan.granule += pacer.units() - before;
         auto const end = _scan.granule * CollectionGranuleBytes;
         // Each granule is copied just before it is traced, as it is in from-space then.
-        auto const first = std::max(begin, header);
-        auto const last = std::min(end, bytes);
-        if (first < last)
-            std::memcpy(copy + first, original + first, static_cast<std::size_t>(last - first));
+        auto const copiedFrom = std::max(begin, header);
+        auto const copiedTo = std::min(end, bytes);
+        if (copiedFrom < copiedTo)
+            copyObjectBytes(copy + copiedFrom, original + copiedFrom, copiedTo - copiedFrom);
         if (layout.elementBytes == 0)
         {
             auto const& fields = layout.referenceFieldOffsets;

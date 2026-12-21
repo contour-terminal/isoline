@@ -41,6 +41,7 @@ ExecutionState exitFramePointer 216 8
 ExecutionState exitReturnAddress 224 8
 ExecutionState resume 232 32
 ExecutionState typedHostFrame 264 40
+ExecutionState gcHeap 304 8
 InstanceContext memory0 0 8
 InstanceContext memories 8 8
 InstanceContext tables 16 8
@@ -61,5 +62,16 @@ FunctionDispatch address 20 4
 FunctionDispatch tailCode 24 8
 RefSlot word 0 8
 RefSlot row 8 8
+GcHeapView base 0 8
+GcHeapView activeHalfStart 8 4
+GcHeapView padding 12 4
+GcHeapView bound 16 8
+GcHeapView bump 24 8
+GcHeapView limit 32 8
+GcHeapView displays 40 8
+GcHeapView zero 48 8
+DisplayEntry ancestors 0 8
+DisplayEntry depth 8 4
+DisplayEntry padding 12 4
 ContextSlot x64 -8 8
 ContextSlot arm64 16 8

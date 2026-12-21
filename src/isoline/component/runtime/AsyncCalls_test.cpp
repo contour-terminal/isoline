@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Async lift and lower, task.return and the two loops of P12 D10 (Task 4c): each component is written in the
 // text format, loaded with the async features, and called on every engine.
+#include <core/Utils.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
@@ -10,8 +12,10 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <list>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -961,6 +965,24 @@ constexpr auto StackfulReturnsSeven = std::string_view { R"((component
   (func (export "f") async (result u32) (canon lift (core func $i "f") async)))
 )" };
 
+/// A component exporting `f: async func() -> u32`, lifted stackful: it waits forever on an empty waitable set
+/// of its own, holding its stack. Its import `set-new` is callbackComponent()'s, unused.
+constexpr auto StackfulWaitsForever = std::string_view { R"((component
+  (import "set-new" (func (result u32)))
+  (core module $libc (memory (export "mem") 1))
+  (core instance $libc (instantiate $libc))
+  (alias core export $libc "mem" (core memory $mem))
+  (core func $set-new (canon waitable-set.new))
+  (core func $wait (canon waitable-set.wait (memory $mem)))
+  (core module $m
+    (import "" "set-new" (func $set-new (result i32)))
+    (import "" "wait" (func $wait (param i32 i32) (result i32)))
+    (func (export "f") (drop (call $wait (call $set-new) (i32.const 0)))))
+  (core instance $i (instantiate $m (with "" (instance (export "set-new" (func $set-new))
+                                                       (export "wait" (func $wait))))))
+  (func (export "f") async (result u32) (canon lift (core func $i "f") async)))
+)" };
+
 /// A callback's body that calls `task.return` with the event it was called with, packed as `code << 8 | p1
 /// << 4 | p2`, and EXITs.
 constexpr auto ReturnTheEvent =
@@ -1276,9 +1298,9 @@ TEST_CASE("AsyncCalls.hostImportOfAnInlineCallOnAFiberTrapsBlockSync")
 TEST_CASE("AsyncCalls.entryWaitsForBackpressure")
 {
     // definitions.py's enter_implicit_thread (425-449): an async-typed callee waits for its instance's
-    // backpressure to clear, stackful (awaitEntry()) or parked with a callback (Stop::Entering), counted as
-    // waiting meanwhile. A cancellation that came while it waited is delivered as it enters: the task is
-    // cancelled and its core function never runs.
+    // backpressure to clear, staged with no fiber (#246) or parked with a callback (Stop::Entering), counted
+    // as waiting meanwhile. A cancellation requested while it waits resolves it when requested, on the
+    // canceller's stack: the task is cancelled, leaves the entry queue, and its core function never runs.
     isoline::fiber::testing::requireFiberBackends();
     auto const engine = GENERATE(from_range(Engines));
     auto const text = GENERATE(std::string { StackfulReturnsSeven },
@@ -1292,24 +1314,209 @@ TEST_CASE("AsyncCalls.entryWaitsForBackpressure")
     auto recorded = RecordedCall { store, instance, "f" };
     CHECK(state.waitingToEnter == 1);
     CHECK(recorded.caller().resolution == Resolution::None);
+    // Still behind the backpressure: nothing runs.
+    CHECK(store.scheduler().tick() == isoline::component::runtime::TickOutcome::Idle);
     if (plan == CancelPlan::Cancel)
     {
         REQUIRE(recorded.task() != nullptr);
-        recorded.task()->markPendingCancel();
+        auto const cancelled = isoline::component::runtime::requestCancellation(
+            store, isoline::component::runtime::CancelHandle { .callee = recorded.task()->id() });
+        CHECK(cancelled.has_value());
+        CHECK(recorded.caller().resolution == Resolution::Cancelled);
+        CHECK(recorded.task() == nullptr);
+        CHECK(state.waitingToEnter == 0);
+        CHECK(store.scheduler().liveThreads() == 0);
+        // Once the backpressure clears, nothing is left to run.
+        state.backpressure = 0;
+        CHECK(store.scheduler().tick() == isoline::component::runtime::TickOutcome::Idle);
+        CHECK(recorded.caller().resolution == Resolution::Cancelled);
+        return;
     }
-    // Still behind the backpressure: nothing runs, a cancellation does not wake it.
-    CHECK(store.scheduler().tick() == isoline::component::runtime::TickOutcome::Idle);
     state.backpressure = 0;
     recorded.runToResolution();
     CHECK(state.waitingToEnter == 0);
-    if (plan == CancelPlan::Cancel)
-        CHECK(recorded.caller().resolution == Resolution::Cancelled);
-    else
-    {
-        CHECK(recorded.caller().resolution == Resolution::Returned);
-        CHECK(recorded.caller().value == 7);
-    }
+    CHECK(recorded.caller().resolution == Resolution::Returned);
+    CHECK(recorded.caller().value == 7);
     CHECK(store.scheduler().liveThreads() == 0);
+}
+
+TEST_CASE("AsyncCalls.stagedStackfulCallsHoldNoStack")
+{
+    // #246, the stackful twin of waitingCallbackTasksHoldNoStack: a stackful async call that may not enter
+    // its instance yet is staged (Wasmtime 51's stage_call()), waiting with no fiber, and takes its stack
+    // only once it enters. Eight calls queued behind backpressure in a store whose fiber budget holds two
+    // stacks all wait, and once the backpressure clears they enter one per tick, in the order they were made
+    // (FIFO, as definitions.py's enter_implicit_thread queues them), each returning its stack as it ends.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto options = asyncOptions(engine);
+    options.limits.maxFiberStackBytes = 2 * options.limits.fiberHostReserveBytes;
+    auto harness = Harness { componentOfText(StackfulReturnsSeven), options };
+    auto& store = *harness.store;
+    auto const instance = harness.instance(importsOf({ waitableSetNew() }));
+    auto& state = store.instanceState(instance);
+    state.backpressure = 1;
+    constexpr auto Calls = std::size_t { 8 };
+    auto recorded = std::list<RecordedCall> {};
+    for ([[maybe_unused]] auto const made: std::views::iota(std::size_t { 0 }, Calls))
+        recorded.emplace_back(store, instance, "f");
+    CHECK(state.waitingToEnter == Calls);
+    CHECK(store.scheduler().liveThreads() == Calls);
+    CHECK(store.scheduler().tick() == isoline::component::runtime::TickOutcome::Idle);
+    state.backpressure = 0;
+    for (auto const entered: std::views::iota(std::size_t { 1 }, Calls + 1))
+    {
+        CHECK(store.scheduler().tick() == isoline::component::runtime::TickOutcome::Ran);
+        // The first `entered` calls returned, in the order they were made; the rest still wait.
+        for (auto const& [index, call]: core::views::enumerate(recorded))
+        {
+            CAPTURE(entered, index);
+            CHECK(call.caller().resolution == (index < entered ? Resolution::Returned : Resolution::None));
+        }
+    }
+    CHECK(state.waitingToEnter == 0);
+    CHECK(store.scheduler().liveThreads() == 0);
+}
+
+TEST_CASE("AsyncCalls.cancelledStagedCallTakesNoStack")
+{
+    // #246: a staged call (stackful, or parked with a callback) cancelled before it entered is cancelled on
+    // its canceller's stack and never takes one: with the only stack of the fiber budget held, the
+    // cancellation still resolves it, and it leaves the instance's entry queue.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto const text = GENERATE(std::string { StackfulReturnsSeven },
+                               callbackComponent("(call $task.return (i32.const 7)) (i32.const 0)"));
+    auto options = asyncOptions(engine);
+    options.limits.maxFiberStackBytes = options.limits.fiberHostReserveBytes;
+    auto harness = Harness { componentOfText(text), options };
+    auto& store = *harness.store;
+    auto const instance = harness.instance(importsOf({ waitableSetNew() }));
+    auto& state = store.instanceState(instance);
+    state.backpressure = 1;
+    {
+        auto first = RecordedCall { store, instance, "f" };
+        auto second = RecordedCall { store, instance, "f" };
+        CHECK(state.waitingToEnter == 2);
+        // A thread that holds the budget's one stack, and never runs.
+        auto& holder =
+            store.resources().tasks().begin(instance, isoline::component::runtime::TaskExclusivity::Shared);
+        auto held = store.scheduler().createThread(
+            holder,
+            [](isoline::component::runtime::Thread&) -> std::expected<void, CallError> { return {}; });
+        REQUIRE(held.has_value());
+        REQUIRE(first.task() != nullptr);
+        auto const cancelled = isoline::component::runtime::requestCancellation(
+            store, isoline::component::runtime::CancelHandle { .callee = first.task()->id() });
+        CAPTURE(cancelled.has_value() ? 0U : static_cast<unsigned>(trapCodeOf(cancelled.error())));
+        CHECK(cancelled.has_value());
+        CHECK(first.caller().resolution == Resolution::Cancelled);
+        CHECK(first.task() == nullptr);
+        CHECK(state.waitingToEnter == 1);
+        CHECK(second.caller().resolution == Resolution::None);
+        CHECK(store.scheduler().liveThreads() == 2);
+    }
+    // The holder and the second call never ran; the store's teardown releases them.
+    harness.store.reset();
+}
+
+TEST_CASE("AsyncCalls.callBehindReadyStagedCallsWaits")
+{
+    // definitions.py's enter_implicit_thread (425-439): a call waits to enter while others already wait, even
+    // once the backpressure cleared. Made after the backpressure cleared but before the tick that starts the
+    // call ahead of it, it is staged behind that one (stackful, or parked with a callback) instead of
+    // jumping the queue, and enters only after it.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto const text = GENERATE(std::string { StackfulReturnsSeven },
+                               callbackComponent("(call $task.return (i32.const 7)) (i32.const 0)"));
+    auto harness = asyncHarness(text, engine);
+    auto& store = *harness.store;
+    auto const instance = harness.instance(importsOf({ waitableSetNew() }));
+    auto& state = store.instanceState(instance);
+    state.backpressure = 1;
+    auto first = RecordedCall { store, instance, "f" };
+    state.backpressure = 0;
+    CHECK(state.waitingToEnter == 1);
+    auto second = RecordedCall { store, instance, "f" };
+    CHECK(second.caller().resolution == Resolution::None);
+    CHECK(state.waitingToEnter == 2);
+    CHECK(store.scheduler().tick() == isoline::component::runtime::TickOutcome::Ran);
+    CHECK(first.caller().resolution == Resolution::Returned);
+    CHECK(second.caller().resolution == Resolution::None);
+    CHECK(state.waitingToEnter == 1);
+    CHECK(store.scheduler().tick() == isoline::component::runtime::TickOutcome::Ran);
+    CHECK(second.caller().resolution == Resolution::Returned);
+    CHECK(second.caller().value == 7);
+    CHECK(state.waitingToEnter == 0);
+    CHECK(store.scheduler().liveThreads() == 0);
+}
+
+TEST_CASE("AsyncCalls.cancelOfAReadyStagedCallBeforeItStarts")
+{
+    // #246: a cancellation requested after the backpressure cleared, while the call waits for the tick that
+    // would start it (ready, still with no fiber), resolves it at once as cancelled: no tick ever starts it,
+    // and the call behind it enters next.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto const text = GENERATE(std::string { StackfulReturnsSeven },
+                               callbackComponent("(call $task.return (i32.const 7)) (i32.const 0)"));
+    auto harness = asyncHarness(text, engine);
+    auto& store = *harness.store;
+    auto const instance = harness.instance(importsOf({ waitableSetNew() }));
+    auto& state = store.instanceState(instance);
+    state.backpressure = 1;
+    auto first = RecordedCall { store, instance, "f" };
+    auto second = RecordedCall { store, instance, "f" };
+    state.backpressure = 0;
+    REQUIRE(first.task() != nullptr);
+    auto const cancelled = isoline::component::runtime::requestCancellation(
+        store, isoline::component::runtime::CancelHandle { .callee = first.task()->id() });
+    CHECK(cancelled.has_value());
+    CHECK(first.caller().resolution == Resolution::Cancelled);
+    CHECK(first.task() == nullptr);
+    CHECK(state.waitingToEnter == 1);
+    CHECK(store.scheduler().liveThreads() == 1);
+    CHECK(store.scheduler().tick() == isoline::component::runtime::TickOutcome::Ran);
+    CHECK(first.caller().resolution == Resolution::Cancelled);
+    CHECK(second.caller().resolution == Resolution::Returned);
+    CHECK(store.scheduler().tick() == isoline::component::runtime::TickOutcome::Idle);
+    CHECK(state.waitingToEnter == 0);
+    CHECK(store.scheduler().liveThreads() == 0);
+}
+
+TEST_CASE("AsyncCalls.stagedCallRefusedAStackTrapsWhereItStarts")
+{
+    // #246: a staged call takes its stack only when a tick starts it, so a fiber budget spent meanwhile
+    // refuses it there: two stackful calls block holding the budget's two stacks, and a third, staged behind
+    // backpressure, becomes ready. The tick that starts it (here, the loop of an embedder's call, itself
+    // staged behind it) traps FiberStackBytes, not the call that staged it; the store locks down, and every
+    // call waiting to enter is released with it.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto options = asyncOptions(engine);
+    options.limits.maxFiberStackBytes = 2 * options.limits.fiberHostReserveBytes;
+    auto harness = Harness { componentOfText(StackfulWaitsForever), options };
+    auto& store = *harness.store;
+    auto const instance = harness.instance(importsOf({ waitableSetNew() }));
+    auto& state = store.instanceState(instance);
+    {
+        auto blocked = std::list<RecordedCall> {};
+        blocked.emplace_back(store, instance, "f");
+        blocked.emplace_back(store, instance, "f");
+        CHECK(store.scheduler().liveThreads() == 2);
+        state.backpressure = 1;
+        auto staged = RecordedCall { store, instance, "f" };
+        CHECK(state.waitingToEnter == 1);
+        state.backpressure = 0;
+        CHECK(trapCodeOf(call(store, instance, "f")) == TrapCode::FiberStackBytes);
+        CHECK(store.state() == StoreState::LockedDown);
+        CHECK(state.waitingToEnter == 0);
+        CHECK(staged.caller().resolution == Resolution::None);
+        CHECK(staged.task() == nullptr);
+        CHECK(store.scheduler().liveThreads() == 0);
+    }
+    harness.store.reset();
 }
 
 TEST_CASE("AsyncCalls.callbackLoopDeliversPendingCancelAtOnce")
@@ -1407,8 +1614,9 @@ TEST_CASE("AsyncCalls.callbackWaitWaitsForTheExclusiveLock")
 
 TEST_CASE("AsyncCalls.aCancellationItsCallerRefusesFailsTheEntry")
 {
-    // The cancellation that came while the call waited to enter is told to the caller as it enters; the
-    // caller's failure to take it is the call's, stackful or parked with a callback.
+    // A cancellation requested while the call waits to enter is told to the caller when requested (#246);
+    // the caller's failure to take it is the request's, stackful or parked with a callback, and the call's
+    // thread is released all the same, never entering.
     isoline::fiber::testing::requireFiberBackends();
     auto const engine = GENERATE(from_range(Engines));
     auto const text = GENERATE(std::string { StackfulReturnsSeven },
@@ -1420,15 +1628,18 @@ TEST_CASE("AsyncCalls.aCancellationItsCallerRefusesFailsTheEntry")
     state.backpressure = 1;
     auto recorded = RecordedCall { store, instance, "f" };
     REQUIRE(recorded.task() != nullptr);
-    recorded.task()->markPendingCancel();
     recorded.refuseResolution();
-    state.backpressure = 0;
-    auto const ticked = store.scheduler().tick();
-    REQUIRE_FALSE(ticked.has_value());
-    auto const* const failure = std::get_if<isoline::api::HostFailure>(&ticked.error());
+    auto const cancelled = isoline::component::runtime::requestCancellation(
+        store, isoline::component::runtime::CancelHandle { .callee = recorded.task()->id() });
+    REQUIRE_FALSE(cancelled.has_value());
+    auto const* const failure = std::get_if<isoline::api::HostFailure>(&cancelled.error());
     REQUIRE(failure != nullptr);
     CHECK(failure->code == RecordingCaller::RefusedResolution);
     CHECK(recorded.caller().resolution == Resolution::None);
+    CHECK(state.waitingToEnter == 0);
+    CHECK(store.scheduler().liveThreads() == 0);
+    state.backpressure = 0;
+    CHECK(store.scheduler().tick() == isoline::component::runtime::TickOutcome::Idle);
 }
 
 TEST_CASE("AsyncCalls.callersCodeEndsTheCall")

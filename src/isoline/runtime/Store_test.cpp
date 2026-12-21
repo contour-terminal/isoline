@@ -35,6 +35,7 @@
 #include <isoline/platform/testing/RecordingVirtualMemory.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/DispatchRows.hpp>
+#include <isoline/runtime/GcHeapView.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -2865,6 +2866,116 @@ TEST_CASE("Store.allocationWritesHeaderAndFields")
         AllocatingStore::ArrayType, 1, { .fill = isoline::runtime::ArrayFill::Bytes, .bytes = data }, {});
     REQUIRE(copied.has_value());
     CHECK(objectBits<uint8_t>(store, *copied, isoline::garbagecollection::ArrayHeaderBytes) == 1);
+}
+
+TEST_CASE("Store.inlineWindowOpensOnlyForGeneratedCode")
+{
+    // A store no generated code reads keeps the view's limit at the bump pointer, zeroing nothing ahead: the
+    // interpreters allocate as they did before inline allocation. Lending the view opens the window.
+    auto allocating = AllocatingStore {};
+    auto& store = allocating.store;
+    auto fields = std::vector<isoline::runtime::Value> {
+        I32 { 1 },
+        isoline::runtime::I64 { 2 },
+        Ref { .heap = { .kind = isoline::binary::AbstractHeapType::None } }
+    };
+    REQUIRE(store.allocateStruct(AllocatingStore::StructType, fields).has_value());
+    CHECK(store.gcHeapView().limit == store.gcHeapView().bump);
+
+    auto const& lent = store.lendHeapViewToGeneratedCode();
+    CHECK(&lent == &store.gcHeapView());
+    CHECK(lent.limit > lent.bump);
+    CHECK(lent.limit - lent.bump <= isoline::runtime::InlineAllocationWindowBytes);
+    // Every publish after keeps it open.
+    REQUIRE(store.allocateStruct(AllocatingStore::StructType, fields).has_value());
+    CHECK(lent.limit > lent.bump);
+}
+
+TEST_CASE("Store.defaultArraysAreZeroAroundTheInlineWindow")
+{
+    // allocateArray() leaves alone the bytes the inline window's publish zeroed ahead of the bump pointer,
+    // and zeroes the rest: an array that ends past the window, or lands in a half a collection used before,
+    // of dirty garbage, reads its defaults all the same.
+    constexpr auto Limit = uint64_t { 256 } << 10;
+    auto allocating = AllocatingStore { Limit };
+    auto& store = allocating.store;
+    std::ignore = store.lendHeapViewToGeneratedCode();
+    for (auto const round: std::views::iota(0U, 400U))
+    {
+        auto dirt = std::vector<isoline::runtime::Value> { I32 { 0xFFFF'FFFFU } };
+        REQUIRE(
+            store
+                .allocateArray(
+                    AllocatingStore::ArrayType, 256, { .fill = isoline::runtime::ArrayFill::Repeat }, dirt)
+                .has_value());
+        auto const length = 1 + ((round * 997U) % 6'000U);
+        auto const made = store.allocateArray(AllocatingStore::ArrayType, length, {}, {});
+        REQUIRE(made.has_value());
+        for (auto const index: std::views::iota(0U, length))
+            REQUIRE(
+                objectBits<uint32_t>(store, *made, isoline::garbagecollection::ArrayHeaderBytes + (index * 4))
+                == 0);
+    }
+    CHECK(store.completedCollections() > 0);
+}
+
+TEST_CASE("Store.filledArraysZeroOnlyTheirHeaderAndPadding")
+{
+    // An array its fill writes in full (ArrayFill::Repeat, ArrayFill::Bytes) is zeroed only where the fill
+    // does not reach: its header, and the padding past its last element, which reads zero even where the
+    // array lands on dirty garbage of a half a collection used before.
+    constexpr auto Limit = uint64_t { 256 } << 10;
+    auto allocating = AllocatingStore { Limit };
+    auto& store = allocating.store;
+    std::ignore = store.lendHeapViewToGeneratedCode();
+    auto const bytes = std::array { std::byte { 1 }, std::byte { 2 }, std::byte { 3 }, std::byte { 4 } };
+    for (auto const round: std::views::iota(0U, 400U))
+    {
+        auto dirt = std::vector<isoline::runtime::Value> { I32 { 0xFFFF'FFFFU } };
+        REQUIRE(
+            store
+                .allocateArray(
+                    AllocatingStore::ArrayType, 255, { .fill = isoline::runtime::ArrayFill::Repeat }, dirt)
+                .has_value());
+        // An odd length of i32 elements: 4 bytes of padding past the last.
+        auto const length = 1 + (2 * ((round * 997U) % 3'000U));
+        auto value = std::vector<isoline::runtime::Value> { I32 { 7 } };
+        auto const repeated = store.allocateArray(
+            AllocatingStore::ArrayType, length, { .fill = isoline::runtime::ArrayFill::Repeat }, value);
+        REQUIRE(repeated.has_value());
+        auto const end = isoline::garbagecollection::ArrayHeaderBytes + (length * 4);
+        REQUIRE(objectBits<uint32_t>(store, *repeated, end - 4) == 7);
+        REQUIRE(objectBits<uint32_t>(store, *repeated, end) == 0);
+        REQUIRE(objectBits<uint32_t>(store, *repeated, isoline::garbagecollection::ArrayLengthOffset)
+                == length);
+        auto const copied =
+            store.allocateArray(AllocatingStore::ArrayType,
+                                1,
+                                { .fill = isoline::runtime::ArrayFill::Bytes, .bytes = bytes },
+                                {});
+        REQUIRE(copied.has_value());
+        REQUIRE(objectBits<uint32_t>(store, *copied, isoline::garbagecollection::ArrayHeaderBytes + 4) == 0);
+    }
+    CHECK(store.completedCollections() > 0);
+}
+
+TEST_CASE("Store.inlineWindowGrowsWithTheZeroedMemoryAllocated")
+{
+    // A publish zeroes ahead twice the zeroed memory allocated since the last, at least
+    // InlineAllocationMinimumWindowBytes: a long array its fill writes in full wants none, so it leaves the
+    // window at the least; a default array, which an inline allocation could have taken, widens it.
+    auto allocating = AllocatingStore {};
+    auto& store = allocating.store;
+    auto const& view = store.lendHeapViewToGeneratedCode();
+    auto value = std::vector<isoline::runtime::Value> { I32 { 7 } };
+    REQUIRE(store
+                .allocateArray(
+                    AllocatingStore::ArrayType, 2'000, { .fill = isoline::runtime::ArrayFill::Repeat }, value)
+                .has_value());
+    CHECK(view.limit - view.bump <= isoline::runtime::InlineAllocationMinimumWindowBytes);
+    REQUIRE(store.allocateArray(AllocatingStore::ArrayType, 2'000, {}, {}).has_value());
+    CHECK(view.limit - view.bump > isoline::runtime::InlineAllocationMinimumWindowBytes);
+    CHECK(view.limit - view.bump <= isoline::runtime::InlineAllocationWindowBytes);
 }
 
 TEST_CASE("Store.allocationChargesStepsPerSixtyFourBytes")

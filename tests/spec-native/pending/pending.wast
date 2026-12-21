@@ -1,5 +1,5 @@
 ;; The native runner's self-test (tests/CMakeLists.txt, spec-native-pending*): a module an engine refuses
-;; for GC (the compiled engine until P20b) and every command using it, by name, as the current module or
+;; for GC (none since P20b Task 26) and every command using it, by name, as the current module or
 ;; through a registration, skip there (once: pend); an engine running GC runs all; a plain module after it runs.
 (module $G
   (type $s (struct (field i32)))

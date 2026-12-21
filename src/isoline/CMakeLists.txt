@@ -229,6 +229,7 @@ target_sources(isoline_identity
             compiler/CompileLimits.hpp
             compiler/CompilerFeatureTable.hpp
             compiler/ObserverPolls.hpp
+            compiler/RootPolicy.hpp
             compiler/RowContextEntry.hpp
             compiler/SpeculationBarrier.hpp
             compiler/SpectreGuard.hpp
@@ -237,6 +238,7 @@ target_sources(isoline_identity
             execution/CpuFeatureCap.hpp
             execution/CpuFeatureProbe.hpp
             execution/PageSizeProbe.hpp
+            garbagecollection/CollectorTraits.hpp
             interpreter/DispatchKind.hpp
             meta/EnumRows.hpp
             platform/Platform.hpp
@@ -635,6 +637,8 @@ target_sources(isoline_core
             runtime/LinearMemory.hpp
             runtime/MemoryLayout.hpp
             runtime/MemoryView.hpp
+            runtime/GcHeapView.hpp
+            runtime/TypeId.hpp
             runtime/RefSlot.hpp
             runtime/ModuleCode.hpp
             runtime/PollGate.hpp
@@ -941,6 +945,7 @@ if(ISOLINE_TESTING)
         "Arm64Exceptions|300"
         "Arm64Executed|600"
         "Arm64Frame|300"
+        "Arm64Gc|300"
         "Arm64GuardMode|300"
         "Arm64Hardening"
         "Arm64Hostile"
@@ -983,6 +988,7 @@ if(ISOLINE_TESTING)
         "CompileError"
         "CompiledCodeIndex"
         "CompiledExecutor"
+        "CompiledGc"
         "CompiledModuleCode"
         "CompiledRoots"
         "Compiler|300"
@@ -1192,6 +1198,7 @@ if(ISOLINE_TESTING)
         "X86Atomics"
         "X86_64Encoder|300"
         "X86_64Exceptions|300"
+        "X86_64Gc|300"
         "X86_64MachineVerifier"
         "X86_64Relaxed|300"
         "X86_64Selector"

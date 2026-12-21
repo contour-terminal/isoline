@@ -247,6 +247,24 @@ enum class EmitterKind : uint8_t
     /// v128.const: a vector modified immediate (movi, mvni, fmov) where both halves are one it writes (P5b
     /// Decision D11), else Pseudo::LoadVectorConstant from the module's pool.
     VectorConstant,
+    // Garbage collection (P20b Task 24; LoweringAggregates.cpp), from HeapBase to ConvertView one group.
+    HeapBase,        ///< heapBase: the GC heap view's base, and its start and bound for the accesses of it.
+    LoadField,       ///< loadField: an object's heap-bound check (D12), then the field's load.
+    StoreField,      ///< storeField: an object's heap-bound check (D12), then the field's store.
+    ArrayLength,     ///< arrayLength: the header's heap-bound check, then the length's load.
+    CheckArrayIndex, ///< checkArrayIndex: the index against the length, clamped, the element's bound check.
+    TestCast,        ///< testCast: a kind mask, or the supertype display of the header's TypeId (D11).
+    /// allocateStruct and allocateArray: the operands to the host scratch, then the AllocateObject stub.
+    AllocateObject,
+    /// reserveObject: the inline allocation's bump, its room, steps and interrupt tested without a branch.
+    ReserveObject,
+    BulkArray, ///< bulkArray: the operands to the host scratch, then the BulkArray stub.
+    /// copyArrayInline: both arrays' checks without a branch (checkArrayCopy()), then the CopyElements stub.
+    CopyArrayInline,
+    RefEq,       ///< ref.eq: both words compared but for their views' bytes.
+    RefI31,      ///< ref.i31: the low 31 bits moved into the address, the I31 kind beside them.
+    I31Get,      ///< i31.get: the address shifted down, sign-extended from bit 30 for i31.get_s.
+    ConvertView, ///< convertView: the word's view byte rewritten, a null's to its hierarchy's bottom.
     // The control group, which starts here, branches; every kind before it computes a value.
     Jump,           ///< b (form), its arguments the edge's.
     Branch,         ///< cbnz (form) of the condition to the first target, b to the second.
@@ -268,8 +286,8 @@ enum class EmitterKind : uint8_t
     /// throw_ref (P5b Decision D15): the ThrowReference stub of its exnref, then Pseudo::ThrowExit.
     ThrowReference,
     /// An operation arm64 does not lower: selection refuses it UnsupportedFeature, naming the feature its
-    /// parameter holds, before anything of it is emitted. No row has it since P5b Task 26 lowered every
-    /// vector operation; checkModule() refuses a module of an operation no target lowers first, so only a
+    /// parameter holds, before anything of it is emitted. No row has it since P20b Task 24 lowered garbage
+    /// collection; checkModule() refuses a module of an operation no target lowers first, so only a
     /// selection that skipped it would meet one.
     Unlowered,
 };

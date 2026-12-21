@@ -114,15 +114,12 @@ set_tests_properties(spec-native-miscount-exit PROPERTIES LABELS unit WILL_FAIL 
 
 # The pending mechanism (tests/spec/SpecCheck.hpp's PendingRows, `--pending`): while P20 gave the engines GC, a
 # module an engine refused for a GC instruction in a body was pending, and so was every command using it. Every
-# engine has since lost its row (the fast interpreter's went in P20 Task 17), so no command can pend any more and
-# the gate refuses any pin left. What stays provable, the same script on each engine:
-# - which commands depend on a refused module: an action on it as the current module or by name, its
-#   registration, a module or assert_unlinkable importing from that, an instance of a refused definition and an
-#   action on it. The compiled engine refuses GC until P20b and skips those nine commands as deferred
-#   (compiled-skips.txt) instead of pending them; an assert_invalid of an invalid GC module and a plain module
-#   after them pass. Pinned at nine skips it passes, at eight it fails.
-# - a pin left once an engine runs GC fails: the fast interpreter runs all twelve, and a pending pin of one fails.
-# - a GC refusal comes after validation, so it never answers an assert_invalid (spec-native-pending-invalid).
+# engine has since lost its row (the fast interpreter's went in P20 Task 17), and the compiled engine, which
+# skipped such a module and the commands using it as deferred until then, runs GC since P20b Task 26, so no
+# command can pend or skip for GC any more and the gate refuses any pin left. What stays provable, the same
+# script on each engine:
+# - every engine runs all twelve commands, and a pending pin of one left fails (spec-native-pending-overcount).
+# - the valid GC module under an assert_invalid validates on each, and the assertion fails.
 # Where no backend generates code for the host, the compiled engine's cases are not registered.
 add_test(NAME spec-native-pending-interpreter
          COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending" 0 --features wasm3
@@ -145,31 +142,17 @@ set_tests_properties(spec-native-pending-reference PROPERTIES LABELS unit
                      PASS_REGULAR_EXPRESSION "passed 12, failed 0, skipped 0, pending 0")
 get_property(pendingHostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE)
 if(pendingHostRunsCompiledCode)
-    add_test(NAME spec-native-pending
-             COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending" 9 --features wasm3
+    # The compiled engine executes GC (P20b Task 26): every command runs, none skipped.
+    add_test(NAME spec-native-pending-compiled
+             COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending" 0 --features wasm3
                      --engine compiled)
-    set_tests_properties(spec-native-pending PROPERTIES LABELS unit
-                         PASS_REGULAR_EXPRESSION "pending.wast:4: skipped: compiler: gc deferred to P20b.*pending.wast:7: skipped: compiler: gc deferred to P20b.*pending.wast:8: skipped: compiler: gc deferred to P20b.*pending.wast:9: skipped: compiler: gc deferred to P20b.*pending.wast:10: skipped: compiler: gc deferred to P20b.*pending.wast:14: skipped: compiler: gc deferred to P20b.*pending.wast:15: skipped: compiler: gc deferred to P20b.*pending.wast:16: skipped: compiler: gc deferred to P20b.*pending.wast:17: skipped: compiler: gc deferred to P20b.*passed 3, failed 0, skipped 9, pending 0")
-    add_test(NAME spec-native-pending-miscount
-             COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending" 8 --features wasm3
-                     --engine compiled)
-    set_tests_properties(spec-native-pending-miscount PROPERTIES LABELS unit
-                         PASS_REGULAR_EXPRESSION "skipped 9, but 8 skips are pinned")
-    add_test(NAME spec-native-pending-miscount-exit
-             COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending" 8 --features wasm3
-                     --engine compiled)
-    set_tests_properties(spec-native-pending-miscount-exit PROPERTIES LABELS unit WILL_FAIL TRUE)
-    # The valid GC module under an assert_invalid meets the compiled engine's refusal, which fails the assertion
-    # and the script.
-    add_test(NAME spec-native-pending-invalid
+    set_tests_properties(spec-native-pending-compiled PROPERTIES LABELS unit
+                         PASS_REGULAR_EXPRESSION "passed 12, failed 0, skipped 0, pending 0")
+    add_test(NAME spec-native-pending-invalid-compiled
              COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending-invalid" 0 --features wasm3
                      --engine compiled)
-    set_tests_properties(spec-native-pending-invalid PROPERTIES LABELS unit
-                         PASS_REGULAR_EXPRESSION "pending-invalid.wast:4: expected validate failure 'type mismatch', got pending failure 'unsupported proposal.*passed 0, failed 1, skipped 0, pending 0")
-    add_test(NAME spec-native-pending-invalid-exit
-             COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending-invalid" 0 --features wasm3
-                     --engine compiled)
-    set_tests_properties(spec-native-pending-invalid-exit PROPERTIES LABELS unit WILL_FAIL TRUE)
+    set_tests_properties(spec-native-pending-invalid-compiled PROPERTIES LABELS unit
+                         PASS_REGULAR_EXPRESSION "pending-invalid.wast:4: expected validate failure 'type mismatch', but it succeeded.*passed 0, failed 1, skipped 0, pending 0")
 endif()
 # On an engine that runs GC the valid module under an assert_invalid validates, and the assertion fails.
 add_test(NAME spec-native-pending-invalid-interpreter
@@ -1511,11 +1494,18 @@ set(isolineContractRows
     "Contract.Observer.releaseFrame|_frameAdmission\\.observation == PollObservation::Idle"
     "Contract.Observer.bindDispatch|_frameAdmission\\.observation == PollObservation::Idle"
     "Contract.Observer.invocation|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.collectWith|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.reserveObject|_frameAdmission\\.observation == PollObservation::Idle"
     "Contract.Observer.setGlobal|_frameAdmission\\.observation == PollObservation::Idle"
     "Contract.Observer.tableSet|_frameAdmission\\.observation == PollObservation::Idle"
     "Contract.Observer.memoryRange|_frameAdmission\\.observation == PollObservation::Idle"
     "Contract.Observer.instanceCall|_frameAdmission\\.observation == PollObservation::Idle"
     "Contract.Observer.instanceMemoryRange|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.collect|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.newStruct|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.newArray|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.structSet|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.arraySet|_frameAdmission\\.observation == PollObservation::Idle"
     "Contract.Store.lentBudgetForbidsStorePolls|_frameAdmission\\.budget == BudgetState::Settled"
     "Contract.Store.lentBudgetForbidsChargingFrames|_frameAdmission\\.budget == BudgetState::Settled"
     "Contract.Store.lentBudgetForbidsReleasingFrames|_frameAdmission\\.budget == BudgetState::Settled"

@@ -642,9 +642,12 @@ TEST_CASE("ExecutionContext.guardPageTrapOnAFiberResumedOnAnotherThread")
     // another, is the guest's trap there, not a crash: the resuming thread prepared itself (an alternate
     // signal stack for the handler), as an embedder must (P12 item 21).
     isoline::fiber::testing::requireFiberBackends();
+    // The build first: a build without guard pages (a sanitizer's) never looks for a row.
+    if (!BuildRunsGuardPages)
+        SKIP("this build runs no guard-page code");
     auto const guarded = std::ranges::find_if(
         engineRowsWithGuardPages(), [](EngineRow const& row) { return row.guardPages.has_value(); });
-    if (!BuildRunsGuardPages || guarded == engineRowsWithGuardPages().end())
+    if (guarded == engineRowsWithGuardPages().end())
         SKIP("this build runs no guard-page code");
     // A memory cap of 1 MiB, as the guard-page cases reserve for.
     auto cases = Interleaving {

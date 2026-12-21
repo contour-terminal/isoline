@@ -71,10 +71,23 @@ enum class VerifierErrorCode : uint8_t
     CaughtValueOutsidePad,
     /// An exception edge's landing pad has another predecessor: each (site, clause) has its own (P5b D15).
     PadNotAlone,
+    /// The GC heap's base is used where a collection site (CollectionSiteTable) may have run since heapBase
+    /// loaded it, or is passed to a block parameter: it is re-materialized after every safepoint (P20b).
+    HeapBaseAcrossSafepoint,
+    /// An address derived from the heap base (checkArrayIndex's) is used where a collection site may have run
+    /// since it was derived, or is passed to a block parameter (P20b, D12).
+    DerivedAddressAcrossSafepoint,
+    /// A storeField of a Ref without a writeBarrier of its object before it in its block, no collection site
+    /// between (P20b, D4).
+    StoreWithoutBarrier,
+    /// A value translation recorded as a traced reference (Function::tracedValues()) is live past a safepoint
+    /// that does not list it among its roots: a collection there would leave it pointing where its object no
+    /// longer is (P20 D6), or let an exception it names be swept (P5b D16).
+    ReferenceNotRooted,
 };
 
 /// The last VerifierErrorCode enumerator.
-inline constexpr auto LastVerifierErrorCode = VerifierErrorCode::PadNotAlone;
+inline constexpr auto LastVerifierErrorCode = VerifierErrorCode::ReferenceNotRooted;
 
 /// How many VerifierErrorCode enumerators there are.
 inline constexpr auto VerifierErrorCodeCount = std::size_t { std::to_underlying(LastVerifierErrorCode) } + 1;
@@ -124,6 +137,12 @@ inline constexpr auto VerifierErrorTable = std::to_array<VerifierErrorRow>({
     { .code = VerifierErrorCode::CaughtValueOutsidePad,
       .text = "caught value outside the start of a landing pad" },
     { .code = VerifierErrorCode::PadNotAlone, .text = "landing pad entered by another edge" },
+    { .code = VerifierErrorCode::HeapBaseAcrossSafepoint, .text = "heap base used across a safepoint" },
+    { .code = VerifierErrorCode::DerivedAddressAcrossSafepoint,
+      .text = "derived heap address used across a safepoint" },
+    { .code = VerifierErrorCode::StoreWithoutBarrier, .text = "reference store without its write barrier" },
+    { .code = VerifierErrorCode::ReferenceNotRooted,
+      .text = "traced reference live past a safepoint that does not root it" },
 });
 
 static_assert(

@@ -781,6 +781,74 @@ TEST_CASE("Scheduler.unwindReleasesParkedWorkerThread")
     harness.tasks().end(task.id());
 }
 
+TEST_CASE("Scheduler.stagedThreadTakesItsStackWhenStarted")
+{
+    // #246: a staged thread waits with no fiber; the tick that starts it gives it one, which it keeps for
+    // life, through its own waits, as a stackful thread does.
+    isoline::fiber::testing::requireFiberBackends();
+    auto harness = SchedulerHarness {};
+    auto& task = harness.tasks().begin(0, TaskExclusivity::Shared);
+    auto held = std::vector<uint64_t> {};
+    auto made = harness.scheduler().createStagedThread(
+        task,
+        [&](Thread& self) -> std::expected<void, CallError> {
+            held.push_back(stacksHeld(harness));
+            if (auto waited = self.yield(Cancellable::No); !waited)
+                return outcomeOf(std::move(waited));
+            held.push_back(stacksHeld(harness));
+            return {};
+        },
+        Always {});
+    REQUIRE(made.has_value());
+    auto& thread = made->get();
+    CHECK(thread.state() == ThreadState::Waiting);
+    CHECK_FALSE(thread.hasFiber());
+    CHECK(stacksHeld(harness) == 0);
+    CHECK(harness.scheduler().tick() == TickOutcome::Ran);
+    // Started, it keeps its stack through its yield.
+    CHECK(thread.state() == ThreadState::Waiting);
+    CHECK(thread.hasFiber());
+    CHECK(stacksHeld(harness) == 1);
+    CHECK(harness.scheduler().tick() == TickOutcome::Ran);
+    CHECK(held == std::vector<uint64_t> { 1, 1 });
+    CHECK(harness.scheduler().liveThreads() == 0);
+    CHECK(stacksHeld(harness) == 0);
+    harness.tasks().end(task.id());
+}
+
+TEST_CASE("Scheduler.stagedThreadReleasedUnstartedRunsNothing")
+{
+    // #246: a staged thread released before it starts (a cancelled call, releaseFiberless(), or the store's
+    // unwind) never runs and never takes a stack; the cap counts it while it lives.
+    isoline::fiber::testing::requireFiberBackends();
+    auto harness = SchedulerHarness { SchedulerHarnessOptions { .maxThreads = 2 } };
+    auto const never = isoline::component::runtime::Subtask {};
+    auto& task = harness.tasks().begin(0, TaskExclusivity::Shared);
+    auto runs = 0;
+    auto const entry = [&](Thread&) -> std::expected<void, CallError> {
+        ++runs;
+        return {};
+    };
+    auto first = harness.scheduler().createStagedThread(task, entry, SubtaskResolved { .subtask = &never });
+    auto second = harness.scheduler().createStagedThread(task, entry, SubtaskResolved { .subtask = &never });
+    REQUIRE(first.has_value());
+    REQUIRE(second.has_value());
+    auto const refused = harness.scheduler().createStagedThread(task, entry, Always {});
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code == TrapCode::Threads);
+    CHECK(task.threadCount() == 2);
+    CHECK(harness.scheduler().tick() == TickOutcome::Idle);
+    harness.scheduler().releaseFiberless(first->get());
+    CHECK(task.threadCount() == 1);
+    CHECK(harness.scheduler().liveThreads() == 1);
+    harness.scheduler().unwindAll();
+    CHECK(runs == 0);
+    CHECK(harness.scheduler().liveThreads() == 0);
+    CHECK(task.threadCount() == 0);
+    CHECK(harness.budget().charged() == 0);
+    harness.tasks().end(task.id());
+}
+
 TEST_CASE("Scheduler.currentTaskIsTheInnermostCall")
 {
     // definitions.py's current_thread() and current_task(): a thread's own, or the seatless thread of the

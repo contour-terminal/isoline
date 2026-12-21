@@ -110,6 +110,25 @@ std::expected<std::reference_wrapper<Thread>, Trap> Scheduler::createWorkerThrea
     return std::ref(*place);
 }
 
+std::expected<std::reference_wrapper<Thread>, Trap> Scheduler::createStagedThread(Task& task,
+                                                                                  ThreadEntry entry,
+                                                                                  ReadyPredicate ready)
+{
+    if (_threads.size() >= _config.maxThreads)
+        return std::unexpected { trapOf(TrapCode::Threads, _config.maxThreads) };
+    auto const place = _threads.emplace(
+        _threads.end(), *this, task, ThreadBody { std::in_place_type<ThreadEntry>, std::move(entry) });
+    place->_place = place;
+    place->startWaiting(ready);
+    return std::ref(*place);
+}
+
+void Scheduler::releaseFiberless(Thread& thread) noexcept
+{
+    ISOLINE_PRECONDITION(thread._state == ThreadState::Waiting && !thread._seat);
+    release(thread);
+}
+
 std::expected<fiber::FiberStack, Trap> Scheduler::allocateStack()
 {
     auto stack = _stacks->allocate(fiber::FiberStackConfig { .usableBytes = _config.stackBytes });
@@ -189,7 +208,8 @@ ISOLINE_FIBER_SWITCH_SITE std::expected<void, CallError> Scheduler::resumeWith(T
         }
         if (!current._seat)
         {
-            // A worker-fiber thread between core calls (D1): a worker fiber for this one, from the pool.
+            // A staged thread starting, or a worker-fiber thread between core calls (D1): a fiber from the
+            // pool, the staged thread's for life, the worker's for this core call.
             current._cancellable = Cancellable::No;
             auto seated = allocateStack().and_then(
                 [&](fiber::FiberStack stack) { return seat(current, std::move(stack)); });

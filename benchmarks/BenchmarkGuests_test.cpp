@@ -282,11 +282,11 @@ constexpr auto GcKernels = std::to_array<GcKernelRow>({
 });
 
 /// The engine rows (api::testing::EngineRowTable) that run GC bodies: the reference interpreter (P20 Task
-/// 12) and the fast interpreter on every dispatch (Task 17); the compiled engine's rows join with P20b. Every
-/// other row refuses a GC kernel, which BenchmarkGuests.gcChecksumsMatchWasmtime checks, so that a row that
-/// gains GC fails it until it is added here.
+/// 12), the fast interpreter on every dispatch (Task 17) and the compiled engine (P20b Task 26). Every other
+/// row refuses a GC kernel, which BenchmarkGuests.gcChecksumsMatchWasmtime checks, so that a row that gains
+/// GC fails it until it is added here.
 constexpr auto GcEngineNames = std::to_array<std::string_view>(
-    { "reference", "interpreter-switch", "interpreter-threaded", "interpreter-tailcall" });
+    { "reference", "interpreter-switch", "interpreter-threaded", "interpreter-tailcall", "compiled" });
 
 /// Whether @p guest is one of GcKernels, whose checksums BenchmarkGuests.gcChecksumsMatchWasmtime checks.
 bool isGcKernel(GuestRow const& guest)

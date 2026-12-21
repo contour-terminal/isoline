@@ -128,8 +128,11 @@ class Columns(unittest.TestCase):
               "feature-set": "gc", "participants": "reference,interpreter", "max-len": "8192"}
         self.assertEqual(len(fuzzTables.loadTargets(text=fixture(gc))), 1)
         self.assertRefused(fixture(dict(gc, participants="every")), "line 3", "gc", "every")
-        self.assertRefused(fixture(dict(gc, participants="reference,compiled-explicit")), "line 3",
-                           "compiled-explicit", "gc")
+        # The compiled engine's explicit, guard-page and typed participants run GC since P20b.
+        for participant in ("compiled-explicit", "compiled-guard", "compiled-typed"):
+            with self.subTest(participant=participant):
+                named = dict(gc, participants=f"reference,{participant}", milestone="p20b")
+                self.assertEqual(len(fuzzTables.loadTargets(text=fixture(named))), 1)
 
     def test_numbers_are_numbers(self):
         for column in ("max-len", "timeout-s", "rss-mb", "budget-cpu-hours", "asan-share", "plateau-edges"):
@@ -213,6 +216,25 @@ class Rules(unittest.TestCase):
         self.assertEqual(set(hours), {"reference,interpreter", "wasmtime", "stress"}, hours)
         self.assertGreaterEqual(hours["reference,interpreter"], 100)
         self.assertGreaterEqual(hours["wasmtime"], 100)
+        self.assertGreaterEqual(hours["stress"], 25)
+
+    def test_p20b_pairs_have_their_hours(self):
+        # P20 D17: at least 100 CPU-hours each of the reference against the compiled engine on x86-64 (lanes 1 and
+        # 2) and on arm64 (lane 1), plus the stress lane's 25, all on GC modules.
+        hours = {}
+        for row in ROWS:
+            if row["milestone"] != "p20b":
+                continue
+            with self.subTest(row=row["row"]):
+                self.assertEqual(row["feature-set"], "gc")
+                self.assertEqual(row["participants"], "reference,compiled-explicit")
+                self.assertEqual(row["smoke"], "skip", "a gate's hours are dispatched, never the smoke run's")
+            stress = "-isoline_collector=stress" in row["flags"].split(",")
+            pair = "stress" if stress else f"{row['hosts']}/{row['lane']}"
+            hours[pair] = hours.get(pair, 0) + int(row["budget-cpu-hours"])
+        self.assertEqual(set(hours), {"x86-64/-", "arm64/deterministic", "stress"}, hours)
+        self.assertGreaterEqual(hours["x86-64/-"], 100)
+        self.assertGreaterEqual(hours["arm64/deterministic"], 100)
         self.assertGreaterEqual(hours["stress"], 25)
 
     def test_selectable_participants_only_on_differential_targets(self):

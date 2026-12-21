@@ -706,8 +706,8 @@ TEST_CASE("ReferenceGc.callIndirectAcceptsDeclaredSubtype")
 TEST_CASE("ReferenceGc.recordingBarrierSeesEveryReferenceStore")
 {
     // D4: the write barrier is told of every reference store, in order (struct.set, array.set, array.fill,
-    // array.copy, array.init_elem), and of nothing else: not a numeric field's, nor an allocation's
-    // initialization (array.new_fixed, array.new_elem).
+    // array.copy up and down, array.init_elem), and of nothing else: not a numeric field's, nor an
+    // allocation's initialization (array.new_fixed, array.new_elem).
     auto module = ModuleBuilder {};
     module.typeEntry(structOfI32());                    // type 0
     module.typeEntry({ 0x5F, 0x01, 0x63, 0x00, 0x01 }); // type 1: (struct (mut (ref null 0)))
@@ -752,6 +752,12 @@ TEST_CASE("ReferenceGc.recordingBarrierSeesEveryReferenceStore")
                            gc(0x11, { 0x02, 0x02 }), // array.copy up: elements 3, 2
                            localGet(1),
                            i32Const(0),
+                           localGet(1),
+                           i32Const(1),
+                           i32Const(2),
+                           gc(0x11, { 0x02, 0x02 }), // array.copy down: elements 0, 1
+                           localGet(1),
+                           i32Const(0),
                            i32Const(0),
                            i32Const(2),
                            gc(0x13, { 0x02, 0x00 }) })); // array.init_elem: elements 0, 1
@@ -759,7 +765,7 @@ TEST_CASE("ReferenceGc.recordingBarrierSeesEveryReferenceStore")
     REQUIRE(machine.outcome(0).has_value());
     auto const& barrier = dynamic_cast<RecordingBarrier const&>(machine.store().collector());
     auto const stores = barrier.stores();
-    REQUIRE(stores.size() == 8);
+    REQUIRE(stores.size() == 10);
     auto const& layouts = machine.store().objectLayouts();
     auto const fieldOffset = layouts.layoutOf(machine.instance().types.at(1)).fieldOffsets.at(0);
     auto const& array = layouts.layoutOf(machine.instance().types.at(2));
@@ -769,8 +775,8 @@ TEST_CASE("ReferenceGc.recordingBarrierSeesEveryReferenceStore")
     CHECK(stores[0].fieldOffset == fieldOffset);
     auto const arrayObject = stores[1].object;
     CHECK(arrayObject != stores[0].object);
-    auto const expected = std::vector<uint32_t> { element(0), element(1), element(2), element(3),
-                                                  element(2), element(0), element(1) };
+    auto const expected = std::vector<uint32_t> { element(0), element(1), element(2), element(3), element(2),
+                                                  element(0), element(1), element(0), element(1) };
     for (auto const [index, offset]: core::views::enumerate(expected))
     {
         INFO("store " << index + 1);

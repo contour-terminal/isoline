@@ -22,8 +22,11 @@ compiler::CompileConfig compileConfigOf(EngineIdentity const& identity)
         identity.speculationBarrier,
         identity.rowContextEntry,
     };
+    // The root policy is the identity's own key row (P20b Task 25), its mode's for every identity
+    // identityOf() builds (rootPolicyOf()).
+    config.rootPolicy = identity.rootPolicy;
     // Exact arity (P8 D2): a field added to CompileConfig fails to compile here until the identity carries it
-    // and the constructor call above sets it from there.
+    // and the constructor call above, or an assignment after it, sets it from there.
     [[maybe_unused]] auto const& [target,
                                   mode,
                                   spectre,
@@ -33,7 +36,8 @@ compiler::CompileConfig compileConfigOf(EngineIdentity const& identity)
                                   observerPolls,
                                   features,
                                   speculationBarrier,
-                                  rowContextEntry] = config;
+                                  rowContextEntry,
+                                  rootPolicy] = config;
     return config;
 }
 

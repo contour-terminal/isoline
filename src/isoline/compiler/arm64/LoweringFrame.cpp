@@ -231,7 +231,7 @@ namespace
         }
         // No bytes: a copy (add #0), which names sp too.
         if (source != destination)
-            moveStack(assembler, destination, base); // uncovered(offset-of-no-bytes)
+            moveStack(assembler, destination, base);
     }
 
     /// sp moved by @p bytes in @p direction (offsetRegister()): nothing for none.
@@ -1926,9 +1926,13 @@ void emitHostAdapter(IAssembler& assembler,
         auto const target = std::get<PhysicalRegister>(assignment.results.locations[0]);
         auto const returned = std::get<PhysicalRegister>(host.results.locations[0]);
         if (target != returned)
+        // uncovered-begin(vector-result-in-v0)
+        {
             emit(assembler,
                  Mnemonic::OrrSixteenBytes,
                  { operandOf(target), operandOf(returned), operandOf(returned) });
+        }
+        // uncovered-end(vector-result-in-v0)
     }
     else if (results.size() == 1)
     {

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -77,6 +78,7 @@ namespace
     /// array.init_data read a data segment: composed byte by byte, so on a host of either byte order.
     /// Precondition: @p kind is numeric or a vector, as validation makes a data segment's array's elements.
     [[nodiscard]] Value fromLittleEndian(std::span<std::byte const> bytes, StorageKind kind) noexcept
+    // uncovered-begin(big-endian-host)
     {
         if (kind == StorageKind::V128)
             return runtime::v128FromBytes(bytes.first<16>());
@@ -95,6 +97,24 @@ namespace
             case StorageKind::Ref: break;
         }
         return I32 { static_cast<uint32_t>(raw) };
+    }
+    // uncovered-end(big-endian-host)
+
+    /// Writes @p value into the @p count elements of @p size bytes each from @p first on, as writeStored()
+    /// would one by one: the first written, its bytes then doubled into the rest.
+    void fillStored(std::byte* first, uint64_t count, uint32_t size, StorageKind kind, Value const& value)
+    {
+        if (count == 0)
+            return; // uncovered(speculative-empty-granule)
+        writeStored(first, kind, value);
+        auto const total = count * size;
+        auto filled = uint64_t { size };
+        while (filled < total)
+        {
+            auto const chunk = std::min(filled, total - filled);
+            std::memcpy(first + filled, first, static_cast<std::size_t>(chunk));
+            filled += chunk;
+        }
     }
 
     /// The bytes one element of @p kind takes.
@@ -149,13 +169,6 @@ namespace
         [[nodiscard]] uint32_t popI32() { return std::get<I32>(pop()).bits; }
 
         [[nodiscard]] Ref popRef() { return std::get<Ref>(pop()); }
-
-        /// The i32 @p depth operands below the top, left where it is.
-        [[nodiscard]] uint32_t peekI32(std::size_t depth) const
-        {
-            Require(depth < _operands.size());
-            return std::get<I32>(_operands[_operands.size() - 1 - depth]).bits;
-        }
 
         /// The reference on top, left where it is.
         [[nodiscard]] Ref peekRef() const
@@ -222,8 +235,14 @@ namespace
         /// (D4): every reference store of struct.set, array.set, array.fill, array.copy and array.init_elem.
         void barrier(Ref const& reference, std::byte const* object, std::byte const* at)
         {
-            if (_store.collectorTraits().barrier != garbagecollection::BarrierKind::None)
+            if (barrierKind() != garbagecollection::BarrierKind::None)
                 _store.recordReferenceStore(reference.address, static_cast<uint32_t>(at - object));
+        }
+
+        /// The collector's write barrier (D4): a bulk instruction asks once, not at every element.
+        [[nodiscard]] garbagecollection::BarrierKind barrierKind() const noexcept
+        {
+            return _store.collectorTraits().barrier;
         }
 
         // --- Polls ---
@@ -354,29 +373,25 @@ namespace
         return execution.store().allocateArray(type, length, runtime::ArrayInit {}, {});
     }
 
-    /// array.new: an array of the popped length, each element the value below it. It allocates first, the
-    /// value still on the operand stack, a root, then pops it and fills the array (D5's granules).
+    /// array.new: an array of the popped length, each element the value below it, which moves into a span
+    /// the allocation roots (D18) and fills the array as it is made. Its granules poll all the same (D5): the
+    /// array is no one's until the instruction ends, so where the fill happens is not observable.
     [[nodiscard]] Flow arrayNew(Execution& execution, Instruction const& instruction)
     {
         auto const type = execution.typeOf(instruction.a);
-        auto const made = allocateDefault(execution, type, execution.peekI32(0));
+        auto const length = execution.popI32();
+        auto pending = execution.take(1);
+        auto const made = execution.store().allocateArray(
+            type, length, runtime::ArrayInit { .fill = runtime::ArrayFill::Repeat }, pending);
         if (!made)
             return std::unexpected { made.error() };
-        auto const length = execution.popI32();
-        auto const value = execution.pop();
-        auto const kind = elementKindOf(execution, type);
-        auto* const object = execution.objectOf(*made);
-        auto const filled =
-            execution.inGranules(length,
-                                 bytesOf(kind),
-                                 runtime::GranuleOrder::Ascending,
-                                 GranulePolls::WhenSeveral,
-                                 [&](uint64_t first, uint64_t count) {
-                                     for (auto const index: std::views::iota(first, first + count))
-                                         writeStored(execution.elementOf(object, type, index), kind, value);
-                                 });
-        if (!filled)
-            return std::unexpected { filled.error() };
+        auto const polled = execution.inGranules(length,
+                                                 bytesOf(elementKindOf(execution, type)),
+                                                 runtime::GranuleOrder::Ascending,
+                                                 GranulePolls::WhenSeveral,
+                                                 [](uint64_t /*first*/, uint64_t /*count*/) {});
+        if (!polled)
+            return std::unexpected { polled.error() };
         execution.push(*made);
         return AggregateFlow::Next;
     }
@@ -442,17 +457,26 @@ namespace
     {
         auto const kind = elementKindOf(execution, type);
         auto const size = bytesOf(kind);
-        auto* const object = execution.objectOf(reference);
+        auto* const elements = execution.elementOf(execution.objectOf(reference), type, destination);
         return execution.inGranules(
             count,
             size,
             runtime::GranuleOrder::Ascending,
             GranulePolls::Always,
             [&](uint64_t first, uint64_t items) {
-                for (auto const index: std::views::iota(first, first + items))
-                    writeStored(execution.elementOf(object, type, destination + index),
-                                kind,
-                                fromLittleEndian(data.subspan(source + (index * size), size), kind));
+                // The heap holds an element in host byte order, the segment little-endian: on a little-endian
+                // host the granule's bytes are the segment's, copied as they are.
+                if (std::endian::native == std::endian::little)
+                    std::memcpy(elements + (first * size),
+                                data.subspan(source + (first * size), items * size).data(),
+                                static_cast<std::size_t>(items * size));
+                // uncovered-begin(big-endian-host)
+                else
+                    for (auto const index: std::views::iota(first, first + items))
+                        writeStored(elements + (index * size),
+                                    kind,
+                                    fromLittleEndian(data.subspan(source + (index * size), size), kind));
+                // uncovered-end(big-endian-host)
             });
     }
 
@@ -489,22 +513,58 @@ namespace
 
     /// array.new_data: an array of the popped length, its elements read from data segment b at the popped
     /// offset; the range must lie within the segment.
-    [[nodiscard]] Flow arrayNewData(Execution& execution, Instruction const& instruction)
+    [[nodiscard]] std::expected<Ref, Trap> newDataArrayOf(Execution& execution,
+                                                          Instruction const& instruction,
+                                                          ArrayNewDataOperands const& operands)
     {
+        auto const [offset, length] = operands;
         auto const type = execution.typeOf(instruction.a);
-        auto const length = execution.popI32();
-        auto const offset = execution.popI32();
         auto const data = dataOf(execution, instruction.b);
         auto const size = bytesOf(elementKindOf(execution, type));
         if (!runtime::fits(offset, uint64_t { length } * size, data.size()))
-            return trapWith(TrapCode::OutOfBoundsMemoryAccess);
-        auto const made = allocateDefault(execution, type, length);
+            return std::unexpected { Trap { TrapCode::OutOfBoundsMemoryAccess } };
+        if constexpr (std::endian::native == std::endian::little)
+        {
+            // The heap holds an element in host byte order, the segment little-endian: here they are the same
+            // bytes, which the allocation copies as it makes the array. Its granules poll all the same (D5):
+            // the array is no one's until the instruction ends, so where the copy happens is not observable.
+            auto const made = execution.store().allocateArray(
+                type,
+                length,
+                runtime::ArrayInit { .fill = runtime::ArrayFill::Bytes,
+                                     .bytes = data.subspan(offset, uint64_t { length } * size) },
+                {});
+            if (!made)
+                return std::unexpected { made.error() };
+            if (auto const polled = execution.inGranules(length,
+                                                         size,
+                                                         runtime::GranuleOrder::Ascending,
+                                                         GranulePolls::Always,
+                                                         [](uint64_t /*first*/, uint64_t /*count*/) {});
+                !polled)
+                return std::unexpected { polled.error() };
+            return *made;
+        }
+        else
+        {
+            auto const made = allocateDefault(execution, type, length);
+            if (!made)
+                return std::unexpected { made.error() };
+            // A granule's poll collects nothing (runtime::Store::poll()): the array stays where it was made.
+            if (auto const copied = copyData(execution, *made, type, 0, data, offset, length); !copied)
+                return std::unexpected { copied.error() };
+            return *made;
+        }
+    }
+
+    [[nodiscard]] Flow arrayNewData(Execution& execution, Instruction const& instruction)
+    {
+        auto const length = execution.popI32();
+        auto const offset = execution.popI32();
+        auto const made = newDataArrayOf(
+            execution, instruction, ArrayNewDataOperands { .offset = offset, .length = length });
         if (!made)
             return std::unexpected { made.error() };
-        if (auto const copied =
-                copyData(execution, *made, type, 0, dataOf(execution, instruction.b), offset, length);
-            !copied)
-            return std::unexpected { copied.error() };
         execution.push(*made);
         return AggregateFlow::Next;
     }
@@ -591,19 +651,20 @@ namespace
         auto const type = execution.typeOf(instruction.a);
         auto const kind = elementKindOf(execution, type);
         auto* const object = execution.objectOf(reference);
+        auto* const elements = execution.elementOf(object, type, offset);
+        auto const size = bytesOf(kind);
+        auto const barrier =
+            kind == StorageKind::Ref ? execution.barrierKind() : garbagecollection::BarrierKind::None;
         auto const filled =
             execution.inGranules(count,
-                                 bytesOf(kind),
+                                 size,
                                  runtime::GranuleOrder::Ascending,
                                  GranulePolls::Always,
                                  [&](uint64_t first, uint64_t items) {
-                                     for (auto const index: std::views::iota(first, first + items))
-                                     {
-                                         auto* const at = execution.elementOf(object, type, offset + index);
-                                         writeStored(at, kind, value);
-                                         if (kind == StorageKind::Ref)
-                                             execution.barrier(reference, object, at);
-                                     }
+                                     fillStored(elements + (first * size), items, size, kind, value);
+                                     if (barrier != garbagecollection::BarrierKind::None)
+                                         for (auto const index: std::views::iota(first, first + items))
+                                             execution.barrier(reference, object, elements + (index * size));
                                  });
         if (!filled)
             return std::unexpected { filled.error() };
@@ -613,6 +674,50 @@ namespace
     /// array.copy: the popped count of elements of the source array of type b from the popped offset to the
     /// destination array of type a from its popped offset, in granules, downwards when the destination lies
     /// above the source (runtime::copyOrder()), so that a copy within one array overlaps correctly.
+    [[nodiscard]] std::expected<void, Trap> copyArrayOf(Execution& execution,
+                                                        Instruction const& instruction,
+                                                        ArrayCopyOperands const& operands)
+    {
+        auto const& [destination, destinationOffset, source, sourceOffset, count] = operands;
+        if (destination.kind == RefKind::Null || source.kind == RefKind::Null)
+            return std::unexpected { Trap { TrapCode::NullArrayReference } };
+        auto* const to = execution.objectOf(destination);
+        auto const* const from = execution.objectOf(source);
+        if (!runtime::fits(
+                destinationOffset, count, load<uint32_t>(to + garbagecollection::ArrayLengthOffset))
+            || !runtime::fits(
+                sourceOffset, count, load<uint32_t>(from + garbagecollection::ArrayLengthOffset)))
+            return std::unexpected { Trap { TrapCode::ArrayOutOfBounds } };
+        auto const destinationType = execution.typeOf(instruction.a);
+        auto const sourceType = execution.typeOf(instruction.b);
+        auto const kind = elementKindOf(execution, destinationType);
+        auto const order = runtime::copyOrder(sourceOffset, destinationOffset);
+        auto* const target = execution.elementOf(to, destinationType, destinationOffset);
+        auto const* const origin = from + execution.elementOffset(sourceType, sourceOffset);
+        auto const size = bytesOf(kind);
+        auto const barrier =
+            kind == StorageKind::Ref ? execution.barrierKind() : garbagecollection::BarrierKind::None;
+        auto const copied = execution.inGranules(
+            count, size, order, GranulePolls::Always, [&](uint64_t first, uint64_t items) {
+                // The proposal's rule recurses element by element in the granules' direction; within a
+                // granule, which no poll interrupts, memmove's copy of the overlapping range is that
+                // recursion's result.
+                std::memmove(
+                    target + (first * size), origin + (first * size), static_cast<std::size_t>(items * size));
+                if (barrier == garbagecollection::BarrierKind::None)
+                    return;
+                auto const indices = std::views::iota(first, first + items);
+                auto const tell = [&](uint64_t index) {
+                    execution.barrier(destination, to, target + (index * size));
+                };
+                if (order == runtime::GranuleOrder::Ascending)
+                    std::ranges::for_each(indices, tell);
+                else
+                    std::ranges::for_each(indices | std::views::reverse, tell);
+            });
+        return copied;
+    }
+
     [[nodiscard]] Flow arrayCopy(Execution& execution, Instruction const& instruction)
     {
         auto const count = execution.popI32();
@@ -620,33 +725,13 @@ namespace
         auto const source = execution.popRef();
         auto const destinationOffset = execution.popI32();
         auto const destination = execution.popRef();
-        if (destination.kind == RefKind::Null || source.kind == RefKind::Null)
-            return trapWith(TrapCode::NullArrayReference);
-        if (!runtime::fits(destinationOffset, count, execution.lengthOf(destination))
-            || !runtime::fits(sourceOffset, count, execution.lengthOf(source)))
-            return trapWith(TrapCode::ArrayOutOfBounds);
-        auto const destinationType = execution.typeOf(instruction.a);
-        auto const sourceType = execution.typeOf(instruction.b);
-        auto const kind = elementKindOf(execution, destinationType);
-        auto const order = runtime::copyOrder(sourceOffset, destinationOffset);
-        auto* const to = execution.objectOf(destination);
-        auto const* const from = execution.objectOf(source);
-        auto const copied = execution.inGranules(
-            count, bytesOf(kind), order, GranulePolls::Always, [&](uint64_t first, uint64_t items) {
-                auto const indices = std::views::iota(first, first + items);
-                // Element by element in the granules' direction, as the proposal's rule recurses.
-                auto const copyOne = [&](uint64_t index) {
-                    auto* const at = execution.elementOf(to, destinationType, destinationOffset + index);
-                    std::memmove(
-                        at, from + execution.elementOffset(sourceType, sourceOffset + index), bytesOf(kind));
-                    if (kind == StorageKind::Ref)
-                        execution.barrier(destination, to, at);
-                };
-                if (order == runtime::GranuleOrder::Ascending)
-                    std::ranges::for_each(indices, copyOne);
-                else
-                    std::ranges::for_each(indices | std::views::reverse, copyOne);
-            });
+        auto const copied = copyArrayOf(execution,
+                                        instruction,
+                                        ArrayCopyOperands { .destination = destination,
+                                                            .destinationOffset = destinationOffset,
+                                                            .source = source,
+                                                            .sourceOffset = sourceOffset,
+                                                            .count = count });
         if (!copied)
             return std::unexpected { copied.error() };
         return AggregateFlow::Next;
@@ -835,6 +920,34 @@ std::expected<AggregateFlow, Trap> executeAggregate(AggregateMachine const& mach
     Require(row != nullptr);
     auto execution = Execution { machine };
     return row->execute(execution, instruction);
+}
+
+std::expected<void, Trap> copyArray(runtime::Store& store,
+                                    runtime::ModuleInstance const& instance,
+                                    Instruction const& instruction,
+                                    ArrayCopyOperands const& operands)
+{
+    Require(instruction.opcode == binary::Opcode::ArrayCopy);
+    // array.copy allocates nothing, so no operand stack, a root source, is needed: an empty one never
+    // allocates either.
+    auto none = std::vector<Value> {};
+    auto execution =
+        Execution { AggregateMachine { .store = store, .instance = instance, .operands = none } };
+    return copyArrayOf(execution, instruction, operands);
+}
+
+std::expected<Ref, Trap> newDataArray(runtime::Store& store,
+                                      runtime::ModuleInstance const& instance,
+                                      Instruction const& instruction,
+                                      ArrayNewDataOperands const& operands)
+{
+    Require(instruction.opcode == binary::Opcode::ArrayNewData);
+    // array.new_data's operands are numbers, so no operand stack, a root source, is needed: its allocation
+    // has nothing of the instruction's to keep, and an empty one never allocates.
+    auto none = std::vector<Value> {};
+    auto execution =
+        Execution { AggregateMachine { .store = store, .instance = instance, .operands = none } };
+    return newDataArrayOf(execution, instruction, operands);
 }
 
 } // namespace isoline::reference

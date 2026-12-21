@@ -37,6 +37,7 @@
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
+#include <isoline/compiler/GcSelection.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/Interruption.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
@@ -1942,6 +1943,209 @@ void hostCallPath(FunctionEmitter& emitter, OutOfLinePath const& path);
 /// registers and through that pointer, then the function's epilogue: the frame was released before the
 /// call, as the reference's tailCall releases it (P5b Decision D7).
 void tailHostCallPath(FunctionEmitter& emitter, OutOfLinePath const& path);
+
+// --- Garbage collection (P20b Task 23; LoweringAggregates.cpp)
+// ----------------------------------------------
+
+/// The GC heap as one heapBase loads it (runtime::GcHeapView, through ExecutionState::gcHeap): its base, and
+/// the active half's start and bound its accesses are checked against (D12). Every field is read again at
+/// every heapBase, which translation emits anew after every collection site.
+struct HeapRegisters
+{
+    machine::VirtualRegister view {}; ///< The view's address.
+    /// The active half's first byte less its first offset: heapBase's value.
+    machine::VirtualRegister base {};
+    machine::VirtualRegister start {}; ///< The active half's first offset, zero-extended.
+    machine::VirtualRegister bound {}; ///< The active half's region size.
+};
+
+/// Loads the GC heap's view: four loads, the view's address first.
+/// @param writer Where the instructions go.
+/// @return Its registers.
+[[nodiscard]] HeapRegisters loadHeap(Writer const& writer);
+
+/// The heap offset of the object @p reference names: its Ref word's address, zero-extended (D2).
+/// @param writer Where the instructions go.
+/// @param reference The Ref's word.
+/// @return The offset, in a 64-bit register.
+[[nodiscard]] machine::VirtualRegister objectOffsetOf(Writer const& writer,
+                                                      machine::VirtualRegister reference);
+
+/// An object's offset checked against the heap's bound (D12), as checkObject() left it: what a later access
+/// of the same object under the same heapBase reuses rather than checking again (P20b).
+struct CheckedObject
+{
+    machine::VirtualRegister offset {};   ///< The object's offset, zero-extended (objectOffsetOf()).
+    machine::VirtualRegister relative {}; ///< The offset less the active half's start, zero-extended.
+    uint64_t reach = 0;                   ///< The bytes past the object's start checked so far.
+    /// An array's length, once an access loaded it (checkedArrayLength()): an array's length never changes.
+    std::optional<machine::VirtualRegister> length;
+};
+
+/// The heap offset of the object @p reference names, checked against the heap's bound (D12): a trap
+/// (HeapCorrupted, which valid code never meets) unless offset - start + @p reach <= bound, in unsigned
+/// arithmetic, so that an offset below the active half fails too; with the registers a later access reuses.
+/// @param writer Where the instructions go.
+/// @param heap The heap's registers.
+/// @param reference The Ref's word.
+/// @param reach The bytes past the object's start the access reaches: a field's offset and size.
+/// @return The offset, its half-relative form and the reach checked.
+[[nodiscard]] CheckedObject checkObject(Writer const& writer,
+                                        HeapRegisters const& heap,
+                                        machine::VirtualRegister reference,
+                                        uint64_t reach);
+
+/// Checks @p object, checked before for its reach, for @p reach as well, where that reaches further: a
+/// trap (HeapCorrupted) unless its half-relative offset + @p reach <= bound.
+/// @param writer Where the instructions go.
+/// @param heap The heap's registers, those @p object was checked against.
+/// @param object The object, its reach raised to @p reach where that is further.
+/// @param reach The bytes past the object's start the access reaches.
+void extendObjectReach(Writer const& writer,
+                       HeapRegisters const& heap,
+                       CheckedObject& object,
+                       uint64_t reach);
+
+/// An array's length (arrayLength): its header checked against the heap's bound (extendObjectReach() of
+/// @p array to the header), then its u32 length, loaded once per checked array (CheckedObject::length).
+/// @param writer Where the instructions go.
+/// @param heap The heap's registers.
+/// @param array The array, as checkObject() checked it for any reach; its reach covers the header after.
+/// @return The length, an I32.
+[[nodiscard]] machine::VirtualRegister checkedArrayLength(Writer const& writer,
+                                                          HeapRegisters const& heap,
+                                                          CheckedObject& array);
+
+/// checkArrayIndex's operands.
+struct ArrayIndexCheck
+{
+    HeapRegisters heap {};             ///< The heap's registers.
+    CheckedObject const* array {};     ///< The array, its header checked and its length loaded.
+    machine::VirtualRegister index {}; ///< The index, an I32 (its register's high half unknown).
+    uint64_t elementBytes = 0;         ///< An element's size: 1, 2, 4, 8 or 16.
+    runtime::TrapCode code {};         ///< The trap of an index at or past the length.
+    SpectreGuard spectre {};           ///< Whether the index is clamped to 0 under misspeculation.
+};
+
+/// checkArrayIndex: the index checked against the length of the array, whose header was checked against the
+/// heap's bound (checkedArrayLength()), (check.code), clamped to 0 past it under SpectreGuard::Enabled (cmov
+/// of the function's 0), and the element's end against the heap's bound (D12).
+/// @param writer Where the instructions go.
+/// @param check The check.
+/// @return heapBase + index × elementBytes: the address the element's loadField and storeField take.
+[[nodiscard]] machine::VirtualRegister checkArrayIndex(Writer const& writer, ArrayIndexCheck const& check);
+
+/// copyArrayInline's operands (P20b).
+struct ArrayCopyCheck
+{
+    HeapRegisters heap {};                         ///< The heap's registers.
+    CheckedObject const* destination {};           ///< The destination array, its length loaded.
+    CheckedObject const* source {};                ///< The source array, its length loaded.
+    machine::VirtualRegister destinationOffset {}; ///< The destination's first element, an I32.
+    machine::VirtualRegister sourceOffset {};      ///< The source's first element, an I32.
+    machine::VirtualRegister count {};             ///< The elements copied, an I32.
+    uint64_t elementBytes = 0;                     ///< An element's size: 1, 2, 4, 8 or 16.
+};
+
+/// What copyArrayInline's checks leave for its copy.
+struct ArrayCopyPlan
+{
+    machine::VirtualRegister copied {};      ///< 1 where the checks passed and the step was charged, else 0.
+    machine::VirtualRegister destination {}; ///< The heap offset of the destination's first byte copied.
+    machine::VirtualRegister source {};      ///< The heap offset of the source's first byte copied.
+    machine::VirtualRegister bytes {};       ///< The bytes copied: 0 where the checks failed.
+};
+
+/// copyArrayInline's checks, without a branch: each array whole against the heap's bound (D12, a trap), then
+/// both ranges within their lengths, 1 to one granule of elements, a step in the stored countdown and no
+/// interrupt flagged; where all hold, the step is charged to the stored countdown. The bytes are 0 where they
+/// do not, so that the copy the caller then calls copies nothing.
+/// @param writer Where the instructions go.
+/// @param check The copy.
+/// @return Its outcome and its copy's operands.
+[[nodiscard]] ArrayCopyPlan checkArrayCopy(Writer const& writer, ArrayCopyCheck const& check);
+
+/// What a defined-type cast reads its referent's TypeId from (D11).
+enum class CastReferent : uint8_t
+{
+    Object,   ///< A struct or an array: its header's TypeId.
+    Function, ///< A function: its dispatch row's TypeId.
+};
+
+/// A cast to a defined type: testCast of a concrete heap.
+struct DefinedCast
+{
+    HeapRegisters heap {};                            ///< The heap's registers.
+    machine::VirtualRegister reference {};            ///< The Ref's word.
+    machine::VirtualRegister target {};               ///< The target type's TypeId.
+    uint32_t depth = 0;                               ///< The target type's depth: its declared supertypes.
+    CastReferent referent = CastReferent::Object;     ///< What the referent's TypeId lies in.
+    binary::Nullable nullable = binary::Nullable::No; ///< Whether a null passes.
+    machine::VirtualRegister rows {}; ///< The store's dispatch rows, for CastReferent::Function.
+    SpectreGuard spectre {};          ///< Whether a function's row is clamped.
+};
+
+/// testCast of an abstract heap: 1 where the reference's kind is one of @p kinds (bit k for RefKind k, bit 0
+/// a null's), else 0. A heap's accepted kinds are a mask because they are a property of the kind alone
+/// (runtime::CastTable, validate::HeapTable's ranks).
+/// @param writer Where the instructions go.
+/// @param reference The Ref's word.
+/// @param kinds The kinds that pass.
+/// @return 1 or 0, an I32.
+[[nodiscard]] machine::VirtualRegister testKinds(Writer const& writer,
+                                                 machine::VirtualRegister reference,
+                                                 uint32_t kinds);
+
+/// testCast of a defined type, without a branch: the referent's TypeId is read where its kind keeps it (a
+/// header, or a dispatch row), from the view's zero word for any other kind, and passes where the target is
+/// in its supertype display at the target's depth (D11), the display's index clamped so that a shallower
+/// display is never read past its end; a null passes where @p cast.nullable says.
+/// @param writer Where the instructions go.
+/// @param cast The cast.
+/// @return 1 or 0, an I32.
+[[nodiscard]] machine::VirtualRegister testDefinedCast(Writer const& writer, DefinedCast const& cast);
+
+/// reserveObject (P20b): the inline fast path of an allocation of @p reservation's bytes, without a branch.
+/// Where the view's bump pointer plus the bytes stays within its limit, the step countdown the execution
+/// state holds is at least the allocation's steps, and the interrupt flag is clear, it stores the bump
+/// pointer advanced and the countdown less the steps (cmov of the old values elsewhere, so that both are
+/// stored either way) and is the new object's Ref word; elsewhere a null's word, 0.
+/// @param writer Where the instructions go.
+/// @param reservation The object's bytes, steps and word bits.
+/// @return The Ref word, or 0.
+[[nodiscard]] machine::VirtualRegister reserveObject(Writer const& writer,
+                                                     ObjectReservation const& reservation);
+
+/// reserveArray (P20b): reserveObject's fast path for an array of a length the guest computes, its bytes in
+/// @p bytes and its steps worked out from them, ⌈bytes / runtime::AllocationStepBytes⌉ (D5), as the runtime's
+/// poll at PollSite::Allocation charges them.
+/// @param writer Where the instructions go.
+/// @param bytes The array's bytes, an i64 translation keeps from wrapping.
+/// @param kindBits The Ref word's kind and view (ObjectReservation::kindBits).
+/// @return The Ref word, or 0.
+[[nodiscard]] machine::VirtualRegister reserveArray(Writer const& writer,
+                                                    machine::VirtualRegister bytes,
+                                                    uint64_t kindBits);
+
+/// ref.eq: 1 where both words are equal but for their views' bytes (D2), else 0.
+[[nodiscard]] machine::VirtualRegister referencesEqual(Writer const& writer,
+                                                       machine::VirtualRegister lhs,
+                                                       machine::VirtualRegister rhs);
+
+/// ref.i31: the Ref word of an i31 whose payload is @p value's low 31 bits, viewed by any (D2).
+[[nodiscard]] machine::VirtualRegister boxI31(Writer const& writer, machine::VirtualRegister value);
+
+/// i31.get_s or i31.get_u (@p extension): the payload of the i31 @p reference, sign-extended from bit 30 or
+/// not, an I32.
+[[nodiscard]] machine::VirtualRegister unboxI31(Writer const& writer,
+                                                machine::VirtualRegister reference,
+                                                intermediate::Extension extension);
+
+/// convertView: @p reference with its view's byte @p top, or @p bottom for a null (D2).
+[[nodiscard]] machine::VirtualRegister convertView(Writer const& writer,
+                                                   machine::VirtualRegister reference,
+                                                   binary::AbstractHeapType top,
+                                                   binary::AbstractHeapType bottom);
 
 /// Encodes @p function, allocated, with @p frame into @p buffer: what X64Target::encode() runs. The blocks
 /// in linearize()'s layout, a jump to the next block left out; before each instruction the moves the

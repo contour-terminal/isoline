@@ -4,7 +4,8 @@
 // heap where it is once it resumes; and a thread that ends without resuming, interrupted or unwound, lets go
 // of what its frames held. Each runs on both interpreters, under the stress collector, which collects at
 // every safepoint, moves every object and poisons from-space: a reference no root visit updated reads the
-// poison. The compiled engine joins them once it runs GC modules (Task 26).
+// poison. The compiled engine runs them too (P20b Task 26), in both modes where the host runs compiled code:
+// its frames on a suspended fiber are walked by their stack maps from the exit frame the wait parked.
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -16,6 +17,7 @@
 #include <expected>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -28,6 +30,7 @@
 #include <isoline/component/runtime/Scheduler.hpp>
 #include <isoline/component/runtime/Threads.hpp>
 #include <isoline/component/runtime/testing/StoreFixtures.hpp>
+#include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/garbagecollection/Collector.hpp>
 #include <isoline/garbagecollection/testing/StressCollector.hpp>
 #include <isoline/runtime/Store.hpp>
@@ -125,13 +128,40 @@ using CoreResult = std::optional<std::expected<uint32_t, isoline::api::CallError
     return builder.build();
 }
 
-/// A harness of fiberRootsComponent() on @p engine, its core store under the stress collector.
-/// @param engine The engine.
+/// One engine the fiber roots are held on, and the mode it runs in: the compiled engine roots the abstract
+/// stack in Deterministic mode and the live references alone in Production (P20 D6), so it runs in each.
+struct EngineUnderTest
+{
+    isoline::api::ExecutionEngine engine; ///< The engine.
+    isoline::api::ExecutionMode mode;     ///< Its mode.
+};
+
+/// Every engine the tests run on: both interpreters, and the compiled engine in each mode where the host runs
+/// compiled code (execution::hostRunsCompiledCode()).
+/// @return The engines, as GENERATE(from_range(…)) takes them.
+[[nodiscard]] std::span<EngineUnderTest const> enginesUnderTest()
+{
+    static auto const engines = [] {
+        auto all = std::vector<EngineUnderTest> {};
+        for (auto const engine: Engines)
+            all.push_back({ .engine = engine, .mode = isoline::api::ExecutionMode::Production });
+        if (isoline::execution::hostRunsCompiledCode())
+            for (auto const mode:
+                 { isoline::api::ExecutionMode::Production, isoline::api::ExecutionMode::Deterministic })
+                all.push_back({ .engine = isoline::api::ExecutionEngine::Compiled, .mode = mode });
+        return all;
+    }();
+    return engines;
+}
+
+/// A harness of fiberRootsComponent() on @p under, its core store under the stress collector.
+/// @param under The engine and its mode.
 /// @return The harness.
-[[nodiscard]] Harness stressedHarness(isoline::api::ExecutionEngine engine)
+[[nodiscard]] Harness stressedHarness(EngineUnderTest under)
 {
     return Harness { fiberRootsComponent(),
-                     HarnessOptions { .engine = engine,
+                     HarnessOptions { .engine = under.engine,
+                                      .mode = under.mode,
                                       .threads = CoreThreads::On,
                                       .collector =
                                           isoline::garbagecollection::testing::makeStressCollector } };
@@ -178,9 +208,9 @@ TEST_CASE("FiberRoots.suspendedFiberKeepsObjects")
     // suspended; a third allocates 101 boxes, each a collection under the stress collector, then wakes both.
     // The suspended frames are roots: each box survives, and the references to it, rewritten in place, read
     // the box where it is now.
-    auto const engine = GENERATE(from_range(Engines));
-    CAPTURE(engine);
-    auto harness = stressedHarness(engine);
+    auto const under = GENERATE(from_range(enginesUnderTest()));
+    CAPTURE(under.engine, under.mode);
+    auto harness = stressedHarness(under);
     auto& store = *harness.store;
     auto const instance = harness.instance();
     auto& task = store.resources().tasks().begin(0, TaskExclusivity::Exclusive);
@@ -233,9 +263,9 @@ TEST_CASE("FiberRoots.resumedFiberReloadsHeapBase")
     // bound and display index as they are now, not as they were when it suspended (Context's reload set,
     // which the wait's return reloads). An even number of flips would not tell: the host's allocator may give
     // a half the same region back each time, and a window kept from before would read right by chance.
-    auto const engine = GENERATE(from_range(Engines));
-    CAPTURE(engine);
-    auto harness = stressedHarness(engine);
+    auto const under = GENERATE(from_range(enginesUnderTest()));
+    CAPTURE(under.engine, under.mode);
+    auto harness = stressedHarness(under);
     auto& store = *harness.store;
     auto const instance = harness.instance();
     auto& task = store.resources().tasks().begin(0, TaskExclusivity::Exclusive);
@@ -275,9 +305,9 @@ TEST_CASE("FiberRoots.cancelledFiberReleasesRoots")
     // root source and a collection keeps the box. Ended without resuming normally, by an interrupt (the
     // store lives on) or by the store's end (unwound, D13), the invocation leaves the store's root sources,
     // and a collection then reclaims the box.
-    auto const engine = GENERATE(from_range(Engines));
-    CAPTURE(engine);
-    auto harness = stressedHarness(engine);
+    auto const under = GENERATE(from_range(enginesUnderTest()));
+    CAPTURE(under.engine, under.mode);
+    auto harness = stressedHarness(under);
     auto& store = *harness.store;
     auto const instance = harness.instance();
     auto& task = store.resources().tasks().begin(0, TaskExclusivity::Exclusive);

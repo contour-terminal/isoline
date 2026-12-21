@@ -246,8 +246,11 @@ TEST_CASE("CollectionTrigger.realCollectionsRestartTheCount")
     auto trigger = CollectionTrigger { 100 };
     trigger.recordAllocation(99);
     CHECK_FALSE(trigger.isDue());
+    CHECK(trigger.bytesUntilDue() == 1);
     trigger.recordAllocation(1);
     CHECK(trigger.isDue());
+    // Due, it leaves generated code no bytes to allocate inline (runtime::GcHeapView::limit).
+    CHECK(trigger.bytesUntilDue() == 0);
     for (auto const cause: { CollectionCause::HostRequest, CollectionCause::Stress, CollectionCause::Resume })
     {
         trigger.recordCollection(cause, 0);

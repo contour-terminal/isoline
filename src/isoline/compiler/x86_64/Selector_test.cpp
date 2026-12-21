@@ -959,8 +959,11 @@ TEST_CASE("Selector.everyRowIsExercised")
     }
     for (auto const& row: SelectionTable)
     {
-        // An Unlowered row refuses rather than selects (Compiler.selectionRefusesTailCallsOnArm64).
-        if (row.emitter.kind == isoline::compiler::x86_64::EmitterKind::Unlowered)
+        // An Unlowered row refuses rather than selects (Compiler.selectionRefusesTailCallsOnArm64). The
+        // garbage-collection rows are selected from a module of their own, with the feature lowered
+        // (X86_64Gc.everySelectionRowExercised).
+        if (row.emitter.kind == isoline::compiler::x86_64::EmitterKind::Unlowered
+            || (row.root >= Operation::HeapBase && row.root <= Operation::ConvertView))
             continue;
         INFO("row never selected: " << row.name);
         CHECK(hits[static_cast<std::size_t>(row.row)] != 0);

@@ -27,6 +27,7 @@
 #include <isoline/compiler/SpectreGuard.hpp>
 #include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/garbagecollection/CollectorTraits.hpp>
 #include <isoline/interpreter/DispatchKind.hpp>
 #include <isoline/runtime/MemoryLayoutTable.hpp>
 
@@ -163,6 +164,10 @@ struct Field
         { 22, { limits.maxStackMapSlots } },             //
         { 23, { 0 } },                                   // speculation barrier: None
         { 24, { 1 } },                                   // row context entry: SameInstanceKept
+        { 25, { 0 } },                                   // root policy: AbstractStack
+        { 26, { 0 } },                                   // collector moves: No
+        { 27, { 0 } },                                   // collector barrier: None
+        { 28, { 0 } },                                   // object layout version: none
     };
 }
 
@@ -315,6 +320,9 @@ TEST_CASE("IdentityEncoding.isTheWrittenFormat")
     fields[15].values = { 1 };                                                         // Windows
     fields[16].values = { 1 };                                                         // Sse41
     fields[17].values = { 1, ParityLayout.reservationBytes, ParityLayout.guardBytes }; // present
+    fields[25].values = { 1 };                                                         // Live: Production's
+    fields[26].values = { 1 };                                                         // moving collectors
+    fields[28].values = { isoline::garbagecollection::ObjectLayoutVersion };           // the layout's version
     CHECK(encodeIdentity(guarded) == bytesOf(fields));
 }
 

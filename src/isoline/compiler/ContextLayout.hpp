@@ -23,6 +23,7 @@
 #include <isoline/compiler/machine/ContextReload.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/GcHeapView.hpp>
 #include <isoline/runtime/RawValue.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -166,6 +167,11 @@ struct ExecutionState
     /// What a typed host function's thunk is given (docs/design/typed-host-functions.md): its results' cells,
     /// hostScratch's (coverHostScratch()), and the slot an abrupt end is left in, the executor's.
     runtime::TypedHostFrame typedHostFrame {};
+    /// The store's GC heap and type displays (runtime::Store::gcHeapView(), P20b), at a stable address for
+    /// the store's life: what heapBase, the heap-bound checks (D12) and the casts' displays (D11) read, every
+    /// field of it again after every call and allocation (the safepoint-reload set). After every field before
+    /// garbage collection, so that no offset before it moved.
+    runtime::GcHeapView const* gcHeap = nullptr;
 };
 
 static_assert(offsetof(ExecutionState, callDepthPadding) == offsetof(ExecutionState, callDepthLeft) + 4
@@ -249,10 +255,27 @@ enum class RuntimeStub : uint8_t
     /// A typed leaf host function's abrupt end (docs/design/typed-host-functions.md): () → the Abrupt its
     /// thunk left in ExecutionState::typedHostFrame, pending.
     TypedHostFailed,
+    /// A GC allocation (P20b; D5): (opcode, a, b) → the new object's Ref word. The instruction is the
+    /// allocation's own (struct.new, struct.new_default or an array.new form, its immediates a and b); its
+    /// operands are in ExecutionState::hostScratch, one value per cell, rooted while it runs. It polls at
+    /// PollSite::Allocation, charging its steps, and may collect: a safepoint, whose exit frame it records.
+    AllocateObject,
+    /// A bulk array instruction (P20b; D5): (opcode, a, b), its operands in ExecutionState::hostScratch as
+    /// AllocateObject's: array.fill, array.copy, array.init_data or array.init_elem. It traps, polls at
+    /// PollSite::BulkGranule and writes the heap, but never collects.
+    BulkArray,
+    /// The supertype display check out of line (D11): (sub TypeId, super TypeId) → 1 where sub is super or
+    /// declared below it, 0 otherwise (runtime::Store::isTypeSubtype()). call_indirect's, where the callee's
+    /// type is not the expected one and the expected one is not final.
+    CastSlow,
+    /// A numeric or packed array.copy's copy once its inline checks passed (P20b): (destination offset,
+    /// source offset, bytes), each offset the heap's (base + offset is its byte), copied as memmove copies.
+    /// It neither traps nor polls: the code charged the granule's step itself.
+    CopyElements,
 };
 
 /// The last RuntimeStub enumerator, for checking RuntimeStubTable's size.
-inline constexpr auto LastRuntimeStub = RuntimeStub::TypedHostFailed;
+inline constexpr auto LastRuntimeStub = RuntimeStub::CopyElements;
 
 /// The stubs an exception starts unwinding from (P5b Decision D16): a throw's site is its call of one, keyed
 /// by that call's return address.
@@ -267,12 +290,14 @@ inline constexpr auto ThrowingStubs = std::to_array({ RuntimeStub::Throw, Runtim
 }
 
 /// The stubs whose call records the exit frame before it (P5b Decision D17), its own return address the
-/// walk's start: a throw's (ThrowingStubs), and a wait's, which may suspend its fiber while another of the
-/// store sweeps the exceptions from every stack's frames (WaitPolicy::Suspend).
+/// walk's start: a throw's (ThrowingStubs), a wait's, which may suspend its fiber while another of the
+/// store sweeps the exceptions from every stack's frames (WaitPolicy::Suspend), and an allocation's, which
+/// may collect (P20b).
 inline constexpr auto ExitRecordingStubs = std::to_array({ RuntimeStub::Throw,
                                                            RuntimeStub::ThrowReference,
                                                            RuntimeStub::AtomicWait32,
-                                                           RuntimeStub::AtomicWait64 });
+                                                           RuntimeStub::AtomicWait64,
+                                                           RuntimeStub::AllocateObject });
 
 /// Whether a call of stub @p stub records the exit frame before it (ExitRecordingStubs).
 /// @param stub A RuntimeStub row, as a call's immediate names it.
@@ -427,10 +452,11 @@ enum class ExecutionStateField : uint8_t
     ExitReturnAddress,
     Resume,
     TypedHostFrame,
+    GcHeap,
 };
 
 /// The last ExecutionStateField enumerator.
-inline constexpr auto LastExecutionStateField = ExecutionStateField::TypedHostFrame;
+inline constexpr auto LastExecutionStateField = ExecutionStateField::GcHeap;
 
 /// A field of InstanceContext, in declaration order.
 enum class InstanceContextField : uint8_t
@@ -468,6 +494,33 @@ enum class TableViewField : uint8_t
 
 /// The last TableViewField enumerator.
 inline constexpr auto LastTableViewField = TableViewField::Size;
+
+/// A field of runtime::GcHeapView, in declaration order.
+enum class GcHeapViewField : uint8_t
+{
+    Base,
+    ActiveHalfStart,
+    Padding,
+    Bound,
+    Bump,
+    Limit,
+    Displays,
+    Zero,
+};
+
+/// The last GcHeapViewField enumerator.
+inline constexpr auto LastGcHeapViewField = GcHeapViewField::Zero;
+
+/// A field of runtime::DisplayEntry, in declaration order.
+enum class DisplayEntryField : uint8_t
+{
+    Ancestors,
+    Depth,
+    Padding,
+};
+
+/// The last DisplayEntryField enumerator.
+inline constexpr auto LastDisplayEntryField = DisplayEntryField::Padding;
 
 /// A field of runtime::FunctionDispatch, in declaration order.
 enum class FunctionDispatchField : uint8_t
@@ -700,6 +753,11 @@ inline constexpr auto ExecutionStateLayout = std::to_array<ContextLayoutRow<Exec
       .offset = offsetof(ExecutionState, typedHostFrame),
       .size = sizeof(decltype(ExecutionState::typedHostFrame)),
       .alignment = alignof(decltype(ExecutionState::typedHostFrame)) },
+    { .field = ExecutionStateField::GcHeap,
+      .name = "gcHeap",
+      .offset = offsetof(ExecutionState, gcHeap),
+      .size = sizeof(decltype(ExecutionState::gcHeap)),
+      .alignment = alignof(decltype(ExecutionState::gcHeap)) },
 });
 
 /// InstanceContext's fields.
@@ -777,6 +835,69 @@ inline constexpr auto TableViewLayout = std::to_array<ContextLayoutRow<TableView
       .offset = offsetof(runtime::TableView, size),
       .size = sizeof(decltype(runtime::TableView::size)),
       .alignment = alignof(decltype(runtime::TableView::size)) },
+});
+
+/// runtime::GcHeapView's fields: what heapBase, the heap-bound checks and the casts load (P20b).
+inline constexpr auto GcHeapViewLayout = std::to_array<ContextLayoutRow<GcHeapViewField>>({
+    { .field = GcHeapViewField::Base,
+      .name = "base",
+      .offset = offsetof(runtime::GcHeapView, base),
+      .size = sizeof(decltype(runtime::GcHeapView::base)),
+      .alignment = alignof(decltype(runtime::GcHeapView::base)) },
+    { .field = GcHeapViewField::ActiveHalfStart,
+      .name = "activeHalfStart",
+      .offset = offsetof(runtime::GcHeapView, activeHalfStart),
+      .size = sizeof(decltype(runtime::GcHeapView::activeHalfStart)),
+      .alignment = alignof(decltype(runtime::GcHeapView::activeHalfStart)) },
+    { .field = GcHeapViewField::Padding,
+      .name = "padding",
+      .offset = offsetof(runtime::GcHeapView, padding),
+      .size = sizeof(decltype(runtime::GcHeapView::padding)),
+      .alignment = alignof(decltype(runtime::GcHeapView::padding)) },
+    { .field = GcHeapViewField::Bound,
+      .name = "bound",
+      .offset = offsetof(runtime::GcHeapView, bound),
+      .size = sizeof(decltype(runtime::GcHeapView::bound)),
+      .alignment = alignof(decltype(runtime::GcHeapView::bound)) },
+    { .field = GcHeapViewField::Bump,
+      .name = "bump",
+      .offset = offsetof(runtime::GcHeapView, bump),
+      .size = sizeof(decltype(runtime::GcHeapView::bump)),
+      .alignment = alignof(decltype(runtime::GcHeapView::bump)) },
+    { .field = GcHeapViewField::Limit,
+      .name = "limit",
+      .offset = offsetof(runtime::GcHeapView, limit),
+      .size = sizeof(decltype(runtime::GcHeapView::limit)),
+      .alignment = alignof(decltype(runtime::GcHeapView::limit)) },
+    { .field = GcHeapViewField::Displays,
+      .name = "displays",
+      .offset = offsetof(runtime::GcHeapView, displays),
+      .size = sizeof(decltype(runtime::GcHeapView::displays)),
+      .alignment = alignof(decltype(runtime::GcHeapView::displays)) },
+    { .field = GcHeapViewField::Zero,
+      .name = "zero",
+      .offset = offsetof(runtime::GcHeapView, zero),
+      .size = sizeof(decltype(runtime::GcHeapView::zero)),
+      .alignment = alignof(decltype(runtime::GcHeapView::zero)) },
+});
+
+/// runtime::DisplayEntry's fields: what a cast's display check loads (D11).
+inline constexpr auto DisplayEntryLayout = std::to_array<ContextLayoutRow<DisplayEntryField>>({
+    { .field = DisplayEntryField::Ancestors,
+      .name = "ancestors",
+      .offset = offsetof(runtime::DisplayEntry, ancestors),
+      .size = sizeof(decltype(runtime::DisplayEntry::ancestors)),
+      .alignment = alignof(decltype(runtime::DisplayEntry::ancestors)) },
+    { .field = DisplayEntryField::Depth,
+      .name = "depth",
+      .offset = offsetof(runtime::DisplayEntry, depth),
+      .size = sizeof(decltype(runtime::DisplayEntry::depth)),
+      .alignment = alignof(decltype(runtime::DisplayEntry::depth)) },
+    { .field = DisplayEntryField::Padding,
+      .name = "padding",
+      .offset = offsetof(runtime::DisplayEntry, padding),
+      .size = sizeof(decltype(runtime::DisplayEntry::padding)),
+      .alignment = alignof(decltype(runtime::DisplayEntry::padding)) },
 });
 
 /// runtime::FunctionDispatch's fields: what a call through a dispatch row, its host-call path and
@@ -958,6 +1079,8 @@ static_assert(rowsCoverEveryMember<InstanceContext>(InstanceContextLayout));
 static_assert(rowsCoverEveryMember<runtime::MemoryView>(MemoryViewLayout));
 static_assert(rowsCoverEveryMember<runtime::TableView>(TableViewLayout));
 static_assert(rowsCoverEveryMember<runtime::FunctionDispatch>(FunctionDispatchLayout));
+static_assert(rowsCoverEveryMember<runtime::GcHeapView>(GcHeapViewLayout));
+static_assert(rowsCoverEveryMember<runtime::DisplayEntry>(DisplayEntryLayout));
 static_assert(
     [] {
         auto index = std::size_t { 0 };
@@ -1019,6 +1142,18 @@ static_assert(
     FunctionDispatchField field) noexcept
 {
     return FunctionDispatchLayout[static_cast<std::size_t>(field)];
+}
+
+/// @copydoc layoutOf(PendingAbruptField)
+[[nodiscard]] constexpr ContextLayoutRow<GcHeapViewField> const& layoutOf(GcHeapViewField field) noexcept
+{
+    return GcHeapViewLayout[static_cast<std::size_t>(field)];
+}
+
+/// @copydoc layoutOf(PendingAbruptField)
+[[nodiscard]] constexpr ContextLayoutRow<DisplayEntryField> const& layoutOf(DisplayEntryField field) noexcept
+{
+    return DisplayEntryLayout[static_cast<std::size_t>(field)];
 }
 
 /// @copydoc layoutOf(PendingAbruptField)

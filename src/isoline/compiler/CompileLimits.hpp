@@ -90,9 +90,9 @@ struct CompileLimits
     /// the two. Each edge also passes the locals, which CompileLimits::maxBranchArguments counts.
     uint64_t maxExceptionEdges = 4'000'000;
 
-    /// The most root cells a function may take, refused TooManyRootCells (P5b Decision D22): one dedicated
-    /// one-word spill slot per value that is an exception root at any of its safepoints, kept for the whole
-    /// function (machine::MachineFunction::rootCell()).
+    /// The most roots a function may keep in cells, refused TooManyRootCells (P5b Decision D22): one one-word
+    /// spill slot per value that is a root at any of its safepoints, its own while the value may be read from
+    /// it, shared with roots whose spans do not meet (machine::MachineFunction::rootCell()).
     uint32_t maxRootCells = 100'000;
 
     /// The most stack-map slots a function's safepoints may list over all of them, refused

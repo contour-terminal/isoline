@@ -16,11 +16,13 @@
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/Imports.hpp>
 #include <isoline/api/Module.hpp>
+#include <isoline/api/Roots.hpp>
 #include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/garbagecollection/Collector.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
@@ -86,7 +88,24 @@ class ActingObserver final: public IPollObserver
     std::function<void()> _act;
 };
 
-/// A runtime store with a memory, a table, a global, a type and a tag, polled under an observer.
+/// A struct of one mutable i32 field: what the GC writers' cases allocate and write.
+[[nodiscard]] isoline::binary::StructType boxType()
+{
+    return isoline::binary::StructType { .fields = { isoline::binary::FieldType {
+                                             .storage = { .value = isoline::binary::I32 },
+                                             .mutability = Mutability::Var } } };
+}
+
+/// An array of mutable i32 elements.
+[[nodiscard]] isoline::binary::ArrayType wordsType()
+{
+    return isoline::binary::ArrayType { .element = isoline::binary::FieldType {
+                                            .storage = { .value = isoline::binary::I32 },
+                                            .mutability = Mutability::Var } };
+}
+
+/// A runtime store with a memory, a table, a global, a type, a tag and a struct type, polled under an
+/// observer.
 struct ObservedRuntime
 {
     isoline::runtime::HeapMemoryAllocator allocator;
@@ -96,6 +115,10 @@ struct ObservedRuntime
                                                                       .pollObserver = &observer } };
     isoline::runtime::TypeId type = store.internType(FuncType {});
     isoline::runtime::TagAddr tag = store.addTag(type).value();
+    /// The struct type allocateStruct() is called with.
+    isoline::runtime::TypeId box =
+        store.internRecursionGroup(std::vector { isoline::binary::SubType { .composite = boxType() } })
+            .value();
 
     ObservedRuntime()
     {
@@ -113,8 +136,8 @@ struct ObservedRuntime
     }
 };
 
-/// An api store with a memory, a table and a global, and an instance whose exported function polls at its
-/// entry: called, with an act the observer runs.
+/// An api store with a memory, a table, a global, a struct and an array, and an instance whose exported
+/// function polls at its entry: called, with an act the observer runs.
 struct ObservedApi
 {
     isoline::api::Engine engine { isoline::api::EngineConfig {} };
@@ -127,6 +150,11 @@ struct ObservedApi
     isoline::api::Table table =
         store.defineTable(TableType { .element = FuncRef, .limits = OnePage }, NullFunction).value();
     isoline::api::Global global = store.defineGlobal(MutableI32, I32 { .bits = 7 }).value();
+    isoline::api::RootScope scope { store }; ///< Where boxed and words are rooted.
+    isoline::api::StructTypeHandle box = store.defineStructType(boxType()).value();
+    isoline::api::ArrayTypeHandle words = store.defineArrayType(wordsType()).value();
+    Ref boxed = store.newStruct(box, std::vector<isoline::runtime::Value> { I32 { .bits = 7 } }).value();
+    Ref array = store.newArray(words, 1, I32 { .bits = 7 }).value();
     std::optional<isoline::api::Instance> instance; ///< The instance whose function callActing() calls.
     std::optional<isoline::api::Function> polls;    ///< Its exported function, which polls at its entry.
 
@@ -221,6 +249,17 @@ std::vector<RefusedAct> const& refusedActs()
         { "runtime::InvocationScope",
           [](Runtime& r) { auto const invocation = InvocationScope { r.store }; },
           {} },
+        { "runtime::Store::collectWith",
+          [](Runtime& r) {
+              std::ignore = r.store.collect(isoline::garbagecollection::CollectionCause::HostRequest);
+          },
+          {} },
+        { "runtime::Store::reserveObject",
+          [](Runtime& r) {
+              auto fields = std::vector<isoline::runtime::Value> { I32 { .bits = 1 } };
+              std::ignore = r.store.allocateStruct(r.box, fields);
+          },
+          {} },
         { "api::Store::setGlobal",
           {},
           [](ObservedApi& a) { std::ignore = a.store.setGlobal(a.global, I32 { .bits = 1 }); } },
@@ -230,6 +269,22 @@ std::vector<RefusedAct> const& refusedActs()
         { "api::Store::memoryRange",
           {},
           [](ObservedApi& a) { std::ignore = a.store.memoryRange(a.memory, 0, 4); } },
+        { "api::Store::collect", {}, [](ObservedApi& a) { std::ignore = a.store.collect(); } },
+        { "api::Store::newStruct",
+          {},
+          [](ObservedApi& a) {
+              std::ignore =
+                  a.store.newStruct(a.box, std::vector<isoline::runtime::Value> { I32 { .bits = 1 } });
+          } },
+        { "api::Store::newArray",
+          {},
+          [](ObservedApi& a) { std::ignore = a.store.newArray(a.words, 1, I32 { .bits = 1 }); } },
+        { "api::Store::structSet",
+          {},
+          [](ObservedApi& a) { std::ignore = a.store.structSet(a.boxed, 0, I32 { .bits = 1 }); } },
+        { "api::Store::arraySet",
+          {},
+          [](ObservedApi& a) { std::ignore = a.store.arraySet(a.array, 0, I32 { .bits = 1 }); } },
         { "api::Instance::call",
           {},
           [](ObservedApi& a) { std::ignore = a.instance->call(*a.polls, {}, {}); } },
@@ -382,6 +437,14 @@ TEST_CASE("Contract.Observer.invocation", "[.contract]")
 {
     refuse("runtime::InvocationScope");
 }
+TEST_CASE("Contract.Observer.collectWith", "[.contract]")
+{
+    refuse("runtime::Store::collectWith");
+}
+TEST_CASE("Contract.Observer.reserveObject", "[.contract]")
+{
+    refuse("runtime::Store::reserveObject");
+}
 TEST_CASE("Contract.Observer.setGlobal", "[.contract]")
 {
     refuse("api::Store::setGlobal");
@@ -401,6 +464,26 @@ TEST_CASE("Contract.Observer.instanceMemoryRange", "[.contract]")
 TEST_CASE("Contract.Observer.memoryRange", "[.contract]")
 {
     refuse("api::Store::memoryRange");
+}
+TEST_CASE("Contract.Observer.collect", "[.contract]")
+{
+    refuse("api::Store::collect");
+}
+TEST_CASE("Contract.Observer.newStruct", "[.contract]")
+{
+    refuse("api::Store::newStruct");
+}
+TEST_CASE("Contract.Observer.newArray", "[.contract]")
+{
+    refuse("api::Store::newArray");
+}
+TEST_CASE("Contract.Observer.structSet", "[.contract]")
+{
+    refuse("api::Store::structSet");
+}
+TEST_CASE("Contract.Observer.arraySet", "[.contract]")
+{
+    refuse("api::Store::arraySet");
 }
 
 // A frame Requires both states at once (Store::chargeFrame(), releaseFrame()): no observer running, and the

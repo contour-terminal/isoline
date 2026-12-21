@@ -35,7 +35,8 @@ inline constexpr uint32_t ArrayHeaderBytes = 16;
 
 /// The offsets of a struct's fields, in declaration order, each at its storage kind's alignment (D3): what
 /// layoutOf() lays a struct out by, and what an engine that needs one field's offset without a whole
-/// ObjectLayout (the interpreter's lowering) computes it with.
+/// ObjectLayout (the interpreter's lowering, the compiler's translation) computes it with, so that every
+/// engine agrees on every offset.
 class FieldOffsets
 {
   public:

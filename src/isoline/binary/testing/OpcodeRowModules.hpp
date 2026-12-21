@@ -492,24 +492,10 @@ inline std::vector<OpcodeRowFixture> const& fixtures()
     return builder;
 }
 
-/// The fixture that exercises @p row; a Special row without one fails the running test case.
-[[nodiscard]] inline OpcodeRowFixture fixtureOf(OpcodeInfo const& row)
-{
-    if (row.signature != OpcodeSignature::Special)
-        return fixtureOfSignature(row);
-    if (auto const* access = memoryAccessOf(row.opcode))
-        return fixtureOfAccess(row, *access);
-    if (auto const* atomic = atomicAccessOf(row.opcode))
-        return fixtureOfAtomic(row, *atomic);
-    auto const& table = fixtures();
-    auto const fixture = std::ranges::find(table, row.opcode, &OpcodeRowFixture::opcode);
-    REQUIRE(fixture != table.end());
-    return *fixture;
-}
-
 /// moduleOf(@p fixture) with its types in one recursion group: a GC row's function type names the context's
 /// GC types (garbageCollectionContextTypes()), which moduleOf() appends after it, a forward reference only a
-/// recursion group admits. The decoding suites read moduleOf()'s; validation needs this one.
+/// recursion group admits. The decoding suites read moduleOf()'s; validation needs this one (the reference
+/// interpreter's suite and the compiler's translation suite).
 [[nodiscard]] inline ModuleBuilder recursiveModuleOf(OpcodeRowFixture const& fixture)
 {
     auto const vectorOf = [](std::vector<ValueType> const& types) {
@@ -540,6 +526,21 @@ inline std::vector<OpcodeRowFixture> const& fixtures()
         .dataCount(1)
         .data({ PassiveEmptyData.begin(), PassiveEmptyData.end() });
     return builder;
+}
+
+/// The fixture that exercises @p row; a Special row without one fails the running test case.
+[[nodiscard]] inline OpcodeRowFixture fixtureOf(OpcodeInfo const& row)
+{
+    if (row.signature != OpcodeSignature::Special)
+        return fixtureOfSignature(row);
+    if (auto const* access = memoryAccessOf(row.opcode))
+        return fixtureOfAccess(row, *access);
+    if (auto const* atomic = atomicAccessOf(row.opcode))
+        return fixtureOfAtomic(row, *atomic);
+    auto const& table = fixtures();
+    auto const fixture = std::ranges::find(table, row.opcode, &OpcodeRowFixture::opcode);
+    REQUIRE(fixture != table.end());
+    return *fixture;
 }
 
 /// One module per row of OpcodeTable, in its order: moduleOf(fixtureOf(row)), built.

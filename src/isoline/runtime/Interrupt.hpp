@@ -314,7 +314,9 @@ struct ObserverRefusalRow
 /// own writers are listed. Each row has a contract case of its own (api/ObserverContract_test.cpp, the
 /// "Contract.Observer." rows of tests/CMakeLists.txt). Not listed: the runtime's own poll machinery,
 /// PollGate::lend(), commit() (Store::setStepsTaken()) and settle(), which run around polls and never inside
-/// an observer, and Store::sweepExceptions(), which only addException() calls (checked there too).
+/// an observer, and Store::sweepExceptions(), which only addException() calls (checked there too). The GC
+/// writers' rows are what lets compiled code keep a heap base across a loop's back edge (ShareHeapBases): a
+/// poll's observer can neither collect, which moves the heap, nor allocate.
 inline constexpr auto ObserverRefusedEntryPoints = std::to_array<ObserverRefusalRow>({
     { .entryPoint = "runtime::Store::growMemory", .writes = "a memory's size, and maybe its base" },
     { .entryPoint = "runtime::Store::growTable", .writes = "a table's size, and maybe its elements' place" },
@@ -334,9 +336,18 @@ inline constexpr auto ObserverRefusedEntryPoints = std::to_array<ObserverRefusal
     { .entryPoint = "runtime::Store::releaseFrame", .writes = "the charged stack values" },
     { .entryPoint = "runtime::Store::bindDispatch", .writes = "a dispatch row" },
     { .entryPoint = "runtime::InvocationScope", .writes = "anything: an invocation re-enters the guest" },
+    { .entryPoint = "runtime::Store::collectWith",
+      .writes = "the GC heap: moves every object (collect(), a stress safepoint, a full exception arena)" },
+    { .entryPoint = "runtime::Store::reserveObject",
+      .writes = "the GC heap: a new object, maybe a collection (allocateStruct(), allocateArray())" },
     { .entryPoint = "api::Store::setGlobal", .writes = "a global's value" },
     { .entryPoint = "api::Store::tableSet", .writes = "a table element" },
     { .entryPoint = "api::Store::memoryRange", .writes = "a memory's bytes (the mutable view)" },
+    { .entryPoint = "api::Store::collect", .writes = "the GC heap: moves every object" },
+    { .entryPoint = "api::Store::newStruct", .writes = "the GC heap: a new object, maybe a collection" },
+    { .entryPoint = "api::Store::newArray", .writes = "the GC heap: a new object, maybe a collection" },
+    { .entryPoint = "api::Store::structSet", .writes = "a struct's field" },
+    { .entryPoint = "api::Store::arraySet", .writes = "an array's element" },
     { .entryPoint = "api::Instance::call", .writes = "anything: an invocation re-enters the guest" },
     { .entryPoint = "api::Instance::memoryRange", .writes = "a memory's bytes (the mutable view)" },
 });

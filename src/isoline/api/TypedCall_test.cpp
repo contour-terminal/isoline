@@ -39,6 +39,7 @@
     #define ISOLINE_TEST_ALLOCA __builtin_alloca
 #endif
 
+#include <isoline/Features.hpp>
 #include <isoline/Inline.hpp>
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/Imports.hpp>
@@ -828,6 +829,62 @@ TEST_CASE("TypedCall.aReusedStackIsNotTheFinishedThreads")
     }
 }
 #endif
+
+TEST_CASE("TypedCall.theHeapHoldsWhatTheCallAllocatedInline")
+{
+    // A typed call that allocates inline (runtime::GcHeapView) and returns: the store's heap holds its
+    // objects once the call is back, as after the checked call. The lane's end() left them to the next call
+    // that settled through the store, so that the heap's bytes, and the collection trigger, lagged behind the
+    // reference's (finding B of tests/fuzz/campaigns/p20b.json).
+    constexpr auto Allocating = std::string_view { R"((module
+        (type $pair (struct (field i32) (field (mut i32))))
+        (func (export "allocate") (param i32) (result i32)
+            (drop (struct.new $pair (local.get 0) (local.get 0)))
+            (drop (array.new_default $pairs (i32.const 6)))
+            (local.get 0))
+        (type $pairs (array (mut (ref null $pair)))))
+    )" };
+    inTheLane([&](EngineRow const& row) {
+        isoline::api::testing::skipUnlessWithin(
+            row, isoline::FeatureSet::none().with(isoline::Feature::GarbageCollection));
+        auto engine = Engine { isoline::api::testing::contract::configOf(StoreLimits {}, row) };
+        auto allocator = engine.defaultMemoryAllocator();
+        auto store = Store { engine, *allocator, StoreOptions {} };
+        auto const bytes = isoline::text::compileText(Allocating, isoline::text::TextLimits {});
+        REQUIRE(bytes.has_value());
+        auto module = engine.load(*bytes);
+        REQUIRE(module.has_value());
+        auto instance = store.instantiate(*module, Imports {});
+        REQUIRE(instance.has_value());
+        auto const function = instance->function("allocate");
+        REQUIRE(function.has_value());
+        auto made = instance->typed<uint32_t(uint32_t)>("allocate");
+        REQUIRE(made.has_value());
+        auto const& typed = *made;
+        auto const& runtime = RuntimeAccess::runtimeOf(store);
+
+        // The checked call's objects, which the first typed call allocates too, readying the lane.
+        auto const args = std::array { Value { I32 { 1 } } };
+        auto results = std::array { Value { I32 {} } };
+        auto const empty = runtime.heap().usedBytes();
+        REQUIRE(store.call(*function, args, results).has_value());
+        auto const perCall = runtime.heap().usedBytes() - empty;
+        REQUIRE(perCall > 0);
+        CHECK(typed.call(store, 2) == 2U);
+        for (auto const argument: { 3U, 4U, 5U })
+        {
+            auto const* target = RuntimeAccess::typedTargetOf(store, *function);
+            REQUIRE(target != nullptr);
+            REQUIRE(target->lane->admits(isoline::execution::stackPointerNow()));
+            auto const before = runtime.heap().usedBytes();
+            auto const inlined = runtime.inlineAllocatedBytes();
+            CHECK(typed.call(store, argument) == argument);
+            CHECK(runtime.heap().usedBytes() - before == perCall);
+            // Not vacuous: the call allocated inline, past the AllocateObject stub.
+            CHECK(runtime.inlineAllocatedBytes() - inlined == perCall);
+        }
+    });
+}
 
 TEST_CASE("TypedCall.aVoidCallThatTrapsLeavesTheStoreUsable")
 {

@@ -23,30 +23,32 @@ references, so `FeatureSet::wasm3()`, an `EngineConfig`'s default, has it.
 |---|---|
 | Reference interpreter | Runs it: every GC instruction is a row of `reference/Aggregates.cpp`'s `AggregateTable` |
 | Fast interpreter, every dispatch (switch, threaded, tail call) | Runs it: 24 operations of the `Aggregates` family, and the casts and cast branches (`interpreter/AggregateTable.hpp`) |
-| Compiled engine (x86-64, arm64) | Refuses it until P20b, below |
+| Compiled engine (x86-64, arm64), both modes | Runs it since P20b: inline allocation and field access, stub calls for the rest, stack maps at every safepoint, below |
 
 The pinned spec suite's GC files (`core/gc/*`, `ref_null`, `type-canon`, `type-rec`, `type-equivalence`) run with
 no command skipped or pending on both interpreters, under the copying collector and again under the stress
 collector (`spec.reference-stress.*`, `spec.interpreter-stress.<dispatch>.*`), which moves every object at every
 safepoint ([conformance.md](conformance.md)).
 
-**The compiled engine refuses GC until P20b.** Its row of `compiler::CompilerFeatureTable` is `Deferred`: an
-`ExecutionEngine::Compiled` engine may be configured with the feature, as `wasm3()` has it, but
-`compiler::compiledFeatures()` leaves it out. A module whose function bodies hold a GC instruction is refused at
-validation, `ValidationErrorCode::UnsupportedProposal` naming garbage collection (the engine row's unrunnable set,
-`api::engines::EngineRow::unrunnable`); a module that uses GC otherwise, a struct or an array type, a function type
-open to subtypes, or a value type of the `any` hierarchy, is refused when it
-compiles, `CompileRefused` naming the feature (`compiler/FeatureSupport.cpp`). Nothing of it runs half-compiled.
-P20b gives both compilers safepoints and stack maps; until then a GC guest runs on an interpreter.
+**The compiled engine runs GC since P20b.** Its row of `compiler::CompilerFeatureTable` is `Compiled` on both
+targets, so `compiler::compiledFeatures()` holds it and the engine's row leaves no proposal unrunnable. Compiled
+code reads the heap through the store's `runtime::GcHeapView` (its base, bound, bump pointer and type displays,
+rewritten at every safepoint that moves, flips or grows the heap), allocates inline up to the view's limit, and
+records a stack map at every safepoint, so a collection finds and updates the references of compiled frames as it
+does the interpreters'. Its root policy follows the mode (the abstract stack in Deterministic, the live references
+in Production), every field access is checked against the heap's bound, and every reference store carries the
+write-barrier hook ([compiler.md](compiler.md#garbage-collection-p20b)). Every command of the suite runs on compiled code in both
+modes, and again under the stress collector (`spec.compiled-stress.<mode>.*`).
 
-**A compiled store holds no object until P20b.** Compiled frames root exnref alone, so an object the host made
-would reach compiled code unrooted, as an externref (`any.convert_extern`'s view of it passes an `externref`
-parameter), and a collection while a compiled frame held it would leave the frame a stale offset. So
-`Store::defineStructType()` and `defineArrayType()` refuse in a store whose engine runs no GC
-(`api::engines::runsObjects()`, from the engine row's unrunnable set) as `InvalidType { ObjectsUnrooted }`, and with
-no type no object can exist in it: a GC module is refused as above, constant expressions included, and another
-store's object by its handle's store tag. P20b's row runs GC, and compiled stores define object types again
-(`ApiAggregates.compiledStoreRefusesObjectTypesUntilP20b` flips with it).
+**Every engine's store holds objects.** An object the host made reaches guest code as a handle, and as an
+externref when the host views it by extern (`any.convert_extern` takes it back), so a frame that held it unrooted
+across a collection would keep a stale offset. Before P20b compiled frames rooted exnref alone, and
+`Store::defineStructType()` and `defineArrayType()` refused in a store whose engine runs no GC
+(`api::engines::runsObjects()`, from the engine row's unrunnable set) as `InvalidType { ObjectsUnrooted }`. P20b's
+stack maps root every GC reference a compiled frame holds, its row runs GC, and compiled stores define object
+types (`ApiAggregates.everyEngineDefinesObjectTypes`; `ApiAggregates.externalizedObjectStaysRootedInAGuestFrame`
+keeps the review's case: an externalized object held across two collections, read and stored into a table).
+The refusal stays for an engine row that runs no GC; none does.
 
 **The C API refuses GC values until P17b.** GC's heaps have rows (`ISOLINE_HEAP_ANY`, `_EQ`, `_I31`, `_STRUCT`,
 `_ARRAY`, `_NONE`), so a type naming one reads in C, but no constructor makes one: `isoline_tabletype_new()`
@@ -241,8 +243,10 @@ member of the invocation, so it stays registered while the fiber is suspended, a
 linked list that unlinks from any position, so fibers interleaved on one store register and unregister in any order.
 The wait is a safepoint of the fast interpreter, whose frames are materialized there, and the heap window and the
 display index are read again when it returns. A cancelled fiber is unwound by a trap, and its invocation's
-destructor unregisters it. `component/runtime/FiberRoots_test.cpp` holds each of these to the stress collector on
-both interpreters.
+destructor unregisters it. Compiled code's invocation registers its `CompiledRoots` the same way, and a
+collection walks its frames on a suspended fiber by their stack maps from the exit frame the wait parked.
+`component/runtime/FiberRoots_test.cpp` holds each of these to the stress collector on both interpreters and on
+the compiled engine in both modes.
 
 ## Safepoints
 
@@ -322,7 +326,8 @@ reclaimed, as P3's sweep did.
 
 **The measured latency.** `CollectionLatency.interruptP99` (`benchmarks/CollectionLatency_test.cpp`) raises
 interrupts at random points of collections over a large live heap, `gc-large-retained-heap`'s shape, each in a
-store of its own, on both interpreters, and measures the time from `interrupt()` to the call's return; the bar is
+store of its own, on both interpreters and, where the host runs compiled code, the compiled engine (P20b), and
+measures the time from `interrupt()` to the call's return; the bar is
 p99 ≤ 10 ms. A smoke run on an M1 Max (Release, 31 MiB live in a 128 MiB heap, 100 interrupts per interpreter, a
 collection taking 1.8 ms on the reference interpreter and 3.4 ms on the fast one) measured p50 11.5 µs and 10.9 µs,
 p99 10.5 ms and 12.8 ms: the machine ran other builds at a load of 87 on 10 cores, and its tail is the scheduler's
@@ -333,6 +338,9 @@ live and `maxGcHeapBytes` 2 GiB, a full collection takes about 250 ms, and the p
 call's return is **4.2 ms** on the reference interpreter and **4.1 ms** on the fast one, under half the 10 ms bar
 (1,000 interrupts per interpreter at `7bc458f4`; the P20a gate ruled 1,000 rather than 10,000 samples, since
 each sample needs a fresh 512 MiB store).
+
+> **Placeholder, filled by the P20b gate:** the same run's `compiled` row (P20 Task 27 repeats Task 19's
+> measurement on the compiled engine), to be measured.
 
 ## Host roots and handles
 
