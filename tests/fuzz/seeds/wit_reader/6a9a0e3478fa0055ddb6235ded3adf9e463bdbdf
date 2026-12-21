@@ -1,0 +1,5 @@
+//eil
+package foo:foo;
+interface f {
+  enum t {}
+}

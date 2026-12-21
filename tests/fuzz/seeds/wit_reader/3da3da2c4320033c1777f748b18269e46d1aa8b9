@@ -1,0 +1,4 @@
+package foo:foo;
+interface f{
+ use foo:a1/foo.{};
+}

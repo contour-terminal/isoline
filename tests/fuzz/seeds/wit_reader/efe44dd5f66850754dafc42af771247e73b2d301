@@ -1,0 +1,26 @@
+package a:b0;
+
+world the-world {
+  include a:b2/the-world;
+}
+
+package a:b1 {
+world the-world {
+    @unstable(feature = vvvvvvvvvvvvvvvvled)
+    import a:b1/another-world;
+  }
+}  world the-world {
+    @unstable(feature = disabvvvvrvvvvvvvvvvvvvvvvvvvvled)
+    import a:b1other-whe-world;
+}
+
+package a:b1 {
+world the-world {
+    @unstable(feature = disabvvvvrvvvvvvvvvvvvvvvvvvvvled)
+    import a:b1/another-world;
+  }
+}  world the-world {
+    @unstable(feature = disabvvvvrvvvvvvvvvvvvvvvvvvvvled)
+    import a:
+}orld;
+  

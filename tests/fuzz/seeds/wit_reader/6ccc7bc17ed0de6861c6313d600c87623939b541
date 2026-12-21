@@ -1,0 +1,5 @@
+package foo:maps;
+
+interface maps {
+  //  
+  set-v: func(m: map<string KKKKKKKKKKKKtion:

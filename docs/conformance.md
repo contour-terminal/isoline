@@ -169,6 +169,123 @@ were mapped function by function against that tag.
 | Interface | Repository | Tag | Commit |
 |---|---|---|---|
 | WASI 0.3 WIT (`proposals/<package>/wit/*.wit`, every package `@0.3.2`) | [WebAssembly/WASI](https://github.com/WebAssembly/WASI) | `v0.3.2` | `bdadbbb8cadd287cc5014c4b5a0bf76efc60291c` |
+| WASI 0.2.9 WIT, narrowed to D13's exception (below) | [WebAssembly/WASI](https://github.com/WebAssembly/WASI) | `v0.2.9` | `34c0258951fbd31b2e7591c5d4cdc5ebc760bcfc` |
+| wasi-testsuite sources (the runner) | [WebAssembly/wasi-testsuite](https://github.com/WebAssembly/wasi-testsuite) | (none; `main`) | `a7b7e2a67db7db64cd012701642c8bcf388be255` |
+| wasi-testsuite prebuilt guests (`tests/rust/testsuite/wasm32-wasip3/`, 55 guests) | [WebAssembly/wasi-testsuite](https://github.com/WebAssembly/wasi-testsuite) | (none; `prod/testsuite-base`) | `de056c60895ff589996da758c91200cda41feebe` |
+
+**Scope (P14a).** This build implements `wasi:cli`, `wasi:clocks`, `wasi:random` and `wasi:filesystem` at 0.3.2,
+whole but for `wasi:clocks/timezone` (`@unstable(feature = clocks-timezone)`, excluded: WIT's unstable items are
+dropped unless their feature is enabled), and the fourteen WASI 0.2.9 interfaces of D13's exception (below).
+`wasi:sockets` and `wasi:http` follow with P14b: their imports stay unsatisfied, and a component importing one is
+refused at instantiation, naming it. [wasi.md](wasi.md) has what each interface does, the grants and the permission
+model, and the error mappings.
+
+The WIT is vendored verbatim into `wit/wasi/<release>/<package>/` by `scripts/vendor-wasi-wit.py`, which reads
+GitHub's archive of the pinned commit only when its SHA-256 is the one `scripts/tools.lock` records; each release's
+`MANIFEST` lists every file's SHA-256, and the CTest `wasi-wit-vendored-copy` (label `lint`) holds the trees to them.
+Of 0.2.9 only the files of the exception's interfaces are taken, and `cli/package.wit`, which the script writes: the
+package declaration alone, as upstream declares `wasi:cli@0.2.9` only in files whose worlds name packages not taken. The
+wasi-testsuite is fetched into the build tree, never committed, by the target `wasi-testsuite-fetch`
+(`scripts/fetch-wasi-testsuite.py`): each archive by its commit and SHA-256, then each guest by its own SHA-256, and
+the runner's Python packages by the hashes of `tests/wasi/requirements.lock`; `wasi-testsuite-lock` (label `lint`)
+checks those pins offline. `tests/wasi/README.md` records what each pinned guest imports.
+
+`tests/wasi/run-wasi-testsuite.py` runs the pinned guests against `isoline run`, one CTest per group (label
+`wasi-suite`): `wasi-suite-cli`, `-clocks`, `-random` and `-filesystem` in this build (sockets and http follow with
+P14b). It stages one suite directory per group from `tests/wasi/SuiteGroups.py` (every guest listed exactly once,
+`SuiteGroups.complete`), loads each guest once with `isoline run --prepare-only`, and runs the upstream runner from
+the fetched venv with `tests/wasi/isoline_adapter.py`, its per-test timeout 30 s times
+`ISOLINE_WASI_SUITE_TIMEOUT_SCALE` (4 sanitized, 10 cross). Without a fetched suite each test skips with
+`wasi-testsuite not fetched`. A group test fails on any failed test; a test blocked by a reason of
+`SuiteGroups.SKIP_REASONS` is reported as that skip, and `wasi-suite-skips-are-zero` fails on any skip.
+Every pinned guest also imports 14 WASI 0.2.9 interfaces and exports `wasi:cli/run@0.2.0` (Rust's `wasm32-wasip3`
+standard library), which D13's exception below serves; `NeedsWasi029Layer` is the skip of a guest stopped at a 0.2
+import outside it.
+
+At the pin (clang-asan, Linux, 2026-12-20) no guest is skipped: `wasi-suite-cli` passes 7 of 7, `-clocks` 3 of 3,
+`-random` 1 of 1, and `-filesystem` 14 of 14. Each guest runs in a directory of its own with its own copy of its root:
+the upstream runner shares a root between the guests of a directory and its cleanup leaves the `*.cleanup` symbolic
+links they make, so one guest's `parent.cleanup` was the next one's unexpected entry (`filesystem-read-directory`).
+Where the WIT says an operation "is similar to" a POSIX call and is silent on an error, the host answers that call's:
+`open-at` with neither `read` nor `write` reads (`openat`'s `O_RDONLY` is zero; a directory opened with
+`mutate-directory` alone still opens what lies beneath it), `set-size` on a descriptor not open for writing is
+`bad-descriptor` (`ftruncate`'s `EBADF`), a read at an offset no signed 64-bit offset holds is `invalid` (`pread`'s
+`EINVAL`), and `advise` on a directory, which has no file data to advise on, is `bad-descriptor`. One answer follows
+Wasmtime where the WIT is silent and POSIX differs, by the coordinator's ruling: a file opened with `create` is opened
+for writing too (`open-at` with `create` and `read`, or with no flags, reports `read | write`; with `create` and
+`write`, `write`), as `filesystem-flags-and-type` expects. POSIX's `O_CREAT` grants no access mode, but the grant is no
+wider: `create` needs the base's `mutate-directory`, which is all an explicit `write` open needs
+(`Paths.createImpliesWrite`). A `directory` open is left as asked. A descriptor not open for writing answers two ways,
+by the coordinator's second ruling: `set-size` is `bad-descriptor` (`ftruncate`'s `EBADF`, which the suite's
+`filesystem-set-size` checks; `Descriptor.setSizeReadOnlyIsBadDescriptor`), while `write-via-stream` and
+`append-via-stream` keep P13 D10's `not-permitted` (`Descriptor.readOnlyRefusesWrite`), though `pwrite`'s answer would
+be `EBADF` too. `set-size` is a call on the descriptor, answered as the POSIX call it names; a stream's write is refused
+by the rights check core-cpp's descriptor makes for every operation a right it lacks (`fs::checkOpenRights`, P13 D10),
+whose answer is `not-permitted` everywhere, and the stream reports it through its future. No pinned guest expects
+otherwise: the filesystem group passes 14 of 14.
+
+#### The mechanical 100 % check (D11)
+
+Every bound function is an obligation, one per (path, direction): `Coverage.witEqualsBound` holds the generator's
+`BoundFunctions` equal to the vendored WIT's, and `scripts/wasi-coverage.py` (CTest `wasi-coverage`, label `wasi-suite`)
+requires each to be reached by the suite's run (its `--wasi-call-log`) or covered by a row of
+`tests/wasi/Substitutes.hpp` whose test passed in that OS's JUnit report, over native services where
+`ServiceRequirementRows` says the function touches the host. The obligations are two tables, never one count: WASI
+0.3.2's in scope (P14a: 49 of `wasi:cli`, `wasi:clocks`, `wasi:filesystem`, `wasi:random`) and the 33 functions of D13's
+14 interfaces (12 of them have functions; `terminal-input` and `terminal-output` hold only a resource). At the pin
+(clang-asan, Linux, 2026-12-20) both are whole: WASI 0.3.2 49 of 49 (47 reached, `exit-with-code` and `readlink-at`
+substituted), and the 0.2.9 layer 33 of 33, every one substituted. The pinned guests reach the layer only to report a
+panic (its message through `get-stderr`, `check-write`, `write` and `blocking-flush`, and `get-environment` for
+`RUST_BACKTRACE`), so a run in which every guest passes reaches none of it. The `Wasi029Layer.*` cases call the layer's
+own hosts: wasi:io's streams and error and the standard-stream and terminal getters over core-cpp's native streams on
+files of a temporary directory (`testing/NativeStandardStreams.hpp`; a file is a blocking handle on every OS, its reads
+and writes run on the fixture's loop, and a standard output opened for reading only gives the OS's own write failure),
+and the monotonic clock and the environment over the fixture's doubles. Two dummy worlds (`tests/wasi/worlds/dummy.wit`:
+P14a's WASI 0.3.2 packages without `wasi:sockets`, and the 14 interfaces of the 0.2.9 layer) are checked in as
+components made by the pinned wasm-tools (`tests/wasi/worlds/make-dummy-worlds.sh`, reproducible byte for byte), and
+`Coverage.linkerSatisfiesEveryImport` holds the host's linker to satisfying every import of each. Across operating
+systems, the workflow `.github/workflows/wasi-coverage.yml` runs the groups and `isoline_wasi_test` on Linux, macOS and
+Windows, uploads each OS's call logs and JUnit report, and merges them with `wasi-coverage.py`, which fails on a
+function some OS neither reached nor covered by a passed substitute. The merged table, `docs/wasi-coverage.md`, is that
+job's artifact and is not checked in: a local run holds one OS's results, and a copy in the tree would go stale with
+every test renamed or row added, with no gate to notice; the CTest writes this OS's table to
+`out/<preset>/wasi-suite/wasi-coverage.md`.
+
+#### D13's exception: the WASI 0.2 interfaces wasip3 toolchains still link
+
+**WASI 0.2 is never supported, except the interfaces that wasip3 toolchains still link (this list), served from the
+0.3 host** (P14a D13, the owner's ruling on #437). Rust's `wasm32-wasip3` target reaches its standard library through
+WASI 0.2 (its stdout, `std::process::exit`, `std::env`, `std::thread::sleep`), so every guest it builds imports these
+besides its WASI 0.3 interfaces. They are not general WASI 0.2 support: no other 0.2 interface is defined, a component
+importing one is refused at instantiation naming it, and a 0.2 command (one exporting only `wasi:cli/run@0.2.x`) is
+not a command to `isoline run`. Each interface is one row of `compat::wasi029Rows()`
+(`src/isoline/wasi/compat/Wasi029.cpp`; `Wasi029Rows.exactlyTheLinkedInterfaces` holds the table to this list), so
+the exception shrinks row by row, to nothing, once the toolchains stop linking them.
+
+| Interface (`@0.2.9`) | Served from the 0.3 host by |
+|---|---|
+| `wasi:io/error` | an error resource carrying the failure's description (`to-debug-string`) |
+| `wasi:io/poll` | `pollable` over what it waits for (a deadline on the loop, room in an output, standard input); `poll` and `block` wait on the guest's thread |
+| `wasi:io/streams` | `output-stream` over the context's ordered standard output or error, which `wasi:cli/stdout@0.3.2`'s pumps share (one order, one write in flight); `input-stream` over standard input's claim and remainder, which `wasi:cli/stdin@0.3.2`'s streams share |
+| `wasi:clocks/monotonic-clock` | 0.3's clock (the loop's); `subscribe-instant`/`-duration` are pollables over its deadlines |
+| `wasi:cli/environment` | 0.3's: the granted arguments, environment and working directory |
+| `wasi:cli/exit` | 0.3's: the context's exit request |
+| `wasi:cli/stdin`, `stdout`, `stderr` | the streams above, over the context's standard streams |
+| `wasi:cli/terminal-input`, `terminal-output` | 0.2.9's own handle types |
+| `wasi:cli/terminal-stdin`, `terminal-stdout`, `terminal-stderr` | 0.3's terminal presence |
+
+What blocks in WASI 0.2 (`poll`, `pollable.block`, the `blocking-*` methods) is a task over a synchronous type, which
+the bindings generate from the `--blocking` rows of `tests/wasi/WasiBindings_test.cmake`: the linker takes an
+asynchronous body for a sync type (a blocking host function), whose wait is a sync lower's of an async-typed function:
+the guest's task (`wasi:cli/run@0.3.2#run` is async-lifted) waits on its own fiber, never the store or the loop. Writes are queued and never
+block (`check-write` permits `WasiLimits::maxOutputBacklog` bytes queued); a write past the permit, a blocking write
+of more than 4096 bytes and a `poll` of nothing trap, as the WIT says (`WasiHostFailure::IoContractBroken`).
+
+**`wasi:cli/run@0.2.0`.** `isoline run` calls `wasi:cli/run@0.3.2#run` and nothing else: a guest exporting both is
+run through 0.3.2, its 0.2.0 export never called, and a guest exporting only 0.2.0 is refused as no
+`wasi:cli/command@0.3.2` component. The 0.2.0 export is the same program's entry point for a WASI 0.2 host, so calling
+it as well would run the program twice; and a component that only a 0.2 host can start is a WASI 0.2 command, which
+the exception does not cover.
 
 ## The component suites
 

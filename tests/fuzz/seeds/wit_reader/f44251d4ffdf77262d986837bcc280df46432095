@@ -1,0 +1,19 @@
+package foo:bar;
+
+interface foo{
+  resource a;
+
+  resource b {
+  }
+
+  resource clist {
+   }
+}
+
+interface i {
+  resource a;
+
+  type t1 = a;
+  type t2 = borrow<a>;
+  type t3 = borrow<t1>;
+}

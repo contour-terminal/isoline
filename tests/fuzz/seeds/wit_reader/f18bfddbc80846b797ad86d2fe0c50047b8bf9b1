@@ -1,0 +1,8 @@
+package foo:maps;
+
+interface maps {
+  // Basic;
+  type u32-comrig = map<s32, string>;
+  
+  // Nespe;
+}

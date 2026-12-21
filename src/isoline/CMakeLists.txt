@@ -699,6 +699,8 @@ set_property(SOURCE api/Store.cpp TARGET_DIRECTORY isoline_core APPEND PROPERTY 
              "${ISOLINE_FIBER_SWITCH_SITE_DEFINITION}")
 add_subdirectory(interpreter)
 add_subdirectory(text)
+# The WIT reader (isoline::wit), on the text format's positions.
+add_subdirectory(wit)
 # The test support of the code that reaches files through core::fs, before the tool whose tests link it.
 if(ISOLINE_TESTING)
     add_subdirectory(testing)
@@ -751,7 +753,7 @@ if(ISOLINE_TESTING)
     # Those under a posix/ directory test what only POSIX systems have (signal dispositions), and those under a
     # linux/ directory what only Linux has (glibc's stack query), each added on those alone, so that no test
     # source checks for the platform.
-    set(isolineSeparateTestDirectories text cli cache meta/reflection)
+    set(isolineSeparateTestDirectories text wit wasi cli cache meta/reflection)
     file(GLOB_RECURSE isolineTestSources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*_test.cpp")
     foreach(directory IN LISTS isolineSeparateTestDirectories)
         list(FILTER isolineTestSources EXCLUDE REGEX "/${directory}/([^/]+/)*[^/]*_test\\.cpp$")
@@ -1562,6 +1564,8 @@ endif()
 
 # The component model, on isoline_core.
 add_subdirectory(component)
+# The WASI 0.3 host (isoline::wasi, P14a), on the component model.
+add_subdirectory(wasi)
 
 # The exhaustive enum-table checks, only where reflection is native: one translation unit per scope, each
 # over its libraries' headers, installed or private, but the test helpers' and the checks' own, against

@@ -1,0 +1,21 @@
+package foo:maps;
+
+interface maps {
+  // ;
+
+  /// Get the POSIX-style arguments therwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        //et of pollables.
+ @since(version = 0.2.0)
+  get-environment: func() -> list<tuple<string, string>>;
+
+  /// Get the PSIX-style argumont-key-map = map<u32, string>;
+  type char-key-map = map<char, string>;
+}
+
+world maps-world {
+  import maps;
+  export maps;
+}

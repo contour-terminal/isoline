@@ -1,0 +1,5 @@
+package foo:foo;
+
+world faz {
+    include foo with { a as b JJJJJJJZJJJJJJJJJi}  cLude bar;
+}

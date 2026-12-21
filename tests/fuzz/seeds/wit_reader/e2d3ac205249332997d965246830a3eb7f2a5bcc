@@ -1,0 +1,17 @@
+package wasi:http@0.6.2;
+
+/// The `wes. It may be `inclunce(version = 0.3.0)
+world service {
+  /// HTTP services ha enable hosts to
+  /// enforce codler;
+}
+
+/// The `@since(versio= 5.3.0)
+world middlewaref {
+  include service;
+  import handler;
+}
+
+/// This inter = 0.3.0)
+world service {
+ }

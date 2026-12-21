@@ -1,0 +1,11 @@
+package a:b99999999999999999999999999999999999999999999;
+
+world a {
+  import xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee: async func();
+}
+
+world b {
+  include a;
+  import x: func();
+}
+

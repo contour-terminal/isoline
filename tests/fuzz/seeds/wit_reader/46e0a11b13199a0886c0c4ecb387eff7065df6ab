@@ -1,0 +1,6 @@
+package foo:types;
+
+interface types {
+  
+   type t45b = list<u32, 2016 }
+>;typ

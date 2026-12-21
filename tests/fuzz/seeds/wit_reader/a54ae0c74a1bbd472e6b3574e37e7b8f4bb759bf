@@ -1,0 +1,6 @@
+package foo:fo;use foo as bar;
+
+interface foo {}
+
+use foo;
+

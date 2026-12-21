@@ -1,0 +1,7 @@
+package foo:reso1;
+
+interface r {resource r222222222222221 {
+    f1: func() -> tuple<s16, own<r1>>;
+  }
+}
+

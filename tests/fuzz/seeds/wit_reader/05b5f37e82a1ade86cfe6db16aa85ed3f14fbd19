@@ -1,0 +1,8 @@
+package foo:sams-and-futures;
+
+interface streautures {
+  type t0 = stream;
+  type t2t5 = option<stream<future>>;
+  resource r1;
+  type t6 = stream<r>;
+}

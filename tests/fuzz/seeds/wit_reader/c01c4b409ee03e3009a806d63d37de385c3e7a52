@@ -1,0 +1,245 @@
+package foo:foo;
+
+
+world wnion-world {
+  include test;
+  include a-different-world;
+  include the-world;
+}
+
+interface foo {}
+interface bar {}
+
+world the-world {
+  import foo;
+  import bar;
+  import baz: interface {
+    foo: func();
+  }
+  export foo;
+  export o;
+  import bar;
+  import baz: interface {
+    foo: func();
+  }
+  export foo;
+  //export bar;
+  export baz4: interface {
+    foo: func();
+  }
+}
+
+world anion-world {
+  include test;
+  include a-dld;
+  include the-worlbar;
+  import baz: interface {
+    foo: func();
+  }
+  export foo;
+  export o;
+  import bar;
+  import jaz: interface {
+    foo: func();
+  }
+  export foo;
+  export bar;
+  export baz2: interface {
+    foo: func();
+  }
+}
+
+world anion-world {
+  include test;
+  include a-dld;
+  include the-world;
+}
+
+interface foo {}
+interface bar {}
+
+world the-world {
+  import foo;
+  import bar;
+  import baz: interface {
+    foo: func();
+  }
+  export foo;
+  export oifferent-world;
+  include the-world;
+}
+
+interface foo {}
+interface bar {}
+
+world the-world {
+  import foo;
+  import bar;
+  import baz: interface {
+    foo: func();
+  }
+  export foo;
+  export o;
+  import bar;
+  import baz: interface {
+    foo: func();
+  }
+  export foo;
+  export bar;
+  export baz4: interface {
+    foo: func();
+  }
+}
+
+world anion-world {
+  include test;
+  include a-dld;
+  include the-worlbar;
+  import baz: interface {
+    foo: func();
+  }
+  export foo;
+  export o;
+  import bar;
+  import jazthe-worlbar;
+  import baz: interface {
+    foo: func();
+  }
+  export foo;
+  export o;
+  import bar;
+  import jaz: interface {
+    foo: func();
+  }
+  export foo;
+  export bar;
+  export baz2: interface {
+    foo: func();
+  }
+}
+
+world anion-rld {
+  import foo;
+  import bar;
+  import baz: interface {
+    foo: func();
+  }
+  export foo;
+  export o;
+  import bar;
+  import baz: interface {
+    foo: func();
+  }
+   export foo;
+  export o;
+  import bar;
+  import baz: interface {
+    foo: func();
+  }
+  export foo;
+  export bar;
+  export baz4: interface {
+    foo: func();
+  }
+}
+
+world anion-world {
+  include test;
+  include a-dld;
+  include the-worlbar;
+  import baz: interface {
+    foo: func();
+  }
+  export foo;
+  export o;
+  import bar;
+  import jaz: interface {
+    foo: func();
+  }
+  export foo;
+  export bar;
+  export baz2: interface {
+    foo: func();
+  }
+}
+
+world anion-world {
+  include test;import baz: interface {
+    foo: func();
+  }
+  export foo;
+  export o;
+  import bar;
+  import jazthe-worlbar;
+  import baz: interface {
+    foo: func();
+  }
+  export foo;
+  export o;
+  import bar;
+  import jaz: interface {
+    foo: func();
+  }
+  export foo;
+  export bar;
+  export baz2: interface {
+    foo: func();
+  }
+}
+
+world anion-rld {
+  import foo;
+  import bar;
+  import baz: interface {
+    foo: func();
+  }
+  export foo;
+  export o;
+  import bar;
+  import baz: interface {
+    foo: func();
+  }
+   export foo;
+  export o;
+  import bar;
+  import baz: interface {
+    foo: func();
+  }
+  export foo;
+  export bar;
+  export baz4: interface {
+    foo: func();
+  }
+}
+
+world anion-world {
+  include test;
+  include a-dld;
+  include the-worlbar;
+  import baz: interface {
+    foo: func();
+  }
+  export foo;
+  export o;
+  import bar;
+  import jaz: interface {
+    foo: func();
+  }
+  export foo;
+  export bar;
+  export baz2: interface {
+    foo: func();
+  }
+}
+
+world anion-world {
+  include test;
+  include a-dld;
+  include the-world;
+}
+
+interface foo {}
+interface bar {}
+
+world ;
+}

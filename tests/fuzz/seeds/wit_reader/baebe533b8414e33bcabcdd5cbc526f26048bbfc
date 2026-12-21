@@ -1,0 +1,3 @@
+package fo:foo;
+world foo {
+ import f: func

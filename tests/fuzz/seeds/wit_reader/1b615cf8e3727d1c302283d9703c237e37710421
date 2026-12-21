@@ -1,0 +1,6 @@
+package a:b;
+
+interface a {
+  @unstable(feature = inacteeeeeeeeeee)
+  resource a {}
+}

@@ -1,0 +1,16 @@
+package foo:root;
+package a:ude-a {}
+package a:b@1.0.0-VVVVVV7VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV1VVVVVVV {}
+package a:b@1.201.1-a {}
+package a:b@1.0.0-VVVVVVVVVVVV {}
+package a:b@1.0.1 {}
+package a:b@1.0.1-- {}
+package a:b@1.0.1-a+a {}
+package a:b@1.0.1-1+1 {}
+package a:b@1.0.1-1a+1a {}
+package a:U@1.0.0-1.0.0-VVVVVVVVVVVVVVVVVVVVVVVVV {}
+package a:b@1.201.1-VVV1-1+1 {}
+package a:b@0.0.1-1a+1a {}
+package a:b@1.0.0-11incVVVVVVVVVVVVVV {}
+package a:b@1.201.1-a {}
+package a:b@1.0.0-11a2b {}

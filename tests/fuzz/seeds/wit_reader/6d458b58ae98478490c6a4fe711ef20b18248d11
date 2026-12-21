@@ -1,0 +1,5 @@
+package wasmtime:test;
+
+interface types {
+
+  use wasi:dep2/stble@0.2.3[.{  

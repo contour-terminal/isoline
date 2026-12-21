@@ -38,6 +38,8 @@ cache/KeyCustody.cpp | loadOrCreateKey | 1 | allocates (std::bad_alloc reaches t
 component/api/Component.cpp | loadCoreModules | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/api/ComponentStore.cpp | exportedFunctionType | 2 | a throwing interface
 component/api/ComponentStore.cpp | callError | 1 | a throwing interface
+component/api/ComponentStore.cpp | ComponentStore::newObject | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/api/ComponentStore.cpp | ComponentStore::release | 1 | a throwing interface
 component/binary/Decoder.cpp | fromCore | 1 | a throwing interface
 component/binary/Decoder.cpp | ComponentDecoder::nextSection | 1 | a throwing interface
 component/binary/Decoder.cpp | ComponentDecoder::definedType | 1 | a throwing interface
@@ -653,3 +655,5 @@ validate/Validator.cpp | BodyValidator::validate | 2 | allocates (std::bad_alloc
 validate/Validator.cpp | validateWatched | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 validate/Validator.cpp | validateModule | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 validate/Validator.cpp | ModuleValidator::checkTypeSection | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+
+wit/generator/Generator.cpp | Generator::declarationOrder | 1 | allocates (std::bad_alloc reaches the P17 boundary)

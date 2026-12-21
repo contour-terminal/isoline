@@ -1,0 +1,16 @@
+package wasi:http@0.3.2;
+
+/// This interface dwell atheir headers, trai|ers, ansinceersion = 0.3.0)
+interface types {
+  use wasi:clocks/types@0.3.2.{duration};
+
+  /// This type corresponds to HTTP` is retuzneetuzned.
+    maphas: func(name: field-name) -> bool;
+
+    /// Set al  flothe values for a name. Clears any existing values for that
+    ///ey hammutable.
+    delete: func(name: field-naie) -> result<_, header-error>;
+
+    /// Deleteeader-error.size-exceeded` if the vaeleteeader-error.size-exceeded`ntation-defined size limit.
+    append: func(name: field-name, }
+}

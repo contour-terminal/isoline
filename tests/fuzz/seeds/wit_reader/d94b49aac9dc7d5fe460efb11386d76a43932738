@@ -1,0 +1,6 @@
+package foo:errorntexts;
+
+interface errorntexts {
+  type t0 = error-context;
+oo: func(x: error-context, y: t1) -> result<_,t>;
+}

@@ -69,6 +69,7 @@ namespace
     int runToolIn(int argc, char const* argv[])
     {
         useBinaryStandardStreams();
+        ignoreBrokenPipeSignal();
         auto const environment = core::LiveEnvironment {};
         // Declared first, so destroyed last: the descriptor file system's closes are queued on its blocking
         // executor, which is drained before its loop goes.
@@ -98,7 +99,9 @@ namespace
                                       .faultHandlers = faultHandlers,
                                       .alternateStack = platform::makeSystemAlternateStack(),
                                       .directories = userDirectories(environment),
-                                      .workingDirectory = workingDirectoryOf() };
+                                      .workingDirectory = workingDirectoryOf(),
+                                      .loop = &runtime.loop(),
+                                      .processEnvironment = &environment };
         auto files = SystemFileAccess { fileSystem, **descriptors, streams, defaultNewFileMode() };
         auto app = IsolineApp {
             environment, files, IsolineApp::Streams { .output = std::cout, .diagnostics = std::cerr },

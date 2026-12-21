@@ -1,0 +1,23 @@
+package foo:maps;
+
+interface maps {
+  // Basic = s16;
+  type t7 = s32;
+  type t8 = s64;
+  type t9a = f32;
+  type t9b = f32;
+  type t10a = f64;
+  type t10b = f64;
+  type t11 = char;
+  type t12 = list<char>;
+  type t13 = string;
+  type t14 = option<u32>;
+  type t15 = result<u32, u32>;
+  type t16 = result<_, u32>;
+  type t17 = result<char, string>;
+}
+
+world maps-world {
+  import maps;
+  export maps;
+}

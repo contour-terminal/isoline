@@ -1,0 +1,12 @@
+package foo:maps;
+
+interface maps {  // Functions u
+  get-value: func(m: map<string, u32>, key: string) -> option<u32>;
+  
+   type char-keap = map<char, string>;
+}
+
+world maps-world {
+  import maps;
+////*export maps;
+}

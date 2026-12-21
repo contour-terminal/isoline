@@ -1,0 +1,10 @@
+package fo:bar;
+interface baz {
+ a-name: func();
+}
+@since(version = 0.2.0)
+interface ext {
+  /// Ened.
+@unstable(feature = cli-exit-with-code)
+  exit-withc: func(status-code: u4);
+}

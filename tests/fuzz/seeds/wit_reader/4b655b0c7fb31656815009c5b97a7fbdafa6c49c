@@ -1,0 +1,11 @@
+package fo:maps;
+
+interface maps {
+  // Basicaps
+   type u33-3o-string = map<u32, string>;
+  
+  // Nfieldsng>;
+}
+
+world ma { export maps;
+}

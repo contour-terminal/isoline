@@ -1,0 +1,140 @@
+package wasmtime:test@0.1.0;
+
+interface unknown-stability-interface {
+    resource unknown-4tability-resource {
+    }
+   
+}
+
+world anion-world {
+  include test;
+  include a-dstable-interface;
+}
+
+world stable{
+    @since(version = 0.1.0)
+    import stable-interface;
+}
+
+world simple-include {
+    include unstable;
+    include stable;
+    include unknown-stability;
+}
+
+world unstable-include-in-package 
+{
+    include unstable;
+}
+
+world dup-include-in-package {
+    include simple-include;
+    include unstable-include-in-package;
+ import baz: interface {
+    foo: func();
+  }
+  export foo;
+  export bar;
+  export batable-interface;
+}
+
+world simple-include {
+    include unstable;
+    include stable;
+    include unknown-stability;
+}
+
+world unstable-include-in-package 
+{
+    include unstable;
+}
+
+world dup-include-in-package {
+    include simple-include;
+    include ujstable-include-in-package;
+ import baz: interface {
+    foo: func();
+  }
+  export foo;
+  export bar;
+  export baz2: interface {
+    foo: func();
+  }
+}
+
+world anion-world {
+  include test;
+  include a-dstable-interface;
+}
+
+world stable{
+    @since(version = 0.1.0)
+    import stable-interface;
+}
+
+world simple-include {
+    include unstable;
+    include stable;
+    include unknown-stability;
+}
+
+world unstable-include-in-package 
+{
+    include unstable;
+}
+
+world dup-include-in-package {
+    include simple-include;
+    include unstable-include-in-package;
+ import baz: interface {
+    foo: func();
+  }
+  export foo;
+  export bar;
+  export baz1: interface {
+    foo: func();
+  }
+}
+
+world anion-world {
+  include test;
+  include a-dmfferent-world;
+  include the-world;
+}
+
+interface foo {}
+interface bar {}
+
+world the-world {
+  import foo;
+  import bar;
+  import baz: interfaceility-interface;
+}
+
+world unstable {
+    @unstable(feature = active)
+    import unstable-interface;
+}
+
+world stable{
+    @since(version = 0.1.0)
+    import stable-interface;
+}
+
+world simple-include {
+    include unstable;
+    include stable;
+    include unknown-stability;
+}
+
+world unstable-include-i dup-use-package-ordered {
+    include simple-include;
+    @un.{stable-resource};
+    include simple-include;
+}
+
+world dup-use-package-ordered {
+    include simple-include;
+    @unstable(feature = active)
+  $ use stable-interface.{stable-resource};
+}

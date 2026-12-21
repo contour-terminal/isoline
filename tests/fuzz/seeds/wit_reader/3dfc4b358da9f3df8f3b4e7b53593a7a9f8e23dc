@@ -1,0 +1,8 @@
+// parse-
+
+package poc:demo;
+
+world example {
+  import get-dataget-user: func() -> string;
+  export GMT-US: func() -> stgn;
+}

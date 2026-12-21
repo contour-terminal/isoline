@@ -35,7 +35,8 @@ WebAssembly from your terminal.
   runs, and you can stop it from another thread at any time. When it crashes, you get an error value and your
   application carries on.
 - **Modern standards only.** WebAssembly 3.0, its garbage collection on the interpreters so far (compiled code
-  follows), plus threads and the component model with async. WASI 0.3 is next; the older WASI versions are left out on purpose.
+  follows), plus threads and the component model with async, and WASI 0.3's command-line, clock, random and
+  file-system interfaces. The older WASI versions are left out on purpose.
 - **Tested hard.** The official WebAssembly test suites, fuzzing that compares the engines with each other, and
   sanitizer builds.
 
@@ -62,9 +63,10 @@ can do more:
 | `isoline disassemble` | turns a binary back into readable text |
 | `isoline aot` | compiles ahead of time, so that the program starts without compiling |
 
-`run` can't yet run programs that import anything, such as WASI programs that use files or the clock. In your own
-application, you can already give a guest any function you like. The [command-line reference](docs/cli.md) has
-every option.
+`run` also runs WASI 0.3 command components, which see only what you grant them: `isoline run app.wasm --dir data`
+lets one use the directory `data` and nothing else. A core module that imports anything is still refused; in your
+own application, you can give a guest any function you like. The [command-line reference](docs/cli.md) has every
+option, and [docs/wasi.md](docs/wasi.md) what WASI covers.
 
 ## A taste of the embedding API
 
@@ -139,9 +141,9 @@ WebAssembly: Isoline is to replace the two runtimes Contour carries today.
 
 Next up:
 
-- **WASI 0.3**, the next big milestone: guests will be able to use files, clocks and the network, with your
-  permission
-- **Components on the command line**: run them with `isoline run`, and host web services with `isoline serve`
+- **WASI 0.3's network**: sockets and HTTP, so that guests can use the network too, with your permission (files,
+  clocks, randomness and the command line are in)
+- **Web services on the command line**: host them with `isoline serve`, as `isoline run` runs commands
 - **A complete C API**: [its foundation](docs/c-api.md) is in place
 - **The first stable release**
 
@@ -153,6 +155,7 @@ Next up:
 | run guests in your application | [Embedding Isoline](docs/embedding.md) |
 | use the `isoline` tool | [Command-line reference](docs/cli.md) |
 | know which standards and proposals are covered | [Conformance](docs/conformance.md) |
+| know what a WASI guest may do, and what it is told | [WASI](docs/wasi.md) |
 | know how compiled code is cached and protected | [The ahead-of-time cache](docs/cache.md) |
 | see what changed | [Changelog](CHANGELOG.md) |
 

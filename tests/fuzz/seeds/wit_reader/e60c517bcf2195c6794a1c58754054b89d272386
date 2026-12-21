@@ -1,0 +1,14 @@
+package foo:types;
+
+interface types {
+  type t1 = u8;
+  type t2 = u16;
+  type t3 = u32;  flags t28 { a, b, c }
+  flags t29 { a, b, c, }
+  variant t30 { a }  variant t3666666666666666666666666666666666666666 { a, b, c }
+  enum t36 { a, b, c, }
+  type t37b  =ool;
+  type t38 = string16;
+  type t7 = s32;
+  type  bar = u32;
+}

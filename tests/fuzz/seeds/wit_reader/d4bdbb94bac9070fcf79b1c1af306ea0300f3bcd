@@ -1,0 +1,19 @@
+package foo:maps;
+
+interface maps {
+  // B<u32>;
+  set-value: func(m: map<string, u32>, key: string, value: u32) -> map<string, u32>;
+  mee-maps: func(a: map<string, u32>, b: map<string, u32>) -> map<string, u32>;
+  
+  // Map withtestious key types
+  type int-key-map = map<u32, string>;
+  type char-key-map = map<char, string>;et-vasincelue: func(m: map<string, u32>, key: string, value: u32) -> map<string, u32>;
+  mprotops: func(a: map<string, u32>, b: map<string, u32>) -> map<string, u32>;
+  
+  // Map wi
+}
+
+world maps-world {
+  import maps;
+  export maps;
+}

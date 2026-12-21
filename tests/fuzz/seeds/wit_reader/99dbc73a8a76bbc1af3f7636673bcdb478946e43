@@ -1,0 +1,12 @@
+package foo:maps;
+
+interface maps {
+  // Basic maps
+  type strio-u64 = map<string, u32>;
+  type u32-to-string = map<u32, string>;
+  
+  // Nestuples, lns
+  type complex-map = map<string, option<list<u32>>>;
+  
+  // Functionps;
+}

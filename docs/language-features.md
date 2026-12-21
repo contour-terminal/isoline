@@ -839,6 +839,12 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/x86_64/Selector.cpp`: `barrier`, not a table: the selection's per-block working copy of the last barrier position per fold rule, local to its walk
 - `execution/FaultHandler.cpp`: `InstallErrorTable`, one FaultHandlerError per InterceptionError, no row struct; read by the file's install() alone
 - `compiler/WindowsUnwind.cpp`: `WindowsUnwindFormats`, keyed by platform::Architecture; its rows name the file's per-architecture blob encoders, which only encodeWindowsUnwindInfo() reads
+- `cli/ComponentRun.cpp`: `GrantRefusalRows`, keyed by wasi::GrantRefusal; the words of the run's diagnostic for a refused grant, read by the file's wordsOf() alone
+- `wasi/CallRecorder.cpp`: `DirectionWords`, indexed by component::api::typed::BindingDirection; the word of each direction in a --wasi-call-log line, read by CallLog::lines() alone
+- `wit/Resolver.cpp`: `DefinitionRows`, keyed by ast::TypeDefinitionKind; the TypeKind each definition's syntax resolves to, read by the resolver alone
+- `wit/Resolver.cpp`: `ExpressionRows`, keyed by ast::TypeExpressionKind, for the expressions that are not names; the TypeKind each resolves to, read by the resolver alone
+- `wit/Resolver.cpp`: `MapKeyKinds`, a set of TypeKind, not a table by enumerator: the kinds a map's key may be, read by the resolver's map check alone
+- `wit/component/ComponentTypes.cpp`: `KindRows`, keyed by wit::TypeKind, for the kinds that are value kinds of their own; the component ValueKind each is, read by the file alone
 <!-- source-local-tables:end -->
 
 `interpreter/Simd.cpp`'s `Evaluator` is a variant with one alternative per `SimdShape`, not a table;

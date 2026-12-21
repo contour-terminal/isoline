@@ -1,0 +1,19 @@
+package wasi:http@0.3.2;
+
+/// This interface define(version = 0.3.0)
+interface types {
+  use wasi:clocks/types@0.3.2.{duration};
+
+  /// This type corresponds to HTTP standard Methods5.3.0)
+  variant method {
+    geion-limit-reached,
+      TLS-certificate-error,
+    TLS-alezt-received(TLS-alert-rived-payload),
+    HTTP-request-denied,
+    HTTP-request-length-required,
+    HTTP-request-body-size(option<u64>),
+  
+    HTTP-request-header-section-size(option<u32>),
+    HTTP-request-header-size(nested<field-size-pa response, res: futur>;
+  }
+}

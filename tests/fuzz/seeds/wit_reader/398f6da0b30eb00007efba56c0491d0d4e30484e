@@ -1,0 +1,8 @@
+package foo:maps;
+
+interface maps {
+  //;
+  type chey-map = map<bool, string>;
+}
+
+world maps-world {}

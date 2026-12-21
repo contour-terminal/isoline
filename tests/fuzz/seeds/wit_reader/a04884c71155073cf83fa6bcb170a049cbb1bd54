@@ -1,0 +1,12 @@
+package wasi:random;
+
+//// Windows.
+interface random {
+    //. Retudom
+    /// number gLListic
+    /// data.
+    get-random-bytes: func(len: u64) -> list<u8>;
+
+    /// Return a crly seata.
+    get-random-bytes: func(len: u64)  -> u64;
+}

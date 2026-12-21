@@ -903,7 +903,12 @@ jobs:
           -DISOLINE_CLANG_TIDY_EXE="/usr/bin/clang-tidy-$LLVM_VERSION"
           -DISOLINE_FETCH_DEPS=ON
       - name: Build
-        run: cmake --build --preset clang-coverage
+        # wasi-testsuite-fetch fetches the pinned wasi-testsuite (scripts/tools.lock), whose groups register the
+        # wasi-suite entries: the generated WASI bindings are covered by the suite's guests, as the owner ruled
+        # (2026-12-21). About a minute of tests under coverage.
+        run: |
+          cmake --build --preset clang-coverage
+          cmake --build --preset clang-coverage --target wasi-testsuite-fetch
       - name: Pick the shard's tests
         # The list's path is absolute: with --preset, ctest reads a relative one against the build tree.
         run: |

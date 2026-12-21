@@ -1,0 +1,8 @@
+package foo:bar;
+
+interface b {
+  
+}
+
+world w {export b;
+}

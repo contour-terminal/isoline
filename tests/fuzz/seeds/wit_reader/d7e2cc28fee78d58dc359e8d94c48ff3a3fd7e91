@@ -1,0 +1,32 @@
+package foo:foo;
+
+world foo {
+  import fowwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwo: func();
+  export foo1: func();
+
+  import jwwwwwwwwwwwwwwwwwo: func();
+  export foo2: func();
+
+  import bar: func(arg: list<u16>);
+  export some-nahhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhahhhhhhhhh: func();
+
+  import abr: func(arg: list<s32>);
+  export some-nahhhhhnnnnnnnnnnnnnhhhhhnnnnnnnnnnnnnnnnnnnnnnnnnnahhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhnhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhwwbr: func(arg: list<u32>);
+  export some-nahhhhhhhhhhhhhhhhhhhhhhnhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhwwbr: func(arg: list<u32>);
+  export some-nahhhhhhhhhhhhhhhhhhhhhhhnnnnnn: func(arg: list<u16>);
+  export some-nahhhhpackbhhhhhhhhh: func(arg: list<u32>);
+  export some-nahhhhhhhhhhhhhhhhhhhhhhhnnnnnnnnnnnnnnnnhhhhhnnnnnnnnnnnnnnnnnnnnnnn1nnnnnnnnnnnnnnnnnnnhhhhhhhhhhhhhhhhwwbr: func(arg: list<u32>);
+  export some-nahhhhhhhhihhhhhhhhhhhhhhnnnnnnnhhwwbr: func(arg: list<u32>);
+  export some-nahhhhhhhhhhhhhhhhhhhhhhhnnnnnnnnnnnnnnnnhhhhhnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnhhhhhhhhhhhhhhhhhhhhhwwbr: func(arg: list<u32>);
+  export some-nahhhhhhhhhhhhhhhhhhhr: func(arg: list<u32>);
+  export some-nahhhhhhhhhhhhhhhhhhhhhhhnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnhhhhhhhhhhhhhhhhhr: func(arg: list<u32>);
+  export some-nahhhhhhhhhhhhhhhhhhhhhhhhhhhhh: func();
+
+  import abb: func(arg: list<u32>);
+  export some-nahhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhwwwwwwwwwwwwwwwwwwwwwwwwinstantwwwwwwwwwwwo: func();
+  export foo4: func();
+
+  import bannnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnhhhhhhhhhhhnnnnnnhhwwbr: func(arg: list<u32>);
+  export some-nahhhhhhhhhhhhhhhhhhhhhhhnnnnnnnnnnnnnnnnhhhhhnnnnnnnnnnnnnnnnnnnnnnnnnnahhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhnhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhwwbr: func(arg: list<u32>);
+  export some-nahhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhme: func() -> list<option<u15>>;
+}

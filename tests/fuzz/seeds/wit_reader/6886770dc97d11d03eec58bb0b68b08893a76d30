@@ -1,0 +1,4 @@
+// ail
+package foo:foo;interface foo {
+  f: func(foo: u16, FOO: u64);
+}

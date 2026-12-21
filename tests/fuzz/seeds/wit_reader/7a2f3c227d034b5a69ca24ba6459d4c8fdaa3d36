@@ -1,0 +1,15 @@
+package foo:foo;
+
+world a {
+  resource r {
+    constructosm: static func();
+  }
+  import of: func(x: r) -> option<r>;
+  export wwwwwwwwwwwwwwwwwwwwwof: func(x: r) -> option<r>;
+  export wwwwwwwwwwwwwwwwwwwwwwwwwwwof: func(x: r) -> option<r>;
+  export wwwwwwwwwwwfoo2g: func(x: r) -> option<r>;
+}
+
+world b {
+  //include a with { A as s }
+}

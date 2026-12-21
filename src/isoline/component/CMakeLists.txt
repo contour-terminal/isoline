@@ -43,6 +43,7 @@ target_sources(isoline_component
         runtime/FiberWaiting.cpp
         validate/Validator.cpp
         api/AsyncHost.cpp
+        api/HostObjects.cpp
         api/HostStreams.cpp
         api/Component.cpp
         api/ComponentStore.cpp
@@ -89,6 +90,8 @@ target_sources(isoline_component
             runtime/FiberWaiting.hpp
             validate/Validator.hpp
             api/AsyncHost.hpp
+            api/Bindings.hpp
+            api/HostObjects.hpp
             api/HostStreams.hpp
             api/Component.hpp
             api/CallError.hpp

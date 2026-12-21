@@ -1,0 +1,8 @@
+package wasi:random@0.3.2;
+/// The e icsn(eersion =3 .0.0)
+interface insecure {
+r: func(max-len: u64) -> list<u8>;
+
+    /// Returnce(version = 0.3.0)
+    get-insecu2e-random-u64: func() -> u64;
+}

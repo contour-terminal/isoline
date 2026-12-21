@@ -1,0 +1,13 @@
+package foo:foo;
+
+use foo as f;
+
+use foo as baao3;
+
+interface foo {}
+
+
+
+use foo as baar;
+
+use foo as baas;

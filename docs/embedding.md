@@ -1202,7 +1202,8 @@ from it and from the status-line world's types it shares (`src/isoline/component
 
 `tests/component/contour-clock` hosts one of Contour's own extensions the same way: its Rust clock, built for
 `wasm32-wasip1` as Contour builds it and componentized with the preview-1 reactor adapter. Such a component imports a
-narrow part of WASI 0.2 besides its world, which the embedder binds in its own `Linker` (Isoline ships no WASI 0.2);
+narrow part of WASI 0.2 besides its world, which the embedder binds in its own `Linker` (Isoline ships no WASI 0.2
+but D13's exception, [conformance.md](conformance.md#d13s-exception-the-wasi-02-interfaces-wasip3-toolchains-still-link));
 its README lists the interfaces and what the adapter imports of each.
 
 ### Hosting an extension
@@ -1331,8 +1332,12 @@ one, and refuse a memory with less (`Refusal::Guard`).
 ### Async host functions and the event loop
 
 A host function of an async type (`FunctionTypeSpec::asyncness = Async`) is an `IAsyncHostComponentFunction`,
-defined with `Linker::defineAsyncFunction` (a sync body for an async type, or the reverse, is refused:
-`AsyncnessMismatch`; an import of the other asyncness does not bind it, `ImportTypeMismatch`). Its `start`
+defined with `Linker::defineAsyncFunction` (a sync body for an async type is refused: `AsyncnessMismatch`; an
+import of the other asyncness does not bind it, `ImportTypeMismatch`). An `IAsyncHostComponentFunction` may also
+implement a sync type: a **blocking host function**, which the guest cannot tell from a synchronous one but by its
+wait (WASI 0.2.9's `poll` and `blocking-*` methods, D13's exception). Its wait is a sync lower's of an async-typed
+function: a task of an async-lifted export waits on its own fiber, and the store's turn returns meanwhile; a
+sync-lifted export's call waits on its caller's stack until the host completes it. Its `start`
 takes its arguments by value, the host's to keep, and an `IHostCompletion`, the host's end of the call. A
 guest's sync lower of it blocks the guest's thread until the call completes; an async lower returns a subtask.
 The function sees no difference. As Wasmtime 51's `func_wrap_concurrent`, which also covers its
@@ -1582,6 +1587,103 @@ first, for a copy a pipe found waiting whose serve the store's next turn has not
 copy ends now (D9), `CANCELLED` with what was written by then, or `DROPPED` when it answered `Dropped` (the result
 shape of D11: one `Progress`, not the plan's pair). A `Pending` answer to `Finish::Yes` cancels the copy at once with
 the progress already written (not 0), and a later wake asks nothing more for that copy.
+
+### Host objects and per-store state
+
+A host resource can stand for a C++ object the store keeps on the guest's behalf (`api/HostObjects.hpp`). Make
+its type with `HostResourceType::objectBacked(name)`; `ComponentStore::newObject(type, std::unique_ptr<IHostObject>)`
+keeps the object and gives the host an own of it, which a host function returns to the guest. While an own lives,
+`ComponentStore::object(type, rep)` finds the object (null for another store's, a dropped one, or a type that is
+not object-backed); the last own's drop destroys it, as the store's end does. An own parameter the guest moves to
+the host (`consume-body(this)`) is taken with `ComponentStore::release(type, rep)`: the store holds it no more and
+the host owns the object. An object needing what outlives its handle (a file a stream still reads) holds a share of
+it, never the reverse. One type serves any number of stores, on any threads: each store sees only its own objects.
+
+What an embedder keeps per store (WASI's per-store context) is an `IEmbedderState` handed to the
+`ComponentStore` constructor; host functions reach it through `ComponentStore::embedderState()`, and the store
+destroys it last. Generated bindings (`isoline-wit-generator`) reach both through `typed::HostCall`
+(`api/Bindings.hpp`): `state<T>()`, `adopt()`, `object()` and `release()`, in the typed `Own<R>` and `Borrow<R>`
+handles.
+
+### The WASI host
+
+The WASI 0.3 host (`isoline::wasi`, library `isoline::wasi`) serves `wasi:cli`, `wasi:clocks`, `wasi:random` and
+`wasi:filesystem` at 0.3.2, and the WASI 0.2.9 interfaces of D13's exception; [wasi.md](wasi.md) says what it
+implements, what a guest is granted and what it is told on failure. Serving it takes four pieces, each made once
+and fully configured at construction:
+
+- **`WasiServices`** (`wasi/WasiServices.hpp`): everything the host reaches the system through, as references the
+  embedder supplies and keeps alive longer than the host and every store it serves: the `core::net::EventLoop` its
+  host tasks run on (its clock is the monotonic clock), an executor for blocking calls, the descriptor file system
+  that opens the grants and its path policy, the secure and insecure random sources, the wall clock, the standard
+  streams and which of them are terminals, and an optional `ICallRecorder` that sees every bound call. A test
+  supplies doubles; nothing in `isoline::wasi` reads the process's environment, clocks, randomness or files around
+  them.
+- **`makeNativeWasiServices(loop, blocking)`** (`wasi/NativeWasiServices.hpp`) makes the operating system's: the
+  native file system, the system's random source (for both sources), its wall clock and the process's standard
+  streams over `loop` and `blocking` (at least two threads), returned as an owning `NativeWasiServices` whose
+  `services()` is the struct above. It fails (`FileSystemFailed`) only when the native file system cannot be made.
+  An overload takes a file system the caller owns, so that the key-directory guard below compares handles of one
+  file system.
+- **`WasiHost`** (`wasi/WasiHost.hpp`), one per process and shared by every store: `WasiHost { services, limits }`
+  makes the world's resource types once, and `define(linker)` defines every interface of this build on a
+  component `Linker`. Each definition holds the host's implementations by share, so the linker may outlive the
+  host. An import of `wasi:sockets`, `wasi:http` or anything else this build lacks stays unsatisfied, and
+  instantiation refuses it, naming it.
+- **`WasiContext`** (`wasi/WasiContext.hpp`), one per store: the grants (`wasi::Grants`: arguments, environment,
+  directories, initial working directory), the preopens opened from them, standard input's remainder, the exit the
+  guest asked for and the insecure seed. `co_await WasiContext::create(services, grants, limits, &guard)` opens each
+  granted directory once, checks the limits (`WasiLimits`) and returns the context or a `WasiSetupError` naming the
+  grant or limit. It is P12's per-store **embedder state**: hand the `std::unique_ptr<WasiContext>` to the
+  `ComponentStore` constructor, and the host's functions reach it through `ComponentStore::embedderState()`. After
+  `run` returns or fails, `exitRequest()` holds the status a guest gave `wasi:cli/exit`: a call failing with
+  `WasiHostFailure::ExitRequested` is an exit, not a crash.
+
+**`IPreopenGuard`** is the seam of the permission model: `WasiContext::create` passes each preopen, as opened, to
+`guard.check()` and keeps exactly the descriptor it checked, so nothing can swap the directory between the check
+and the open. `isoline run` passes `policy::KeyDirectoryGuard` (no grant may be, contain or lie beneath the
+directory holding its key); an embedder with a directory of its own to protect writes its own guard, or passes
+null for none. A refusal is `WasiSetupFailure::GrantRefused` with its `GrantRefusal`.
+
+`isoline run` (`src/isoline/cli/ComponentRun.cpp`) is the reference: native services over its loop, the key
+guard, a `WasiHost` defined on a linker, a `ComponentStore` holding the context, and `callAsync` of
+`wasi:cli/run@0.3.2#run`, driven by `tick()` from a task of the loop.
+
+#### The store's thread
+
+The host runs its host tasks on the `core::net::EventLoop` of its `WasiServices`, and some of its calls come back
+to the store after a suspension: `wasi:filesystem`'s `open-at` adopts the descriptor it opened on the loop's
+thread. **Drive the store on the loop's thread** (tick it from a task of that loop, as `isoline run` does, or drive
+both in turn on one thread while the loop runs nowhere else): a call that suspends checks it
+(`wasi::requireStoreOnLoopThread()`), and a store driven from another thread while the loop runs ends the process
+there rather than race. This holds until P12 gains a hop back to the store's thread.
+
+### Generating bindings for a world
+
+`isoline-wit-generator` turns a WIT world into C++ host bindings: per interface a header and a source (its types,
+an abstract class per resource, an `IHost` of its functions and a `define(Linker&, ResourceTypes const&,
+std::shared_ptr<IHost> const&, typed::ICallObserver*)`; for an exported interface an `Exports` binder), one
+`ResourceTypes` per world and the `BoundFunctions` manifest.
+
+```sh
+isoline-wit-generator --world my:app/host@1.0.0 --namespace my::bindings --include-prefix my/bindings \
+                      --output out/my/bindings wit/my-app wit/deps/wasi-random
+```
+
+Each trailing argument is one WIT package directory (its `.wit` files; subdirectories are not read). A WIT error
+is printed `file:line:column: message: subject` and exits 1; a malformed command line exits 2. `--features a,b`
+enables `@unstable` features. In CMake, `isoline_wit_generate()` (`cmake/IsolineWitGenerate.cmake`) runs the tool
+at build time and compiles the bindings into a target:
+
+```cmake
+isoline_wit_generate(TARGET my_host WIT wit/my-app wit/deps/wasi-random WORLD my:app/host@1.0.0
+                     NAMESPACE my::bindings OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/bindings")
+```
+
+The headers land below `OUTPUT/<INCLUDE_PREFIX>` (by default the namespace with `::` as `/`), `OUTPUT` joins the
+target's include path, and the sources are compiled as one joined source (`--single-source`), as their names are
+known only once the tool has run. Isoline's own WASI bindings are generated the same way and checked in
+(`src/isoline/wasi/generated/`; `wasi-bindings-up-to-date` keeps them current).
 
 ### Component limits
 

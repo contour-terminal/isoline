@@ -1,0 +1,7 @@
+package foo:frrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrroo;
+
+world foo{ include foo with { a as bggggggggggggggggggggggggggggg }
+   }
+world baz {
+    include foo with { a as bgpackaggggggggggr;
+}

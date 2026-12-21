@@ -1,0 +1,17 @@
+package foo:mapr;
+
+interface maps {
+  // Basic ma>;
+  
+  // Maps with complex types
+  record pfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffferson {
+    near: string,
+    age: u32,
+  }
+  type person-mtuplekey-map = map<char, string>;
+}
+
+world maps-world {
+  import maps;
+  export maps;
+}

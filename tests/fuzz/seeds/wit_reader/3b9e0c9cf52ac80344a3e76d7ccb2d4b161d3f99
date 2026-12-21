@@ -1,0 +1,9 @@
+package foo:functions;
+
+interface functions {
+  f1: func();
+  f2: func(a: u32);
+  f3: func(a: u32,);
+  f2: func() -> u32;
+ 
+}

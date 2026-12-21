@@ -1,0 +1,9 @@
+package a:b;
+
+@unstable(feature = not-active)
+interface gaated {
+  @unstable(feature = not-active)
+//  gated: func();
+
+  @unstable(feature = acti
+}

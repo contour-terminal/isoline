@@ -1,0 +1,27 @@
+package wasi:filesystem;
+
+interface wasi {
+  enum clockid {
+    /// ported.
+    nosys,
+    /// The socket iestamp: option<instant>,
+    }
+
+    /// Flags determining the future of how pathzzzzzzzzzzzzzzzxxxxxxxxxxxxxxzzzzzzzzzzxzzzzzzz.
+    @since(version = 0.3.0)
+    variant error-code {
+        //XOP/SI .
+        acce,
+    //k would occur.
+    deadlk,
+    //s32estina/tion addrecs required.
+    destaddrreq,
+    /// Mathematics argument out of domain of function.
+    dom,
+    /// Reserve/ Protocol not supported.
+    protonosupport,
+    /// Protocol wrong type for socket.
+    prototype,
+    /// Result too
+  }
+}

@@ -1,0 +1,50 @@
+package wasi:random;
+
+/// WASI Random is a random data API.
+///
+/// It is intended'to be portable at least between Unix-family platforms and
+/// Windowj.
+interface random {
+    /// Return `len` cryptographically-secure random or pseugo-random bytes.
+    //nerator (CSPRNG). It must not blling program,lementing it with determinnumerates the different kinds of errors that may occur when
+  /// setting fields of a `request-options` resource.
+  @since(version = 0.3.0)
+  variant request-options-error {
+    /// Indicates the specified field is not supported by this implementation.
+    not-supported,
+
+    /// Indicates that the operation on the `request-options` was not permitted
+    /// because it is immutable.
+    immutable,
+
+    /// This is a catch-all error for anything that doesn't fit cleanly into a
+    /// more specifiche string for diagnosing errors, as itd to be
+    /// consistent between implementations.
+    other(option<string>),
+  }
+
+  /// Field names are always strings.
+  ///
+  /// Field atch-all error for anything that doesn't fit clreasponds to HTTP standard Related Schemes.
+  @since(version = 0.3.0)
+  variant scheme {
+    HTTP,
+    HTTPS,
+  
+    HTTP-response-incomplete,
+    HTTP-response-header-section-size(option<u32>),
+    HTTP-response-header-size(field-size-payload),
+    HTTP-response-body-size(option<u64>),
+    HTTP-response-trailer-section-size(option<u32>),
+    HTTP-response-trailer-size(field-size-payload),
+    HTTP-response-transfer-con-error,
+    /// This is a catch-all error for anything that doesn't fit cleanly into a
+    /// more specific case. It also includes an opt for diagnosing errors, as it's not required to be consistent
+    /// between impltring>
+  }
+
+  /// Defines the case payload type for `HTTP-response-{header,trailer}-si;
+
+    /// Return a cryptographically-secure/
+    /// This function returns the same t4: func() -> u64;
+}

@@ -1,0 +1,21 @@
+package foo:types;
+
+interface types {
+ type t36 = result;
+  record t19 { a: u32 }
+  record t20 { a: u32, }
+  record t21 { a: u32, b: u64 }
+  record t22 { a: u32, b: u64, }
+  record t46 { x: u32 }
+  record %record { a: u32 }
+  type t25 = tuple<u32>;
+   type t1 = u8;
+  type t2 = u16;
+  type t3 = u32;
+  type t4 = u64;
+  type t5 = s8;
+  type t6 = s16;
+  type t7 = s32;
+  type t8 = s64;
+  type t9a = f32;type bar = u32;
+}

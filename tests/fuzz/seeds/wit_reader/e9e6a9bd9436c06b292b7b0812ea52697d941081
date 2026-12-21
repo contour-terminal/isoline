@@ -1,0 +1,8 @@
+// 
+
+package oo:foo;
+
+interface foo {resource foo {
+   foo: func();
+  }
+}

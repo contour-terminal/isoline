@@ -1,0 +1,15 @@
+package foo:foo;
+
+world foo{ import a: func(); }
+world bar { import nnnnnnnnnnnnnnnnhhhhhhhhhhhhhhhhnnnnnn: func(arg: list<u16>);
+  export some-nahhhhpackbhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhnnnnnnnnhhhhhnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnhhhhhhhhhhhhhhhhwwbr: func(arg: list<u32>);
+  export some-nahhhhhhhhhhhhhhhhhhhhhhhnnnnnnnnnnnnnnnnhhhhhnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnhhhhhhhhhhhhhhhhhhhhhwwbr: func(arg: list<u32>);
+  export shhhhhhhhhhhhhhhhwwbr: func(arg: list<u32>);
+  export some-nahhhhhhhhhhhhhhhhhhnnnnhhhhhhhhhhhhhhhhhhhh: func();
+
+  import abb: func(arg: list<u64>);
+  export some-nahhhhhhhhhhhhhhhhhhha: func(); }
+world baz {
+    include foo;
+    include bar;
+}

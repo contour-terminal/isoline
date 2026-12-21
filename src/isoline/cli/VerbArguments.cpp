@@ -74,6 +74,9 @@ namespace
         for (auto const option: syntax.options)
         {
             auto const& row = rowOf(option);
+            // A repeated option never reaches ::core::cli: takeRepeated() took it out first.
+            if (row.kind == OptionKind::Repeated)
+                continue;
             auto const key = std::format("{}.{}", syntax.verb, row.name);
             auto& slot = arguments.options[static_cast<std::size_t>(option)];
             if (row.kind == OptionKind::Flag)
@@ -107,7 +110,80 @@ namespace
             auto const& row = rowOf(candidate);
             return name == row.name || (name.size() == 1 && name.front() == row.shortName);
         });
-        return option != syntax.options.end() && rowOf(*option).kind == OptionKind::Value;
+        return option != syntax.options.end() && rowOf(*option).kind != OptionKind::Flag;
+    }
+
+    /// The Repeated option of @p syntax that the option token @p token names, and its value where the token
+    /// carries it (`--dir=a`).
+    struct RepeatedToken
+    {
+        VerbOption option;                     ///< The option.
+        std::optional<std::string_view> value; ///< Its value, where the token holds it.
+    };
+
+    /// @return The Repeated option @p token names, long-spelled; none for any other token.
+    std::optional<RepeatedToken> repeatedOptionOf(VerbSyntax const& syntax, std::string_view token)
+    {
+        if (!token.starts_with(EndOfOptions) || token == EndOfOptions)
+            return std::nullopt;
+        auto const spelled = token.substr(EndOfOptions.size());
+        auto const equals = spelled.find('=');
+        auto const name = spelled.substr(0, equals);
+        auto const option = std::ranges::find_if(syntax.options, [name](VerbOption candidate) {
+            return rowOf(candidate).kind == OptionKind::Repeated && rowOf(candidate).name == name;
+        });
+        if (option == syntax.options.end())
+            return std::nullopt;
+        if (equals == std::string_view::npos)
+            return RepeatedToken { .option = *option, .value = std::nullopt };
+        return RepeatedToken { .option = *option, .value = spelled.substr(equals + 1) };
+    }
+
+    /// Takes every Repeated option out of @p tokens into @p arguments, in order, where an option may stand:
+    /// before the input, and after it until the options end (parseVerbArguments()). ::core::cli keeps one
+    /// value per option, so these never reach it.
+    /// @param syntax The verb.
+    /// @param tokens The tokens after its name.
+    /// @param arguments Where the values go.
+    /// @return The other tokens, in order.
+    std::vector<std::string_view> takeRepeated(VerbSyntax const& syntax,
+                                               std::span<std::string_view const> tokens,
+                                               VerbArguments& arguments)
+    {
+        auto kept = std::vector<std::string_view> {};
+        auto seenInput = false;
+        auto at = std::size_t { 0 };
+        while (at < tokens.size())
+        {
+            auto const token = tokens[at];
+            if (token == EndOfOptions)
+                break;
+            if (!looksLikeOption(token))
+            {
+                // The input; after it, the first other bare word starts the trailing arguments.
+                if (seenInput)
+                    break;
+                seenInput = true;
+                kept.push_back(token);
+                ++at;
+                continue;
+            }
+            if (auto const repeated = repeatedOptionOf(syntax, token);
+                repeated && (repeated->value || at + 1 < tokens.size()))
+            {
+                auto& values = arguments.repeated[static_cast<std::size_t>(repeated->option)];
+                values.emplace_back(repeated->value ? *repeated->value : tokens[at + 1]);
+                at += repeated->value ? 1 : 2;
+                continue;
+            }
+            kept.push_back(token);
+            ++at;
+            if (takesNextToken(syntax, token) && at < tokens.size())
+                kept.push_back(tokens[at++]);
+        }
+        auto const rest = tokens.subspan(at);
+        kept.insert(kept.end(), rest.begin(), rest.end());
+        return kept;
     }
 
     /// Refuses a value outside its option's choices.
@@ -228,12 +304,14 @@ corecli::Verbatim verbOperand(VerbSyntax const& syntax)
 }
 
 std::expected<VerbArguments, std::string> parseVerbArguments(VerbSyntax const& syntax,
-                                                             std::span<std::string_view const> tokens)
+                                                             std::span<std::string_view const> given)
 {
+    auto arguments = VerbArguments {};
+    auto const remaining = takeRepeated(syntax, given, arguments);
+    auto const tokens = std::span<std::string_view const> { remaining };
     auto const head = parsePart(syntax, tokens, verbOperand(syntax));
     if (!head)
         return std::unexpected { head.error() };
-    auto arguments = VerbArguments {};
     takeOptions(syntax, *head, arguments);
     auto const& operands = head->first.verbatim;
     if (operands.empty())

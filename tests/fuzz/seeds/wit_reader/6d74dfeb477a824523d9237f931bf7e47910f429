@@ -1,0 +1,5 @@
+package foo:root;
+package a:b@1.0.0 {} /// Forckage foo:root;
+package a:b@1.0.0 {} /// For b@kage foo:root;
+package a:b@1.0.0 {} /// Forckage foo:root;
+package a:b{}

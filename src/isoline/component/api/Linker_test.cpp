@@ -999,16 +999,14 @@ class UncalledAsyncFunction final: public isoline::component::api::IAsyncHostCom
 
 } // namespace
 
-TEST_CASE("Linker.defineAsyncFunctionNeedsAsyncType")
+TEST_CASE("Linker.syncBodyNeedsSyncType")
 {
     auto linker = Linker { ComponentConfig {} };
     auto const u32 = primitive(linker, ValueKind::U32);
     auto spec = functionSpec({ u32 }, u32);
-    auto const refusedAsync =
-        linker.defineAsyncFunction("f", spec, std::make_shared<UncalledAsyncFunction>());
-    REQUIRE_FALSE(refusedAsync.has_value());
-    CHECK(refusedAsync.error().code == LinkerErrorCode::AsyncnessMismatch);
-    CHECK(refusedAsync.error().message() == "`f` has a body not of its sync type");
+    // An asynchronous body implements a sync type too: a blocking host function.
+    CHECK(
+        linker.defineAsyncFunction("blocking", spec, std::make_shared<UncalledAsyncFunction>()).has_value());
     spec.asyncness = isoline::component::binary::Asyncness::Async;
     auto const refusedSync = linker.defineFunction("f", spec, constantFunction(1));
     REQUIRE_FALSE(refusedSync.has_value());

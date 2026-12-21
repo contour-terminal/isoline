@@ -1,0 +1,11 @@
+package foo:foo;
+
+world foo {
+  import fiqiiiiiiiiiioo: func();
+  export foo4: func();
+
+  import bauseioo: func();
+  export foo2: func();
+
+  import futurebiiiiiiii: func() -> list<option<u64>>;
+}

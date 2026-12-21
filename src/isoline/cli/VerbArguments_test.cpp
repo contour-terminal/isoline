@@ -179,3 +179,30 @@ TEST_CASE("VerbArguments.refusesANumberBelowItsRowsMinimum")
     auto const trailing = std::to_array<std::string_view>({ "a.wasm", "--cache-max-bytes", "0x" });
     CHECK(isoline::cli::parseVerbArguments(syntax, trailing).has_value());
 }
+
+TEST_CASE("VerbArguments.repeatedOptionsKeepEveryValue")
+{
+    // `--dir` and `--env` may be given again, before and after the input, and every value is kept in order;
+    // after the options end, they are trailing arguments like any token.
+    static constexpr auto RepeatedOptions =
+        std::to_array<VerbOption>({ VerbOption::Directory, VerbOption::Environment, VerbOption::NoCache });
+    static constexpr auto Run = VerbSyntax { .verb = "run",
+                                             .options = RepeatedOptions,
+                                             .trailing = isoline::cli::TrailingArguments::Allowed };
+    auto const tokens = std::vector<std::string_view> { "--dir",        "/a",         "--env=X=1", "app.wasm",
+                                                        "--dir=/b::/c", "--no-cache", "--env",     "Y",
+                                                        "arg",          "--dir",      "/d" };
+    auto const arguments = parseVerbArguments(Run, tokens);
+    REQUIRE(arguments.has_value());
+    CHECK(arguments->input == "app.wasm");
+    CHECK(arguments->values(VerbOption::Directory) == std::vector<std::string> { "/a", "/b::/c" });
+    CHECK(arguments->values(VerbOption::Environment) == std::vector<std::string> { "X=1", "Y" });
+    CHECK(arguments->isGiven(VerbOption::NoCache));
+    CHECK(arguments->trailing == std::vector<std::string> { "arg", "--dir", "/d" });
+    // A `--` ends the options before the input too.
+    auto const ended =
+        parseVerbArguments(Run, std::vector<std::string_view> { "--", "app.wasm", "--dir", "/x" });
+    REQUIRE(ended.has_value());
+    CHECK(ended->values(VerbOption::Directory).empty());
+    CHECK(ended->trailing == std::vector<std::string> { "--dir", "/x" });
+}

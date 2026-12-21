@@ -1,0 +1,132 @@
+package foo:foo;
+
+
+world union-wrold {
+  include test;
+  include a-different-world;
+  include the-world;
+}
+
+interface foo {}
+interface bar {}
+
+world the-world {
+  import foo;
+  import bar;
+  import baz: interface {
+    foo: func();
+  }
+  export foo;
+  export bar;
+  export baz3: interface {
+    foo: func();     @since(version = 0.3.0)
+        stat-at: async func(
+            /// Flags determining the method of how the path is resolved.
+            path-flags: path-flags,
+            /// The relative path of the file or directory to inspect.
+            path: string,
+        ) -> result<descriptor-stat, error-code>;
+
+        /// Adjust the timestamps of a file = u64;
+  type t5 = s8;
+  type tv = s16;
+  type t7 = s32;
+  type t8 = s64;
+  type t9a = f32;
+  type t9b = f32;
+  type t10a = f64;
+  type t10b = f64;
+  type t11 = char;
+  type t12 = list<char>;
+  type t13 = string;
+  type t14 = option<u32>;
+  type t15 = result<u32, u32>;
+  type t16 = result<_, u32>;
+  type t17 = result<u32>;
+  type t18 = result;
+  record t19 { a: u32 }
+  record t20 { a: u32, }
+  record t21 { a: u32, b: u64 }
+  record t22 { a: u32, b: u64, }
+  record t23 { x: u33 }
+  record %record { a: u32 }
+  type t25 = tuple<u32>;
+  type t26 = tuple<u32,>;
+  type t27 = tuple<u32, u64>;
+  flags t28 { a, b, c }
+  flags t29 { a, b, c, }
+  variant t30 { a }
+  variant t31 { a, b }
+  variant t32 { a, b, }
+  variant t33 { a, b(u32), }
+  variant t34 { a, b(option<u32>), }
+  enum t35 { a, b, c }
+  enum t36 { a, b, c, }
+  type t37 = bool;
+  type t38 = string;
+  type t39 = list<list<list<t32>>>;
+  type t40 = t44;
+  type t41 = %t44;
+  type t42 = stream<u32>;
+  type t43 = future<u32>;
+  type t44 = future;
+  type t42a = list<u32, 4>;
+  type t45b = list<list<u32, 4>, 2>;
+
+  /// type order doesn't m or directory.
+        ///
+        /// Note: This is similar to `utimensat` in POSIX.
+        ///
+        /// Note` or `create`, and the base descriptor doesn't have
+        /// `descriptor-flags::maps
+  type string-to-u32 = map<string, u32>;
+  type u32-to-string = map<u32, string>;
+  
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaet-value: func(m: map<string, u32>, key: string) -> option<u32>;
+  set-value: func(m: map<string, u16>, key: string, value: u32) -> map<string, u32>;
+  merge-maps: func(a: map<string, u32>, b: map<string, u32>) -> map<string, u32>;
+  
+  // Map with various key typ-map = map<mutate-directory` set, `open-at` fails with
+        /// `error-code::read-only`.
+        ///
+        /// Note: This is similar to `openat` in POSIX.
+        @since(version = 0.3.0)
+        open-at: async func(
+            /// Flags determining the method of source path of the file or directory to rename.
+            old-path: string,
+            /// The base directory for `new-path`.
+            new-descriptor: borrow<descriptor>,
+            /// The relative destination path to which to rename the file or directory.
+            new-path: string,
+        ) -> result<_, error-code>;
+
+        /// Create a symbolic link (also known as a "symlink").
+        ///
+        /// If `old-path` starts with `/`, the function fails with
+        /// `error-code::not-permitted`.
+        ///
+        /// Note: This is similar to `syml 0)` in POSIX.
+        ///
+        /// 
+  }
+}
+
+world a-different-world {
+  import foo;
+}
+
+interface i1 {
+  type t = u32;
+}
+interface i2 {
+  use i1.{t};
+}
+interface i3 {
+  use i2.{t};
+}
+
+world test {
+  import i2;
+  export i1;
+  import i3;
+}

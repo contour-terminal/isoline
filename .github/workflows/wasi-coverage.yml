@@ -1,0 +1,115 @@
+name: WASI coverage
+
+# The mechanical 100 % check across operating systems (P14a D11, Task 19; docs/conformance.md): each OS runs the
+# pinned wasi-testsuite's groups and isoline_wasi_test, and uploads its call logs and its Catch2 JUnit report; the
+# merge job then holds every bound function in scope to being reached by the suite or covered by a substitute that
+# passed, on every OS (scripts/wasi-coverage.py), and keeps the merged table (docs/wasi-coverage.md) as an artifact.
+on:
+  pull_request:
+    paths:
+      - "src/isoline/wasi/**"
+      - "tests/wasi/**"
+      - "wit/**"
+      - "scripts/wasi-coverage.py"
+      - "scripts/fetch-wasi-testsuite.py"
+      - ".github/workflows/wasi-coverage.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  LLVM_VERSION: "22"
+  WINDOWS_PYTHON_VERSION: "3.15.3"
+
+jobs:
+  suite:
+    name: WASI suite (${{ matrix.system }})
+    if: github.event.pull_request.draft != true
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: linux, runner: ubuntu-24.04, preset: clang-release }
+          - { system: darwin, runner: macos-15, preset: macos-clang }
+          - { system: windows, runner: windows-2025, preset: msvc-debug }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
+        if: matrix.system == 'linux'
+        uses: ./.github/actions/install-llvm
+        timeout-minutes: 8
+        with:
+          version: ${{ env.LLVM_VERSION }}
+          packages: ninja-build
+      - name: Install Ninja
+        if: matrix.system == 'darwin'
+        uses: ./.github/actions/macos-ninja
+      - name: Install the build tree's Python
+        if: matrix.system == 'windows'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.WINDOWS_PYTHON_VERSION }}
+      - name: Enter the MSVC developer environment
+        if: matrix.system == 'windows'
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+      - name: Configure
+        if: matrix.system == 'linux'
+        run: >
+          cmake --preset clang-release
+          -DCMAKE_C_COMPILER="clang-$LLVM_VERSION"
+          -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"
+          -DISOLINE_CLANG_TIDY=OFF
+          -DISOLINE_FETCH_DEPS=ON
+      - name: Configure
+        if: matrix.system != 'linux'
+        run: cmake --preset ${{ matrix.preset }}
+      - name: Build
+        run: cmake --build --preset ${{ matrix.preset }} --target isoline isoline_wasi_test wasi-testsuite-fetch
+      - name: Run the suite and the substitutes
+        # Not through the test preset, whose filter leaves the label out. wasi-coverage itself runs here too, on this
+        # OS alone; the merge below is the verdict across all of them.
+        run: ctest --test-dir out/${{ matrix.preset }} --label-regex '^wasi-suite$' --output-on-failure --no-tests=error
+      - name: Upload the call logs and the JUnit report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wasi-coverage-${{ matrix.system }}
+          path: |
+            out/${{ matrix.preset }}/wasi-suite/call-logs/
+            out/${{ matrix.preset }}/wasi-suite/junit-${{ matrix.system }}.xml
+          if-no-files-found: error
+
+  merge:
+    name: WASI coverage (every OS)
+    needs: suite
+    if: ${{ !cancelled() && github.event.pull_request.draft != true }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Download every OS's results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: wasi-coverage-*
+          path: results
+      - name: Merge
+        # A missing OS (its job failed before uploading) has no call log: the script skips (77), which fails here.
+        run: >
+          python3 -I scripts/wasi-coverage.py
+          --bound src/isoline/wasi/generated/BoundFunctions.cpp
+          --substitutes tests/wasi/Substitutes.hpp
+          --logs linux=results/wasi-coverage-linux/call-logs darwin=results/wasi-coverage-darwin/call-logs
+          windows=results/wasi-coverage-windows/call-logs
+          --junit linux=results/wasi-coverage-linux/junit-linux.xml darwin=results/wasi-coverage-darwin/junit-darwin.xml
+          windows=results/wasi-coverage-windows/junit-windows.xml
+          --output docs/wasi-coverage.md
+      - name: Upload the merged table
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wasi-coverage
+          path: docs/wasi-coverage.md
+          if-no-files-found: ignore

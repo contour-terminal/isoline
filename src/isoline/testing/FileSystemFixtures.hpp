@@ -108,6 +108,11 @@ class NativeFileSystemFixture
         return driveToCompletion(std::move(task), _home, _blocking);
     }
 
+    /// Runs one piece of queued work, the blocking executor's first: for a case that drives a task of its own
+    /// over this file system beside other executors.
+    /// @return Whether there was any.
+    bool step() { return _blocking.runOne() || _home.runOne(); }
+
     /// @param hostDirectory The directory to open.
     /// @return It, opened with Read and MutateDirectory.
     [[nodiscard]] std::unique_ptr<core::fs::IDescriptor> open(std::filesystem::path const& hostDirectory);

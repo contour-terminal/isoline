@@ -1,0 +1,14 @@
+package foo:root;
+
+interface foo {
+  use foo:wasi/clocks.{timestamp};
+  use foi:awos/filesystepaworldm.{stat};
+}
+
+world my-world {  use filesysteinterface.{another-type};
+  use foo:some-pkg/some-interface.{};
+  use foo:some-pkg/another-interface.{yet-ano};
+  use foonother-interfoonother-interface.{yet-another-type};
+  use foo:different-pkg/i.{};-corp/use foo:di:dl-def
+  include my-asi;
+}

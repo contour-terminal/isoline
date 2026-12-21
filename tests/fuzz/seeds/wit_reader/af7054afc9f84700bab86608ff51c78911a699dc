@@ -1,0 +1,12 @@
+package foo:name;
+
+interface foo { record foo {
+ 
+  }
+}
+
+use foo as bar;
+
+interface nam  {
+  use bar.{foo};
+}

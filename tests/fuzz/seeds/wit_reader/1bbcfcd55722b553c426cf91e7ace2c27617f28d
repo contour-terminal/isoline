@@ -1,0 +1,39 @@
+package foo:root;
+package foo:name {
+  interface i1 {
+    type a = u32;
+  }
+
+  world w2 {
+    import imp1: interface {
+        use i1.{a};
+    }
+  }
+}
+
+package bar:name {}
+package a:b@1.0.1 {}
+package a:b@1.0.12-- {}
+package a:b@1.0.1-a-11-a {}
+package a:b@1.0.0-afutu+e1.1{
+  interface i2 {
+    type b = u32;
+  }
+
+  world w2 {
+    import imp2: interface {
+        use i2.{b};
+    }
+  }
+}
+
+interface i0 {
+  use foo:name/i1.{a};
+
+  type c = option<a>;
+}
+
+world w2 {
+  import i0;
+  import foo:name/i1;
+}

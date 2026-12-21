@@ -1,0 +1,9 @@
+package foo:fo;
+
+use foo as bafoo3bar;
+
+use foo as bar;
+	interface foo {}
+
+use foo as fo3;
+

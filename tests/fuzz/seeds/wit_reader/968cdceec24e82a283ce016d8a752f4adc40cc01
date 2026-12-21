@@ -1,0 +1,6 @@
+package foo:maps;
+
+interface maps {
+  // Basic maps
+  type strinp = map<s16, string>;
+}

@@ -1,0 +1,40 @@
+package foo:foo;
+
+world foo {
+  import fowwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwo: func();
+  export foo1: func();
+
+  import jarhhhhhhhhhhhhhhhhnhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhwwbr: func(arg: list<u32>);
+  export some-nahhhhhhhhhhhhhhhhhhhhhhhnnnnnn: func(arg: list<u16>);
+  export some-nahhhhpackbhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhwwbr: func(arg: list<u32>);
+  export some-nahhhhhhhhhhhhhhhhhhhhhhhnnnnnnnnnnnnnnnnhhhhhnnnnnnnnnnnnnnnnnnnnnnn1nnnnnnnnnnnnnnnnnnnhhhhhhhhhhhhhhhhwwbr: func(arg: list<u32>);
+  export some-nahhhhhhhhhhhhhhhhhhhhhhhnnnnnnnnnnnnnnnnhhhhhnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnhhhhhhhhhhhhhhhhhhhhhwwbr: func(arg: list<u32>);
+  export some-nahhhhhhhhhhhhhhhhhhhhhhhnnnnnnnnnnnnnnnnnnnnnnnnnnnvvvvvvvvvvvnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnhhhhhhhhhhhhhhhhhhhhhhhhh: func();
+
+  import abb: func(arg: list<u32>);
+  export some-nahhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhwwwwwwwwwwwwwwwwwwwwwwwwinstantwwwwwwwwwwwo: func();
+  export foo4: func();
+
+  import bar: func(arg: list<u16>);
+  export some-nahhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhahhhhhhhhh: func();
+
+  import abr: func(arg: list<u32>);
+  export some-nahhhhhhhhhhhhhhhhhnhhhhhhhhhhhhhnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn22222222222222200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000206152699uuuuuuuuuuuuuuuuuuuu1: interface {}
+
+  export i12222222222222222test-no-stabilit222222222222222222222222222222222222222222222222222222222222222222222222222222222222uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu2222222222222222222222222222222202222222222222uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu2222222222222222222222222222222222222222222222222222222222222222222222222222222uuuuuuuuuuuuuuuuuuuu1: interface {}
+
+  export i32222222222222222222222222222222222222222222222222222uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu2222222222222222222222222222222202222222222222uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu2222222222222222222222222222222222222222222222222222222222222222222222222222222uuuuuuuuuuuuuuuuuuuu1: interface {}
+
+  export i12222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222uuuuuuuuuuuuuuuuuuuu1: interface {}
+
+  export i122222222222uuuuuuuuuuuuuuuuuuu22222222222222222222222222222222222222uuuuuuuuuuuuuuuuuuuu1: interface {}
+
+  export i1222222222222222222222222222222222222222222222222222222222222222222uuuuuuuuuuuuuuuuuuuu1: interface {}
+
+  export i1222222222222222222222222222222222222222222222222222222222222222hwwbr: func(arg: list<u32>);
+  export some-nahhhhhh: func();
+
+  import abb: func(arg: list<u32>);
+  export some-nahhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhnhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhwwbr: func(arg: list<u32>);
+  export some-nahhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhme: func() -> list<option<u16>>;
+}

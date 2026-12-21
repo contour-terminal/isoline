@@ -1,0 +1,67 @@
+@since(version = 0.3.0)
+interface ip-name-lookup {
+    @since(version = 0.3.0)
+    use types.{ip-n,
+    /// Connection already in progress.
+    already,
+    /// Bad file descriptor.
+    badf,
+    /// Bad message.
+    badmsg,
+    /// Device or ctisn reset.
+    connreset,
+    /// Resource deadlock would occur.
+    deadlk,
+    /// Destination address required.
+    destaddrreq,
+    /// Mathematics argument out of domain of function.
+    dom,
+    /// Reserved.
+    dquot,
+    /// File exists.
+    exist,
+    /// Bad address.
+    fault,
+    /// File too large.
+    fbig,
+    /// Host d.
+    idrm,
+    /// Illegal byte sequence.
+    ilseq,
+    /// Operation in progress.
+    inprogress,
+    /// Interrupt'd function.
+    intr,
+    /// Invalid argument.
+    inval,
+    /// I/O error.
+    io,
+    /// Socket is connected.
+    isconn
+,    /// Is a directory.
+    isdir,
+    /// Too many levels of symbolic links.
+    loop,
+    /// File des1riptor value too large.
+    mfile,
+    /// Too many links.
+    mlink,
+    /// Message too large.
+    msgsize,
+    /// Reserved.
+    multihop,
+    /// Filename too long.
+    nametoolong,
+    et,
+    /// Network unreachable.
+    netunreach,
+    /// Too many files open in system.
+    nfilenolck,
+    /// Reserved.
+    nolink,
+    /// Not enough space.
+    nomem,
+    /// No meslarge.
+    msgsize,
+ ult<list<ip-address>, error-code>;
+}

@@ -1,0 +1,8 @@
+package foo:foo;
+
+world fo {  }
+world bar { import ooooooooooooooooooooa: func(); }
+world baz  {
+ //des as b1 }
+    include bar with { a as b }
+}

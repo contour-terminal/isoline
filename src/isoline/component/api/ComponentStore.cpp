@@ -511,6 +511,14 @@ HostResourceType::HostResourceType(std::string name, std::shared_ptr<IHostResour
 {
 }
 
+HostResourceType HostResourceType::objectBacked(std::string name)
+{
+    auto objects = std::make_shared<HostObjectTable>();
+    auto type = HostResourceType { std::move(name), objects };
+    type._objects = std::move(objects);
+    return type;
+}
+
 HostComponentContext::HostComponentContext(ComponentStore& store) noexcept: _state { store._state.get() }
 {
     ISOLINE_PRECONDITION(_state != nullptr);
@@ -882,6 +890,16 @@ ComponentStore::ComponentStore(isoline::api::Engine const& engine,
     _state->owner = this;
 }
 
+ComponentStore::ComponentStore(isoline::api::Engine const& engine,
+                               isoline::api::IMemoryAllocator& allocator,
+                               ComponentConfig const& config,
+                               std::unique_ptr<IEmbedderState> embedderState,
+                               isoline::api::IPollObserver* observer):
+    ComponentStore { engine, allocator, config, observer }
+{
+    _state->embedderState = std::move(embedderState);
+}
+
 bool detail::isBusyState(StoreState const& state) noexcept
 {
     // A call on one of its fibers counts in no activeCalls(): the thread running is what tells it.
@@ -1034,7 +1052,7 @@ std::expected<void, ComponentCallError> ComponentStore::drop(ResourceValue value
     auto const* const guestType = std::get_if<runtime::GuestImplementor>(&types[value.type]);
     if (guestType != nullptr && store.state() == runtime::StoreState::LockedDown)
         return std::unexpected { callError(ComponentCallFailure::LockedDown) };
-    if (auto released = release(*_state, std::span { &value, 1 }); !released)
+    if (auto released = detail::release(*_state, std::span { &value, 1 }); !released)
         return std::unexpected { callError(ComponentCallFailure::ArgumentMismatch,
                                            std::move(released.error())) };
     return std::visit(
@@ -1066,6 +1084,60 @@ std::expected<void, ComponentCallError> ComponentStore::drop(ResourceValue value
             },
         },
         types[value.type]);
+}
+
+std::expected<ResourceValue, canonical::Trap> ComponentStore::newObject(HostResourceType const& type,
+                                                                        std::unique_ptr<IHostObject> object)
+{
+    Require(type.objects() != nullptr && object != nullptr);
+    if (_state == nullptr)
+        return std::unexpected { canonical::trapOf(canonical::TrapCode::StoreDeleted) };
+    auto& objects = *type.objects();
+    auto const rep = objects.insert(*_state, std::move(object));
+    auto own = std::expected<ResourceValue, canonical::Trap> {};
+    try
+    {
+        own = hostResource(type, rep, canonical::Ownership::Own);
+    }
+    catch (...)
+    {
+        // uncovered-begin(object-bad-alloc)
+        objects.destroy(rep);
+        throw;
+    }
+    // uncovered-end(object-bad-alloc)
+    if (!own)
+        // No own names it: the object goes with the refusal.
+        objects.destroy(rep);
+    return own;
+}
+
+IHostObject* ComponentStore::object(HostResourceType const& type, uint32_t rep) noexcept
+{
+    if (_state == nullptr || type.objects() == nullptr)
+        return nullptr;
+    return type.objects()->find(*_state, rep);
+}
+
+std::expected<std::unique_ptr<IHostObject>, canonical::Trap> ComponentStore::release(
+    HostResourceType const& type, uint32_t rep)
+{
+    Require(type.objects() != nullptr);
+    if (_state == nullptr)
+        return std::unexpected { canonical::trapOf(canonical::TrapCode::StoreDeleted) };
+    _state->runtime.requireOutsideCallerCode();
+    auto const bound = _state->runtime.hostResourceTypeOf(*type.identity());
+    if (!bound)
+        return std::unexpected { canonical::trapOf(canonical::TrapCode::WrongResource, rep) };
+    auto const value = ResourceValue { .type = *bound, .rep = rep, .ownership = canonical::Ownership::Own };
+    // Only the last own the host holds moves the object: another would name a destroyed one.
+    if (hostHolds(value) != 1 || type.objects()->find(*_state, rep) == nullptr)
+        return std::unexpected { canonical::trapOf(canonical::TrapCode::UnknownHandle, rep) };
+    if (auto released = detail::release(*_state, std::span { &value, 1 }); !released)
+        // uncovered-begin(own-just-found)
+        return std::unexpected { canonical::trapOf(canonical::TrapCode::UnknownHandle, rep) };
+    // uncovered-end(own-just-found)
+    return type.objects()->take(*_state, rep);
 }
 
 } // namespace isoline::component::api

@@ -1,0 +1,14 @@
+package foo:types;
+
+interface tyjes {
+  type t0 = u8;
+  type t12 = list<char>;
+  type t26 = string;
+  type t07 = option<u32>;
+  type t15 = result<u32>;
+  type t17 = result<u32>;
+  type t18 = result;
+  record t19 { a: u32 }
+  record t20 { a: u32, }
+  record t2 { a: u32, b: u646666666666666666666666666666662 } /// type order doesn't matter= u32;
+}

@@ -1,0 +1,17 @@
+package foo:multi-file;
+
+interface foo {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface somethio {
+  type x = u32;
+}
+
+use foo as foo2;
+
+interface someth {
+  typeng-elo: func() -> x;
+}

@@ -1,0 +1,42 @@
+package foo:foo;
+interface i1 {
+  type t = u32;
+}
+interface i2 {
+  use i1.{t};
+}
+interface i3 {
+  use i2.{t};
+}
+
+world test {
+ type t4 = u64;
+  type t5 = s8;
+  type t6 = s16;
+  type t7 = s32;
+  type t8 = s64;
+  type t9a = f32;
+  type t9b = f32;
+  type t10a = f64;
+  type t10b = f64;
+  type t11 = char;
+  type t12 = list<char>;
+  type t13 = string;
+  type t14 = option<u32>;
+  type t15 = result<u32, u32>;
+  type t16 = result<_, u32>;
+  type t1 = result<u32>;
+ 
+  type t42 = stream<u32>;
+ 
+  type bar = u32; import uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu222222222222222222222222222222222222222uuuuuuuuuuuuuuuuuuuu1: i1;
+  export i3uuuuu2222222222222222222222222uuuuuuuuuuuuuuuuuuuu1: i1;
+  export i3uuuuuuuu22222222222222222222uuuuuuuuuuuuuuuuuuuu1: i1;
+  export i3uuuuuuuuuuu222272222222222222uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i2;
+  export i3;
+}

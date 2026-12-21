@@ -31,6 +31,8 @@ add_subdirectory(faults)
 add_subdirectory(build-identity)
 # The documents' generated tables (docs/cache.md, docs/cli.md) are the ones the code reads.
 add_subdirectory(cache-doc)
+# WASI 0.3: the vendored WIT's and the wasi-testsuite's pins.
+add_subdirectory(wasi)
 
 # The spec runner's self-test: a script with wrong assertions the runner must report and fail on.
 # Two are wrong in their values (1 + 2 is not 4, and dividing by zero is no overflow). The rest pin
@@ -1217,6 +1219,16 @@ if(NOT ISOLINE_SANITIZE STREQUAL "thread")
     isoline_apply_target_policy(isoline_text_memory_test TEST)
     add_test(NAME isoline_text_memory_test COMMAND isoline_text_memory_test)
     set_tests_properties(isoline_text_memory_test PROPERTIES LABELS unit TIMEOUT ${isolineMemoryTestTimeout})
+
+    # What reading WIT and serving a WASI guest may hold (P14a Task 20), measured the same way: a binary of its own,
+    # since only it links the WIT reader and the WASI host, which the other memory tests must not.
+    add_executable(isoline_wasi_memory_test
+                   memory/AllocationCounter.cpp memory/WasiMemory_test.cpp memory/WitMemory_test.cpp)
+    target_link_libraries(isoline_wasi_memory_test PRIVATE isoline::wasi isoline::wit isoline_file_testing
+                          isoline::component_text isoline::text core::testing_dialogs Catch2::Catch2WithMain)
+    isoline_apply_target_policy(isoline_wasi_memory_test TEST)
+    isoline_add_capped_test(NAME isoline_wasi_memory_test TARGET isoline_wasi_memory_test LABELS unit
+                            TIMEOUT ${isolineMemoryTestTimeout})
 endif()
 
 # The isoline tool, end to end. Compiling tests/cli/hello.wat gives exactly tests/cli/hello.wasm, which
@@ -1290,8 +1302,8 @@ if(isolineHostCompiledUnavailable)
                            COMMAND $<TARGET_FILE:isoline> run "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat" --engine compiled
                                    --no-cache --invoke fib 10)
 endif()
-# A trap exits 3 (ExitCode::Trapped), its message on standard error.
-isoline_cli_expect_run(cli-run-trap EXIT 3 STDOUT "^$" STDERR "fib\\.wat: trap: unreachable\n$"
+# A trap exits 134 (ExitCode::Trapped, on every OS), its message on standard error.
+isoline_cli_expect_run(cli-run-trap EXIT 134 STDOUT "^$" STDERR "fib\\.wat: trap: unreachable\n$"
                        COMMAND $<TARGET_FILE:isoline> run "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat" --no-cache --invoke crash)
 # Results that cannot be written fail the run: /dev/full refuses every write (Linux and FreeBSD have it). The
 # shell redirects standard output, so the host's alone, not a cross build's.
@@ -1359,6 +1371,28 @@ if(isolineHostRunsCompiledCode AND Python3_Interpreter_FOUND)
                          ${isolineCacheCase})
         # TIMEOUT: each case is one CTest; a process is bounded by 60 s inside the script, and eviction runs twenty.
         set_tests_properties(cache.${isolineCacheCase} PROPERTIES LABELS "cli;cache" TIMEOUT 600
+                             SKIP_RETURN_CODE 77)
+    endforeach()
+endif()
+# `run` for wasi:cli/command components (P14a Task 17), end to end in real processes (cli/component_run.py): each
+# case writes its guests as component text and runs the real tool in a home of its own. Not under an emulator: the
+# cases spawn the tool with POSIX paths.
+if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cli/component_run.py")
+    execute_process(COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/cli/component_run.py" --list-cases
+                    OUTPUT_VARIABLE isolineComponentCaseNames RESULT_VARIABLE isolineComponentCasesStatus)
+    if(NOT isolineComponentCasesStatus EQUAL 0)
+        message(FATAL_ERROR "component_run.py --list-cases failed (${isolineComponentCasesStatus})")
+    endif()
+    string(REGEX REPLACE "\n+$" "" isolineComponentCaseNames "${isolineComponentCaseNames}")
+    string(REPLACE "\n" ";" isolineComponentCases "${isolineComponentCaseNames}")
+    foreach(isolineComponentCase IN LISTS isolineComponentCases)
+        add_test(NAME RunComponent.${isolineComponentCase}
+                 COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/cli/component_run.py"
+                         --isoline "$<TARGET_FILE:isoline>"
+                         --scratch "${CMAKE_CURRENT_BINARY_DIR}/cli-component/${isolineComponentCase}"
+                         ${isolineComponentCase})
+        set_tests_properties(RunComponent.${isolineComponentCase} PROPERTIES LABELS "cli;unit" TIMEOUT 600
                              SKIP_RETURN_CODE 77)
     endforeach()
 endif()

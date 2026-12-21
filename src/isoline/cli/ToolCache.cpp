@@ -218,6 +218,27 @@ namespace
         co_return std::expected<void, ToolCacheFailure> {};
     }
 
+    /// openToolKeyDirectory(), on a pointer: a coroutine takes no reference.
+    [[nodiscard]] core::async::Task<std::expected<ToolKeyDirectory, ToolCacheFailure>> keyDirectoryIn(
+        ToolEnvironment* environment)
+    {
+        auto key = co_await openKeyIn(environment);
+        if (!key)
+            co_return std::unexpected { std::move(key.error()) };
+        auto path = key->baseDirectory;
+        for (auto const& name: key->directory)
+            path /= name;
+        auto opened = co_await openExistingDirectory(key->base.get(), key->directory);
+        if (!opened)
+            co_return fail(ToolCacheError::KeyUnavailable,
+                           std::format("{}: {}", displayPath(path), opened.error().toString()));
+        auto const* const handle = opened->owned ? opened->owned.get() : key->base.get();
+        co_return ToolKeyDirectory { .base = std::move(key->base),
+                                     .owned = std::move(opened->owned),
+                                     .handle = handle,
+                                     .path = std::move(path) };
+    }
+
     /// openToolCache(), on a pointer: a coroutine takes no reference.
     [[nodiscard]] core::async::Task<CacheResult> openCacheIn(ToolEnvironment* environment,
                                                              ToolCacheOptions options)
@@ -288,6 +309,12 @@ std::expected<std::optional<ToolCacheOptions>, std::string> toolCacheOptionsFrom
 core::async::Task<std::expected<cache::MacKey, ToolCacheFailure>> openToolKey(ToolEnvironment& environment)
 {
     return keyIn(&environment);
+}
+
+core::async::Task<std::expected<ToolKeyDirectory, ToolCacheFailure>> openToolKeyDirectory(
+    ToolEnvironment& environment)
+{
+    return keyDirectoryIn(&environment);
 }
 
 core::async::Task<std::expected<ToolCache, ToolCacheFailure>> openToolCache(ToolEnvironment& environment,

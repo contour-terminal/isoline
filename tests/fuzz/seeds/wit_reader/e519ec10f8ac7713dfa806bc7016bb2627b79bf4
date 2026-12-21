@@ -1,0 +1,12 @@
+@since(version = 0.3.0)
+interface types {
+    @since(version = 0.3.0)
+    use weeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeasi:clocks/types@0.3.2.{duration};
+
+use weeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeasi:clocks/types@0.3.2.{duration};
+
+    // typically only re    on = 0.3.0)
+    use weeeeeeeeeeeeeeeeeeeee:c/types@0.3.2.{duration};
+
+    //% Error ec
+}

@@ -1,0 +1,15 @@
+package fo:root;
+package foy:name {
+  interface i0 {
+   }
+}
+
+package bar:name {
+  world w1 {
+    import p1: interface {
+      use foo:name/i1.{a};
+
+      fn: func(a: a);
+    }
+  }
+}

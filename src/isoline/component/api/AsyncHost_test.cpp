@@ -1378,3 +1378,116 @@ TEST_CASE("AsyncHost.cancelledWithoutRequestIsAContractViolation", "[.contract]"
     std::puts("contract-test: the check let the cancellation through");
     FAIL("a completion nobody asked to cancel was cancelled without a contract violation");
 }
+
+namespace
+{
+
+/// A component over the host's sync-typed `wait: func(x: u32) -> u32`, which the host implements as a
+/// blocking host function. `sync` (sync-typed, lifted synchronously) and `callback` (async-typed, lifted with
+/// a callback) each lower `wait` synchronously with 7 and return its result.
+constexpr auto BlockingGuest = std::string_view { R"((component
+  (import "wait" (func $wait (param "x" u32) (result u32)))
+  (core func $wait (canon lower (func $wait)))
+  (core func $return (canon task.return (result u32)))
+  (core module $m
+    (import "" "wait" (func $wait (param i32) (result i32)))
+    (import "" "return" (func $return (param i32)))
+    (func (export "sync") (result i32) (call $wait (i32.const 7)))
+    (func (export "callback") (result i32) (call $return (call $wait (i32.const 7))) (i32.const 0))
+    (func (export "callback-cb") (param i32 i32 i32) (result i32) (unreachable)))
+  (core instance $i (instantiate $m (with "" (instance
+    (export "wait" (func $wait))
+    (export "return" (func $return))))))
+  (func (export "sync") (result u32) (canon lift (core func $i "sync")))
+  (func (export "callback") async (result u32)
+    (canon lift (core func $i "callback") async (callback (core func $i "callback-cb")))))
+)" };
+
+/// A store of BlockingGuest whose `wait` keeps its completion for the test to settle.
+struct BlockingRig
+{
+    BlockingRig()
+    {
+        auto const u32 = linker.types().primitive(isoline::component::types::ValueKind::U32);
+        require(linker.defineAsyncFunction(
+            "wait",
+            FunctionTypeSpec { .params = { { "x", u32 } }, .result = u32, .asyncness = Asyncness::Sync },
+            std::make_shared<AsyncBody>([this](HostComponentContext&, Values args, Completion completion) {
+                argument = args.root(0).scalar<uint32_t>();
+                if (onStart)
+                    onStart(std::move(completion));
+                else
+                    kept = std::move(completion);
+                return HostResult {};
+            })));
+        instance = instanceOf(store->instantiate(component, linker));
+    }
+
+    /// Starts the export @p name (REQUIREd to start).
+    [[nodiscard]] PendingCall callAsync(std::string_view name) const
+    {
+        auto const exported = lookup(*instance, name);
+        REQUIRE(exported.has_value());
+        auto builder = instance->argumentsFor(*exported);
+        REQUIRE(builder.has_value());
+        auto built = builder->finish();
+        REQUIRE(built.has_value());
+        auto started = store->callAsync(*exported, *built);
+        REQUIRE(started.has_value());
+        return std::move(*started);
+    }
+
+    ApiHarness harness {};
+    isoline::component::api::Component component { harness.load(
+        componentText(BlockingGuest),
+        ComponentConfig { .features = asyncOptions(isoline::api::ExecutionEngine::Reference).features }) };
+    Linker linker { ComponentConfig {} };
+    std::unique_ptr<ComponentStore> store { std::make_unique<ComponentStore>(harness.store()) };
+    std::optional<ComponentInstance> instance {};
+    Completion kept {};                         ///< The completion of `wait`'s call, once it started.
+    std::function<void(Completion)> onStart {}; ///< Takes the completion instead of `kept`, when set.
+    std::optional<uint32_t> argument {};        ///< What `wait` was passed.
+};
+
+} // namespace
+
+TEST_CASE("AsyncHost.blockingHostFunctionSuspendsACallbackTask")
+{
+    isoline::fiber::testing::requireFiberBackends();
+    auto rig = BlockingRig {};
+    auto pending = rig.callAsync("callback");
+    // The guest waits on its own thread: the store's turn returns, awaiting the host, rather than blocking.
+    CHECK(rig.store->tick() == TickResult::AwaitingHost);
+    REQUIRE(rig.kept != nullptr);
+    CHECK(rig.argument == 7U);
+    CHECK(pending.state() == PendingState::Running);
+    rig.kept->resolve(returning(9));
+    rig.kept.reset();
+    CHECK(rig.store->runUntil(pending) == RunOutcome::Done);
+    REQUIRE(pending.state() == PendingState::Returned);
+    CHECK(u32Of(pending.takeResults()) == 9);
+    CHECK_FALSE(rig.store->isLockedDown());
+}
+
+TEST_CASE("AsyncHost.blockingHostFunctionSuspendsASyncLiftedExport", "[threading]")
+{
+    isoline::fiber::testing::requireFiberBackends();
+    auto rig = BlockingRig {};
+    auto const watchdog = Watchdog { rig.store->interrupter(), Deadline };
+    auto resolver = JoiningThread {};
+    rig.onStart = [&resolver](Completion completion) {
+        resolver = JoiningThread { [completion = std::move(completion)] {
+            std::this_thread::sleep_for(std::chrono::milliseconds { 5 });
+            completion->resolve(returning(11));
+        } };
+    };
+    // A sync-lifted export's call waits on its caller's stack until the host completes the blocking call.
+    auto const exported = lookup(*rig.instance, "sync");
+    REQUIRE(exported.has_value());
+    auto builder = rig.instance->argumentsFor(*exported);
+    REQUIRE(builder.has_value());
+    auto built = builder->finish();
+    REQUIRE(built.has_value());
+    CHECK(u32Of(rig.instance->call(*exported, *built)) == 11);
+    CHECK(rig.argument == 7U);
+}

@@ -1,0 +1,4 @@
+
+
+interface i1 {
+use i1.{t1, t2, t3 

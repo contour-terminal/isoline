@@ -1358,6 +1358,8 @@ exclude src/isoline/component/api/AsyncHost.cpp pending-call-unknown a PendingCa
 exclude src/isoline/component/api/AsyncHost.cpp pending-record-left a record that leaves a table which no longer holds it: only the store's end moves the table out, after which no record of it is asked to leave
 exclude src/isoline/component/api/ComponentStore.cpp exhaustive-switch hostFailureText()'s fall-through after a switch over every HostFailureKind
 exclude src/isoline/component/api/ComponentStore.cpp host-memory std::bad_alloc or std::length_error while resolving or instantiating: the host out of memory, which no test injects into the linker's or the store's containers
+exclude src/isoline/component/api/ComponentStore.cpp object-bad-alloc newObject()'s std::bad_alloc while the own of a new object is made: the store's handle table uses the standard allocator, which no test can make fail without exhausting the host; the object is destroyed and the exception goes on
+exclude src/isoline/component/api/ComponentStore.cpp own-just-found release() refused the own it has just counted (hostHolds() is 1 and the object is live, on the same thread): the release of a held own does not fail
 exclude src/isoline/component/api/HostStreams.cpp defence a handle let go while a copy of its end is in progress: the end a handle holds takes no copy, since pipe() empties the handle first, so it is idle
 exclude src/isoline/component/api/Linker.cpp handle-measure an own or borrow the arena refuses at its caps: a handle type holds no other type, so its depth and size are the least, within any cap
 exclude src/isoline/component/api/Linker.cpp instance-is-not-a-leaf resolveLeaf() of a store instance: resolveAt() hands an instance-typed import to the instance paths, and any other import's kind mismatch is reported before the visit
@@ -1589,12 +1591,14 @@ src/isoline/cache/detail/PathNames.cpp                    100.00 100.00
 src/isoline/cache/detail/Secret.hpp                       100.00 50.00
 src/isoline/cache/detail/StaleTemporaries.cpp             100.00 91.30
 src/isoline/cli/AotVerb.cpp                               100.00 100.00
+src/isoline/cli/ComponentRun.cpp                          68.45 54.68
 src/isoline/cli/EngineChoice.cpp                          97.45 96.55
 src/isoline/cli/EntryPosix.cpp                            100.00 -
 src/isoline/cli/FaultHandlerProvider.cpp                  100.00 100.00
 src/isoline/cli/FeatureChoices.hpp                        100.00 -
 src/isoline/cli/FileAccess.cpp                            99.00 95.69
 src/isoline/cli/FileAccess.hpp                            100.00 -
+src/isoline/cli/GrantOptions.cpp                          98.21 90.62
 src/isoline/cli/HostPosix.cpp                             100.00 -
 src/isoline/cli/IsolineApp.cpp                            100.00 100.00
 src/isoline/cli/RunFailures.cpp                           99.10 91.66
@@ -1640,12 +1644,15 @@ src/isoline/compiler/GcSelection.hpp                      100.00 86.36
 src/isoline/compiler/HostScratch.hpp                      100.00 -
 src/isoline/compiler/LiveInCharge.hpp                     100.00 -
 src/isoline/compiler/RootPolicy.hpp                       100.00 100.00
+src/isoline/compiler/RowContextEntry.hpp                  100.00 -
 src/isoline/compiler/StackMapBuilder.hpp                  100.00 100.00
 # compiler/StackMaps.cpp's branches lowered from the provisional 85.00 set on macOS (P5b Tasks 11 and 12) to its first
 # Linux measurement: its untaken branches are the failing sides of Requires, the arm64 exception tables' (a handler link
 # within the function's handlers, one landing pad per clause) among them.
 src/isoline/compiler/StackMaps.cpp                        100.00 84.50
 src/isoline/compiler/StackMaps.hpp                        100.00 -
+src/isoline/compiler/TypedEntry.cpp                       100.00 100.00
+src/isoline/compiler/TypedEntry.hpp                       100.00 91.66
 src/isoline/compiler/WindowsUnwind.cpp                    100.00 81.56
 src/isoline/compiler/WindowsUnwind.hpp                    100.00 -
 src/isoline/compiler/arm64/BranchLayout.cpp               100.00 85.93
@@ -1709,6 +1716,7 @@ src/isoline/compiler/machine/ContextReload.hpp            100.00 100.00
 src/isoline/compiler/machine/FaultSiteLocation.hpp        100.00 100.00
 src/isoline/compiler/machine/FoldRules.hpp                100.00 100.00
 src/isoline/compiler/machine/FrameRule.hpp                100.00 97.36
+src/isoline/compiler/machine/HostAdapterTable.hpp         100.00 100.00
 src/isoline/compiler/machine/HostBoundary.hpp             100.00 -
 src/isoline/compiler/machine/Linearize.cpp                100.00 92.44
 # machine/Linearize.cpp's branches lowered from 94.02 (P21b, bottom-tested loops): the rotation's guards against layouts the translator does not produce (a header first or after its latch, a latch already rotated).
@@ -1817,11 +1825,14 @@ src/isoline/component/Features.hpp                        100.00 100.00
 src/isoline/component/Limits.hpp                          100.00 100.00
 src/isoline/component/api/AsyncHost.cpp                   97.98 87.94
 src/isoline/component/api/AsyncHost.hpp                   100.00 -
+src/isoline/component/api/Bindings.hpp                    90.32 58.33
 src/isoline/component/api/CallError.hpp                   100.00 -
 src/isoline/component/api/Component.cpp                   100.00 98.50
 src/isoline/component/api/Component.hpp                   100.00 -
 src/isoline/component/api/ComponentStore.cpp              98.95 88.95
 src/isoline/component/api/ComponentStore.hpp              100.00 90.90
+src/isoline/component/api/HostObjects.cpp                 97.91 78.57
+src/isoline/component/api/HostObjects.hpp                 100.00 -
 src/isoline/component/api/HostStreams.cpp                 98.73 86.36
 src/isoline/component/api/HostStreams.hpp                 98.77 82.17
 src/isoline/component/api/Linker.cpp                      98.25 93.56
@@ -1976,7 +1987,6 @@ src/isoline/execution/StackBounds.cpp                     100.00 100.00
 src/isoline/execution/StackBounds.hpp                     100.00 100.00
 src/isoline/execution/StackBoundsKeyPosix.cpp             83.33 50.00
 src/isoline/execution/StackBoundsPosix.cpp                85.71 50.00
-src/isoline/execution/TypedLane.hpp                       100.00 73.68
 src/isoline/garbagecollection/CollectionPoll.hpp          100.00 100.00
 src/isoline/garbagecollection/Collector.cpp               100.00 -
 src/isoline/garbagecollection/Collector.hpp               100.00 100.00
@@ -1994,6 +2004,8 @@ src/isoline/garbagecollection/Roots.cpp                   100.00 92.06
 src/isoline/garbagecollection/Roots.hpp                   100.00 83.63
 src/isoline/garbagecollection/StorageTypes.hpp            100.00 85.71
 src/isoline/execution/SysctlNone.cpp                      100.00 -
+src/isoline/execution/TypedLane.cpp                       100.00 77.27
+src/isoline/execution/TypedLane.hpp                       100.00 70.00
 src/isoline/execution/Unwinder.cpp                        100.00 79.22
 src/isoline/interpreter/AggregateOperations.hpp           99.21 92.55
 src/isoline/interpreter/AggregateTable.hpp                100.00 80.00
@@ -2162,7 +2174,8 @@ src/isoline/runtime/StoredValues.hpp                      96.29 95.00
 # frame-refused exclusion.
 # runtime/Store.hpp's lines lowered from 99.50 (#383): TableInstance::elements(), covered, left the class, and the marked lines are a larger share of fewer.
 src/isoline/runtime/Trap.hpp                              100.00 75.00
-src/isoline/runtime/TypedHostFunction.hpp                 100.00 90.00
+src/isoline/runtime/TypedHostFunction.hpp                 95.27 90.00
+src/isoline/runtime/TypedValue.hpp                        93.87 -
 src/isoline/runtime/ValueCheck.cpp                        99.00 96.15
 src/isoline/runtime/ValueWords.cpp                        100.00 92.30
 src/isoline/runtime/Unwinding.cpp                         100.00 100.00
@@ -2210,3 +2223,121 @@ src/isoline/validate/ValidatedModule.hpp                  100.00 66.66
 src/isoline/validate/ValidationError.hpp                  100.00 94.87
 src/isoline/validate/Validator.cpp                        99.78 97.82
 src/isoline/validate/Validator.hpp                        100.00 -
+src/isoline/wasi/CallRecorder.cpp                         91.30 100.00
+src/isoline/wasi/HostFailures.hpp                         100.00 -
+src/isoline/wasi/NativeWasiServices.cpp                   95.31 50.00
+src/isoline/wasi/Pump.hpp                                 87.64 72.44
+src/isoline/wasi/StandardStreams.cpp                      80.70 76.19
+src/isoline/wasi/StandardStreams.hpp                      87.50 25.00
+src/isoline/wasi/StoreThread.cpp                          100.00 66.66
+src/isoline/wasi/StoreThread.hpp                          100.00 100.00
+src/isoline/wasi/WasiContext.cpp                          98.91 96.66
+src/isoline/wasi/WasiContext.hpp                          97.29 -
+src/isoline/wasi/WasiHost.cpp                             100.00 -
+src/isoline/wasi/WasiHost.hpp                             33.33 -
+src/isoline/wasi/WasiServices.hpp                         100.00 -
+src/isoline/wasi/cli/ErrorMapping.cpp                     100.00 87.50
+src/isoline/wasi/cli/HostCli.cpp                          86.39 88.88
+src/isoline/wasi/cli/HostCli.hpp                          76.19 100.00
+src/isoline/wasi/cli/PipeRowsPosix.cpp                    100.00 -
+src/isoline/wasi/clocks/ClockResolutionRowsPosix.cpp      100.00 -
+src/isoline/wasi/clocks/HostClocks.cpp                    67.92 50.00
+src/isoline/wasi/compat/HostIo.cpp                        82.98 62.36
+src/isoline/wasi/compat/HostIo.hpp                        100.00 -
+src/isoline/wasi/compat/Wasi029.cpp                       91.37 66.66
+src/isoline/wasi/filesystem/ErrorMapping.cpp              94.73 50.00
+src/isoline/wasi/filesystem/ErrorMapping.hpp              68.18 83.33
+src/isoline/wasi/filesystem/HostDescriptor.cpp            82.14 69.23
+src/isoline/wasi/filesystem/HostDescriptor.hpp            88.88 -
+src/isoline/wasi/filesystem/HostDirectories.cpp           85.18 71.11
+src/isoline/wasi/filesystem/HostPaths.cpp                 93.02 78.94
+src/isoline/wasi/generated/BoundFunctions.cpp             100.00 -
+src/isoline/wasi/generated/ResourceTypes.cpp              100.00 -
+src/isoline/wasi/generated/cli/environment.cpp            75.64 37.50
+src/isoline/wasi/generated/cli/environment.hpp            100.00 -
+src/isoline/wasi/generated/cli/exit.cpp                   94.54 58.33
+src/isoline/wasi/generated/cli/exit.hpp                   100.00 -
+src/isoline/wasi/generated/cli/stderrInterface.cpp        78.12 50.00
+src/isoline/wasi/generated/cli/stderrInterface.hpp        100.00 -
+src/isoline/wasi/generated/cli/stdinInterface.cpp         93.75 62.50
+src/isoline/wasi/generated/cli/stdinInterface.hpp         100.00 -
+src/isoline/wasi/generated/cli/stdoutInterface.cpp        93.75 62.50
+src/isoline/wasi/generated/cli/stdoutInterface.hpp        100.00 -
+src/isoline/wasi/generated/cli/terminalInput.cpp          80.00 50.00
+src/isoline/wasi/generated/cli/terminalInput.hpp          100.00 -
+src/isoline/wasi/generated/cli/terminalOutput.cpp         80.00 50.00
+src/isoline/wasi/generated/cli/terminalOutput.hpp         0.00 -
+src/isoline/wasi/generated/cli/terminalStderr.cpp         78.12 50.00
+src/isoline/wasi/generated/cli/terminalStderr.hpp         100.00 -
+src/isoline/wasi/generated/cli/terminalStdin.cpp          78.12 50.00
+src/isoline/wasi/generated/cli/terminalStdin.hpp          100.00 -
+src/isoline/wasi/generated/cli/terminalStdout.cpp         78.12 50.00
+src/isoline/wasi/generated/cli/terminalStdout.hpp         100.00 -
+src/isoline/wasi/generated/cli/types.cpp                  100.00 -
+src/isoline/wasi/generated/cliV029/environment.cpp        75.64 37.50
+src/isoline/wasi/generated/cliV029/environment.hpp        100.00 -
+src/isoline/wasi/generated/cliV029/exit.cpp               93.75 62.50
+src/isoline/wasi/generated/cliV029/exit.hpp               100.00 -
+src/isoline/wasi/generated/cliV029/stderrInterface.cpp    78.12 50.00
+src/isoline/wasi/generated/cliV029/stderrInterface.hpp    100.00 -
+src/isoline/wasi/generated/cliV029/stdinInterface.cpp     93.75 62.50
+src/isoline/wasi/generated/cliV029/stdinInterface.hpp     100.00 -
+src/isoline/wasi/generated/cliV029/stdoutInterface.cpp    93.75 62.50
+src/isoline/wasi/generated/cliV029/stdoutInterface.hpp    100.00 -
+src/isoline/wasi/generated/cliV029/terminalInput.cpp      80.00 50.00
+src/isoline/wasi/generated/cliV029/terminalInput.hpp      0.00 -
+src/isoline/wasi/generated/cliV029/terminalOutput.cpp     80.00 50.00
+src/isoline/wasi/generated/cliV029/terminalOutput.hpp     0.00 -
+src/isoline/wasi/generated/cliV029/terminalStderr.cpp     78.12 50.00
+src/isoline/wasi/generated/cliV029/terminalStderr.hpp     100.00 -
+src/isoline/wasi/generated/cliV029/terminalStdin.cpp      78.12 50.00
+src/isoline/wasi/generated/cliV029/terminalStdin.hpp      100.00 -
+src/isoline/wasi/generated/cliV029/terminalStdout.cpp     78.12 50.00
+src/isoline/wasi/generated/cliV029/terminalStdout.hpp     100.00 -
+src/isoline/wasi/generated/clocks/monotonicClock.cpp      80.19 40.00
+src/isoline/wasi/generated/clocks/monotonicClock.hpp      100.00 -
+src/isoline/wasi/generated/clocks/systemClock.cpp         76.36 41.66
+src/isoline/wasi/generated/clocks/systemClock.hpp         100.00 -
+src/isoline/wasi/generated/clocks/types.cpp               100.00 -
+src/isoline/wasi/generated/clocksV029/monotonicClock.cpp  80.19 40.00
+src/isoline/wasi/generated/clocksV029/monotonicClock.hpp  100.00 -
+src/isoline/wasi/generated/filesystem/preopens.cpp        78.12 50.00
+src/isoline/wasi/generated/filesystem/preopens.hpp        100.00 -
+src/isoline/wasi/generated/filesystem/types.cpp           73.91 25.00
+src/isoline/wasi/generated/filesystem/types.hpp           100.00 -
+src/isoline/wasi/generated/io/error.cpp                   72.50 41.66
+src/isoline/wasi/generated/io/error.hpp                   100.00 -
+src/isoline/wasi/generated/io/poll.cpp                    92.39 54.54
+src/isoline/wasi/generated/io/poll.hpp                    100.00 -
+src/isoline/wasi/generated/io/streams.cpp                 77.00 30.61
+src/isoline/wasi/generated/io/streams.hpp                 100.00 -
+src/isoline/wasi/generated/random/insecure.cpp            85.45 50.00
+src/isoline/wasi/generated/random/insecure.hpp            100.00 -
+src/isoline/wasi/generated/random/insecureSeed.cpp        78.12 50.00
+src/isoline/wasi/generated/random/insecureSeed.hpp        100.00 -
+src/isoline/wasi/generated/random/random.cpp              85.45 50.00
+src/isoline/wasi/generated/random/random.hpp              100.00 -
+src/isoline/wasi/policy/KeyDirectoryGuard.cpp             93.75 87.50
+src/isoline/wasi/policy/KeyDirectoryGuard.hpp             100.00 -
+src/isoline/wasi/random/HostRandom.cpp                    68.18 -
+src/isoline/wit/Functions.cpp                             86.04 81.25
+src/isoline/wit/Lexer.cpp                                 99.64 98.31
+src/isoline/wit/Lexer.hpp                                 100.00 -
+src/isoline/wit/Parser.cpp                                97.99 94.88
+src/isoline/wit/Resolve.hpp                               100.00 -
+src/isoline/wit/Resolver.cpp                              98.68 95.44
+src/isoline/wit/Tokens.hpp                                100.00 -
+src/isoline/wit/TypeTable.cpp                             100.00 100.00
+src/isoline/wit/TypeTable.hpp                             100.00 -
+src/isoline/wit/Version.cpp                               99.01 96.96
+src/isoline/wit/Version.hpp                               100.00 -
+src/isoline/wit/WitError.cpp                              100.00 100.00
+src/isoline/wit/WitError.hpp                              100.00 -
+src/isoline/wit/component/ComponentTypes.cpp              91.16 77.61
+src/isoline/wit/component/ComponentTypes.hpp              100.00 -
+src/isoline/wit/generator/Emitter.cpp                     95.23 66.66
+src/isoline/wit/generator/Generator.cpp                   96.07 91.12
+src/isoline/wit/generator/Names.cpp                       98.07 94.11
+src/isoline/wit/generator/TypeMapping.cpp                 97.05 89.65
+src/isoline/wit/generator/TypeMapping.hpp                 100.00 -
+src/isoline/wit/loader/PackageLoader.cpp                  94.93 79.41

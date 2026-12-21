@@ -1,0 +1,7 @@
+package a:b@1.0.1;
+interface in-an-interface {
+  foo: func();
+  @since(version = 1.0.0)
+  @deprecated(version = 1.0.1)
+ use t1 =  t4 = u32;
+}
