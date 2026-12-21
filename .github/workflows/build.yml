@@ -877,7 +877,9 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'coverage')
     runs-on: ${{ matrix.platform.runner }}
-    timeout-minutes: 180
+    # 240: on P14b's merge (#448, 2026-12-21) a cold build took 128 minutes, and shard 4's tests ran into the
+    # 180-minute cap.
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
