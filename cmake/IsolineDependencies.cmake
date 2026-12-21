@@ -32,9 +32,21 @@ if(NOT TARGET core::base)
     set(CORE_CPP_WITH_TEXT ON)
     set(CORE_CPP_WITH_SYSTEMD OFF)
     set(CORE_CPP_FETCH_DEPS ${ISOLINE_FETCH_DEPS})
+    # libunicode (0.10.0, for core::text) is a first-party Contour library that few distributions package
+    # (Fedora does not): as Catch2 below, a default build fetches it through core-cpp's own CPM row when
+    # find_package() does not find it, whatever ISOLINE_FETCH_DEPS says. The pin stays core-cpp's. Only
+    # libunicode turns fetching on: core-cpp's other rows Isoline needs (Threads, OpenSSL) are never fetched.
+    if(NOT CORE_CPP_FETCH_DEPS AND NOT TARGET unicode::unicode)
+        find_package(libunicode 0.10.0 QUIET)
+        if(NOT libunicode_FOUND)
+            message(STATUS "[isoline] libunicode: find_package(libunicode 0.10.0) did not find it; "
+                           "fetching it through core-cpp's row")
+            set(CORE_CPP_FETCH_DEPS ON)
+        endif()
+    endif()
     # core-cpp includes its CPM.cmake bootstrap when it fetches a dependency; seeding the bootstrap
     # here is what gives that download its retries.
-    if(ISOLINE_FETCH_DEPS)
+    if(CORE_CPP_FETCH_DEPS)
         isoline_seed_cpm_bootstrap("${PROJECT_SOURCE_DIR}/vendor/core-cpp/cmake/CPM.cmake")
     endif()
     # EXCLUDE_FROM_ALL builds only the core-cpp targets Isoline links; SYSTEM keeps its headers out
