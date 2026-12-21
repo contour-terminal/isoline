@@ -50,7 +50,8 @@ your thread has:
 --8<-- "examples/website/first_call.cpp:instantiate"
 ```
 
-**Call its function.** Arguments go in as values, and results come back the same way:
+**Call its function.** Ask for it by name and by its C++ signature. The signature is checked once, here, and
+from then on `add` is called like any C++ function, with plain numbers in and out:
 
 ```cpp
 --8<-- "examples/website/first_call.cpp:call"
@@ -83,7 +84,8 @@ one asks for a function called `print`, and tells it where in the guest's memory
 --8<-- "examples/website/host_function.cpp:guest"
 ```
 
-On your side, that's an ordinary C++ function:
+On your side, that's an ordinary C++ function whose parameters are the guest's two numbers. Its first
+parameter, the `HostContext`, lets it reach the memory of the guest that called it:
 
 ```cpp
 --8<-- "examples/website/host_function.cpp:function"
@@ -92,7 +94,8 @@ On your side, that's an ordinary C++ function:
 Look at the check in the middle. The guest chose those two numbers, so make sure they stay inside its
 memory before you use them.
 
-Then hand the function over when you start the guest:
+Then hand the function over when you start the guest. `makeTypedHostFunction` takes its signature, and the
+guest's import must have the same one, or the guest doesn't start:
 
 ```cpp
 --8<-- "examples/website/host_function.cpp:define"
@@ -101,6 +104,38 @@ Then hand the function over when you start the guest:
 ```text
 --8<-- "examples/website/host_function.expected.txt"
 ```
+
+A function that needs nothing from the guest can leave out the `HostContext` and take just the numbers. That
+makes the call cheaper still.
+
+### When the signature is only known at run time
+
+Typed functions need their signature when you compile. Sometimes you only learn it from the guest, for
+example when one function serves whatever a plugin imports. Then use the generic API: a host function
+receives its arguments as a list of values, and you give it the type the guest asks for. This guest imports
+two functions from `log`, with different parameters:
+
+```cpp
+--8<-- "examples/website/dynamic_call.cpp:guest"
+```
+
+One host function serves both of them:
+
+```cpp
+--8<-- "examples/website/dynamic_call.cpp:define"
+```
+
+Calling into the guest works the same way, with the arguments as a list of values:
+
+```cpp
+--8<-- "examples/website/dynamic_call.cpp:call"
+```
+
+```text
+--8<-- "examples/website/dynamic_call.expected.txt"
+```
+
+A host function that takes or returns references, such as `externref`, uses this API too.
 
 ## Handle a guest that fails
 

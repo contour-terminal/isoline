@@ -3,13 +3,12 @@
 // The website's example of choosing the engine: native code where this computer can run it, else the
 // interpreter. The guest's answer is the same either way.
 
-#include <array>
 #include <cstdint>
 #include <format>
 #include <iostream>
-#include <variant>
 
 #include "Guest.hpp"
+#include <isoline/api/TypedCall.hpp>
 
 namespace api = isoline::api;
 
@@ -51,11 +50,12 @@ int main()
             (local.get $sum))))");
     auto const store = website::makeStore(engine, memory);
     auto const instance = website::start(*store, module);
-    auto const triangle = instance.function("triangle");
-    auto const arguments = std::array<api::Value, 1> { api::I32 { 1000 } };
-    auto results = std::array<api::Value, 1> {};
-    if (!triangle || !instance.call(*triangle, arguments, results))
+    auto const triangle = instance.typed<int32_t(int32_t)>("triangle");
+    if (!triangle)
+        website::fail("the guest has no function triangle(i32) -> i32");
+    auto const sum = triangle->call(*store, 1000);
+    if (!sum)
         website::fail("triangle() failed");
-    std::cout << std::format("1 + 2 + ... + 1000 = {}\n", std::get<api::I32>(results[0]).bits);
+    std::cout << std::format("1 + 2 + ... + 1000 = {}\n", *sum);
     return EXIT_SUCCESS;
 }

@@ -7,6 +7,7 @@
 #include <thread>
 
 #include "Guest.hpp"
+#include <isoline/api/TypedCall.hpp>
 
 namespace api = isoline::api;
 
@@ -20,13 +21,15 @@ constexpr auto Guest = R"(
 )";
 
 /// Calls the guest's endless spin() and says how it ended.
-void spin(api::Instance const& instance)
+/// @param store The store the guest lives in.
+/// @param instance The guest.
+void spin(api::Store& store, api::Instance const& instance)
 {
-    auto const function = instance.function("spin");
+    auto const function = instance.typed<void()>("spin");
     if (!function)
-        website::fail("the guest has no function called spin");
+        website::fail("the guest has no function spin()");
     // --8<-- [start:ended]
-    auto const called = instance.call(*function, {}, {});
+    auto const called = function->call(store);
     if (!called && called.error().failure() == api::CallFailure::Interrupted)
         std::cout << "stopped by another thread\n";
     else if (!called)
@@ -49,7 +52,7 @@ int main()
         limits.maxMemoryBytes = 16'777'216; // 16 MiB for all its memory.
         auto const store = website::makeStore(engine, memory, limits);
         // --8<-- [end:limits]
-        spin(website::start(*store, module));
+        spin(*store, website::start(*store, module));
     }
     {
         auto const store = website::makeStore(engine, memory);
@@ -59,7 +62,7 @@ int main()
             std::this_thread::sleep_for(std::chrono::milliseconds { 50 });
             interrupter->interrupt();
         } };
-        spin(instance); // Would run forever.
+        spin(*store, instance); // Would run forever.
         watchdog.join();
         // --8<-- [end:interrupt]
     }

@@ -5,10 +5,10 @@
 #include <cstdint>
 #include <expected>
 #include <iostream>
-#include <span>
-#include <variant>
+#include <optional>
 
 #include "Guest.hpp"
+#include <isoline/api/TypedCall.hpp>
 
 namespace api = isoline::api;
 
@@ -28,14 +28,10 @@ constexpr auto Guest = R"(
 
 // --8<-- [start:function]
 /// Prints `length` bytes of the guest's memory, starting at `at`.
-std::expected<void, api::Abrupt> print(api::HostContext& context,
-                                       std::span<api::Value const> arguments,
-                                       std::span<api::Value> /*results*/) noexcept
+std::expected<void, api::Abrupt> print(api::HostContext& context, uint32_t at, uint32_t length) noexcept
 {
-    auto const at = uint64_t { std::get<api::I32>(arguments[0]).bits };
-    auto const length = uint64_t { std::get<api::I32>(arguments[1]).bits };
     auto const memory = context.callerMemory(0);
-    if (!memory || at + length > memory->size()) // Never trust a guest's numbers.
+    if (!memory || uint64_t { at } + length > memory->size()) // Never trust a guest's numbers.
         return std::unexpected { api::Abrupt { api::HostFailure {
             .kind = api::HostFailureKind::Embedder, .code = 1, .mismatch = std::nullopt } } };
     for (auto const byte: memory->subspan(at, length))
@@ -60,12 +56,12 @@ int main()
     imports.define("host",
                    "print",
                    api::FuncType { .params = { i32, i32 }, .results = {} },
-                   api::makeHostFunction(&print));
+                   api::makeTypedHostFunction<void(uint32_t, uint32_t)>(&print));
     auto const instance = website::start(*store, module, imports);
     // --8<-- [end:define]
 
-    auto const greet = instance.function("greet");
-    if (!greet || !instance.call(*greet, {}, {}))
+    auto const greet = instance.typed<void()>("greet");
+    if (!greet || !greet->call(*store))
         website::fail("greet() failed");
     return EXIT_SUCCESS;
 }

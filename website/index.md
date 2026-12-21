@@ -32,7 +32,7 @@ That's the greatest common divisor of 48 and 36, worked out by a small WebAssemb
 
 ## In your application
 
-Load a guest, call its function, and read the result:
+Load a guest, and call its function as if it were a C++ function:
 
 ```cpp
 --8<-- "examples/website/taste.cpp:glance"
