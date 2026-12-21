@@ -1,19 +1,19 @@
 # core-cpp vendored copy -- verify it with:
 #   cmake -DMODE=check -DDEST=<this directory> -P <this directory>/cmake/CoreCppVendor.cmake
-# repository /Users/christianparpart/projects/core-cpp-revendor-int
-# ref a0aee35ca73f7d5a15475c4f5fcc4b40b7a53f9f
-# commit a0aee35ca73f7d5a15475c4f5fcc4b40b7a53f9f
+# repository https://github.com/contour-terminal/core-cpp
+# ref v0.26.0
+# commit 2667132e09efd5e85f8acba3ccec7f3d33856426
 # modules base;log;cli;codec;platform;async;net;fs;http;text;testing
 # files 818
 d4f644033cc91b1a12f83b37021ba829c9d9514ee3865a51b1631c0710476f27  .clang-format
 6b8a5bb84a1852971462993aab6050705bb3398c2d3129f3abd7030f5fece381  .clang-tidy
-a6879196474833ddd76027a28baf8f2d2fa8230af7a0911bdf5c205e1f1f97e0  CHANGELOG.md
-264b81cf34fd871d1b60dfd7bc29db1bd58c81ec033dffee4a19965a1d2c4697  CMakeLists.txt
+7c163497ae2d54a15c71446344a6f0cf3eb3fc938c02c11201e36dd29f37ea29  CHANGELOG.md
+dbb0b3f95a0cbb1325afa0772b38b3acf12073942a173891e1c13f49db5f8891  CMakeLists.txt
 c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4  LICENSE
 6787547b268a03c5e1c7d2fae2656afc0853322957054643f02ff92b318ce9c9  NOTICE
-0cb1123729cc4319a0b1f8d79b00a295eb9edf512f0ff723d6278671fcfd5c8c  README.md
+5729b4e6e828ccc5c070a72fc6d966403c0a26632108a7ee21c2618e743f1748  README.md
 d6edb3f2ca5cb0ca677d237cb5692526cc2bae5294bee906d4c94be45b957547  cmake/CPM.cmake
-582cc6cd152b874d510c6557430420cf0eebd0428b2a4fcd626f9721a929c24b  cmake/CoreCppDependencies.cmake
+847adef48e7a7a7c6c2af446511432757820841b6b0ee6fff0f53191e30375b1  cmake/CoreCppDependencies.cmake
 e4038c5a2c746aaca4206b7a9d2597ed2b681315a8e1fb267d16c724f0c7a071  cmake/CoreCppExport.hpp.in
 f0ab3d918db5b0c093a35968f510a3e566d0acdcebaff0206718be0111efe78d  cmake/CoreCppHeaderSelfCheck.cmake
 88e671f1c061d6b88647e91128b5875fe2528fc0be2788bed7b6672053438fbc  cmake/CoreCppInstall.cmake
@@ -579,7 +579,7 @@ c7b7af61ff4eaefb2a1a5beaba667329d90de3bd4be0ff26c1c4580b0c3ccc56  src/core/net/p
 ed0d89f467076290d488cfcc790e9c0cac4207de01e8e75b7a3ebf91d862708d  src/core/net/posix/StreamSocketOptions.cpp
 87836c9492f123efadf0451e885f9f6c7629dfec59fc98038e9cf1144a7dbd8c  src/core/net/posix/SystemTrust.cpp
 1898e494ad797763f1edeef563242aed3eb55aaecb35045fa3032f09ddce085f  src/core/net/posix/TerminationRequests.cpp
-c8e7105e7a00f3984eda145d73d246ea0bd949e2cc95bcec5a7fb2535a27eb56  src/core/net/posix/TerminationRequests_test.cpp
+49beb9fe3927a4b5909cd579451d953d7d8f3630286678ac57aee2cfd68bbd1e  src/core/net/posix/TerminationRequests_test.cpp
 90d2a50382df0c7c6024d94528be5722783b93f86ce9f7dd709d9f3ab5e10a55  src/core/net/posix/UdpSocket.cpp
 bbd632a0bc0ab3834a7663d0a1e415ba591bf0a829655a2e3647bbfdaa202708  src/core/net/posix/UnixListener.cpp
 8c59dba566fae9cce45661cb14452b0f76249bee4c2a4f3c24acf4fded39d525  src/core/net/posix/UnixListener.hpp
@@ -666,7 +666,7 @@ d0bbb5a851b649a3db99754f3079015d4e85cf74ab47dfd1c4a0550ca7ffa235  src/core/net/w
 6e3ddcbb1ae0480b3ae29b58ac98f170ca4697c1f569b0ef68ea78fab9917594  src/core/net/windows/StreamKindTable.cpp
 1a992911e448d6354454b80b9ce476f0d50187c5f5f92dbeeebb99e086a15687  src/core/net/windows/StreamSocketOptions.cpp
 1a8c202f0723e66917373fba471b00a47a3102d536fbac33eed8d1b6f54ea9e3  src/core/net/windows/SystemTrust.cpp
-54b7192200d2fbb54a86cb7a10119754e9fa6790568659f541ef4081b898783e  src/core/net/windows/TerminationRequests.cpp
+e947e61031b4ec19e98f9496125bfade25ba4055a6a02bd9fec320607a48aa7d  src/core/net/windows/TerminationRequests.cpp
 846f2aa2da13e5db418c002592ba07e9d859fa56d7c0d6330400b8bb1410db29  src/core/net/windows/TerminationRequestsChild.cpp
 351f65913ab4b33588c05a61e57c355d5790b928138a7870e1eb8cffa78a29ca  src/core/net/windows/TerminationRequests_test.cpp
 6b80b50c747245984ee75d5f48b32d7e354f883a9539a77f75bcbe744585a2a6  src/core/net/windows/UdpSocket.cpp
