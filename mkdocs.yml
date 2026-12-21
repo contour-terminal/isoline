@@ -10,6 +10,13 @@ repo_url: https://github.com/contour-terminal/isoline
 repo_name: contour-terminal/isoline
 edit_uri: edit/master/website/
 docs_dir: website
+# What lives in website/ beside the pages and is not one: the hook (and its test).
+exclude_docs: |
+  hooks/
+# The version stamp (D1 of the P16 plan): the footer, the home page's marker, and site/version.json. Standard library
+# only, so that the lock (scripts/site-requirements.txt) is all a build needs.
+hooks:
+  - website/hooks/isoline.py
 theme:
   name: material
   # The system's fonts: a visit asks no third party for anything.
@@ -59,9 +66,18 @@ markdown_extensions:
       base_path: ["."]
       check_paths: true
       dedent_subsections: true
+# Everything MkDocs can check is a warning, and --strict (scripts/site-gate.sh, CTest docs-site-strict) makes each a
+# failure: a page left out of the navigation, a link to a page or heading that is gone.
 validation:
+  nav:
+    omitted_files: warn
+    not_found: warn
+    absolute_links: warn
   links:
+    not_found: warn
     anchors: warn
+    absolute_links: info
+    unrecognized_links: warn
 nav:
   - Home: index.md
   - Get started: get-started.md

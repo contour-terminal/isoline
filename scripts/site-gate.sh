@@ -12,11 +12,13 @@
 #   --pages-only             only the pages and the site, no C++: for work on the text
 #
 # 1. The pages hold no code of their own (scripts/check-site-pages.py).
-# 2. "Get started": its build commands run as they stand, in a directory whose `isoline` is this checkout.
-# 3. The example programs and the terminal transcripts: ctest -R example.website, in that same tree.
-# 4. "Add Isoline to your project": its CMakeLists.txt and the first program, as a project of their own that fetches
+# 2. The toolchain: every package of scripts/site-requirements.txt pinned and hashed, installed into a venv.
+# 3. "Get started": its build commands run as they stand, in a directory whose `isoline` is this checkout.
+# 4. The example programs and the terminal transcripts: ctest -R example.website, in that same tree; then the docs
+#    checks, ctest -L docs, with that venv's Python as ISOLINE_DOCS_PYTHON.
+# 5. "Add Isoline to your project": its CMakeLists.txt and the first program, as a project of their own that fetches
 #    this checkout.
-# 5. The site, by MkDocs at the versions scripts/site-requirements.txt pins; a missing region, file or link fails.
+# 6. The site, by MkDocs at the versions scripts/site-requirements.txt pins; a missing region, file or link fails.
 #
 # Exit 0: all of it holds. Needs CMake, Ninja, a C++23 compiler (CC and CXX name another than the default) and Python 3
 # with venv; the network for the first run. To read the site: python3 -m http.server -d <directory>/site
@@ -49,6 +51,17 @@ step() { echo "site-gate: $1"; }
 step "the pages"
 python3 -I "$source/scripts/check-site-pages.py" "$source"
 
+step "the toolchain"
+pinned="$source/scripts/site-requirements.txt"
+python3 -I "$source/scripts/check-requirements-hashed.py" "$pinned"
+venv="$buildDirectory/venv"
+if ! cmp -s "$pinned" "$venv/installed.txt"; then
+    rm -rf "$venv"
+    python3 -m venv "$venv"
+    "$venv/bin/pip" install --quiet --disable-pip-version-check --require-hashes --no-deps -r "$pinned"
+    cp "$pinned" "$venv/installed.txt"
+fi
+
 if [ "$pagesOnly" = no ]; then
     step "the commands of Get started"
     mkdir -p "$buildDirectory/start"
@@ -57,9 +70,12 @@ if [ "$pagesOnly" = no ]; then
 
     step "the example programs and the terminal transcripts"
     tree="$buildDirectory/start/isoline-build"
-    cmake -S "$source" -B "$tree" -DISOLINE_TESTING=ON -DISOLINE_BUILD_EXAMPLES=ON -DISOLINE_FETCH_DEPS=ON
+    cmake -S "$source" -B "$tree" -DISOLINE_TESTING=ON -DISOLINE_BUILD_EXAMPLES=ON -DISOLINE_FETCH_DEPS=ON \
+          -DISOLINE_DOCS_PYTHON="$venv/bin/python"
     cmake --build "$tree" --target website_examples isoline
     ctest --test-dir "$tree" -R '^example\.website\.' --no-tests=error --output-on-failure
+    step "the docs checks"
+    ctest --test-dir "$tree" -L '^docs$' --no-tests=error --output-on-failure
     # The next run starts as a reader does, without the tests.
     cmake -S "$source" -B "$tree" -DISOLINE_TESTING=OFF > "$buildDirectory/reconfigure.log"
 
@@ -75,14 +91,6 @@ if [ "$pagesOnly" = no ]; then
 fi
 
 step "the site"
-pinned="$source/scripts/site-requirements.txt"
-venv="$buildDirectory/venv"
-if ! cmp -s "$pinned" "$venv/installed.txt"; then
-    rm -rf "$venv"
-    python3 -m venv "$venv"
-    "$venv/bin/pip" install --quiet --disable-pip-version-check --require-hashes -r "$pinned"
-    cp "$pinned" "$venv/installed.txt"
-fi
 (cd "$source" && NO_MKDOCS_2_WARNING=1 "$venv/bin/mkdocs" build --strict --quiet --site-dir "$buildDirectory/site")
 
 step "passed; the site is in $buildDirectory/site"

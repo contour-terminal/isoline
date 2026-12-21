@@ -201,7 +201,13 @@ transcripts in `examples/website/`, so what a reader copies is what was tested:
 - every example build compiles the programs, with the project's warnings and clang-tidy, and CTest holds each to
   its `<name>.expected.txt` (`ctest -R example.website`);
 - the transcripts (`cli/*.console`) run against the `isoline` tool, and must print what they show;
-- the lint `site-pages` refuses code typed into a page, and an example region no page shows.
+- the lint `site-pages` refuses code typed into a page, and an example region no page shows;
+- `docs-requirements-hashed` holds `scripts/site-requirements.txt` to pinning every package by version and hash, which
+  is installed with `pip install --require-hashes --no-deps`;
+- the MkDocs hook (`website/hooks/isoline.py`, tested by `docs-hook-selftest`) stamps every page's footer with the
+  project version, puts it on the home page, and writes `site/version.json` (`{"version", "commit"}`);
+- given a Python with the pinned toolchain as `ISOLINE_DOCS_PYTHON`, `docs-snippets-options` proves the two snippet
+  options the pages rely on, and `docs-site-strict` builds the site strict. `ctest -L docs` runs every docs check.
 
 `scripts/site-gate.sh` is the local gate. It does all of that, runs the build commands *Get started* gives, builds the
 `CMakeLists.txt` the embedding guide gives as a project of its own, and builds the site, where a missing region, file
@@ -210,7 +216,7 @@ touches the pages, the examples, or the API and tool they show. `scripts/site-ga
 for work on the text. When the tool's output changes on purpose, `examples/website/check-transcript.py --isoline
 <isoline> --update <transcript>` rewrites a transcript.
 
-From `master` the workflow publishes the site, once the repository variable `ISOLINE_PAGES` is `on` and Settings >
+From `master` the workflow publishes the site, on a push or a dispatch only (never on a schedule), once the repository variable `ISOLINE_PAGES` is `on` and Settings >
 Pages deploys from GitHub Actions. Both are a maintainer's to set.
 
 ## Build once, test in shards

@@ -17,7 +17,8 @@ application to run plugins and other people's code without handing over the keys
 !!! warning "Still on the way to its first release"
 
     Isoline works, and it is tested heavily, but it isn't ready for production yet. There is nothing to
-    download so far: you build it from source, and the API may still change.
+    download so far: you build it from source, and the API may still change. This site describes version
+    <!-- isoline-version -->, as it is on `master` today.
 
 ## On the command line
 

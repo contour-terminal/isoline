@@ -13,13 +13,17 @@ on:
       - "cmake/**"
       - "examples/**"
       - "mkdocs.yml"
+      - "scripts/check-requirements-hashed.py"
       - "scripts/check-site-pages.py"
+      - "scripts/mkdocs-snippets_test.py"
       - "scripts/site-gate.sh"
       - "scripts/site-requirements.txt"
       - "src/isoline/api/**"
       - "src/isoline/cli/**"
       - "src/isoline/runtime/**"
       - "src/isoline/text/**"
+      - "scripts/testdata/mkdocs-snippets/**"
+      - "tests/CMakeLists.txt"
       - "website/**"
   push:
     branches: [master]
@@ -61,7 +65,11 @@ jobs:
   publish:
     name: Publish the website
     needs: site
-    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && vars.ISOLINE_PAGES == 'on'
+    # Only on purpose: a push to master or a dispatch, never a schedule or a pull request, whichever triggers the
+    # workflow gains (website/hooks/isoline_test.py holds it to that).
+    if: >-
+      github.ref == 'refs/heads/master' && vars.ISOLINE_PAGES == 'on' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

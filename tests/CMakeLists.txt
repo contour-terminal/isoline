@@ -740,6 +740,48 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME site-pages
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-site-pages_test.py")
     set_tests_properties(site-pages PROPERTIES LABELS lint)
+    # The website's toolchain is pinned by version and hash, every transitive package included, and its MkDocs hook
+    # stamps the site with this version and is published only on purpose (website/hooks/isoline.py).
+    add_test(NAME docs-requirements-hashed
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-requirements-hashed.py"
+                     "${PROJECT_SOURCE_DIR}/scripts/site-requirements.txt")
+    add_test(NAME docs-requirements-hashed-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-requirements-hashed_test.py")
+    add_test(NAME docs-hook-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/website/hooks/isoline_test.py")
+    set_tests_properties(docs-requirements-hashed docs-requirements-hashed-selftest docs-hook-selftest
+                         PROPERTIES LABELS "docs;lint")
+    # What needs MkDocs itself, at the pinned versions: a Python whose environment has them, such as the venv
+    # scripts/site-gate.sh makes from scripts/site-requirements.txt. Without one these are not registered.
+    set(ISOLINE_DOCS_PYTHON "" CACHE FILEPATH
+        "A Python with the website's pinned toolchain (scripts/site-requirements.txt), for the docs CTests")
+    set(isolineDocsReason "ISOLINE_DOCS_PYTHON is not set")
+    if(ISOLINE_DOCS_PYTHON)
+        execute_process(COMMAND "${ISOLINE_DOCS_PYTHON}" -I -c "import mkdocs, material, pymdownx"
+                        RESULT_VARIABLE isolineDocsImport OUTPUT_QUIET ERROR_QUIET)
+        if(isolineDocsImport EQUAL 0)
+            set(isolineDocsReason "")
+        else()
+            set(isolineDocsReason "ISOLINE_DOCS_PYTHON (${ISOLINE_DOCS_PYTHON}) cannot import mkdocs")
+        endif()
+    endif()
+    if(isolineDocsReason)
+        message(STATUS "[isoline] docs: docs-snippets-options and docs-site-strict not registered: "
+                       "${isolineDocsReason}")
+    else()
+        # The two snippet options the pages rely on hold at the pinned version (scripts/testdata/mkdocs-snippets/).
+        add_test(NAME docs-snippets-options
+                 COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/mkdocs-snippets_test.py"
+                         --python "${ISOLINE_DOCS_PYTHON}")
+        # The site itself, strict: a page out of the navigation, a dead link or anchor, a missing include fails it.
+        add_test(NAME docs-site-strict
+                 COMMAND "${CMAKE_COMMAND}" -E env NO_MKDOCS_2_WARNING=1
+                         "${ISOLINE_DOCS_PYTHON}" -m mkdocs build --strict --quiet
+                         --config-file "${PROJECT_SOURCE_DIR}/mkdocs.yml" --site-dir "${PROJECT_BINARY_DIR}/docs-site"
+                 WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+        set_tests_properties(docs-snippets-options docs-site-strict PROPERTIES LABELS "docs;lint")
+        set_tests_properties(docs-site-strict PROPERTIES FIXTURES_SETUP docs-site)
+    endif()
     # The x86-simd-tiers-sde job's runner (P5b D27): each SDE chip's rule, and when a spec directory joins it.
     add_test(NAME simd-tiers-sde-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/simd-tiers-sde_test.py")

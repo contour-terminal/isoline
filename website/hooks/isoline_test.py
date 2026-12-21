@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Tests the website's MkDocs hook (isoline.py): the version it stamps, and that the site is published only on purpose.
+
+The second half reads .github/workflows/pages.yml: the publish job may run only on a push to master or a dispatch, never
+on a schedule or a pull request, whatever triggers the workflow gains later.
+"""
+
+import importlib.util
+import json
+import pathlib
+import re
+import subprocess
+import tempfile
+import types
+import unittest
+
+HERE = pathlib.Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+SPEC = importlib.util.spec_from_file_location("isolineHook", HERE / "isoline.py")
+hook = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(hook)
+
+## The events on which the publish job may run.
+PUBLISHING_EVENTS = {"push", "workflow_dispatch"}
+
+
+def page(sourceUri):
+    """A stand-in for MkDocs' Page, with the one attribute the hook reads."""
+    return types.SimpleNamespace(file=types.SimpleNamespace(src_uri=sourceUri))
+
+
+def jobCondition(workflow, job):
+    """The `if:` of @p job in the workflow text @p workflow, or None when it has none."""
+    block = re.search(rf"^  {job}:\n((?:    .*\n|\s*\n)*)", workflow, re.MULTILINE)
+    if not block:
+        raise ValueError(f"the workflow has no job {job}")
+    condition = re.search(r"^    if: (.*)\n((?:      .*\n)*)", block.group(1), re.MULTILINE)
+    if not condition:
+        return None
+    # A folded (>-) or literal (|) block scalar continues on the lines indented below the key.
+    if condition.group(1).strip() in (">-", ">", "|", "|-"):
+        return " ".join(line.strip() for line in condition.group(2).splitlines())
+    return condition.group(1)
+
+
+def publishingFindings(workflow):
+    """What is wrong with how the publish job of @p workflow is gated: an empty list when it runs only on purpose."""
+    condition = jobCondition(workflow, "publish")
+    if condition is None:
+        return ["the publish job has no if:"]
+    findings = []
+    if re.search(r"github\.event_name\s*!=", condition):
+        findings.append("the publish job excludes events (!=) rather than naming the ones it runs on")
+    events = set(re.findall(r"github\.event_name\s*==\s*'([\w-]+)'", condition))
+    if not events:
+        findings.append("the publish job names no event it runs on")
+    findings += [f"the publish job runs on {event}" for event in sorted(events - PUBLISHING_EVENTS)]
+    if "refs/heads/master" not in condition:
+        findings.append("the publish job does not require master")
+    return findings
+
+
+class Version(unittest.TestCase):
+    """projectVersion() and commitId()."""
+
+    def test_version_from_project(self):
+        self.assertEqual(hook.projectVersion("project(isoline\n    VERSION 0.1.0\n    LANGUAGES CXX)"), "0.1.0")
+
+    def test_missing_version_raises(self):
+        with self.assertRaises(ValueError):
+            hook.projectVersion("project(isoline LANGUAGES CXX)")
+
+    def test_version_of_this_repository(self):
+        self.assertRegex(hook.readVersion(), r"^\d+\.\d+\.\d+$")
+
+    def test_commit_prefers_github_sha(self):
+        self.assertEqual(hook.commitId({"GITHUB_SHA": "abc123"}, runGit=lambda: "def456"), "abc123")
+
+    def test_commit_from_git(self):
+        self.assertEqual(hook.commitId({}, runGit=lambda: "def456"), "def456")
+
+    def test_commit_unknown_without_git(self):
+        def noGit():
+            raise subprocess.CalledProcessError(128, ["git", "rev-parse", "HEAD"])
+
+        def noExecutable():
+            raise FileNotFoundError("git")
+
+        self.assertEqual(hook.commitId({}, runGit=noGit), "unknown")
+        self.assertEqual(hook.commitId({}, runGit=noExecutable), "unknown")
+
+
+class Events(unittest.TestCase):
+    """The three MkDocs events."""
+
+    def test_footer_carries_version(self):
+        config = hook.on_config({"copyright": None})
+        self.assertIn(hook.readVersion(), config["copyright"])
+        self.assertIn("pre-release", config["copyright"])
+
+    def test_home_marker_replaced(self):
+        text = f"Version {hook.VERSION_MARKER}."
+        self.assertEqual(hook.on_page_markdown(text, page("index.md"), {}, None), f"Version {hook.readVersion()}.")
+
+    def test_marker_elsewhere_kept(self):
+        text = f"Version {hook.VERSION_MARKER}."
+        self.assertEqual(hook.on_page_markdown(text, page("embedding.md"), {}, None), text)
+
+    def test_version_json_written(self):
+        with tempfile.TemporaryDirectory() as site:
+            hook.on_post_build({"site_dir": site})
+            written = json.loads((pathlib.Path(site) / "version.json").read_text(encoding="utf-8"))
+        self.assertEqual(written["version"], hook.readVersion())
+        self.assertTrue(written["commit"])
+
+
+class Publishing(unittest.TestCase):
+    """The publish job of pages.yml runs only on a push to master or a dispatch."""
+
+    GOOD = (
+        "jobs:\n  site:\n    runs-on: x\n  publish:\n    needs: site\n"
+        "    if: github.ref == 'refs/heads/master' && "
+        "(github.event_name == 'push' || github.event_name == 'workflow_dispatch')\n    runs-on: x\n"
+    )
+
+    def test_this_repository(self):
+        self.assertEqual(publishingFindings((ROOT / ".github/workflows/pages.yml").read_text(encoding="utf-8")), [])
+
+    def test_named_events_pass(self):
+        self.assertEqual(publishingFindings(self.GOOD), [])
+
+    def test_schedule_refused(self):
+        workflow = self.GOOD.replace("'workflow_dispatch'", "'schedule'")
+        self.assertIn("the publish job runs on schedule", publishingFindings(workflow))
+
+    def test_excluding_events_refused(self):
+        workflow = self.GOOD.replace(
+            "(github.event_name == 'push' || github.event_name == 'workflow_dispatch')",
+            "github.event_name != 'pull_request'",
+        )
+        self.assertTrue(any("excludes events" in finding for finding in publishingFindings(workflow)))
+
+    def test_ungated_refused(self):
+        self.assertEqual(publishingFindings("jobs:\n  publish:\n    runs-on: x\n"), ["the publish job has no if:"])
+
+
+if __name__ == "__main__":
+    unittest.main()
