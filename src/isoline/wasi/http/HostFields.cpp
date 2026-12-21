@@ -23,19 +23,30 @@ namespace
                && std::ranges::equal(left, right, [&](char a, char b) { return lower(a) == lower(b); });
     }
 
-    /// @p value's bytes as text.
-    [[nodiscard]] std::string textOf(FieldValue const& value)
+    /// Whether @p byte may be in a field value: SP, HTAB, VCHAR or obs-text (RFC 9110 section 5.5).
+    [[nodiscard]] constexpr bool isFieldValueByte(uint8_t byte) noexcept
     {
-        return std::string { value.begin(), value.end() };
+        return byte == ' ' || byte == '\t' || (byte >= 0x21 && byte <= 0x7e) || byte >= 0x80;
     }
 
-    /// Whether core::http takes @p name with @p value as a field line: a token, and a value with no CR, LF,
-    /// NUL or other control character but HTAB, nor leading or trailing whitespace. core::http's fields are
-    /// the one validator, so that what a guest's fields hold is what a message head may carry.
+    /// Whether @p name with @p value is a field line a guest's fields may hold: a token (core::http's check),
+    /// and RFC 9110's field-value bytes, leading and trailing whitespace included (a head carries the value
+    /// without it, wireValueOf()), as wasmtime and the pinned suite's http-fields take them.
     [[nodiscard]] bool isValidLine(std::string_view name, FieldValue const& value)
     {
         auto scratch = core::http::Fields {};
-        return scratch.append(std::string { name }, textOf(value)).has_value();
+        return scratch.append(std::string { name }, std::string {}).has_value()
+               && std::ranges::all_of(value, isFieldValueByte);
+    }
+
+    /// The spelling an entry named @p name takes in @p data: the first entry's of that name, compared without
+    /// regard to case, as a header map keeps one name (and the pinned suite's http-fields holds it); else @p
+    /// name.
+    [[nodiscard]] std::string spellingOf(FieldsData const& data, std::string name)
+    {
+        auto const first = std::ranges::find_if(
+            data.entries, [&name](FieldEntry const& entry) { return equalsIgnoringCase(entry.name, name); });
+        return first == data.entries.end() ? std::move(name) : first->name;
     }
 
     /// Whether @p name is a token (an empty value is valid for every name).
@@ -116,11 +127,21 @@ std::expected<FieldsData, HeaderRefusal> fieldsDataOf(std::vector<std::tuple<Fie
     return data;
 }
 
+std::string wireValueOf(FieldValue const& value)
+{
+    auto const isWhitespace = [](uint8_t byte) {
+        return byte == ' ' || byte == '\t';
+    };
+    auto const first = std::ranges::find_if_not(value, isWhitespace);
+    auto const last = std::ranges::find_if_not(value | std::views::reverse, isWhitespace).base();
+    return first < last ? std::string { first, last } : std::string {};
+}
+
 core::http::Fields toHttpFields(FieldsData const& data)
 {
     auto fields = core::http::Fields {};
     for (auto const& entry: data.entries)
-        std::ignore = fields.append(entry.name, textOf(entry.value));
+        std::ignore = fields.append(entry.name, wireValueOf(entry.value));
     return fields;
 }
 
@@ -192,9 +213,10 @@ typed::HostResult<std::expected<typed::Unit, HeaderError>> HostFields::set(
         auto const bytes = sizeAfter(*_data, bytesNamed(*_data, name), added, longest, _environment.limits);
         if (!bytes)
             return Result { refused(bytes.error()) };
-        std::ignore = eraseNamed(*_data, name);
+        auto const spelling = spellingOf(*_data, std::move(name));
+        std::ignore = eraseNamed(*_data, spelling);
         for (auto& each: value)
-            _data->entries.push_back(FieldEntry { .name = name, .value = std::move(each) });
+            _data->entries.push_back(FieldEntry { .name = spelling, .value = std::move(each) });
         _data->bytes = *bytes;
         return Result { typed::Unit {} };
     });
@@ -236,7 +258,8 @@ typed::HostResult<std::expected<typed::Unit, HeaderError>> HostFields::append(ty
         auto const bytes = sizeAfter(*_data, 0, line, line, _environment.limits);
         if (!bytes)
             return Result { refused(bytes.error()) };
-        _data->entries.push_back(FieldEntry { .name = std::move(name), .value = std::move(value) });
+        _data->entries.push_back(
+            FieldEntry { .name = spellingOf(*_data, std::move(name)), .value = std::move(value) });
         _data->bytes = *bytes;
         return Result { typed::Unit {} };
     });

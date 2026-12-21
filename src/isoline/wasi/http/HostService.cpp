@@ -169,9 +169,9 @@ namespace
     constexpr auto LingerPoll = std::chrono::milliseconds { 1 };
 
     /// Holds @p run for at most @p grace after its response ended, so that the guest's tasks that outlive
-    /// `handle` may finish (driveBody() turns the store while the run lives): it lets go once no thread of the
-    /// store lives (a call's record ends at its task.return, so pendingCallCount() cannot tell), the store
-    /// failed, or the grace ran out, whatever still runs (D9).
+    /// `handle` may finish (driveBody() turns the store while the run lives): it lets go once no thread of
+    /// the store lives (a call's record ends at its task.return, so pendingCallCount() cannot tell), the
+    /// store failed, or the grace ran out, whatever still runs (D9).
     [[nodiscard]] core::async::Task<void> linger(core::net::EventLoop* loop,
                                                  std::shared_ptr<RequestRun> run,
                                                  std::chrono::milliseconds grace)

@@ -4,6 +4,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <cstdint>
+#include <ranges>
 #include <string>
 #include <tuple>
 #include <variant>
@@ -73,7 +75,7 @@ TEST_CASE("Fields.setValidatesBeforeErasing")
     REQUIRE(replaced.has_value());
     CHECK(replaced->size() == 2);
     CHECK(outcomeOf(fields.append(rig.call(), "bad name", bytesOf("v"))) == "invalid-syntax");
-    CHECK(outcomeOf(fields.append(rig.call(), "y", bytesOf(" padded"))) == "invalid-syntax");
+    CHECK(outcomeOf(fields.append(rig.call(), "y", bytesOf("bad\x7f"))) == "invalid-syntax");
     auto const removed = fields.getAndDelete(rig.call(), "x");
     REQUIRE(removed.has_value());
     REQUIRE(removed->has_value());
@@ -174,4 +176,55 @@ TEST_CASE("Fields.fromListAndCoreFields")
     REQUIRE(invalid.has_value());
     REQUIRE_FALSE(invalid->has_value());
     CHECK(labelOf(invalid->error()) == "invalid-syntax");
+}
+
+// A field value is RFC 9110's field-value bytes, as the pinned suite's http-fields holds them: SP, HTAB,
+// VCHAR and obs-text, kept as given (leading and trailing whitespace included); a head carries it without
+// that whitespace.
+TEST_CASE("Fields.valueBytesOfRfc9110")
+{
+    auto rig = HttpRig {};
+    auto own = rig.newFields();
+    auto& fields = rig.fieldsOf(own);
+    for (auto const byte: std::views::iota(0, 256))
+    {
+        auto const isValid = byte == ' ' || byte == '\t' || (byte >= 0x21 && byte <= 0x7e) || byte >= 0x80;
+        INFO(byte);
+        auto const value = FieldValue { static_cast<uint8_t>(byte) };
+        CHECK(outcomeOf(fields.set(rig.call(), "foo", { value })) == (isValid ? "ok" : "invalid-syntax"));
+    }
+    REQUIRE(outcomeOf(fields.set(rig.call(), "foo", { bytesOf(" \t padded \t") })) == "ok");
+    REQUIRE(outcomeOf(fields.append(rig.call(), "bar", bytesOf(""))) == "ok");
+    auto const kept = fields.get(rig.call(), "foo");
+    REQUIRE(kept.has_value());
+    REQUIRE(kept->size() == 1);
+    CHECK(textOf(kept->front()) == " \t padded \t");
+    auto const http = toHttpFields(*fields.data());
+    CHECK(http.get("foo") == std::vector<std::string_view> { "padded" });
+    CHECK(http.get("bar") == std::vector<std::string_view> { "" });
+    auto const head = headFieldsOf(*fields.data());
+    CHECK(head.get("foo") == std::vector<std::string_view> { "padded" });
+}
+
+// An entry appended or set under a name the fields already hold takes that name's first spelling, as the
+// pinned suite's http-fields holds it (wasmtime's header map); a name of its own keeps its own.
+TEST_CASE("Fields.laterEntriesTakeFirstCasing")
+{
+    auto rig = HttpRig {};
+    auto own = rig.newFields();
+    auto& fields = rig.fieldsOf(own);
+    REQUIRE(outcomeOf(fields.append(rig.call(), "foo", bytesOf("val1"))) == "ok");
+    REQUIRE(outcomeOf(fields.append(rig.call(), "FOO", bytesOf("val2"))) == "ok");
+    REQUIRE(outcomeOf(fields.append(rig.call(), "Bar", bytesOf("x"))) == "ok");
+    auto const all = fields.copyAll(rig.call());
+    REQUIRE(all.has_value());
+    REQUIRE(all->size() == 3);
+    CHECK(std::get<0>((*all)[0]) == "foo");
+    CHECK(std::get<0>((*all)[1]) == "foo");
+    CHECK(std::get<0>((*all)[2]) == "Bar");
+    REQUIRE(outcomeOf(fields.set(rig.call(), "BAR", { bytesOf("y") })) == "ok");
+    auto const replaced = fields.copyAll(rig.call());
+    REQUIRE(replaced.has_value());
+    REQUIRE(replaced->size() == 3);
+    CHECK(std::get<0>((*replaced)[2]) == "Bar");
 }

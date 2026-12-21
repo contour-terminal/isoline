@@ -108,6 +108,10 @@ struct FieldsEnvironment
 /// fieldsDataOf()).
 [[nodiscard]] core::http::Fields toHttpFields(FieldsData const& data);
 
+/// @p value as a message head carries it: without its leading and trailing SP and HTAB (RFC 9110
+/// section 5.5).
+[[nodiscard]] std::string wireValueOf(FieldValue const& value);
+
 /// @p fields as fields data (an incoming message's head or trailers, which core::http validated).
 [[nodiscard]] FieldsData fieldsDataOf(core::http::Fields const& fields);
 

@@ -51,7 +51,7 @@ add_test(NAME SuiteGroups.complete
 set_tests_properties(SuiteGroups.complete PROPERTIES LABELS "wasi-suite" TIMEOUT 60 SKIP_RETURN_CODE 77)
 if(NOT CMAKE_CROSSCOMPILING AND TARGET isoline)
     set(isolineWasiSuiteReports "")
-    foreach(isolineWasiSuiteGroup IN ITEMS cli clocks random filesystem)
+    foreach(isolineWasiSuiteGroup IN ITEMS cli clocks random filesystem sockets http)
         set(isolineWasiSuiteReport "${isolineWasiSuiteWork}/report-${isolineWasiSuiteGroup}.json")
         add_test(NAME wasi-suite-${isolineWasiSuiteGroup}
                  COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/run-wasi-testsuite.py"

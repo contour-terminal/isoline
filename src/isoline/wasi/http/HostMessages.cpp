@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <format>
 #include <ranges>
 #include <utility>
 
@@ -20,6 +21,16 @@ namespace
 
     /// The index of `other` in Method and Scheme: their last case.
     constexpr auto OtherMethod = std::variant_size_v<Method> - 1;
+
+    /// Whether @p byte may stand as it is in a path with query (RFC 3986 section 3.3, 3.4): pchar
+    /// (unreserved, sub-delims, `:`, `@`, and `%` of an escape), `/` and `?`.
+    [[nodiscard]] constexpr bool isPathByte(uint8_t byte) noexcept
+    {
+        constexpr auto Others = std::string_view { "-._~!$&'()*+,;=:@%/?" };
+        return (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z')
+               || Others.contains(static_cast<char>(byte));
+    }
+
     constexpr auto OtherScheme = std::variant_size_v<Scheme> - 1;
 
     [[nodiscard]] constexpr bool isAlpha(char character) noexcept
@@ -145,12 +156,61 @@ bool isValidAuthority(std::string_view text)
     return !host.empty() && isEncoded(host, "");
 }
 
+std::string wireTargetOf(std::optional<std::string_view> pathWithQuery)
+{
+    auto const text = pathWithQuery.value_or("");
+    auto target = std::string { text.starts_with('/') ? "" : "/" };
+    for (auto const at: std::views::iota(std::size_t { 0 }, text.size()))
+    {
+        auto const byte = static_cast<uint8_t>(text[at]);
+        auto const isEscape =
+            byte == '%' && at + 2 < text.size() && isHexDigit(text[at + 1]) && isHexDigit(text[at + 2]);
+        if (isPathByte(byte) && (byte != '%' || isEscape))
+            target.push_back(static_cast<char>(byte));
+        else
+            target += std::format("%{:02X}", byte);
+    }
+    return target;
+}
+
 bool isValidPathWithQuery(std::string_view text)
 {
-    auto const target = core::http::RequestTarget::parse(text);
-    return target
-           && (target->form() == core::http::RequestTargetForm::Origin
-               || target->form() == core::http::RequestTargetForm::Asterisk);
+    if (text.empty())
+        return true;
+    if (!text.starts_with('/') && !text.starts_with('?'))
+        return false;
+    return std::ranges::all_of(text, [](char character) {
+        auto const byte = static_cast<uint8_t>(character);
+        return isPathByte(byte) || byte >= 0x80;
+    });
+}
+
+Method normalizedMethod(Method method)
+{
+    auto const* other = std::get_if<OtherMethod>(&method);
+    if (other == nullptr)
+        return method;
+    auto const row = std::ranges::find(MethodRows, std::string_view { other->value }, &MethodRow::token);
+    if (row == MethodRows.end())
+        return method;
+    // MethodRows lists the cases before `other`, in their order.
+    auto const cases = []<std::size_t... Index>(std::index_sequence<Index...>) {
+        return std::array<Method, MethodRows.size()> { Method { std::in_place_index<Index> }... };
+    }(std::make_index_sequence<MethodRows.size()> {});
+    return cases.at(static_cast<std::size_t>(std::ranges::distance(MethodRows.begin(), row)));
+}
+
+Scheme normalizedScheme(Scheme scheme)
+{
+    auto const* other = std::get_if<OtherScheme>(&scheme);
+    if (other == nullptr)
+        return scheme;
+    // The cases before `other` are HTTP and HTTPS, in that order.
+    if (other->value == "http")
+        return Scheme { std::in_place_index<0> };
+    if (other->value == "https")
+        return Scheme { std::in_place_index<1> };
+    return scheme;
 }
 
 bool isValidScheme(Scheme const& scheme)
@@ -274,7 +334,7 @@ typed::HostResult<SetResult> HostRequest::setMethod(typed::HostCall& /*call*/, M
     return guarded([&] {
         auto const accepted = isValidMethod(method);
         if (accepted)
-            _line.method = std::move(method);
+            _line.method = normalizedMethod(std::move(method));
         return typed::HostResult<SetResult> { setResult(accepted) };
     });
 }
@@ -291,7 +351,8 @@ typed::HostResult<SetResult> HostRequest::setPathWithQuery(typed::HostCall& /*ca
     return guarded([&] {
         auto const accepted = !pathWithQuery || isValidPathWithQuery(*pathWithQuery);
         if (accepted)
-            _line.pathWithQuery = std::move(pathWithQuery);
+            _line.pathWithQuery = pathWithQuery && pathWithQuery->empty() ? std::optional<std::string> { "/" }
+                                                                          : std::move(pathWithQuery);
         return typed::HostResult<SetResult> { setResult(accepted) };
     });
 }
@@ -307,7 +368,7 @@ typed::HostResult<SetResult> HostRequest::setScheme(typed::HostCall& /*call*/,
     return guarded([&] {
         auto const accepted = !scheme || isValidScheme(*scheme);
         if (accepted)
-            _line.scheme = std::move(scheme);
+            _line.scheme = scheme ? std::optional { normalizedScheme(std::move(*scheme)) } : std::nullopt;
         return typed::HostResult<SetResult> { setResult(accepted) };
     });
 }

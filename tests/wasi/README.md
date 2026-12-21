@@ -16,7 +16,10 @@ Rust's `wasm32-wasip3` target still reaches its standard library through WASI 0.
 set in every guest: `wasi:io/{error,poll,streams}`, `wasi:clocks/monotonic-clock`, `wasi:cli/{environment,exit,stdin,
 stdout,stderr,terminal-input,terminal-output,terminal-stdin,terminal-stdout,terminal-stderr}`. No guest of the
 local packages' groups (cli, clocks, random, filesystem) imports `wasi:sockets`, `wasi:http` or
-`wasi:clocks/timezone`.
+`wasi:clocks/timezone`. The guests that export `http/handler` are of the `wasi:http/service` world, the http-client
+ones included: the adapter (`isoline_adapter.py`) runs them under `isoline serve`, the rest under `isoline run`, and
+grants the network by proposal (`sockets`: `--inherit-network`; `http`: the runner's loopback servers and
+`localhost`).
 
 | Guest | Exports (0.3.2) | Imports (0.3.2) | 0.2.x imports | 0.2.x exports |
 |---|---|---|---|---|

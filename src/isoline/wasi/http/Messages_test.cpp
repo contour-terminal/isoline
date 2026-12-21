@@ -146,6 +146,57 @@ TEST_CASE("Messages.asciiAuthorityOnly")
     CHECK_FALSE(accepted(request.setPathWithQuery(rig.call(), "/a b")));
     CHECK_FALSE(accepted(request.setPathWithQuery(rig.call(), "http://x/")));
     CHECK(accepted(request.setPathWithQuery(rig.call(), std::nullopt)));
+    // An empty path is `/` (WebAssembly/WASI#780; the pinned suite's http-request and http-client-path).
+    CHECK(accepted(request.setPathWithQuery(rig.call(), "")));
+    CHECK(request.getPathWithQuery(rig.call()).value() == "/");
+}
+
+// A path with query is RFC 3986's: an absolute path or a query alone, of pchar, `/`, `?`, and raw UTF-8, as
+// the pinned suite's http-request holds it (wasmtime's); it is sent percent-encoded where it must be
+// (wireTargetOf()).
+TEST_CASE("Messages.pathWithQueryOfRfc3986")
+{
+    auto rig = HttpRig {};
+    auto own = rig.newRequest();
+    auto& request = requestOf(rig, own);
+    for (auto const* good:
+         { "/", "/a/b/c", "/a/../../bar", "/?foo", "?foo", "//hi", "/%", "/\xc3\xa9", "/a:b@c!$&'()*+,;=" })
+    {
+        INFO(good);
+        CHECK(accepted(request.setPathWithQuery(rig.call(), good)));
+        CHECK(request.getPathWithQuery(rig.call()).value() == good);
+    }
+    for (auto const* bad: { "a/b/c", "../..", "http://example.com", "/ ", "/<", "/>", "/`", "/\x01" })
+    {
+        INFO(bad);
+        CHECK_FALSE(accepted(request.setPathWithQuery(rig.call(), bad)));
+    }
+    CHECK(wireTargetOf(std::nullopt) == "/");
+    CHECK(wireTargetOf("") == "/");
+    CHECK(wireTargetOf("?foo") == "/?foo");
+    CHECK(wireTargetOf("/%") == "/%25");
+    CHECK(wireTargetOf("/a%20b") == "/a%20b");
+    CHECK(wireTargetOf("/\xc3\xa9") == "/%C3%A9");
+}
+
+// `other("http")` and `other("https")` are HTTP and HTTPS (WebAssembly/wasi-http#194), as the pinned suite's
+// http-request holds it; another spelling's case is kept.
+TEST_CASE("Messages.otherHttpSchemeNormalized")
+{
+    auto rig = HttpRig {};
+    auto own = rig.newRequest();
+    auto& request = requestOf(rig, own);
+    constexpr auto Other = std::variant_size_v<Scheme> - 1;
+    auto const other = [](std::string text) {
+        return Scheme { std::in_place_index<Other>,
+                        std::variant_alternative_t<Other, Scheme> { .value = std::move(text) } };
+    };
+    CHECK(accepted(request.setScheme(rig.call(), other("https"))));
+    CHECK(request.getScheme(rig.call()).value() == Scheme { std::in_place_index<1> });
+    CHECK(accepted(request.setScheme(rig.call(), other("http"))));
+    CHECK(request.getScheme(rig.call()).value() == Scheme { std::in_place_index<0> });
+    CHECK(accepted(request.setScheme(rig.call(), other("HTTPS"))));
+    CHECK(request.getScheme(rig.call()).value() == other("HTTPS"));
 }
 
 TEST_CASE("Messages.statusRange")
@@ -156,6 +207,14 @@ TEST_CASE("Messages.statusRange")
     CHECK(response.getStatusCode(rig.call()).value() == 200);
     CHECK_FALSE(accepted(response.setStatusCode(rig.call(), 99)));
     CHECK_FALSE(accepted(response.setStatusCode(rig.call(), 1000)));
+    // RFC 9110 section 15: 1xx to 5xx, as the pinned suite's http-response holds it.
+    for (auto const invalid: { 0, 42, 69, 600, 999, 65535 })
+    {
+        INFO(invalid);
+        CHECK_FALSE(accepted(response.setStatusCode(rig.call(), static_cast<StatusCode>(invalid))));
+    }
+    CHECK(accepted(response.setStatusCode(rig.call(), 599)));
+    CHECK(accepted(response.setStatusCode(rig.call(), 100)));
     CHECK(accepted(response.setStatusCode(rig.call(), 404)));
     CHECK(response.getStatusCode(rig.call()).value() == 404);
     auto headers = response.getHeaders(rig.call());
@@ -260,4 +319,18 @@ TEST_CASE("HttpErrorRows.oneToOne")
                                         .message = {} };
     CHECK(httpErrorOf(errorCodeOf(alert)).tls.value().alert == 40);
     CHECK(headerErrorOf(HeaderRefusal::Forbidden).index() == caseIndexOf<HeaderError>("forbidden"));
+}
+
+// `other` holding a token MethodRows names is that method (WebAssembly/wasi-http#194), as the pinned suite's
+// http-request holds it; any other token, its case included, is kept.
+TEST_CASE("Messages.otherMethodNormalized")
+{
+    auto rig = HttpRig {};
+    auto own = rig.newRequest();
+    auto& request = requestOf(rig, own);
+    CHECK(accepted(request.setMethod(rig.call(), otherMethod("POST"))));
+    CHECK(request.getMethod(rig.call()).value().index() == 2);
+    CHECK(accepted(request.setMethod(rig.call(), otherMethod("get"))));
+    CHECK(methodToken(request.getMethod(rig.call()).value()) == "get");
+    CHECK(request.getMethod(rig.call()).value().index() == std::variant_size_v<Method> - 1);
 }

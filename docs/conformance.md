@@ -177,8 +177,8 @@ were mapped function by function against that tag. wasi:sockets' name lookup mak
 **Scope (P14a).** This build implements `wasi:cli`, `wasi:clocks`, `wasi:random` and `wasi:filesystem` at 0.3.2,
 whole but for `wasi:clocks/timezone` (`@unstable(feature = clocks-timezone)`, excluded: WIT's unstable items are
 dropped unless their feature is enabled), and the fourteen WASI 0.2.9 interfaces of D13's exception (below).
-`wasi:sockets` and `wasi:http` follow with P14b: their imports stay unsatisfied, and a component importing one is
-refused at instantiation, naming it. [wasi.md](wasi.md) has what each interface does, the grants and the permission
+P14b adds `wasi:sockets` and `wasi:http` (the client, and the `wasi:http/service` world through `isoline serve`),
+every network operation denied unless the command line grants it. [wasi.md](wasi.md) has what each interface does, the grants and the permission
 model, and the error mappings.
 
 The WIT is vendored verbatim into `wit/wasi/<release>/<package>/` by `scripts/vendor-wasi-wit.py`, which reads
@@ -191,9 +191,12 @@ wasi-testsuite is fetched into the build tree, never committed, by the target `w
 the runner's Python packages by the hashes of `tests/wasi/requirements.lock`; `wasi-testsuite-lock` (label `lint`)
 checks those pins offline. `tests/wasi/README.md` records what each pinned guest imports.
 
-`tests/wasi/run-wasi-testsuite.py` runs the pinned guests against `isoline run`, one CTest per group (label
-`wasi-suite`): `wasi-suite-cli`, `-clocks`, `-random` and `-filesystem` in this build (sockets and http follow with
-P14b). It stages one suite directory per group from `tests/wasi/SuiteGroups.py` (every guest listed exactly once,
+`tests/wasi/run-wasi-testsuite.py` runs the pinned guests against `isoline run`, and those of the
+`wasi:http/service` world against `isoline serve --listen 127.0.0.1:0`, one CTest per group (label `wasi-suite`):
+`wasi-suite-cli`, `-clocks`, `-random`, `-filesystem`, `-sockets` and `-http`. The adapter grants the network by
+proposal, as the reference adapter does: `sockets` tests get `--inherit-network`, `http` tests may connect to the
+runner's loopback servers (`--allow-connect 127.0.0.1:*`, `[::1]:*`) and look up `localhost`, and receive the
+runner's `HTTP_SERVER_*` through `--env`. It stages one suite directory per group from `tests/wasi/SuiteGroups.py` (every guest listed exactly once,
 `SuiteGroups.complete`), loads each guest once with `isoline run --prepare-only`, and runs the upstream runner from
 the fetched venv with `tests/wasi/isoline_adapter.py`, its per-test timeout 30 s times
 `ISOLINE_WASI_SUITE_TIMEOUT_SCALE` (4 sanitized, 10 cross). Without a fetched suite each test skips with

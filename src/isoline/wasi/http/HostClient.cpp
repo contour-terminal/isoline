@@ -165,7 +165,10 @@ core::async::Task<typed::HostResult<SendAnswer>> HostClient::send(typed::HostCal
     auto method = core::http::Method::parse(methodToken(line.method));
     if (!method)
         co_return SendAnswer { std::unexpect, errorCodeOf(method.error()) };
-    auto target = core::http::RequestTarget::parse(line.pathWithQuery.value_or("/"));
+    // None and an empty path are sent as `/` (WebAssembly/WASI#780).
+    auto const path = line.pathWithQuery.value_or("");
+    auto target =
+        core::http::RequestTarget::parse(path.empty() ? std::string_view { "/" } : std::string_view { path });
     if (!target)
         co_return SendAnswer { std::unexpect, errorCodeOf(target.error()) };
 

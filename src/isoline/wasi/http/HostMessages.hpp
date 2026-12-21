@@ -3,7 +3,7 @@
 // wasi:http's `request`, `response` and `request-options` (P14b D5, Task 11): each a handle over its own
 // state, whose headers and options children share data with it, never the object, so they outlive it (WIT:
 // they stay valid after `consume-body` moved the message). Methods map through MethodRows, the authority is
-// RFC 3986 ASCII (no IDNA, D1), a status is 100 to 999, and `some(0)` timeouts are kept as given (D7 makes
+// RFC 3986 ASCII (no IDNA, D1), a status is 100 to 599, and `some(0)` timeouts are kept as given (D7 makes
 // them 1 ns at send).
 
 #include <array>
@@ -58,16 +58,30 @@ static_assert(MethodRows.size() + 1 == std::variant_size_v<Method>, "a method ca
 /// literal, port at most 65535. A Unicode authority is refused (no IDNA, D1).
 [[nodiscard]] bool isValidAuthority(std::string_view text);
 
-/// Whether @p text is a path with query core::http sends: origin form, or `*`.
+/// Whether @p text is a path with query (RFC 3986): an absolute path or a query alone, of pchar, `/`, `?` and
+/// raw UTF-8 (wasmtime's set); or empty, which is `/` (WebAssembly/WASI#780).
 [[nodiscard]] bool isValidPathWithQuery(std::string_view text);
+
+/// The request target a path with query is sent as: none and empty as `/`, a query alone after `/`, and every
+/// byte RFC 3986 does not allow there (raw UTF-8, a `%` without two hex digits) percent-encoded.
+[[nodiscard]] std::string wireTargetOf(std::optional<std::string_view> pathWithQuery);
+
+/// @p method with `other` holding a token of MethodRows made that case (WebAssembly/wasi-http#194, as
+/// wasmtime and the pinned suite's http-request); any other token, its case included, kept.
+[[nodiscard]] Method normalizedMethod(Method method);
+
+/// @p scheme with `other("http")` and `other("https")` made HTTP and HTTPS (WebAssembly/wasi-http#194, as
+/// wasmtime and the pinned suite's http-request); any other spelling, its case included, kept.
+[[nodiscard]] Scheme normalizedScheme(Scheme scheme);
 
 /// Whether @p scheme is valid: HTTP, HTTPS, or `other` holding an RFC 3986 scheme.
 [[nodiscard]] bool isValidScheme(Scheme const& scheme);
 
-/// Whether a status code is in the range a status line carries (100 to 999). A bool because it asks.
+/// Whether a status code is one RFC 9110 defines a class for (100 to 599), as wasmtime and the pinned suite's
+/// http-response take them. A bool because it asks.
 [[nodiscard]] constexpr bool isValidStatus(StatusCode status) noexcept
 {
-    return status >= 100 && status <= 999;
+    return status >= 100 && status <= 599;
 }
 
 /// The resource types and the limits every message handle needs.

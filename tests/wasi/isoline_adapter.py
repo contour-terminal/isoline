@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The wasi-testsuite runner's adapter for Isoline (P14a D12): it maps a test's arguments, environment and root
-directory to `isoline run` flags. The runner loads it as a module; run as a script it does nothing (the runner's
+"""The wasi-testsuite runner's adapter for Isoline (P14a D12, P14b Task 17): it maps a test's arguments, environment
+and root directory to `isoline run` flags, or, for a guest of the wasi:http/service world, to `isoline serve` on a
+port the system picks (the runner reads the URL from the first line of its standard error). The network is granted
+by proposal, as the reference adapter does: `sockets` inherits the network, `http` may connect to the loopback
+servers the runner starts and look up `localhost`. The runner loads it as a module; run as a script it does nothing (the runner's
 check for a legacy adapter). It never raises: an exception in compute_argv ends the whole run, so whatever it does
 not know it ignores, and staging, not the adapter, decides what runs.
 
@@ -14,6 +17,16 @@ from pathlib import Path
 
 # The runner's per-test timeout before the scale (D12): its own 5 s default is too short for a first compile.
 BASE_TIMEOUT_SECONDS = 30.0
+
+# The world `isoline serve` runs (P14b D9).
+SERVICE_WORLD = "wasi:http/service"
+
+# The network flags each proposal's tests get (P14b D10): the reference adapter's inherit-network for sockets; for
+# http, the loopback servers the runner starts, by address and by `localhost`. Adding a proposal is adding a row.
+NETWORK_FLAGS = {
+    "sockets": ["--inherit-network"],
+    "http": ["--allow-connect", "127.0.0.1:*", "--allow-connect", "[::1]:*", "--allow-lookup", "localhost"],
+}
 
 
 def _program():
@@ -38,8 +51,7 @@ def get_wasi_versions():
 
 
 def get_wasi_worlds():
-    # P14a: commands only; wasi:http/service is P14b's `serve`.
-    return ["wasi:cli/command"]
+    return ["wasi:cli/command", SERVICE_WORLD]
 
 
 def get_timeout_seconds():
@@ -51,21 +63,27 @@ def get_timeout_seconds():
 
 
 def compute_argv(test_path, args_env_root, proposals, wasi_world, wasi_version):
-    """`isoline run [--env K=V]… [--dir <root>::/] [--wasi-call-log <log>] <test.wasm> -- <args…>`."""
-    del proposals, wasi_world, wasi_version  # staging decides what runs (D12)
+    """`isoline run [--env K=V]… [--dir <root>::/] [network] [--wasi-call-log <log>] <test.wasm> -- <args…>`, or
+    `isoline serve --listen 127.0.0.1:0 [--env K=V]… [network] [--wasi-call-log <log>] <test.wasm>` for a service."""
+    del wasi_version  # staging decides what runs (D12)
     try:
         args, env, root = args_env_root
     except (TypeError, ValueError):
         args, env, root = [], {}, None
-    argv = [_program(), "run"]
+    serves = wasi_world == SERVICE_WORLD
+    argv = [_program(), "serve", "--listen", "127.0.0.1:0"] if serves else [_program(), "run"]
     for name, value in dict(env or {}).items():
         argv += ["--env", f"{name}={value}"]
     if root:
         argv += ["--dir", f"{root}::/"]
+    for proposal in proposals or []:
+        argv += NETWORK_FLAGS.get(str(proposal), [])
     log_directory = os.environ.get("ISOLINE_WASI_CALL_LOG_DIR")
     if log_directory:
         argv += ["--wasi-call-log", str(Path(log_directory) / (Path(str(test_path)).stem + ".log"))]
-    argv += [str(test_path), "--", *[str(arg) for arg in (args or [])]]
+    argv += [str(test_path)]
+    if not serves:
+        argv += ["--", *[str(arg) for arg in (args or [])]]
     return argv
 
 
