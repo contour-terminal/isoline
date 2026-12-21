@@ -351,6 +351,17 @@ void turnFor(core::net::EventLoop& loop, std::chrono::milliseconds duration)
         std::ignore = loop.runOnce(5ms);
 }
 
+/// Turns @p loop until @p done holds, or for @p limit at most.
+/// @return Whether @p done held.
+template <typename Done>
+[[nodiscard]] bool turnUntil(core::net::EventLoop& loop, Done const& done, std::chrono::milliseconds limit)
+{
+    auto const until = std::chrono::steady_clock::now() + limit;
+    while (!done() && std::chrono::steady_clock::now() < until)
+        std::ignore = loop.runOnce(1ms);
+    return done();
+}
+
 /// @p count bytes of @p character.
 [[nodiscard]] std::string repeated(std::size_t count, char character)
 {
@@ -660,12 +671,14 @@ TEST_CASE("HttpMemory.manyRequestsInFlight")
         options.maxConnectionsTotal = caps.total;
         auto world =
             ClientWorld { isoline::wasi::http::testing::policyOf({ "127.0.0.0/8:*" }), nullptr, options };
+        using Outcome =
+            std::expected<typed::Own<isoline::wasi::generated::http::types::IResponse>, ErrorCode>;
+        // Before the servers: their destruction turns the loop, which may resume a send that writes its
+        // outcome.
+        auto outcomes = std::vector<std::optional<typed::HostResult<Outcome>>>(caps.total + 1);
         auto servers = std::vector<std::unique_ptr<TestServer>> {};
         for ([[maybe_unused]] auto const index: std::views::iota(std::size_t { 0 }, caps.origins))
             servers.push_back(std::make_unique<TestServer>(world.loop, Reply {}, ServerMode::Silent));
-        using Outcome =
-            std::expected<typed::Own<isoline::wasi::generated::http::types::IResponse>, ErrorCode>;
-        auto outcomes = std::vector<std::optional<typed::HostResult<Outcome>>>(caps.total + 1);
         auto const start = [](HostClient* client,
                               typed::HostCall call,
                               typed::Own<isoline::wasi::generated::http::types::IRequest> own,
@@ -689,7 +702,16 @@ TEST_CASE("HttpMemory.manyRequestsInFlight")
                                              timeouts);
                 world.loop.spawn(start(&world.client(), world.call(), std::move(request), &outcomes[index]));
                 ++started;
-                // Each send dials and writes its head before the next starts: what it holds is in flight.
+                // Each send dials (its server accepts) before the next starts, or is refused: what it holds
+                // is in flight. Bounded below the first-byte timeout, so that a loaded machine only slows it.
+                auto const accepted = [&servers] {
+                    auto total = std::size_t { 0 };
+                    for (auto const& server: servers)
+                        total += server->accepts;
+                    return total;
+                };
+                std::ignore = turnUntil(
+                    world.loop, [&] { return outcomes[index].has_value() || accepted() > index; }, 200ms);
                 turnFor(world.loop, 5ms);
                 if (outcomes[index].has_value())
                     break;
