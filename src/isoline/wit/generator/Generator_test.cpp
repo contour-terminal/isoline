@@ -302,9 +302,10 @@ TEST_CASE("Generator.exportTakesValuesByReference")
 {
     // A finding of Generator.generatedCodeAlwaysCompiles: a string taken by value and moved into a call that
     // only reads it (performance-unnecessary-value-param). An own handle is still taken, and moved on.
-    auto const files = fuzzWorldFiles("package fuzz:e;\ninterface b {\n  resource r;\n"
+    auto const files = fuzzWorldFiles("package fuzz:e;\ninterface a {\n  resource r;\n}\n"
+                                      "interface b {\n  use a.{r};\n"
                                       "  f: func(s: string, l: list<u32>, o: own<r>, n: u32);\n}\n"
-                                      "world w { export b; }\n");
+                                      "world w { import a; export b; }\n");
     auto const& source = contentsOf(files, "e/b.cpp");
     CHECK(source.contains("std::string const& s, std::vector<uint32_t> const& l"));
     CHECK(source.contains("return _f(s, l, std::move(o), n);"));
@@ -371,6 +372,10 @@ constexpr auto RefusedWorldRows = std::to_array<RefusedWorldRow>({
     { .what = "error-context as a result",
       .source = "package fuzz:e;\ninterface b { f: func() -> error-context; }\nworld w { import b; }\n",
       .code = WitErrorCode::UnsupportedFeature },
+    { .what = "a resource of an interface the world only exports",
+      .source = "package fuzz:e;\ninterface b { resource r { constructor(); m: func(); } }\n"
+                "world w { export b; }\n",
+      .code = WitErrorCode::UnsupportedFeature },
 });
 
 } // namespace
@@ -398,6 +403,24 @@ TEST_CASE("Generator.refusesWhatHasNoBinding")
         }
         CHECK(files.error().code == row.code);
     }
+}
+
+TEST_CASE("Generator.exportedResourceRefusedByName")
+{
+    // The refusal names the resource and the interface; one the world imports too is the host's, and bound.
+    auto const packages =
+        std::vector { testing::packageOf("e.wit",
+                                         "package fuzz:e;\ninterface b { resource r; }\nworld w { export b; "
+                                         "}\nworld v { import b; export b; }\n") };
+    auto const graph = resolve(packages, GateConfig {}, WitLimits {});
+    REQUIRE(graph.has_value());
+    auto const options =
+        GeneratorOptions { .cppNamespace = "n", .includePrefix = "p", .headerComment = "// test" };
+    auto const refused = generate(*graph, *graph->findWorld("fuzz:e/w"), options);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code == WitErrorCode::UnsupportedFeature);
+    CHECK(refused.error().subject.starts_with("resource r of fuzz:e/b, which the world only exports"));
+    CHECK(generate(*graph, *graph->findWorld("fuzz:e/v"), options).has_value());
 }
 
 TEST_CASE("Generator.fallibleConstructorAdoptsWhatItMade")

@@ -155,6 +155,19 @@ namespace
                                                  package.name,
                                                  interface.name,
                                                  versionText(package));
+                // A resource an interface the world only exports declares is the guest's: its constructors
+                // and methods are the guest's exports, which the bindings do not call; refused rather than
+                // bound as a host object.
+                if (!seen.contains(Direction::Import))
+                    if (auto const resource = std::ranges::find_if(
+                            interface.types,
+                            [&](TypeId type) { return _resolve.typeAt(type).kind == TypeKind::Resource; });
+                        resource != interface.types.end())
+                        return std::unexpected { unsupported(
+                            std::format("resource {} of {}, which the world only exports: a guest's "
+                                        "resources have no binding",
+                                        _resolve.typeAt(*resource).name,
+                                        witPath)) };
                 if (auto const [found, added] = namespaces.emplace(relative, witPath); !added)
                     return std::unexpected { WitError {
                         .code = WitErrorCode::NameCollision,
