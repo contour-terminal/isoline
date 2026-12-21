@@ -434,6 +434,10 @@ TEST_CASE("Bodies.endlessGuestBodyToSlowServer")
     CHECK_FALSE(result.has_value());
     wire.loop.drain();
     CHECK(written == 1);
+    // The send ends while what it writes its result into still lives: closing the connection fails it.
+    wire.client.close();
+    wire.loop.drain();
+    CHECK(result.has_value());
 }
 
 TEST_CASE("Bodies.consumeTwiceTraps")
