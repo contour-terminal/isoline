@@ -3599,6 +3599,88 @@ TEST_CASE("LinearScan.randomRootedFunctionsCheck")
         }
 }
 
+TEST_CASE("LinearScan.unreachableBlocksRootsTakeNoCell")
+{
+    // A block no edge reaches, whose parameter a call in it lists: linearize() leaves the block out, so the
+    // listing never runs and no edge delivers the parameter to a cell. Its safepoint keeps no root under any
+    // SafepointRoots, as RootPolicy::Live's narrowing already had it, and the root takes no cell; keeping it,
+    // as the abstract stack's and the exnrefs' maps did, gave it a cell nothing wrote, which
+    // verifyRootCells() refused (InternalVerificationFailed). Selection lays out every block it makes, so
+    // only a function built by hand has one.
+    for (auto const kind: { isoline::compiler::SafepointRoots::Fixed,
+                            isoline::compiler::SafepointRoots::MovingEvery,
+                            isoline::compiler::SafepointRoots::MovingLive })
+    {
+        INFO(isoline::compiler::safepointRootsRow(kind).name);
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto parameter = VirtualRegister {};
+        auto const allocation = allocateRooted(
+            [&](Builder& b) {
+                auto& f = b.function();
+                auto const entry = f.createBlock(Hotness::Normal);
+                auto const unreached = f.createBlock(Hotness::Normal);
+                auto const result = b.general();
+                b.constant(entry, result, 0);
+                b.ret(entry, result);
+                parameter = b.general();
+                f.setParameters(unreached, std::to_array({ parameter }));
+                callListing(b, unreached, { parameter });
+                b.ret(unreached, parameter);
+            },
+            memory,
+            kind,
+            FakeTarget {});
+        CHECK(allocation.after.roots(allocation.after.safepoints().front()).empty());
+        CHECK(allocation.after.rootCell(parameter) == isoline::compiler::machine::NoRootCell);
+    }
+}
+
+TEST_CASE("LinearScan.rootDefinedNowhereIsRefused")
+{
+    // A root a laid-out call lists that no instruction defines and no block takes as a parameter: ill-formed,
+    // with no store to write its cell. Where the maps keep the dead roots, the allocation refuses it
+    // (InternalVerificationFailed) as it gathers the roots' cells; RootPolicy::Live's narrowing drops it as
+    // dead, and the allocation goes on without it.
+    for (auto const kind: { isoline::compiler::SafepointRoots::Fixed,
+                            isoline::compiler::SafepointRoots::MovingEvery,
+                            isoline::compiler::SafepointRoots::MovingLive })
+    {
+        INFO(isoline::compiler::safepointRootsRow(kind).name);
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto const build = [](Builder& b) {
+            auto const block = b.function().createBlock(Hotness::Normal);
+            callListing(b, block, { b.general() });
+            auto const result = b.general();
+            b.constant(block, result, 0);
+            b.ret(block, result);
+        };
+        auto function = MachineFunction { memory,
+                                          isoline::compiler::machine::ContextReload::None,
+                                          isoline::compiler::machine::contextSlotOf(
+                                              isoline::compiler::machine::ContextReload::None),
+                                          isoline::compiler::SpeculationBarrier::None,
+                                          isoline::compiler::RowContextEntry::SameInstanceKept,
+                                          kind };
+        auto builder = Builder { function, defaultTarget };
+        build(builder);
+        auto allocationArena = isoline::compiler::testing::AllocationArena { memory };
+        auto const frame = LinearScanAllocator { CompileLimits {} }.allocate(
+            function,
+            defaultTarget,
+            64,
+            CancellationInterruption { CompileCancellation {} },
+            *allocationArena);
+        if (isoline::compiler::safepointRootsRow(kind).deadRoots == isoline::compiler::DeadRoots::Kept)
+        {
+            REQUIRE_FALSE(frame.has_value());
+            CHECK(frame.error().code == CompileErrorCode::InternalVerificationFailed);
+            CHECK(frame.error().pass == "register-allocation");
+        }
+        else
+            CHECK(frame.has_value());
+    }
+}
+
 TEST_CASE("LinearScan.checkerFindsARootInAnotherRootsCell")
 {
     // Two roots of one call, each in its cell; one named the other's cell: the stack map would read the other

@@ -1434,11 +1434,16 @@ namespace
                 if (leaveAcross(child, crossing) == Remains::Nothing)
                     return {};
                 // Live before the safepoint only from its own gap on: what is left holds no live position.
+                // That takes a range across the safepoint that begins at its split point or at the safepoint
+                // itself while the child began before, in a hole of the value: a second definition, as a root
+                // has none (verifyRootCells()).
                 if (firstLive(child) == None)
+                // uncovered-begin(root-defined-once)
                 {
                     spill(child);
                     return {};
                 }
+                // uncovered-end(root-defined-once)
             }
             auto const reg = _children[child].reg;
             auto const registers = _target.allocatable(_facts.classes[reg]);
@@ -1843,12 +1848,12 @@ namespace
                     return polled;
                 for (auto const& range: ranges)
                     cover(root, range.start, range.end);
+                // Defined nowhere laid out: a root of a laid-out safepoint (narrowToLiveRoots()) defined
+                // nowhere at all, or where no path from the entry runs, which no definition that dominates
+                // its listing is.
                 auto const position = definitions.positionOf(reg);
                 if (!position)
-                {
-                    cover(root, 0, layout.end()); // defined nowhere laid out: the whole function
-                    continue;
-                }
+                    return refused();
                 _definedAt[root] = *position;
                 _definedIn[root] = std::to_underlying(layout.block(layout.slotOf(*position)));
                 cover(root, *position, *position + 2); // the store, in the gap after the definition
@@ -1901,9 +1906,7 @@ namespace
             for (auto const& [root, position]: listings)
             {
                 cover(root, position, position + 2);
-                auto const defined = _definedAt[root];
-                if (defined == None)
-                    continue;
+                auto const defined = _definedAt[root]; // every root's, or coverDefinitions() refused
                 auto const block = _in.layout.block(_in.layout.slotOf(position));
                 if (std::to_underlying(block) == _definedIn[root] && defined <= position)
                 {
@@ -2940,7 +2943,9 @@ namespace
     /// Narrows every safepoint's roots of @p function to those live past it where its SafepointRoots counts
     /// the dead ones (DeadRoots::Counted: RootPolicy::Live, P20 Decision D6), each dropped one counted as an
     /// opaque item (MachineFunction::narrowRoots()); leaves them all where it keeps them. A safepoint the
-    /// layout left out, which never runs, keeps none.
+    /// layout left out, which never runs, keeps none under every SafepointRoots: no root takes a cell for a
+    /// listing that never runs, such as a parameter of a block no edge reaches, which no edge delivers to its
+    /// cell (verifyRootCells()). Selection lays out every block it makes, so no compile has one.
     /// @return Nothing; or Cancelled.
     [[nodiscard]] std::expected<void, CompileError> narrowToLiveRoots(MachineFunction& function,
                                                                       Facts const& facts,
@@ -2948,13 +2953,14 @@ namespace
                                                                       CancellationPoll& poll,
                                                                       std::pmr::memory_resource& memory)
     {
-        if (safepointRootsRow(function.safepointRoots()).deadRoots == DeadRoots::Kept)
-            return {};
+        auto const deadRoots = safepointRootsRow(function.safepointRoots()).deadRoots;
         auto kept = std::pmr::vector<VirtualRegister> { &memory };
         for (auto const index: std::views::iota(std::size_t { 0 }, function.safepoints().size()))
         {
             auto const& safepoint = function.safepoints()[index];
             auto const position = live.instructionPositions[safepoint.instruction];
+            if (position != intermediate::Unnumbered && deadRoots == DeadRoots::Kept)
+                continue;
             kept.clear();
             for (auto const root: function.roots(safepoint))
             {
