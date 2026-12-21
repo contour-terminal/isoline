@@ -33,7 +33,7 @@ faster.
 !!! note "What `run` can't do yet"
 
     Programs that need something from the outside, such as files or the clock, don't run from the command
-    line yet. That support (WASI 0.3) is being built. In [your own application](embedding.md#give-the-guest-a-function)
+    line yet. That support (WASI 0.3) is being built. In [your own application](embedding/host-functions.md)
     you can already give a guest any function you like.
 
 ## Convert between text and binary

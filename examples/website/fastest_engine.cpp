@@ -36,7 +36,9 @@ int main()
 {
     // --8<-- [start:use]
     auto const engine = api::Engine { fastestEngine() };
-    if (!engine.prepareThread()) // Once on each thread that runs guests.
+    // Once on each thread that runs guests, kept while it runs them.
+    auto const preparation = engine.prepareThread();
+    if (!preparation)
         website::fail("cannot prepare this thread");
     // --8<-- [end:use]
     auto memory = api::HeapMemoryAllocator {};

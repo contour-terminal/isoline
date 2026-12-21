@@ -1,0 +1,4 @@
+broken(): it trapped: unreachable
+divide(1, 0): it trapped: integer divide by zero
+divide(INT32_MIN, -1): it trapped: integer overflow
+divide(7, 2) = 3

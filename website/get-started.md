@@ -1,8 +1,3 @@
----
-hide:
-  - navigation
----
-
 # Get started
 
 In a few minutes you'll have Isoline built and a first WebAssembly program running.
@@ -59,4 +54,4 @@ You've just run WebAssembly.
 ## Where to go next
 
 - [Command line](command-line.md): convert programs, compile them ahead of time, and read errors.
-- [Use it in your app](embedding.md): run guests from your own C++ code.
+- [Your first embedding](getting-started/first-embed.md): run guests from your own C++ code.

@@ -1,0 +1,2 @@
+cut short: malformed module: unexpected end of section or function
+too large: the module is 37 bytes, above the limit of 8 (LoadLimits::maxModuleBytes)

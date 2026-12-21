@@ -78,8 +78,21 @@ validation:
     anchors: warn
     absolute_links: info
     unrecognized_links: warn
+# The sections of the site (D9 of the P16 plan): a page that arrives with its phase adds its row here, or --strict
+# refuses it. The reference pages are the repository's own, on GitHub, until each moves onto the site.
 nav:
   - Home: index.md
-  - Get started: get-started.md
+  - Get started:
+      - Build and run: get-started.md
+      - Your first embedding: getting-started/first-embed.md
   - Command line: command-line.md
-  - Use it in your app: embedding.md
+  - Embedding (C++):
+      - embedding/index.md
+      - Engines: embedding/engines.md
+      - Host functions: embedding/host-functions.md
+      - Errors: embedding/errors.md
+  - Reference:
+      - The embedding contract: https://github.com/contour-terminal/isoline/blob/master/docs/embedding.md
+      - The C API: https://github.com/contour-terminal/isoline/blob/master/docs/c-api.md
+      - Conformance: https://github.com/contour-terminal/isoline/blob/master/docs/conformance.md
+      - Cross-compiling: https://github.com/contour-terminal/isoline/blob/master/docs/cross-compiling.md

@@ -12,7 +12,7 @@ application to run plugins and other people's code without handing over the keys
 { .lead }
 
 [Get started](get-started.md){ .md-button .md-button--primary }
-[Use it in your app](embedding.md){ .md-button }
+[Use it in your app](getting-started/first-embed.md){ .md-button }
 
 !!! warning "Still on the way to its first release"
 
@@ -43,7 +43,7 @@ Load a guest, and call its function as if it were a C++ function:
 --8<-- "examples/website/taste.expected.txt"
 ```
 
-Here `value()` throws if a step fails. [The guide](embedding.md) starts from scratch, and shows how to handle
+Here `value()` throws if a step fails. [The guide](getting-started/first-embed.md) starts from scratch, and shows how to handle
 each failure where it happens.
 
 ## Why you might like it
