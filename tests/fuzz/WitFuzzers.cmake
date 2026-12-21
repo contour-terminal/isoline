@@ -13,7 +13,9 @@ isoline_apply_target_policy(isoline_wit_fuzz TEST)
 # under the project's warnings as errors. Not under libFuzzer, whose builds compile only the targets. A cross build
 # runs the writer through its emulator.
 if(NOT ISOLINE_FUZZING)
-    set(isolineWitBindingBatchFiles 200)
+    # 180: the corpus holds 181 files that generate since the generator refuses the resources of interfaces a world
+    # only exports (a guest's resources have no binding); a file added to the corpus may raise it again.
+    set(isolineWitBindingBatchFiles 180)
     set(isolineWitBatchCorpora "${PROJECT_SOURCE_DIR}/wit" "${PROJECT_SOURCE_DIR}/tests/wit/corpus/ui"
                                "${CMAKE_CURRENT_SOURCE_DIR}/seeds/wit_reader"
                                "${CMAKE_CURRENT_SOURCE_DIR}/regressions/wit_reader"
