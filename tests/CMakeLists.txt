@@ -590,6 +590,12 @@ add_test(NAME check-install-paths
          COMMAND "${CMAKE_COMMAND}" "-DWORK_DIRECTORY=${CMAKE_CURRENT_BINARY_DIR}/check-install-paths"
                  -P "${PROJECT_SOURCE_DIR}/tests/cmake/check-install-paths_test.cmake")
 set_tests_properties(check-install-paths PROPERTIES LABELS lint TIMEOUT 60)
+# How a documentation example is run and held to its golden output (examples/cmake/RunDocExample.cmake): a changed
+# line, stderr or exit status fails it, and so does a file read that the example does not declare as data.
+add_test(NAME docs-example-harness
+         COMMAND "${CMAKE_COMMAND}" "-DWORK_DIRECTORY=${CMAKE_CURRENT_BINARY_DIR}/docs-example-harness"
+                 -P "${PROJECT_SOURCE_DIR}/tests/cmake/DocExampleHarness_test.cmake")
+set_tests_properties(docs-example-harness PROPERTIES LABELS "docs;lint" TIMEOUT 60)
 # A compiler the table refuses because CMake cannot scan its modules (Apple Clang, clang-cl) gets the
 # tripwire that probes CMake itself, module-scanning-tripwire (cmake/IsolineModules.cmake).
 isoline_add_module_tripwires()

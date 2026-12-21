@@ -14,7 +14,7 @@
 # 1. The pages hold no code of their own (scripts/check-site-pages.py).
 # 2. The toolchain: every package of scripts/site-requirements.txt pinned and hashed, installed into a venv.
 # 3. "Get started": its build commands run as they stand, in a directory whose `isoline` is this checkout.
-# 4. The example programs and the terminal transcripts: ctest -R example.website, in that same tree; then the docs
+# 4. The example programs and the terminal transcripts: ctest -L docs-examples, in that same tree; then the docs
 #    checks, ctest -L docs, with that venv's Python as ISOLINE_DOCS_PYTHON.
 # 5. "Add Isoline to your project": its CMakeLists.txt and the first program, as a project of their own that fetches
 #    this checkout.
@@ -72,8 +72,8 @@ if [ "$pagesOnly" = no ]; then
     tree="$buildDirectory/start/isoline-build"
     cmake -S "$source" -B "$tree" -DISOLINE_TESTING=ON -DISOLINE_BUILD_EXAMPLES=ON -DISOLINE_FETCH_DEPS=ON \
           -DISOLINE_DOCS_PYTHON="$venv/bin/python"
-    cmake --build "$tree" --target website_examples isoline
-    ctest --test-dir "$tree" -R '^example\.website\.' --no-tests=error --output-on-failure
+    cmake --build "$tree" --target docs_examples isoline
+    ctest --test-dir "$tree" -L '^docs-examples$' --no-tests=error --output-on-failure
     step "the docs checks"
     ctest --test-dir "$tree" -L '^docs$' --no-tests=error --output-on-failure
     # The next run starts as a reader does, without the tests.

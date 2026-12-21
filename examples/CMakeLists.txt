@@ -34,5 +34,10 @@ function(isoline_example_policy target)
     endif()
 endfunction()
 
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/IsolineDocExamples.cmake")
+
 add_subdirectory(hello)
 add_subdirectory(website)
+
+# Every file a page of the website may show, and the CTest that holds it (scripts/check-site-pages.py reads it).
+isoline_write_doc_examples_manifest("${PROJECT_BINARY_DIR}/docs-examples-manifest.txt" "${PROJECT_SOURCE_DIR}")

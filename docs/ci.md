@@ -199,7 +199,9 @@ Three things keep a documentation change on the build:
 transcripts in `examples/website/`, so what a reader copies is what was tested:
 
 - every example build compiles the programs, with the project's warnings and clang-tidy, and CTest holds each to
-  its `<name>.expected.txt` (`ctest -R example.website`);
+  its `<name>.expected.txt`, run in an empty directory with only the data it declares
+  (`isoline_add_doc_example()`, `examples/cmake/IsolineDocExamples.cmake`; `ctest -L docs-examples`). The build tree's
+  `docs-examples-manifest.txt` lists every file a page may show, with the CTest that checks it;
 - the transcripts (`cli/*.console`) run against the `isoline` tool, and must print what they show;
 - the lint `site-pages` refuses code typed into a page, and an example region no page shows;
 - `docs-requirements-hashed` holds `scripts/site-requirements.txt` to pinning every package by version and hash, which
