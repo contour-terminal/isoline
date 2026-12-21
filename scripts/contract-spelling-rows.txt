@@ -635,3 +635,5 @@ validate/Validator.cpp | BodyValidator::validate | 2 | allocates (std::bad_alloc
 validate/Validator.cpp | validateWatched | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 validate/Validator.cpp | validateModule | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 validate/Validator.cpp | ModuleValidator::checkTypeSection | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+
+wit/generator/Generator.cpp | Generator::declarationOrder | 1 | allocates (std::bad_alloc reaches the P17 boundary)
