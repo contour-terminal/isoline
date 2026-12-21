@@ -256,7 +256,7 @@ void CompletionQueue::detach() noexcept
 
 void CompletionQueue::close() noexcept
 {
-    auto const charged = [&]() -> std::optional<uint64_t> {
+    auto const charged = [&]() noexcept -> std::optional<uint64_t> {
         auto const lock = std::lock_guard { _mutex };
         if (_state == QueueState::Closed)
             return std::nullopt;
