@@ -59,6 +59,11 @@ references, functions, traps, globals, tables and memories; module serialization
   value, v128 included, `isoline_table_grow()`, `_size()`, `isoline_memory_grow()` and `_size_pages()`, at 64 bits
   and with the reason of every refusal (`isoline_error_refusal()` for a growth). `wasm_memory_data()` is valid
   until the memory next grows or the store is next called into.
+- **Threads** (D6, held by `c_api.threads` and `c_api.signal`, label `threading`): an engine and a shared module
+  are used from any thread (eight stores on eight threads obtain one); a store moves between threads, used by one
+  at a time; `isoline_interrupt_handle_interrupt()` ends a running call from another thread and from a `SIGALRM`
+  handler, and its handle outlives its store; errors are read and deleted on any thread; a thread's preparation
+  is passed through, and explicit bounds need none.
 - **Preconditions** (`detail/PreconditionRows.hpp`): no precondition of the C++ code is reachable from C
   input. Every C++ function the C layer calls with preconditions it must establish is a row, with the C check
   that refuses the input first and its code; `c-api-require-reach` derives the call graph of the library and
