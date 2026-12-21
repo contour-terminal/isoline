@@ -500,7 +500,10 @@ DOCS_NAMED_NOT_READ = {
     "docs/windows-gate.md": "scripts/windows-affected_test.py names it as a changed path no rule may flag",
     "website/index.md": "scripts/check-site-pages_test.py writes one of its own; DOC_CHECKS runs it over the real pages",
     "website/cache/embedding.md": "the website's pages are the docs job's, which runs on a docs-only change too",
+    "website/components.md": "the website's pages are the docs job's, which runs on a docs-only change too",
     "website/embedding/index.md": "the website's pages are the docs job's, which runs on a docs-only change too",
+    "website/internals/component-model.md": "a bare component-model.md names it too; the site's stub of"
+                                            " docs/design/component-model.md, which the docs job builds",
     "website/reference/cli.md": "a bare cli.md names it too; the site's stub of docs/cli.md, which the docs job builds",
     "website/reference/conformance.md": "a bare conformance.md names it too; the site's stub of docs/conformance.md,"
                                         " which the docs job builds",

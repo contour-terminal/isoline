@@ -88,6 +88,10 @@ EXAMPLES = "examples/website"
 ## The module interface whose global module fragment lists Isoline's public headers (P18's surface).
 MODULE_INTERFACE = "src/isoline/isoline.cppm"
 
+## Why an example may include a header of the component API.
+COMPONENT_REASON = ("the component API (isoline::component) is built only in Isoline's own tree, neither installed nor "
+                    "in module isoline: its examples are that tree's (website/components.md)")
+
 ## Why an example may include a header of the cache.
 CACHE_REASON = ("the cache is an installed library of its own (isoline::cache), engine-free so that a key holder links "
                 "it without a compiler, and so outside module isoline (website/cache/embedding.md)")
@@ -97,11 +101,11 @@ CACHE_REASON = ("the cache is an installed library of its own (isoline::cache), 
 EXTRA_PUBLIC_INCLUDES = {
     "isoline/text/TextLimits.hpp": "the website's guests are WebAssembly text (#403)",
     "isoline/text/TopLevel.hpp": "the website's guests are WebAssembly text (#403)",
-    "isoline/component/api/Component.hpp": "the component API has no module row yet (P16b Task 13); docs/embedding.md shows it",
-    "isoline/component/api/ComponentStore.hpp": "the component API has no module row yet (P16b Task 13); docs/embedding.md shows it",
-    "isoline/component/api/Linker.hpp": "the component API has no module row yet (P16b Task 13); docs/embedding.md shows it",
-    "isoline/component/api/Typed.hpp": "the component API has no module row yet (P16b Task 13); docs/embedding.md shows it",
-    "isoline/component/text/Forms.hpp": "the component API has no module row yet (P16b Task 13); docs/embedding.md shows it",
+    "isoline/component/api/Component.hpp": COMPONENT_REASON,
+    "isoline/component/api/ComponentStore.hpp": COMPONENT_REASON,
+    "isoline/component/api/Linker.hpp": COMPONENT_REASON,
+    "isoline/component/api/Typed.hpp": COMPONENT_REASON,
+    "isoline/component/text/Forms.hpp": COMPONENT_REASON,
     "isoline/cache/Cache.hpp": CACHE_REASON,
     "isoline/cache/CacheKey.hpp": CACHE_REASON,
     "isoline/cache/Envelope.hpp": CACHE_REASON,

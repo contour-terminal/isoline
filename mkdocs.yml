@@ -98,6 +98,7 @@ nav:
       - Memory: embedding/memory.md
       - Threads: embedding/threads.md
       - Determinism: embedding/determinism.md
+  - Components: components.md
   - AOT cache:
       - The cache and its trust model: cache/embedding.md
       - The cache's contract: reference/cache.md
@@ -109,3 +110,5 @@ nav:
       - The C API: reference/c-api.md
       - Conformance: reference/conformance.md
       - Cross-compiling: reference/cross-compiling.md
+  - Internals:
+      - The component model: internals/component-model.md

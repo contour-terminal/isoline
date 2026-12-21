@@ -33,6 +33,9 @@ endif()
 # exports the core and text components alone (examples/CMakeLists.txt). The cache's compiles, so it needs a host
 # that runs compiled code.
 if(TARGET isoline::component_text)
+    isoline_add_doc_example(NAME website-component_call SOURCES component_call.cpp
+                            LIBRARIES isoline::component isoline::component_text isoline::text
+                            EXPECTED component_call.expected.txt)
     isoline_add_doc_example(NAME website-component_host SOURCES component_host.cpp
                             LIBRARIES isoline::component isoline::component_text isoline::text
                             EXPECTED component_host.expected.txt)
