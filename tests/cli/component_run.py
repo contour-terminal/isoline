@@ -677,6 +677,21 @@ def case_serve_call_log_written(context):
     require("wasi:http/types#response.new import" in lines, f"no response.new in {lines!r}")
 
 
+def case_serve_call_log_survives_a_kill(context):
+    # The wasi-testsuite runner ends a serve on Windows with TerminateProcess, which it never hears: what the
+    # requests reached must be on disk once they are answered, not only at a graceful end. SIGKILL is the same.
+    log = context.scratch / "calls.log"
+    server = served(context, "--wasi-call-log", log, context.suite_guest("http-service"))
+    try:
+        status, body = server.request("GET", "/")
+    finally:
+        server.kill()
+    require(status == 200, f"GET / answered {status} {body!r}")
+    lines = log.read_text(encoding="utf-8").splitlines()
+    require("wasi:http/handler#handle export" in lines, f"no handle export in {lines!r}")
+    require("wasi:http/types#response.new import" in lines, f"no response.new in {lines!r}")
+
+
 def case_serve_not_a_service_is_126(context):
     result = context.run(context.write_guest("hello", guest("hi")), verb="serve")
     expect(result, 126, stdout=b"", stderr_contains=("not a wasi:http/service component",))
@@ -972,6 +987,7 @@ SERVE_CASES = {
     "idleKeepAliveClosedAtOnce": case_serve_idle_keep_alive_closed_at_once,
     "envAndCliImports": case_serve_env_and_cli_imports,
     "callLogWritten": case_serve_call_log_written,
+    "callLogSurvivesAKill": case_serve_call_log_survives_a_kill,
     "notAServiceIs126": case_serve_not_a_service_is_126,
     "cpuSpinnerInterrupted": case_serve_cpu_spinner_interrupted,
     "starvedRequestServed": case_serve_starved_request_served,

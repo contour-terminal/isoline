@@ -4,8 +4,11 @@
 #include <algorithm>
 #include <array>
 #include <format>
+#include <mutex>
+#include <new>
 #include <span>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <variant>
 
@@ -150,6 +153,30 @@ std::expected<void, Failure> writeCallLog(VerbContext const& context,
     if (!context.files.write(path, bytes))
         return fail(Refusal::Unwritable, std::format("{}: error: cannot write the call log", path));
     return {};
+}
+
+WrittenCallLog::WrittenCallLog(IFileAccess& files, std::string path):
+    _files { files }, _path { std::move(path) }
+{
+}
+
+void WrittenCallLog::reached(component::api::typed::BoundFunction const& function) noexcept
+{
+    auto const lock = std::scoped_lock { _mutex };
+    auto const before = _log.size();
+    _log.reached(function);
+    if (_log.size() == before)
+        return;
+    try
+    {
+        auto const lines = _log.lines();
+        std::ignore = _files.write(_path, std::as_bytes(std::span { lines }));
+    }
+    catch (std::bad_alloc const&)
+    {
+        // The final writeCallLog() writes it whole, or reports why it cannot: never the call's failure.
+        return;
+    }
 }
 
 core::async::Task<std::expected<core::net::StreamRead, core::net::NetError>> ClosedStandardInput::read(

@@ -294,7 +294,8 @@ struct VerbContext
 /// got. Each request is then served by a store of its own (a fresh WasiContext of the grants, standard input
 /// at its end), until SIGINT or SIGTERM (Ctrl-C, Ctrl-Break or a closed console on Windows): it stops
 /// accepting, closes idle connections, lets the requests in flight finish within `--drain-timeout`, closes
-/// what remains, writes the call log (`--wasi-call-log`) and exits with Success.
+/// what remains, writes the call log (`--wasi-call-log`) and exits with Success. The call log is on disk as
+/// it grows too, so a serve ended by a termination it never hears (TerminateProcess) still leaves it.
 /// @param context The files, the streams, the environment (its loop, its termination requests), the features.
 /// @param arguments The component's path, the engine, the grants, the network and the serve's bounds.
 /// @return Success once it drained; or the failure's exit code, reported on the diagnostics.

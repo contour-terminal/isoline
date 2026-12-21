@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <cstddef>
 #include <mutex>
 #include <set>
 #include <string>
@@ -21,6 +22,9 @@ class CallLog final: public ICallRecorder
 
     /// What was reached, one `<path> import` or `<path> export` line each, sorted.
     [[nodiscard]] std::string lines() const;
+
+    /// How many (path, direction) pairs were reached.
+    [[nodiscard]] std::size_t size() const;
 
   private:
     mutable std::mutex _mutex;

@@ -43,4 +43,10 @@ std::string CallLog::lines() const
     return text;
 }
 
+std::size_t CallLog::size() const
+{
+    auto const lock = std::scoped_lock { _mutex };
+    return _reached.size();
+}
+
 } // namespace isoline::wasi

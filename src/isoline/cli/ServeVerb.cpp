@@ -393,10 +393,13 @@ namespace
                                                    blocking,
                                                    context.environment.fileSystem,
                                                    wasi::NativeNetworkOptions { .policy = *policy });
-        auto log = wasi::CallLog {};
         auto const& logPath = arguments.option(VerbOption::WasiCallLog);
+        // Written as it grows: a serve ended by a termination it never hears still leaves what it reached.
+        auto log = std::optional<WrittenCallLog> {};
+        if (logPath)
+            log.emplace(context.files, std::string { *logPath });
         auto closedInput = ClosedStandardInput {};
-        auto const services = serviceServices(native->services(logPath ? &log : nullptr), closedInput);
+        auto const services = serviceServices(native->services(log ? &*log : nullptr), closedInput);
         auto network = ComponentNetwork { *loop, services.resolver, std::move(*policy), std::move(*tls) };
         auto const host = wasi::WasiHost { services, limits };
         auto const http = wasi::http::WasiHttp { host, network.services() };
@@ -466,8 +469,8 @@ namespace
         while (loop->spawnedCount() > spawnedBefore && loop->clock().now() < deadline);
         context.diagnostics << endWords(end) << '\n' << std::flush;
         auto outcome = std::expected<void, Failure> {};
-        if (logPath)
-            outcome = writeCallLog(context, *logPath, log);
+        if (log)
+            outcome = writeCallLog(context, *logPath, log->log());
         (*termination)->acknowledge();
         co_return outcome;
     }

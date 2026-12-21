@@ -11,6 +11,8 @@
 #include <cstddef>
 #include <expected>
 #include <memory>
+#include <mutex>
+#include <string>
 #include <string_view>
 
 #include <isoline/cli/ToolCache.hpp>
@@ -63,6 +65,30 @@ namespace isoline::cli
 [[nodiscard]] std::expected<void, Failure> writeCallLog(VerbContext const& context,
                                                         std::string_view path,
                                                         wasi::CallLog const& log);
+
+/// The call log of `serve` (`--wasi-call-log`), written again each time it grows: a serve may end by a
+/// termination it never hears (the wasi-testsuite runner ends it with TerminateProcess on Windows), so what
+/// it reached must be on disk before the response that reached it is. Each write replaces the file whole (a
+/// kill within one leaves the previous log); one that fails is left to the final writeCallLog() to report.
+class WrittenCallLog final: public wasi::ICallRecorder
+{
+  public:
+    /// @param files Where the log is written; outlives this.
+    /// @param path The log's path.
+    WrittenCallLog(IFileAccess& files, std::string path);
+
+    /// Records @p function, and writes the log when it is new. Any thread.
+    void reached(component::api::typed::BoundFunction const& function) noexcept override;
+
+    /// What was reached.
+    [[nodiscard]] wasi::CallLog const& log() const noexcept { return _log; }
+
+  private:
+    IFileAccess& _files;
+    std::string _path;
+    wasi::CallLog _log;
+    std::mutex _mutex; ///< Orders the writes, so that a later one never loses to an earlier.
+};
 
 /// A standard input that is at its end at once: a service's (the WIT of the service world gives it none).
 class ClosedStandardInput final: public core::net::IInputStream
