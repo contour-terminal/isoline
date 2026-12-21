@@ -1906,7 +1906,12 @@ namespace
                     continue;
                 auto const block = _in.layout.block(_in.layout.slotOf(position));
                 if (std::to_underlying(block) == _definedIn[root] && defined <= position)
-                    continue; // within the block, from the definition on
+                {
+                    // Within the block, from the definition on: a root dead past its definition has no live
+                    // range there, and another's store in between would overwrite its cell.
+                    cover(root, defined, position + 2);
+                    continue;
+                }
                 cover(root, _in.live.blockRanges[std::to_underlying(block)].start, position + 2);
                 if (auto walked = walkBack(root, block); !walked)
                     return walked;

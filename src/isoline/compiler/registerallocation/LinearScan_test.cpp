@@ -1353,13 +1353,23 @@ class SplitMix
     uint64_t _state;
 };
 
+/// Whether a RandomFunction's calls list roots.
+enum class RootListings : uint8_t
+{
+    None,   ///< No call is a safepoint.
+    Random, ///< Each call is a safepoint, listing a random few of the values in scope defined once.
+};
+
 /// A generator of random, well-formed FakeTarget functions: straight runs of every kind of instruction
 /// (fixed, tied, early, calls, polls, memory), diamonds whose arms pass arguments to the join, and loops
 /// whose back edges pass arguments to the header, nested, over a pool of values long enough to spill.
 class RandomFunction
 {
   public:
-    RandomFunction(Builder& builder, uint64_t seed): _b { builder }, _random { seed } {}
+    RandomFunction(Builder& builder, uint64_t seed, RootListings listings = RootListings::None):
+        _b { builder }, _random { seed }, _listings { listings }
+    {
+    }
 
     void build()
     {
@@ -1438,6 +1448,7 @@ class RandomFunction
                 case 3:
                     _b.append(_current, FakeOpcode::Copy, { def(f, result), use(f, pick(values)) });
                     _b.append(_current, FakeOpcode::Shift, { useDef(f, result), use(f, pick(values)) });
+                    _writtenTwice.push_back(result);
                     break;
                 case 4:
                     _b.append(_current, FakeOpcode::EarlyClobber, { early(f, result), use(f, pick(values)) });
@@ -1445,9 +1456,10 @@ class RandomFunction
                 case 5:
                     _b.append(_current, FakeOpcode::Copy, { def(f, result), use(f, pick(values)) });
                     _b.append(_current, FakeOpcode::AddTied, { useDef(f, result), use(f, pick(values)) });
+                    _writtenTwice.push_back(result);
                     break;
                 case 6:
-                    _b.call(_current);
+                    listRoots(_b.call(_current), values);
                     _b.load(_current, result);
                     break;
                 case 7:
@@ -1474,6 +1486,21 @@ class RandomFunction
             }
             values.push_back(result);
         }
+    }
+
+    /// Makes the call at @p call a safepoint listing about a third of @p values, each once, as RootListings
+    /// has it: a root is defined once (verifyRootCells()), so none written twice.
+    void listRoots(uint32_t call, std::vector<VirtualRegister> const& values)
+    {
+        if (_listings == RootListings::None)
+            return;
+        auto roots = std::vector<VirtualRegister> {};
+        for (auto const value: values)
+            if (!std::ranges::contains(_writtenTwice, value) && !std::ranges::contains(roots, value)
+                && _random.below(3) == 0)
+                roots.push_back(value);
+        _b.function().addSafepoint(isoline::compiler::machine::MachineSafepoint { .instruction = call },
+                                   std::span<VirtualRegister const> { roots });
     }
 
     /// The arguments an edge passes: two General values and one Float, picked from @p pool.
@@ -1534,6 +1561,8 @@ class RandomFunction
 
     Builder& _b;
     SplitMix _random;
+    RootListings _listings;
+    std::vector<VirtualRegister> _writtenTwice; ///< The values a copy and a tied instruction write.
     BlockId _current {};
 };
 
@@ -3224,7 +3253,8 @@ namespace
 Allocation allocateRooted(Build const& build,
                           std::pmr::memory_resource& memory,
                           isoline::compiler::SafepointRoots roots,
-                          isoline::compiler::machine::ITarget const& target)
+                          isoline::compiler::machine::ITarget const& target,
+                          uint64_t frameCost = 64)
 {
     auto const functionOf = [&] {
         return MachineFunction { memory,
@@ -3241,12 +3271,17 @@ Allocation allocateRooted(Build const& build,
     auto afterBuilder = Builder { result.after, target };
     build(afterBuilder);
     auto allocationArena = isoline::compiler::testing::AllocationArena { memory };
-    result.frame = LinearScanAllocator { CompileLimits {} }.allocate(
-        result.after, target, 64, CancellationInterruption { CompileCancellation {} }, *allocationArena);
+    result.frame =
+        LinearScanAllocator { CompileLimits {} }.allocate(result.after,
+                                                          target,
+                                                          frameCost,
+                                                          CancellationInterruption { CompileCancellation {} },
+                                                          *allocationArena);
     if (!result.frame)
         UNSCOPED_INFO(isoline::compiler::describe(result.frame.error()));
     REQUIRE(result.frame.has_value());
-    auto const checked = checkAssignment(result.before, result.after, target, *result.frame, 64, memory);
+    auto const checked =
+        checkAssignment(result.before, result.after, target, *result.frame, frameCost, memory);
     CHECK(checked.has_value());
     return result;
 }
@@ -3433,6 +3468,39 @@ TEST_CASE("LinearScan.rootsOneAfterAnotherShareACell")
     }
 }
 
+TEST_CASE("LinearScan.rootListedLaterInItsBlockKeepsItsCell")
+{
+    // Two dead roots made one after the other in one block, the second listed by the call after both, the
+    // first by a call after that: the first's cell must hold it from its definition to its listing, so the
+    // second, whose span in the layout lies between them, may not take it, or its store overwrites the first
+    // before the call that lists the first (DeadRoots::Kept: the exnrefs' maps and the abstract stack's).
+    for (auto const kind:
+         { isoline::compiler::SafepointRoots::Fixed, isoline::compiler::SafepointRoots::MovingEvery })
+    {
+        INFO(isoline::compiler::safepointRootsRow(kind).name);
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto first = VirtualRegister {};
+        auto second = VirtualRegister {};
+        auto const allocation = allocateRooted(
+            [&](Builder& b) {
+                auto const block = b.function().createBlock(Hotness::Normal);
+                first = b.general();
+                b.constant(block, first, 1);
+                second = b.general();
+                b.constant(block, second, 2);
+                callListing(b, block, { second });
+                callListing(b, block, { first });
+                auto const result = b.general();
+                b.constant(block, result, 0);
+                b.ret(block, result);
+            },
+            memory,
+            kind,
+            FakeTarget {});
+        CHECK(allocation.after.rootCell(first) != allocation.after.rootCell(second));
+    }
+}
+
 TEST_CASE("LinearScan.rootKeptAroundALoopKeepsItsCell")
 {
     // A dead root made before a loop and listed by a call in it (DeadRoots::Kept: the abstract stack keeps a
@@ -3507,6 +3575,28 @@ TEST_CASE("LinearScan.rootKeptPastAColdBlockKeepsItsCell")
         isoline::compiler::SafepointRoots::MovingEvery,
         FakeTarget {});
     CHECK(allocation.after.rootCell(kept) != allocation.after.rootCell(made));
+}
+
+TEST_CASE("LinearScan.randomRootedFunctionsCheck")
+{
+    // randomFunctionsCheck's functions with roots: each call lists a random few of the values in scope,
+    // across diamonds, loops and their parameters. Under every SafepointRoots, each seed's function is
+    // allocated, every root's cell written at its definition alone (verifyRootCells()), and the checker finds
+    // each root in its cell at every call that lists it, though roots share cells.
+    for (auto const kind: { isoline::compiler::SafepointRoots::Fixed,
+                            isoline::compiler::SafepointRoots::MovingEvery,
+                            isoline::compiler::SafepointRoots::MovingLive })
+        for (auto const seed: std::views::iota(uint64_t { 1 }, uint64_t { 101 }))
+        {
+            INFO(isoline::compiler::safepointRootsRow(kind).name << " seed " << seed);
+            auto memory = std::pmr::monotonic_buffer_resource {};
+            std::ignore = allocateRooted(
+                [seed](Builder& b) { RandomFunction { b, seed, RootListings::Random }.build(); },
+                memory,
+                kind,
+                FakeTarget {},
+                100'000);
+        }
 }
 
 TEST_CASE("LinearScan.checkerFindsARootInAnotherRootsCell")
