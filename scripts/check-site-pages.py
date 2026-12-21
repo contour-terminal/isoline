@@ -51,6 +51,7 @@ RULES = {
     "command-unknown-option": "a command file setting a cache option nothing defines",
     "command-unknown-label": "a command file selecting a CTest label no test has",
     "gated-file-unchecked": "a GATED_FILES row whose file scripts/site-gate.sh does not name",
+    "doc-source-lane-missing": "a doc source tested only where a condition holds, whose LANE is no job of WORKFLOW",
 }
 
 ## What a block in each language may include: the kinds of file (kindOf()) that language shows.
@@ -68,6 +69,9 @@ FENCE_CLASSES = {
 
 ## The MkDocs hook whose DOCUMENTS names the repository's documents the site shows as they stand.
 SITE_HOOK = "website/hooks/isoline.py"
+
+## The workflow whose jobs a conditional doc source's LANE names (isoline_register_doc_source()).
+WORKFLOW = ".github/workflows/build.yml"
 
 ## Where the command files live: the shell commands a page gives, checked (commandFindings()), not run.
 COMMANDS = "examples/website/commands"
@@ -132,6 +136,8 @@ class Repository:
     root: pathlib.Path
     # path -> the kinds the manifest records it as; None without a manifest.
     tested: dict = None
+    # (path, ctest, lane) of each manifest row tested only where a condition holds, in the build.yml job `lane`.
+    lanes: list = dataclasses.field(default_factory=list)
     presets: set = dataclasses.field(default_factory=set)
     options: set = dataclasses.field(default_factory=set)
     labels: set = dataclasses.field(default_factory=set)
@@ -391,13 +397,35 @@ def gatedFindings(repository):
 
 
 def readManifest(path):
-    """The manifest's rows: path -> the kinds it is recorded as."""
-    tested = {}
+    """The manifest's rows: path -> the kinds it is recorded as, and the (path, ctest, lane) of each conditional row."""
+    tested, lanes = {}, []
     for line in path.read_text(encoding="utf-8").splitlines():
         if line.strip():
-            file, _, kind = line.split("\t")
+            file, ctest, kind, lane = (line.split("\t") + ["-"])[:4]
             tested.setdefault(file, set()).add(kind)
-    return tested
+            if lane != "-":
+                lanes.append((file, ctest, lane))
+    return tested, lanes
+
+
+def workflowJobs(text):
+    """The job names of the workflow @p text: the keys indented two spaces under its top-level `jobs:`."""
+    jobs, inside = set(), False
+    for line in text.splitlines():
+        if re.match(r"^\S", line):
+            inside = line.rstrip() == "jobs:"
+        elif inside:
+            job = re.match(r"^  ([\w-]+):\s*$", line)
+            if job:
+                jobs.add(job.group(1))
+    return jobs
+
+
+def laneFindings(repository):
+    """The findings of the conditional doc sources: each names, as its LANE, a job of WORKFLOW."""
+    jobs = workflowJobs(repository.text(WORKFLOW) or "")
+    return [finding(path, 1, "doc-source-lane-missing", f"{ctest} runs in the lane {lane}, no job of {WORKFLOW}")
+            for path, ctest, lane in sorted(set(repository.lanes)) if lane not in jobs]
 
 
 def siteDocuments(repository):
@@ -457,6 +485,7 @@ def check(repository):
         findings += commandFindings(repository, name, command.read_text(encoding="utf-8"))
     findings += exampleFindings(repository)
     findings += gatedFindings(repository)
+    findings += laneFindings(repository)
     findings += [finding(name.partition(":")[0], 1, "orphan-example", f"no page shows {name}")
                  for name in sorted(shownBy(repository.root) - shown)]
     if not pages:
@@ -474,7 +503,7 @@ def main(arguments):
     repository = Repository(options.repository.resolve())
     readTables(repository)
     if options.manifest:
-        repository.tested = readManifest(options.manifest)
+        repository.tested, repository.lanes = readManifest(options.manifest)
     findings = check(repository)
     for item in findings:
         print(item, file=sys.stderr)

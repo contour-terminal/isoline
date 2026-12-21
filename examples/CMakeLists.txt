@@ -12,11 +12,13 @@
 cmake_minimum_required(VERSION 3.25)
 
 if(NOT TARGET isoline::core)
+    # --8<-- [start:installed]
     project(isoline_examples LANGUAGES CXX)
     set(CMAKE_CXX_STANDARD 23)
     set(CMAKE_CXX_STANDARD_REQUIRED ON)
     set(CMAKE_CXX_EXTENSIONS OFF)
     find_package(isoline 0.1 CONFIG REQUIRED COMPONENTS core text)
+    # --8<-- [end:installed]
     enable_testing()
 endif()
 

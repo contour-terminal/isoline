@@ -4,7 +4,7 @@ The WebAssembly specification leaves a few results open: which NaN an arithmetic
 and what some relaxed SIMD instructions compute. Production mode takes whatever the host computes fastest.
 This page shows Deterministic mode, which makes every engine on every host return the same. It does not
 cover the native stack grant the compiled engine needs in that mode; the
-[contract's deterministic mode section](https://github.com/contour-terminal/isoline/blob/master/docs/embedding.md#deterministic-mode) does.
+[contract's deterministic mode section](../reference/embedding.md#deterministic-mode) does.
 
 ## Canonical NaNs
 

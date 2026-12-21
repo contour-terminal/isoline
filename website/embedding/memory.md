@@ -3,7 +3,7 @@
 Every byte of a guest's linear memory comes from an allocator you give the store, an `IMemoryAllocator`.
 This page shows one that counts what it hands out, and one that declines to grow. It does not cover shared
 memories, or memories laid out for guard pages; the contract's sections on
-[memory provision](https://github.com/contour-terminal/isoline/blob/master/docs/embedding.md#memory-provision) and [bounds checks](https://github.com/contour-terminal/isoline/blob/master/docs/embedding.md#bounds-checks-explicit-or-guard-pages) do.
+[memory provision](../reference/embedding.md#memory-provision) and [bounds checks](../reference/embedding.md#bounds-checks-explicit-or-guard-pages) do.
 
 ## Count what guests use
 

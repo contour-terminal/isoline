@@ -14,10 +14,15 @@ if(NOT TARGET docs_examples)
 endif()
 
 ## @brief Records the file @p path as part of the CTest @p ctest, of @p kind (source, expected, data or registered),
-## for the manifest isoline_write_doc_examples_manifest() writes.
+## for the manifest isoline_write_doc_examples_manifest() writes; the optional fourth argument is the build.yml job
+## that runs @p ctest where this tree does not (isoline_register_doc_source()), "-" for none.
 function(isoline_doc_examples_record path ctest kind)
+    set(lane "-")
+    if(ARGC GREATER 3)
+        set(lane "${ARGV3}")
+    endif()
     cmake_path(ABSOLUTE_PATH path BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" NORMALIZE)
-    set_property(GLOBAL APPEND PROPERTY ISOLINE_DOC_EXAMPLES_ROWS "${path}\t${ctest}\t${kind}")
+    set_property(GLOBAL APPEND PROPERTY ISOLINE_DOC_EXAMPLES_ROWS "${path}\t${ctest}\t${kind}\t${lane}")
 endfunction()
 
 ## @brief Builds a documentation example and registers its run.
@@ -101,8 +106,73 @@ function(isoline_register_doc_file)
     isoline_doc_examples_record("${arg_PATH}" ${arg_TEST} registered)
 endfunction()
 
+## @brief Records @p PATH as a file a page shows that the CTest @p TEST checks, though not every tree registers it:
+## a source of another phase's test (an install test, a module consumer), or an example only some hosts run.
+##
+## isoline_register_doc_source(PATH <file> TEST <ctest> [CONDITION <cmake condition> LANE <build.yml job>])
+##
+## Without CONDITION, @p TEST runs wherever this tree builds the docs examples. With it, @p TEST runs only where
+## CONDITION holds, and LANE names the job of .github/workflows/build.yml that runs it there; the row is recorded
+## whether or not CONDITION holds here, so that the pages' lint accepts the file in every tree, and the lint holds
+## LANE to the workflow (doc-source-lane-missing). Where CONDITION holds, @p TEST must exist by the end of the
+## configure. Called from tests/CMakeLists.txt, beside the install tests, since tests/consumer is a project of its
+## own.
+function(isoline_register_doc_source)
+    cmake_parse_arguments(PARSE_ARGV 0 arg "" "PATH;TEST;CONDITION;LANE" "")
+    if(NOT arg_PATH OR NOT arg_TEST)
+        message(FATAL_ERROR "isoline_register_doc_source: PATH and TEST are required")
+    endif()
+    if(arg_UNPARSED_ARGUMENTS)
+        message(FATAL_ERROR "isoline_register_doc_source(${arg_PATH}): unknown arguments ${arg_UNPARSED_ARGUMENTS}")
+    endif()
+    if(DEFINED arg_CONDITION AND NOT arg_LANE)
+        message(FATAL_ERROR "isoline_register_doc_source(${arg_PATH}): a CONDITION needs the LANE running ${arg_TEST}")
+    endif()
+    if(arg_LANE AND NOT DEFINED arg_CONDITION)
+        message(FATAL_ERROR "isoline_register_doc_source(${arg_PATH}): a LANE without a CONDITION says nothing")
+    endif()
+    set(holds ON)
+    set(lane "-")
+    if(DEFINED arg_CONDITION)
+        cmake_language(EVAL CODE "if(${arg_CONDITION})\nset(holds ON)\nelse()\nset(holds OFF)\nendif()")
+        set(lane "${arg_LANE}")
+    endif()
+    isoline_doc_examples_record("${arg_PATH}" ${arg_TEST} registered "${lane}")
+    if(holds)
+        get_property(expected GLOBAL PROPERTY ISOLINE_DOC_SOURCE_TESTS)
+        if(NOT expected)
+            cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL isoline_check_doc_source_tests)
+        endif()
+        set_property(GLOBAL APPEND PROPERTY ISOLINE_DOC_SOURCE_TESTS "${arg_TEST}")
+    endif()
+endfunction()
+
+## @brief The tests of @p directory and of every directory below it, appended to @p outVar.
+function(isoline_doc_tests_below directory outVar)
+    get_property(isolineDocTestsHere DIRECTORY "${directory}" PROPERTY TESTS)
+    set(isolineDocTestsFound ${${outVar}} ${isolineDocTestsHere})
+    get_property(subdirectories DIRECTORY "${directory}" PROPERTY SUBDIRECTORIES)
+    foreach(subdirectory IN LISTS subdirectories)
+        isoline_doc_tests_below("${subdirectory}" isolineDocTestsFound)
+    endforeach()
+    set(${outVar} ${isolineDocTestsFound} PARENT_SCOPE)
+endfunction()
+
+## @brief Fails the configure if a test isoline_register_doc_source() expects here, its condition holding, was never
+## registered. Deferred to the end of the top-level directory, after the install tests (cmake/IsolineInstall.cmake).
+function(isoline_check_doc_source_tests)
+    get_property(expected GLOBAL PROPERTY ISOLINE_DOC_SOURCE_TESTS)
+    set(registered "")
+    isoline_doc_tests_below("${CMAKE_SOURCE_DIR}" registered)
+    foreach(test IN LISTS expected)
+        if(NOT test IN_LIST registered)
+            message(FATAL_ERROR "isoline_register_doc_source: its condition holds, but no test ${test} is registered")
+        endif()
+    endforeach()
+endfunction()
+
 ## @brief Writes the manifest of every file isoline_add_doc_example() and isoline_register_doc_file() recorded, one
-## row per file, `<path relative to @p sourceDirectory>\t<ctest>\t<kind>`, sorted, to @p file.
+## row per file, `<path relative to @p sourceDirectory>\t<ctest>\t<kind>\t<lane>`, sorted, to @p file.
 ##
 ## isoline_write_doc_examples_manifest(<file> <sourceDirectory>)
 function(isoline_write_doc_examples_manifest file sourceDirectory)
@@ -113,8 +183,9 @@ function(isoline_write_doc_examples_manifest file sourceDirectory)
         list(GET fields 0 path)
         list(GET fields 1 ctest)
         list(GET fields 2 kind)
+        list(GET fields 3 lane)
         cmake_path(RELATIVE_PATH path BASE_DIRECTORY "${sourceDirectory}")
-        list(APPEND relativeRows "${path}\t${ctest}\t${kind}")
+        list(APPEND relativeRows "${path}\t${ctest}\t${kind}\t${lane}")
     endforeach()
     list(SORT relativeRows)
     list(JOIN relativeRows "\n" text)

@@ -4,7 +4,7 @@ A guest can't open files, print, or reach the network by itself. It can only cal
 functions. This page shows how to write one as an ordinary C++ function, how to write one whose signature you
 learn only at run time, and how one calls back into its guest. It does not cover asynchronous host functions
 or the component model's; the
-[contract](https://github.com/contour-terminal/isoline/blob/master/docs/embedding.md#calls-and-re-entrancy)
+[contract](../reference/embedding.md#calls-and-re-entrancy)
 covers every rule of calls in both directions.
 
 ## A typed host function

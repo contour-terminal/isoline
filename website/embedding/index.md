@@ -3,7 +3,7 @@
 These guides put WebAssembly guests inside a C++ application, one topic each. They start where
 [Your first embedding](../getting-started/first-embed.md) ends, and say what each feature does and what it
 does not. They are not the contract: the
-[embedding reference](https://github.com/contour-terminal/isoline/blob/master/docs/embedding.md) states every
+[embedding reference](../reference/embedding.md) states every
 rule, and the guides link the part of it each one rests on. All the code is taken from
 [complete programs](https://github.com/contour-terminal/isoline/tree/master/examples/website) that the test
 suite builds and runs, so what you copy works.
@@ -30,9 +30,9 @@ signature you learn at run time, and for references.
 
 ## Go deeper
 
-- [The embedding reference](https://github.com/contour-terminal/isoline/blob/master/docs/embedding.md)
+- [The embedding reference](../reference/embedding.md)
   covers threads, lifetimes, every limit and every error.
-- [The C API](https://github.com/contour-terminal/isoline/blob/master/docs/c-api.md) is there for
+- [The C API](../reference/c-api.md) is there for
   programs that aren't C++.
 - [The `hello` example](https://github.com/contour-terminal/isoline/tree/master/examples/hello) is a
   larger host that puts all of this together.

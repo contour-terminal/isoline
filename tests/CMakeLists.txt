@@ -34,6 +34,38 @@ add_subdirectory(cache-doc)
 # WASI 0.3: the vendored WIT's and the wasi-testsuite's pins.
 add_subdirectory(wasi)
 
+# The files the documentation shows that are not docs examples of every tree (isoline_register_doc_source(),
+# examples/cmake/IsolineDocExamples.cmake): another phase's test sources, and examples only some hosts run, each with
+# the CI job that runs it where this tree does not. Adding one is adding a row.
+include("${PROJECT_SOURCE_DIR}/examples/cmake/IsolineDocExamples.cmake")
+get_property(isolineDocHostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE)
+set(isolineDocInstallCondition "ISOLINE_INSTALL AND ISOLINE_BUILD_EXAMPLES AND NOT CMAKE_CROSSCOMPILING \
+AND NOT ISOLINE_SANITIZE AND NOT ISOLINE_COVERAGE AND CMAKE_GENERATOR MATCHES \"^Ninja\"")
+set(isolineDocGuardPagesCondition "isolineDocHostRunsCompiledCode AND ISOLINE_TEST_RUNS_GUARD_PAGES")
+set(isolineDocCacheCondition "TARGET isoline::cache AND TARGET core::net AND isolineDocHostRunsCompiledCode")
+set(isolineDocSources
+    # PATH, TEST, and the variable holding the CONDITION (its LANE in <variable>Lane) or "-"
+    "src/isoline/wit/generator/CMakeLists.txt" "GeneratorTool.cmakeFunction" "-"
+    "examples/CMakeLists.txt" "install-examples" "isolineDocInstallCondition"
+    "examples/website/guard_pages.cpp" "docs-example-website-guard_pages" "isolineDocGuardPagesCondition"
+    "examples/website/guard_pages.expected.txt" "docs-example-website-guard_pages" "isolineDocGuardPagesCondition"
+    "examples/website/precompiled_cache.cpp" "docs-example-website-precompiled_cache" "isolineDocCacheCondition"
+    "examples/website/precompiled_cache.expected.txt" "docs-example-website-precompiled_cache"
+        "isolineDocCacheCondition")
+# The job of .github/workflows/build.yml that runs each condition's tests.
+set(isolineDocInstallConditionLane linux-clang-modules)
+set(isolineDocGuardPagesConditionLane docs)
+set(isolineDocCacheConditionLane docs)
+while(isolineDocSources)
+    list(POP_FRONT isolineDocSources rowPath rowTest rowCondition)
+    if(rowCondition STREQUAL "-")
+        isoline_register_doc_source(PATH "${PROJECT_SOURCE_DIR}/${rowPath}" TEST ${rowTest})
+    else()
+        isoline_register_doc_source(PATH "${PROJECT_SOURCE_DIR}/${rowPath}" TEST ${rowTest}
+                                    CONDITION "${${rowCondition}}" LANE ${${rowCondition}Lane})
+    endif()
+endwhile()
+
 # The spec runner's self-test: a script with wrong assertions the runner must report and fail on.
 # Two are wrong in their values (1 + 2 is not 4, and dividing by zero is no overflow). The rest pin
 # each failure assertion's stage: for every kind, one module that fails at its stage (passes) and

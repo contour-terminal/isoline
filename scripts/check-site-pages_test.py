@@ -55,7 +55,7 @@ class Scratch:
         repository = checkSitePages.Repository(self.root)
         checkSitePages.readTables(repository)
         if self.manifest is not None:
-            repository.tested = checkSitePages.readManifest(self.manifest)
+            repository.tested, repository.lanes = checkSitePages.readManifest(self.manifest)
         return [item.split(": ")[1] for item in checkSitePages.check(repository)]
 
     def close(self):
@@ -157,6 +157,17 @@ class Rules(unittest.TestCase):
     def test_readme_drift(self):
         readme = "# R\n\n<!-- example: examples/website/a.cpp#body -->\n```cpp\nint x = 1;\n```\n"
         self.assertEqual(self.rules({"README.md": readme}), ["readme-drift"])
+
+    def test_doc_source_lane_missing(self):
+        workflow = "name: Build\non: push\njobs:\n  docs:\n    runs-on: x\n  linux-gcc:\n    steps: []\n"
+        conditional = MANIFEST + "examples/website/a.cpp\tdocs-example-a\tregistered\t{}\n"
+        files = {".github/workflows/build.yml": workflow}
+        self.assertEqual(self.rules(files, conditional.format("docs")), [])
+        self.assertEqual(self.rules(files, conditional.format("no-such-job")), ["doc-source-lane-missing"])
+        self.assertEqual(self.rules(files, conditional.format("runs-on")), ["doc-source-lane-missing"])
+
+    def test_manifest_of_three_columns_read(self):
+        self.assertEqual(self.rules(manifest=MANIFEST.replace("\tsource\n", "\tsource\t-\n")), [])
 
     def test_site_document_judged_as_readme(self):
         hook = 'DOCUMENTS = {"reference/guide.md": "docs/guide.md"}\n'

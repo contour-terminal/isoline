@@ -2,7 +2,7 @@
 
 This page says which engines run a guest, how to pick one, and what changes when you do. It does not cover
 what each engine does inside, or the precompiled code a compiled engine can save and load again; the
-[contract](https://github.com/contour-terminal/isoline/blob/master/docs/embedding.md#engines-and-dispatches)
+[contract](../reference/embedding.md#engines-and-dispatches)
 and the [cache](https://github.com/contour-terminal/isoline/blob/master/docs/cache.md) do.
 
 ## Three engines

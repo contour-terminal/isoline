@@ -3,7 +3,7 @@
 A limit stops a guest at a point you chose in advance. An interrupt stops it when you decide to, from another
 thread: when somebody presses *Cancel*, or a watchdog sees a deadline pass. This page shows how. It does not
 cover where in a guest's code an interrupt is noticed, or how quickly; the
-[contract's interrupts section](https://github.com/contour-terminal/isoline/blob/master/docs/embedding.md#interrupts-and-poll-sites) does.
+[contract's interrupts section](../reference/embedding.md#interrupts-and-poll-sites) does.
 
 ## Stop a guest from another thread
 

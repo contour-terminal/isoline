@@ -45,11 +45,6 @@ if(TARGET isoline::cache AND TARGET core::net AND hostRunsCompiledCode)
 endif()
 # The header the programs share is part of each, and a page links it.
 isoline_register_doc_file(PATH Guest.hpp TEST docs-example-website-first_call)
-# docs/embedding.md shows isoline_wit_generate() as Isoline's own test of it calls it.
-if(TARGET isoline-wit-generator AND ISOLINE_TESTING)
-    isoline_register_doc_file(PATH "${PROJECT_SOURCE_DIR}/src/isoline/wit/generator/CMakeLists.txt"
-                              TEST GeneratorTool.cmakeFunction)
-endif()
 
 # The transcripts need the tool, which only Isoline's own tree builds, and a host that runs it and has the compiled
 # engine, whose objects one of them makes. The shell they show is a POSIX one.

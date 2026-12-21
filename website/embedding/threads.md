@@ -1,7 +1,7 @@
 # Threads
 
 This page shows how guests run on several threads at once. It does not cover shared memories between
-threads, or fibers; the [contract's threads section](https://github.com/contour-terminal/isoline/blob/master/docs/embedding.md#threads) states every rule.
+threads, or fibers; the [contract's threads section](../reference/embedding.md#threads) states every rule.
 
 The rules, in short:
 

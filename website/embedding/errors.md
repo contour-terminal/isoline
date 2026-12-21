@@ -2,7 +2,7 @@
 
 Guests have bugs too, and some are hostile. This page shows what comes back when a guest does not load, and
 when a call into it traps. It does not list every error of every step; the
-[contract's errors section](https://github.com/contour-terminal/isoline/blob/master/docs/embedding.md#errors)
+[contract's errors section](../reference/embedding.md#errors)
 does, and [Limits](limits.md) covers the failures a limit causes.
 
 Every step that can fail returns a `std::expected`. A failure is a value for you to look at: it doesn't throw,
