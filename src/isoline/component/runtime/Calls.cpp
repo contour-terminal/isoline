@@ -1118,14 +1118,13 @@ std::expected<void, CallError> callComponentFunction(ComponentStore& store,
         return canonLift(store, store.lifted(*lifted), onStart, onResolve);
     if (store.state() == StoreState::LockedDown)
         return std::unexpected { CallError { trapOf(TrapCode::CannotEnter) } };
-    // noexcept as the function is: the precondition below is checked in noexcept code only (GCC's contracts).
+    // Checked here, outside the lambda below: GCC 16.2 miscompiles a contract inside a lambda.
+    auto const* const hostCallee = std::get_if<std::shared_ptr<IHostCallee>>(&function);
+    ISOLINE_PRECONDITION(hostCallee == nullptr || *hostCallee != nullptr);
     auto outcome = [&]() noexcept -> std::expected<void, CallError> {
         auto const active = ActiveCall { store };
-        if (auto const* const callee = std::get_if<std::shared_ptr<IHostCallee>>(&function))
-        {
-            ISOLINE_PRECONDITION(*callee != nullptr);
-            return hostCall(store, **callee, resultSide, resultType, onStart, onResolve);
-        }
+        if (hostCallee != nullptr)
+            return hostCall(store, **hostCallee, resultSide, resultType, onStart, onResolve);
         // The threads its wait runs charge a running step budget (D6), as a lifted callee's do.
         auto const scope = store.coreStore().openInvocation();
         return callAndWait(

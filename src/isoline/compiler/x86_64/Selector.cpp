@@ -887,6 +887,45 @@ namespace
             return definition;
         }
 
+        /// The operation of @p node, a node of a bitwise tree (bitwiseTreeOf()).
+        [[nodiscard]] BitwiseOperation bitwiseNodeOperationOf(uint32_t node) const noexcept
+        {
+            auto const operation = bitwiseOperationOf(_function.instruction(node).operation);
+            ISOLINE_INVARIANT(operation.has_value()); // only bitwise nodes join the tree
+            return *operation;
+        }
+
+        /// The operands of @p node, a node of a bitwise tree (bitwiseTreeOf()), its arity reads.
+        [[nodiscard]] auto bitwiseNodeOperandsOf(uint32_t node) const noexcept
+        {
+            auto const arity =
+                BitwiseOperationTable[static_cast<std::size_t>(bitwiseNodeOperationOf(node))].arity;
+            return _function.operands(_function.instruction(node).operands).first(arity);
+        }
+
+        /// The distinct leaves of the bitwise tree of @p nodes (bitwiseTreeOf()), in first-use order of the
+        /// nodes in evaluation order (the last found first: breadth-first order reversed); an operand
+        /// another of @p nodes defines is no leaf. A node joins a tree of at most MaxBitwiseLeaves leaves
+        /// and takes one of them for at most two of its own: one leaf more at most.
+        /// @return The leaves and their count.
+        [[nodiscard]] std::pair<std::array<ValueId, MaxBitwiseLeaves + 1>, std::size_t> bitwiseLeavesOf(
+            std::span<uint32_t const> nodes) const noexcept
+        {
+            auto leaves = std::array<ValueId, MaxBitwiseLeaves + 1> {};
+            auto leafCount = std::size_t { 0 };
+            for (auto const node: nodes | std::views::reverse)
+                for (auto const value: bitwiseNodeOperandsOf(node))
+                {
+                    auto const definition = definitionOf(value);
+                    if ((definition && std::ranges::contains(nodes, *definition))
+                        || std::ranges::contains(std::span { leaves.data(), leafCount }, value))
+                        continue;
+                    ISOLINE_INVARIANT(leafCount < leaves.size());
+                    leaves[leafCount++] = value;
+                }
+            return { leaves, leafCount };
+        }
+
         /// The bitwise tree rooted at @p root (Pattern::BitwiseTree3): grown breadth first from the root,
         /// iteratively and to at most MaxBitwiseNodes nodes, each operand a foldable bitwise node
         /// (foldableDefinitionOf()) taken where the tree's distinct leaves stay at most three; leaves
@@ -898,16 +937,6 @@ namespace
             auto const members = [&] {
                 return std::span { nodes.data(), count };
             };
-            // The operands of node @p node its arity reads.
-            auto const operationOf = [this](uint32_t node) noexcept {
-                auto const operation = bitwiseOperationOf(_function.instruction(node).operation);
-                ISOLINE_INVARIANT(operation.has_value()); // only bitwise nodes join the tree
-                return *operation;
-            };
-            auto const operandsOfNode = [&](uint32_t node) {
-                auto const arity = BitwiseOperationTable[static_cast<std::size_t>(operationOf(node))].arity;
-                return _function.operands(_function.instruction(node).operands).first(arity);
-            };
             // The node of the tree defining @p value, by its position in nodes.
             auto const memberDefining = [&](ValueId value) -> std::optional<std::size_t> {
                 auto const definition = definitionOf(value);
@@ -918,28 +947,11 @@ namespace
                     return std::nullopt;
                 return static_cast<std::size_t>(std::distance(members().begin(), found));
             };
-            // The tree's distinct leaves, in first-use order of the nodes in evaluation order (the last
-            // found first: breadth-first order reversed). A node joins a tree of at most MaxBitwiseLeaves
-            // leaves and takes one of them for at most two of its own: one leaf more at most.
-            auto const leavesOf = [&]() noexcept {
-                auto leaves = std::array<ValueId, MaxBitwiseLeaves + 1> {};
-                auto leafCount = std::size_t { 0 };
-                for (auto const node: members() | std::views::reverse)
-                    for (auto const value: operandsOfNode(node))
-                    {
-                        if (memberDefining(value)
-                            || std::ranges::contains(std::span { leaves.data(), leafCount }, value))
-                            continue;
-                        ISOLINE_INVARIANT(leafCount < leaves.size());
-                        leaves[leafCount++] = value;
-                    }
-                return std::pair { leaves, leafCount };
-            };
             for (auto const position: std::views::iota(std::size_t { 0 }, MaxBitwiseNodes))
             {
                 if (position >= count)
                     break;
-                for (auto const value: operandsOfNode(nodes[position]))
+                for (auto const value: bitwiseNodeOperandsOf(nodes[position]))
                 {
                     if (count == MaxBitwiseNodes)
                         break;
@@ -947,13 +959,13 @@ namespace
                     if (!definition || !bitwiseOperationOf(_function.instruction(*definition).operation))
                         continue;
                     nodes[count++] = *definition;
-                    if (leavesOf().second > MaxBitwiseLeaves)
+                    if (bitwiseLeavesOf(members()).second > MaxBitwiseLeaves)
                         --count;
                 }
             }
             if (count < 2)
                 return std::nullopt;
-            auto const [leaves, leafCount] = leavesOf();
+            auto const [leaves, leafCount] = bitwiseLeavesOf(members());
             auto fusion = Fusion {};
             for (auto const index: std::views::iota(std::size_t { 0 }, MaxBitwiseLeaves))
                 fusion.operands[index] = leaves[index < leafCount ? index : 0];
@@ -961,8 +973,8 @@ namespace
             for (auto const [order, node]: core::views::enumerate(members() | std::views::reverse))
             {
                 auto& treeNode = tree.nodes[static_cast<std::size_t>(order)];
-                treeNode.operation = operationOf(node);
-                for (auto const [side, value]: core::views::enumerate(operandsOfNode(node)))
+                treeNode.operation = bitwiseNodeOperationOf(node);
+                for (auto const [side, value]: core::views::enumerate(bitwiseNodeOperandsOf(node)))
                 {
                     auto& input = treeNode.inputs[static_cast<std::size_t>(side)];
                     if (auto const member = memberDefining(value))

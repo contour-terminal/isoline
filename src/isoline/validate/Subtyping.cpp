@@ -44,6 +44,15 @@ namespace
         return true;
     }
 
+    /// The type context a concrete heap is read through: @p context, which a caller naming a concrete heap
+    /// names.
+    /// @return The context @p context points to.
+    [[nodiscard]] ITypeContext const& typeContextOf(ITypeContext const* context) noexcept
+    {
+        ISOLINE_PRECONDITION(context != nullptr);
+        return *context;
+    }
+
     /// Whether heap @p sub is a subtype of heap @p super, which belong to the same hierarchy.
     [[nodiscard]] bool isHeapSubtype(HeapType const& sub,
                                      HeapType const& super,
@@ -52,10 +61,9 @@ namespace
         auto const& subRow = heapRow(sub.kind);
         if (subRow.rank == HeapRank::BelowAll)
             return true;
-        // Every concrete heap is read through this one check: a caller without a context names none.
+        // Every concrete heap is read through typeContextOf(): a caller without a context names none.
         auto const types = [context]() noexcept -> ITypeContext const& {
-            ISOLINE_PRECONDITION(context != nullptr);
-            return *context;
+            return typeContextOf(context);
         };
         auto const topOfHeap = [&types](HeapType const& heap) noexcept {
             if (heap.kind != AbstractHeapType::Concrete)
