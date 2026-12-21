@@ -19,7 +19,8 @@
 # 5. "Add Isoline to your project": its CMakeLists.txt and the first program, as a project of their own that fetches
 #    this checkout.
 # 6. The site, by MkDocs at the versions scripts/site-requirements.txt pins; a missing region, file or link fails.
-#    Then the built site's links, fragments and pages (scripts/check-site.py).
+#    Then the API reference, by the pinned Doxygen over the public surface (scripts/docs-doxygen.py), and the built
+#    site's links, fragments and pages (scripts/check-site.py).
 #
 # Exit 0: all of it holds. Needs CMake, Ninja, a C++23 compiler (CC and CXX name another than the default) and Python 3
 # with venv; the network for the first run. To read the site: python3 -m http.server -d <directory>/site
@@ -53,6 +54,7 @@ step "the pages"
 python3 -I "$source/scripts/check-site-pages.py" "$source"
 
 step "the toolchain"
+doxygen="$(python3 -I "$source/scripts/fetch-tools.py" --tool doxygen)"
 pinned="$source/scripts/site-requirements.txt"
 python3 -I "$source/scripts/check-requirements-hashed.py" "$pinned"
 venv="$buildDirectory/venv"
@@ -72,7 +74,7 @@ if [ "$pagesOnly" = no ]; then
     step "the example programs and the terminal transcripts"
     tree="$buildDirectory/start/isoline-build"
     cmake -S "$source" -B "$tree" -DISOLINE_TESTING=ON -DISOLINE_BUILD_EXAMPLES=ON -DISOLINE_FETCH_DEPS=ON \
-          -DISOLINE_DOCS_PYTHON="$venv/bin/python"
+          -DISOLINE_DOCS_PYTHON="$venv/bin/python" -DISOLINE_DOXYGEN="$doxygen"
     cmake --build "$tree" --target docs_examples isoline
     ctest --test-dir "$tree" -L '^docs-examples$' --no-tests=error --output-on-failure
     step "the docs checks"
@@ -93,6 +95,13 @@ fi
 
 step "the site"
 (cd "$source" && NO_MKDOCS_2_WARNING=1 "$venv/bin/mkdocs" build --strict --quiet --site-dir "$buildDirectory/site")
+# The API reference reads headers a configured tree generates: the gate's own, or, for the pages alone, one
+# configured for nothing else.
+if [ "$pagesOnly" = yes ]; then
+    tree="$buildDirectory/docs-tree"
+    cmake -S "$source" -B "$tree" -DISOLINE_TESTING=OFF -DISOLINE_FETCH_DEPS=ON > "$buildDirectory/docs-tree.log"
+fi
+python3 -I "$source/scripts/docs-doxygen.py" --doxygen "$doxygen" --build-dir "$tree" --site "$buildDirectory/site"
 python3 -I "$source/scripts/check-site.py" --allow "$source/scripts/site-unreachable.txt" "$buildDirectory/site"
 
 step "passed; the site is in $buildDirectory/site"

@@ -717,6 +717,15 @@ class AstRecord:
     hasComment: bool
     # Whether it is a definition: a class's, an enumeration's with its enumerators, or a function's body.
     isDefinition: bool
+    # The class key of a class, or of a class template's class: class, struct or union; None for the rest.
+    tag: Optional[str] = None
+
+
+def classKey(node):
+    """The class key of @p node, a class or a class template: class, struct or union; None for the rest."""
+    if node.get("kind") == "ClassTemplateDecl":
+        node = next((inner for inner in node.get("inner", []) if inner.get("kind") == "CXXRecordDecl"), {})
+    return node.get("tagUsed") if node.get("kind") == "CXXRecordDecl" else None
 
 
 class AstIndex:
@@ -741,6 +750,7 @@ class AstIndex:
             hasComment=any(child.get("kind") == "FullComment" for child in inner),
             isDefinition=bool(node.get("completeDefinition"))
             or any(child.get("kind") in ("CompoundStmt", "EnumConstantDecl") for child in inner),
+            tag=classKey(node),
         )
         self._byId[record.id] = record
         first = self.first(record.id)

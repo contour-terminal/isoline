@@ -9,6 +9,7 @@ import importlib.util
 import io
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -121,6 +122,14 @@ class FetchToolsTest(unittest.TestCase):
         executable = self.fetch("bare")
         self.assertEqual(executable, self.cache / f"bare-1.0-{PLATFORM}" / "bare-1.0.wasm")
         self.assertEqual(executable.read_bytes(), (self.releases / "bare-1.0.wasm").read_bytes())
+
+    def test_aUrlMaySpellTheVersionWithUnderscores(self):
+        # Doxygen's release tags: Release_1_18_0 for 1.18.0.
+        (self.releases / "Release_1_0").mkdir()
+        shutil.copy(self.releases / "flat.zip", self.releases / "Release_1_0" / "flat.zip")
+        self.writeLock({"flat.url": self.releases.as_uri() + "/Release_{versionWithUnderscores}/{archive}"})
+        self.assertEqual(self.fetch("flat"), self.cache / f"flat-1.0-{PLATFORM}" / "flat")
+        self.assertEqual(fetchTools.templateFields("1.18.0")["versionWithUnderscores"], "1_18_0")
 
     def test_thePinnedVersionIsTheLocksRow(self):
         self.assertEqual(fetchTools.pinnedVersion("nested", self.lock), "1.0")

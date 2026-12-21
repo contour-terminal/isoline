@@ -1,5 +1,7 @@
-# The pages of the built website (scripts/check-site.py --allow) that no link from index.html leads to, each with the
-# reason it exists anyway. A row that matches no unreachable page is a finding: remove it.
+# The pages of the built website (scripts/check-site.py --allow) that no link from index.html leads to, and the broken
+# fragments a generator writes that the site cannot fix, each with its reason. A row that matches nothing is a
+# finding: remove it.
 #
-# <path, glob>   <reason>
+# <path, glob>[#<fragment, glob>]   <reason>
 404.html         the page the server shows for an address the site does not hold
+api/functions*.html#index_*   Doxygen 1.18's member index links a letter heading it leaves out, or spells unescaped

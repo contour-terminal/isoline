@@ -90,6 +90,11 @@ class Sites(unittest.TestCase):
         links = '<a href="mailto:a@b.c">m</a> <a href="https://example.com/">e</a>'
         self.assertEqual(self.rules({"index.html": SITE["index.html"] + links}), [])
 
+    def test_allowed_broken_fragment(self):
+        changes = {"guide/index.html": SITE["guide/index.html"] + '<a href="#index_~">x</a>'}
+        self.assertEqual(self.rules(changes, allow={"guide/*.html#index_*": "a generator's own"}), [])
+        self.assertEqual(self.rules(allow={"guide/*.html#index_*": "a generator's own"}), ["stale-allow-row"])
+
     def test_allow_row_needs_a_reason(self):
         with self.assertRaises(ValueError):
             checkSite.readAllow("404.html\n")

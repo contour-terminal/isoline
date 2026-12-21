@@ -7,7 +7,8 @@ link that only the theme, a hook or a later generator writes is held too:
 - every href and src of every HTML page names a file of the site, and a fragment names an id or name on that page;
   links under --site-url are read as the local site;
 - every HTML page is reachable from index.html by those links, but for the rows of --allow
-  (scripts/site-unreachable.txt, `<path> <reason>`), and a row that matches no unreachable page is itself a finding;
+  (scripts/site-unreachable.txt, `<path> <reason>`); a row `<page>#<fragment> <reason>` allows a broken fragment of a
+  generator's own making on the linking page; a row that matches nothing is itself a finding;
 - with --external, every link outside the site answers (weekly in CI, never on a pull request);
 - with --live <url> --expect-version <v>, the published site's version.json names that version.
 
@@ -136,6 +137,7 @@ def checkSite(site, siteUrl=DEFAULT_SITE_URL, allow=None):
     sitePrefix = siteUrl if siteUrl.endswith("/") else siteUrl + "/"
     pages = {path.relative_to(site).as_posix(): readPage(path) for path in sorted(site.rglob("*.html"))}
     findings, external, edges = [], set(), {}
+    allow, used = allow or {}, set()
     for name, page in pages.items():
         edges[name] = set()
         for _, link in page.links:
@@ -150,7 +152,11 @@ def checkSite(site, siteUrl=DEFAULT_SITE_URL, allow=None):
                 continue
             edges[name].add(target)
             if fragment and target in pages and fragment not in pages[target].ids:
-                findings.append(finding(name, "broken-fragment", link))
+                matching = [pattern for pattern in allow if "#" in pattern
+                            and fnmatch.fnmatchcase(f"{name}#{fragment}", pattern)]
+                used |= set(matching)
+                if not matching:
+                    findings.append(finding(name, "broken-fragment", link))
     reached, pending = set(), ["index.html"] if "index.html" in pages else []
     while pending:
         current = pending.pop()
@@ -158,14 +164,12 @@ def checkSite(site, siteUrl=DEFAULT_SITE_URL, allow=None):
             continue
         reached.add(current)
         pending += [target for target in edges.get(current, ()) if target in pages]
-    allow = allow or {}
-    used = set()
     for name in sorted(set(pages) - reached):
-        matching = [pattern for pattern in allow if fnmatch.fnmatchcase(name, pattern)]
+        matching = [pattern for pattern in allow if "#" not in pattern and fnmatch.fnmatchcase(name, pattern)]
         used |= set(matching)
         if not matching:
             findings.append(finding(name, "unreachable-page", "no link from index.html leads here"))
-    findings += [finding(pattern, "stale-allow-row", f"no unreachable page matches it ({reason})")
+    findings += [finding(pattern, "stale-allow-row", f"no unreachable page or broken fragment matches it ({reason})")
                  for pattern, reason in sorted(allow.items()) if pattern not in used]
     # A link the navigation repeats is one finding, not one per repetition.
     return list(dict.fromkeys(findings)), sorted(external)

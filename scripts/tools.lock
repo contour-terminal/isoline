@@ -465,3 +465,19 @@ wasi-testsuite-prebuilt.guest.sockets-udp-properties = ed1bbabbc42a9c61c76d10405
 wasi-testsuite-prebuilt.guest.sockets-udp-receive = af8e8eb69aa9798361354f2fa3866a9c29d2085a630d605d1d5588a8eefefb8a
 wasi-testsuite-prebuilt.guest.sockets-udp-send = a0ff2d2a10df500b25cf7b6f489a72c5c4600335689204d8c0672afcc8fddd2f
 wasi-testsuite-prebuilt.guest.wall-clock = 113ea5cac17e513490684e75e45b770d6149ddd02bd0407fd34b371b80f08b3e
+
+# Doxygen writes the website's API reference (docs/Doxyfile, scripts/site-gate.sh, the docs CTests). Its release
+# tags spell the version with underscores. macOS has a zip of each architecture's binaries; the x86_64-linux,
+# x86_64-windows and aarch64-macos digests are GitHub's for the assets, and the first two were verified by download
+# on 2026-12-21.
+doxygen.version = 1.18.0
+doxygen.url = https://github.com/doxygen/doxygen/releases/download/Release_{versionWithUnderscores}/{archive}
+doxygen.archive.x86_64-linux = doxygen-{version}.linux.bin.tar.gz
+doxygen.archive.aarch64-macos = doxygen-{version}-mac-arm.zip
+doxygen.archive.x86_64-windows = doxygen-{version}.windows.x64.bin.zip
+doxygen.executable.x86_64-linux = doxygen-{version}/bin/doxygen
+doxygen.executable.aarch64-macos = doxygen-{version}/doxygen
+doxygen.executable.x86_64-windows = doxygen.exe
+doxygen.sha256.x86_64-linux = 14fa81bdc34171edb5f1f02b1d60e74802f0439b77fa44e592565d517d72df90
+doxygen.sha256.aarch64-macos = 31d1c74467a9f6f456b4e6a4eff0c03e93d1ffa92da5fdf2d53a2f14ebaabbd7
+doxygen.sha256.x86_64-windows = e84f54cfd49ef06b0b16536056dbec0c496323de28abcce53a4269463de35eaf

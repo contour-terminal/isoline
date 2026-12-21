@@ -796,13 +796,29 @@ if(Python3_Interpreter_FOUND)
                          "${ISOLINE_DOCS_PYTHON}" -m mkdocs build --strict --quiet
                          --config-file "${PROJECT_SOURCE_DIR}/mkdocs.yml" --site-dir "${PROJECT_BINARY_DIR}/docs-site"
                  WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
-        # The site docs-site-strict built, as it was built: every link and fragment, and every page reached.
-        add_test(NAME docs-site-check
-                 COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-site.py"
-                         --allow "${PROJECT_SOURCE_DIR}/scripts/site-unreachable.txt" "${PROJECT_BINARY_DIR}/docs-site")
-        set_tests_properties(docs-snippets-options docs-site-strict docs-site-check PROPERTIES LABELS "docs;lint")
+        set_tests_properties(docs-snippets-options docs-site-strict PROPERTIES LABELS "docs;lint")
         set_tests_properties(docs-site-strict PROPERTIES FIXTURES_SETUP docs-site)
-        set_tests_properties(docs-site-check PROPERTIES FIXTURES_REQUIRED docs-site)
+        # The API reference, written into that site by the pinned Doxygen (ISOLINE_DOXYGEN, from
+        # scripts/fetch-tools.py --tool doxygen) and held to the surface; then the whole site as it was built: every
+        # link and fragment, and every page reached. Without Doxygen the site's links into /api/ cannot hold.
+        set(ISOLINE_DOXYGEN "" CACHE FILEPATH
+            "The pinned Doxygen (scripts/fetch-tools.py --tool doxygen), for the docs CTests")
+        if(ISOLINE_DOXYGEN)
+            add_test(NAME docs-doxygen
+                     COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/docs-doxygen.py"
+                             --doxygen "${ISOLINE_DOXYGEN}" --build-dir "${PROJECT_BINARY_DIR}"
+                             --site "${PROJECT_BINARY_DIR}/docs-site")
+            add_test(NAME docs-site-check
+                     COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-site.py"
+                             --allow "${PROJECT_SOURCE_DIR}/scripts/site-unreachable.txt"
+                             "${PROJECT_BINARY_DIR}/docs-site")
+            set_tests_properties(docs-doxygen docs-site-check PROPERTIES LABELS "docs;lint" TIMEOUT 600)
+            set_tests_properties(docs-doxygen PROPERTIES FIXTURES_REQUIRED docs-site FIXTURES_SETUP docs-api)
+            set_tests_properties(docs-site-check PROPERTIES FIXTURES_REQUIRED "docs-site;docs-api")
+        else()
+            message(STATUS "[isoline] docs: docs-doxygen and docs-site-check not registered: "
+                           "ISOLINE_DOXYGEN is not set")
+        endif()
     endif()
     # The x86-simd-tiers-sde job's runner (P5b D27): each SDE chip's rule, and when a spec directory joins it.
     add_test(NAME simd-tiers-sde-selftest
@@ -1180,6 +1196,19 @@ if(ISOLINE_MODULE_LINT_CLANG)
                      --clang "${ISOLINE_MODULE_LINT_CLANG}")
     set_tests_properties(check-module-exports-visitor-selftest PROPERTIES LABELS "lint;docs" TIMEOUT 120
                                                                         SKIP_RETURN_CODE 77)
+    # The API reference's surface (scripts/docs-surface.py): its rules on the fixture, and docs/doxygen-surface.cfg
+    # and the api-names block current with the isoline module's header set.
+    add_test(NAME docs-surface-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/docs-surface_test.py"
+                     --clang "${ISOLINE_MODULE_LINT_CLANG}")
+    add_test(NAME docs-surface-current
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/docs-surface.py"
+                     --manifest "${PROJECT_BINARY_DIR}/modules/isoline.surface.json"
+                     --clang "${ISOLINE_MODULE_LINT_CLANG}"
+                     --work-directory "${CMAKE_CURRENT_BINARY_DIR}/docs-surface-current" --check)
+    # One parse of the header set, as module-exports-isoline's, and as heavy: alone.
+    set_tests_properties(docs-surface-selftest docs-surface-current PROPERTIES LABELS "lint;docs" TIMEOUT 300)
+    set_tests_properties(docs-surface-current PROPERTIES RUN_SERIAL TRUE)
     # The reflected module surface's comparison (meta-module-surface.reflection), on the lint's fixture module
     # and stand-ins for the reflection program (scripts/testdata/module-surface/): on every lane with the lint,
     # reflection native or not, since the comparison is Python.
