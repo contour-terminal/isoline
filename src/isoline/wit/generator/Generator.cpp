@@ -541,7 +541,10 @@ namespace
                 witName = std::format("{}-{}", resourceName, function.name);
             else if (function.kind == ast::FunctionKind::Constructor)
                 witName = "make-" + resourceName;
-            auto name = scope.claim(witName, NamePosition::Function, function.position);
+            auto name =
+                scope.claim(witName,
+                            direction == Direction::Export ? NamePosition::Export : NamePosition::Function,
+                            function.position);
             if (!name)
                 return std::unexpected { name.error() };
             pieces.cppName = *name;

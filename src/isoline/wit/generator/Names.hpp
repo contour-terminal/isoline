@@ -25,10 +25,24 @@ enum class NamePosition : uint8_t
     Field,      ///< A record's field: camelBack.
     Parameter,  ///< A function's parameter: camelBack.
     Namespace,  ///< A package's or an interface's namespace: camelBack.
+    Export,     ///< A function the world exports, a member of its Exports: camelBack.
 };
 
 /// The last NamePosition enumerator.
-inline constexpr auto LastNamePosition = NamePosition::Namespace;
+inline constexpr auto LastNamePosition = NamePosition::Export;
+
+/// A set of NamePositions, one bit per enumerator.
+using NamePositionSet = uint8_t;
+
+/// The set holding @p position alone.
+[[nodiscard]] constexpr NamePositionSet positionSetOf(NamePosition position) noexcept
+{
+    return static_cast<NamePositionSet>(1U << static_cast<unsigned>(position));
+}
+
+/// Every NamePosition.
+inline constexpr auto EveryNamePosition =
+    static_cast<NamePositionSet>((1U << (static_cast<unsigned>(LastNamePosition) + 1)) - 1);
 
 /// Why a word is reserved.
 enum class ReservedWordSource : uint8_t
@@ -37,14 +51,24 @@ enum class ReservedWordSource : uint8_t
     CLibraryMacro,      ///< A macro the C library may define.
     WindowsSdkMacro,    ///< A macro the Windows SDK defines.
     GeneratorParameter, ///< A name the generated code itself declares in a function's scope.
+    GeneratorName,      ///< A name the generated code itself uses where a generated name may stand.
 };
 
 /// One reserved word.
 struct ReservedWordRow
 {
-    std::string_view word;     ///< The word, as C++ spells it.
-    ReservedWordSource source; ///< Why it is reserved.
+    std::string_view word;                         ///< The word, as C++ spells it.
+    ReservedWordSource source;                     ///< Why it is reserved.
+    NamePositionSet positions = EveryNamePosition; ///< Where it is: everywhere, unless the generated code
+                                                   ///< declares it in some scopes only.
 };
+
+/// The positions of a function's parameters, whose scope a generated import's glue shares.
+inline constexpr auto ParameterPositions = positionSetOf(NamePosition::Parameter);
+
+/// The positions of an exported function, which names a member, a constructor parameter and a local of its
+/// Exports.
+inline constexpr auto ExportPositions = positionSetOf(NamePosition::Export);
 
 // clang-format off
 /// Every word a generated name must not be (D5).
@@ -105,6 +129,26 @@ inline constexpr auto ReservedWordRows = std::to_array<ReservedWordRow>({
     { "max", ReservedWordSource::WindowsSdkMacro }, { "near", ReservedWordSource::WindowsSdkMacro },
     { "far", ReservedWordSource::WindowsSdkMacro }, { "small", ReservedWordSource::WindowsSdkMacro },
     { "call", ReservedWordSource::GeneratorParameter }, { "context", ReservedWordSource::GeneratorParameter },
+    // The namespaces every generated scope names unqualified.
+    { "std", ReservedWordSource::GeneratorName }, { "typed", ReservedWordSource::GeneratorName },
+    // An import's glue: its definer's parameters and locals, its lambda's captures, parameters and locals.
+    { "linker", ReservedWordSource::GeneratorParameter, ParameterPositions },
+    { "types", ReservedWordSource::GeneratorParameter, ParameterPositions },
+    { "host", ReservedWordSource::GeneratorParameter, ParameterPositions },
+    { "observer", ReservedWordSource::GeneratorParameter, ParameterPositions },
+    { "names", ReservedWordSource::GeneratorParameter, ParameterPositions },
+    { "spec", ReservedWordSource::GeneratorParameter, ParameterPositions },
+    { "defined", ReservedWordSource::GeneratorParameter, ParameterPositions },
+    { "type", ReservedWordSource::GeneratorParameter, ParameterPositions },
+    { "self", ReservedWordSource::GeneratorParameter, ParameterPositions },
+    { "object", ReservedWordSource::GeneratorParameter, ParameterPositions },
+    { "made", ReservedWordSource::GeneratorParameter, ParameterPositions },
+    { "adopted", ReservedWordSource::GeneratorParameter, ParameterPositions },
+    // Exports: its bind() and that one's parameters, and the member its observer is kept in.
+    { "bind", ReservedWordSource::GeneratorName, ExportPositions },
+    { "instance", ReservedWordSource::GeneratorName, ExportPositions },
+    { "types", ReservedWordSource::GeneratorName, ExportPositions },
+    { "observer", ReservedWordSource::GeneratorName, ExportPositions },
 });
 // clang-format on
 
@@ -123,6 +167,7 @@ inline constexpr auto NamePositionRows = std::to_array<NamePositionRow>({
     { .position = NamePosition::Field, .escapeSuffix = "Field" },
     { .position = NamePosition::Parameter, .escapeSuffix = "Parameter" },
     { .position = NamePosition::Namespace, .escapeSuffix = "Interface" },
+    { .position = NamePosition::Export, .escapeSuffix = "Function" },
 });
 
 /// The C++ name of the WIT name @p witName in @p position: its words joined, each capitalized but the first

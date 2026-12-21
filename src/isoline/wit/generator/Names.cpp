@@ -60,7 +60,10 @@ std::string cppName(std::string_view witName, NamePosition position)
         name += lowered;
         first = false;
     }
-    if (std::ranges::contains(ReservedWordRows, std::string_view { name }, &ReservedWordRow::word))
+    auto const isReserved = std::ranges::any_of(ReservedWordRows, [&](ReservedWordRow const& row) {
+        return row.word == name && (row.positions & positionSetOf(position)) != 0;
+    });
+    if (isReserved)
         name += NamePositionRows[static_cast<std::size_t>(position)].escapeSuffix;
     return name;
 }

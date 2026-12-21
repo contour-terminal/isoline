@@ -423,6 +423,53 @@ TEST_CASE("Generator.exportedResourceRefusedByName")
     CHECK(generate(*graph, *graph->findWorld("fuzz:e/v"), options).has_value());
 }
 
+TEST_CASE("Generator.generatorNamesEscaped")
+{
+    // WIT names the glue itself declares: an import's parameters beside its definer's and lambda's names, and
+    // exports beside Exports' own. Each is escaped; a function of the same name elsewhere is not.
+    auto const files = fuzzWorldFiles(
+        "package fuzz:e;\n"
+        "interface b {\n"
+        "  resource r {\n"
+        "    constructor(made: u32, adopted: u32, %type: u32, host: u32) -> result<r, u32>;\n"
+        "    m: func(self: u32, object: u32, %type: u32, observer: u32) -> u32;\n"
+        "  }\n"
+        "  f: func(linker: u32, types: u32, host: u32, observer: u32, names: u32, spec: u32, defined: u32,"
+        " std: u32, typed: u32) -> u32;\n"
+        "  bind: func();\n"
+        "}\n"
+        "interface x { bind: func(); instance: func(); types: func(); observer: func(); }\n"
+        "world w { import b; export x; }\n");
+    auto const& host = contentsOf(files, "e/b.hpp");
+    for (auto const* const parameter: { "uint32_t madeParameter",
+                                        "uint32_t adoptedParameter",
+                                        "uint32_t typeParameter",
+                                        "uint32_t hostParameter",
+                                        "uint32_t selfParameter",
+                                        "uint32_t objectParameter",
+                                        "uint32_t observerParameter",
+                                        "uint32_t linkerParameter",
+                                        "uint32_t typesParameter",
+                                        "uint32_t namesParameter",
+                                        "uint32_t specParameter",
+                                        "uint32_t definedParameter",
+                                        "uint32_t stdParameter",
+                                        "uint32_t typedParameter" })
+    {
+        INFO(parameter);
+        CHECK(host.contains(parameter));
+    }
+    CHECK(host.contains(" bind(typed::HostCall& call)"));
+    auto const& exports = contentsOf(files, "e/x.hpp");
+    CHECK(exports.contains("static std::optional<Exports> bind("));
+    for (auto const* const function:
+         { "bindFunction()", "instanceFunction()", "typesFunction()", "observerFunction()" })
+    {
+        INFO(function);
+        CHECK(exports.contains(function));
+    }
+}
+
 TEST_CASE("Generator.fallibleConstructorAdoptsWhatItMade")
 {
     // `constructor() -> result<r, e>`: the host makes the object or the error; the glue adopts the object.

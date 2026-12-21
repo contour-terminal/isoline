@@ -64,6 +64,30 @@ TEST_CASE("Names.reservedWordsEscaped")
         CHECK(NamePositionRows[static_cast<std::size_t>(row.position)].position == row.position);
 }
 
+TEST_CASE("Names.generatorNamesEscapedWhereTheyCollide")
+{
+    // A name the generated code declares is escaped in the positions whose scope it shares, and only there:
+    // an import's glue declares `host` beside the parameters, Exports declares `bind` beside the exports.
+    constexpr auto Cases = std::to_array<NameCase>({
+        { .wit = "host", .position = NamePosition::Parameter, .cpp = "hostParameter" },
+        { .wit = "host", .position = NamePosition::Function, .cpp = "host" },
+        { .wit = "self", .position = NamePosition::Parameter, .cpp = "selfParameter" },
+        { .wit = "types", .position = NamePosition::Parameter, .cpp = "typesParameter" },
+        { .wit = "types", .position = NamePosition::Namespace, .cpp = "types" },
+        { .wit = "types", .position = NamePosition::Export, .cpp = "typesFunction" },
+        { .wit = "bind", .position = NamePosition::Export, .cpp = "bindFunction" },
+        { .wit = "bind", .position = NamePosition::Function, .cpp = "bind" },
+        { .wit = "observer", .position = NamePosition::Export, .cpp = "observerFunction" },
+        { .wit = "std", .position = NamePosition::Field, .cpp = "stdField" },
+        { .wit = "typed", .position = NamePosition::Namespace, .cpp = "typedInterface" },
+    });
+    for (auto const& item: Cases)
+    {
+        INFO(item.wit << " " << static_cast<int>(item.position));
+        CHECK(cppName(item.wit, item.position) == item.cpp);
+    }
+}
+
 TEST_CASE("Names.collisionRefused")
 {
     auto scope = NameScope {};
