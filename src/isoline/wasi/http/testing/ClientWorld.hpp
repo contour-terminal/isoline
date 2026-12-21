@@ -187,24 +187,24 @@ class TestServer
         [[nodiscard]] core::async::Task<core::http::HttpResult<core::http::OutgoingResponse>> handle(
             core::http::IncomingRequest request) override
         {
-            auto seen = SeenRequest { .method = std::string { request.head.method.text() },
-                                      .target = std::string { request.head.target.text() },
-                                      .fields = request.head.fields,
-                                      .body = {},
-                                      .trailers = {} };
+            auto record = SeenRequest { .method = std::string { request.head.method.text() },
+                                        .target = std::string { request.head.target.text() },
+                                        .fields = request.head.fields,
+                                        .body = {},
+                                        .trailers = {} };
             while (true)
             {
                 auto chunk = co_await request.body->read(4096);
                 if (!chunk)
                     co_return std::unexpected { std::move(chunk.error()) };
                 for (auto const byte: chunk->bytes)
-                    seen.body.push_back(static_cast<char>(byte));
+                    record.body.push_back(static_cast<char>(byte));
                 if (chunk->end == core::http::BodyEnd::Reached)
                     break;
             }
             if (auto trailers = co_await request.body->trailers())
-                seen.trailers = std::move(*trailers);
-            _server->seen.push_back(std::move(seen));
+                record.trailers = std::move(*trailers);
+            _server->seen.push_back(std::move(record));
             auto response = core::http::OutgoingResponse {};
             response.head.status = _reply.status;
             for (auto const& [name, value]: _reply.fields)
