@@ -47,11 +47,13 @@ set(isolineCSources
     WasmEngine.cpp
     WasmExtern.cpp
     WasmFunc.cpp
+    WasmGlobal.cpp
     WasmInstance.cpp
     WasmMemory.cpp
     WasmModule.cpp
     WasmRefs.cpp
     WasmStore.cpp
+    WasmTable.cpp
     WasmTrap.cpp
     WasmTypes.cpp
     WasmValues.cpp
@@ -59,6 +61,7 @@ set(isolineCSources
     detail/Call.cpp
     detail/CallbackHostFunction.cpp
     detail/Convert.cpp
+    detail/ExternAccess.cpp
     detail/Refs.cpp
     detail/StoreContext.cpp
     detail/Values.cpp)

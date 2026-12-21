@@ -91,3 +91,52 @@ wasm_memory_pages_t wasm_memory_size(wasm_memory_t const* memory)
         },
         [] { return wasm_memory_pages_t { 0 }; });
 }
+
+wasm_memorytype_t* wasm_memory_type(wasm_memory_t const* memory)
+{
+    return detail::boundary(
+        [&]() -> wasm_memorytype_t* {
+            auto* const type = wasm_extern_type(wasm_memory_as_extern_const(memory));
+            return type == nullptr ? nullptr : wasm_externtype_as_memorytype(type);
+        },
+        [] { return static_cast<wasm_memorytype_t*>(nullptr); });
+}
+
+byte_t* wasm_memory_data(wasm_memory_t* memory)
+{
+    return detail::boundary(
+        [&]() -> byte_t* {
+            auto const context = memory == nullptr ? nullptr : detail::lockContext(memory->context());
+            if (context == nullptr)
+                return nullptr;
+            // Valid until the memory next grows or the store is next called into; a shared memory has no
+            // span.
+            auto const view = context->store().memoryView(memory->handle());
+            return view ? reinterpret_cast<byte_t*>(view->data()) : nullptr;
+        },
+        [] { return static_cast<byte_t*>(nullptr); });
+}
+
+size_t wasm_memory_data_size(wasm_memory_t const* memory)
+{
+    return detail::boundary(
+        [&]() -> size_t {
+            auto const context = memory == nullptr ? nullptr : detail::lockContext(memory->context());
+            if (context == nullptr)
+                return 0;
+            auto const size = context->store().memorySize(memory->handle());
+            return size ? static_cast<size_t>(size->bytes) : 0;
+        },
+        [] { return size_t { 0 }; });
+}
+
+bool wasm_memory_grow(wasm_memory_t* memory, wasm_memory_pages_t delta)
+{
+    return detail::boundary(
+        [&] {
+            auto* const error = isoline_memory_grow(memory, delta, nullptr);
+            isoline_error_delete(error);
+            return error == nullptr;
+        },
+        [] { return false; });
+}

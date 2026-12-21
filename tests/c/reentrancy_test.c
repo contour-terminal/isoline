@@ -35,6 +35,10 @@ static wasm_store_t* c_test_other;
 static wasm_module_t* c_test_loaded;
 static wasm_func_t* c_test_noop;
 static wasm_memory_t* c_test_memory;
+static wasm_table_t* c_test_table;
+static wasm_global_t* c_test_global;
+static wasm_globaltype_t* c_test_global_type;
+static wasm_tabletype_t* c_test_table_type;
 static wasm_functype_t* c_test_type;
 static wasm_memorytype_t* c_test_memory_type;
 
@@ -90,6 +94,20 @@ static int c_test_row_access(void)
     int allowed = wasm_memory_size(c_test_memory) >= 1 && foreign != NULL && copy != NULL;
     wasm_memory_set_host_info(c_test_memory, &info);
     allowed = allowed && wasm_memory_get_host_info(c_test_memory) == &info;
+    {
+        wasm_val_t value;
+        wasm_ref_t* element = NULL;
+        value.kind = WASM_I32;
+        value.of.i32 = 11;
+        wasm_global_set(c_test_global, &value);
+        value.of.i32 = 0;
+        wasm_global_get(c_test_global, &value);
+        allowed = allowed && value.of.i32 == 11;
+        allowed = allowed && wasm_table_set(c_test_table, 0, wasm_func_as_ref(c_test_noop));
+        element = wasm_table_get(c_test_table, 0);
+        allowed = allowed && element != NULL && wasm_func_same(wasm_ref_as_func(element), c_test_noop);
+        wasm_ref_delete(element);
+    }
     wasm_ref_delete(copy);
     wasm_foreign_delete(foreign);
     return allowed ? C_TEST_ALLOWED : C_TEST_UNEXPECTED;
@@ -100,7 +118,9 @@ static int c_test_row_grow(void)
 {
     uint64_t previous = 0;
     isoline_error_t* const error = isoline_memory_grow(c_test_memory, 1, &previous);
-    int const allowed = error == NULL && previous >= 1;
+    int const allowed = error == NULL && previous >= 1 && wasm_memory_grow(c_test_memory, 1)
+                        && wasm_table_grow(c_test_table, 1, NULL)
+                        && wasm_memory_data_size(c_test_memory) == (size_t) (previous + 2) * 65536;
     isoline_error_delete(error);
     return allowed ? C_TEST_ALLOWED : C_TEST_UNEXPECTED;
 }
@@ -126,8 +146,13 @@ static int c_test_row_define(void)
     wasm_extern_t const* imports[1];
     wasm_extern_t* externs[1];
     wasm_extern_vec_t importVector;
+    wasm_val_t zero;
     int refused = wasm_func_new(c_test_store, c_test_type, c_test_nothing) == NULL;
     refused = refused && wasm_memory_new(c_test_store, c_test_memory_type) == NULL;
+    refused = refused && wasm_table_new(c_test_store, c_test_table_type, NULL) == NULL;
+    zero.kind = WASM_I32;
+    zero.of.i32 = 0;
+    refused = refused && wasm_global_new(c_test_store, c_test_global_type, &zero) == NULL;
     refused = refused
               && c_test_code_of(
                      isoline_func_new(c_test_store, c_test_type, c_test_isoline_nothing, NULL, NULL, &func))
@@ -216,8 +241,17 @@ static int c_test_world_new(wasm_engine_t* engine, wasm_func_callback_t body, wa
     isoline_error_delete(isoline_module_new(engine, c_test_module, sizeof c_test_module, &c_test_loaded));
     c_test_noop = wasm_func_new(c_test_store, c_test_type, c_test_nothing);
     c_test_memory = wasm_memory_new(c_test_store, c_test_memory_type);
+    c_test_global_type = wasm_globaltype_new(wasm_valtype_new_i32(), WASM_VAR);
+    c_test_table_type = wasm_tabletype_new(wasm_valtype_new_funcref(), &limits);
+    {
+        wasm_val_t zero;
+        zero.kind = WASM_I32;
+        zero.of.i32 = 0;
+        c_test_global = wasm_global_new(c_test_store, c_test_global_type, &zero);
+    }
+    c_test_table = wasm_table_new(c_test_store, c_test_table_type, NULL);
     host = wasm_func_new(c_test_store, c_test_type, body);
-    if (c_test_loaded == NULL || host == NULL)
+    if (c_test_loaded == NULL || host == NULL || c_test_global == NULL || c_test_table == NULL)
         return 0;
     imports[0] = wasm_func_as_extern_const(host);
     error = isoline_instance_new(c_test_store, c_test_loaded, imports, 1, instance, &trap);
@@ -232,6 +266,10 @@ static void c_test_world_delete(wasm_instance_t* instance, int storeGone)
 {
     wasm_instance_delete(instance);
     wasm_memory_delete(c_test_memory);
+    wasm_table_delete(c_test_table);
+    wasm_global_delete(c_test_global);
+    wasm_tabletype_delete(c_test_table_type);
+    wasm_globaltype_delete(c_test_global_type);
     wasm_func_delete(c_test_noop);
     wasm_module_delete(c_test_loaded);
     wasm_functype_delete(c_test_type);

@@ -11,7 +11,7 @@ This page grows with the C API; it describes what is implemented so far.
 ## What this release provides
 
 The C API arrives in steps. This release has its foundation, engines, stores, modules, instances, values,
-references, functions and traps; the next adds the rest of globals, tables and memories.
+references, functions, traps, globals, tables and memories; module serialization and the AOT cache come next.
 
 - **The library.** `isoline_c` (shared) and `isoline_c_static`, installed by the install component
   `isoline-c`: the headers beneath `include/isoline/`, the static library and the archives it links beneath
@@ -52,9 +52,15 @@ references, functions and traps; the next adds the rest of globals, tables and m
   says why a call was refused; every `wasm_trap_*` and `wasm_frame_*` function (no origin, an empty trace),
   `isoline_trap_new_host_trap()`, `_failure()`, `_code()`, `_refused_growth()`, `_exception()`,
   `isoline_error_trap()` and `isoline_error_refusal()` (*Calls and traps*, below).
-- **Memories, minimally** (`extern.h`): `wasm_memory_new()`, `_size()`, `isoline_memory_grow()`.
+- **Globals, tables and memories** (`extern.h`): every `wasm_global_*`, `wasm_table_*` and `wasm_memory_*`
+  function, with no instance (a host's own or an instance's export alike), refusing quietly as `wasm.h` does
+  (`wasm_global_set()` of a const global has no effect, `wasm_table_set()` past the end is false,
+  `wasm_memory_new()` past the store's limit is NULL); `isoline_global_new()`, `_get()` and `_set()` of any
+  value, v128 included, `isoline_table_grow()`, `_size()`, `isoline_memory_grow()` and `_size_pages()`, at 64 bits
+  and with the reason of every refusal (`isoline_error_refusal()` for a growth). `wasm_memory_data()` is valid
+  until the memory next grows or the store is next called into.
 
-The rest of `wasm.h` (the rest of globals, tables and memories) is declared by the header and not yet defined by this release: a
+The rest of `wasm.h` (module serialization, `wasm_module_serialize()` and `_deserialize()`) is declared by the header and not yet defined by this release: a
 program that calls one of those functions does not link against it.
 
 ## Where Isoline departs from wasm.h
@@ -106,6 +112,9 @@ the `wasm_` functions it extends. The spellings so taken from `wasm.h`:
 | `memorytype` | `wasm_memorytype_*` | `isoline_memorytype_new`, `_limits64`, `_page_size_log2`, `_address_bits` |
 | `tabletype` | `wasm_tabletype_*` | `isoline_tabletype_new`, `_limits64`, `_address_bits` |
 | `externtype` | `wasm_externtype_*` | none yet |
+| `global` | `wasm_global_*` | `isoline_global_new`, `_get`, `_set` |
+| `table` | `wasm_table_*` | `isoline_table_grow`, `_size` |
+| `memory` | `wasm_memory_*` | `isoline_memory_grow`, `_size_pages` |
 | `func` | `wasm_func_*` | `isoline_func_new`, `_call` |
 | `val` | `wasm_val_*` | `isoline_val_t`, `isoline_val_delete` |
 | `ref` | `wasm_ref_*` | `isoline_ref_heap`, `_i31_new`, `_i31_value` |
