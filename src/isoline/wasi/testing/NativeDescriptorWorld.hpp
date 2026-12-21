@@ -95,6 +95,12 @@ class NativeDescriptorWorld
         return *descriptor;
     }
 
+    /// Drops @p descriptor from the store, which closes its handle (REQUIREd).
+    void drop(component::api::typed::Own<filesystem::types::IDescriptor>& descriptor)
+    {
+        REQUIRE(component::api::typed::drop(_rig.store(), descriptor).has_value());
+    }
+
     /// A call's HostCall.
     [[nodiscard]] component::api::typed::HostCall call()
     {

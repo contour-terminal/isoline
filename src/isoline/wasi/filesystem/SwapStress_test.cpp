@@ -66,7 +66,7 @@ TEST_CASE("SwapStress.renameRace", "[threading]")
     while (std::chrono::steady_clock::now() < deadline)
     {
         ++attempts;
-        auto const opened = world.drive(
+        auto opened = world.drive(
             world.host(grant).openAt(world.call(),
                                      flagsOf<types::PathFlags>(types::PathFlags::SymlinkFollow),
                                      "d/secret",
@@ -80,6 +80,9 @@ TEST_CASE("SwapStress.renameRace", "[threading]")
             && std::string(reinterpret_cast<char const*>(chunk->bytes.data()), chunk->bytes.size())
                    == isoline::wasi::testing::OutsideSecret)
             ++leaked;
+        // Closed at once: Windows renames no directory with a handle open beneath it, so a file held open
+        // would pin `d` in place and no swap would ever land.
+        world.drop(*opened);
     }
     stop.store(true, std::memory_order_relaxed);
     swapper.join();
