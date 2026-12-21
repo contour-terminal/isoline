@@ -184,6 +184,19 @@ namespace
         return Unit {};
     }
 
+    /// The connection of @p core, shared with the core: the core, and its place in the socket quota, live as
+    /// long as the stream that holds it.
+    [[nodiscard]] std::shared_ptr<core::net::ISocket> sharedConnection(std::shared_ptr<TcpCore> const& core)
+    {
+        return std::shared_ptr<core::net::ISocket> { core, core->connection.get() };
+    }
+
+    /// The listener's share of @p core, shared with the core, as sharedConnection().
+    [[nodiscard]] std::shared_ptr<ListenerShare> sharedListener(std::shared_ptr<TcpCore> const& core)
+    {
+        return std::shared_ptr<ListenerShare> { core, core->listener.get() };
+    }
+
     /// A failed connect leaves the socket Closed; so does one cancelled (its subtask's stop) while in flight.
     class ConnectAttempt
     {
@@ -274,7 +287,8 @@ namespace
 
     /// The guest's accept stream: each connection the coroutine accepted becomes a Connected tcp-socket of
     /// the reading context, counted against its socket quota (a connection beyond it is closed and skipped).
-    /// It holds a share of the listener, the socket handle another.
+    /// It holds a share of the listener through the socket's core (and with it the socket's place in the
+    /// quota), the socket handle another.
     class AcceptProducer final: public api::IStreamProducer<SocketOwn>
     {
       public:
@@ -400,9 +414,9 @@ HostTcpSocket::HostTcpSocket(AddressFamily family,
                   .listener = nullptr,
                   .backlog = std::min(DefaultListenBacklog, environment.limits.maxListenBacklog),
                   .send = StreamUse::Unused,
-                  .receive = StreamUse::Unused }) },
-    _environment { std::move(environment) },
-    _place { std::move(place) }
+                  .receive = StreamUse::Unused,
+                  .place = std::move(place) }) },
+    _environment { std::move(environment) }
 {
 }
 
@@ -417,9 +431,9 @@ HostTcpSocket::HostTcpSocket(AddressFamily family,
                                                 .listener = nullptr,
                                                 .backlog = DefaultListenBacklog,
                                                 .send = StreamUse::Unused,
-                                                .receive = StreamUse::Unused }) },
-    _environment { std::move(environment) },
-    _place { std::move(place) }
+                                                .receive = StreamUse::Unused,
+                                                .place = std::move(place) }) },
+    _environment { std::move(environment) }
 {
 }
 
@@ -476,14 +490,13 @@ typed::HostResult<std::expected<api::HostStream<SocketOwn>, types::ErrorCode>> H
             return Answer { std::unexpect, socketErrorCodeOf(listening.error()) };
         }
         auto const listener = std::shared_ptr<core::net::IListener> { std::move(*listening) };
-        auto share = std::make_shared<ListenerShare>(listener);
         _core->unconnected.reset();
-        _core->listener = share;
+        _core->listener = std::make_shared<ListenerShare>(listener);
         _core->state = TcpState::Listening;
         auto state = std::make_shared<AcceptState>(*_environment.loop);
         auto stream = api::HostStream<SocketOwn>::create(
             call.context().store(),
-            std::make_shared<AcceptProducer>(state, std::move(share), _environment, _core->family));
+            std::make_shared<AcceptProducer>(state, sharedListener(_core), _environment, _core->family));
         if (!stream)
             return std::unexpected { endRefused() };
         detail::spawnOn(*_environment.loop, runAccept(std::move(state), listener));
@@ -514,7 +527,7 @@ typed::HostResult<api::HostFuture<UnitAnswer>> HostTcpSocket::send(
         auto future = pumpFromGuest<types::ErrorCode>(store,
                                                       *_environment.loop,
                                                       data,
-                                                      std::make_shared<TcpSink>(_core->connection),
+                                                      std::make_shared<TcpSink>(sharedConnection(_core)),
                                                       _environment.limits.maxReadChunk);
         if (!future)
             return std::unexpected { endRefused() };
@@ -545,7 +558,7 @@ typed::HostResult<std::tuple<api::HostStream<uint8_t>, api::HostFuture<UnitAnswe
         }
         auto streams = pumpToGuest<types::ErrorCode>(store,
                                                      *_environment.loop,
-                                                     std::make_shared<TcpSource>(_core->connection),
+                                                     std::make_shared<TcpSource>(sharedConnection(_core)),
                                                      _environment.limits.maxReadChunk);
         if (!streams)
             return std::unexpected { endRefused() };

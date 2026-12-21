@@ -79,7 +79,10 @@ enum class StreamUse : uint8_t
     Used,   ///< Called; a second call is invalid-state.
 };
 
-/// What a TCP socket shares with its connect in flight: its state and the object below it.
+/// What a TCP socket shares with its connect in flight and with the streams it handed out: its state, the
+/// object below it, and its place in the socket quota. A stream holds the connection or the listener through
+/// the core (an aliasing share), so the place is given back only with the last share of the OS object, not
+/// when the guest drops the handle while a stream keeps the socket open.
 struct TcpCore
 {
     core::net::AddressFamily family = core::net::AddressFamily::Ipv4; ///< The family it was created with.
@@ -90,6 +93,7 @@ struct TcpCore
     uint32_t backlog = DefaultListenBacklog;                          ///< What listen will listen with.
     StreamUse send = StreamUse::Unused;                               ///< Whether send was called.
     StreamUse receive = StreamUse::Unused;                            ///< Whether receive was called.
+    std::unique_ptr<QuotaPlace> place;                                ///< Its place in the socket quota.
 };
 
 /// A `tcp-socket` (D4).
@@ -180,7 +184,6 @@ class HostTcpSocket final: public generated::sockets::types::ITcpSocket
   private:
     std::shared_ptr<TcpCore> _core;
     SocketEnvironment _environment;
-    std::unique_ptr<QuotaPlace> _place;
 };
 
 /// wasi:sockets/types' static functions: tcp-socket.create and udp-socket.create, each counted against

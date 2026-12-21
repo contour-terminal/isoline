@@ -17,9 +17,12 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <ranges>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
+#include <vector>
 
 #include <isoline/wasi/generated/BoundFunctions.hpp>
 #include <isoline/wasi/sockets/ErrorMapping.hpp>
@@ -290,6 +293,65 @@ TEST_CASE("Tcp.socketCap")
     CHECK(caseOf(*host.tcpSocketCreate(call, testing::socketTypes::IpAddressFamily::Ipv4))
           == "out-of-memory");
     CHECK(world.spy.opened == 4);
+}
+
+TEST_CASE("Tcp.socketCapHeldByStreams")
+{
+    // A socket's place in the quota is its OS object's: the accept and receive streams keep the listener and
+    // the connection open after the guest dropped the handle, and keep the place with them.
+    auto limits = WasiLimits {};
+    limits.maxSockets = 4;
+    auto world = SocketWorld { testing::loopbackPolicy(), limits };
+    auto host = sockets::HostSockets { world.environment };
+    auto server = testing::LoopbackServer { world.loop };
+    auto call = world.call();
+    auto* const context = &call.state<WasiContext>();
+    auto accepts = std::vector<isoline::component::api::HostStream<
+        isoline::component::api::typed::Own<testing::socketTypes::ITcpSocket>>> {};
+    auto receives = std::vector<isoline::component::api::HostStream<uint8_t>> {};
+    auto peers = std::vector<std::shared_ptr<core::net::ISocket>> {};
+    auto refused = 0;
+    for (auto const index: std::views::iota(0, 10))
+    {
+        auto place = sockets::enterQuota(world.environment.sockets, context, limits.maxSockets);
+        if (place == nullptr)
+        {
+            ++refused;
+            continue;
+        }
+        auto opened = world.spy.openTcp(AddressFamily::Ipv4);
+        REQUIRE(opened.has_value());
+        auto socket = std::make_unique<sockets::HostTcpSocket>(
+            AddressFamily::Ipv4, std::move(*opened), world.environment, std::move(place));
+        if (index % 2 == 0)
+        {
+            bindLoopback(world, *socket);
+            auto stream = socket->listen(call);
+            REQUIRE(stream.has_value());
+            REQUIRE(stream->has_value());
+            accepts.push_back(std::move(**stream));
+        }
+        else
+        {
+            REQUIRE(world.connect(*socket, witV4(127, 0, 0, 1, server.port)).has_value());
+            peers.push_back(server.accept());
+            auto streams = socket->receive(call);
+            REQUIRE(streams.has_value());
+            receives.push_back(std::move(std::get<0>(*streams)));
+        }
+        socket.reset(); // The guest drops the handle; its stream lives on.
+    }
+    CHECK(refused == 6);
+    CHECK(caseOf(*host.tcpSocketCreate(call, testing::socketTypes::IpAddressFamily::Ipv4))
+          == "out-of-memory");
+
+    // The streams go: so do the OS objects, and their places.
+    accepts.clear();
+    receives.clear();
+    world.turnFor(50ms);
+    auto const created = host.tcpSocketCreate(call, testing::socketTypes::IpAddressFamily::Ipv4);
+    REQUIRE(created.has_value());
+    CHECK(created->has_value());
 }
 
 TEST_CASE("Tcp.deniedConnect")

@@ -155,6 +155,8 @@ class HostUdpSocket final: public generated::sockets::types::IUdpSocket
 
   private:
     std::shared_ptr<UdpCore> _core;
+    /// Its place in the socket quota, given back with the handle: unlike TCP's, no stream outlives a UDP
+    /// handle, and the destructor closes the OS socket, so an operation in flight holds the core alone.
     std::unique_ptr<QuotaPlace> _place;
 };
 
