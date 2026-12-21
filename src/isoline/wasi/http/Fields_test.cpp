@@ -160,6 +160,31 @@ TEST_CASE("Fields.sizeExceeded")
     CHECK(labelOf(listed->error()) == "size-exceeded");
 }
 
+TEST_CASE("Fields.entriesBounded")
+{
+    // Empty values take five bytes a line, far within maxHeadBytes: the entry count stops them at maxFields,
+    // as core::http stops a head's field lines.
+    auto limits = core::http::HttpLimits {};
+    limits.maxFields = 8;
+    auto rig = HttpRig { limits };
+    auto own = rig.newFields();
+    auto& fields = rig.fieldsOf(own);
+    for ([[maybe_unused]] auto const index: std::views::iota(std::size_t { 0 }, limits.maxFields))
+        CHECK(outcomeOf(fields.append(rig.call(), "a", FieldValue {})) == "ok");
+    CHECK(outcomeOf(fields.append(rig.call(), "b", FieldValue {})) == "size-exceeded");
+    CHECK(fields.data()->entries.size() == limits.maxFields);
+    // Replacing what is there is counted net of it.
+    CHECK(outcomeOf(fields.set(rig.call(), "a", std::vector<FieldValue>(limits.maxFields))) == "ok");
+    CHECK(outcomeOf(fields.set(rig.call(), "a", std::vector<FieldValue>(limits.maxFields + 1)))
+          == "size-exceeded");
+    CHECK(fields.data()->entries.size() == limits.maxFields);
+    auto many = std::vector<std::tuple<FieldName, FieldValue>>(limits.maxFields + 1, { "c", FieldValue {} });
+    auto const listed = rig.types().fieldsFromList(rig.call(), std::move(many));
+    REQUIRE(listed.has_value());
+    REQUIRE_FALSE(listed->has_value());
+    CHECK(labelOf(listed->error()) == "size-exceeded");
+}
+
 TEST_CASE("Fields.fromListAndCoreFields")
 {
     auto rig = HttpRig {};

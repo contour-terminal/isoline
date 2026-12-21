@@ -95,7 +95,7 @@ enum class HeaderRefusal : uint8_t
     Immutable,     ///< The fields are an immutable child (`get-headers`, an incoming message's).
     InvalidSyntax, ///< The name is not a token, or a value holds what core::http::Fields refuses.
     Forbidden,     ///< The name is one of ForbiddenFieldRows.
-    SizeExceeded,  ///< Past HttpLimits::maxHeadBytes, or a line past maxFieldBytes.
+    SizeExceeded,  ///< Past HttpLimits::maxHeadBytes or maxFields, or a line past maxFieldBytes.
 };
 
 /// One row of HeaderErrorRows.

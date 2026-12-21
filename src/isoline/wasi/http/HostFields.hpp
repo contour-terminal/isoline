@@ -73,16 +73,21 @@ struct FieldsData
     std::size_t bytes = 0;           ///< Their lines' bytes together (`name: value` and CRLF each).
 };
 
-/// The bounds a fields is held to: core::http's head limits (D5).
+/// The bounds a fields is held to: core::http's head limits (D5). The entry count is bounded as well as the
+/// bytes, as core::http bounds a head's field lines: each entry is a host object that the bytes alone do not
+/// count, so a guest's empty values would otherwise hold some ten times the section's bytes.
 struct FieldsLimits
 {
     std::size_t maxSectionBytes = std::size_t { 64 } * 1024; ///< HttpLimits::maxHeadBytes.
     std::size_t maxLineBytes = std::size_t { 16 } * 1024;    ///< HttpLimits::maxFieldBytes.
+    std::size_t maxEntries = 100;                            ///< HttpLimits::maxFields.
 
     /// The limits of @p limits.
     [[nodiscard]] static FieldsLimits of(core::http::HttpLimits const& limits) noexcept
     {
-        return FieldsLimits { .maxSectionBytes = limits.maxHeadBytes, .maxLineBytes = limits.maxFieldBytes };
+        return FieldsLimits { .maxSectionBytes = limits.maxHeadBytes,
+                              .maxLineBytes = limits.maxFieldBytes,
+                              .maxEntries = limits.maxFields };
     }
 };
 

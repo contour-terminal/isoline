@@ -65,18 +65,42 @@ namespace
         return bytes;
     }
 
-    /// Whether @p data, its entries named @p name taking @p removed bytes, may take lines of @p added bytes,
-    /// none past the line limit.
+    /// The entries @p data has named @p name.
+    [[nodiscard]] std::size_t countNamed(FieldsData const& data, std::string_view name) noexcept
+    {
+        return static_cast<std::size_t>(std::ranges::count_if(
+            data.entries, [name](FieldEntry const& entry) { return equalsIgnoringCase(entry.name, name); }));
+    }
+
+    /// A change to a fields' entries: what it takes away and what it adds.
+    struct FieldsChange
+    {
+        std::size_t removedBytes = 0;   ///< The bytes of the entries it removes.
+        std::size_t removedEntries = 0; ///< The entries it removes.
+        std::size_t addedBytes = 0;     ///< The bytes of the lines it adds.
+        std::size_t addedEntries = 0;   ///< The lines it adds.
+        std::size_t longestLine = 0;    ///< The longest of them.
+    };
+
+    /// Whether @p data may take @p change: no line past the line limit, the bytes within the section's, and
+    /// the entries within the count.
+    /// @return The bytes after it; or SizeExceeded.
     [[nodiscard]] std::expected<std::size_t, HeaderRefusal> sizeAfter(FieldsData const& data,
-                                                                      std::size_t removed,
-                                                                      std::size_t added,
-                                                                      std::size_t longestLine,
+                                                                      FieldsChange const& change,
                                                                       FieldsLimits const& limits) noexcept
     {
-        auto const bytes = data.bytes - removed + added;
-        if (longestLine > limits.maxLineBytes || bytes > limits.maxSectionBytes)
+        auto const bytes = data.bytes - change.removedBytes + change.addedBytes;
+        auto const entries = data.entries.size() - change.removedEntries + change.addedEntries;
+        if (change.longestLine > limits.maxLineBytes || bytes > limits.maxSectionBytes
+            || entries > limits.maxEntries)
             return std::unexpected { HeaderRefusal::SizeExceeded };
         return bytes;
+    }
+
+    /// The change one line of @p bytes adds.
+    [[nodiscard]] FieldsChange oneLine(std::size_t bytes) noexcept
+    {
+        return FieldsChange { .addedBytes = bytes, .addedEntries = 1, .longestLine = bytes };
     }
 
     /// Removes @p data's entries named @p name.
@@ -118,7 +142,7 @@ std::expected<FieldsData, HeaderRefusal> fieldsDataOf(std::vector<std::tuple<Fie
         if (isForbiddenField(name))
             return std::unexpected { HeaderRefusal::Forbidden };
         auto const line = lineBytes(name, value.size());
-        auto const bytes = sizeAfter(data, 0, line, line, limits);
+        auto const bytes = sizeAfter(data, oneLine(line), limits);
         if (!bytes)
             return std::unexpected { bytes.error() };
         data.bytes = *bytes;
@@ -210,7 +234,12 @@ typed::HostResult<std::expected<typed::Unit, HeaderError>> HostFields::set(
             added += line;
             longest = std::max(longest, line);
         }
-        auto const bytes = sizeAfter(*_data, bytesNamed(*_data, name), added, longest, _environment.limits);
+        auto const change = FieldsChange { .removedBytes = bytesNamed(*_data, name),
+                                           .removedEntries = countNamed(*_data, name),
+                                           .addedBytes = added,
+                                           .addedEntries = value.size(),
+                                           .longestLine = longest };
+        auto const bytes = sizeAfter(*_data, change, _environment.limits);
         if (!bytes)
             return Result { refused(bytes.error()) };
         auto const spelling = spellingOf(*_data, std::move(name));
@@ -255,7 +284,7 @@ typed::HostResult<std::expected<typed::Unit, HeaderError>> HostFields::append(ty
         if (!isValidLine(name, value))
             return Result { refused(HeaderRefusal::InvalidSyntax) };
         auto const line = lineBytes(name, value.size());
-        auto const bytes = sizeAfter(*_data, 0, line, line, _environment.limits);
+        auto const bytes = sizeAfter(*_data, oneLine(line), _environment.limits);
         if (!bytes)
             return Result { refused(bytes.error()) };
         _data->entries.push_back(
