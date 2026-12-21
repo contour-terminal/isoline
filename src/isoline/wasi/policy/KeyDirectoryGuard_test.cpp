@@ -226,8 +226,10 @@ TEST_CASE("KeyDirectoryGuard.symlinkedGrant")
 
 TEST_CASE("KeyDirectoryGuard.swapBetweenCheckAndOpen")
 {
-    // The grant's path names an unrelated directory when it is opened and checked, and the key directory's
-    // parent right after: the guest's preopen is the object checked, never what the path names later.
+    // The grant's path names an unrelated directory when it is opened and checked, and the key directory
+    // right after: the guest's preopen is the object checked, never what the path names later. The key
+    // directory itself moves, not its parent: Windows renames an open directory, but no directory with an
+    // open one beneath it, and the guard holds the key's handle.
     auto const temporary = core::testing::ScopedTempDir { "isoline-key-guard" };
     auto const& root = temporary.path();
     std::filesystem::create_directories(root / "parent" / "isoline");
@@ -236,10 +238,11 @@ TEST_CASE("KeyDirectoryGuard.swapBetweenCheckAndOpen")
     auto fixture = testing::WasiFixture {};
     auto const key = native.open(root / "parent" / "isoline");
     auto const guard = KeyDirectoryGuard { native.fileSystem(), *key };
-    auto const swapping = AfterCheckGuard { guard, [&root] {
-                                               std::filesystem::rename(root / "grant", root / "grant.old");
-                                               std::filesystem::rename(root / "parent", root / "grant");
-                                           } };
+    auto const swapping =
+        AfterCheckGuard { guard, [&root] {
+                             std::filesystem::rename(root / "grant", root / "grant.old");
+                             std::filesystem::rename(root / "parent" / "isoline", root / "grant");
+                         } };
     auto grants = Grants {};
     grants.directories.push_back(DirectoryGrant {
         .hostDirectory = root / "grant", .guestPath = "/g", .access = DirectoryAccess::ReadWrite });
@@ -249,13 +252,13 @@ TEST_CASE("KeyDirectoryGuard.swapBetweenCheckAndOpen")
     REQUIRE((*context)->preopens().size() == 1);
     auto const& kept = (*context)->preopens().front().descriptor;
     auto const checked = native.open(root / "grant.old");
-    auto const keyParent = native.open(root / "grant");
+    auto const keyNow = native.open(root / "grant");
     auto const isChecked = native.run(kept->isSameObject(checked.get()));
     REQUIRE(isChecked.has_value());
     CHECK(*isChecked);
-    auto const isKeyParent = native.run(kept->isSameObject(keyParent.get()));
-    REQUIRE(isKeyParent.has_value());
-    CHECK_FALSE(*isKeyParent);
+    auto const isKey = native.run(kept->isSameObject(keyNow.get()));
+    REQUIRE(isKey.has_value());
+    CHECK_FALSE(*isKey);
 }
 
 TEST_CASE("KeyDirectoryGuard.unlistedRelationFailsClosed")
