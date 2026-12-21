@@ -18,12 +18,12 @@ namespace isoline::binary
 /// The kind of a value type: a number, a vector, or a reference.
 enum class ValueKind : uint8_t
 {
-    I32,
-    I64,
-    F32,
-    F64,
-    V128,
-    Ref,
+    I32,  ///< A 32-bit integer.
+    I64,  ///< A 64-bit integer.
+    F32,  ///< A 32-bit IEEE 754 float.
+    F64,  ///< A 64-bit IEEE 754 float.
+    V128, ///< A 128-bit vector (SIMD).
+    Ref,  ///< A reference, of the heap type the ValueType names.
 };
 
 /// Whether a reference type admits null.
@@ -180,8 +180,8 @@ template <typename Map>
 /// The type of the addresses a memory or table is indexed with (memory64 and table64 use I64).
 enum class AddressType : uint8_t
 {
-    I32,
-    I64,
+    I32, ///< 32-bit addresses, as WebAssembly 1.0 has them.
+    I64, ///< 64-bit addresses (memory64, table64).
 };
 
 /// The last AddressType enumerator; it must name whichever enumerator is listed last above.
@@ -298,8 +298,8 @@ struct MemoryType
 /// Whether a global can be assigned to.
 enum class Mutability : uint8_t
 {
-    Const,
-    Var,
+    Const, ///< Immutable.
+    Var,   ///< Assignable with global.set.
 };
 
 /// The last Mutability enumerator, which sizes the tables indexed by it (meta/EnumTables.def).
@@ -562,11 +562,11 @@ template <typename Map>
 /// What an import or export names.
 enum class ExternKind : uint8_t
 {
-    Func,
-    Table,
-    Memory,
-    Global,
-    Tag,
+    Func,   ///< A function.
+    Table,  ///< A table.
+    Memory, ///< A linear memory.
+    Global, ///< A global.
+    Tag,    ///< An exception tag.
 };
 
 /// The last ExternKind enumerator; it must name whichever enumerator is listed last above.
