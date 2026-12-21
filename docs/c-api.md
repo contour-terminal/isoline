@@ -132,6 +132,18 @@ did not seal itself, under a key it holds, and verify again before any of it is 
 - **Statistics are size first.** `isoline_cache_statistics_t`'s `struct_size` is the caller's: 16 to 4096
   bytes; only whole fields within it are written, and a later minor's fields past this library's are zeroed.
 
+## The upstream examples
+
+- **The wasm-c-api examples** run verbatim from `vendor/wasm-c-api/example/` as `c_api.example.<name>.<engine>`, on
+  every engine that runs here (`tests/c/examples/ExampleRows.cmake`). Each is held to a golden written by hand from
+  its own source (`tests/c/examples/golden/`): its fixed strings and the values it checks itself. A force-included
+  prelude gives the example's `wasm_engine_new()` the row's engine and limits, through the public
+  `isoline_engine_new()`; nothing of it is in `isoline_c`. Where Isoline's answer is its own, the golden says so:
+  `finalize`'s finalizers run at `wasm_store_delete()`, and its store holds 200002 instances (its row's limit);
+  `trap` records the result-count trap its empty results vector earns (an upstream bug, whose fix is not sent
+  upstream yet: that waits for the owner's OK). Wasmtime v48 is a second
+  reader of five goldens (`scripts/cross-check-wasm-c-api-goldens.py`, run on re-pinning).
+
 ## Where Isoline departs from wasm.h
 
 - **A wasm_ function takes its `own` arguments, also when it refuses.** `wasm.h` marks an argument the

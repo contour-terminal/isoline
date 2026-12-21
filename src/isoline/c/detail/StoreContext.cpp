@@ -48,20 +48,32 @@ StoreContext::~StoreContext()
 
 auto StoreContext::hostInfo(HostInfoKey key) const noexcept -> void*
 {
-    auto const found = std::ranges::find(_hostInfo, key, &HostInfo::key);
-    return found == _hostInfo.end() ? nullptr : found->info;
+    auto const found = _hostInfoIndex.find(key);
+    return found == _hostInfoIndex.end() ? nullptr : _hostInfo[found->second].info;
 }
 
 void StoreContext::setHostInfo(HostInfoKey key, void* info, Finalizer finalizer)
 {
-    if (auto const found = std::ranges::find(_hostInfo, key, &HostInfo::key); found != _hostInfo.end())
+    if (auto const found = _hostInfoIndex.find(key); found != _hostInfoIndex.end())
     {
         // Assigning the finalizer runs the one it replaces.
-        found->info = info;
-        found->finalizer = std::move(finalizer);
+        auto& entry = _hostInfo[found->second];
+        entry.info = info;
+        entry.finalizer = std::move(finalizer);
         return;
     }
     _hostInfo.push_back(HostInfo { .key = key, .info = info, .finalizer = std::move(finalizer) });
+    try
+    {
+        _hostInfoIndex.emplace(key, _hostInfo.size() - 1);
+    }
+    catch (...)
+    {
+        // Out of memory for its index: the host info is not kept, and its finalizer runs now, as host info's
+        // does where nothing can keep it.
+        _hostInfo.pop_back();
+        throw;
+    }
 }
 
 StoreContext::EntryScope::~EntryScope()

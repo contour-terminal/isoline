@@ -8,8 +8,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <memory>
 #include <optional>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -50,6 +52,15 @@ struct HostInfoKey
 
     /// Equal when they key the same object.
     bool operator==(HostInfoKey const&) const = default;
+};
+
+/// The hash of a HostInfoKey: its address, mixed with its kind.
+struct HostInfoKeyHash
+{
+    [[nodiscard]] auto operator()(HostInfoKey const& key) const noexcept -> std::size_t
+    {
+        return std::hash<uint64_t> {}(key.address ^ (uint64_t { std::to_underlying(key.kind) } << 56U));
+    }
 };
 
 /// The host info of one object: the embedder's pointer, and its finalizer, which runs once, when the info is
@@ -191,11 +202,14 @@ class StoreContext: public std::enable_shared_from_this<StoreContext>
                  std::unique_ptr<api::IMemoryAllocator> allocator,
                  LimitValues const& limits) noexcept;
 
-    std::shared_ptr<EngineState const> _engine;          ///< The engine; destroyed last.
-    std::unique_ptr<api::IMemoryAllocator> _allocator;   ///< Allocates the store's memories.
-    std::unique_ptr<api::Store> _store;                  ///< The C++ store; ended after the finalizers.
-    LimitValues _limits;                                 ///< The limits it keeps to.
-    std::vector<HostInfo> _hostInfo;                     ///< Host info, in the order it was set.
+    std::shared_ptr<EngineState const> _engine;        ///< The engine; destroyed last.
+    std::unique_ptr<api::IMemoryAllocator> _allocator; ///< Allocates the store's memories.
+    std::unique_ptr<api::Store> _store;                ///< The C++ store; ended after the finalizers.
+    LimitValues _limits;                               ///< The limits it keeps to.
+    std::vector<HostInfo> _hostInfo;                   ///< Host info, in the order it was set.
+    /// Where each key's host info lies in _hostInfo: a lookup in constant time, so that a store of many
+    /// objects with host info (the upstream finalize example's 200002 instances) is not quadratic.
+    std::unordered_map<HostInfoKey, std::size_t, HostInfoKeyHash> _hostInfoIndex;
     uint64_t _nextInstanceSerial = 0;                    ///< The serial of the next instance.
     uint32_t _foreignCount = 0;                          ///< The foreign objects made so far.
     uint32_t _entries = 0;                               ///< The calls into the store in progress.

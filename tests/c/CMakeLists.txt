@@ -143,6 +143,9 @@ foreach(program IN LISTS isolineCTestPrograms)
     endif()
 endforeach()
 
+# The upstream wasm-c-api examples, run against goldens derived from their source (label c-api).
+add_subdirectory(examples)
+
 # --- the vendored wasm.h -------------------------------------------------------
 #
 # vendor/wasm-c-api is byte for byte upstream at the commit its MANIFEST names, and the check refuses

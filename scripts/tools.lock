@@ -481,3 +481,18 @@ doxygen.executable.x86_64-windows = doxygen.exe
 doxygen.sha256.x86_64-linux = 14fa81bdc34171edb5f1f02b1d60e74802f0439b77fa44e592565d517d72df90
 doxygen.sha256.aarch64-macos = 31d1c74467a9f6f456b4e6a4eff0c03e93d1ffa92da5fdf2d53a2f14ebaabbd7
 doxygen.sha256.x86_64-windows = e84f54cfd49ef06b0b16536056dbec0c496323de28abcce53a4269463de35eaf
+
+# Wasmtime's C API, a cross-check of five wasm-c-api example goldens (scripts/cross-check-wasm-c-api-goldens.py,
+# P17a D11), run on re-pinning only. Its `executable` is the static library; the headers lie beside it. The SHA-256
+# are the digests GitHub reports for the release assets.
+wasmtime-c-api.version = 48.0.0
+wasmtime-c-api.url = https://github.com/bytecodealliance/wasmtime/releases/download/v{version}/{archive}
+wasmtime-c-api.archive.x86_64-linux = wasmtime-v{version}-x86_64-linux-c-api.tar.xz
+wasmtime-c-api.archive.aarch64-linux = wasmtime-v{version}-aarch64-linux-c-api.tar.xz
+wasmtime-c-api.archive.aarch64-macos = wasmtime-v{version}-aarch64-macos-c-api.tar.xz
+wasmtime-c-api.executable.x86_64-linux = wasmtime-v{version}-x86_64-linux-c-api/lib/libwasmtime.a
+wasmtime-c-api.executable.aarch64-linux = wasmtime-v{version}-aarch64-linux-c-api/lib/libwasmtime.a
+wasmtime-c-api.executable.aarch64-macos = wasmtime-v{version}-aarch64-macos-c-api/lib/libwasmtime.a
+wasmtime-c-api.sha256.x86_64-linux = 500318e2f01a30f682d172aa09f4b867d265db94b907d0a3c316bf8d931efbe6
+wasmtime-c-api.sha256.aarch64-linux = aace0c4e0401394b0f9aed0b6ba499662dbeb6737b99187189a8321ce6978cd0
+wasmtime-c-api.sha256.aarch64-macos = cc96d7e9c103d58ac12f4675a1673ba2f55af3dd6564c409ae25e84f2e80317a

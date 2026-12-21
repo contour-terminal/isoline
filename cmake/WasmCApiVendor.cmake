@@ -35,6 +35,45 @@ set(WASM_C_API_VENDOR_RAW "https://raw.githubusercontent.com/WebAssembly/wasm-c-
 # The files of the copy, by their path in the upstream repository, which is their path in the copy.
 set(WASM_C_API_VENDOR_FILES
     LICENSE
+    example/callback.c
+    example/callback.wasm
+    example/callback.wat
+    example/finalize.c
+    example/finalize.wasm
+    example/finalize.wat
+    example/global.c
+    example/global.wasm
+    example/global.wat
+    example/hello.c
+    example/hello.wasm
+    example/hello.wat
+    example/hostref.c
+    example/hostref.wasm
+    example/hostref.wat
+    example/memory.c
+    example/memory.wasm
+    example/memory.wat
+    example/multi.c
+    example/multi.wasm
+    example/multi.wat
+    example/reflect.c
+    example/reflect.wasm
+    example/reflect.wat
+    example/serialize.c
+    example/serialize.wasm
+    example/serialize.wat
+    example/start.c
+    example/start.wasm
+    example/start.wat
+    example/table.c
+    example/table.wasm
+    example/table.wat
+    example/threads.c
+    example/threads.wasm
+    example/threads.wat
+    example/trap.c
+    example/trap.wasm
+    example/trap.wat
     include/wasm.h)
 
 set(WASM_C_API_VENDOR_MANIFEST "MANIFEST")
