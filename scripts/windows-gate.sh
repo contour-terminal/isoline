@@ -198,7 +198,11 @@ notCi='^module-exports-'
 #    ToolCache.keepsTheCacheApartFromTheKeyThroughLinks fails; native Windows uses drive paths.
 #  - cache.tamperedEntryNeverExecutes, cache.concurrentRuns: wine's GetFinalPathNameByHandleW fails (system
 #    error 4390), so the cache is turned off.
-knownUnderWine='^(isoline_test\.ThreadCpuTime|isoline_cli_test|cache\.tamperedEntryNeverExecutes|cache\.concurrentRuns)$'
+#  - isoline_wasi_test: the same GetFinalPathNameByHandleW failure makes the key-directory guard answer
+#    IdentityUnavailable, failing closed, in KeyDirectoryGuard.symlinkedKeyPathComponent, .symlinkedGrant and
+#    .swapBetweenCheckAndOpen (measured 2026-12-21 on master 71641d121; native Windows passes them in CI's
+#    "WASI suite (windows)").
+knownUnderWine='^(isoline_test\.ThreadCpuTime|isoline_cli_test|isoline_wasi_test|cache\.tamperedEntryNeverExecutes|cache\.concurrentRuns)$'
 
 # The quick lane's share, as CI's Windows MSVC x64 shards pick it (.github/actions/ctest-shard), in one shard.
 cd "$tree"

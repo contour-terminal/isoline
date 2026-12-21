@@ -1230,7 +1230,8 @@ jobs:
       runner: ${{ matrix.arch.runner }}
       trees: ${{ matrix.part.trees }}
       seconds: 300
-      timeout-minutes: 60
+      # 90: a cold compile cache's build took 28 of 60 minutes on #448 (2026-12-21), and warm runs take 40 to 52.
+      timeout-minutes: 90
 
   # The AVX-512 tiers of the shared bulk kernels (runtime/SharedCopyX86_64Tiers.cpp) under Intel SDE, which
   # emulates them on a runner without AVX-512: whether a hosted runner has it is luck, and a case of a tier the
