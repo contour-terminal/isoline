@@ -149,7 +149,7 @@ class LiveLeases
     /// Calls @p visit with each lease alive.
     /// @return How many there were.
     template <typename Visit>
-    std::size_t forEachLive(Visit&& visit)
+    std::size_t forEachLive(Visit visit)
     {
         prune();
         auto count = std::size_t { 0 };

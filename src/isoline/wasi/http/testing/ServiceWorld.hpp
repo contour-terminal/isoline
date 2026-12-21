@@ -239,7 +239,8 @@ class ServiceWorld
             *out = std::move(answer);
         };
         auto task = run(this, std::move(asked), &served);
-        REQUIRE(core::net::testing::blockOnWithin(loop, std::move(task), ClientDeadline));
+        auto const finished = core::net::testing::blockOnWithin(loop, std::move(task), ClientDeadline);
+        REQUIRE(finished);
         REQUIRE(served.has_value());
         return std::move(*served);
     }
@@ -271,7 +272,8 @@ class ServiceWorld
             *out = std::move(answer);
         };
         auto task = run(&*_handler, std::move(asked), authority, &served);
-        REQUIRE(core::net::testing::blockOnWithin(loop, std::move(task), ClientDeadline));
+        auto const finished = core::net::testing::blockOnWithin(loop, std::move(task), ClientDeadline);
+        REQUIRE(finished);
         REQUIRE(served.has_value());
         return std::move(*served);
     }

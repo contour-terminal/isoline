@@ -170,7 +170,7 @@ TEST_CASE("Coverage.witEqualsBound")
             return obligation.first.starts_with(package.prefix);
         });
         INFO(package.prefix);
-        CHECK(static_cast<std::size_t>(obligations) == package.obligations);
+        CHECK(std::cmp_equal(obligations, package.obligations));
         counted += static_cast<std::size_t>(obligations);
     }
     CHECK(counted == current.size());

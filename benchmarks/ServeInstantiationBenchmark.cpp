@@ -295,7 +295,10 @@ int failed(std::string_view text)
     auto linker = componentApi::Linker { config };
     if (!host.define(linker).and_then([&] { return http.define(linker); }))
         return failed("the WASI host could not be defined");
-    auto grants = isoline::wasi::Grants { .arguments = { arguments.component.filename().string() } };
+    auto grants = isoline::wasi::Grants { .arguments = { arguments.component.filename().string() },
+                                          .environment = {},
+                                          .directories = {},
+                                          .initialWorkingDirectory = std::nullopt };
     if (arguments.preopen)
         grants.directories.push_back(
             isoline::wasi::DirectoryGrant { .hostDirectory = *arguments.preopen, .guestPath = "/" });

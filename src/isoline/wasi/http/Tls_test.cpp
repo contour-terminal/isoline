@@ -226,6 +226,6 @@ TEST_CASE("Tls.noTrustFailsClosed", "[tls]")
         auto const context =
             reading.build(loop, TlsSettings { .trust = TrustSource::PemFile, .pemFile = file });
         REQUIRE_FALSE(context.has_value());
-        CHECK(context.error().find(file) != std::string::npos);
+        CHECK(context.error().contains(file));
     }
 }

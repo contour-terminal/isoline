@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <memory>
 #include <ranges>
+#include <utility>
 #include <vector>
 
 #include "AllocationCounter.hpp"
@@ -237,5 +238,5 @@ TEST_CASE("SocketMemory.droppedHandlesUnderStreams")
     world.turnFor(10ms);
     auto const complete = std::ranges::count_if(
         peers, [sum](auto const& peer) { return peer->ended && peer->bytes == Bytes && peer->sum == sum; });
-    CHECK(static_cast<std::size_t>(complete) == Sockets);
+    CHECK(std::cmp_equal(complete, Sockets));
 }

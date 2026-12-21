@@ -48,7 +48,9 @@ namespace
     {
         auto const first = std::ranges::find_if(
             data.entries, [&name](FieldEntry const& entry) { return equalsIgnoringCase(entry.name, name); });
-        return first == data.entries.end() ? std::move(name) : first->name;
+        if (first == data.entries.end())
+            return name;
+        return first->name;
     }
 
     /// Whether @p name is a token (an empty value is valid for every name).
