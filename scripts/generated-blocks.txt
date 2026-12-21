@@ -16,5 +16,7 @@ component-exclusions      docs/conformance.md             conformance-doc-curren
 component-skips           docs/conformance.md             conformance-doc-current  -
 component-recorded-skips  docs/conformance.md             conformance-doc-current  -
 component-divergences     docs/conformance.md             conformance-doc-current  -
+cli-verbs                 docs/cli.md                     generated-blocks-current {bin}/src/isoline/cli/isoline_cli_reference cli-verbs
+cli-options               docs/cli.md                     generated-blocks-current {bin}/src/isoline/cli/isoline_cli_reference cli-options
 groups-table              docs/ci.md                      ci-plan-selftest         -
 api-names                 website/reference/api-names.md  docs-surface-current     -

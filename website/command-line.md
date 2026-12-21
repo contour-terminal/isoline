@@ -92,10 +92,10 @@ In scripts, the exit status tells you what happened:
 | 127 | there is no such file |
 
 A WASI component's own exit status passes through as it is, even one of 125 to 127, so for a component these
-numbers are a hint, not proof: the [reference](https://github.com/contour-terminal/isoline/blob/master/docs/cli.md#exit-status) has the details.
+numbers are a hint, not proof: the [reference](reference/cli.md#exit-status) has the details.
 
 ## Find every option
 
 `isoline help` lists them all. The
-[command-line reference](https://github.com/contour-terminal/isoline/blob/master/docs/cli.md) covers `run`
+[command-line reference](reference/cli.md) covers `run`
 and `aot` in depth.

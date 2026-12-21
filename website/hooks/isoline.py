@@ -41,6 +41,7 @@ VERSION_FILE = "version.json"
 DOCUMENTS = {
     "reference/embedding.md": "docs/embedding.md",
     "reference/c-api.md": "docs/c-api.md",
+    "reference/cli.md": "docs/cli.md",
     "reference/conformance.md": "docs/conformance.md",
     "reference/cross-compiling.md": "docs/cross-compiling.md",
 }

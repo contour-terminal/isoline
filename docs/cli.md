@@ -5,6 +5,7 @@ convert between WebAssembly text and binary, `aot` compiles a module to an objec
 object. `aot` and `run` use the compiled engine, and `run` keeps what it compiles in the [cache](cache.md). The
 build makes the tool at `out/<preset>/src/isoline/cli/isoline`.
 
+<!-- command: examples/website/commands/cli.sh#verbs -->
 ```sh
 isoline compile app.wat -o app.wasm       # text to a binary
 isoline disassemble app.wasm -o app.wat   # a binary to text
@@ -14,6 +15,19 @@ isoline run app.wasm                      # compile and cache the first time, lo
 isoline run app.wasm --invoke add 2 3     # call an export with arguments, print its results
 isoline run app.wasm --no-cache           # neither read nor write the cache
 ```
+
+## Every verb
+
+The verbs, and the options each takes, as the tool's own rows (`cli::Verbs`) say; `isoline help` prints the same:
+
+<!-- cli-verbs:begin -->
+| Verb | What it does | Options |
+| --- | --- | --- |
+| `compile` | Compiles a text module (.wat) to a binary (.wasm). | `--output`, `--features` |
+| `disassemble` | Writes a binary (.wasm) as text (.wat). | `--output`, `--features` |
+| `run` | Runs a module (.wasm, .wat) or an object (.isoline): calls its _start, or the export --invoke names; or runs a wasi:cli/command component with the grants given. | `--engine`, `--bounds`, `--mode`, `--cpu-features`, `--features`, `--invoke`, `--no-cache`, `--cache-dir`, `--cache-max-bytes`, `--dir`, `--read-only-dir`, `--env`, `--cwd`, `--wasi-call-log`, `--prepare-only` |
+| `aot` | Compiles a core module (.wasm) to an object (.isoline) that run loads without compiling. | `--output`, `--engine`, `--bounds`, `--mode`, `--cpu-features`, `--features` |
+<!-- cli-verbs:end -->
 
 ## `compile` and `disassemble`
 
@@ -219,6 +233,32 @@ mode of the file it named, which is left untouched.
 An input is opened as you named it, every symbolic link on its path followed, and read only when what it opens is
 a regular file, decided on the opened file itself: a directory, a FIFO or a device named as the input is refused
 at once. Standard input, `-`, may be a pipe.
+
+## Every option
+
+Every option, the values it accepts, its default and the verbs that take it, from the tool's option rows
+(`cli::VerbOptions`). An option a verb does not take is a command-line error (exit 125):
+
+<!-- cli-options:begin -->
+| Option | Values | Default | Verbs | What it does |
+| --- | --- | --- | --- | --- |
+| `-o FILE`, `--output FILE` | any | none | `compile`, `disassemble`, `aot` | Where to write the result; - is standard output. Required. |
+| `--features SET` | `all`, `wasm3` | `all` | `compile`, `disassemble`, `run`, `aot` | The proposals the input may use: all (the default) or wasm3. |
+| `--engine ENGINE` | `compiled`, `interpreter`, `reference` | none | `run`, `aot` | The engine: compiled (the default where the host has a code generator), interpreter or reference. |
+| `--bounds BOUNDS` | `explicit`, `guard-pages` | `explicit` | `run`, `aot` | How memory accesses are checked: explicit (the default) or guard-pages. |
+| `--mode MODE` | `production`, `deterministic` | `production` | `run`, `aot` | How the input runs: production (the default) or deterministic. |
+| `--cpu-features CPU` | `native`, `baseline` | `native` | `run`, `aot` | The CPU features compiled code may use: native (the default, this host's) or baseline. |
+| `--invoke EXPORT` | any | `_start` | `run` | The export to call: _start by default. |
+| `--no-cache` | none: a flag | none | `run` | Neither reads nor writes the cache. |
+| `--cache-dir DIRECTORY` | any | none | `run` | The cache's directory, instead of the user's cache directory. |
+| `--cache-max-bytes BYTES` | any | `268435456` | `run` | The most bytes the cache holds: 268435456 (256 MiB) by default; at least 1, --no-cache turns the cache off. |
+| `--dir HOST[::GUEST]` | any | none | `run` | Grants a component the directory HOST, read-write, as GUEST (by default, the same path). Repeatable. |
+| `--read-only-dir HOST[::GUEST]` | any | none | `run` | Grants a component the directory HOST, read-only, as GUEST. Repeatable. |
+| `--env NAME[=VALUE]` | any | none | `run` | Passes a component the variable NAME, with VALUE, or the tool's own value. Repeatable. |
+| `--cwd GUEST` | any | none | `run` | A component's initial working directory, by its guest path: none by default. |
+| `--wasi-call-log FILE` | any | none | `run` | Writes every WASI function a component reached to FILE, one per line (diagnostics). |
+| `--prepare-only` | none: a flag | none | `run` | Loads a component and exits, running nothing. |
+<!-- cli-options:end -->
 
 ## Where the key and the cache live
 
