@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Every precondition of the C++ code that a C caller's input could reach, and the C check that refuses the
+// input first (plan P17a, Task 17). A row names a site, the C++ function whose preconditions the C layer
+// establishes before calling it, the guard, the C-layer function (or functions, `a|b`) every call of the site
+// passes through, and the code the guard refuses a violating input with (0: a precondition the guard keeps by
+// ordering, a scope or a teardown, rather than by refusing an input).
+//
+// The table is derived, not reviewed: scripts/c-api-require-reach.py (CTest c-api-require-reach) walks the
+// call graph of the LLVM IR of isoline_c_static and every static library it links from every exported
+// function, and fails unless every path to core::detail::fail passes through a row's site, every path to a
+// site through its guard, and every site is reachable. A teardown row (guard "*") is a destructor reached
+// through std::shared_ptr's control block, one virtual call for every type it manages; its test ends every
+// owner in every order. src/isoline/c/Preconditions_test.cpp (preconditions.everyRowRefusesWithoutAbort)
+// drives each row's violating input through the C API, with a fail handler that names any precondition
+// reached.
+#pragma once
+
+#include <array>
+#include <string_view>
+
+#include <isoline/c/error.h>
+
+namespace isoline::c::detail
+{
+
+/// One precondition reachable from C, and the C check that refuses it first.
+struct PreconditionRow
+{
+    std::string_view site;     ///< The C++ function, demangled without parameters or template arguments.
+    std::string_view guard;    ///< The C-layer function(s) every call of the site passes through, or "*".
+    isoline_error_code_t code; ///< What the guard refuses a violating input with; 0 for an ordering it keeps.
+};
+
+// clang-format off
+/// The table, grouped by what the C layer checks.
+inline constexpr auto PreconditionRows = std::to_array<PreconditionRow>({
+    // Engines: options are checked before an engine is chosen or made (UNMET_FEATURE_PREREQUISITE).
+    { .site = "isoline::api::Engine::Engine", .guard = "isoline::c::detail::makeEngineState", .code = ISOLINE_ERROR_UNMET_FEATURE_PREREQUISITE },
+    { .site = "isoline::api::Engine::prepareThread", .guard = "isoline_engine_prepare_thread::$_0::operator()", .code = 0 },
+    { .site = "isoline::api::EngineChoice::~EngineChoice", .guard = "isoline::c::detail::(anonymous namespace)::chooseConfig", .code = 0 },
+    { .site = "isoline::api::EngineChoiceRequest::~EngineChoiceRequest", .guard = "isoline::c::detail::(anonymous namespace)::chooseConfig", .code = 0 },
+    { .site = "isoline::api::EngineConfig::~EngineConfig", .guard = "isoline::c::detail::(anonymous namespace)::ChosenConfig::~ChosenConfig|isoline::c::detail::(anonymous namespace)::chooseConfig|isoline::c::detail::makeEngineState", .code = 0 },
+    { .site = "isoline::api::bestExecutionEngine", .guard = "isoline::c::detail::requestOf", .code = 0 },
+    { .site = "isoline::api::chooseEngine", .guard = "isoline::c::detail::(anonymous namespace)::chooseConfig", .code = ISOLINE_ERROR_UNMET_FEATURE_PREREQUISITE },
+    // Modules: their size is checked before a byte is decoded; a validation error is described from its row.
+    { .site = "isoline::api::Engine::load", .guard = "isoline::c::detail::loadModule", .code = ISOLINE_ERROR_MODULE_TOO_LARGE },
+    { .site = "isoline::validate::specMessage", .guard = "isoline::api::describe(std::__1::variant const&)::$_3::operator()|isoline::c::detail::ErrorRow::report", .code = ISOLINE_ERROR_VALIDATION },
+    // Stores: made through api::Store::create(), which refuses as a value what the constructor would Require.
+    { .site = "isoline::api::Engine::defaultMemoryAllocator", .guard = "isoline::c::detail::StoreContext::create", .code = 0 },
+    { .site = "isoline::api::Store::create", .guard = "isoline::c::detail::StoreContext::create", .code = 0 },
+    // Definitions: refused while a call into the store runs (D7), so no store vector grows under an activation.
+    { .site = "isoline::api::Store::define", .guard = "isoline::c::detail::defineCallback", .code = ISOLINE_ERROR_REENTRANT_CALL },
+    { .site = "isoline::api::Store::defineGlobal", .guard = "isoline::c::detail::newGlobal", .code = ISOLINE_ERROR_REENTRANT_CALL },
+    { .site = "isoline::api::Store::defineMemory", .guard = "wasm_memory_new::$_0::operator()", .code = ISOLINE_ERROR_REENTRANT_CALL },
+    { .site = "isoline::api::Store::defineTable", .guard = "isoline::c::detail::newTable", .code = ISOLINE_ERROR_REENTRANT_CALL },
+    { .site = "isoline::api::Store::instantiateByPosition", .guard = "isoline_instance_new::$_0::operator()", .code = ISOLINE_ERROR_REENTRANT_CALL },
+    // Store-bound handles: each entry locks its store first, so a handle of a deleted store is refused.
+    { .site = "isoline::api::Function::type", .guard = "(anonymous namespace)::typeOf|(anonymous namespace)::typeOf(wasm_extern_t const&)::Visitor::operator()|isoline::c::detail::callFunction", .code = ISOLINE_ERROR_STORE_DELETED },
+    { .site = "isoline::api::Instance::exportAt", .guard = "wasm_instance_exports::$_0::operator()", .code = ISOLINE_ERROR_STORE_DELETED },
+    { .site = "isoline::api::Store::call", .guard = "isoline::c::detail::callFunction", .code = ISOLINE_ERROR_STORE_DELETED },
+    { .site = "isoline::api::Store::function", .guard = "isoline::c::detail::toCRef", .code = ISOLINE_ERROR_STORE_DELETED },
+    { .site = "isoline::api::Store::globalType", .guard = "(anonymous namespace)::typeOf(wasm_extern_t const&)::Visitor::operator()|isoline::c::detail::getGlobal|isoline::c::detail::setGlobal", .code = ISOLINE_ERROR_STORE_DELETED },
+    { .site = "isoline::api::Store::globalValue", .guard = "isoline::c::detail::getGlobal", .code = ISOLINE_ERROR_STORE_DELETED },
+    { .site = "isoline::api::Store::growMemory", .guard = "isoline_memory_grow::$_0::operator()", .code = ISOLINE_ERROR_STORE_DELETED },
+    { .site = "isoline::api::Store::growTable", .guard = "isoline::c::detail::growTable", .code = ISOLINE_ERROR_STORE_DELETED },
+    { .site = "isoline::api::Store::memorySize", .guard = "isoline::c::detail::memoryPages|wasm_memory_data_size::$_0::operator()|wasm_memory_size::$_0::operator()", .code = ISOLINE_ERROR_STORE_DELETED },
+    { .site = "isoline::api::Store::memoryType", .guard = "(anonymous namespace)::typeOf(wasm_extern_t const&)::Visitor::operator()", .code = ISOLINE_ERROR_STORE_DELETED },
+    { .site = "isoline::api::Tag::type", .guard = "(anonymous namespace)::typeOf(wasm_extern_t const&)::Visitor::operator()", .code = ISOLINE_ERROR_STORE_DELETED },
+    { .site = "isoline::api::Store::memoryView", .guard = "wasm_memory_data::$_0::operator()", .code = ISOLINE_ERROR_STORE_DELETED },
+    { .site = "isoline::api::Store::own", .guard = "isoline::c::detail::HeldReference::make", .code = ISOLINE_ERROR_STORE_DELETED },
+    { .site = "isoline::api::Store::sameReference", .guard = "isoline::c::detail::HeldReference::isSame", .code = ISOLINE_ERROR_STORE_DELETED },
+    { .site = "isoline::api::Store::setGlobal", .guard = "isoline::c::detail::setGlobal", .code = ISOLINE_ERROR_STORE_DELETED },
+    { .site = "isoline::api::Store::tableGet", .guard = "wasm_table_get::$_0::operator()", .code = ISOLINE_ERROR_STORE_DELETED },
+    { .site = "isoline::api::Store::tableSet", .guard = "wasm_table_set::$_0::operator()", .code = ISOLINE_ERROR_STORE_DELETED },
+    { .site = "isoline::api::Store::tableSize", .guard = "isoline::c::detail::tableSize", .code = ISOLINE_ERROR_STORE_DELETED },
+    { .site = "isoline::api::Store::tableType", .guard = "(anonymous namespace)::typeOf(wasm_extern_t const&)::Visitor::operator()|isoline::c::detail::growTable|wasm_table_set::$_0::operator()", .code = ISOLINE_ERROR_STORE_DELETED },
+    // Values: a C value of another kind than its type is refused before a reference is made of it.
+    { .site = "isoline::runtime::nullReference", .guard = "isoline::c::detail::toRef", .code = ISOLINE_ERROR_VALUE_MISMATCH },
+    // Host functions: the caller's memory is looked up, never assumed.
+    { .site = "isoline::runtime::HostContext::callerMemory", .guard = "isoline_caller_memory", .code = ISOLINE_ERROR_OUT_OF_BOUNDS },
+    // Scopes and teardowns the C layer orders: a root scope inside each entry, the store's end deferred past the
+    // outermost call, a root released before its store, finalizers run once.
+    { .site = "core::async::detail::sharedStateOf(std::__1::coroutine_handle)::'lambda'()::operator()", .guard = "isoline::c::detail::Finalizer::run", .code = 0 },
+    { .site = "isoline::api::Engine::~Engine", .guard = "isoline::c::detail::EngineState::~EngineState|isoline::c::detail::makeEngineState", .code = 0 },
+    { .site = "isoline::api::OwnedRoot::~OwnedRoot", .guard = "isoline::c::detail::HeldReference::make|isoline::c::detail::HeldReferenceState::~HeldReferenceState", .code = 0 },
+    { .site = "isoline::api::RootScope::~RootScope", .guard = "isoline::c::detail::callFunction|isoline::c::detail::getGlobal|wasm_table_get::$_0::operator()", .code = 0 },
+    { .site = "isoline::api::Store::~Store", .guard = "isoline::c::detail::StoreContext::create|isoline::c::detail::StoreContext::~StoreContext", .code = 0 },
+    { .site = "isoline::api::ThreadPreparation::~ThreadPreparation", .guard = "isoline_engine_prepare_thread::$_0::operator()|isoline_thread_preparation_t::~isoline_thread_preparation_t", .code = 0 },
+    { .site = "core::fs::detail::DirectoryReader::~DirectoryReader", .guard = "*", .code = 0 },
+    { .site = "core::fs::detail::NativeContext::~NativeContext", .guard = "*", .code = 0 },
+    { .site = "core::fs::detail::OwnedHandle::~OwnedHandle", .guard = "*", .code = 0 },
+    { .site = "core::platform::detail::PowerHandlerRegistryState::~PowerHandlerRegistryState", .guard = "*", .code = 0 },
+    { .site = "isoline::api::(anonymous namespace)::ReservedMemories::~ReservedMemories", .guard = "isoline::c::detail::StoreContext::create|isoline::c::detail::StoreContext::~StoreContext", .code = 0 },
+    { .site = "isoline::api::Module::Contents::~Contents", .guard = "*", .code = 0 },
+    { .site = "isoline::api::Module::~Module", .guard = "*", .code = 0 },
+    { .site = "isoline::execution::(anonymous namespace)::SystemCodeMemory::~SystemCodeMemory", .guard = "*", .code = 0 },
+    { .site = "isoline::execution::AlternateSignalStack::~AlternateSignalStack", .guard = "*", .code = 0 },
+    { .site = "isoline::execution::CompiledModuleCode::~CompiledModuleCode", .guard = "*", .code = 0 },
+    { .site = "isoline::interpreter::LoweredModule::~LoweredModule", .guard = "*", .code = 0 },
+    { .site = "isoline::runtime::CountingArena::~CountingArena", .guard = "*", .code = 0 },
+    { .site = "isoline::runtime::Interrupter::~Interrupter", .guard = "*", .code = 0 },
+    { .site = "isoline::runtime::ReservedSharedMemoryAllocator::~ReservedSharedMemoryAllocator", .guard = "*", .code = 0 },
+    { .site = "isoline::runtime::SharedLinearMemory::~SharedLinearMemory", .guard = "*", .code = 0 },
+});
+// clang-format on
+
+} // namespace isoline::c::detail

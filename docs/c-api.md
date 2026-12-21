@@ -59,9 +59,38 @@ references, functions, traps, globals, tables and memories; module serialization
   value, v128 included, `isoline_table_grow()`, `_size()`, `isoline_memory_grow()` and `_size_pages()`, at 64 bits
   and with the reason of every refusal (`isoline_error_refusal()` for a growth). `wasm_memory_data()` is valid
   until the memory next grows or the store is next called into.
+- **Preconditions** (`detail/PreconditionRows.hpp`): no precondition of the C++ code is reachable from C
+  input. Every C++ function the C layer calls with preconditions it must establish is a row, with the C check
+  that refuses the input first and its code; `c-api-require-reach` derives the call graph of the library and
+  everything it links from LLVM IR and fails while a path from an exported function reaches
+  `core::detail::fail` past no row, a row's site is reached past its check, or a row is stale (*Preconditions*,
+  below). NULL for every pointer of every function is refused, never followed (`hostile.nullEverywhere`, a
+  table generated from the headers).
 
 The rest of `wasm.h` (module serialization, `wasm_module_serialize()` and `_deserialize()`) is declared by the header and not yet defined by this release: a
 program that calls one of those functions does not link against it.
+
+## Preconditions
+
+A C caller's input never reaches a precondition (`Require`) of the C++ code: the C layer refuses it first, as
+an error value, a NULL, `false` or a trap. That is not left to review. `scripts/c-api-require-reach.py` compiles
+every translation unit of `isoline_c_static` and of the static libraries it links once more, to LLVM IR at
+`-O0` with Clang's control-flow-integrity type tests, and walks the call graph from every exported function:
+
+- a direct call is an edge; an indirect call reaches every function whose address is taken and whose type is
+  the one the call is tested against; a virtual call reaches that slot of every vtable compatible with its
+  class; an indirect call of no known type is itself a finding;
+- every path to `core::detail::fail` must reach a row's *site* first, the C++ function whose preconditions the
+  row's *guard*, the C-layer function every call of it passes through, establishes;
+- every path to a site must pass through its guard, and every site must be reachable.
+
+A teardown row (guard `*`) is a destructor reached through `std::shared_ptr`'s control block, one virtual call
+for every type it manages, which the call graph cannot tell apart; its test ends every owner in every order
+instead. `Preconditions.everyRowRefusesWithoutAbort` drives each row's violating input through the C API and
+checks the row's code. The scan needs an LLVM Clang of a major the script pins (22 or 23): the build's own,
+or `ISOLINE_C_REQUIRE_REACH_CLANG`. What it cannot see: calls the C++ runtime library makes, which reach
+Isoline only through function pointers it already counts as taken, and inline assembly. Where a row's check
+lies inside its guard is the test's to prove, not the call graph's.
 
 ## Where Isoline departs from wasm.h
 
