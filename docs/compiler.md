@@ -1110,6 +1110,15 @@ each invocation) walks the invocation's Wasm frames along the frame-pointer chai
 (`execution::FrameWalker`, return addresses stripped of their pointer authentication on arm64), looks each frame's
 site up and visits its map's cells; a fiber's suspended invocation is walked from the exit frame its wait parked.
 
+**No two-word roots (a departure from the plan).** The P20b plan named `RootEncoding::TwoWordReference` roots for
+compiled frames, P5b's two-word spill form of a reference. Compiled code never emits one: every root cell is one
+word (`ReferenceWord`), and the only value that would need the second word, its code word, is a function
+reference, which is never traced (`compiler::translation::TracedHeapTable`: `func` and `nofunc` are
+`TracedBy::Never`, and `rootReferenceOf()` roots no concrete function type's reference). This is sound, because a function reference never points into the GC
+heap: a collection can neither move nor free what it names, so a frame need not report it. (An `i31` is traced
+with the rest of the `any` hierarchy, harmlessly: it holds no address, so the collector leaves it as it is.)
+`TwoWordReference` stays a row of `RootEncodingTable`, which no root source reports today.
+
 **Root policies** (P20 D6), a row of `RootPolicyTable` by the mode (`ModeRootPolicyTable`):
 
 | Mode | Policy | A root dead past the safepoint |
