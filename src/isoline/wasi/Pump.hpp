@@ -509,6 +509,20 @@ template <typename Error>
     return GuestReadable<Error> { std::move(*stream), std::move(*future) };
 }
 
+/// A future failed with @p error: what a function that cannot write gives the guest (a second send of a TCP
+/// socket).
+/// @return It; or the store's refusal.
+template <typename Error>
+[[nodiscard]] std::expected<PumpFuture<Error>, component::api::ComponentCallError> failedFuture(
+    component::api::ComponentStore& store, core::net::EventLoop& loop, Error error)
+{
+    auto state = std::make_shared<detail::ToGuestState<Error>>(loop);
+    state->phase = detail::PumpPhase::Failed;
+    state->error = std::move(error);
+    return PumpFuture<Error>::create(
+        store, std::make_shared<detail::PumpFutureProducer<Error, detail::ToGuestState<Error>>>(state));
+}
+
 /// Copies @p source into a stream the guest reads, a chunk of at most @p maxChunk bytes whenever the guest
 /// asks for bytes and none are ready, until the source ends, fails, or the guest drops the stream; the
 /// future resolves then (ok, or the source's error). The coroutine runs on @p loop and holds @p source's

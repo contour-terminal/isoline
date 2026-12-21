@@ -161,7 +161,7 @@ class WasiFixture
     /// The services; @p recorder sees every bound call when not null.
     [[nodiscard]] WasiServices services(ICallRecorder* recorder = nullptr) noexcept
     {
-        return WasiServices { .loop = _loop,
+        return WasiServices { .loop = *_eventLoop,
                               .blocking = _blocking,
                               .fileSystem = _files.model(),
                               .pathPolicy = core::fs::posixPathPolicy(),
@@ -176,6 +176,13 @@ class WasiFixture
                               .terminals = _terminals,
                               .recorder = recorder };
     }
+
+    /// Has the services run on @p loop, which outlives them, instead: a loop with real I/O behind it, for the
+    /// sockets' loopback tests.
+    void useLoop(core::net::EventLoop& loop) noexcept { _eventLoop = &loop; }
+
+    /// The loop the services run on: the test loop unless useLoop() replaced it.
+    [[nodiscard]] core::net::EventLoop& eventLoop() noexcept { return *_eventLoop; }
 
     /// Has the services read standard input from @p input, which outlives them, instead.
     void useInput(core::net::IInputStream& input) noexcept { _inputStream = &input; }
@@ -233,6 +240,7 @@ class WasiFixture
     isoline::testing::MemoryFileSystemFixture _files {};
     core::platform::ManualClock _clock {};
     core::net::testing::TestLoop _loop;
+    core::net::EventLoop* _eventLoop = &_loop;
     core::async::testing::ManualExecutor _blocking {};
     core::platform::ManualWallClock _wallClock {};
     SequenceRandom _random { 1 };

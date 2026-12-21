@@ -56,25 +56,6 @@ namespace
         return policy::parseIpAddress(name);
     }
 
-    /// One lookup's place among its context's pending ones, given back when destroyed.
-    class PendingPlace
-    {
-      public:
-        PendingPlace(std::shared_ptr<PendingLookups> pending, WasiContext const* context) noexcept:
-            _pending { std::move(pending) }, _context { context }
-        {
-        }
-        PendingPlace(PendingPlace const&) = delete;
-        PendingPlace& operator=(PendingPlace const&) = delete;
-        PendingPlace(PendingPlace&&) = delete;
-        PendingPlace& operator=(PendingPlace&&) = delete;
-        ~PendingPlace() { _pending->leave(_context); }
-
-      private:
-        std::shared_ptr<PendingLookups> _pending;
-        WasiContext const* _context;
-    };
-
     /// @p answer without IPv4-mapped addresses (D2) and without repeats, in order, in WIT form.
     [[nodiscard]] std::vector<lookup::IpAddress> addressesOf(
         std::vector<core::net::ResolvedEndpoint> const& answer)
@@ -92,30 +73,6 @@ namespace
         return addresses;
     }
 } // namespace
-
-bool PendingLookups::enter(WasiContext const* context, uint32_t limit)
-{
-    auto const guard = std::scoped_lock { _mutex };
-    auto& count = _pending[context];
-    if (count >= limit)
-    {
-        if (count == 0)
-            _pending.erase(context);
-        return false;
-    }
-    ++count;
-    return true;
-}
-
-void PendingLookups::leave(WasiContext const* context) noexcept
-{
-    auto const guard = std::scoped_lock { _mutex };
-    auto const found = _pending.find(context);
-    if (found == _pending.end())
-        return;
-    if (--found->second == 0)
-        _pending.erase(found);
-}
 
 HostNameLookup::HostNameLookup(WasiServices const& services, WasiLimits const& limits):
     _resolver { &services.resolver },
@@ -139,10 +96,10 @@ core::async::Task<typed::HostResult<LookupAnswer>> HostNameLookup::resolveAddres
 
     // The context is read at the call's start, while the call is valid.
     auto const* const context = &call.state<WasiContext>();
-    if (!_pending->enter(context, _maxPendingLookups))
+    auto const place = enterQuota(_pending, context, _maxPendingLookups);
+    if (place == nullptr)
         co_return LookupAnswer { std::unexpected {
             lookupErrorCodeOf(LookupError::Other, "too many lookups") } };
-    auto const place = PendingPlace { _pending, context };
 
     auto const answer = co_await _resolver->resolve(std::move(*ascii), 0, _loop);
     if (!answer)
