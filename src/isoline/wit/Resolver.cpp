@@ -268,6 +268,35 @@ class Resolver
 
     // ---- reading -------------------------------------------------------------------------------------
 
+    /// What the files parsed so far hold together, against the graph's caps.
+    struct GraphUse
+    {
+        std::size_t sourceBytes = 0; ///< Their bytes (WitLimits::maxGraphSourceBytes).
+        uint32_t items = 0;          ///< Their syntax nodes (WitLimits::maxGraphItems).
+    };
+
+    /// Parses @p file into _documents, counting it in @p graph: refused past the graph's caps.
+    [[nodiscard]] WitResult<void> parseFile(SourceFile const& file, GraphUse& graph)
+    {
+        graph.sourceBytes += file.text.size();
+        if (graph.sourceBytes > _limits.maxGraphSourceBytes)
+            return std::unexpected { WitError { .code = WitErrorCode::SourceTooLarge,
+                                                .file = file.path,
+                                                .position = {},
+                                                .subject = "the package graph: more than "
+                                                           + std::to_string(_limits.maxGraphSourceBytes)
+                                                           + " bytes" } };
+        // A file may hold no more nodes than the graph has left: it is refused while it is parsed.
+        auto fileLimits = _limits;
+        fileLimits.maxItems = std::min(_limits.maxItems, _limits.maxGraphItems - graph.items);
+        auto document = parseDocument(file.path, file.text, fileLimits);
+        if (!document)
+            return std::unexpected { std::move(document.error()) };
+        graph.items += document->itemCount;
+        _documents.push_back(std::move(*document));
+        return {};
+    }
+
     /// Parses every file and names every package and every top-level item.
     [[nodiscard]] WitResult<void> readPackages(std::span<PackageSource const> packages)
     {
@@ -280,6 +309,7 @@ class Resolver
                                                 .position = {},
                                                 .subject = std::to_string(packages.size()) + " packages" } };
         auto files = std::size_t { 0 };
+        auto graph = GraphUse {};
         for (auto const& source: packages)
         {
             files += source.files.size();
@@ -290,12 +320,8 @@ class Resolver
                                                     .subject = std::to_string(files) + " files" } };
             auto const firstDocument = _documents.size();
             for (auto const& file: source.files)
-            {
-                auto document = parseDocument(file.path, file.text, _limits);
-                if (!document)
-                    return std::unexpected { std::move(document.error()) };
-                _documents.push_back(std::move(*document));
-            }
+                if (auto parsed = parseFile(file, graph); !parsed)
+                    return parsed;
             // The directory's package: every file that declares one declares the same.
             auto name = std::optional<PackageName> {};
             for (auto const index: std::views::iota(firstDocument, _documents.size()))
@@ -1213,10 +1239,14 @@ class Resolver
         std::vector<InterfaceId> needs; ///< The interfaces it needs.
     };
 
+    /// What tells two world entries apart: their direction, and a plain name folded, or an interface.
+    using EntryKey = std::pair<Direction, std::variant<std::string, InterfaceId>>;
+
     /// What resolving one world builds up, item by item: its entries, and the names written so far.
     struct WorldScratch
     {
-        std::vector<PendingEntry> entries; ///< The entries, in the order they were added.
+        std::vector<PendingEntry> entries;          ///< The entries, in the order they were added.
+        std::map<EntryKey, std::size_t> entryIndex; ///< Each entry's index in entries, by its key.
         /// The interfaces the world imports or exports by path, as written: each once per direction.
         std::set<std::pair<Direction, InterfaceId>> writtenPaths;
         /// The plain names the world writes, by direction, folded: each once per direction.
@@ -1231,31 +1261,47 @@ class Resolver
         return _resolve._interfaces.at(std::get<InterfaceId>(key)).name;
     }
 
+    /// The key of @p entry.
+    [[nodiscard]] static EntryKey keyOf(WorldEntry const& entry)
+    {
+        if (auto const* const plain = std::get_if<PlainName>(&entry.key))
+            return EntryKey { entry.direction, folded(plain->name) };
+        return EntryKey { entry.direction, std::get<InterfaceId>(entry.key) };
+    }
+
+    /// Refuses a world of @p pending entries that would take every world's past WitLimits::maxWorldEntries,
+    /// beside those of every world resolved before.
+    [[nodiscard]] WitResult<void> countWorldEntries(std::size_t pending,
+                                                    std::size_t document,
+                                                    text::SourcePosition position) const
+    {
+        if (_worldEntries + pending > _limits.maxWorldEntries)
+            return std::unexpected { error(WitErrorCode::TooManyWorldEntries,
+                                           document,
+                                           position,
+                                           "more than " + std::to_string(_limits.maxWorldEntries)) };
+        return {};
+    }
+
     /// Adds an entry unless the world has it: an interface key de-duplicates, a plain name conflicts.
-    [[nodiscard]] WitResult<void> addEntry(std::vector<PendingEntry>& entries,
+    [[nodiscard]] WitResult<void> addEntry(WorldScratch& scratch,
                                            PendingEntry entry,
                                            std::size_t document,
                                            text::SourcePosition position)
     {
-        auto const sameKey = [](WorldKey const& left, WorldKey const& right) {
-            auto const* const leftName = std::get_if<PlainName>(&left);
-            auto const* const rightName = std::get_if<PlainName>(&right);
-            if (leftName != nullptr && rightName != nullptr)
-                return folded(leftName->name) == folded(rightName->name);
-            return left == right;
-        };
-        for (auto const& existing: entries)
+        auto key = keyOf(entry.entry);
+        if (auto const found = scratch.entryIndex.find(key); found != scratch.entryIndex.end())
         {
-            if (existing.entry.direction != entry.entry.direction
-                || !sameKey(existing.entry.key, entry.entry.key))
-                continue;
             if (std::holds_alternative<InterfaceId>(entry.entry.key)
-                || existing.entry.item == entry.entry.item)
+                || scratch.entries[found->second].entry.item == entry.entry.item)
                 return {};
             return std::unexpected { error(
                 WitErrorCode::DuplicateName, document, position, keyName(entry.entry.key)) };
         }
-        entries.push_back(std::move(entry));
+        if (auto counted = countWorldEntries(scratch.entries.size() + 1, document, position); !counted)
+            return counted;
+        scratch.entryIndex.emplace(std::move(key), scratch.entries.size());
+        scratch.entries.push_back(std::move(entry));
         return {};
     }
 
@@ -1314,7 +1360,12 @@ class Resolver
             if (!added)
                 return std::unexpected { std::move(added.error()) };
         }
-        _resolve._worlds[id].entries = elaborate(scratch.entries);
+        auto entries = elaborate(scratch.entries);
+        // Elaboration adds the imports the entries need: they count too.
+        if (auto counted = countWorldEntries(entries.size(), document, syntax.position); !counted)
+            return std::unexpected { std::move(counted.error()) };
+        _worldEntries += entries.size();
+        _resolve._worlds[id].entries = std::move(entries);
         return id;
     }
 
@@ -1347,7 +1398,7 @@ class Resolver
                 return std::unexpected { error(
                     WitErrorCode::DuplicateName, document, position, plain->name) };
             return addEntry(
-                scratch.entries,
+                scratch,
                 PendingEntry {
                     .entry = WorldEntry { .direction = direction, .key = std::move(key), .item = value },
                     .needs = std::move(needs) },
@@ -1434,7 +1485,7 @@ class Resolver
                            WorldEntryItem { .kind = EntryKind::Type, .id = found->second },
                            {});
             }
-            case Kind::Include: return include(worldItem, item, scratch.entries);
+            case Kind::Include: return include(worldItem, item, scratch);
         }
         return {};
     }
@@ -1442,7 +1493,7 @@ class Resolver
     /// Copies an included world's entries, renaming plain names as `with` says.
     [[nodiscard]] WitResult<void> include(ast::WorldItem const& worldItem,
                                           Item const& item,
-                                          std::vector<PendingEntry>& entries)
+                                          WorldScratch& scratch)
     {
         auto const document = _pieces[item.piece].document;
         auto target = findItem(*worldItem.path, item.piece, ItemKind::World);
@@ -1470,7 +1521,7 @@ class Resolver
             if (auto const* plain = std::get_if<PlainName>(&copy.key))
                 if (auto const renamed = renames.find(plain->name); renamed != renames.end())
                     copy.key = PlainName { renamed->second };
-            if (auto added = addEntry(entries,
+            if (auto added = addEntry(scratch,
                                       PendingEntry { .entry = std::move(copy), .needs = {} },
                                       document,
                                       worldItem.position);
@@ -1549,6 +1600,8 @@ class Resolver
     std::vector<Scope> _scopes;     ///< Each interface's type names, by InterfaceId.
     Resolve _resolve;               ///< The result.
     std::vector<std::size_t> _functionDocuments; ///< The file of each function, by FunctionId.
+    std::size_t _worldEntries =
+        0; ///< The entries of every world resolved so far (WitLimits::maxWorldEntries).
     /// The requirements on types not filled yet, of the scope fillTypeSlots() fills: checked at its end.
     std::vector<TypeCheck> _deferredChecks;
 };

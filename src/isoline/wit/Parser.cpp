@@ -171,7 +171,8 @@ namespace
                         .package = std::nullopt,
                         .items = {},
                         .nestedPackages = {},
-                        .typeExpressions = {} }
+                        .typeExpressions = {},
+                        .itemCount = 0 }
         {
         }
 
@@ -194,6 +195,7 @@ namespace
                     return std::unexpected { std::move(parsed.error()) };
                 place = PackagePlace::Later;
             }
+            _document.itemCount = static_cast<uint32_t>(_items);
             return std::move(_document);
         }
 

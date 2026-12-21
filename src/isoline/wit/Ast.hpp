@@ -270,6 +270,7 @@ namespace ast
         PackageItems items;                          ///< The items of its own package.
         std::vector<NestedPackage> nestedPackages;   ///< The packages nested in it, in order.
         std::vector<TypeExpression> typeExpressions; ///< Every type expression of the file.
+        uint32_t itemCount = 0;                      ///< The syntax nodes it holds (WitLimits::maxItems).
     };
 
 } // namespace ast

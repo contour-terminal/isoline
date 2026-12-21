@@ -63,6 +63,17 @@ TEST_CASE("PackageLoader.refusesBeyondItsLimits")
     limits.maxSourceBytes = 12;
     CHECK(fixture.run(loadPackageDirectories(root.get(), directories, limits)).has_value());
 
+    // The graph's bytes together: four files of 12 bytes are 48, which a cap of 47 refuses at the last file.
+    limits = WitLimits {};
+    limits.maxGraphSourceBytes = 47;
+    auto const graph = fixture.run(loadPackageDirectories(root.get(), directories, limits));
+    REQUIRE_FALSE(graph.has_value());
+    CHECK(graph.error().code == WitErrorCode::SourceTooLarge);
+    CHECK(graph.error().file == "p/d.wit");
+    CHECK(graph.error().subject == "the package graph: more than 47 bytes");
+    limits.maxGraphSourceBytes = 48;
+    CHECK(fixture.run(loadPackageDirectories(root.get(), directories, limits)).has_value());
+
     auto const missing = std::vector<std::string> { "nothing" };
     auto const unreadable = fixture.run(loadPackageDirectories(root.get(), missing, WitLimits {}));
     REQUIRE_FALSE(unreadable.has_value());

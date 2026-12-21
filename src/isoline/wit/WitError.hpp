@@ -40,6 +40,7 @@ enum class WitErrorCode : uint8_t
     NameCollision,
     TooManyFiles,
     TooManyPackages,
+    TooManyWorldEntries,
     Unreadable,
 };
 
@@ -76,6 +77,7 @@ inline constexpr auto WitErrorTable = std::to_array<WitErrorRow>({
     { .code = WitErrorCode::NameCollision, .message = "names collide in C++" },
     { .code = WitErrorCode::TooManyFiles, .message = "too many files" },
     { .code = WitErrorCode::TooManyPackages, .message = "too many packages" },
+    { .code = WitErrorCode::TooManyWorldEntries, .message = "too many world entries" },
     { .code = WitErrorCode::Unreadable, .message = "cannot read" },
 });
 

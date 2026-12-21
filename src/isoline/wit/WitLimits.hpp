@@ -33,6 +33,17 @@ struct WitLimits
 
     /// The most syntax nodes (items, functions, fields, cases, type expressions) one document may hold.
     uint32_t maxItems = 1'000'000;
+
+    /// The most syntax nodes every document of one package graph may hold together (maxItems for each).
+    uint32_t maxGraphItems = 4'000'000;
+
+    /// The most source bytes every file of one package graph may hold together (maxSourceBytes for each).
+    std::size_t maxGraphSourceBytes = std::size_t { 64 } << 20U;
+
+    /// The most entries every world of one package graph may hold together, as `include` and elaboration
+    /// make them: an `include` copies the included world's entries, so a chain of worlds each including the
+    /// one before holds quadratically many.
+    uint32_t maxWorldEntries = 1'000'000;
 };
 
 } // namespace isoline::wit

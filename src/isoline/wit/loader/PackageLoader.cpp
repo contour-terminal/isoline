@@ -65,6 +65,7 @@ core::async::Task<WitResult<std::vector<PackageSource>>> loadPackageDirectories(
     using core::fs::SymlinkPolicy;
     auto packages = std::vector<PackageSource> {};
     auto files = std::size_t { 0 };
+    auto sourceBytes = std::size_t { 0 };
     for (auto const& directoryPath: directories)
     {
         auto directory = co_await root->openAt(
@@ -104,9 +105,17 @@ core::async::Task<WitResult<std::vector<PackageSource>>> loadPackageDirectories(
                             ->openAt(SymlinkPolicy::NoFollow, name, OpenFlags::None, DescriptorFlags::Read);
             if (!file)
                 co_return std::unexpected { unreadable(path, file.error()) };
-            auto text = co_await readWhole(file->get(), path, limits.maxSourceBytes);
+            // A file may hold no more than the graph has left: no file is read past the graph's cap.
+            auto const graphLeft = limits.maxGraphSourceBytes - sourceBytes;
+            auto text = co_await readWhole(file->get(), path, std::min(limits.maxSourceBytes, graphLeft));
             if (!text)
+            {
+                if (text.error().code == WitErrorCode::SourceTooLarge && graphLeft < limits.maxSourceBytes)
+                    text.error().subject = "the package graph: more than "
+                                           + std::to_string(limits.maxGraphSourceBytes) + " bytes";
                 co_return std::unexpected { std::move(text.error()) };
+            }
+            sourceBytes += text->size();
             package.files.push_back(SourceFile { .path = std::move(path), .text = std::move(*text) });
         }
         packages.push_back(std::move(package));

@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <format>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -10,6 +12,7 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/wit/Parser.hpp>
 #include <isoline/wit/Resolve.hpp>
 #include <isoline/wit/WitError.hpp>
 #include <isoline/wit/WitLimits.hpp>
@@ -386,4 +389,55 @@ TEST_CASE("Resolver.requirementsSeeAliasesDeclaredLater")
         resolveError({ packageOf("a.wit", "package x:y; interface i { type h = own<r2>; type r2 = u32; }") });
     CHECK(handle.code == WitErrorCode::TypeMismatch);
     CHECK(handle.subject == "r2 is not a resource");
+}
+
+TEST_CASE("Resolver.graphLimits")
+{
+    // The caps on the package graph as a whole, beside each file's own.
+    auto const two =
+        std::vector<PackageSource> { packageOf("a.wit", "package a:b; interface i { f: func(); }"),
+                                     packageOf("c.wit", "package c:d; interface j { g: func(); }") };
+    auto const first = std::string_view { "package a:b; interface i { f: func(); }" }.size();
+    auto limits = WitLimits {};
+    limits.maxGraphSourceBytes = first;
+    auto const bytes = resolve(two, GateConfig {}, limits);
+    REQUIRE_FALSE(bytes.has_value());
+    CHECK(bytes.error().code == WitErrorCode::SourceTooLarge);
+    CHECK(bytes.error().file == "c.wit");
+    limits.maxGraphSourceBytes = 2 * first;
+    CHECK(resolve(two, GateConfig {}, limits).has_value());
+
+    // A cap of the first file's nodes leaves the second none.
+    auto const parsed =
+        isoline::wit::parseDocument("a.wit", "package a:b; interface i { f: func(); }", WitLimits {});
+    REQUIRE(parsed.has_value());
+    REQUIRE(parsed->itemCount > 0);
+    limits = WitLimits {};
+    limits.maxGraphItems = parsed->itemCount;
+    REQUIRE(resolve(std::vector { two.front() }, GateConfig {}, limits).has_value());
+    auto const items = resolve(two, GateConfig {}, limits);
+    REQUIRE_FALSE(items.has_value());
+    CHECK(items.error().code == WitErrorCode::TooManyItems);
+    CHECK(items.error().file == "c.wit");
+}
+
+TEST_CASE("Resolver.worldEntriesCapped")
+{
+    // A chain of worlds each including the one before holds quadratically many entries: the graph's cap on
+    // them refuses it, and an `include` checks its entries by key, not one by one.
+    auto source = std::string { "package x:y;\nworld w0 { import run0: func(); }\n" };
+    for (auto const index: std::views::iota(1, 40))
+        source +=
+            std::format("world w{} {{ include w{}; import run{}: func(); }}\n", index, index - 1, index);
+    auto const chain = std::vector { packageOf("a.wit", source) };
+    // 1 + 2 + … + 40 = 820 entries.
+    auto limits = WitLimits {};
+    limits.maxWorldEntries = 820;
+    auto const fits = resolve(chain, GateConfig {}, limits);
+    if (!fits)
+        FAIL(isoline::wit::describe(fits.error()));
+    limits.maxWorldEntries = 819;
+    auto const refused = resolve(chain, GateConfig {}, limits);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code == WitErrorCode::TooManyWorldEntries);
 }
