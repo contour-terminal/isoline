@@ -844,6 +844,7 @@ and one that deletes a registered table's row, which must fail.
 - `wit/Resolver.cpp`: `DefinitionRows`, keyed by ast::TypeDefinitionKind; the TypeKind each definition's syntax resolves to, read by the resolver alone
 - `wit/Resolver.cpp`: `ExpressionRows`, keyed by ast::TypeExpressionKind, for the expressions that are not names; the TypeKind each resolves to, read by the resolver alone
 - `wit/Resolver.cpp`: `MapKeyKinds`, a set of TypeKind, not a table by enumerator: the kinds a map's key may be, read by the resolver's map check alone
+- `wit/generator/main.cpp`: `WriteFailureRows`, keyed by the tool's WriteFailure; what each failure to write the generated files is reported as, read by the tool's describe() alone
 - `wit/component/ComponentTypes.cpp`: `KindRows`, keyed by wit::TypeKind, for the kinds that are value kinds of their own; the component ValueKind each is, read by the file alone
 <!-- source-local-tables:end -->
 
