@@ -99,6 +99,10 @@ namespace
         /// `shutdown(SHUT_RD)` discards the receive queue (WIT).
         void unread(std::vector<std::byte> /*bytes*/) noexcept override {}
 
+        /// A read waits until the peer sends or closes: it is retired, so that the pump ends and its share
+        /// of the connection goes now.
+        void abandon() noexcept override { _socket->cancelRead(); }
+
       private:
         std::shared_ptr<core::net::ISocket> _socket;
     };
