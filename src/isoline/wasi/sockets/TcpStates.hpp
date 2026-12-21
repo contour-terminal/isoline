@@ -97,7 +97,7 @@ inline constexpr auto TcpStatelessOperations =
 /// @return Whether its row allows @p state.
 [[nodiscard]] constexpr bool admits(std::string_view operation, TcpState state) noexcept
 {
-    auto const* const row = std::ranges::find(TcpTransitionRows, operation, &TcpTransitionRow::operation);
+    auto const row = std::ranges::find(TcpTransitionRows, operation, &TcpTransitionRow::operation);
     return row != TcpTransitionRows.end() && (row->allowed & (1U << std::to_underlying(state))) != 0;
 }
 

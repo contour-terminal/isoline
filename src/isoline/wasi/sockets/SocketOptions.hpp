@@ -74,7 +74,7 @@ template <std::size_t Count>
 [[nodiscard]] constexpr WitOptionRow const& optionRow(std::array<WitOptionRow, Count> const& rows,
                                                       std::string_view stem) noexcept
 {
-    auto const* const row = std::ranges::find(rows, stem, &WitOptionRow::stem);
+    auto const row = std::ranges::find(rows, stem, &WitOptionRow::stem);
     return row == rows.end() ? rows.front() : *row;
 }
 

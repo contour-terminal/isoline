@@ -41,7 +41,7 @@ inline constexpr auto ImplicitBindRows = std::to_array<ImplicitBindRow>({
 /// @return Its row's check; NotChecked for an operation no row lists, which never binds implicitly.
 [[nodiscard]] constexpr ImplicitBindCheck implicitBindCheckOf(std::string_view operation) noexcept
 {
-    auto const* const row = std::ranges::find(ImplicitBindRows, operation, &ImplicitBindRow::operation);
+    auto const row = std::ranges::find(ImplicitBindRows, operation, &ImplicitBindRow::operation);
     return row == ImplicitBindRows.end() ? ImplicitBindCheck::NotChecked : row->check;
 }
 
