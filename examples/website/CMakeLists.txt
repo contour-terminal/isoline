@@ -25,7 +25,7 @@ endfunction()
 add_custom_target(website_examples)
 
 find_package(Threads REQUIRED)
-foreach(name IN ITEMS taste first_call host_function errors limits fastest_engine)
+foreach(name IN ITEMS taste first_call host_function dynamic_call errors limits fastest_engine)
     website_program(${name})
 endforeach()
 target_link_libraries(website_limits PRIVATE Threads::Threads)

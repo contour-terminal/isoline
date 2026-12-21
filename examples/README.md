@@ -34,9 +34,10 @@ it with an `isoline::api::Engine`, defines `env.log`, instantiates the module, a
   function's: a main thread's stack is the system's (1 MiB on Windows, where the default 100 nestings of an
   MSVC build's interpreters do not fit), and fewer nestings only make a deep Wasm → host → Wasm recursion trap
   sooner. The fitted depth holds on threads with at least as much stack as the creating one.
-- **A host function reading guest memory.** `env.log` is a plain function given to
-  `api::makeHostFunction()`; it reads the caller's memory through `HostContext::callerMemory()` and fails
-  the call, rather than reading out of bounds, when the range is outside it.
+- **A host function reading guest memory.** `env.log` is a plain C++ function of its signature,
+  `(HostContext&, uint32_t pointer, uint32_t length)`, given to `api::makeTypedHostFunction<void(uint32_t, uint32_t)>()`;
+  it reads the caller's memory through `HostContext::callerMemory()` and fails the call, rather than reading out of
+  bounds, when the range is outside it.
 - **Guest functions as C++ functions.** `instance->typed<int64_t(uint32_t)>("fib")` looks `fib` up and checks its
   signature once; `fib->call(store, 10)` then takes and returns C++ numbers, and on the compiled engine runs straight
   into the guest's code.

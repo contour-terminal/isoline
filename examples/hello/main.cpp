@@ -289,16 +289,15 @@ std::expected<std::string, std::string> readFile(std::string const& path)
 
 /// The guest's env.log: prints the bytes [ptr, ptr + len) of the calling instance's memory as one line.
 /// @param context The call's context, through which the guest's memory is read.
-/// @param args ptr and len, both i32.
+/// @param pointer Where the bytes start.
+/// @param length How many there are.
 /// @return Nothing; a host failure (LogOutOfBounds) when the range is outside the memory.
 std::expected<void, api::Abrupt> hostLog(api::HostContext& context,
-                                         std::span<api::Value const> args,
-                                         std::span<api::Value> /*results*/) noexcept
+                                         uint32_t pointer,
+                                         uint32_t length) noexcept
 {
-    auto const pointer = uint64_t { std::get<api::I32>(args[0]).bits };
-    auto const length = uint64_t { std::get<api::I32>(args[1]).bits };
     auto const memory = context.callerMemory(0);
-    if (!memory || pointer + length > memory->size())
+    if (!memory || uint64_t { pointer } + length > memory->size())
         return std::unexpected { api::Abrupt { api::HostFailure {
             .kind = api::HostFailureKind::Embedder, .code = LogOutOfBounds, .mismatch = std::nullopt } } };
     auto line = std::string {};
@@ -354,12 +353,14 @@ std::expected<void, std::string> run(Options const& options)
     auto const store = api::Store::create(engine, allocator, storeOptions);
     if (!store)
         return std::unexpected { std::format("cannot make a store: {}", describe(store.error())) };
+    // env.log as a C++ function of its signature: the guest's arguments arrive as uint32_t, with no Values to
+    // unpack, and compiled code calls it natively.
     auto const i32 = api::ValueType { .kind = api::ValueKind::I32 };
     auto imports = api::Imports {};
     imports.define("env",
                    "log",
                    api::FuncType { .params = { i32, i32 }, .results = {} },
-                   api::makeHostFunction(&hostLog));
+                   api::makeTypedHostFunction<void(uint32_t, uint32_t)>(&hostLog));
     auto const instance = (*store)->instantiate(*module, imports);
     if (!instance)
         return std::unexpected { std::format(

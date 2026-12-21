@@ -28,7 +28,8 @@ auto allocator = HeapMemoryAllocator {};
 auto store = Store { engine, allocator };              // the limits of engine.config().store
 auto imports = Imports {};
 auto const i32 = ValueType { .kind = ValueKind::I32 };
-imports.define("env", "log", FuncType { .params = { i32 }, .results = {} }, makeHostFunction(log));
+imports.define("env", "log", FuncType { .params = { i32 }, .results = {} },
+               makeTypedHostFunction<void(int32_t)>(log));     // log: void(int32_t) noexcept
 auto const instance = store.instantiate(*module, imports);  // std::expected<Instance, InstantiateError>
 auto const run = instance->typed<int32_t(int32_t)>("run");  // std::expected<TypedCall<...>, TypedCallError>
 auto const result = run->call(store, 42);                   // std::expected<int32_t, CallError>
@@ -576,8 +577,11 @@ the interrupter, and charges `max(1, bytes / BulkPollBytes)` steps against the i
 whole or not at all (`stepsCharged()`, the `host bulk` row below). It fails as a call would: with
 `Trap { Interrupted }`, else `Trap { StepLimitExceeded }`.
 
-Host functions are `IHostFunction`s, or `makeHostFunction()` of a `noexcept` callable. A host function
-reads its arguments, writes its results, or ends the call abruptly:
+Host functions are `IHostFunction`s. Where the signature is known when the function is written, make it a
+typed host function (`makeTypedHostFunction()`, under *Typed host functions* below), which takes and returns C++
+numbers. The generic `makeHostFunction()` of a `noexcept` callable is for the rest: a signature known only at run
+time, or one with a reference. A generic host function reads its arguments, writes its results, or ends the call
+abruptly; a typed one returns its results, or ends the call abruptly the same way:
 
 - `Trap`: ends the call as a trap. `Trap { TrapCode::HostTrap, subject }` is reserved for the
   embedder (WASI's `proc_exit`, say, with the exit code as subject): every engine hands it back
