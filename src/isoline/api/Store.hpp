@@ -236,6 +236,10 @@ enum class StoreError : uint8_t
     HostMemory,
 };
 
+/// The last StoreError enumerator; it must name whichever enumerator is listed last above. The C API's error
+/// rows (c/detail/ErrorRows.hpp) hold one row per enumerator up to it.
+inline constexpr auto LastStoreError = StoreError::HostMemory;
+
 /// How Store::create() takes a store's maxNestedInvocations against the creating thread's stack.
 enum class StackFit : uint8_t
 {

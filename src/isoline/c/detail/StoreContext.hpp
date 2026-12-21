@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// What a C store is (plan P17a, D3): a StoreContext, owned by the wasm_store_t and reached by every handle
+// into the store through a weak pointer, so that a handle outliving its store is refused, never followed.
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <memory>
+#include <optional>
+#include <utility>
+#include <vector>
+
+#include <isoline/api/Extern.hpp>
+#include <isoline/api/Store.hpp>
+#include <isoline/c/detail/Callback.hpp>
+#include <isoline/c/detail/Engine.hpp>
+#include <isoline/c/detail/EngineRows.hpp>
+#include <isoline/c/isoline.h>
+
+namespace isoline::c::detail
+{
+
+/// What host info is attached to: a kind of runtime object of the store, and its address there. Every handle
+/// to one object, a copy included, has the same key, so copies share host info.
+struct HostInfoKey
+{
+    /// The kinds of object host info is attached to: the extern kinds, then the C layer's own objects.
+    enum class Kind : uint8_t
+    {
+        Func,
+        Table,
+        Memory,
+        Global,
+        Tag,
+        Instance,
+        Foreign,
+    };
+    static_assert(static_cast<std::size_t>(Kind::Tag) == std::to_underlying(binary::ExternKind::Tag)
+                      && static_cast<std::size_t>(Kind::Func) == std::to_underlying(binary::ExternKind::Func),
+                  "the extern kinds come first, in ExternKind's order, which is api::Extern's");
+
+    Kind kind = Kind::Func; ///< The kind of object.
+    uint64_t address = 0;   ///< Its address, unique within its kind and store.
+
+    /// Equal when they key the same object.
+    bool operator==(HostInfoKey const&) const = default;
+};
+
+/// The host info of one object: the embedder's pointer, and its finalizer, which runs once, when the info is
+/// replaced or the store ends.
+struct HostInfo
+{
+    HostInfoKey key;                          ///< What it is attached to.
+    void* info = nullptr;                     ///< The embedder's pointer.
+    Finalizer finalizer { nullptr, nullptr }; ///< Runs once, with @c info.
+};
+
+/// A C store: its engine, the allocator of its memories, the C++ store, and what the C layer keeps per store.
+///
+/// It is made with std::shared_ptr's own constructor, never std::make_shared, so that a weak handle into a
+/// deleted store holds no more than the control block, not the context's storage (D3).
+///
+/// Destroyed, it runs its finalizers first, in the order their host info was set, and ends the C++ store
+/// after them, so a finalizer that calls into the store finds it gone (STORE_DELETED), never half-destroyed.
+class StoreContext
+{
+  public:
+    /// A store of @p engine keeping to @p limits.
+    /// @param engine The engine, which the store keeps alive.
+    /// @param limits The limits: the engine's, with the store's own overrides.
+    /// @return The context; or the error api::Store::create() refused it with, owned by the caller. Throws
+    ///         std::bad_alloc when the host has no memory for it.
+    [[nodiscard]] static auto create(std::shared_ptr<EngineState const> const& engine,
+                                     LimitValues const& limits)
+        -> std::expected<std::shared_ptr<StoreContext>, isoline_error_t*>;
+
+    StoreContext(StoreContext const&) = delete;
+    StoreContext(StoreContext&&) = delete;
+    StoreContext& operator=(StoreContext const&) = delete;
+    StoreContext& operator=(StoreContext&&) = delete;
+    ~StoreContext();
+
+    /// The C++ store.
+    [[nodiscard]] auto store() noexcept -> api::Store& { return *_store; }
+    /// The C++ store.
+    [[nodiscard]] auto store() const noexcept -> api::Store const& { return *_store; }
+    /// The engine.
+    [[nodiscard]] auto engine() const noexcept -> EngineState const& { return *_engine; }
+    /// The limits it keeps to, the C layer's included.
+    [[nodiscard]] auto limits() const noexcept -> LimitValues const& { return _limits; }
+
+    /// The host info set for @p key; null when none is.
+    [[nodiscard]] auto hostInfo(HostInfoKey key) const noexcept -> void*;
+
+    /// Sets the host info of @p key to @p info, finalized by @p finalizer; the host info it replaces is
+    /// finalized now. Throws std::bad_alloc when the host has no memory to record it, @p finalizer then
+    /// having run.
+    void setHostInfo(HostInfoKey key, void* info, Finalizer finalizer);
+
+    /// Whether wasm_store_delete() ended the store: every later entry is refused, though the context lives on
+    /// while a call in progress holds it.
+    [[nodiscard]] auto isDeleted() const noexcept -> bool { return _isDeleted; }
+
+    /// Ends the store for every later entry (wasm_store_delete()).
+    void markDeleted() noexcept { _isDeleted = true; }
+
+  private:
+    StoreContext(std::shared_ptr<EngineState const> engine,
+                 std::unique_ptr<api::IMemoryAllocator> allocator,
+                 LimitValues const& limits) noexcept;
+
+    std::shared_ptr<EngineState const> _engine;        ///< The engine; destroyed last.
+    std::unique_ptr<api::IMemoryAllocator> _allocator; ///< Allocates the store's memories.
+    std::unique_ptr<api::Store> _store;                ///< The C++ store; ended after the finalizers.
+    LimitValues _limits;                               ///< The limits it keeps to.
+    std::vector<HostInfo> _hostInfo;                   ///< Host info, in the order it was set.
+    bool _isDeleted = false;                           ///< Whether wasm_store_delete() ended it.
+};
+
+/// The context @p context refers to, when its store is alive and not deleted; null otherwise. What every
+/// entry into a store holds for the whole call, so that the store outlives the call (D3).
+[[nodiscard]] inline auto lockContext(std::weak_ptr<StoreContext> const& context) noexcept
+    -> std::shared_ptr<StoreContext>
+{
+    auto const locked = context.lock();
+    return locked && !locked->isDeleted() ? locked : nullptr;
+}
+
+/// The key of the host info of @p value, an extern of a store.
+[[nodiscard]] auto hostInfoKeyOf(api::Extern const& value) noexcept -> HostInfoKey;
+
+} // namespace isoline::c::detail
+
+/// wasm.h's store: the one strong owner of its context.
+struct wasm_store_t
+{
+    std::shared_ptr<isoline::c::detail::StoreContext> context; ///< The store; never null.
+};
+
+/// A store's options (store.h): the limits it overrides, each key at most once.
+struct isoline_store_options_t
+{
+    /// The overrides, one per limit key, in key order; none where the engine's limit holds.
+    std::array<std::optional<uint64_t>, isoline::c::detail::CLimitRows.size()> limits {};
+};
+
+/// A handle to a store's interrupter (store.h): a share of it, and the raw pointer an interrupt goes through,
+/// which a signal handler may follow.
+struct isoline_interrupt_handle_t
+{
+    std::shared_ptr<isoline::api::Interrupter> owner; ///< Keeps the interrupter alive.
+    isoline::api::Interrupter* interrupter = nullptr; ///< The interrupter; never null.
+};

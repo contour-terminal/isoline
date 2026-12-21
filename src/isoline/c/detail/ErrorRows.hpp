@@ -444,6 +444,27 @@ struct EnumErrorRows<api::EngineChoiceError>
     });
 };
 
+/// Why a store could not be made.
+template <>
+struct EnumErrorRows<api::StoreError>
+{
+    static constexpr auto Last = api::LastStoreError;
+    static constexpr auto Rows = std::to_array<EnumErrorRow<api::StoreError>>({
+        { api::StoreError::NativeStackTooSmall,
+          ISOLINE_ERROR_INVALID_ARGUMENT,
+          "the store's limits need more native stack than the creating thread has" },
+        { api::StoreError::StackBoundsUnavailable,
+          ISOLINE_ERROR_ENGINE_UNAVAILABLE,
+          "the system does not report the creating thread's stack bounds, which the compiled engine needs" },
+        { api::StoreError::NoBackendForHost,
+          ISOLINE_ERROR_ENGINE_UNAVAILABLE,
+          "the compiled engine has no backend for this host" },
+        { api::StoreError::HostMemory,
+          ISOLINE_ERROR_HOST_MEMORY_EXHAUSTED,
+          "the host refused the address space of the store's dispatch rows" },
+    });
+};
+
 /// An error enumeration the C API reports: one with rows.
 template <typename Enum>
 concept TabledEnum = std::is_enum_v<Enum> && requires {
@@ -477,6 +498,7 @@ static_assert(rowsAreComplete<api::PrepareError>());
 static_assert(rowsAreComplete<runtime::LinkErrorCode>());
 static_assert(rowsAreComplete<api::EngineUnavailableReason>());
 static_assert(rowsAreComplete<api::EngineChoiceError>());
+static_assert(rowsAreComplete<api::StoreError>());
 
 /// The row of @p value.
 template <TabledEnum Enum>

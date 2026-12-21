@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <isoline/c/detail/StoreContext.hpp>
+
+#include <algorithm>
+#include <utility>
+#include <variant>
+
+#include <isoline/c/detail/ErrorRows.hpp>
+
+namespace isoline::c::detail
+{
+
+auto StoreContext::create(std::shared_ptr<EngineState const> const& engine, LimitValues const& limits)
+    -> std::expected<std::shared_ptr<StoreContext>, isoline_error_t*>
+{
+    auto allocator = engine->engine.defaultMemoryAllocator();
+    // Never std::make_shared: a weak handle must not keep the context's storage (D3).
+    auto context =
+        std::shared_ptr<StoreContext> { new StoreContext { engine, std::move(allocator), limits } };
+    auto store = api::Store::create(
+        engine->engine, *context->_allocator, api::StoreOptions { .limits = limits.store });
+    if (!store)
+        return std::unexpected { makeError(store.error()) };
+    context->_store = std::move(*store);
+    return context;
+}
+
+StoreContext::StoreContext(std::shared_ptr<EngineState const> engine,
+                           std::unique_ptr<api::IMemoryAllocator> allocator,
+                           LimitValues const& limits) noexcept:
+    _engine { std::move(engine) }, _allocator { std::move(allocator) }, _limits { limits }
+{
+}
+
+StoreContext::~StoreContext()
+{
+    // The finalizers first, in the order their host info was set, while the store still stands; a finalizer
+    // reaching the store through a handle finds it gone all the same, as no handle can lock a context being
+    // destroyed.
+    for (auto& entry: _hostInfo)
+        entry.finalizer = Finalizer { nullptr, nullptr };
+    _store.reset();
+}
+
+auto StoreContext::hostInfo(HostInfoKey key) const noexcept -> void*
+{
+    auto const found = std::ranges::find(_hostInfo, key, &HostInfo::key);
+    return found == _hostInfo.end() ? nullptr : found->info;
+}
+
+void StoreContext::setHostInfo(HostInfoKey key, void* info, Finalizer finalizer)
+{
+    if (auto const found = std::ranges::find(_hostInfo, key, &HostInfo::key); found != _hostInfo.end())
+    {
+        // Assigning the finalizer runs the one it replaces.
+        found->info = info;
+        found->finalizer = std::move(finalizer);
+        return;
+    }
+    _hostInfo.push_back(HostInfo { .key = key, .info = info, .finalizer = std::move(finalizer) });
+}
+
+auto hostInfoKeyOf(api::Extern const& value) noexcept -> HostInfoKey
+{
+    // The first kinds of HostInfoKey are the extern kinds, in api::Extern's order (StoreContext.hpp).
+    return HostInfoKey { .kind = static_cast<HostInfoKey::Kind>(value.index()),
+                         .address = std::visit(
+                             [](auto const& handle) { return uint64_t { handle.address() }; }, value) };
+}
+
+} // namespace isoline::c::detail
