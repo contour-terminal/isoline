@@ -11,6 +11,7 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/wasi/WasiLimits.hpp>
 #include <isoline/wasi/http/HttpTestRig.hpp>
 
 using namespace isoline::wasi::http;
@@ -252,4 +253,28 @@ TEST_CASE("Fields.laterEntriesTakeFirstCasing")
     REQUIRE(replaced.has_value());
     REQUIRE(replaced->size() == 3);
     CHECK(std::get<0>((*replaced)[2]) == "Bar");
+}
+
+TEST_CASE("Fields.hostBudgetRefuses")
+{
+    // Within every limit of a head, the store's own budget of host bytes for wasi:http stops the fields.
+    auto wasiLimits = isoline::wasi::WasiLimits {};
+    wasiLimits.maxHttpHostBytes = 4096;
+    auto rig = HttpRig { {}, wasiLimits };
+    auto own = rig.newFields();
+    auto& fields = rig.fieldsOf(own);
+    auto appended = std::size_t { 0 };
+    while (appended < 8 && outcomeOf(fields.append(rig.call(), "v", FieldValue(1000, 'x'))) == "ok")
+        ++appended;
+    CHECK(appended < 4);
+    auto many = std::vector<std::tuple<FieldName, FieldValue>>(4, { "w", FieldValue(1000, 'y') });
+    auto const listed = rig.types().fieldsFromList(rig.call(), std::move(many));
+    REQUIRE(listed.has_value());
+    REQUIRE_FALSE(listed->has_value());
+    CHECK(labelOf(listed->error()) == "size-exceeded");
+
+    // A budget of nothing makes no fields at all: the host is out of memory.
+    wasiLimits.maxHttpHostBytes = 0;
+    auto empty = HttpRig { {}, wasiLimits };
+    CHECK_FALSE(empty.types().makeFields(empty.call()).has_value());
 }

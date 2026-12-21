@@ -18,6 +18,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -247,3 +248,66 @@ TEST_CASE("TcpData.droppedReceiveReleasesSocket")
     connected.peer.connection->close();
     world.turnFor(10ms);
 }
+
+TEST_CASE("TcpData.unreadBytesGoWithTheStream")
+{
+    // The guest takes less than arrived and drops the stream: what it left is discarded with it, as a
+    // shutdown(SHUT_RD) discards the receive queue (WIT).
+    auto connected = Connected {};
+    auto& world = connected.world;
+    world.loop.spawn([](std::shared_ptr<core::net::ISocket> socket) -> core::async::Task<void> {
+        auto const bytes = std::vector<std::byte>(64, std::byte { 1 });
+        std::ignore = co_await socket->write(bytes);
+    }(connected.peer.connection));
+    world.turnFor(20ms);
+    REQUIRE(world.await("receive-open", { 0 }) == 0);
+    CHECK(countOf(world.await("read", { 2 })) == 2);
+    REQUIRE(world.await("drop-in") == 0);
+    world.turnFor(20ms);
+}
+
+#ifndef _WIN32
+namespace
+{
+
+/// A world whose guest holds, in slot 0, a socket whose peer reset the connection (SO_LINGER 0).
+struct Reset
+{
+    Reset()
+    {
+        auto const peer = ::socket(AF_INET, SOCK_STREAM, 0);
+        REQUIRE(peer >= 0);
+        auto address = sockaddr_in {};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        auto length = static_cast<socklen_t>(sizeof(address));
+        REQUIRE(::bind(peer, reinterpret_cast<sockaddr const*>(&address), length) == 0);
+        REQUIRE(::listen(peer, 1) == 0);
+        REQUIRE(::getsockname(peer, reinterpret_cast<sockaddr*>(&address), &length) == 0);
+        auto& socket = world.give(0);
+        REQUIRE(world.connect(socket, witV4(127, 0, 0, 1, ntohs(address.sin_port))).has_value());
+        auto const accepted = ::accept(peer, nullptr, nullptr);
+        REQUIRE(accepted >= 0);
+        auto const linger = ::linger { .l_onoff = 1, .l_linger = 0 };
+        REQUIRE(::setsockopt(accepted, SOL_SOCKET, SO_LINGER, &linger, sizeof(linger)) == 0);
+        ::close(accepted);
+        ::close(peer);
+        world.turnFor(20ms);
+    }
+
+    SocketWorld world;
+};
+
+} // namespace
+
+TEST_CASE("TcpData.sendAfterResetFails")
+{
+    // The write the guest's bytes go to fails: the send future carries the error.
+    auto reset = Reset {};
+    auto& world = reset.world;
+    REQUIRE(world.await("send-open", { 0 }) == 0);
+    std::ignore = world.await("send-pattern", { 1U << 16U });
+    REQUIRE(world.await("close-out") == 0);
+    CHECK(world.await("send-future") != 0);
+}
+#endif

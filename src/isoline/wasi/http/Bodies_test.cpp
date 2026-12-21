@@ -20,6 +20,9 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/component/api/HostStreams.hpp>
+#include <isoline/component/canonical/Values.hpp>
+#include <isoline/component/runtime/Completions.hpp>
 #include <isoline/wasi/Pump.hpp>
 #include <isoline/wasi/http/Bodies.hpp>
 #include <isoline/wasi/http/HttpTestRig.hpp>
@@ -198,6 +201,43 @@ class EndlessReader final: public core::http::IBodyReader
     error.code = code;
     return error;
 }
+
+/// A completion's work that does nothing: what a waker's record runs.
+class IdleWork final: public isoline::component::runtime::ICompletionWork
+{
+  public:
+    [[nodiscard]] std::expected<void, isoline::component::runtime::CallError> complete(
+        isoline::component::runtime::ComponentStore& /*store*/) noexcept override
+    {
+        return {};
+    }
+};
+
+/// A completion queue and a waker on one of its records: whether a wake reached it is whether the queue has
+/// it posted.
+struct WakeProbe
+{
+    std::shared_ptr<isoline::component::runtime::CompletionQueue> queue =
+        isoline::component::runtime::CompletionQueue::create(
+            std::make_shared<isoline::component::canonical::LiveBytesBudget>(uint64_t { 1 } << 20U));
+    isoline::component::api::Waker waker { queue->open(std::make_shared<IdleWork>()).value() };
+};
+
+/// A body reader of no bytes whose trailers fail.
+class TrailerlessReader final: public core::http::IBodyReader
+{
+  public:
+    [[nodiscard]] core::async::Task<core::http::HttpResult<core::http::BodyChunk>> read(
+        std::size_t /*maxBytes*/) override
+    {
+        co_return core::http::BodyChunk { .bytes = {}, .end = core::http::BodyEnd::Reached };
+    }
+
+    [[nodiscard]] core::async::Task<core::http::HttpResult<core::http::Fields>> trailers() override
+    {
+        co_return std::unexpected { httpErrorOf(core::http::HttpErrorCode::ConnectionTerminated) };
+    }
+};
 
 } // namespace
 
@@ -474,4 +514,83 @@ TEST_CASE("Bodies.droppedUnsentResolvesOk")
         CHECK(kept == taken);
     }
     CHECK_FALSE(taken->peek().has_value());
+}
+
+TEST_CASE("Bodies.resultStateWakesItsReader")
+{
+    auto probe = WakeProbe {};
+    auto state = BodyResultState {};
+    CHECK_FALSE(state.poll(probe.waker).has_value());
+    CHECK_FALSE(probe.queue->hasPosted());
+    state.resolve(isoline::component::api::typed::Unit {});
+    CHECK(probe.queue->hasPosted());
+    // The first resolution stands.
+    state.resolve(std::unexpected { errorCodeOf(httpErrorOf(core::http::HttpErrorCode::InternalError)) });
+    auto const value = state.poll(probe.waker);
+    REQUIRE(value.has_value());
+    CHECK(value->has_value());
+}
+
+TEST_CASE("Bodies.incomingTrailersStateWakesItsReader")
+{
+    auto probe = WakeProbe {};
+    auto state = IncomingTrailersState {};
+    CHECK_FALSE(state.poll(probe.waker).has_value());
+    state.resolve(core::http::Fields {});
+    CHECK(probe.queue->hasPosted());
+    state.resolve(std::unexpected { errorCodeOf(httpErrorOf(core::http::HttpErrorCode::InternalError)) });
+    auto const outcome = state.poll(probe.waker);
+    REQUIRE(outcome.has_value());
+    CHECK(outcome->has_value());
+}
+
+TEST_CASE("Bodies.pendingResultAssignedOverResolvesTheOld")
+{
+    auto old = std::make_shared<BodyResultState>();
+    auto next = std::make_shared<BodyResultState>();
+    auto pending = PendingBodyResult { old };
+    pending = PendingBodyResult { next };
+    REQUIRE(old->peek().has_value());
+    CHECK(old->peek().value().has_value());
+    CHECK_FALSE(next->peek().has_value());
+    CHECK(pending.take() == next);
+}
+
+TEST_CASE("Bodies.incomingTrailersFailure")
+{
+    auto clock = core::platform::ManualClock {};
+    auto loop = core::net::testing::TestLoop { clock };
+    auto trailers = std::make_shared<IncomingTrailersState>();
+    auto source = BodyReaderSource { std::make_shared<TrailerlessReader>(), trailers };
+    // What the guest left unread goes with its stream.
+    source.unread(chunkOf("left"));
+    auto ended = false;
+    loop.spawn([](BodyReaderSource* source, bool* ended) -> core::async::Task<void> {
+        auto const chunk = co_await source->read(16);
+        *ended = chunk && chunk->end == ChunkEnd::Reached;
+    }(&source, &ended));
+    loop.drain();
+    CHECK(ended);
+    auto const outcome = trailers->peek();
+    REQUIRE(outcome.has_value());
+    CHECK_FALSE(outcome->has_value());
+}
+
+TEST_CASE("Bodies.guestTrailersGone")
+{
+    auto wire = Wire {};
+    auto channel = std::make_shared<GuestBodyChannel>(wire.loop);
+    auto source = GuestBodySource { channel, std::nullopt, BodyOf::Request };
+    auto trailers = std::optional<core::http::HttpResult<core::http::Fields>> {};
+    // The guest's side closed before it resolved its trailers.
+    channel->close();
+    wire.loop.spawn(
+        [](GuestBodySource* source,
+           std::optional<core::http::HttpResult<core::http::Fields>>* out) -> core::async::Task<void> {
+            *out = co_await source->trailers();
+        }(&source, &trailers));
+    wire.loop.drain();
+    REQUIRE(trailers.has_value());
+    REQUIRE_FALSE(trailers->has_value());
+    CHECK(trailers->error().code == core::http::HttpErrorCode::InternalError);
 }

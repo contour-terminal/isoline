@@ -4,6 +4,7 @@
 // shared ownership of the listener (WIT). Loopback only, every wait bounded.
 
 #include <core/async/Task.hpp>
+#include <core/net/IAsyncDatagramSocket.hpp>
 #include <core/net/ITcpSocket.hpp>
 #include <core/net/IpSocketAddress.hpp>
 #include <core/net/NetError.hpp>
@@ -15,6 +16,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
+#include <expected>
 #include <limits>
 #include <memory>
 #include <ranges>
@@ -25,6 +27,8 @@
 #include <vector>
 
 #include <isoline/wasi/generated/BoundFunctions.hpp>
+#include <isoline/wasi/policy/PolicedSocketFactory.hpp>
+#include <isoline/wasi/sockets/ContextQuota.hpp>
 #include <isoline/wasi/sockets/ErrorMapping.hpp>
 #include <isoline/wasi/sockets/HostTcpSocket.hpp>
 #include <isoline/wasi/sockets/TcpStates.hpp>
@@ -464,4 +468,85 @@ TEST_CASE("SocketErrorRows.systemCodes")
           == SocketError::ConnectionReset);
     CHECK(testing::labelOf(sockets::socketErrorCodeOf(SocketError::DatagramTooLarge))
           == "datagram-too-large");
+}
+
+namespace
+{
+
+/// A socket factory whose every socket the system refuses, as at a descriptor limit.
+class RefusingSocketFactory final: public policy::ISocketFactory
+{
+  public:
+    [[nodiscard]] std::expected<std::shared_ptr<core::net::ITcpSocket>, core::net::NetError> openTcp(
+        core::net::AddressFamily /*family*/) override
+    {
+        return std::unexpected { core::net::makeNetError(core::net::NetErrorCode::ResourceExhausted) };
+    }
+
+    [[nodiscard]] std::expected<std::shared_ptr<core::net::IAsyncDatagramSocket>, core::net::NetError>
+    openUdp(core::net::AddressFamily /*family*/) override
+    {
+        return std::unexpected { core::net::makeNetError(core::net::NetErrorCode::ResourceExhausted) };
+    }
+};
+
+} // namespace
+
+TEST_CASE("Tcp.socketTheSystemRefuses")
+{
+    auto world = SocketWorld {};
+    auto refusing = RefusingSocketFactory {};
+    auto environment = world.environment;
+    environment.factory = &refusing;
+    auto host = sockets::HostSockets { environment };
+    auto call = world.call();
+    auto const tcp = host.tcpSocketCreate(call, testing::socketTypes::IpAddressFamily::Ipv4);
+    REQUIRE(tcp.has_value());
+    CHECK(caseOf(*tcp) == "out-of-memory");
+    auto const udp = host.udpSocketCreate(call, testing::socketTypes::IpAddressFamily::Ipv4);
+    REQUIRE(udp.has_value());
+    CHECK(caseOf(*udp) == "out-of-memory");
+}
+
+TEST_CASE("Tcp.acceptPastTheQuotaIsSkipped")
+{
+    // The context may hold one socket: the first connection accepted becomes it, the next is closed and
+    // skipped, and the guest's accept waits on for one it may hold.
+    auto limits = WasiLimits {};
+    limits.maxSockets = 1;
+    auto world = SocketWorld { testing::loopbackPolicy(), limits };
+    auto& listening = world.give(0);
+    bindLoopback(world, listening);
+    REQUIRE(world.await("listen", { 0 }) == 0);
+    auto const port = localPortOf(world, listening);
+    auto first = world.tcp();
+    REQUIRE(world.connect(*first, witV4(127, 0, 0, 1, port)).has_value());
+    auto second = world.tcp();
+    REQUIRE(world.connect(*second, witV4(127, 0, 0, 1, port)).has_value());
+    CHECK(world.await("accept", { 1 }) >> 4U == 1);
+    auto driven = world.rig().call("accept", { 2 });
+    world.turnFor(100ms);
+    driven = world.rig().resume();
+    CHECK(driven.end == testing::CallEnd::Blocked);
+}
+
+TEST_CASE("TcpStates.maskOfStates")
+{
+    // A mask holds bit i for TcpState i, as the transition rows are written (at compile time).
+    CHECK(sockets::statesOf() == 0);
+    CHECK(sockets::statesOf(TcpState::Unbound, TcpState::Bound) == 0b11);
+    CHECK((sockets::OpenStates & sockets::statesOf(TcpState::Closed)) == 0);
+}
+
+TEST_CASE("ContextQuota.limitOfNone")
+{
+    // A context allowed no socket is refused its first and holds nothing; leaving what it never entered is a
+    // no-op.
+    auto quota = sockets::ContextQuota {};
+    CHECK_FALSE(quota.enter(nullptr, 0));
+    quota.leave(nullptr);
+    CHECK(quota.enter(nullptr, 1));
+    CHECK_FALSE(quota.enter(nullptr, 1));
+    quota.leave(nullptr);
+    CHECK(quota.enter(nullptr, 1));
 }

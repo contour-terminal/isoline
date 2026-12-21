@@ -14,9 +14,12 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <ranges>
 #include <string>
 #include <utility>
+#include <variant>
+#include <vector>
 
 #include <isoline/wasi/http/HostClient.hpp>
 #include <isoline/wasi/http/testing/ClientWorld.hpp>
@@ -241,4 +244,33 @@ TEST_CASE("Tls.withoutTlsBuildIsConfigurationError")
         TlsServices { .files = files, .environment = environment, .home = executor, .blocking = executor }));
     REQUIRE(context.has_value());
     CHECK(*context == nullptr);
+}
+
+TEST_CASE("Client.authorityRows")
+{
+    // A request line the guest's setters never made (they hold the authority to RFC 3986): what the client
+    // cannot dial is an invalid URI, and nothing is dialled. The userinfo is not the host.
+    auto world = ClientWorld {};
+    CHECK(world.client().idleConnections() == 0);
+    for (auto const& authority: std::vector<std::optional<std::string>> {
+             std::nullopt, "", "[::1", "[::1]x", ":80", "user@:80", "host:8x" })
+    {
+        INFO(authority.value_or("(none)"));
+        auto request = world.request(RequestLine { .pathWithQuery = "/", .authority = authority });
+        auto const sent = world.send(std::move(request));
+        CHECK(ClientWorld::caseOf(sent) == "HTTP-request-URI-invalid");
+    }
+    // A method token and a target core::http refuses to send.
+    constexpr auto Other = std::variant_size_v<Method> - 1;
+    auto badMethod = world.request(
+        RequestLine { .method = Method { std::in_place_index<Other>,
+                                         std::variant_alternative_t<Other, Method> { .value = "NO GOOD" } },
+                      .pathWithQuery = "/",
+                      .authority = "127.0.0.1:1" });
+    auto const methodSent = world.send(std::move(badMethod));
+    CHECK_FALSE(methodSent.has_value());
+    auto badTarget = world.request(RequestLine { .pathWithQuery = "no slash", .authority = "127.0.0.1:1" });
+    auto const targetSent = world.send(std::move(badTarget));
+    CHECK_FALSE(targetSent.has_value());
+    CHECK(world.dialler.dialled.empty());
 }

@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // wasi:http's requests, responses and request options (P14b Task 11, D5, D7), and the error rows.
 
+#include <core/async/Task.hpp>
+#include <core/net/IConnector.hpp>
+#include <core/net/testing/TestLoop.hpp>
+#include <core/platform/Clock.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <cctype>
@@ -11,6 +16,11 @@
 #include <utility>
 #include <variant>
 
+#include <isoline/wasi/HostBytes.hpp>
+#include <isoline/wasi/WasiContext.hpp>
+#include <isoline/wasi/WasiLimits.hpp>
+#include <isoline/wasi/http/ErrorMapping.hpp>
+#include <isoline/wasi/http/HostMessages.hpp>
 #include <isoline/wasi/http/HttpTestRig.hpp>
 
 using namespace isoline::wasi::http;
@@ -119,6 +129,9 @@ TEST_CASE("Messages.otherSchemeKept")
     auto const bad =
         Scheme { std::in_place_index<Other>, std::variant_alternative_t<Other, Scheme> { .value = "1tp" } };
     CHECK_FALSE(accepted(request.setScheme(rig.call(), bad)));
+    auto const plus = Scheme { std::in_place_index<Other>,
+                               std::variant_alternative_t<Other, Scheme> { .value = "a+b.c-d" } };
+    CHECK(accepted(request.setScheme(rig.call(), plus)));
     CHECK(accepted(request.setScheme(rig.call(), Scheme { std::in_place_index<1> })));
     CHECK(accepted(request.setScheme(rig.call(), std::nullopt)));
 }
@@ -136,7 +149,13 @@ TEST_CASE("Messages.asciiAuthorityOnly")
         INFO(good);
         CHECK(accepted(request.setAuthority(rig.call(), good)));
     }
-    for (auto const* bad: { "", "a b", "host:70000", "host:8x", "[::1", "[zz]", "a/b", "a?b" })
+    for (auto const* good: { "[v1.fe80::a]:80", "a%41b", "user%20name@host" })
+    {
+        INFO(good);
+        CHECK(accepted(request.setAuthority(rig.call(), good)));
+    }
+    for (auto const* bad:
+         { "", "a b", "host:70000", "host:8x", "[::1", "[zz]", "a/b", "a?b", "[]", "a%4", "a%zz" })
     {
         INFO(bad);
         CHECK_FALSE(accepted(request.setAuthority(rig.call(), bad)));
@@ -333,4 +352,57 @@ TEST_CASE("Messages.otherMethodNormalized")
     CHECK(accepted(request.setMethod(rig.call(), otherMethod("get"))));
     CHECK(methodToken(request.getMethod(rig.call()).value()) == "get");
     CHECK(request.getMethod(rig.call()).value().index() == std::variant_size_v<Method> - 1);
+}
+
+TEST_CASE("Messages.requestLineHeldToTheBudget")
+{
+    // A request the guest made holds its start-line against the store's budget: a line past it is refused.
+    auto wasiLimits = isoline::wasi::WasiLimits {};
+    wasiLimits.maxHttpHostBytes = 4096;
+    auto rig = HttpRig { {}, wasiLimits };
+    auto request = HostRequest { RequestLine {},
+                                 std::make_shared<FieldsData>(),
+                                 nullptr,
+                                 ConsumedBody {},
+                                 rig.types().environment(),
+                                 isoline::wasi::HostBytesCharge {
+                                     rig.call().state<isoline::wasi::WasiContext>().httpBytes() } };
+    CHECK(accepted(request.setAuthority(rig.call(), "short.example")));
+    CHECK_FALSE(accepted(request.setAuthority(rig.call(), std::string(8192, 'a'))));
+    CHECK(request.getAuthority(rig.call()).value() == "short.example");
+}
+
+TEST_CASE("HttpErrorRows.payloadsOfOptionalFieldSize")
+{
+    // HTTP-request-header-size carries a field-size payload only where the error names a field or a size.
+    auto bare = errorCodeOf(httpErrorWith(core::http::HttpErrorCode::RequestHeaderSize));
+    CHECK(httpErrorOf(bare).fieldName == std::nullopt);
+    auto named = httpErrorWith(core::http::HttpErrorCode::RequestHeaderSize);
+    named.fieldName = "x-long";
+    named.size = 9000;
+    auto const back = httpErrorOf(errorCodeOf(named));
+    CHECK(back.fieldName == "x-long");
+    CHECK(back.size == 9000);
+    // A code past the rows is an internal error.
+    auto const beyond =
+        errorCodeOf(httpErrorWith(static_cast<core::http::HttpErrorCode>(HttpErrorRows.size())));
+    CHECK(beyond.index() == caseIndexOf<ErrorCode>("internal-error"));
+    // Every row names a case, as the static_assert holds them.
+    CHECK(rowsNameCases<ErrorCode>(HttpErrorRows));
+}
+
+TEST_CASE("HttpRig.refusesEveryDial")
+{
+    auto connector = isoline::wasi::http::testing::RefusingConnector {};
+    auto clock = core::platform::ManualClock {};
+    auto loop = core::net::testing::TestLoop { clock };
+    auto result = std::optional<core::net::SocketResult> {};
+    loop.spawn([](core::net::IConnector* connector,
+                  std::optional<core::net::SocketResult>* out) -> core::async::Task<void> {
+        *out = co_await connector->connect("example.test", 80, {});
+    }(&connector, &result));
+    loop.drain();
+    REQUIRE(result.has_value());
+    REQUIRE_FALSE(result->has_value());
+    CHECK(result->error().code == core::net::NetErrorCode::PermissionDenied);
 }

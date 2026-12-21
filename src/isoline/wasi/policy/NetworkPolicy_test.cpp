@@ -78,6 +78,8 @@ TEST_CASE("Policy.defaultDeniesEverything")
     CHECK(open.permits(NetworkOperation::Bind, v4(0, 0, 0, 0, 0)));
     CHECK(open.permits(NetworkOperation::Listen, mapped(10, 0, 0, 1, 1)));
     CHECK(open.permitsLookup("localhost"));
+    // The root alone names nothing to look up.
+    CHECK_FALSE(open.permitsLookup("."));
 }
 
 TEST_CASE("Policy.cidrAndPortRows")
@@ -221,6 +223,8 @@ TEST_CASE("Policy.parseRows")
                                       "256.0.0.1:80",
                                       "::1:80",
                                       "[::1]",
+                                      "[::1:80",
+                                      "[::1]x:80",
                                       "[::1]/129:80",
                                       "[1::2::3]:80",
                                       "[1:2:3:4:5:6:7:8:9]:80",

@@ -9,6 +9,7 @@
 #include <core/async/Task.hpp>
 #include <core/async/ThreadPoolExecutor.hpp>
 #include <core/async/WhenAll.hpp>
+#include <core/async/WhenAny.hpp>
 #include <core/net/EventLoop.hpp>
 #include <core/net/ExecutorAddressResolver.hpp>
 #include <core/net/IAsyncAddressResolver.hpp>
@@ -33,6 +34,7 @@
 #include <ranges>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -376,5 +378,61 @@ TEST_CASE("Policed.lookupsCappedProcessWide", "[threading]")
     CHECK(jobRanWhileHeld);
     CHECK(answered == 5);
     CHECK(held->mostAtOnce() == 2);
+    CHECK(gate.inFlight() == 0);
+}
+
+TEST_CASE("Policed.lookupGateHandsOnAndForgets")
+{
+    // One slot: a waiter whose flow is stopped while queued leaves the queue; a queued waiter is handed the
+    // slot its holder lets go of, which is never given back in between.
+    auto native = NativeLoop {};
+    auto gate = LookupGate { 1 };
+    struct Seen
+    {
+        std::size_t waitingAfterStop = 1;
+        uint32_t inFlightAfterStop = 0;
+        bool handedOn = false;
+        std::size_t waitingAtRelease = 0;
+        uint32_t inFlightWhileHandedOn = 0;
+    };
+    auto seen = Seen {};
+    auto scenario = [](core::net::EventLoop* loop, LookupGate* gate, Seen* seen) -> core::async::Task<void> {
+        auto held = std::optional<LookupSlot> { co_await gate->enter(loop) };
+        auto wait = [](LookupGate* gate, core::net::EventLoop* loop) -> core::async::Task<void> {
+            std::ignore = co_await gate->enter(loop);
+        };
+        auto pause = [](core::net::EventLoop* loop) -> core::async::Task<void> {
+            co_await loop->delay(10ms);
+        };
+        std::ignore = co_await core::async::whenAny(wait(gate, loop), pause(loop));
+        seen->waitingAfterStop = gate->waiting();
+        seen->inFlightAfterStop = gate->inFlight();
+        auto take = [](LookupGate* gate, core::net::EventLoop* loop, Seen* seen) -> core::async::Task<void> {
+            auto const slot = co_await gate->enter(loop);
+            seen->handedOn = true;
+            seen->inFlightWhileHandedOn = gate->inFlight();
+        };
+        auto release = [](std::optional<LookupSlot>* held,
+                          LookupGate* gate,
+                          core::net::EventLoop* loop,
+                          Seen* seen) -> core::async::Task<void> {
+            // Once the taker queued, whichever of the two whenAll() started first.
+            for ([[maybe_unused]] auto const turn: std::views::iota(0, 1000))
+            {
+                if (gate->waiting() != 0)
+                    break;
+                co_await loop->delay(1ms);
+            }
+            seen->waitingAtRelease = gate->waiting();
+            held->reset();
+        };
+        co_await core::async::whenAll(take(gate, loop, seen), release(&held, gate, loop, seen));
+    };
+    REQUIRE(core::net::testing::blockOnWithin(native.loop, scenario(&native.loop, &gate, &seen), 5s));
+    CHECK(seen.waitingAfterStop == 0);
+    CHECK(seen.inFlightAfterStop == 1);
+    CHECK(seen.waitingAtRelease == 1);
+    CHECK(seen.handedOn);
+    CHECK(seen.inFlightWhileHandedOn == 1);
     CHECK(gate.inFlight() == 0);
 }

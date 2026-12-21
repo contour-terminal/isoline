@@ -227,6 +227,8 @@ TEST_CASE("NameLookup.literalWithoutLookup")
     CHECK(rig.resolve("::1") == Answer { std::vector { witV6({ 0, 0, 0, 0, 0, 0, 0, 1 }) } });
     CHECK(rig.resolve("[fe80::2]") == Answer { std::vector { witV6({ 0xfe80, 0, 0, 0, 0, 0, 0, 2 }) } });
     CHECK(fixture.refusingResolver().lookups() == 0);
+    // Brackets hold an IPv6 address only: an IPv4 one in them is no literal, and no name either.
+    CHECK_FALSE(rig.resolve("[127.0.0.1]").has_value());
 }
 
 TEST_CASE("NameLookup.answersDeduplicatedWithoutMapped")
