@@ -4,8 +4,17 @@
 # owner checks the block itself. A code block inside a generated block is exempt from the pages' fence rule
 # (scripts/check-site-pages.py). Adding a block is adding a row.
 #
-# block        page                  owner                     generator
-badges         README.md             badges-readme-current     -
-exclusions     docs/conformance.md   conformance-doc-current   -
-groups-table   docs/ci.md            ci-plan-selftest          -
-api-names      website/reference/api-names.md   docs-surface-current   -
+# block                   page                            owner                    generator
+badges                    README.md                       badges-readme-current    -
+pending                   docs/conformance.md             conformance-doc-current  -
+unrunnable                docs/conformance.md             conformance-doc-current  -
+selections                docs/conformance.md             conformance-doc-current  -
+exclusions                docs/conformance.md             conformance-doc-current  -
+divergences               docs/conformance.md             conformance-doc-current  -
+parity-divergences        docs/conformance.md             conformance-doc-current  -
+component-exclusions      docs/conformance.md             conformance-doc-current  -
+component-skips           docs/conformance.md             conformance-doc-current  -
+component-recorded-skips  docs/conformance.md             conformance-doc-current  -
+component-divergences     docs/conformance.md             conformance-doc-current  -
+groups-table              docs/ci.md                      ci-plan-selftest         -
+api-names                 website/reference/api-names.md  docs-surface-current     -

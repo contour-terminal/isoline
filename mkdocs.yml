@@ -79,7 +79,8 @@ validation:
     absolute_links: info
     unrecognized_links: warn
 # The sections of the site (D9 of the P16 plan): a page that arrives with its phase adds its row here, or --strict
-# refuses it. The reference pages are the repository's own, on GitHub, until each moves onto the site.
+# refuses it. The reference pages are the repository's own documents, which the hook puts onto the site
+# (website/hooks/isoline.py, DOCUMENTS).
 nav:
   - Home: index.md
   - Get started:
@@ -99,7 +100,7 @@ nav:
   - Reference:
       - API names: reference/api-names.md
       - API reference: https://contour-terminal.github.io/isoline/api/
-      - The embedding contract: https://github.com/contour-terminal/isoline/blob/master/docs/embedding.md
-      - The C API: https://github.com/contour-terminal/isoline/blob/master/docs/c-api.md
-      - Conformance: https://github.com/contour-terminal/isoline/blob/master/docs/conformance.md
-      - Cross-compiling: https://github.com/contour-terminal/isoline/blob/master/docs/cross-compiling.md
+      - The embedding contract: reference/embedding.md
+      - The C API: reference/c-api.md
+      - Conformance: reference/conformance.md
+      - Cross-compiling: reference/cross-compiling.md

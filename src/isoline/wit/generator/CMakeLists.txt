@@ -50,12 +50,15 @@ if(ISOLINE_TESTING)
     # at build time, so that an embedder's way to bindings is built and run, not only the checked-in golden copy.
     # A cross build runs the tool through its emulator.
     add_executable(isoline_wit_generate_test "${PROJECT_SOURCE_DIR}/tests/wit/roundtrip/ToyBindings_test.cpp")
+    # docs/embedding.md shows this call ("Generating bindings for a world").
+    # --8<-- [start:wit-generate]
     isoline_wit_generate(TARGET isoline_wit_generate_test
                          WIT "${PROJECT_SOURCE_DIR}/tests/wit/roundtrip"
                          WORLD toy:example/toy@0.1.0
                          NAMESPACE toy::generated
                          INCLUDE_PREFIX toy
                          OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/toy-generated")
+    # --8<-- [end:wit-generate]
     target_link_libraries(isoline_wit_generate_test PRIVATE isoline::component_text isoline::text core::platform
                           Catch2::Catch2WithMain)
     isoline_apply_target_policy(isoline_wit_generate_test TEST)

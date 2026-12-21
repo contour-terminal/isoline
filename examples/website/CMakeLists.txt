@@ -9,7 +9,7 @@ find_package(Threads REQUIRED)
 # must print exactly <name>.expected.txt.
 foreach(name IN ITEMS hello_add taste first_call host_function dynamic_call errors limits fastest_engine
                    engine_choice load_errors call_traps reentrant_host memory_cap declined_grow custom_allocator
-                   deterministic_nan)
+                   deterministic_nan life_cycle typed_calls store_limits stack_fit gc_roots)
     isoline_add_doc_example(NAME website-${name} SOURCES ${name}.cpp LIBRARIES isoline::text
                             EXPECTED ${name}.expected.txt)
 endforeach()
@@ -18,12 +18,41 @@ foreach(name IN ITEMS interrupt_loop store_per_thread)
     isoline_add_doc_example(NAME website-${name} SOURCES ${name}.cpp LIBRARIES isoline::text Threads::Threads
                             EXPECTED ${name}.expected.txt LABELS threading)
 endforeach()
+# The guard-page example needs a host that runs compiled code, and, under AddressSanitizer, permission to install its
+# fault handler over the sanitizer's (ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT); ThreadSanitizer's lane runs none.
+get_property(hostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE)
+if(hostRunsCompiledCode AND ISOLINE_TEST_RUNS_GUARD_PAGES)
+    isoline_add_doc_example(NAME website-guard_pages SOURCES guard_pages.cpp LIBRARIES isoline::text
+                            EXPECTED guard_pages.expected.txt LABELS guardpages)
+    if(ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT)
+        set_tests_properties(docs-example-website-guard_pages
+                             PROPERTIES ENVIRONMENT_MODIFICATION "${ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT}")
+    endif()
+endif()
+# The component model's and the cache's examples, which only Isoline's own tree builds: an installed package
+# exports the core and text components alone (examples/CMakeLists.txt). The cache's compiles, so it needs a host
+# that runs compiled code.
+if(TARGET isoline::component_text)
+    isoline_add_doc_example(NAME website-component_host SOURCES component_host.cpp
+                            LIBRARIES isoline::component isoline::component_text isoline::text
+                            EXPECTED component_host.expected.txt)
+    isoline_add_doc_example(NAME website-async_host SOURCES async_host.cpp LIBRARIES isoline::component
+                            EXPECTED async_host.expected.txt)
+endif()
+if(TARGET isoline::cache AND TARGET core::net AND hostRunsCompiledCode)
+    isoline_add_doc_example(NAME website-precompiled_cache SOURCES precompiled_cache.cpp
+                            LIBRARIES isoline::cache isoline::text core::net EXPECTED precompiled_cache.expected.txt)
+endif()
 # The header the programs share is part of each, and a page links it.
 isoline_register_doc_file(PATH Guest.hpp TEST docs-example-website-first_call)
+# docs/embedding.md shows isoline_wit_generate() as Isoline's own test of it calls it.
+if(TARGET isoline-wit-generator AND ISOLINE_TESTING)
+    isoline_register_doc_file(PATH "${PROJECT_SOURCE_DIR}/src/isoline/wit/generator/CMakeLists.txt"
+                              TEST GeneratorTool.cmakeFunction)
+endif()
 
 # The transcripts need the tool, which only Isoline's own tree builds, and a host that runs it and has the compiled
 # engine, whose objects one of them makes. The shell they show is a POSIX one.
-get_property(hostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE)
 if(TARGET isoline AND hostRunsCompiledCode AND NOT CMAKE_CROSSCOMPILING AND NOT WIN32)
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)

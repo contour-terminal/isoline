@@ -1,0 +1,2 @@
+render(80, 1) = [x]
+surfaces destroyed: 1

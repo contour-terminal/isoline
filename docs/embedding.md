@@ -21,18 +21,28 @@ see *Out of memory* below for what it does when the host runs out of memory.
 
 ## Life cycle
 
+<!-- example: examples/website/life_cycle.cpp#life-cycle -->
 ```cpp
 auto const engine = Engine { EngineConfig { .features = FeatureSet::wasm3() } };
-auto const module = engine.load(bytes);                // std::expected<Module, LoadError>
+auto const module = engine.load(bytes); // std::expected<Module, LoadError>
+if (!module)
+    return fail(describe(module.error()));
 auto allocator = HeapMemoryAllocator {};
-auto store = Store { engine, allocator };              // the limits of engine.config().store
+auto store = Store { engine, allocator }; // the limits of engine.config().store
 auto imports = Imports {};
 auto const i32 = ValueType { .kind = ValueKind::I32 };
-imports.define("env", "log", FuncType { .params = { i32 }, .results = {} },
-               makeTypedHostFunction<void(int32_t)>(log));     // log: void(int32_t) noexcept
-auto const instance = store.instantiate(*module, imports);  // std::expected<Instance, InstantiateError>
-auto const run = instance->typed<int32_t(int32_t)>("run");  // std::expected<TypedCall<...>, TypedCallError>
-auto const result = run->call(store, 42);                   // std::expected<int32_t, CallError>
+imports.define("env",
+               "log",
+               FuncType { .params = { i32 }, .results = {} },
+               makeTypedHostFunction<void(int32_t)>(&logValue)); // logValue: void(int32_t) noexcept
+auto const instance = store.instantiate(*module, imports); // std::expected<Instance, InstantiateError>
+if (!instance)
+    return fail("cannot instantiate the guest");
+// std::expected<TypedCall<int32_t(int32_t)>, TypedCallError>: the signature checked once
+auto const run = instance->typed<int32_t(int32_t)>("run");
+if (!run)
+    return fail("the guest has no run(i32) -> i32");
+auto const result = run->call(store, 42); // std::expected<int32_t, CallError>
 ```
 
 1. **`Engine`** holds an `EngineConfig`, and the memory its lowered code comes from: the features modules
@@ -272,17 +282,22 @@ result are the same in both modes; the spec suite runs in both (`docs/conformanc
 
 **Turning them on.**
 
+<!-- example: examples/website/guard_pages.cpp#guard-pages -->
 ```cpp
 using namespace isoline::api; // every name below is isoline::api's, so `import isoline;` reaches them too
-auto handler = FaultHandler::install(FaultHandlerConfig {}, systemFaultInterception()).value();
+auto const handler = FaultHandler::install(FaultHandlerConfig {}, systemFaultInterception());
+if (!handler)
+    return fail("cannot install the fault handler");
 auto config = EngineConfig {};
 config.engine = ExecutionEngine::Compiled;
-config.cpuFeatures = /* the features the code may use */;
+config.features = compiledFeatures();
+config.cpuFeatures = HostCpuFeatureProbe {}.features(); // the features the code may use
 config.guardPages = GuardPageMode {
-    .layout = layoutOf(LayoutRow::WasmtimeParity, maxMemoryBytes, SystemVirtualMemory {}.pageSize()),
-    .faultHandler = handler,
+    .layout = layoutOf(
+        LayoutRow::WasmtimeParity, StoreLimits {}.maxMemoryBytes, SystemVirtualMemory {}.pageSize()),
+    .faultHandler = *handler,
 };
-auto engine = Engine { config };
+auto const engine = Engine { config };
 ```
 
 - **One handler per process.** `FaultHandler::install()` refuses a second while one lives
@@ -503,30 +518,14 @@ and what each environment's latency is.
 
 ## Calls and re-entrancy
 
-`Store::call(function, args, results)` is the one checked entry into the guest, which
-`Instance::call()` (once it found its store alive) and a host function's `HostContext::invoke()`
-share. It needs no instance: it calls a host function `Store::define()` added as readily as an exported
-one. Arguments are checked against the function's params, and the result
-slots against its results, before any guest code runs (`ArgumentMismatch` otherwise). Calls are
-re-entrant: a host function may call back into this or another instance of the store, within the call
-that called it. A failure in a nested call stays nested unless the host function returns it, and an
-instance stays callable after a trap.
+**Typed calls.** A host calls a guest function whose signature it knows as a C++ function: a `TypedCall`, which checks
+the function's type once:
 
-Every call and every instantiation is an *invocation*, and so is every `HostContext::invoke()` within
-one. `StoreLimits::maxNestedInvocations` bounds how many are in progress at once; one more traps with
-`CallStackExhausted`. A component-model call that crosses from one core instance to another through a
-host adapter takes one invocation per crossing (the adapter's `invoke()`), so a chain of N crossings
-nests N + 1 invocations, within the same limit. The frames of every invocation in progress share one
-stack budget (`maxStackValues`), one call depth (`maxCallDepth`: a Wasm frame a host function's
-`invoke()` reaches is one deeper than the frame that called the host) and one step budget (`maxSteps`,
-opened by the outermost).
-
-**Typed calls.** A host that calls one function many times takes a `TypedCall`, which checks the function's type once:
-
+<!-- example: examples/website/typed_calls.cpp#typed-call -->
 ```cpp
 auto const step = instance.typed<int32_t(int64_t, double)>("step"); // or store.typed<...>(function)
 if (!step)
-    return report(step.error());                // TypedCallError: no such function, or another signature
+    return report(step.error());               // TypedCallError: no such function, or another signature
 auto const result = step->call(store, 7, 0.5); // std::expected<int32_t, CallError>
 ```
 
@@ -549,6 +548,25 @@ x86-64, where reading MXCSR is slow.)
 
 A thread that calls compiled code by turns with another pays the first-call price at each turn: one store's lane serves
 one thread at a time.
+
+**Generic calls.** `Store::call(function, args, results)` takes and returns `Value`s, for a signature known only
+at run time. It is the one checked entry into the guest, which
+`Instance::call()` (once it found its store alive) and a host function's `HostContext::invoke()`
+share. It needs no instance: it calls a host function `Store::define()` added as readily as an exported
+one. Arguments are checked against the function's params, and the result
+slots against its results, before any guest code runs (`ArgumentMismatch` otherwise). Calls are
+re-entrant: a host function may call back into this or another instance of the store, within the call
+that called it. A failure in a nested call stays nested unless the host function returns it, and an
+instance stays callable after a trap.
+
+Every call and every instantiation is an *invocation*, and so is every `HostContext::invoke()` within
+one. `StoreLimits::maxNestedInvocations` bounds how many are in progress at once; one more traps with
+`CallStackExhausted`. A component-model call that crosses from one core instance to another through a
+host adapter takes one invocation per crossing (the adapter's `invoke()`), so a chain of N crossings
+nests N + 1 invocations, within the same limit. The frames of every invocation in progress share one
+stack budget (`maxStackValues`), one call depth (`maxCallDepth`: a Wasm frame a host function's
+`invoke()` reaches is one deeper than the frame that called the host) and one step budget (`maxSteps`,
+opened by the outermost).
 
 **One invocation across calls.** A component call is several core calls: `realloc`, the callee and
 `post-return`. `Store::openInvocation()` returns an `InvocationScope` (move-only) that holds one
@@ -577,8 +595,35 @@ the interrupter, and charges `max(1, bytes / BulkPollBytes)` steps against the i
 whole or not at all (`stepsCharged()`, the `host bulk` row below). It fails as a call would: with
 `Trap { Interrupted }`, else `Trap { StepLimitExceeded }`.
 
-Host functions are `IHostFunction`s. Where the signature is known when the function is written, make it a
-typed host function (`makeTypedHostFunction()`, under *Typed host functions* below), which takes and returns C++
+**Typed host functions.** A host function whose signature is known when it is written is a `makeTypedHostFunction()`
+([typed-host-functions.md](design/typed-host-functions.md)): its C++ signature is its type, and compiled code calls it
+natively, its arguments in registers, with none of the generic path's tagged values, virtual call or result check.
+
+<!-- example: examples/website/typed_calls.cpp#typed-host-function -->
+```cpp
+imports.define("env",
+               "add",
+               FuncType { .params = { i32, i32 }, .results = { i32 } },
+               makeTypedHostFunction<int32_t(int32_t, int32_t)>(
+                   [](int32_t a, int32_t b) noexcept { return a + b; }));
+```
+
+- Its types are 32- and 64-bit integers of either sign, `float`, `double` and `V128`; a result is `void`, one of them,
+  or a `std::tuple` of them. A signature with a reference does not compile: such a host function is a
+  `makeHostFunction()`.
+- A callable that takes the arguments alone is a **leaf**: it cannot reach the store, so its call settles nothing and
+  costs about as much as a C++ call through a pointer. One that takes a `HostContext&` first is a **context
+  callable**, with `invoke()`, `addException()`, `callerMemory()` and the rest; its call settles the budget and opens
+  the host call's scope, as a generic one does.
+- Either may return its result, or a `std::expected<Result, Abrupt>` to end the call abruptly, as a generic one does
+  (below). A context callable's `Thrown` must name an exception the store holds, as a generic one's must; a leaf,
+  which cannot add one, throws none: its `Thrown` is a `HostFailure` of `ResultMismatch`.
+- Every engine runs it: an interpreter through its generic call. Its type is checked against the import's at
+  instantiation, as any host function's.
+- A leaf's call leaves the floating-point control as the host left it, as a typed call into the guest does
+  (the owner's ruling for #385 and #416); a context callable's scope restores the defaults, as a generic one's does.
+
+**Generic host functions.** Host functions are `IHostFunction`s; a typed one (above) takes and returns C++
 numbers. The generic `makeHostFunction()` of a `noexcept` callable is for the rest: a signature known only at run
 time, or one with a reference. A generic host function reads its arguments, writes its results, or ends the call
 abruptly; a typed one returns its results, or ends the call abruptly the same way:
@@ -593,30 +638,6 @@ Results not of their types, a thrown exception the store never allocated, or a h
 type is a `HostFailure` of `ResultMismatch` or `ArgumentMismatch`. `HostContext` reaches the store
 read-only (`store()`); a host writes only through its checked members: `invoke()`, `addException()`,
 `callerMemory()` (valid until the next grow or invoke) and `markEscaped()`.
-
-**Typed host functions.** A host function whose signature is known when it is written is a `makeTypedHostFunction()`
-([typed-host-functions.md](design/typed-host-functions.md)): its C++ signature is its type, and compiled code calls it
-natively, its arguments in registers, with none of the generic path's tagged values, virtual call or result check.
-
-```cpp
-imports.define("env", "add", FuncType { .params = { i32, i32 }, .results = { i32 } },
-               makeTypedHostFunction<int32_t(int32_t, int32_t)>([](int32_t a, int32_t b) noexcept { return a + b; }));
-```
-
-- Its types are 32- and 64-bit integers of either sign, `float`, `double` and `V128`; a result is `void`, one of them,
-  or a `std::tuple` of them. A signature with a reference does not compile: such a host function is a
-  `makeHostFunction()`.
-- A callable that takes the arguments alone is a **leaf**: it cannot reach the store, so its call settles nothing and
-  costs about as much as a C++ call through a pointer. One that takes a `HostContext&` first is a **context
-  callable**, with `invoke()`, `addException()`, `callerMemory()` and the rest; its call settles the budget and opens
-  the host call's scope, as a generic one does.
-- Either may return its result, or a `std::expected<Result, Abrupt>` to end the call abruptly, as above. A context
-  callable's `Thrown` must name an exception the store holds, as a generic one's must; a leaf, which cannot add one,
-  throws none: its `Thrown` is a `HostFailure` of `ResultMismatch`.
-- Every engine runs it: an interpreter through its generic call. Its type is checked against the import's at
-  instantiation, as any host function's.
-- A leaf's call leaves the floating-point control as the host left it, as a typed call into the guest does
-  (the owner's ruling for #385 and #416); a context callable's scope restores the defaults, as a generic one's does.
 
 **Out of memory.** Where the host runs out of memory before anything is added to the store
 (`Engine::load()`, `Store::instantiate()` while it prepares, `Store::define()` while it reserves, and
@@ -744,9 +765,10 @@ side of a native package").
 A store keeps to the `StoreLimits` of its engine's configuration, or to those its `StoreOptions`
 override them with, fixed at construction:
 
+<!-- example: examples/website/store_limits.cpp#override -->
 ```cpp
-auto limits = engine.config().store;                   // start from the engine's, change what differs
-limits.maxMemoryBytes = uint64_t { 16 } << 20;
+auto limits = engine.config().store; // start from the engine's, change what differs
+limits.maxMemoryBytes = uint64_t { 2 } << 20;
 auto store = Store { engine, allocator, StoreOptions { .limits = limits, .observer = nullptr } };
 ```
 
@@ -771,6 +793,7 @@ come from its input calls it. Mind a small main thread: Windows gives its main t
 `maxNestedInvocations` of 100 does not fit on a debug or MSVC build's interpreters (13 KB a nesting), so
 `Store::create` refuses default limits there with `NativeStackTooSmall`. Ask it to fit them instead:
 
+<!-- example: examples/website/stack_fit.cpp#stack-fit -->
 ```cpp
 auto options = StoreOptions {};
 options.stackFit = StackFit::FitToThisThread;
@@ -1123,21 +1146,31 @@ of the object, the key and the threat model is [cache.md](cache.md); this is the
 is in `isoline::api` and `isoline::cache` (`#include <isoline/api/Engine.hpp>`,
 `#include <isoline/cache/Cache.hpp>`).
 
+<!-- example: examples/website/precompiled_cache.cpp#key-holder -->
 ```cpp
 // The key holder: look up, or compile and store.
-auto const identity = engine.identity();                      // or api::identityOf(inputs), below
+auto const identity = engine.identity(); // or api::identityOf(inputs), below
 auto const source = cache::CoreModuleSource { .moduleHash = cache::hashModule(bytes) };
-auto found = co_await cache.lookup(cache.keyFor(source, identity));   // VerifiedObject or Miss
+auto found = co_await cache.lookup(cache.keyFor(source, identity)); // VerifiedObject or Miss
 if (auto const* const hit = std::get_if<cache::VerifiedObject>(&found))
     if (auto module = engine.loadPrecompiled(*hit, {}); module)
-        co_return std::move(*module);                         // no compile
-auto precompiled = engine.precompileWithProof(bytes);         // code only, and the proof it validated `bytes`
-auto contents = cache::ObjectContents { .source = source, .identity = identity,
-                                        .moduleBytes = bytes, .payload = std::move(precompiled->payload) };
-auto sealed = cache.seal(std::move(contents));                // the key holder's key, identity and module bytes
-auto module = engine.loadPrecompiled(sealed, precompiled->proof, {}); // load first, without validating again
-if (module)
-    co_await cache.store(std::move(sealed));                  // atomic; a failure is a value, not an exception
+        co_return std::move(*module);                 // no compile
+auto precompiled = engine.precompileWithProof(bytes); // code only, and the proof it validated `bytes`
+if (!precompiled)
+    co_return std::unexpected { precompiled.error() };
+auto contents = cache::ObjectContents { .source = source,
+                                        .identity = identity,
+                                        .moduleBytes = bytes,
+                                        .payload = std::move(precompiled->payload) };
+auto sealed = cache.seal(std::move(contents)); // the key holder's key, identity and module bytes
+// Load first, without validating again; store only an object the engine accepted.
+auto module = engine.loadPrecompiled(sealed, precompiled->proof, {});
+if (!module)
+    co_return module;
+// Atomic; a failure is a value, not an exception, and costs only the cache.
+if (auto const stored = co_await cache.store(std::move(sealed)); !stored)
+    std::println(stderr, "not cached: {}", stored.error().describe());
+co_return module;
 ```
 
 Load first and store only an object the engine accepted: a refused object would otherwise be stored, refused
@@ -1217,13 +1250,24 @@ specializing `Record`, `Enum` and `Flags`, variants as `std::variant`s of `Case`
 `std::expected`, `option` as `std::optional`, and a host resource as a tag type that `Own` and `Borrow`
 name:
 
+<!-- example: examples/website/component_host.cpp#types,record -->
 ```cpp
-struct Size { uint32_t cols = 0; uint32_t rows = 0; };
-template <> struct Record<Size> {
+struct Size
+{
+    uint32_t cols = 0;
+    uint32_t rows = 0;
+};
+using Event =
+    std::variant<Case<"title", std::string>, Case<"timer", Unit>, Case<"reply", std::vector<uint8_t>>>;
+struct Surface // host.surface
+{
+};
+
+template <>
+struct typed::Record<Size>
+{
     static constexpr auto Fields = std::tuple { field("cols", &Size::cols), field("rows", &Size::rows) };
 };
-using Event = std::variant<Case<"title", std::string>, /* … */ Case<"timer", Unit>, Case<"reply", std::vector<uint8_t>>>;
-struct Surface {};                                     // host.surface
 ```
 
 **The host's side.** A `Linker` holds every definition, each under the path of its interface's name and
@@ -1232,31 +1276,40 @@ destructor erasing the host's object; the objects themselves sit in a `HostResou
 handles carry. Each function is `functionType<Signature>()` and `makeTypedHostFunction<Signature>()` over a
 `noexcept` body:
 
+<!-- example: examples/website/component_host.cpp#host -->
 ```cpp
 auto surface = HostResourceType { "surface", std::make_shared<SurfaceDestructor>(surfaces, destroyed) };
 auto resources = ResourceTypes<Surface> { surface };
 if (auto defined = linker.defineResource("isoline-test:extension/host@0.1.0#surface", surface); !defined)
-    return std::unexpected { defined.error() };                     // a LinkerError: the linker is unchanged
+    return fail(defined.error().message()); // a LinkerError: the linker is unchanged
 // A host body fails with a HostFailure whose code says which failure it was.
 auto const failure = [](HostError error) {
-    return HostFailure { .kind = HostFailureKind::Embedder, .code = static_cast<uint32_t>(error), .mismatch = {} };
+    return isoline::api::HostFailure { .kind = isoline::api::HostFailureKind::Embedder,
+                                       .code = static_cast<uint32_t>(error),
+                                       .mismatch = {} };
 };
 auto spec = functionType<Own<Surface>()>(linker, resources);
-spec->maxCallBytes = 64 * 1024;                                     // Contour's maxHostCallBytes
-linker.defineFunction("isoline-test:extension/host@0.1.0#open-surface", *spec,
-    makeTypedHostFunction<Own<Surface>()>(
-        [&](HostComponentContext& context) noexcept -> std::expected<Own<Surface>, HostFailure> {
-            auto const rep = surfaces.insert(SurfaceObject {});
-            if (!rep)
-                return std::unexpected { failure(HostError::SurfaceTableFull) };
-            auto own = hostOwn<Surface>(context.store(), resources, *rep);   // the guest's own, once returned
-            if (!own)
-            {
-                surfaces.erase(*rep);                                // the store holds no own of it
-                return std::unexpected { failure(HostError::OwnRefused) };   // maxHostOwns or maxLiveValueBytes
-            }
-            return std::move(*own);
-        }));
+if (!spec)
+    return fail(spec.error().message());
+spec->maxCallBytes = 64 * 1024; // Contour's maxHostCallBytes
+auto const opened = linker.defineFunction(
+    "isoline-test:extension/host@0.1.0#open-surface",
+    *spec,
+    makeTypedHostFunction<Own<Surface>()>([&](HostComponentContext& context) noexcept
+                                              -> std::expected<Own<Surface>, isoline::api::HostFailure> {
+        auto const rep = surfaces.insert(SurfaceObject {});
+        if (!rep)
+            return std::unexpected { failure(HostError::SurfaceTableFull) };
+        auto own = hostOwn<Surface>(context.store(), resources, *rep); // the guest's own, once returned
+        if (!own)
+        {
+            surfaces.erase(*rep);                                      // the store holds no own of it
+            return std::unexpected { failure(HostError::OwnRefused) }; // maxHostOwns or maxLiveValueBytes
+        }
+        return std::move(*own);
+    }));
+if (!opened)
+    return fail(opened.error().message());
 ```
 
 The functions of `host` are labelled as the WIT names their parameters (`functionType`'s third argument),
@@ -1276,9 +1329,10 @@ fixup). A `Component` is immutable and shared, so it is loaded once and instanti
 
 **Instantiating.** Each instance of an extension gets a store of its own, with an allocator of its own:
 
+<!-- example: examples/website/component_host.cpp#instantiate -->
 ```cpp
 auto store = ComponentStore { engine, allocator, ComponentConfig { .limits = limits } };
-auto instance = store.instantiate(component, linker);
+auto instance = store.instantiate(*component, linker);
 ```
 
 `Linker::resolve(component)` reports how each import resolves without a store. A guest built against
@@ -1288,9 +1342,12 @@ auto instance = store.instantiate(component, linker);
 **Calling.** `TypedFunction<Signature>::bind(instance, "render")` finds an export of that type, or none.
 Each call converts its arguments, lends them, and converts the results back:
 
+<!-- example: examples/website/component_host.cpp#call -->
 ```cpp
-auto render = TypedFunction<std::vector<uint8_t>(uint32_t, uint32_t)>::bind(instance, "render");
-auto const bytes = (*render)(80, 1);   // std::expected<std::vector<uint8_t>, ComponentCallError>
+auto render = TypedFunction<std::vector<uint8_t>(uint32_t, uint32_t)>::bind(*instance, "render");
+if (!render)
+    return fail("the extension has no render(u32, u32) -> list<u8>");
+auto const rendered = (*render)(80, 1); // std::expected<std::vector<uint8_t>, ComponentCallError>
 ```
 
 **Direct calls.** `bind` routes a signature without handles through
@@ -1424,41 +1481,48 @@ HostFailure>`. `TypedCompletion<R>` is the completion with the result as a C++ v
 Neither the body nor a deferred work may throw, and `resolve()` and `deferToNextTurn()` may (`std::bad_alloc`),
 so each catches it and fails instead:
 
+<!-- example: examples/website/async_host.cpp#out-of-memory,define -->
 ```cpp
 // The failure of a host that ran out of memory.
 [[nodiscard]] HostFailure outOfMemory() noexcept
 {
-    return HostFailure { .kind = HostFailureKind::Embedder, .code = 1 };
+    return HostFailure { .kind = HostFailureKind::Embedder, .code = 1, .mismatch = {} };
 }
 
 auto spec = typed::asyncFunctionType<uint32_t(uint32_t)>(linker);
-linker.defineAsyncFunction("echo-slowly", *spec, typed::makeTypedAsyncHostFunction<uint32_t(uint32_t)>(
-    [](HostComponentContext& context, uint32_t x, typed::TypedCompletion<uint32_t> done) noexcept
-    -> std::expected<void, HostFailure> {
-        try
-        {
-            // Resolve in the store's next turn, as Wasmtime's host yields once (yield_now).
-            auto deferred = context.deferToNextTurn(
-                [x, done](HostComponentContext&) noexcept -> std::expected<void, HostFailure> {
-                    try
-                    {
-                        done.resolve(x);
-                        return {};
-                    }
-                    catch (std::bad_alloc const&)
-                    {
-                        return std::unexpected { outOfMemory() };
-                    }
-                });
-            if (!deferred)
+if (!spec)
+    return EXIT_FAILURE;
+auto const defined = linker.defineAsyncFunction(
+    "echo-slowly",
+    *spec,
+    typed::makeTypedAsyncHostFunction<uint32_t(uint32_t)>(
+        [](HostComponentContext& context,
+           uint32_t x,
+           typed::TypedCompletion<uint32_t> const& done) noexcept -> std::expected<void, HostFailure> {
+            try
+            {
+                // Resolve in the store's next turn, as Wasmtime's host yields once (yield_now).
+                auto deferred = context.deferToNextTurn(
+                    [x, done](HostComponentContext&) noexcept -> std::expected<void, HostFailure> {
+                        try
+                        {
+                            done.resolve(x);
+                            return {};
+                        }
+                        catch (std::bad_alloc const&)
+                        {
+                            return std::unexpected { outOfMemory() };
+                        }
+                    });
+                if (!deferred)
+                    return std::unexpected { outOfMemory() };
+                return {};
+            }
+            catch (std::bad_alloc const&)
+            {
                 return std::unexpected { outOfMemory() };
-            return {};
-        }
-        catch (std::bad_alloc const&)
-        {
-            return std::unexpected { outOfMemory() };
-        }
-    }));
+            }
+        }));
 ```
 
 An embedder whose host code is written in `core::async` coroutines links `isoline::component_async_task`
@@ -1701,6 +1765,7 @@ an abstract class per resource, an `IHost` of its functions and a `define(Linker
 std::shared_ptr<IHost> const&, typed::ICallObserver*)`; for an exported interface an `Exports` binder), one
 `ResourceTypes` per world and the `BoundFunctions` manifest.
 
+<!-- command: examples/website/commands/wit-generate.sh#wit-generate -->
 ```sh
 isoline-wit-generator --world my:app/host@1.0.0 --namespace my::bindings --include-prefix my/bindings \
                       --output out/my/bindings wit/my-app wit/deps/wasi-random
@@ -1709,11 +1774,17 @@ isoline-wit-generator --world my:app/host@1.0.0 --namespace my::bindings --inclu
 Each trailing argument is one WIT package directory (its `.wit` files; subdirectories are not read). A WIT error
 is printed `file:line:column: message: subject` and exits 1; a malformed command line exits 2. `--features a,b`
 enables `@unstable` features. In CMake, `isoline_wit_generate()` (`cmake/IsolineWitGenerate.cmake`) runs the tool
-at build time and compiles the bindings into a target:
+at build time and compiles the bindings into a target, as Isoline's own test of it does (`GeneratorTool.cmakeFunction`,
+over the toy world of `tests/wit/roundtrip/`):
 
+<!-- example: src/isoline/wit/generator/CMakeLists.txt#wit-generate -->
 ```cmake
-isoline_wit_generate(TARGET my_host WIT wit/my-app wit/deps/wasi-random WORLD my:app/host@1.0.0
-                     NAMESPACE my::bindings OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/bindings")
+isoline_wit_generate(TARGET isoline_wit_generate_test
+                     WIT "${PROJECT_SOURCE_DIR}/tests/wit/roundtrip"
+                     WORLD toy:example/toy@0.1.0
+                     NAMESPACE toy::generated
+                     INCLUDE_PREFIX toy
+                     OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/toy-generated")
 ```
 
 The headers land below `OUTPUT/<INCLUDE_PREFIX>` (by default the namespace with `::` as `/`), `OUTPUT` joins the
@@ -2119,15 +2190,24 @@ and `tableGet()`, `AllocationLimitExceeded` from a call's results, `RefError::Li
 `Store::own(handle)` makes an `OwnedRoot`, move-only, that keeps its object past every scope until it is destroyed,
 charged against `maxHostRoots` meanwhile.
 
+<!-- example: examples/website/gc_roots.cpp#roots -->
 ```cpp
-auto const box = store.defineStructType(StructType { .fields = { FieldType {
-    .storage = { .value = binary::I32 }, .mutability = Mutability::Var } } });   // (struct (field (mut i32)))
+auto const box = store.defineStructType(StructType {
+    .fields = { FieldType { .storage = { .value = isoline::binary::I32 },
+                            .mutability = Mutability::Var } } }); // (struct (field (mut i32)))
+if (!box)
+    return EXIT_FAILURE;
 auto kept = std::optional<OwnedRoot> {};
 {
-    auto const scope = RootScope { store };          // every handle taken below is released at its end
+    auto const scope = RootScope { store }; // every handle taken below is released at its end
     auto const object = store.newStruct(*box, std::array { Value { I32 { 7 } } });
-    auto const field = store.structGet(*object, 0);  // I32 { 7 }
-    kept.emplace(store.own(*object).value());        // survives the scope
+    if (!object)
+        return EXIT_FAILURE;
+    auto const field = store.structGet(*object, 0); // I32 { 7 }
+    auto owned = store.own(*object);                // survives the scope
+    if (!field || !owned)
+        return EXIT_FAILURE;
+    kept.emplace(std::move(*owned));
 }
 ```
 

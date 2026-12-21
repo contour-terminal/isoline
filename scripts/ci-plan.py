@@ -500,6 +500,8 @@ DOCS_NAMED_NOT_READ = {
     "docs/windows-gate.md": "scripts/windows-affected_test.py names it as a changed path no rule may flag",
     "website/index.md": "scripts/check-site-pages_test.py writes one of its own; DOC_CHECKS runs it over the real pages",
     "website/embedding/index.md": "the website's pages are the docs job's, which runs on a docs-only change too",
+    "website/reference/conformance.md": "a bare conformance.md names it too; the site's stub of docs/conformance.md,"
+                                        " which the docs job builds",
 }
 
 # The documentation checks a docs-only run runs instead of the build (`--run-doc-checks`): each a script of the

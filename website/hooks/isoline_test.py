@@ -115,6 +115,65 @@ class Events(unittest.TestCase):
         self.assertTrue(written["commit"])
 
 
+class Documents(unittest.TestCase):
+    """The repository's documents on the site: each stub filled with its document, its links rewritten."""
+
+    def target(self, target, document="docs/embedding.md", page="reference/embedding.md"):
+        """Where @p target, a link of @p document, leads from @p page."""
+        return hook.siteTarget(target, document, page)
+
+    def test_link_to_another_document_stays_on_site(self):
+        self.assertEqual(self.target("conformance.md#the-oracle"), "conformance.md#the-oracle")
+
+    def test_link_from_another_directory(self):
+        self.assertEqual(self.target("embedding.md", page="guides/limits.md"), "../reference/embedding.md")
+
+    def test_link_to_other_file_leads_to_github(self):
+        self.assertEqual(self.target("cache.md#what-a-load-re-checks"),
+                         hook.REPOSITORY_FILES + "docs/cache.md#what-a-load-re-checks")
+        self.assertEqual(self.target("../src/isoline/api/Store.hpp"), hook.REPOSITORY_FILES + "src/isoline/api/Store.hpp")
+
+    def test_urls_and_fragments_kept(self):
+        for target in ("https://github.com/WebAssembly/spec", "#life-cycle", "mailto:x@example.org", "/api/"):
+            self.assertEqual(self.target(target), target)
+
+    def test_link_out_of_repository_refused(self):
+        with self.assertRaises(ValueError):
+            self.target("../../elsewhere.md")
+
+    def test_code_left_alone(self):
+        text = ("See [the cache](cache.md) and `[x](y.md)`.\n```cpp\nauto f = [x](int y) { return y; };\n```\n"
+                "~~~~\n[a](b.md)\n~~~\n~~~~\n[c](d.md)\n")
+        expected = (f"See [the cache]({hook.REPOSITORY_FILES}docs/cache.md) and `[x](y.md)`.\n```cpp\n"
+                    "auto f = [x](int y) { return y; };\n```\n~~~~\n[a](b.md)\n~~~\n~~~~\n"
+                    f"[c]({hook.REPOSITORY_FILES}docs/d.md)\n")
+        self.assertEqual(hook.siteLinks(text, "docs/embedding.md", "reference/embedding.md"), expected)
+
+    def test_stub_filled_with_its_document(self):
+        stub = page("reference/conformance.md")
+        text = (ROOT / "website/reference/conformance.md").read_text(encoding="utf-8")
+        filled = hook.on_page_markdown(text, stub, {}, None)
+        self.assertTrue(filled.startswith("# "))
+        self.assertEqual(stub.edit_url, hook.REPOSITORY_EDIT + "docs/conformance.md")
+
+    def test_stub_and_row_must_agree(self):
+        stub = "<!-- The site shows docs/{}.md here: website/hooks/isoline.py, DOCUMENTS. -->\n"
+        with self.assertRaises(ValueError):
+            hook.documentOf("reference/unlisted.md", stub.format("unlisted"))
+        with self.assertRaises(ValueError):
+            hook.documentOf("reference/embedding.md", stub.format("conformance"))
+        with self.assertRaises(ValueError):
+            hook.documentOf("reference/embedding.md", "# A page of its own\n")
+        self.assertIsNone(hook.documentOf("index.md", "# Home\n"))
+
+    def test_every_document_has_its_stub_and_nav_row(self):
+        nav = (ROOT / "mkdocs.yml").read_text(encoding="utf-8")
+        for stub, document in hook.DOCUMENTS.items():
+            self.assertTrue((ROOT / document).is_file(), document)
+            self.assertTrue((ROOT / "website" / stub).is_file(), stub)
+            self.assertIn(f": {stub}\n", nav, stub)
+
+
 class Publishing(unittest.TestCase):
     """The publish job of pages.yml runs only on a push to master or a dispatch."""
 

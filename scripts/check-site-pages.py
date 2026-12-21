@@ -9,7 +9,9 @@ admonition, a details block or a tab, belongs to one of these classes:
   `console` block a transcript the tool runs, an `sh` block a command file, whose presets, scripts, options and labels
   must exist;
 - a block between the markers of a generated block, a row of scripts/generated-blocks.txt.
-The README cannot include, so each of its blocks names what it shows on the line above it, `<!-- example: <path>#<a>,<b>
+The README cannot include, and neither can the reference documents the site shows as they stand (DOCUMENTS of
+website/hooks/isoline.py), which are written to be read on GitHub: so each of their blocks names what it shows on the
+line above it, `<!-- example: <path>#<a>,<b>
 -->` or `<!-- command: <path>#<a> -->`, and must equal those sections, each from its own left margin, joined by a blank
 line. Every section a page or the README shows exists, ends and holds something; every section and transcript of the
 examples is shown somewhere; and an example includes only Isoline's public headers.
@@ -23,6 +25,7 @@ Exit 0: the pages hold; 1: each finding is printed as <file>:<line>: <rule>: <wh
 
 import argparse
 import dataclasses
+import importlib.util
 import json
 import pathlib
 import re
@@ -63,6 +66,9 @@ FENCE_CLASSES = {
     "wit": {"guest-text"},
 }
 
+## The MkDocs hook whose DOCUMENTS names the repository's documents the site shows as they stand.
+SITE_HOOK = "website/hooks/isoline.py"
+
 ## Where the command files live: the shell commands a page gives, checked (commandFindings()), not run.
 COMMANDS = "examples/website/commands"
 
@@ -83,6 +89,14 @@ MODULE_INTERFACE = "src/isoline/isoline.cppm"
 EXTRA_PUBLIC_INCLUDES = {
     "isoline/text/TextLimits.hpp": "the website's guests are WebAssembly text (#403)",
     "isoline/text/TopLevel.hpp": "the website's guests are WebAssembly text (#403)",
+    "isoline/component/api/Component.hpp": "the component API has no module row yet (P16b Task 13); docs/embedding.md shows it",
+    "isoline/component/api/ComponentStore.hpp": "the component API has no module row yet (P16b Task 13); docs/embedding.md shows it",
+    "isoline/component/api/Linker.hpp": "the component API has no module row yet (P16b Task 13); docs/embedding.md shows it",
+    "isoline/component/api/Typed.hpp": "the component API has no module row yet (P16b Task 13); docs/embedding.md shows it",
+    "isoline/component/text/Forms.hpp": "the component API has no module row yet (P16b Task 13); docs/embedding.md shows it",
+    "isoline/cache/Cache.hpp": "the cache has no module row yet (P16b Task 12); docs/embedding.md shows it",
+    "isoline/cache/InMemoryCacheStorage.hpp": "the cache has no module row yet (P16b Task 12); docs/embedding.md shows it",
+    "isoline/cache/MacKey.hpp": "the cache has no module row yet (P16b Task 12); docs/embedding.md shows it",
 }
 
 ## The cache options a command may set without Isoline defining them: CMake's own.
@@ -278,7 +292,8 @@ def pageFindings(repository, name, text, shown):
 
 
 def readmeFindings(repository, name, text, shown):
-    """The findings of the README @p text: each block names the sections it shows, and is them."""
+    """The findings of the README, or of a document the site shows as it stands, @p text: each block names the
+    sections it shows, and is them."""
     findings, lines = [], text.splitlines()
     for fence in fencesOf(text, repository.generatedBlocks.get(name, ())):
         if fence.generated:
@@ -358,7 +373,7 @@ def shownBy(root):
     """Every section and transcript of the examples, as a page shows it."""
     names = set()
     for path in sorted((root / EXAMPLES).rglob("*")):
-        if not path.is_file() or "fixtures" in path.parts:
+        if not path.is_file() or {"fixtures", "__pycache__"} & set(path.parts):
             continue
         name = path.relative_to(root).as_posix()
         if path.suffix == ".console":
@@ -383,6 +398,20 @@ def readManifest(path):
             file, _, kind = line.split("\t")
             tested.setdefault(file, set()).add(kind)
     return tested
+
+
+def siteDocuments(repository):
+    """The documents the site shows as they stand: the values of DOCUMENTS in @p repository's SITE_HOOK, if it has one.
+
+    The hook imports only the standard library (its own contract), so loading it here needs nothing the lint lacks.
+    """
+    path = repository.root / SITE_HOOK
+    if not path.is_file():
+        return []
+    spec = importlib.util.spec_from_file_location("isolineSiteHook", path)
+    hook = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hook)
+    return sorted(getattr(hook, "DOCUMENTS", {}).values())
 
 
 def readGeneratedBlocks(repository):
@@ -419,9 +448,10 @@ def check(repository):
     for page in pages:
         name = page.relative_to(repository.root).as_posix()
         findings += pageFindings(repository, name, page.read_text(encoding="utf-8"), shown)
-    readme = repository.text("README.md")
-    if readme is not None:
-        findings += readmeFindings(repository, "README.md", readme, shown)
+    for name in ["README.md"] + siteDocuments(repository):
+        text = repository.text(name)
+        if text is not None:
+            findings += readmeFindings(repository, name, text, shown)
     for command in sorted((repository.root / COMMANDS).glob("*.sh")):
         name = command.relative_to(repository.root).as_posix()
         findings += commandFindings(repository, name, command.read_text(encoding="utf-8"))

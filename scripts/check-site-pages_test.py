@@ -158,6 +158,26 @@ class Rules(unittest.TestCase):
         readme = "# R\n\n<!-- example: examples/website/a.cpp#body -->\n```cpp\nint x = 1;\n```\n"
         self.assertEqual(self.rules({"README.md": readme}), ["readme-drift"])
 
+    def test_site_document_judged_as_readme(self):
+        hook = 'DOCUMENTS = {"reference/guide.md": "docs/guide.md"}\n'
+        unpaired = {"website/hooks/isoline.py": hook, "docs/guide.md": "# G\n\n```cpp\nint x = 0;\n```\n"}
+        self.assertEqual(self.rules(unpaired), ["readme-fence-unpaired"])
+        drifted = {"website/hooks/isoline.py": hook,
+                   "docs/guide.md": "<!-- example: examples/website/a.cpp#body -->\n```cpp\nint x = 1;\n```\n"}
+        self.assertEqual(self.rules(drifted), ["readme-drift"])
+        paired = {"website/hooks/isoline.py": hook,
+                  "docs/guide.md": "<!-- example: examples/website/a.cpp#body -->\n```cpp\nint x = 0;\n```\n"}
+        self.assertEqual(self.rules(paired), [])
+
+    def test_document_outside_documents_not_judged(self):
+        self.assertEqual(self.rules({"docs/other.md": "# O\n\n```cpp\nint x = 0;\n```\n"}), [])
+
+    def test_site_document_generated_block_exempt(self):
+        files = {"website/hooks/isoline.py": 'DOCUMENTS = {"reference/guide.md": "docs/guide.md"}\n',
+                 "docs/guide.md": "<!-- table:begin -->\n```text\nmade by a program\n```\n<!-- table:end -->\n",
+                 "scripts/generated-blocks.txt": "table docs/guide.md owner -\n"}
+        self.assertEqual(self.rules(files), [])
+
     def test_readme_sections_joined_by_a_blank_line(self):
         source = EXAMPLE + "// --8<-- [start:two]\n        y();\n// --8<-- [end:two]\n"
         readme = "<!-- example: examples/website/a.cpp#body,two -->\n```cpp\nint x = 0;\n\ny();\n```\n"
