@@ -7,6 +7,7 @@
 #include <string_view>
 #include <variant>
 
+#include <isoline/Features.hpp>
 #include <isoline/c/error.h>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -41,11 +42,11 @@ struct ImportIndex
 };
 
 /// What an error carries beyond its code, detail and message, for the getters that read it
-/// (isoline_error_limit, isoline_error_refusal, isoline_error_import_index, isoline_error_trap): the limit
-/// exceeded, the refusal of an allocation or a growth, the import it is reported at, or the trap a call
-/// ended with; or nothing.
+/// (isoline_error_limit, isoline_error_refusal, isoline_error_import_index, isoline_error_trap,
+/// isoline_error_feature): the limit exceeded, the refusal of an allocation or a growth, the import it is
+/// reported at, the trap a call ended with, or the proposal it names; or nothing.
 using ErrorDetail =
-    std::variant<std::monostate, runtime::Limit, runtime::Refusal, ImportIndex, runtime::Trap>;
+    std::variant<std::monostate, runtime::Limit, runtime::Refusal, ImportIndex, runtime::Trap, Feature>;
 
 /// The most bytes an error's message holds, its terminator not counted.
 inline constexpr auto MaxMessageBytes = std::size_t { 4096 };

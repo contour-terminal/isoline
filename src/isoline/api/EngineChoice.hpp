@@ -44,6 +44,9 @@ struct EngineChoiceRequest
     BoundsChoice bounds = BoundsChoice::Explicit;            ///< The compiled engine's bounds checks.
     CpuFeatureChoice cpuFeatures = CpuFeatureChoice::Native; ///< Whose CPU features the compiled engine uses.
     LoadLimits load {};                                      ///< The limits of loading a module.
+    /// The limits of the engine's stores (EngineConfig::store): no part of the identity, but the deterministic
+    /// mode's native stack grant covers what they need, so the choice sets them before it sizes the grant.
+    StoreLimits store {};
     /// The dispatch the interpreter lowers code for (EngineConfig::dispatch): one of availableDispatches()
     /// (the engine's constructor checks it). Part of the identity of the interpreter alone.
     interpreter::Dispatch dispatch = interpreter::bestDispatch();
@@ -72,6 +75,10 @@ enum class EngineChoiceError : uint8_t
                                   ///< compiles.
     IdentityLayoutNotThisHost,    ///< The identity's guard layout is not one this host's pages can honour.
 };
+
+/// The last EngineChoiceError enumerator; it must name whichever enumerator is listed last above. The C API's
+/// error rows (c/detail/ErrorRows.hpp) hold one row per enumerator up to it.
+inline constexpr auto LastEngineChoiceError = EngineChoiceError::IdentityLayoutNotThisHost;
 
 /// A refused choice: why, and for a fault handler that could not be had, what the handler said.
 struct EngineChoiceFailure

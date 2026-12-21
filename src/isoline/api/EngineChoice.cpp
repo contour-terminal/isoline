@@ -84,6 +84,7 @@ std::expected<EngineChoice, EngineChoiceFailure> chooseEngine(EngineChoiceReques
                                  .dispatch = request.dispatch,
                                  .mode = request.mode,
                                  .load = request.load,
+                                 .store = request.store,
                                  .profilerOutput = request.profilerOutput,
                                  .profilerSink = request.profilerSink };
     if (config.engine == ExecutionEngine::Compiled)

@@ -37,12 +37,15 @@ endif()
 
 set(isolineCSources
     Abi.cpp
+    Engine.cpp
     Error.cpp
+    WasmEngine.cpp
     WasmTypes.cpp
     WasmVectors.cpp
     detail/Convert.cpp)
 set(isolineCHeaders
     abi.h
+    engine.h
     error.h
     export.h
     isoline.h

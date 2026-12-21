@@ -26,3 +26,4 @@
 #include <wasm.h>
 
 #include <isoline/c/val.h>
+#include <isoline/c/engine.h>

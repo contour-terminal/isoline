@@ -28,6 +28,7 @@
 
 #include <isoline/api/CallError.hpp>
 #include <isoline/api/Engine.hpp>
+#include <isoline/api/EngineChoice.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/api/Store.hpp>
 #include <isoline/binary/DecodeError.hpp>
@@ -415,6 +416,34 @@ struct EnumErrorRows<api::EngineUnavailableReason>
     });
 };
 
+/// The engine choice's refusals. The C API asks for explicit bounds alone and builds no engine of an identity
+/// (until its AOT cache does), so none of them reaches it yet; each still has its code, with no detail.
+template <>
+struct EnumErrorRows<api::EngineChoiceError>
+{
+    static constexpr auto Last = api::LastEngineChoiceError;
+    static constexpr auto Rows = std::to_array<EnumErrorRow<api::EngineChoiceError>>({
+        { api::EngineChoiceError::GuardPagesNeedCompiledEngine,
+          ISOLINE_ERROR_INVALID_ARGUMENT,
+          "guard pages need the compiled engine" },
+        { api::EngineChoiceError::FaultHandlerUnavailable,
+          ISOLINE_ERROR_ENGINE_UNAVAILABLE,
+          "guard pages need a fault handler, which cannot be installed here" },
+        { api::EngineChoiceError::IdentityNotCompiled,
+          ISOLINE_ERROR_ENGINE_UNAVAILABLE,
+          "the identity's engine is not the compiled one" },
+        { api::EngineChoiceError::IdentityNotThisHost,
+          ISOLINE_ERROR_ENGINE_UNAVAILABLE,
+          "the identity is of another architecture or ABI" },
+        { api::EngineChoiceError::IdentityFeaturesNotCompiled,
+          ISOLINE_ERROR_ENGINE_UNAVAILABLE,
+          "the identity names proposals this build does not compile" },
+        { api::EngineChoiceError::IdentityLayoutNotThisHost,
+          ISOLINE_ERROR_ENGINE_UNAVAILABLE,
+          "the identity's guard-page layout does not fit this host's page size" },
+    });
+};
+
 /// An error enumeration the C API reports: one with rows.
 template <typename Enum>
 concept TabledEnum = std::is_enum_v<Enum> && requires {
@@ -447,6 +476,7 @@ static_assert(rowsAreComplete<api::ExportAccessError>());
 static_assert(rowsAreComplete<api::PrepareError>());
 static_assert(rowsAreComplete<runtime::LinkErrorCode>());
 static_assert(rowsAreComplete<api::EngineUnavailableReason>());
+static_assert(rowsAreComplete<api::EngineChoiceError>());
 
 /// The row of @p value.
 template <TabledEnum Enum>
@@ -500,6 +530,31 @@ struct ErrorRow<Enum>
     {
         auto const& row = enumRow(error);
         return { .code = row.code, .detail = detailOf(row.code, error), .message = std::string { row.text } };
+    }
+};
+
+/// A refused engine choice, by its reason.
+template <>
+struct ErrorRow<api::EngineChoiceFailure>
+{
+    static auto report(api::EngineChoiceFailure const& error) -> ErrorReport
+    {
+        return ErrorRow<api::EngineChoiceError>::report(error.reason);
+    }
+};
+
+/// A feature set that lacks what an enabled feature builds on: the prerequisite is carried for
+/// isoline_error_feature.
+template <>
+struct ErrorRow<UnmetPrerequisite>
+{
+    static auto report(UnmetPrerequisite const& error) -> ErrorReport
+    {
+        return { .code = ISOLINE_ERROR_UNMET_FEATURE_PREREQUISITE,
+                 .message = std::format("the proposal {} needs {}, which is off",
+                                        FeatureTable[static_cast<std::size_t>(error.feature)].name,
+                                        FeatureTable[static_cast<std::size_t>(error.prerequisite)].name),
+                 .extra = error.prerequisite };
     }
 };
 
