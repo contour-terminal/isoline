@@ -9,6 +9,7 @@
 #include <expected>
 #include <memory>
 #include <span>
+#include <vector>
 
 #include <isoline/api/Module.hpp>
 #include <isoline/c/detail/Callback.hpp>
@@ -20,6 +21,10 @@
 namespace isoline::c::detail
 {
 
+/// The @p size bytes at @p bytes as a span; the empty span for a size of 0, whatever @p bytes is. The size is
+/// the caller's: a span of it is read only by what checks it first (a module byte limit, an object limit).
+[[nodiscard]] auto bytesOf(uint8_t const* bytes, std::size_t size) noexcept -> std::span<std::byte const>;
+
 /// Loads @p bytes, @p size of them, with @p engine: the size is checked against the engine's module byte
 /// limit before a byte is read.
 /// @return The module; or why it was refused, owned by the caller, naming the proposal that would admit it
@@ -27,11 +32,29 @@ namespace isoline::c::detail
 [[nodiscard]] auto loadModule(api::Engine const& engine, uint8_t const* bytes, std::size_t size)
     -> std::expected<api::Module, isoline_error_t*>;
 
+/// A module as the C API holds it: the loaded module, the engine that loaded it, and, on an engine that
+/// precompiles, the module's bytes, which serialization needs and api::Module does not keep (D10).
+struct LoadedModule
+{
+    api::Module module;                        ///< The module.
+    std::shared_ptr<EngineState const> engine; ///< The engine that loaded it; never null.
+    std::vector<std::byte> bytes;              ///< Its binary on the compiled engine; empty elsewhere.
+};
+
+/// Whether a module of @p engine keeps its bytes: on the compiled engine, the only one that serializes.
+[[nodiscard]] auto keepsModuleBytes(EngineState const& engine) noexcept -> bool;
+
+/// @p module of @p engine, shared, keeping @p bytes where keepsModuleBytes() says so.
+/// Throws std::bad_alloc when the host has no memory for it.
+[[nodiscard]] auto shareModule(api::Module module,
+                               std::shared_ptr<EngineState const> engine,
+                               std::span<std::byte const> bytes) -> std::shared_ptr<LoadedModule const>;
+
 } // namespace isoline::c::detail
 
 /// A loaded module as the C API shares it: every wasm_module_t and wasm_shared_module_t of one load holds the
 /// same one, which is what makes them the same module (wasm_module_same()).
-using SharedModule = std::shared_ptr<isoline::api::Module const>;
+using SharedModule = std::shared_ptr<isoline::c::detail::LoadedModule const>;
 
 /// wasm.h's module: the loaded module, and this object's own host info.
 struct wasm_module_t final: wasm_ref_t
@@ -41,10 +64,13 @@ struct wasm_module_t final: wasm_ref_t
     explicit wasm_module_t(SharedModule module) noexcept: _module { std::move(module) } {}
 
     /// The module.
-    [[nodiscard]] auto module() const noexcept -> isoline::api::Module const& { return *_module; }
+    [[nodiscard]] auto module() const noexcept -> isoline::api::Module const& { return _module->module; }
 
     /// The module, shared.
     [[nodiscard]] auto shared() const noexcept -> SharedModule const& { return _module; }
+
+    /// The module as loaded: its engine and, on the compiled engine, its bytes.
+    [[nodiscard]] auto loaded() const noexcept -> isoline::c::detail::LoadedModule const& { return *_module; }
 
     /// Its host info, this object's own; null when none was set.
     [[nodiscard]] auto hostInfo() const noexcept -> void* override { return _hostInfo; }

@@ -8,11 +8,16 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <map>
+#include <random>
 #include <span>
+#include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 
 #include <isoline/c/detail/PreconditionRows.hpp>
@@ -394,10 +399,137 @@ auto reentryCallerMemory() -> isoline_error_code_t
     return reentry().callerMemory;
 }
 
+/// The engine the cache's scenarios run on: the compiled one where the host runs it, whose path through the
+/// cache compiles, seals and verifies; the interpreter elsewhere, which loads past the cache.
+auto cacheEngine() -> wasm_engine_t*
+{
+    auto* options = static_cast<isoline_engine_options_t*>(nullptr);
+    REQUIRE(isoline_engine_options_new(&options) == nullptr);
+    auto const compiled = codeOf(isoline_engine_availability(ISOLINE_EXECUTION_ENGINE_COMPILED)) == 0;
+    REQUIRE(isoline_engine_options_set_engine(
+                options, compiled ? ISOLINE_EXECUTION_ENGINE_COMPILED : ISOLINE_EXECUTION_ENGINE_INTERPRETER)
+            == nullptr);
+    auto* engine = static_cast<wasm_engine_t*>(nullptr);
+    REQUIRE(isoline_engine_new(options, &engine) == nullptr);
+    isoline_engine_options_delete(options);
+    return engine;
+}
+
+/// A cache in a directory of its own beneath the system's temporary one, removed with its directory.
+struct ScratchCache
+{
+    std::filesystem::path directory = std::filesystem::temp_directory_path()
+                                      / ("isoline-preconditions-" + std::to_string(std::random_device {}()));
+    isoline_cache_t* cache = nullptr;
+
+    ScratchCache()
+    {
+        auto const text = directory.u8string();
+        auto* options = static_cast<isoline_cache_options_t*>(nullptr);
+        REQUIRE(isoline_cache_options_new(reinterpret_cast<char const*>(text.data()), text.size(), &options)
+                == nullptr);
+        REQUIRE(isoline_cache_open(options, &cache) == nullptr);
+        isoline_cache_options_delete(options);
+    }
+    ScratchCache(ScratchCache const&) = delete;
+    ScratchCache(ScratchCache&&) = delete;
+    ScratchCache& operator=(ScratchCache const&) = delete;
+    ScratchCache& operator=(ScratchCache&&) = delete;
+    ~ScratchCache()
+    {
+        isoline_cache_delete(cache);
+        auto error = std::error_code {};
+        std::filesystem::remove_all(directory, error);
+    }
+};
+
+/// A cached module whose size lies, past the engine's module byte limit: refused before a byte is hashed or
+/// compiled.
+auto cachedModuleTooLarge() -> isoline_error_code_t
+{
+    auto const scratch = ScratchCache {};
+    auto* const engine = cacheEngine();
+    auto* module = static_cast<wasm_module_t*>(nullptr);
+    auto const code = codeOf(
+        isoline_module_new_cached(engine, scratch.cache, Exports.data(), std::size_t { 3 } << 30, &module));
+    CHECK(module == nullptr);
+    wasm_engine_delete(engine);
+    return code;
+}
+
+/// Bytes no key of the engine's sealed, given to be loaded as compiled code: refused before they are decoded.
+auto foreignObject() -> isoline_error_code_t
+{
+    auto* const engine = cacheEngine();
+    auto* module = static_cast<wasm_module_t*>(nullptr);
+    auto const code = codeOf(isoline_module_deserialize(engine, Exports.data(), Exports.size(), &module));
+    CHECK(module == nullptr);
+    wasm_engine_delete(engine);
+    return code;
+}
+
+/// A cache directory that is no absolute path: refused before anything of it is opened.
+auto relativeCacheDirectory() -> isoline_error_code_t
+{
+    auto* options = static_cast<isoline_cache_options_t*>(nullptr);
+    auto const code = codeOf(isoline_cache_options_new("cache", 5, &options));
+    CHECK(options == nullptr);
+    return code;
+}
+
+/// The cache's whole path, in the order the C layer keeps: opened (its key made, its entries' directory), a
+/// miss compiled, sealed, loaded and stored, a hit loaded, a module serialized and loaded again, the cache
+/// closed with the queue drained. Gives 0: an ordering kept, nothing refused.
+auto cacheOrderings() -> isoline_error_code_t
+{
+    auto failures = 0;
+    {
+        auto const scratch = ScratchCache {};
+        auto* const engine = cacheEngine();
+        for ([[maybe_unused]] auto const round: { 0, 1 })
+        {
+            auto* module = static_cast<wasm_module_t*>(nullptr);
+            failures += codeOf(isoline_module_new_cached(
+                            engine, scratch.cache, Exports.data(), Exports.size(), &module))
+                        != 0;
+            auto serialized = wasm_byte_vec_t WASM_EMPTY_VEC;
+            wasm_module_serialize(module, &serialized);
+            auto* const store = wasm_store_new(engine);
+            auto* const loaded = wasm_module_deserialize(store, &serialized);
+            failures += serialized.size != 0 && loaded == nullptr;
+            wasm_module_delete(loaded);
+            wasm_store_delete(store);
+            wasm_byte_vec_delete(&serialized);
+            wasm_module_delete(module);
+        }
+        wasm_engine_delete(engine);
+    }
+    return failures == 0 ? 0 : ISOLINE_ERROR_CACHE_STORAGE;
+}
+
+/// An engine of the embedder's key, which isoline_engine_options_set_cache_key() holds to 32 bytes: a key of
+/// another size refused, one of 32 made into an engine. Gives 0 when both hold.
+auto keyedEngine() -> isoline_error_code_t
+{
+    auto* options = static_cast<isoline_engine_options_t*>(nullptr);
+    REQUIRE(isoline_engine_options_new(&options) == nullptr);
+    auto const key = std::array<uint8_t, 33> {};
+    auto const refused = codeOf(isoline_engine_options_set_cache_key(options, key.data(), 33));
+    auto const taken = codeOf(isoline_engine_options_set_cache_key(options, key.data(), 32));
+    auto* engine = static_cast<wasm_engine_t*>(nullptr);
+    auto const made = codeOf(isoline_engine_new(options, &engine));
+    wasm_engine_delete(engine);
+    isoline_engine_options_delete(options);
+    return refused == ISOLINE_ERROR_INVALID_ARGUMENT && taken == 0 && made == 0
+               ? 0
+               : ISOLINE_ERROR_INVALID_ARGUMENT;
+}
+
 using Scenario = isoline_error_code_t (*)();
 
-/// Each row's scenario, by site: what the C API answers the input that would violate the site's preconditions.
-/// The rows of a code every store-bound handle gives after its store's end, and the orderings, share one each.
+/// Each row's scenario, by site: what the C API answers the input that would violate the site's
+/// preconditions. The rows of a code every store-bound handle gives after its store's end, and the orderings,
+/// share one each.
 auto scenarios() -> std::map<std::string_view, Scenario>
 {
     auto table = std::map<std::string_view, Scenario> {
@@ -412,6 +544,20 @@ auto scenarios() -> std::map<std::string_view, Scenario>
         { "isoline::api::Store::instantiateByPosition", &reentryInstantiate },
         { "isoline::runtime::HostContext::callerMemory", &reentryCallerMemory },
         { "isoline::runtime::nullReference", &valueOfAnotherKind },
+        { "isoline::api::Engine::precompileWithProof", &cachedModuleTooLarge },
+        { "isoline::cache::hashModule", &cachedModuleTooLarge },
+        { "isoline::api::Engine::loadPrecompiled", &foreignObject },
+        { "isoline::cache::openUserDirectory", &relativeCacheDirectory },
+        { "isoline::cache::loadOrCreateKey", &cacheOrderings },
+        { "isoline::cache::DirectoryCacheStorage::open", &cacheOrderings },
+        { "isoline::cache::sealObject", &cacheOrderings },
+        { "isoline::cache::MacKey::generate", &cacheOrderings },
+        { "isoline::cache::Cache::keyFor", &cacheOrderings },
+        { "isoline::cache::MacKey::fromBytes", &keyedEngine },
+        { "isoline::cache::verifyObject", &foreignObject },
+        { "core::fs::makeNativeDescriptorFileSystem", &cacheOrderings },
+        { "isoline::cache::Cache::lookup", &cacheOrderings },
+        { "isoline::cache::Cache::store", &cacheOrderings },
     };
     for (auto const& row: PreconditionRows)
     {

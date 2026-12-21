@@ -265,6 +265,16 @@ extern "C"
                                             size_t count) ISOLINE_NOEXCEPT;
 
     /**
+     * Sets the key the engine seals serialized modules with and verifies them under (isoline_module_serialize(),
+     * isoline_module_deserialize()): @p size must be 32 bytes, copied. Engines of one key and one identity
+     * read each other's serialized modules; without a key an engine draws one at random, so that its modules
+     * round-trip within the process. Keep the key where only the key holder reads it (docs/cache.md).
+     * @return NULL; INVALID_ARGUMENT for a NULL argument or a size other than 32.
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL isoline_engine_options_set_cache_key(
+        isoline_engine_options_t* options, uint8_t const* key, size_t size) ISOLINE_NOEXCEPT;
+
+    /**
      * Makes an engine of @p options.
      * @param options The options, read and not kept.
      * @param outEngine Receives the engine, owned by the caller (wasm_engine_delete()).

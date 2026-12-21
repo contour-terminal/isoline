@@ -167,6 +167,39 @@ class RequireReachTest(unittest.TestCase):
         result = findings(graphOf(broken, API), [("api::Store::call", "c::callFunction")])
         self.assertTrue(any("indirect call of no known type in wasm_func_new" in line for line in result), result)
 
+    def test_coroutinePartsAreReachedThroughTheirRamp(self):
+        # wasm_store_new() starts the coroutine api::task; its continuation, split off as api::task.resume, calls
+        # fail, and a coroutine handle's resume() (an untyped call through the frame) resumes it.
+        coroutine = f"""
+define void @wasm_store_new() #0 {{
+  call void @_ZN3api4taskEv()
+  call void @_ZNKSt3__116coroutine_handleIvE6resumeEv(ptr null)
+  ret void
+}}
+
+define void @_ZN3api4taskEv() #0 {{
+  ret void
+}}
+
+define internal fastcc void @"_ZN3api4taskEv.resume"(ptr %0) #0 {{
+  call void @{FAIL}(ptr null, ptr null, ptr null, i32 3)
+  ret void
+}}
+
+define linkonce_odr void @_ZNKSt3__116coroutine_handleIvE6resumeEv(ptr %0) #0 {{
+  %2 = load ptr, ptr %0, align 8
+  call void %2(ptr %0)
+  ret void
+}}
+"""
+        result = findings(graphOf(coroutine, API), [], roots=["wasm_store_new"])
+        self.assertEqual(len(result), 1, result)
+        self.assertIn("unguarded precondition: _ZN3api4taskEv.resume calls core::detail::fail", result[0])
+        self.assertIn("-> _ZN3api4taskEv\n", result[0])
+        # The ramp as a site cuts the walk before its parts, and the handle's untyped resume is no finding.
+        self.assertEqual(findings(graphOf(coroutine, API), [("_ZN3api4taskEv", "wasm_store_new")],
+                                  roots=["wasm_store_new"]), [])
+
     def test_staleRowReported(self):
         result = findings(graphOf(C_LAYER, API), [("api::Store::call", "c::callFunction"),
                                                    ("api::Unseen::run", "c::callFunction")])

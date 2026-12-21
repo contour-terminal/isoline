@@ -4,6 +4,8 @@
 // limits, availability and thread preparation.
 #include <isoline/api/Engine.hpp>
 
+#include <core/Random.hpp>
+
 #include <algorithm>
 #include <memory>
 #include <optional>
@@ -140,8 +142,19 @@ auto makeEngineState(isoline_engine_options_t const& options)
     auto chosen = chooseConfig(options);
     if (!chosen)
         return std::unexpected { chosen.error() };
-    return std::make_shared<EngineState const>(
-        api::Engine { std::move(chosen->config) }, chosen->cEngine, options.limits.maxForeignObjects);
+    auto key =
+        options.cacheKey
+            ? cache::MacKey::fromBytes(*options.cacheKey)
+            : std::expected<cache::MacKey, cache::KeyError> { cache::MacKey::generate(core::systemRandom()) };
+    // A key of the options' is MacKey::Bytes long by its type: fromBytes() cannot refuse it.
+    if (!key)
+        return std::unexpected {
+            newError(ISOLINE_ERROR_INVALID_ARGUMENT, 0, "the cache key is not 32 bytes")
+        }; // uncovered(fixed-size-key)
+    return std::make_shared<EngineState const>(api::Engine { std::move(chosen->config) },
+                                               chosen->cEngine,
+                                               options.limits.maxForeignObjects,
+                                               *std::move(key));
 }
 
 auto engineOf(wasm_engine_t const& engine) noexcept -> api::Engine const&
@@ -179,6 +192,19 @@ isoline_error_t* ISOLINE_CALL isoline_engine_options_new(isoline_engine_options_
 void ISOLINE_CALL isoline_engine_options_delete(isoline_engine_options_t* options) noexcept
 {
     delete options;
+}
+
+isoline_error_t* ISOLINE_CALL isoline_engine_options_set_cache_key(isoline_engine_options_t* options,
+                                                                   uint8_t const* key,
+                                                                   size_t size) noexcept
+{
+    if (options == nullptr || key == nullptr)
+        return detail::invalid("isoline_engine_options_set_cache_key: an argument is NULL");
+    if (size != isoline::cache::MacKey::Bytes)
+        return detail::invalid("the cache key is not 32 bytes");
+    auto& kept = options->cacheKey.emplace();
+    std::ranges::copy(std::as_bytes(std::span { key, size }), kept.begin());
+    return nullptr;
 }
 
 isoline_error_t* ISOLINE_CALL isoline_engine_options_set_engine(isoline_engine_options_t* options,

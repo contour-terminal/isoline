@@ -37,6 +37,7 @@ endif()
 
 set(isolineCSources
     Abi.cpp
+    Cache.cpp
     Engine.cpp
     Error.cpp
     Extern.cpp
@@ -52,6 +53,7 @@ set(isolineCSources
     WasmMemory.cpp
     WasmModule.cpp
     WasmRefs.cpp
+    WasmSerialize.cpp
     WasmStore.cpp
     WasmTable.cpp
     WasmTrap.cpp
@@ -64,9 +66,11 @@ set(isolineCSources
     detail/ExternAccess.cpp
     detail/Refs.cpp
     detail/StoreContext.cpp
+    detail/SynchronousDrive.cpp
     detail/Values.cpp)
 set(isolineCHeaders
     abi.h
+    cache.h
     engine.h
     error.h
     export.h
@@ -78,6 +82,11 @@ set(isolineCHeaders
     store.h
     val.h)
 set(isolineWasmHeader "${PROJECT_SOURCE_DIR}/vendor/wasm-c-api/include/wasm.h")
+
+# The queue the AOT cache's coroutines run on resumes them (detail/SynchronousDrive.cpp): its resumptions are switch
+# sites (scripts/check-thread-local.py's SWITCH_SITES), never inlined.
+set_property(SOURCE detail/SynchronousDrive.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+             "${ISOLINE_FIBER_SWITCH_SITE_DEFINITION}")
 
 ## @brief Creates the C API library @p target of @p type (SHARED or STATIC) from the C API's sources, over
 ## the C++ API library @p core.

@@ -4,14 +4,18 @@
 // shared by its modules and stores; and wasm.h's config, which holds options.
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <expected>
 #include <memory>
+#include <optional>
 
 #include <isoline/Features.hpp>
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/EngineChoice.hpp>
 #include <isoline/c/detail/EngineRows.hpp>
 #include <isoline/c/isoline.h>
+#include <isoline/cache/MacKey.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 
 namespace isoline::c::detail
@@ -25,6 +29,9 @@ struct EngineState
     isoline_execution_engine_t cEngine =
         ISOLINE_EXECUTION_ENGINE_DEFAULT; ///< Its engine, resolved: never the default.
     uint64_t maxForeignObjects = 0;       ///< The foreign objects each of its stores may hold.
+    /// What it seals serialized modules with and verifies them under (D10): the options' cache key, else a
+    /// key drawn at random when the engine was made, so that its modules round-trip within the process.
+    cache::MacKey serializationKey;
 };
 
 /// The engine choice request @p options give: the engine resolved (the default is the host's fastest, as
@@ -56,6 +63,9 @@ struct isoline_engine_options_t
     isoline::compiler::machine::CpuFeatures explicitCpuFeatures {};           ///< Those given, for EXPLICIT.
     isoline::c::detail::LimitValues limits {};                                ///< The limits of its stores.
     uint64_t maxModuleBytes = isoline::api::LoadLimits {}.maxModuleBytes; ///< The largest module it loads.
+    /// The key its engine seals serialized modules with (isoline_engine_options_set_cache_key()); none: the
+    /// engine draws one.
+    std::optional<std::array<std::byte, isoline::cache::MacKey::Bytes>> cacheKey {};
 };
 
 /// wasm.h's engine: a share of the engine, which its modules and stores keep alive.

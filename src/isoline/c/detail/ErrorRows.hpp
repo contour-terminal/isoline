@@ -35,6 +35,9 @@
 #include <isoline/c/detail/Boundary.hpp>
 #include <isoline/c/detail/Error.hpp>
 #include <isoline/c/error.h>
+#include <isoline/cache/CacheStorage.hpp>
+#include <isoline/cache/KeyError.hpp>
+#include <isoline/cache/ObjectError.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/HostRoots.hpp>
@@ -63,6 +66,10 @@ enum class DetailFamily : uint8_t
     PrepareError,        ///< api::PrepareError: why a thread could not be prepared.
     /// api::EngineUnavailableReason: why the engine cannot run code on this host.
     EngineUnavailableReason,
+    PrecompiledRefusal, ///< api::PrecompiledRefusal: why an engine refused precompiled code.
+    KeyError,           ///< cache::KeyError: why the cache's key cannot be had or trusted.
+    StorageErrorCode,   ///< cache::StorageErrorCode: why the cache's storage failed.
+    ObjectError,        ///< cache::ObjectError: why bytes are no object of the engine's key.
 };
 
 /// The family @p Enum is, or DetailFamily::None for an enumeration no code's details number.
@@ -87,6 +94,14 @@ template <>
 inline constexpr auto FamilyOf<api::PrepareError> = DetailFamily::PrepareError;
 template <>
 inline constexpr auto FamilyOf<api::EngineUnavailableReason> = DetailFamily::EngineUnavailableReason;
+template <>
+inline constexpr auto FamilyOf<api::PrecompiledRefusal> = DetailFamily::PrecompiledRefusal;
+template <>
+inline constexpr auto FamilyOf<cache::KeyError> = DetailFamily::KeyError;
+template <>
+inline constexpr auto FamilyOf<cache::StorageErrorCode> = DetailFamily::StorageErrorCode;
+template <>
+inline constexpr auto FamilyOf<cache::ObjectError> = DetailFamily::ObjectError;
 
 /// One code of error.h: its name, and the family its details number.
 struct ErrorCodeRow
@@ -144,9 +159,11 @@ inline constexpr auto ErrorCodeRows = std::to_array<ErrorCodeRow>({
     { .code = ISOLINE_ERROR_IMMUTABLE_GLOBAL, .name = "immutable_global", .family = DetailFamily::None },
     { .code = ISOLINE_ERROR_PRECOMPILED_REFUSED,
       .name = "precompiled_refused",
-      .family = DetailFamily::None },
-    { .code = ISOLINE_ERROR_CACHE_KEY, .name = "cache_key", .family = DetailFamily::None },
-    { .code = ISOLINE_ERROR_CACHE_STORAGE, .name = "cache_storage", .family = DetailFamily::None },
+      .family = DetailFamily::PrecompiledRefusal },
+    { .code = ISOLINE_ERROR_CACHE_KEY, .name = "cache_key", .family = DetailFamily::KeyError },
+    { .code = ISOLINE_ERROR_CACHE_STORAGE,
+      .name = "cache_storage",
+      .family = DetailFamily::StorageErrorCode },
     { .code = ISOLINE_ERROR_UNSUPPORTED_VALUE, .name = "unsupported_value", .family = DetailFamily::None },
     { .code = ISOLINE_ERROR_EMBEDDER, .name = "embedder", .family = DetailFamily::None },
     { .code = ISOLINE_ERROR_REENTRANT_CALL, .name = "reentrant_call", .family = DetailFamily::None },
@@ -157,6 +174,7 @@ inline constexpr auto ErrorCodeRows = std::to_array<ErrorCodeRow>({
     { .code = ISOLINE_ERROR_NATIVE_GRANT_BELOW_REQUIRED,
       .name = "native_grant_below_required",
       .family = DetailFamily::None },
+    { .code = ISOLINE_ERROR_OBJECT_REFUSED, .name = "object_refused", .family = DetailFamily::ObjectError },
 });
 
 static_assert(
@@ -490,6 +508,45 @@ struct EnumErrorRows<api::StoreError>
     });
 };
 
+/// Why bytes are no object sealed under the engine's key (wasm_module_deserialize()), refused before any of
+/// them is decoded.
+template <>
+struct EnumErrorRows<cache::ObjectError>
+{
+    static constexpr auto Last = cache::LastObjectError;
+    static constexpr auto Rows = std::to_array<EnumErrorRow<cache::ObjectError>>({
+        { cache::ObjectError::TooLarge,
+          ISOLINE_ERROR_OBJECT_REFUSED,
+          "the object is larger than any object" },
+        { cache::ObjectError::Truncated, ISOLINE_ERROR_OBJECT_REFUSED, "the object is truncated" },
+        { cache::ObjectError::BadMagic, ISOLINE_ERROR_OBJECT_REFUSED, "the bytes are no Isoline object" },
+        { cache::ObjectError::UnsupportedFormatVersion,
+          ISOLINE_ERROR_OBJECT_REFUSED,
+          "the object is of a format version this library does not read" },
+        { cache::ObjectError::ForeignKey,
+          ISOLINE_ERROR_OBJECT_REFUSED,
+          "the object was sealed under another key than the engine's" },
+        { cache::ObjectError::MacMismatch,
+          ISOLINE_ERROR_OBJECT_REFUSED,
+          "the object's MAC does not verify: it was tampered with or torn" },
+        { cache::ObjectError::NonZeroReserved,
+          ISOLINE_ERROR_OBJECT_REFUSED,
+          "a reserved field of the object is not zero" },
+        { cache::ObjectError::LengthMismatch,
+          ISOLINE_ERROR_OBJECT_REFUSED,
+          "a length the object states disagrees with its bytes" },
+        { cache::ObjectError::BadSource,
+          ISOLINE_ERROR_OBJECT_REFUSED,
+          "the object's module source is malformed" },
+        { cache::ObjectError::BadIdentity,
+          ISOLINE_ERROR_OBJECT_REFUSED,
+          "the object's engine identity is malformed" },
+        { cache::ObjectError::ModuleHashMismatch,
+          ISOLINE_ERROR_OBJECT_REFUSED,
+          "the object's module hash is not that of its module" },
+    });
+};
+
 /// An error enumeration the C API reports: one with rows.
 template <typename Enum>
 concept TabledEnum = std::is_enum_v<Enum> && requires {
@@ -525,6 +582,7 @@ static_assert(rowsAreComplete<runtime::LinkErrorCode>());
 static_assert(rowsAreComplete<api::EngineUnavailableReason>());
 static_assert(rowsAreComplete<api::EngineChoiceError>());
 static_assert(rowsAreComplete<api::StoreError>());
+static_assert(rowsAreComplete<cache::ObjectError>());
 
 /// The row of @p value.
 template <TabledEnum Enum>
@@ -655,13 +713,15 @@ struct ErrorRow<api::EngineUnavailable>
     }
 };
 
-/// Precompiled code refused: the C API loads none, so only an engine's own refusal words reach it.
+/// Precompiled code refused (a serialized module, a cache entry), in the engine's own words; the detail names
+/// the reason.
 template <>
 struct ErrorRow<api::PrecompiledRefused>
 {
     static auto report(api::PrecompiledRefused const& error) -> ErrorReport
     {
         return { .code = ISOLINE_ERROR_PRECOMPILED_REFUSED,
+                 .detail = detailOf(ISOLINE_ERROR_PRECOMPILED_REFUSED, error.reason),
                  .message = api::describe(api::LoadError { error }) };
     }
 };

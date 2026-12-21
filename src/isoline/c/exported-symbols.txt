@@ -1,5 +1,12 @@
 isoline_abi_compatible
 isoline_abi_version
+isoline_cache_delete
+isoline_cache_open
+isoline_cache_options_delete
+isoline_cache_options_new
+isoline_cache_options_set_max_entry_bytes
+isoline_cache_options_set_max_total_bytes
+isoline_cache_statistics
 isoline_caller_invoke
 isoline_caller_memory
 isoline_config_set_engine_options
@@ -10,6 +17,7 @@ isoline_engine_new
 isoline_engine_options_add_prerequisites
 isoline_engine_options_delete
 isoline_engine_options_new
+isoline_engine_options_set_cache_key
 isoline_engine_options_set_cpu_features
 isoline_engine_options_set_engine
 isoline_engine_options_set_feature
@@ -50,8 +58,11 @@ isoline_memorytype_address_bits
 isoline_memorytype_limits64
 isoline_memorytype_new
 isoline_memorytype_page_size_log2
+isoline_module_deserialize
 isoline_module_new
+isoline_module_new_cached
 isoline_module_obtain
+isoline_module_serialize
 isoline_module_validate
 isoline_ref_heap
 isoline_ref_i31_new
@@ -268,12 +279,14 @@ wasm_module_as_ref
 wasm_module_as_ref_const
 wasm_module_copy
 wasm_module_delete
+wasm_module_deserialize
 wasm_module_exports
 wasm_module_get_host_info
 wasm_module_imports
 wasm_module_new
 wasm_module_obtain
 wasm_module_same
+wasm_module_serialize
 wasm_module_set_host_info
 wasm_module_set_host_info_with_finalizer
 wasm_module_share

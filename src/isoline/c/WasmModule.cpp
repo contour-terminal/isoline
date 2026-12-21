@@ -37,7 +37,9 @@ auto moduleOrNull(wasm_store_t* store, wasm_byte_vec_t const* binary) -> wasm_mo
         isoline_error_delete(module.error());
         return nullptr;
     }
-    return std::make_unique<wasm_module_t>(std::make_shared<isoline::api::Module const>(*std::move(module)))
+    auto const bytes = detail::bytesOf(reinterpret_cast<uint8_t const*>(binary->data), binary->size);
+    return std::make_unique<wasm_module_t>(
+               detail::shareModule(*std::move(module), store->context->sharedEngine(), bytes))
         .release();
 }
 

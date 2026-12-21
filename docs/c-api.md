@@ -11,7 +11,8 @@ This page grows with the C API; it describes what is implemented so far.
 ## What this release provides
 
 The C API arrives in steps. This release has its foundation, engines, stores, modules, instances, values,
-references, functions, traps, globals, tables and memories; module serialization and the AOT cache come next.
+references, functions, traps, globals, tables and memories, module serialization and the AOT cache: every
+function `wasm.h` declares.
 
 - **The library.** `isoline_c` (shared) and `isoline_c_static`, installed by the install component
   `isoline-c`: the headers beneath `include/isoline/`, the static library and the archives it links beneath
@@ -72,8 +73,10 @@ references, functions, traps, globals, tables and memories; module serialization
   below). NULL for every pointer of every function is refused, never followed (`hostile.nullEverywhere`, a
   table generated from the headers).
 
-The rest of `wasm.h` (module serialization, `wasm_module_serialize()` and `_deserialize()`) is declared by the header and not yet defined by this release: a
-program that calls one of those functions does not link against it.
+- **Serialization and the AOT cache** (`cache.h`, *Serialized modules and the AOT cache*, below):
+  `wasm_module_serialize()`, `_deserialize()`, `isoline_module_serialize()` and `_deserialize()`, which say why;
+  an engine's key (`isoline_engine_options_set_cache_key()`); a per-directory cache (`isoline_cache_open()`,
+  `isoline_module_new_cached()`, `isoline_cache_statistics()`), usable from any thread and creating none.
 
 ## Preconditions
 
@@ -96,6 +99,38 @@ checks the row's code. The scan needs an LLVM Clang of a major the script pins (
 or `ISOLINE_C_REQUIRE_REACH_CLANG`. What it cannot see: calls the C++ runtime library makes, which reach
 Isoline only through function pointers it already counts as taken, and inline assembly. Where a row's check
 lies inside its guard is the test's to prove, not the call graph's.
+
+## Serialized modules and the AOT cache
+
+Compiled code is native code, so the C API follows `docs/cache.md`'s trust model: nothing runs that the library
+did not seal itself, under a key it holds, and verify again before any of it is decoded.
+
+- **Serialization.** `wasm_module_serialize()` seals the module's compiled code, its bytes and its engine's
+  identity under the engine's key with HMAC-SHA256, as an `.isoline` object is sealed. The key is the engine
+  options' cache key (`isoline_engine_options_set_cache_key()`, 32 bytes), else one the engine draws at random
+  when it is made, so serialization round-trips within the process, as the upstream `serialize` example does.
+  Engines of one key and one identity read each other's modules; keep the key where only the key holder reads it.
+- **Deserialization verifies first.** `wasm_module_deserialize()` refuses a size past every object (256 MiB)
+  before it copies a byte, verifies the MAC before it decodes anything (`verifyObject()`), and loads with no proof
+  of validation, so the module is validated again (`docs/cache.md`, check 8). A tampered, truncated, random or
+  foreign-key object is `ISOLINE_ERROR_OBJECT_REFUSED` (its detail the `ObjectError`), one of another identity
+  or build `ISOLINE_ERROR_PRECOMPILED_REFUSED`; `wasm.h`'s functions give NULL.
+- **Only the compiled engine serializes.** Its modules keep a copy of their bytes, which `wasm.h`'s
+  `wasm_module_serialize()` needs and `api::Module` does not keep (a cost of the module's size per load, on that
+  engine only). Elsewhere `wasm_module_serialize()` gives an empty vector and `isoline_module_serialize()`
+  `PRECOMPILED_REFUSED` (`NotCompiledEngine`).
+- **The cache** (`isoline_cache_open()`) keeps its key in `<directory>/key/cache.key` and its entries in
+  `<directory>/entries/`, siblings, so a sandbox can be granted `entries` without the key. The key is created
+  owner-only and refused, never repaired, when others may read it (`CACHE_KEY`, detail `Exposed`, the path as
+  its cause). `isoline_module_new_cached()` takes P8's single path: a verified entry loads; a miss compiles once,
+  seals, loads what it sealed and stores it. A store the storage refuses is a statistic (`store_failures`),
+  never an error; an engine other than the compiled one loads without the cache.
+- **No thread, no event loop.** Each operation of the cache is a coroutine driven to its end on the calling
+  thread: its file system resumes and blocks on a queue of the cache's own, which the caller drains while it
+  holds the cache's lock. One cache serves any number of threads; the lock is held around each lookup and each
+  store, not around a compile, so threads that miss at once each compile, and each stores the same entry.
+- **Statistics are size first.** `isoline_cache_statistics_t`'s `struct_size` is the caller's: 16 to 4096
+  bytes; only whole fields within it are written, and a later minor's fields past this library's are zeroed.
 
 ## Where Isoline departs from wasm.h
 
@@ -328,15 +363,16 @@ give every value.
 | `ISOLINE_ERROR_OUT_OF_BOUNDS` | 22 | An index or range outside its entity. | always 0 |
 | `ISOLINE_ERROR_GROWTH_REFUSED` | 23 | A memory or table was not grown. | [Refusal](#details-refusal) |
 | `ISOLINE_ERROR_IMMUTABLE_GLOBAL` | 24 | A const global that was to be set. | always 0 |
-| `ISOLINE_ERROR_PRECOMPILED_REFUSED` | 25 | Precompiled code that was refused. | always 0 |
-| `ISOLINE_ERROR_CACHE_KEY` | 26 | A cache key that could not be made. | always 0 |
-| `ISOLINE_ERROR_CACHE_STORAGE` | 27 | The cache's storage failed. | always 0 |
+| `ISOLINE_ERROR_PRECOMPILED_REFUSED` | 25 | Precompiled code that was refused. | [PrecompiledRefusal](#details-precompiledrefusal) |
+| `ISOLINE_ERROR_CACHE_KEY` | 26 | A cache key that could not be opened, created or trusted. | [KeyError](#details-keyerror) |
+| `ISOLINE_ERROR_CACHE_STORAGE` | 27 | The cache's storage failed. | [StorageErrorCode](#details-storageerrorcode) |
 | `ISOLINE_ERROR_UNSUPPORTED_VALUE` | 28 | A value the function cannot pass. | always 0 |
 | `ISOLINE_ERROR_EMBEDDER` | 29 | The embedder's own error (isoline_error_new). | always 0 |
 | `ISOLINE_ERROR_REENTRANT_CALL` | 30 | A call not allowed from inside a callback. | always 0 |
 | `ISOLINE_ERROR_COMPILE_REFUSED` | 31 | A module the compiled engine's compiler refused: a feature it defers, or past one of its caps. | always 0 |
 | `ISOLINE_ERROR_OBSERVER_POLLS_MISSING` | 32 | A module whose code lacks the observer-only poll sites it has, instantiated in a store with a poll observer. | always 0 |
 | `ISOLINE_ERROR_NATIVE_GRANT_BELOW_REQUIRED` | 33 | A Deterministic engine's native stack grant below what a module's code needs: a module that involves a v128 takes the wide frame rate. Nothing was added to the store. | always 0 |
+| `ISOLINE_ERROR_OBJECT_REFUSED` | 34 | Bytes that are no object sealed under the engine's key, refused before any of them is decoded: too large, truncated, another key's, tampered with. | [ObjectError](#details-objecterror) |
 
 <a id="details-invalidtypereason"></a>
 ### Details: InvalidTypeReason
@@ -551,5 +587,80 @@ Reported with `ISOLINE_ERROR_VALUE_MISMATCH`.
 | 3 | `Heap` |
 | 4 | `NotNullable` |
 | 5 | `ForeignReference` |
+
+<a id="details-precompiledrefusal"></a>
+### Details: PrecompiledRefusal
+
+Reported with `ISOLINE_ERROR_PRECOMPILED_REFUSED`.
+
+| Detail | Cause |
+|---|---|
+| 1 | `NotCompiledEngine` |
+| 2 | `WrongFormat` |
+| 3 | `WrongBuild` |
+| 4 | `IdentityMismatch` |
+| 5 | `PayloadMalformed` |
+| 6 | `StructureInvalid` |
+| 7 | `ModuleBytesMismatch` |
+| 8 | `UnexpectedModuleBytes` |
+| 9 | `WrongTarget` |
+| 10 | `UnsupportedFeatures` |
+| 11 | `UnalignedGuard` |
+| 12 | `MissingCpuFeatures` |
+| 13 | `FaultHandlerMissing` |
+| 14 | `ValidationProofMismatch` |
+
+<a id="details-keyerror"></a>
+### Details: KeyError
+
+Reported with `ISOLINE_ERROR_CACHE_KEY`.
+
+| Detail | Cause |
+|---|---|
+| 1 | `WrongSize` |
+| 2 | `NotARegularFile` |
+| 3 | `Exposed` |
+| 4 | `ForeignOwner` |
+| 5 | `AccessUnknown` |
+| 6 | `Unreadable` |
+| 7 | `Unwritable` |
+| 8 | `NotADirectory` |
+| 9 | `NotAName` |
+| 10 | `NotAbsolute` |
+
+<a id="details-storageerrorcode"></a>
+### Details: StorageErrorCode
+
+Reported with `ISOLINE_ERROR_CACHE_STORAGE`.
+
+| Detail | Cause |
+|---|---|
+| 1 | `Unavailable` |
+| 2 | `TooLarge` |
+| 3 | `Io` |
+| 4 | `Exposed` |
+| 5 | `ForeignOwner` |
+| 6 | `AccessUnknown` |
+| 7 | `NotADirectory` |
+| 8 | `Contended` |
+
+<a id="details-objecterror"></a>
+### Details: ObjectError
+
+Reported with `ISOLINE_ERROR_OBJECT_REFUSED`.
+
+| Detail | Cause |
+|---|---|
+| 1 | `TooLarge` |
+| 2 | `Truncated` |
+| 3 | `BadMagic` |
+| 4 | `UnsupportedFormatVersion` |
+| 5 | `ForeignKey` |
+| 6 | `MacMismatch` |
+| 7 | `NonZeroReserved` |
+| 8 | `LengthMismatch` |
+| 9 | `BadSource` |
+| 10 | `BadIdentity` |
+| 11 | `ModuleHashMismatch` |
 
 <!-- c-api-error-docs: end -->

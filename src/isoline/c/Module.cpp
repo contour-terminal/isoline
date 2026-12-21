@@ -18,15 +18,18 @@
 namespace isoline::c::detail
 {
 
+auto bytesOf(uint8_t const* bytes, std::size_t size) noexcept -> std::span<std::byte const>
+{
+    return size == 0 ? std::span<std::byte const> {}
+                     : std::span<std::byte const> { reinterpret_cast<std::byte const*>(bytes), size };
+}
+
 auto loadModule(api::Engine const& engine, uint8_t const* bytes, std::size_t size)
     -> std::expected<api::Module, isoline_error_t*>
 {
     // A span of the caller's size, which load() checks against the module byte limit before it reads a byte
     // (api::LoadLimits::maxModuleBytes): a lying size over a short buffer is refused, never read.
-    auto const input = size == 0
-                           ? std::span<std::byte const> {}
-                           : std::span<std::byte const> { reinterpret_cast<std::byte const*>(bytes), size };
-    auto loaded = engine.load(input);
+    auto loaded = engine.load(bytesOf(bytes, size));
     if (loaded)
         return *std::move(loaded);
     auto* const error = makeError(loaded.error());
@@ -35,6 +38,20 @@ auto loadModule(api::Engine const& engine, uint8_t const* bytes, std::size_t siz
         && std::holds_alternative<std::monostate>(error->extra))
         error->extra = *feature;
     return std::unexpected { error };
+}
+
+auto keepsModuleBytes(EngineState const& engine) noexcept -> bool
+{
+    return engine.engine.config().engine == runtime::ExecutionEngine::Compiled;
+}
+
+auto shareModule(api::Module module,
+                 std::shared_ptr<EngineState const> engine,
+                 std::span<std::byte const> bytes) -> std::shared_ptr<LoadedModule const>
+{
+    auto kept = keepsModuleBytes(*engine) ? std::vector<std::byte> { bytes.begin(), bytes.end() }
+                                          : std::vector<std::byte> {};
+    return std::make_shared<LoadedModule const>(std::move(module), std::move(engine), std::move(kept));
 }
 
 } // namespace isoline::c::detail
@@ -70,9 +87,10 @@ isoline_error_t* ISOLINE_CALL isoline_module_new(wasm_engine_t* engine,
             auto module = detail::loadModule(detail::engineOf(*engine), bytes, size);
             if (!module)
                 return module.error();
-            *outModule = std::make_unique<wasm_module_t>(
-                             std::make_shared<isoline::api::Module const>(*std::move(module)))
-                             .release();
+            *outModule =
+                std::make_unique<wasm_module_t>(
+                    detail::shareModule(*std::move(module), engine->state, detail::bytesOf(bytes, size)))
+                    .release();
             return nullptr;
         },
         outOfMemory);
@@ -102,7 +120,7 @@ isoline_error_t* ISOLINE_CALL isoline_module_obtain(wasm_store_t* store,
                 return invalid("isoline_module_obtain: an argument is NULL");
             if (store->context->isDeleted())
                 return detail::newError(ISOLINE_ERROR_STORE_DELETED, 0, "the store is deleted");
-            if (shared->module->engine() != store->context->engine().engine.identity())
+            if (shared->module->module.engine() != store->context->engine().engine.identity())
                 return detail::makeError(isoline::api::EngineMismatch {});
             *outModule = std::make_unique<wasm_module_t>(shared->module).release();
             return nullptr;

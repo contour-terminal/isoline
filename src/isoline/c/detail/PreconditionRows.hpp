@@ -79,6 +79,24 @@ inline constexpr auto PreconditionRows = std::to_array<PreconditionRow>({
     { .site = "isoline::runtime::nullReference", .guard = "isoline::c::detail::toRef", .code = ISOLINE_ERROR_VALUE_MISMATCH },
     // Host functions: the caller's memory is looked up, never assumed.
     { .site = "isoline::runtime::HostContext::callerMemory", .guard = "isoline_caller_memory", .code = ISOLINE_ERROR_OUT_OF_BOUNDS },
+    // Serialization and the AOT cache (cache.h): a module's size is held to the engine's limit before a byte is
+    // hashed or compiled; nothing loads as compiled code before it verifies under the engine's key; the cache's
+    // directory is an absolute UTF-8 path, below which its own names are fixed ("key", "entries"); a seal is of
+    // the C layer's own hash and identity, its size checked first (fitsWithin(), canSeal()).
+    { .site = "isoline::api::Engine::precompileWithProof", .guard = "isoline::c::detail::loadCached|isoline::c::detail::serializeModule", .code = ISOLINE_ERROR_MODULE_TOO_LARGE },
+    { .site = "isoline::cache::hashModule", .guard = "isoline::c::detail::loadCached|isoline::c::detail::serializeModule|isoline::c::detail::deserializeModule", .code = ISOLINE_ERROR_MODULE_TOO_LARGE },
+    { .site = "isoline::api::Engine::loadPrecompiled", .guard = "isoline::c::detail::loadCached|isoline::c::detail::deserializeModule", .code = ISOLINE_ERROR_OBJECT_REFUSED },
+    { .site = "isoline::cache::verifyObject", .guard = "isoline::c::detail::deserializeModule", .code = ISOLINE_ERROR_OBJECT_REFUSED },
+    { .site = "core::fs::makeNativeDescriptorFileSystem", .guard = "isoline_cache_open::$_0::operator()", .code = 0 },
+    { .site = "isoline::cache::openUserDirectory", .guard = "isoline::c::detail::(anonymous namespace)::openIn", .code = ISOLINE_ERROR_INVALID_ARGUMENT },
+    { .site = "isoline::cache::loadOrCreateKey", .guard = "isoline::c::detail::(anonymous namespace)::openIn", .code = 0 },
+    { .site = "isoline::cache::DirectoryCacheStorage::open", .guard = "isoline::c::detail::(anonymous namespace)::openIn", .code = 0 },
+    { .site = "isoline::cache::sealObject", .guard = "isoline::c::detail::loadCached|isoline::c::detail::serializeModule", .code = 0 },
+    { .site = "isoline::cache::Cache::keyFor", .guard = "isoline::c::detail::loadCached", .code = 0 },
+    { .site = "isoline::cache::Cache::lookup", .guard = "isoline::c::detail::loadCached", .code = 0 },
+    { .site = "isoline::cache::Cache::store", .guard = "isoline::c::detail::loadCached", .code = 0 },
+    { .site = "isoline::cache::MacKey::fromBytes", .guard = "isoline::c::detail::makeEngineState", .code = 0 },
+    { .site = "isoline::cache::MacKey::generate", .guard = "isoline::c::detail::makeEngineState", .code = 0 },
     // Scopes and teardowns the C layer orders: a root scope inside each entry, the store's end deferred past the
     // outermost call, a root released before its store, finalizers run once.
     { .site = "core::async::detail::sharedStateOf(std::__1::coroutine_handle)::'lambda'()::operator()", .guard = "isoline::c::detail::Finalizer::run", .code = 0 },

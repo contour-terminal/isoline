@@ -172,7 +172,8 @@ TEST_CASE("ErrorRows.eachErrorHasItsCode", "[c-api]")
         expect("PrecompiledRefused",
                api::LoadError { std::in_place_type<api::PrecompiledRefused>,
                                 api::PrecompiledRefused { .reason = api::PrecompiledRefusal::WrongBuild } },
-               ISOLINE_ERROR_PRECOMPILED_REFUSED),
+               ISOLINE_ERROR_PRECOMPILED_REFUSED,
+               inFamily(api::PrecompiledRefusal::WrongBuild)),
         expect("EngineMismatch",
                api::InstantiateError { api::EngineMismatch {} },
                ISOLINE_ERROR_ENGINE_MISMATCH),
@@ -345,6 +346,7 @@ TEST_CASE("ErrorRows.codesAreUniqueAndStable", "[c-api]")
         { 31, "compile_refused" },
         { 32, "observer_polls_missing" },
         { 33, "native_grant_below_required" },
+        { 34, "object_refused" },
     });
     STATIC_CHECK(Published.size() == ISOLINE_ERROR_LAST);
     STATIC_CHECK(ISOLINE_ERROR_DECODE == 7);

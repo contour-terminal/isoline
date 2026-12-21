@@ -92,6 +92,12 @@ class StoreContext: public std::enable_shared_from_this<StoreContext>
     [[nodiscard]] auto store() const noexcept -> api::Store const& { return *_store; }
     /// The engine.
     [[nodiscard]] auto engine() const noexcept -> EngineState const& { return *_engine; }
+
+    /// The engine, shared: what a module loaded with it keeps alive.
+    [[nodiscard]] auto sharedEngine() const noexcept -> std::shared_ptr<EngineState const> const&
+    {
+        return _engine;
+    }
     /// The limits it keeps to, the C layer's included.
     [[nodiscard]] auto limits() const noexcept -> LimitValues const& { return _limits; }
 

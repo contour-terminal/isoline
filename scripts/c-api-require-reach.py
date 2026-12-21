@@ -93,6 +93,10 @@ ROW = re.compile(r"\.site\s*=\s*\"(?P<site>[^\"]+)\"\s*,\s*\.guard\s*=\s*\"(?P<g
 # block is one virtual call for every type it manages), which the call graph cannot tell apart; its row's test
 # ends every owner in every order instead.
 TEARDOWN = "*"
+# The parts CoroSplit splits a coroutine into, beside its ramp.
+COROUTINE_PARTS = (".resume", ".destroy", ".cleanup")
+# A coroutine handle's members that resume or destroy a frame (libc++'s and libstdc++'s std::coroutine_handle).
+COROUTINE_HANDLE = re.compile(r"16coroutine_handle.*E(?:6resume|7destroy|clEv)")
 
 # Separates an internal symbol's name from its module's in a node key.
 LOCAL = "@@"
@@ -259,6 +263,30 @@ class Graph:
                 if module.unresolved.get(function):
                     self.unresolved[key] += module.unresolved[function]
         self.defined = defined
+        self.resolveCoroutines()
+
+    def resolveCoroutines(self):
+        """A coroutine is split into its ramp, which runs to the first suspension, and its parts, `.resume`,
+        `.destroy` and `.cleanup` (CoroSplit), which only a coroutine handle's resume() or destroy() reaches,
+        through the frame: an indirect call of no type (no source-level function pointer, so no CFI type test).
+        A frame exists only once its ramp ran, so a reached ramp reaches its parts, and that untyped call, in a
+        coroutine handle's member or in a coroutine's own ramp or parts, reaches nothing a reached ramp did not.
+        """
+        parts = {}
+        for key in self.defined:
+            symbol, _, module = key.partition(LOCAL)
+            for suffix in COROUTINE_PARTS:
+                if symbol.endswith(suffix):
+                    # The parts are internal; the ramp is the module's own only where it is internal too.
+                    ramp = symbol[: -len(suffix)]
+                    if module and ramp + LOCAL + module in self.defined:
+                        ramp += LOCAL + module
+                    self.edges[ramp].add(key)
+                    parts[key] = ramp
+        ramps = set(parts.values())
+        for key in list(self.unresolved):
+            if key in parts or key in ramps or COROUTINE_HANDLE.search(symbolOf(key)):
+                del self.unresolved[key]
 
     @staticmethod
     def key(module, name):
