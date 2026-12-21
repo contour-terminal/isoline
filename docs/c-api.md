@@ -132,7 +132,7 @@ did not seal itself, under a key it holds, and verify again before any of it is 
 - **Statistics are size first.** `isoline_cache_statistics_t`'s `struct_size` is the caller's: 16 to 4096
   bytes; only whole fields within it are written, and a later minor's fields past this library's are zeroed.
 
-## The upstream examples
+## The upstream examples and a Python binding
 
 - **The wasm-c-api examples** run verbatim from `vendor/wasm-c-api/example/` as `c_api.example.<name>.<engine>`, on
   every engine that runs here (`tests/c/examples/ExampleRows.cmake`). Each is held to a golden written by hand from
@@ -143,6 +143,10 @@ did not seal itself, under a key it holds, and verify again before any of it is 
   `trap` records the result-count trap its empty results vector earns (an upstream bug, whose fix is not sent
   upstream yet: that waits for the owner's OK). Wasmtime v48 is a second
   reader of five goldens (`scripts/cross-check-wasm-c-api-goldens.py`, run on re-pinning).
+- **A Python ctypes binding** (`tests/c/bindings/python/smoke.py`, `c_api.bindings.python`, label `bindings`) is
+  what a binding author writes first: the structs by hand, their sizes and the ABI version held to the headers',
+  a module run, a trap, an error, keyed options, an interrupt from a Python thread, a finalizer, and a Python
+  exception in a callback turned into a trap. It runs on every uninstrumented Linux and macOS build.
 
 ## Where Isoline departs from wasm.h
 

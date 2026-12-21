@@ -143,8 +143,10 @@ foreach(program IN LISTS isolineCTestPrograms)
     endif()
 endforeach()
 
-# The upstream wasm-c-api examples, run against goldens derived from their source (label c-api).
+# The upstream wasm-c-api examples, run against goldens derived from their source (label c-api), and the bindings
+# of the C API in other languages (label bindings).
 add_subdirectory(examples)
+add_subdirectory(bindings)
 
 # --- the vendored wasm.h -------------------------------------------------------
 #
