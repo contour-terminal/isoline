@@ -234,8 +234,7 @@ isoline_error_t* ISOLINE_CALL isoline_engine_options_set_feature(isoline_engine_
         case ISOLINE_FEATURE_ENABLED:
             options->features = options->features.with(row->feature);
             return nullptr;
-        default:
-            return detail::invalid("no feature state has that number");
+        default: return detail::invalid("no feature state has that number");
     }
 }
 
