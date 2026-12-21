@@ -40,12 +40,17 @@ set(isolineCSources
     Engine.cpp
     Error.cpp
     Extern.cpp
+    Instance.cpp
     Module.cpp
     Store.cpp
     WasmEngine.cpp
+    WasmExtern.cpp
+    WasmFunc.cpp
+    WasmInstance.cpp
     WasmMemory.cpp
     WasmModule.cpp
     WasmStore.cpp
+    WasmTrap.cpp
     WasmTypes.cpp
     WasmVectors.cpp
     detail/Convert.cpp
@@ -56,6 +61,7 @@ set(isolineCHeaders
     error.h
     export.h
     extern.h
+    instance.h
     isoline.h
     module.h
     store.h

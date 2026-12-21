@@ -117,6 +117,41 @@ struct BoundExtern: wasm_extern_t
 
 } // namespace isoline::c::detail
 
+/// wasm.h's function: a function of a store, a module's or the host's.
+struct wasm_func_t final: isoline::c::detail::BoundExtern<wasm_func_t, isoline::binary::ExternKind::Func>
+{
+  public:
+    /// @param context The store.
+    /// @param function The function, of that store.
+    wasm_func_t(std::weak_ptr<isoline::c::detail::StoreContext> context,
+                isoline::api::Function function) noexcept:
+        BoundExtern { std::move(context), std::move(function) }
+    {
+    }
+
+    [[nodiscard]] auto clone() const -> std::unique_ptr<isoline::c::detail::Object> override
+    {
+        return std::make_unique<wasm_func_t>(context(), handle());
+    }
+};
+
+/// wasm.h's table: a table of a store.
+struct wasm_table_t final: isoline::c::detail::BoundExtern<wasm_table_t, isoline::binary::ExternKind::Table>
+{
+  public:
+    /// @param context The store.
+    /// @param table The table, of that store.
+    wasm_table_t(std::weak_ptr<isoline::c::detail::StoreContext> context, isoline::api::Table table) noexcept:
+        BoundExtern { std::move(context), std::move(table) }
+    {
+    }
+
+    [[nodiscard]] auto clone() const -> std::unique_ptr<isoline::c::detail::Object> override
+    {
+        return std::make_unique<wasm_table_t>(context(), handle());
+    }
+};
+
 /// wasm.h's memory: a memory of a store.
 struct wasm_memory_t final:
     isoline::c::detail::BoundExtern<wasm_memory_t, isoline::binary::ExternKind::Memory>
@@ -133,6 +168,42 @@ struct wasm_memory_t final:
     [[nodiscard]] auto clone() const -> std::unique_ptr<isoline::c::detail::Object> override
     {
         return std::make_unique<wasm_memory_t>(context(), handle());
+    }
+};
+
+/// wasm.h's global: a global of a store.
+struct wasm_global_t final:
+    isoline::c::detail::BoundExtern<wasm_global_t, isoline::binary::ExternKind::Global>
+{
+  public:
+    /// @param context The store.
+    /// @param global The global, of that store.
+    wasm_global_t(std::weak_ptr<isoline::c::detail::StoreContext> context,
+                  isoline::api::Global global) noexcept:
+        BoundExtern { std::move(context), std::move(global) }
+    {
+    }
+
+    [[nodiscard]] auto clone() const -> std::unique_ptr<isoline::c::detail::Object> override
+    {
+        return std::make_unique<wasm_global_t>(context(), handle());
+    }
+};
+
+/// A tag of a store (instance.h): an exception tag, which wasm.h has no extern of.
+struct isoline_tag_t final: isoline::c::detail::BoundExtern<isoline_tag_t, isoline::binary::ExternKind::Tag>
+{
+  public:
+    /// @param context The store.
+    /// @param tag The tag, of that store.
+    isoline_tag_t(std::weak_ptr<isoline::c::detail::StoreContext> context, isoline::api::Tag tag) noexcept:
+        BoundExtern { std::move(context), std::move(tag) }
+    {
+    }
+
+    [[nodiscard]] auto clone() const -> std::unique_ptr<isoline::c::detail::Object> override
+    {
+        return std::make_unique<isoline_tag_t>(context(), handle());
     }
 };
 

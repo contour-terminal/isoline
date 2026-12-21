@@ -107,6 +107,9 @@ class StoreContext
     /// Ends the store for every later entry (wasm_store_delete()).
     void markDeleted() noexcept { _isDeleted = true; }
 
+    /// A serial for the next instance, unique within the store: what its host info is keyed by.
+    [[nodiscard]] auto nextInstanceSerial() noexcept -> uint64_t { return _nextInstanceSerial++; }
+
   private:
     StoreContext(std::shared_ptr<EngineState const> engine,
                  std::unique_ptr<api::IMemoryAllocator> allocator,
@@ -117,6 +120,7 @@ class StoreContext
     std::unique_ptr<api::Store> _store;                ///< The C++ store; ended after the finalizers.
     LimitValues _limits;                               ///< The limits it keeps to.
     std::vector<HostInfo> _hostInfo;                   ///< Host info, in the order it was set.
+    uint64_t _nextInstanceSerial = 0;                  ///< The serial of the next instance.
     bool _isDeleted = false;                           ///< Whether wasm_store_delete() ended it.
 };
 

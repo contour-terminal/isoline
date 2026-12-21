@@ -114,9 +114,8 @@ constexpr auto RowNames = std::to_array<std::string_view>({
 });
 static_assert(std::tuple_size_v<AllFamilies> == RowNames.size());
 
-/// An element of a family no task makes yet (UnmadeElementRows), whose copy runs out of host memory: a test
-/// double over the abstract wasm_extern_t and wasm_frame_t, which goes when the store's externs exist (Task
-/// 13); frames are never made.
+/// An element whose copy runs out of host memory: a test double over wasm_extern_t, whose real copies need a
+/// store and do not fail in this binary, and over wasm_frame_t, which is never made.
 template <typename Base>
 class Unclonable final: public Base
 {

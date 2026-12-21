@@ -10,8 +10,8 @@ This page grows with the C API; it describes what is implemented so far.
 
 ## What this release provides
 
-The C API arrives in two steps. This release is its foundation; the next adds engines, stores, modules,
-instances and calls.
+The C API arrives in steps. This release has its foundation, engines, stores, modules and instances; the
+next adds calls, values and references, and the rest of globals, tables and memories.
 
 - **The library.** `isoline_c` (shared) and `isoline_c_static`, installed by the install component
   `isoline-c`: the headers beneath `include/isoline/`, the static library and the archives it links beneath
@@ -23,13 +23,29 @@ instances and calls.
 - **Types.** Every `wasm.h` type function: value, function, global, table, memory, tag, extern, import and
   export types, with v128, exnref and 64-bit limits through `val.h`.
 - **Errors.** `isoline_error_t`, its codes and its stable detail numbers (below).
-- **Twenty `isoline_` functions:** `isoline_abi_version`, `isoline_abi_compatible`; `isoline_error_new`,
+- **The foundation's `isoline_` functions:** `isoline_abi_version`, `isoline_abi_compatible`; `isoline_error_new`,
   `_delete`, `_code`, `_code_name`, `_detail`, `_message`, `_message_length`, `_cause`;
   `isoline_valtype_nullability`, `_heap`, `_concrete_index`; `isoline_memorytype_new`, `_limits64`,
   `_page_size_log2`, `_address_bits`; `isoline_tabletype_new`, `_limits64`, `_address_bits`.
 
-The rest of `wasm.h` (configs, engines, stores, modules, instances, functions, globals, tables, memories,
-values, references, traps and frames) is declared by the header and not yet defined by this release: a
+- **Engines** (`engine.h`): options set key by key (`isoline_engine_options_set_limit(options,
+  ISOLINE_LIMIT_..., value)`; an unknown key is `UNKNOWN_OPTION`, a value past the key's width
+  `INVALID_ARGUMENT`), engines built through the same engine choice as `isoline run`, with explicit bounds
+  checks and no signal handler; `wasm_config_t` holds a copy of options, `wasm_engine_new()` is the
+  defaults. `ISOLINE_EXECUTION_ENGINE_DEFAULT` resolves to the host's fastest engine.
+- **Stores** (`store.h`): limits overridden per store, key by key over the engine's; what a store holds
+  (`isoline_store_used()`); an interrupt handle that is wait-free, signal-safe and outlives the store.
+- **Modules** (`module.h`): loaded and validated by an engine, described (`wasm_module_imports()`,
+  `_exports()`), shared between stores of one engine identity (another identity is `ENGINE_MISMATCH`).
+- **Instances** (`instance.h`): imports bound by position, refusals that name the import
+  (`isoline_error_import_index()`), an initialization's trap reported as a trap, every export in order, a
+  tag among them (`isoline_extern_as_tag()`); `wasm_extern_t` and its casts.
+- **Memories, minimally** (`extern.h`): `wasm_memory_new()`, `_size()`, `isoline_memory_grow()`.
+- **Host functions and traps, minimally:** `wasm_func_new()` over number values (a trap its callback returns
+  ends the call as the embedder's failure), and `wasm_trap_new()`, `_message()`, `_delete()`.
+
+The rest of `wasm.h` (calls, values, references, foreign objects, frames, and the rest of functions,
+globals, tables, memories and traps) is declared by the header and not yet defined by this release: a
 program that calls one of those functions does not link against it.
 
 ## Where Isoline departs from wasm.h
@@ -48,6 +64,18 @@ program that calls one of those functions does not link against it.
 - **NULL is an argument like any other.** A type function given NULL where a type is due returns NULL,
   or a value `val.h` names for the case (`ISOLINE_VALKIND_INVALID`, `ISOLINE_EXTERNKIND_INVALID`,
   `ISOLINE_MUTABILITY_INVALID`), never aborts; deleting or copying NULL does nothing.
+- **A store ends at `wasm_store_delete()`.** Every handle into it (a memory, a function, an instance, an
+  export) is refused afterwards (NULL, 0, false or `ISOLINE_ERROR_STORE_DELETED`), and is deleted as usual;
+  the finalizers given with host info run then, once each, in the order they were given. Wasmtime instead
+  keeps a store alive while any handle refers into it, and runs its finalizers with the last owner. A handle
+  used after its own `_delete`, and a borrowed pointer used past its window, remain undefined.
+- **Host info is per object, kept by its store.** Copies of a store's handle share it; a module's host info
+  belongs to each `wasm_module_t` (a copy has its own). A finalizer given where nothing can keep it (a NULL
+  handle, a deleted store) runs at once.
+- **`wasm_instance_new()` reports a refusal as a trap.** `wasm.h` has no other channel: an import of the
+  wrong type, a limit or a foreign store gives NULL and a trap whose message names it;
+  `isoline_instance_new()` gives the error itself. A NULL extern in the imports is an import with nothing
+  given for it (`UNKNOWN_IMPORT`).
 - **A type no module could declare is refused.** `wasm.h` leaves validation open; Isoline's constructors
   return NULL for an unknown kind (`wasm_valtype_new()`) or mutability (`wasm_globaltype_new()`), a table
   whose elements are no reference type (`wasm_tabletype_new()`), limits whose minimum is above their maximum
