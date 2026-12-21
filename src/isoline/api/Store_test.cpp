@@ -1866,8 +1866,9 @@ class ExhaustibleVirtualMemory final: public isoline::platform::IVirtualMemory
 
 TEST_CASE("Store.createRefusesDispatchRowsItCannotReserve", "[api]")
 {
-    // A compiled store reserves its dispatch rows in its engine's address space: where that refuses them, so
-    // does Store::create(), with HostMemory.
+    // A compiled store reserves its dispatch rows in its engine's address space unless its engine keeps an
+    // ended store's (Engine::dispatchRowPool()): where that refuses them, so does Store::create(), with
+    // HostMemory.
     if (!isoline::api::hostFrameRule())
         SKIP("no compiled backend on this host");
     auto memory = std::make_shared<ExhaustibleVirtualMemory>();
@@ -1875,9 +1876,13 @@ TEST_CASE("Store.createRefusesDispatchRowsItCannotReserve", "[api]")
     config.virtualMemory = memory;
     auto const engine = Engine { config };
     auto allocator = HeapMemoryAllocator {};
-    REQUIRE(Store::create(engine, allocator).has_value());
+    auto first = Store::create(engine, allocator);
+    REQUIRE(first.has_value());
     memory->exhaust();
     CHECK(refusalOf(Store::create(engine, allocator)) == StoreError::HostMemory);
+    // Ended, the first store's rows go back to the engine, and the next store takes them: no reservation.
+    first->reset();
+    CHECK(Store::create(engine, allocator).has_value());
 }
 
 TEST_CASE("Store.createChecksTheNativeStack", "[api]")

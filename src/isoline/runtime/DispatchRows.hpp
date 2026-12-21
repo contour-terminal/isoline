@@ -10,7 +10,9 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <mutex>
 #include <type_traits>
+#include <vector>
 
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/Limits.hpp>
@@ -58,12 +60,12 @@ static_assert(offsetof(FunctionDispatch, tailCode) == offsetof(FunctionDispatch,
 static_assert(sizeof(FunctionDispatch) == (3 * sizeof(void const*)) + sizeof(TypeId) + sizeof(FuncAddr));
 static_assert(sizeof(void const*) != 8 || sizeof(FunctionDispatch) == 4 * sizeof(void const*));
 
-/// What an executor binds a module function's dispatch row to (Store::bindDispatch()).
-struct DispatchTargets
+/// Where a module function's code is entered through its dispatch row (Store::bindDispatch()): the same for
+/// every instance of the module, so that its code (execution::CompiledModuleCode) computes them once.
+struct DispatchEntry
 {
     void const* code = nullptr;     ///< The function's entry (FunctionDispatch::code).
     void const* tailCode = nullptr; ///< Its tail entry, or null for none (FunctionDispatch::tailCode).
-    void const* context = nullptr;  ///< What its code runs against (FunctionDispatch::context).
 };
 
 /// Whether a store keeps a dispatch row per function: what only an executor whose code calls through the
@@ -80,6 +82,8 @@ enum class DispatchRows : uint8_t
 /// capacity read once from the execution state. A committed row past the store's functions reads as zeros,
 /// and a row past what is committed is inaccessible: an address that only a misspeculated path forms, clamped
 /// to the capacity (SpectreGuard::Enabled), reads zeros or faults.
+class DispatchRowPool;
+
 class DispatchRowTable
 {
   public:
@@ -100,8 +104,9 @@ class DispatchRowTable
     DispatchRowTable(DispatchRowTable&& other) noexcept;
     /// Releases this table's reservation and takes @p other's; @p other holds none after it.
     DispatchRowTable& operator=(DispatchRowTable&& other) noexcept;
-    /// Releases the reservation. A refused release only leaks address space, which nobody is left to be told
-    /// about.
+    /// Returns the reservation to the pool it was taken from (DispatchRowPool::take()), which keeps it for
+    /// another store or releases it; releases it where it was reserved on its own. A refused release only
+    /// leaks address space, which nobody is left to be told about.
     ~DispatchRowTable();
 
     /// Commits the pages the first @p count rows lie in, past those committed: zeroed by the system.
@@ -121,6 +126,8 @@ class DispatchRowTable
     [[nodiscard]] uint32_t committed() const noexcept { return _committed; }
 
   private:
+    friend class DispatchRowPool;
+
     /// Whether the pages past what is committed are known to be inaccessible.
     enum class ReservationHealth : uint8_t
     {
@@ -135,12 +142,87 @@ class DispatchRowTable
                      platform::Region region,
                      uint32_t capacity) noexcept;
 
+    /// Ends this table's hold on its reservation, as the destructor and an assignment do: back to its pool
+    /// where it has one, else released. Holds none after it.
+    void retire() noexcept;
+
+    /// Makes every committed row read as a fresh table's, zeros, for its next store: the committed pages
+    /// zeroed in place up to @p maxZeroedBytes of them, decommitted past that (committing none then).
+    /// @param maxZeroedBytes The most committed bytes zeroed in place.
+    /// @return Whether it was scrubbed; false where it is poisoned or the decommit was refused, when it must
+    ///         not be used again.
+    [[nodiscard]] bool scrub(uint64_t maxZeroedBytes) noexcept;
+
     std::shared_ptr<platform::IVirtualMemory> _virtualMemory; ///< The address space of the reservation.
     platform::Region _region;                                 ///< The reservation, owned; empty once moved.
     FunctionDispatch* _rows;                                  ///< _region's base, as rows.
     uint32_t _capacity;                                       ///< The rows _region holds.
     uint32_t _committed = 0;                                  ///< The rows of its committed pages.
     ReservationHealth _health = ReservationHealth::Sound;     ///< Whether commits go on.
+    std::shared_ptr<DispatchRowPool> _pool;                   ///< Where it goes back to; null for none.
+};
+
+/// The bounds of a DispatchRowPool.
+struct DispatchRowPoolLimits
+{
+    /// The most reservations the pool keeps between stores: 16 by default; 0 keeps none, so that every store
+    /// reserves its rows and releases them as it ends.
+    uint32_t maxIdleTables = 16;
+    /// The most committed bytes of a returned table zeroed in place, 64 KiB by default (2,730 rows): a store
+    /// that committed more has them decommitted instead, which is cheaper there and gives the memory back.
+    uint64_t maxZeroedBytes = uint64_t { 64 } << 10;
+};
+
+/// The dispatch-row reservations of an engine's ended stores, kept for its next ones (#450): a store's
+/// table, as it ends, comes back here scrubbed (its committed rows zeroed, or decommitted) instead of
+/// unmapped, and the next store of the same capacity takes it instead of reserving its own, so that a
+/// per-request store pays for neither the reservation nor the release, nor, within the pages its predecessor
+/// committed, the commit and the first write's fault. A table taken from the pool is no different from a
+/// fresh one: every committed row reads zero and every row past them is inaccessible.
+///
+/// Owned by the engine (api::Engine::dispatchRowPool()), shared by every table it hands out, which returns
+/// to it whatever thread the store ends on: take() and the return are safe from any thread.
+class DispatchRowPool final: public std::enable_shared_from_this<DispatchRowPool>
+{
+  public:
+    /// A pool of reservations in @p virtualMemory, holding none yet; make_shared()'s, as take() hands its
+    /// tables a share of it.
+    /// @param virtualMemory Where its tables are reserved (checked: not null).
+    /// @param limits Its bounds.
+    /// @throws std::bad_alloc When the host has no memory for its idle list.
+    DispatchRowPool(std::shared_ptr<platform::IVirtualMemory> virtualMemory, DispatchRowPoolLimits limits);
+
+    DispatchRowPool(DispatchRowPool const&) = delete;
+    DispatchRowPool& operator=(DispatchRowPool const&) = delete;
+    DispatchRowPool(DispatchRowPool&&) = delete;
+    DispatchRowPool& operator=(DispatchRowPool&&) = delete;
+    ~DispatchRowPool() = default;
+
+    /// The rows of a store of @p capacity functions: an idle reservation of that capacity where the pool
+    /// keeps one, else a fresh one (DispatchRowTable::reserve()). Either returns here as it ends, unless
+    /// the pool keeps none (DispatchRowPoolLimits::maxIdleTables 0).
+    /// Precondition (checked): the pool is owned by a std::shared_ptr.
+    /// @param capacity The most functions the store may hold.
+    /// @return The table; or HostMemory when the virtual memory refuses a fresh reservation.
+    [[nodiscard]] std::expected<DispatchRowTable, Refusal> take(uint32_t capacity) noexcept;
+
+    /// How many reservations the pool holds between stores.
+    [[nodiscard]] std::size_t idle() const noexcept;
+
+    /// Its bounds.
+    [[nodiscard]] DispatchRowPoolLimits const& limits() const noexcept { return _limits; }
+
+  private:
+    friend class DispatchRowTable;
+
+    /// Takes @p table back from its ended store: scrubbed and kept while the pool has room, else released.
+    /// @param table A table this pool handed out, holding its reservation and no pool.
+    void giveBack(DispatchRowTable table) noexcept;
+
+    std::shared_ptr<platform::IVirtualMemory> _virtualMemory; ///< Where fresh tables are reserved.
+    DispatchRowPoolLimits _limits;                            ///< Its bounds.
+    mutable std::mutex _mutex;                                ///< Guards _idle.
+    std::vector<DispatchRowTable> _idle; ///< Scrubbed tables, holding no pool; reserved whole.
 };
 
 } // namespace isoline::runtime

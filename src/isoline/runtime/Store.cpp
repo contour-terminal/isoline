@@ -675,18 +675,30 @@ FuncAddr Store::addFunction(FunctionInstance function)
     return address;
 }
 
-void Store::bindDispatch(FuncAddr address, uint32_t moduleInstance, DispatchTargets const& targets) noexcept
+void Store::bindDispatch(FuncAddr first,
+                         uint32_t moduleInstance,
+                         std::span<DispatchEntry const> entries,
+                         void const* context) noexcept
 {
     requireUnobserved();
     ISOLINE_PRECONDITION(_dispatchRows.has_value());
-    ISOLINE_PRECONDITION(address < _functions.size());
+    if (entries.empty())
+        return;
+    ISOLINE_PRECONDITION(entries.size() <= _functions.size() && first <= _functions.size() - entries.size());
+    // The instance's own functions are one run of addresses by code index: its ends bound it.
     auto const& functions = _functions;
-    ISOLINE_PRECONDITION(!functions[address].isHost());
-    ISOLINE_PRECONDITION(functions[address].moduleInstance == moduleInstance);
-    auto& row = _dispatchRows->rows()[address];
-    row.code = targets.code;
-    row.tailCode = targets.tailCode;
-    row.context = targets.context;
+    auto const last = static_cast<FuncAddr>(first + entries.size() - 1);
+    ISOLINE_PRECONDITION(!functions[first].isHost() && !functions[last].isHost());
+    ISOLINE_PRECONDITION(functions[first].moduleInstance == moduleInstance
+                         && functions[last].moduleInstance == moduleInstance);
+    ISOLINE_PRECONDITION(functions[first].codeIndex == 0 && functions[last].codeIndex == entries.size() - 1);
+    auto const rows = std::span { _dispatchRows->rows() + first, entries.size() };
+    for (auto const& [row, entry]: std::views::zip(rows, entries))
+    {
+        row.code = entry.code;
+        row.tailCode = entry.tailCode;
+        row.context = context;
+    }
 }
 
 std::expected<TableAddr, AllocationError> Store::addTable(binary::TableType type, Ref init)

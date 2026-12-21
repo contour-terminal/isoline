@@ -10,7 +10,6 @@
 #include <expected>
 #include <memory>
 #include <optional>
-#include <ranges>
 #include <span>
 #include <utility>
 
@@ -239,18 +238,16 @@ void CompiledExecutor::prepareInstance(runtime::Store& store, uint32_t moduleIns
                                     .moduleInstance = moduleInstance,
                                     .tags = instance.tags.data(),
                                     .table0 = prepared->tables.empty() ? nullptr : prepared->tables.front() };
-    // The instance's own functions, past its imports, run its code.
-    // A tail call through a row enters at the function's Dispatched tail entry where the code has them.
-    auto const& offsets = code->compiled().functionOffsets;
-    auto const& tailOffsets = code->compiled().tailCodeOffsets;
-    auto const imported = instance.functions.size() - offsets.size();
-    for (auto const codeIndex: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(offsets.size())))
-        store.bindDispatch(instance.functions[imported + codeIndex],
+    // The instance's own functions, past its imports, run its code: their rows bound in one pass to the
+    // entries the module's code computed once. A tail call through a row enters at the function's Dispatched
+    // tail entry where the code has them.
+    auto const entries = code->dispatchEntries();
+    ISOLINE_INVARIANT(entries.size() <= instance.functions.size());
+    if (!entries.empty())
+        store.bindDispatch(instance.functions[instance.functions.size() - entries.size()],
                            moduleInstance,
-                           runtime::DispatchTargets {
-                               .code = code->function(codeIndex),
-                               .tailCode = tailOffsets.empty() ? nullptr : code->at(tailOffsets[codeIndex]),
-                               .context = &prepared->context });
+                           entries,
+                           &prepared->context);
     // A host function that instantiates mid-call reaches the new code through a shared table without
     // re-entering the trampoline (and its isb): this thread synchronizes here instead.
     code->synchronizeThisThread();

@@ -221,7 +221,8 @@ Engine::Engine(EngineConfig config) noexcept:
             ? _config.alternateStack
             : std::shared_ptr<platform::IAlternateStack> { platform::makeSystemAlternateStack() }
     },
-    _sharedMemoryAllocator { std::make_shared<runtime::ReservedSharedMemoryAllocator>(_virtualMemory) }
+    _sharedMemoryAllocator { std::make_shared<runtime::ReservedSharedMemoryAllocator>(_virtualMemory) },
+    _dispatchRowPool { std::make_shared<runtime::DispatchRowPool>(_virtualMemory, _config.dispatchRowPool) }
 {
     ISOLINE_PRECONDITION(_config.features.checkPrerequisites().has_value());
     ISOLINE_PRECONDITION(engines::rowOf(_config.engine) != nullptr);

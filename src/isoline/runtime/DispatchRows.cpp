@@ -4,8 +4,12 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <expected>
 #include <memory>
+#include <mutex>
+#include <optional>
+#include <ranges>
 #include <tuple>
 #include <utility>
 
@@ -58,7 +62,8 @@ DispatchRowTable::DispatchRowTable(DispatchRowTable&& other) noexcept:
     _rows { std::exchange(other._rows, nullptr) },
     _capacity { std::exchange(other._capacity, 0) },
     _committed { std::exchange(other._committed, 0) },
-    _health { std::exchange(other._health, ReservationHealth::Sound) }
+    _health { std::exchange(other._health, ReservationHealth::Sound) },
+    _pool { std::move(other._pool) }
 {
 }
 
@@ -66,21 +71,57 @@ DispatchRowTable& DispatchRowTable::operator=(DispatchRowTable&& other) noexcept
 {
     if (this == &other)
         return *this;
-    if (_region.base != nullptr)
-        std::ignore = _virtualMemory->release(_region);
+    retire();
     _virtualMemory = std::move(other._virtualMemory);
     _region = std::exchange(other._region, platform::Region {});
     _rows = std::exchange(other._rows, nullptr);
     _capacity = std::exchange(other._capacity, 0);
     _committed = std::exchange(other._committed, 0);
     _health = std::exchange(other._health, ReservationHealth::Sound);
+    _pool = std::move(other._pool);
     return *this;
 }
 
 DispatchRowTable::~DispatchRowTable()
 {
-    if (_region.base != nullptr)
-        std::ignore = _virtualMemory->release(_region);
+    retire();
+}
+
+void DispatchRowTable::retire() noexcept
+{
+    if (_region.base == nullptr)
+        return;
+    if (auto const pool = std::move(_pool); pool != nullptr)
+    {
+        // The move leaves this table holding no reservation, and the one moved holding no pool.
+        pool->giveBack(DispatchRowTable { std::move(*this) });
+        return;
+    }
+    std::ignore = _virtualMemory->release(std::exchange(_region, platform::Region {}));
+    _rows = nullptr;
+    _committed = 0;
+}
+
+bool DispatchRowTable::scrub(uint64_t maxZeroedBytes) noexcept
+{
+    if (_health == ReservationHealth::Poisoned)
+        return false;
+    auto const committedBytes =
+        std::min(roundedUp(uint64_t { _committed } * RowBytes, _virtualMemory->pageSize()), _region.bytes);
+    if (committedBytes == 0)
+        return true;
+    if (committedBytes <= maxZeroedBytes)
+    {
+        // Every committed row reads zero again, as the system's fresh pages do; the pages stay committed.
+        std::memset(_region.base, 0, static_cast<std::size_t>(committedBytes));
+        return true;
+    }
+    // Decommitted, their contents discarded and the pages inaccessible again: as nothing committed.
+    if (!_virtualMemory->protect(platform::Region { .base = _region.base, .bytes = committedBytes },
+                                 platform::Protection::None))
+        return false;
+    _committed = 0;
+    return true;
 }
 
 std::expected<void, Refusal> DispatchRowTable::commit(uint32_t count) noexcept
@@ -105,6 +146,60 @@ std::expected<void, Refusal> DispatchRowTable::commit(uint32_t count) noexcept
     }
     _committed = static_cast<uint32_t>(std::min(uint64_t { _capacity }, target / RowBytes));
     return {};
+}
+
+DispatchRowPool::DispatchRowPool(std::shared_ptr<platform::IVirtualMemory> virtualMemory,
+                                 DispatchRowPoolLimits limits):
+    _virtualMemory { std::move(virtualMemory) }, _limits { limits }
+{
+    ISOLINE_PRECONDITION(_virtualMemory != nullptr);
+    // Room for every table it keeps, so that taking one back never allocates.
+    _idle.reserve(_limits.maxIdleTables);
+}
+
+std::expected<DispatchRowTable, Refusal> DispatchRowPool::take(uint32_t capacity) noexcept
+{
+    if (_limits.maxIdleTables == 0)
+        return DispatchRowTable::reserve(_virtualMemory, capacity);
+    auto self = weak_from_this().lock();
+    ISOLINE_PRECONDITION(self != nullptr);
+    auto table = [&]() -> std::optional<DispatchRowTable> {
+        auto const lock = std::scoped_lock { _mutex };
+        auto const kept = std::ranges::find(_idle, capacity, &DispatchRowTable::capacity);
+        if (kept == _idle.end())
+            return std::nullopt;
+        auto taken = std::move(*kept);
+        if (kept != _idle.end() - 1)
+            *kept = std::move(_idle.back());
+        _idle.pop_back();
+        return taken;
+    }();
+    if (!table)
+    {
+        auto fresh = DispatchRowTable::reserve(_virtualMemory, capacity);
+        if (!fresh)
+            return std::unexpected { fresh.error() };
+        table = std::move(*fresh);
+    }
+    table->_pool = std::move(self);
+    return std::move(*table);
+}
+
+std::size_t DispatchRowPool::idle() const noexcept
+{
+    auto const lock = std::scoped_lock { _mutex };
+    return _idle.size();
+}
+
+void DispatchRowPool::giveBack(DispatchRowTable table) noexcept
+{
+    // Scrubbed outside the lock: another thread's store ending, or starting, waits for no memset.
+    if (!table.scrub(_limits.maxZeroedBytes))
+        return; // released with it
+    auto const lock = std::scoped_lock { _mutex };
+    if (_idle.size() < _limits.maxIdleTables)
+        _idle.push_back(std::move(table)); // within the capacity reserved: no allocation
+    // Else released with it: a parameter, which ends after the lock does.
 }
 
 } // namespace isoline::runtime
