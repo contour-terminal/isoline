@@ -752,8 +752,11 @@ if(Python3_Interpreter_FOUND)
                      --bin-dir "${PROJECT_BINARY_DIR}")
     add_test(NAME check-generated-blocks-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-generated-blocks_test.py")
+    # The built site's checker (scripts/check-site.py): links, fragments, reachability, the published version.
+    add_test(NAME check-site-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-site_test.py")
     set_tests_properties(check-site-pages-selftest generated-blocks-current check-generated-blocks-selftest
-                         PROPERTIES LABELS "docs;lint")
+                         check-site-selftest PROPERTIES LABELS "docs;lint")
     # The website's toolchain is pinned by version and hash, every transitive package included, and its MkDocs hook
     # stamps the site with this version and is published only on purpose (website/hooks/isoline.py).
     add_test(NAME docs-requirements-hashed
@@ -793,8 +796,13 @@ if(Python3_Interpreter_FOUND)
                          "${ISOLINE_DOCS_PYTHON}" -m mkdocs build --strict --quiet
                          --config-file "${PROJECT_SOURCE_DIR}/mkdocs.yml" --site-dir "${PROJECT_BINARY_DIR}/docs-site"
                  WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
-        set_tests_properties(docs-snippets-options docs-site-strict PROPERTIES LABELS "docs;lint")
+        # The site docs-site-strict built, as it was built: every link and fragment, and every page reached.
+        add_test(NAME docs-site-check
+                 COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-site.py"
+                         --allow "${PROJECT_SOURCE_DIR}/scripts/site-unreachable.txt" "${PROJECT_BINARY_DIR}/docs-site")
+        set_tests_properties(docs-snippets-options docs-site-strict docs-site-check PROPERTIES LABELS "docs;lint")
         set_tests_properties(docs-site-strict PROPERTIES FIXTURES_SETUP docs-site)
+        set_tests_properties(docs-site-check PROPERTIES FIXTURES_REQUIRED docs-site)
     endif()
     # The x86-simd-tiers-sde job's runner (P5b D27): each SDE chip's rule, and when a spec directory joins it.
     add_test(NAME simd-tiers-sde-selftest

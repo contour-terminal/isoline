@@ -218,6 +218,12 @@ transcripts in `examples/website/`, so what a reader copies is what was tested:
 - given a Python with the pinned toolchain as `ISOLINE_DOCS_PYTHON`, `docs-snippets-options` proves the two snippet
   options the pages rely on, and `docs-site-strict` builds the site strict. `ctest -L docs` runs every docs check.
 
+- `scripts/check-site.py` then reads the built site: every link and fragment must resolve, links under the site's own
+  URL included, and every page must be reached from `index.html`, but for the rows of `scripts/site-unreachable.txt`,
+  each with its reason (a row that matches nothing is a finding). `docs-site-check` runs it on the site
+  `docs-site-strict` built; the workflow's weekly `links` job also asks every external link (`--external`), and
+  `--live <url> --expect-version <v>` checks that the published site serves a version.
+
 `scripts/site-gate.sh` is the local gate. It does all of that, runs the build commands *Get started* gives, builds the
 `CMakeLists.txt` the embedding guide gives as a project of its own, and builds the site, where a missing region, file
 or page is an error. The *Website* workflow (`.github/workflows/pages.yml`) runs the same script on a pull request that

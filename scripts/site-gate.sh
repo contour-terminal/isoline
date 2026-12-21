@@ -19,6 +19,7 @@
 # 5. "Add Isoline to your project": its CMakeLists.txt and the first program, as a project of their own that fetches
 #    this checkout.
 # 6. The site, by MkDocs at the versions scripts/site-requirements.txt pins; a missing region, file or link fails.
+#    Then the built site's links, fragments and pages (scripts/check-site.py).
 #
 # Exit 0: all of it holds. Needs CMake, Ninja, a C++23 compiler (CC and CXX name another than the default) and Python 3
 # with venv; the network for the first run. To read the site: python3 -m http.server -d <directory>/site
@@ -92,5 +93,6 @@ fi
 
 step "the site"
 (cd "$source" && NO_MKDOCS_2_WARNING=1 "$venv/bin/mkdocs" build --strict --quiet --site-dir "$buildDirectory/site")
+python3 -I "$source/scripts/check-site.py" --allow "$source/scripts/site-unreachable.txt" "$buildDirectory/site"
 
 step "passed; the site is in $buildDirectory/site"

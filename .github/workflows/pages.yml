@@ -18,6 +18,8 @@ on:
       - "scripts/generated-blocks.txt"
       - "scripts/check-requirements-hashed.py"
       - "scripts/check-site-pages.py"
+      - "scripts/check-site.py"
+      - "scripts/site-unreachable.txt"
       - "scripts/check-site-pages_test.py"
       - "scripts/mkdocs-snippets_test.py"
       - "scripts/site-gate.sh"
@@ -33,6 +35,9 @@ on:
     branches: [master]
     paths: *paths
   workflow_dispatch:
+  # Weekly, the links job alone: whether the links that leave the site still answer. It never publishes.
+  schedule:
+    - cron: "17 5 * * 1"
 
 permissions:
   contents: read
@@ -45,7 +50,7 @@ concurrency:
 jobs:
   site:
     name: Website
-    if: github.event.pull_request.draft != true
+    if: github.event_name != 'schedule' && github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -86,3 +91,19 @@ jobs:
       - name: Deploy
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  links:
+    name: The links that leave the site
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the site
+        run: scripts/site-gate.sh --pages-only --build-dir "$RUNNER_TEMP/site-gate"
+      - name: Check its external links
+        run: >-
+          python3 -I scripts/check-site.py --external --allow scripts/site-unreachable.txt
+          "$RUNNER_TEMP/site-gate/site"
