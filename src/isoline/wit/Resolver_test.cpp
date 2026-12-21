@@ -365,3 +365,25 @@ TEST_CASE("Resolver.malformedQualifiedNamesFindNothing")
         CHECK_FALSE(graph.findInterface(name).has_value());
     }
 }
+
+TEST_CASE("Resolver.requirementsSeeAliasesDeclaredLater")
+{
+    // WIT's types may be written in any order: a map key, or the resource of a handle, may name an alias
+    // declared after its user, which is checked once every type of the scope is known.
+    std::ignore = resolveOk(
+        { packageOf("a.wit", "package x:y; interface i { type m = map<k, u32>; type k = string; }") });
+    std::ignore = resolveOk(
+        { packageOf("a.wit", "package x:y; interface i { type h = own<r2>; type r2 = r; resource r; }") });
+    std::ignore = resolveOk({ packageOf(
+        "a.wit",
+        "package x:y; world w { type h = borrow<r2>; type r2 = r; resource r; import f: func(x: h); }") });
+    // The requirements still hold, whichever order the types come in.
+    auto const key = resolveError(
+        { packageOf("a.wit", "package x:y; interface i { type m = map<k, u32>; type k = f32; }") });
+    CHECK(key.code == WitErrorCode::InvalidType);
+    CHECK(key.subject == "a map key of that type");
+    auto const handle =
+        resolveError({ packageOf("a.wit", "package x:y; interface i { type h = own<r2>; type r2 = u32; }") });
+    CHECK(handle.code == WitErrorCode::TypeMismatch);
+    CHECK(handle.subject == "r2 is not a resource");
+}

@@ -149,6 +149,13 @@ namespace
                                                            TypeKind::Char,
                                                            TypeKind::String });
 
+    /// What a type expression requires of the type it names.
+    enum class TypeRequirement : uint8_t
+    {
+        Resource, ///< `own<T>` and `borrow<T>`: T is a resource.
+        MapKey,   ///< `map<K, V>`: K is of MapKeyKinds.
+    };
+
     /// The most flags a `flags` type may have at the component model's pin.
     constexpr auto MaxFlags = std::size_t { 32 };
 
@@ -243,7 +250,7 @@ class Resolver
     [[nodiscard]] WitError error(WitErrorCode code,
                                  std::size_t document,
                                  text::SourcePosition position,
-                                 std::string subject)
+                                 std::string subject) const
     {
         return WitError { .code = code,
                           .file = _documents.at(document).file,
@@ -580,6 +587,56 @@ class Resolver
 
     // ---- types ---------------------------------------------------------------------------------------
 
+    /// A requirement of a type expression on the type it names, kept until that type is known.
+    struct TypeCheck
+    {
+        TypeRequirement requirement = TypeRequirement::Resource; ///< What is required.
+        TypeId subject {};                                       ///< The type it is required of.
+        std::size_t document = 0;                                ///< The expression's file.
+        text::SourcePosition position {};                        ///< The expression's position.
+        std::string name;                                        ///< The name the expression wrote.
+    };
+
+    /// Checks @p check now.
+    /// @return Nothing; or the requirement's refusal.
+    [[nodiscard]] WitResult<void> check(TypeCheck const& check) const
+    {
+        auto const kind = _resolve._types.at(underlying(check.subject)).kind;
+        switch (check.requirement)
+        {
+            case TypeRequirement::Resource:
+                if (kind != TypeKind::Resource)
+                    return std::unexpected { error(WitErrorCode::TypeMismatch,
+                                                   check.document,
+                                                   check.position,
+                                                   check.name + " is not a resource") };
+                break;
+            case TypeRequirement::MapKey:
+                if (!std::ranges::contains(MapKeyKinds, kind))
+                    return std::unexpected { error(WitErrorCode::InvalidType,
+                                                   check.document,
+                                                   check.position,
+                                                   "a map key of that type") };
+                break;
+        }
+        return {};
+    }
+
+    /// Checks @p check now, or, when its subject is an alias declared later in the scope being filled (not
+    /// filled yet), once every type of the scope is (fillTypeSlots()): WIT's types may be written in any
+    /// order.
+    /// @return Nothing; or the requirement's refusal.
+    [[nodiscard]] WitResult<void> checkOrDefer(TypeCheck check)
+    {
+        auto const& subject = _resolve._types.at(underlying(check.subject));
+        if (subject.kind == TypeKind::Alias && subject.children.empty())
+        {
+            _deferredChecks.push_back(std::move(check));
+            return {};
+        }
+        return this->check(check);
+    }
+
     /// Follows aliases to the type they name.
     [[nodiscard]] TypeId underlying(TypeId id) const
     {
@@ -657,11 +714,13 @@ class Resolver
                 auto resource = named();
                 if (!resource)
                     return resource;
-                if (_resolve._types.at(underlying(*resource)).kind != TypeKind::Resource)
-                    return std::unexpected { error(WitErrorCode::TypeMismatch,
-                                                   document,
-                                                   expression.position,
-                                                   expression.name + " is not a resource") };
+                if (auto checked = checkOrDefer(TypeCheck { .requirement = TypeRequirement::Resource,
+                                                            .subject = *resource,
+                                                            .document = document,
+                                                            .position = expression.position,
+                                                            .name = expression.name });
+                    !checked)
+                    return std::unexpected { std::move(checked.error()) };
                 type.children = { *resource };
                 break;
             }
@@ -688,10 +747,13 @@ class Resolver
                 type.payloads = { children.empty() ? std::nullopt : std::optional { children.front() } };
                 break;
             case ast::TypeExpressionKind::Map:
-                if (!std::ranges::contains(MapKeyKinds,
-                                           _resolve._types.at(underlying(children.front())).kind))
-                    return std::unexpected { error(
-                        WitErrorCode::InvalidType, document, expression.position, "a map key of that type") };
+                if (auto checked = checkOrDefer(TypeCheck { .requirement = TypeRequirement::MapKey,
+                                                            .subject = children.front(),
+                                                            .document = document,
+                                                            .position = expression.position,
+                                                            .name = {} });
+                    !checked)
+                    return std::unexpected { std::move(checked.error()) };
                 type.children = std::move(children);
                 break;
             case ast::TypeExpressionKind::Option:
@@ -887,7 +949,14 @@ class Resolver
             if (!filled)
                 return filled;
         }
-        return refuseContainmentCycles(slots, document);
+        if (auto refused = refuseContainmentCycles(slots, document); !refused)
+            return refused;
+        // Every type of the scope is filled now: the requirements on those declared after their user hold or
+        // not.
+        for (auto const& deferred: std::exchange(_deferredChecks, {}))
+            if (auto checked = check(deferred); !checked)
+                return checked;
+        return {};
     }
 
     /// Refuses type definitions that contain themselves by value, directly or through each other
@@ -1480,6 +1549,8 @@ class Resolver
     std::vector<Scope> _scopes;     ///< Each interface's type names, by InterfaceId.
     Resolve _resolve;               ///< The result.
     std::vector<std::size_t> _functionDocuments; ///< The file of each function, by FunctionId.
+    /// The requirements on types not filled yet, of the scope fillTypeSlots() fills: checked at its end.
+    std::vector<TypeCheck> _deferredChecks;
 };
 
 WitResult<Resolve> resolve(std::span<PackageSource const> packages,
