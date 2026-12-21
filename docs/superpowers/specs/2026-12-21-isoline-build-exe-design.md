@@ -7,7 +7,9 @@ injects the payload, with no external tool at build time; phase 1 targets **Linu
 arm64**; Windows is phase 2; approach A (`--link`) later; C and D are out. Answers of 2026-12-21: each
 release archive carries its own host's stub and the other targets' stubs come in a separate per-release
 stubs archive (D13); a separate release-pipeline ticket comes first and #19 depends on it (D13, Phasing);
-every stub embeds the licence notices, shown by `--isoline:licenses` (D16).
+every stub embeds the licence notices, shown by `--isoline:licenses` (D16). Requirement of 2026-12-21:
+`build-exe` works for anyone who **builds Isoline from master**, not only from a release; a source build
+makes the host's stub and `build-exe` finds it in the build tree (D13, "Source builds").
 
 **Read with:** [cache.md](../../cache.md) (the object, its checks, the build identity),
 [cli.md](../../cli.md), [wasi.md](../../wasi.md) and, for the network rows and `serve`, the same pages on
@@ -34,7 +36,9 @@ Three gaps remain: the trust model, components, and compiling for another target
 - G1. `build-exe` takes a core module or a `wasi:cli/command` component (binary or text) and writes an executable
   for `--target` ∈ {`linux-x86_64`, `linux-arm64`, `macos-x86_64`, `macos-arm64`}, from any of those four hosts.
 - G2. The executable runs on a clean machine of its target: no Isoline, no compiler, no libraries beyond
-  the OS's own (`libSystem` on macOS; nothing at all on Linux).
+  the OS's own (`libSystem` on macOS; nothing at all on Linux). This holds for **release stubs**. A Linux
+  **development stub**, made by an ordinary source build, links the build host's glibc and C++ library
+  dynamically, so its output runs on the same machine or distribution only (D13).
 - G3. Its behaviour (output, exit status, refusals) equals `isoline run`'s with the same options.
 - G4. The author's launch policy is baked in. The end user cannot widen it unless the author allowed that.
 - G5. The output is reproducible: the same inputs, options and Isoline release give byte-identical output
@@ -138,6 +142,8 @@ The payload, called the **bundle**, is one byte range in the executable, in this
    - the **source identity** (D3);
    - the stub's build identity;
    - the bundle format version;
+   - the stub's **kind**, `enum class StubKind : uint8_t { Development = 0, Release = 1 }` (D13): zero is
+     the one that promises less, so a zeroed field never claims portability;
    - the bundle length and the bundle digest, both zero in an empty stub.
 2. **Bundle header.** It holds:
    - the input's kind (core module or component);
@@ -227,6 +233,34 @@ made valid for this runtime? And can this machine run it?
 
   It then constructs the engine from that identity, as `run` of an `.isoline` does today. P8 D1 holds: the objects' engine identity must equal
   the stub engine's `identity()`.
+- **In a source build** (checked against `cmake/IsolineBuildIdentity.cmake` and
+  `cmake/IsolineCpuFeatureCap.cmake`, 2026-12-21):
+  - *One tree, one configuration: equal.* The tool and `isoline_stub` read the same files, and the source
+    identity is computed once, at build time, into one generated file that both link. Their build
+    identities are equal too, since both link the same `isoline_core`; that does not matter, because
+    `build-exe` writes the stub's build identity from the descriptor either way.
+  - *A dirty tree: equal only within one build.* The identity hashes content, so every edit changes it. If
+    the tool were rebuilt without the stub, the next `build-exe` would refuse a stale stub with exit 125.
+    To prevent that, `isoline` depends on `isoline_stub` (`add_dependencies`) **(our call)**, so building
+    the tool rebuilds the stub.
+  - *`ISOLINE_TESTING`, and any other `ISOLINE_*` option: no change, as intended.* The source identity
+    hashes every file under `src/isoline/` minus the exclusion rows, whether this configuration compiles
+    it or not. `CpuFeatureCapNone.cpp` and `CpuFeatureCapPosix.cpp` are hashed in both settings of
+    `ISOLINE_TEST_CPU_FEATURE_CAP`, and the test files are excluded rows. Options change the build
+    identity, not the source identity. That is the claim this section already makes for releases: code
+    generation is a function of the source. A source build only exposes the claim more, because a tool
+    from `clang-asan` and a stub from another tree of the same commit are accepted together. Within one
+    tree the stub always takes the tree's own configuration, sanitizers included, so the claim is only
+    tested when `--stub` or `--stubs` pairs two trees. The option audit above and T2 stay its guard.
+  - *One option does change the stub's behaviour: the test CPU-feature cap.* `ISOLINE_TEST_CPU_FEATURE_CAP`
+    is on wherever `ISOLINE_TESTING` is, which is the default for a top-level source build. It compiles a
+    read of the environment variable `ISOLINE_CPU_FEATURE_CAP` into `isoline_core`. A stub linking that
+    library would read an environment variable, against the anti-goal "no ambient authority in the stub".
+    **(Our call:)** the cap's sources move out of `isoline_core` into a small object library that each
+    executable chooses. `isoline` and the tests take the configured row, and `isoline_stub` always takes
+    `CpuFeatureCapNone.cpp`; both files stay in the build identity through
+    `isoline_build_identity_alternatives()`. T4 then tests the stub's `MissingCpuFeatures` refusal through
+    an injected CPU-feature probe in `isoline_cli_test`, not through the environment.
 
 ### D4. Compiling for another target
 
@@ -457,7 +491,7 @@ The rule fails closed. It refuses a grant of the whole home directory, as `run` 
 | `--allow-overrides CLASS[=narrow\|widen]` | D11 |
 | `--identifier NAME` | the macOS signature's identifier (default: the output's base name) |
 | `--print-entitlements` | write the hardened-runtime entitlements plist to standard output and exit |
-| `--list-targets` | the targets whose stubs are found (D13's order, without fetching), with their versions, and exit |
+| `--list-targets` | the targets whose stubs are found (D13's order, without fetching), with their versions and kinds (`release`, `development`), and exit |
 | `--print-licenses` | the licence notices of `--target`'s stub (D16), and exit |
 
 `build-exe` decides everything a runtime could refuse at build time:
@@ -471,6 +505,8 @@ It refuses with `run`'s exit codes and words. New `cli::Refusals` rows:
 - the stub is not an Isoline stub;
 - the stub belongs to another Isoline;
 - the bundle is too large.
+
+One new warning, not a refusal: embedding a development stub (D13, "Source builds").
 
 **`isoline inspect <executable>`** (new, phase 1) prints the descriptor, the source identity and whether the
 stub matches this tool, the engine identity, the policy, and the digest's verdict. It runs no guest code.
@@ -500,18 +536,49 @@ behind interfaces rather than forking them, so `run` and the stub cannot drift. 
 
 ### D13. Stubs: build, naming, versioning, discovery, release
 
-- **Build.** The stub is one CMake executable target, `isoline_stub`, built per target from the same tree as
-  the tool. Its options are fixed in one preset per target (`stub-linux-x86_64`, …), Release, with
-  `-ffunction-sections`/`--gc-sections` (`-dead_strip` on macOS), and stripped.
-  - **Linux:** clang with a musl sysroot, `-static-pie`, libc++ and core-cpp static, no dynamic section
-    beyond what static-pie needs. Whether Isoline and core-cpp build against musl is **(unknown: no lane
-    does it today; the first task of the plan builds it)**. A glibc-static fallback is rejected, because
-    glibc's static `getaddrinfo` loads NSS modules at run time.
-  - **macOS:** Apple clang, `libSystem` dynamic (Apple's rule) and everything else static, with the same
-    deployment target as the tool.
-  - Cross-built on the Linux CI hosts where they can be (linux-arm64 through the existing aarch64
-    toolchain, then run under qemu-user); macOS stubs on the macOS runners (`macos-15` for arm64,
-    `macos-15-intel` for x86-64).
+- **Build.** The stub is one CMake executable target, `isoline_stub`, with output name
+  `isoline-stub-<target>`, built from the same tree and configuration as the tool. There are two kinds,
+  recorded in the descriptor (D1):
+  - **Release stubs** are built by one preset per target (`stub-linux-x86_64`, …): Release,
+    `ISOLINE_TESTING` off, `-ffunction-sections`/`--gc-sections` (`-dead_strip` on macOS), and stripped.
+    - **Linux:** clang with a musl sysroot, `-static-pie`, libc++ and core-cpp static, no dynamic section
+      beyond what static-pie needs. Whether Isoline and core-cpp build against musl is **(unknown: no lane
+      does it today; the first task of the plan builds it)**. A glibc-static fallback is rejected, because
+      glibc's static `getaddrinfo` loads NSS modules at run time.
+    - **macOS:** Apple clang, `libSystem` dynamic (Apple's rule) and everything else static, with the same
+      deployment target as the tool.
+    - Cross-built on the Linux CI hosts where they can be (linux-arm64 through the existing aarch64
+      toolchain, then run under qemu-user); macOS stubs on the macOS runners (`macos-15` for arm64,
+      `macos-15-intel` for x86-64).
+  - **Development stubs** are what an ordinary source build makes (see "Source builds" below).
+- **Source builds (owner's requirement, 2026-12-21).** Anyone who builds Isoline from master gets the
+  latest `build-exe` for the host target, with no musl sysroot and no release.
+  - **Built by default (our call).** `isoline_stub` is part of the default build wherever the host has a
+    stub target (Linux and macOS), behind `ISOLINE_STUB` (default `ON` on those hosts, `OFF` elsewhere). It
+    is not tied to `ISOLINE_TESTING`: a packager's `-DISOLINE_TESTING=OFF` build must still give a working
+    `build-exe`. The cost is one more link of libraries the tool already built.
+  - **Linux: a development stub (our call).** It is built with the host's normal toolchain, linked
+    dynamically against glibc and against libstdc++ or libc++, whichever the build uses. Its output runs on
+    the same machine or distribution. Its kind is `Development`.
+  - **Static musl stays opt-in: `ISOLINE_STUB_STATIC_MUSL`** (BOOL, default `OFF`). With it on, the stub is
+    linked `-static-pie` and its kind is `Release`. The configure refuses it unless the toolchain targets
+    musl (a probe that `__GLIBC__` is undefined and the sysroot's libc is musl), because the whole tree must
+    be built against musl, not just the stub. The release presets set it. Anyone with a musl sysroot can
+    configure with it.
+  - **macOS: unaffected.** The stub links only `libSystem` dynamically, as a release's does, so a source
+    build's stub is a `Release` stub.
+  - **What makes a stub a development stub is a row table (our call),** read at configure time: Linux
+    without `ISOLINE_STUB_STATIC_MUSL`, and any target built with `ISOLINE_SANITIZE` or `ISOLINE_COVERAGE`.
+    Sanitizer and coverage runtimes are extra libraries the output would depend on. Any other build is a
+    `Release` stub.
+  - **The warning.** When `build-exe` embeds a `Development` stub, it prints exactly one line to standard
+    error and still succeeds: "isoline: warning: `<stub>` is a development stub, linked against this
+    system's libraries: `<output>` may not run on other distributions". `--list-targets` and
+    `isoline inspect` show the kind too.
+  - **Other targets from a source build.** `--fetch-stubs` is refused, since a source build pins no digest
+    (below), and a release's stubs carry another source identity. A source build reaches another target
+    by building that target's stub from the same commit, for example through `clang-aarch64-cross`, and
+    passing it with `--stub` or `--stubs`.
 - **Naming.** Stubs are named `isoline-stub-<target>`.
 - **Distribution (owner, 2026-12-21).** There are two kinds:
   - **The host's stub** is inside each release archive, so `build-exe` for the host target works offline
@@ -522,13 +589,29 @@ behind interfaces rather than forking them, so `run` and the stub cannot drift. 
 - **Discovery.** `build-exe` looks for the stub of `--target` in this order, and the first hit wins:
   1. `--stub FILE`;
   2. `--stubs DIR` (an unpacked stubs archive);
-  3. `../lib/isoline/stubs/`, relative to the running `isoline` executable: the host's stub, plus any
-     stubs the user unpacked there;
+  3. `../lib/isoline/stubs/`, relative to the directory of the running `isoline` executable, as the kernel
+     reports it (`/proc/self/exe`, or `_NSGetExecutablePath` with `realpath`): the host's stub, plus any
+     stubs the user unpacked there. This one rule serves an installed tool and a build tree alike (below);
   4. with `--fetch-stubs` only, the stubs cache `<cache dir>/stubs/<version>/` (the tool's cache directory,
      cli.md). On a miss, the tool downloads the release's stubs archive into it.
 
   There is no search path and no environment variable **(our call)**. Every stub found by any route still
   passes D3's source-identity check, so a stub of another release is refused whichever way it came.
+- **Discovery in a build tree (our call: CMake places the stub, nothing is baked in).** The tool runs
+  straight from `out/<preset>/src/isoline/cli/isoline`, where no `lib/` exists before `cmake --install`.
+  The stub's `RUNTIME_OUTPUT_DIRECTORY` is therefore derived from the tool's own output directory,
+  `$<TARGET_FILE_DIR:isoline>/../lib/isoline/stubs`, which gives
+  `out/<preset>/src/isoline/lib/isoline/stubs/isoline-stub-<host>`. Rule 3 then finds it unchanged, with a
+  per-configuration directory for multi-config generators. `cmake --install` puts the same file at
+  `<prefix>/lib/isoline/stubs/`. A configure-time path baked into the tool is rejected, because:
+  - the installed tool would carry a second, absolute location into the build tree, where a later build
+    of another commit may leave a stub, and would publish the builder's paths in a shipped binary;
+  - a moved or copied build tree would lose its stub;
+  - two discovery rules mean two code paths. With one, the build-tree round trip in CI (T11) tests the same
+    path an installed tool takes.
+
+  Nothing about the tool's own location moves, so README.md, cli.md and `scripts/benchmark.py` keep
+  their paths.
 - **The fetch.** It happens only with `--fetch-stubs`, never implicitly.
   - The archive's URL and SHA-256 are **pinned into the tool at release time** as generated constants. The
     release therefore builds the stubs archive before it links the tool.
@@ -588,7 +671,8 @@ behind interfaces rather than forking them, so `run` and the stub cannot drift. 
 | T7 | **Start cost.** Time from `exec` to the guest's first instruction, against `isoline run` on a cache hit. Reported, not gated. | benchmark |
 | T8 | **Fuzzing.** Fuzzers for the bundle parser (descriptor, header, policy) and for the ELF and Mach-O injectors on mutated stubs. The injectors must refuse or produce a file that the reader accepts. | `tests/fuzz/` (`isoline_bundle_fuzzer`, `isoline_inject_fuzzer`) |
 | T9 | **Key-directory guard.** D10's cases, including a key directory that does not exist yet. | unit |
-| T10 | **Stubs and notices.** D13's discovery order. A fetched archive with a wrong digest is refused before it is unpacked, against a local test server. A build without a pinned digest refuses `--fetch-stubs`. `--isoline:licenses` prints and exits 0 under every policy and with a damaged bundle, while any other first argument still reaches the guest. The notice build fails for a linked dependency without a row. | unit + integration |
+| T10 | **Stubs and notices.** D13's discovery order, including rule 3 resolved against a symlinked `isoline`. `build-exe` prints the development-stub warning once for a `Development` stub and never for a `Release` one. `isoline_stub` takes `CpuFeatureCapNone` in a build with `ISOLINE_TESTING` on (a link probe). A fetched archive with a wrong digest is refused before it is unpacked, against a local test server. A build without a pinned digest refuses `--fetch-stubs`. `--isoline:licenses` prints and exits 0 under every policy and with a damaged bundle, while any other first argument still reaches the guest. The notice build fails for a linked dependency without a row. | unit + integration |
+| T11 | **Build-tree round trip.** In an ordinary source build, with no install, no `--stub` and no musl: `out/<preset>/src/isoline/cli/isoline build-exe hello.wasm -o hello` finds the build-tree stub by rule 3, and `./hello` runs and matches `isoline run`. It runs in the regular CI lanes on Linux (a development stub: the warning line is asserted) and on macOS (a `Release` stub: no warning). | CTest (label `unit`), Linux and macOS lanes |
 
 The ELF and Mach-O writers sit behind an injected file interface, so the format surgery is unit-tested on
 in-memory stubs without a real toolchain. Small checked-in fixture stubs (a minimal static ELF and a minimal
@@ -598,6 +682,9 @@ signed Mach-O per architecture) serve as seeds.
 
 - **Every stub embeds the combined licence notices** of Isoline and every dependency linked into it:
   core-cpp and its own dependencies, libc++/libc++abi, musl on Linux, and OpenSSL where TLS is linked.
+  A development stub's rows are what it links statically. The libraries it links dynamically (glibc,
+  libstdc++ or a shared libc++) are the system's and are not copied into the output, so they need no row
+  **(our call)**.
 - **The notices are data.** A row table names, for each linkable dependency, its notice file in the source
   tree. The stub's build concatenates the rows of what it actually links into one text, and the build
   fails if a dependency is linked with no row. The text sits in the stub's read-only data, outside the
@@ -617,9 +704,10 @@ signed Mach-O per architecture) serve as seeds.
    be filed by the owner. Phase 1b's release gates need it. Everything else can proceed in CI first.
 1. **Phase 1a, prerequisites:** the source identity (D3); `Precompiler` and cross-target compiling with
    T2's core (D4); `precompileComponent` and `BundleCoreModuleLoader` (D5); the musl build of the runtime
-   (D13).
+   and `ISOLINE_STUB_STATIC_MUSL` (D13). The musl build gates release stubs only, not source builds.
 2. **Phase 1b, Linux and macOS executables:** the bundle and policy formats; the ELF and Mach-O injectors
-   and the signer; the stub; `build-exe`; `inspect`; overrides; T1 and T3–T9; the stub
+   and the signer; the stub, built by default as a development stub (D13), with the CPU-feature cap moved
+   out of `isoline_core` (D3); `build-exe`; `inspect`; overrides; T1, T3–T9 and T11; the stub
    discovery and `--fetch-stubs`; the licence notices (D16); the stubs plugged into `release.yml`. The network and `serve` rows land as soon as P14b is on master.
 3. **Phase 1c (optional):** code mapped from an `r-x` segment (D8), if a measurement or notarisation asks
    for it.
@@ -643,5 +731,7 @@ None remain. The owner answered all three on 2026-12-21, as stub distribution (D
   the stubs as built.
 - The name of the stub-side refusal rows, and the user documentation: a new `docs/build-exe.md` page, plus
   cli.md's verb.
+- The exact musl probe behind `ISOLINE_STUB_STATIC_MUSL`, and where the CPU-feature cap's object library
+  lives.
 - Whether the musl stub needs core-cpp changes. Any such change is made in core-cpp, released and
   re-vendored, never edited in `vendor/`.
