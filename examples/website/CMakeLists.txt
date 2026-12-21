@@ -7,7 +7,7 @@
 find_package(Threads REQUIRED)
 # Each program, built and run by the documentation examples' harness (examples/cmake/IsolineDocExamples.cmake): it
 # must print exactly <name>.expected.txt.
-foreach(name IN ITEMS taste first_call host_function dynamic_call errors limits fastest_engine)
+foreach(name IN ITEMS hello_add taste first_call host_function dynamic_call errors limits fastest_engine)
     set(libraries isoline::text)
     if(name STREQUAL "limits")
         list(APPEND libraries Threads::Threads)
@@ -27,16 +27,27 @@ if(TARGET isoline AND hostRunsCompiledCode AND NOT CMAKE_CROSSCOMPILING AND NOT 
         set(checkTranscript "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/check-transcript.py"
                             --isoline "$<TARGET_FILE:isoline>")
         file(GLOB transcripts CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cli/*.console")
+        file(GLOB guests CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cli/*.wat")
         foreach(transcript IN LISTS transcripts)
             cmake_path(GET transcript STEM name)
             add_test(NAME docs-transcript-${name} COMMAND ${checkTranscript} "${transcript}")
             set_tests_properties(docs-transcript-${name} PROPERTIES LABELS "unit;example;docs-examples")
             isoline_register_doc_file(PATH "${transcript}" TEST docs-transcript-${name})
+            # Each transcript runs beside a copy of every guest of cli/ (check-transcript.py).
+            foreach(guest IN LISTS guests)
+                isoline_register_doc_file(PATH "${guest}" TEST docs-transcript-${name})
+            endforeach()
         endforeach()
         # The check itself: a transcript that says 6 x 7 is 41 must be refused, with the line it got wrong.
         add_test(NAME docs-transcript-check-refuses
                  COMMAND ${checkTranscript} "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/wrong.console")
         set_tests_properties(docs-transcript-check-refuses PROPERTIES LABELS "unit;example;docs;lint"
                              PASS_REGULAR_EXPRESSION "-41\n\\+42")
+        # The pages and the README against what is tested (scripts/check-site-pages.py): here, where every file a
+        # page shows, the transcripts included, is a row of the manifest.
+        add_test(NAME docs-examples-lint
+                 COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-site-pages.py"
+                         --manifest "${PROJECT_BINARY_DIR}/docs-examples-manifest.txt" "${PROJECT_SOURCE_DIR}")
+        set_tests_properties(docs-examples-lint PROPERTIES LABELS "docs;lint")
     endif()
 endif()

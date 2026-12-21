@@ -742,10 +742,18 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME ci-plan-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/ci-plan_test.py")
     set_tests_properties(ci-plan-selftest PROPERTIES LABELS lint)
-    # The website's pages hold no code of their own, and show every example made for them (scripts/site-gate.sh).
-    add_test(NAME site-pages
+    # The website's pages hold no code of their own, and show every example made for them (scripts/site-gate.sh):
+    # the lint's rules; the real run, against the build tree's manifest, is docs-examples-lint (examples/website/).
+    add_test(NAME check-site-pages-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-site-pages_test.py")
-    set_tests_properties(site-pages PROPERTIES LABELS lint)
+    # The generated blocks of the documentation stay on their pages (scripts/generated-blocks.txt).
+    add_test(NAME generated-blocks-current
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-generated-blocks.py"
+                     --bin-dir "${PROJECT_BINARY_DIR}")
+    add_test(NAME check-generated-blocks-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-generated-blocks_test.py")
+    set_tests_properties(check-site-pages-selftest generated-blocks-current check-generated-blocks-selftest
+                         PROPERTIES LABELS "docs;lint")
     # The website's toolchain is pinned by version and hash, every transitive package included, and its MkDocs hook
     # stamps the site with this version and is published only on purpose (website/hooks/isoline.py).
     add_test(NAME docs-requirements-hashed

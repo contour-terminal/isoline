@@ -1,54 +1,361 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Holds the website's pages (website/*.md) to having no code of their own.
+"""Holds the website's pages (website/**/*.md) and the README's code to what is built, run or checked.
 
-Every fenced block includes its text from a file that is built or run (a `--8<--` line), and holds nothing else, so
-that what a reader copies cannot drift from what works. A block that can't be checked says why on the line above it:
-`<!-- not checked: <reason> -->`. Every region and transcript of examples/website/ is shown by some page, too: one
-no page shows is a leftover.
+A page holds no code of its own. Every fenced block on it, written with ``` or ~~~, at any indentation, inside an
+admonition, a details block or a tab, belongs to one of these classes:
+- an include (`--8<-- "<path>[:<section>]"` lines and nothing else) of a file a CTest checks, whose kind fits the
+  block's language (FENCE_CLASSES): a C++ block shows an example's source, a `text` block its golden output, a
+  `console` block a transcript the tool runs, an `sh` block a command file, whose presets, scripts, options and labels
+  must exist;
+- a block between the markers of a generated block, a row of scripts/generated-blocks.txt.
+The README cannot include, so each of its blocks names what it shows on the line above it, `<!-- example: <path>#<a>,<b>
+-->` or `<!-- command: <path>#<a> -->`, and must equal those sections, each from its own left margin, joined by a blank
+line. Every section a page or the README shows exists, ends and holds something; every section and transcript of the
+examples is shown somewhere; and an example includes only Isoline's public headers.
 
-Usage: check-site-pages.py [<repository>]
-Exit 0: the pages hold; 1: each finding is printed as <file>:<line>: <what>.
+Which CTest checks each file is the build tree's docs-examples-manifest.txt (examples/cmake/IsolineDocExamples.cmake),
+given by --manifest. Without it, whether a file is tested is not judged.
+
+Usage: check-site-pages.py [--manifest <docs-examples-manifest.txt>] [<repository>]
+Exit 0: the pages hold; 1: each finding is printed as <file>:<line>: <rule>: <what>.
 """
 
+import argparse
+import dataclasses
+import json
 import pathlib
 import re
 import sys
 
-FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
-INCLUDE = re.compile(r'^\s*--8<-- "([^"]+)"\s*$')
-EXEMPT = re.compile(r"^\s*<!-- not checked: \S.* -->\s*$")
-REGION = re.compile(r"--8<-- \[start:([\w-]+)\]")
+## Every finding the lint makes, and what it means.
+RULES = {
+    "fence-not-included": "a code block that includes nothing, or holds text of its own",
+    "fence-unterminated": "a code block that never ends",
+    "fence-language-missing": "a code block without a language",
+    "fence-language-unknown": "a code block in a language no row of FENCE_CLASSES names",
+    "fence-kind-mismatch": "a code block that includes a kind of file its language does not show",
+    "include-untested": "an include of a file no CTest checks (docs-examples-manifest.txt) and no other row names",
+    "section-missing": "an include of a section its file does not mark",
+    "section-empty": "an include of a section that holds nothing",
+    "section-unterminated": "a section that starts and never ends, which MkDocs would read to the end of the file",
+    "orphan-example": "a section or transcript of the examples that no page and no README block shows",
+    "non-public-include": "an example that includes a header outside Isoline's public surface",
+    "readme-fence-unpaired": "a README code block without an example: or command: line naming what it shows",
+    "readme-drift": "a README code block that differs from the sections it names",
+    "command-unknown-preset": "a command file naming a preset CMakePresets.json does not define",
+    "command-unknown-script": "a command file naming a script that does not exist",
+    "command-unknown-option": "a command file setting a cache option nothing defines",
+    "command-unknown-label": "a command file selecting a CTest label no test has",
+    "gated-file-unchecked": "a GATED_FILES row whose file scripts/site-gate.sh does not name",
+}
+
+## What a block in each language may include: the kinds of file (kindOf()) that language shows.
+FENCE_CLASSES = {
+    "cpp": {"source"},
+    "c": {"source"},
+    "cmake": {"source", "gated"},
+    "console": {"transcript"},
+    "sh": {"command"},
+    "text": {"golden"},
+    "json": {"golden"},
+    "wat": {"guest-text"},
+    "wit": {"guest-text"},
+}
+
+## Where the command files live: the shell commands a page gives, checked (commandFindings()), not run.
+COMMANDS = "examples/website/commands"
+
+## Files that no CTest checks but scripts/site-gate.sh runs or builds as a reader would, and why.
+GATED_FILES = {
+    "examples/website/commands/build.sh": "the gate runs Get started's build commands as they stand",
+    "examples/website/project/CMakeLists.txt": "the gate builds it as a project of its own",
+}
+
+## The examples whose sections and transcripts must each be shown somewhere.
 EXAMPLES = "examples/website"
 
+## The module interface whose global module fragment lists Isoline's public headers (P18's surface).
+MODULE_INTERFACE = "src/isoline/isoline.cppm"
 
-def findingsOf(name, text):
-    """The findings of the page @p text, called @p name, and what it includes."""
-    findings, included = [], set()
-    fence, exempt, includes, previous = None, False, 0, ""
+## Headers an example may include beyond the module's, and why. isoline::text is internal (the P16 ruling of
+## 2026-11-27) and has no module row, but the website's guests are text, compiled where the reader sees them (#403).
+EXTRA_PUBLIC_INCLUDES = {
+    "isoline/text/TextLimits.hpp": "the website's guests are WebAssembly text (#403)",
+    "isoline/text/TopLevel.hpp": "the website's guests are WebAssembly text (#403)",
+}
+
+## The cache options a command may set without Isoline defining them: CMake's own.
+BUILTIN_OPTION_PREFIXES = ("CMAKE_", "FETCHCONTENT_", "BUILD_SHARED_LIBS")
+
+## The registry of generated blocks: `block page owner generator` rows (scripts/check-generated-blocks.py).
+GENERATED_BLOCKS = "scripts/generated-blocks.txt"
+
+FENCE = re.compile(r"^(?P<indent>[ \t]*)(?P<fence>`{3,}|~{3,})[ \t]*(?P<info>[^`]*?)[ \t]*$")
+INCLUDE = re.compile(r'^\s*--8<-- "(?P<path>[^":]+)(?::(?P<section>[\w-]+))?"\s*$')
+README_PAIR = re.compile(r"^<!-- (?P<what>example|command): (?P<path>[^#\s]+)#(?P<sections>[\w,-]+) -->$")
+SECTION_START = re.compile(r"--8<-- \[start:([\w-]+)\]")
+SECTION_END = re.compile(r"--8<-- \[end:([\w-]+)\]")
+BLOCK_MARKER = re.compile(r"^\s*<!-- (?P<block>[\w-]+):(?P<edge>begin|end) -->\s*$")
+PUBLIC_INCLUDE = re.compile(r"^\s*#\s*include\s*<(isoline/[^>]+)>", re.MULTILINE)
+
+
+@dataclasses.dataclass
+class Fence:
+    """A fenced code block of a page: where it opens, its info string, its lines, and how it ends."""
+
+    line: int
+    info: str
+    body: list
+    closed: bool
+    generated: bool = False
+
+
+@dataclasses.dataclass
+class Repository:
+    """What the lint knows of the tree: its root, the manifest's rows, and the tables it reads."""
+
+    root: pathlib.Path
+    # path -> the kinds the manifest records it as; None without a manifest.
+    tested: dict = None
+    presets: set = dataclasses.field(default_factory=set)
+    options: set = dataclasses.field(default_factory=set)
+    labels: set = dataclasses.field(default_factory=set)
+    # page -> the names of its generated blocks.
+    generatedBlocks: dict = dataclasses.field(default_factory=dict)
+
+    def text(self, relative):
+        """The text of the file @p relative, or None when it does not exist."""
+        path = self.root / relative
+        return path.read_text(encoding="utf-8") if path.is_file() else None
+
+
+def finding(name, line, rule, what):
+    """One finding, as the lint prints it."""
+    assert rule in RULES, rule
+    return f"{name}:{line}: {rule}: {what}"
+
+
+def fencesOf(text, generatedBlocks=()):
+    """The fenced blocks of the Markdown @p text; the ones between the markers of @p generatedBlocks are marked."""
+    fences, current, inside = [], None, set()
     for number, line in enumerate(text.splitlines(), 1):
-        match = FENCE.match(line)
-        if fence is None:
+        if current is None:
+            marker = BLOCK_MARKER.match(line)
+            if marker and marker.group("block") in generatedBlocks:
+                if marker.group("edge") == "begin":
+                    inside.add(marker.group("block"))
+                else:
+                    inside.discard(marker.group("block"))
+                continue
+            match = FENCE.match(line)
             if match:
-                fence, opened, includes = match.group(1), number, 0
-                exempt = bool(EXEMPT.match(previous))
-        elif match and match.group(1).startswith(fence) and not match.group(2).strip():
-            if not exempt and includes == 0:
-                findings.append(f"{name}:{opened}: a code block that includes no checked file")
-            fence = None
-        elif include := INCLUDE.match(line):
+                current = (Fence(number, match.group("info").strip(), [], False, bool(inside)), match)
+            continue
+        fence, opened = current
+        match = FENCE.match(line)
+        if (match and match.group("fence")[0] == opened.group("fence")[0]
+                and len(match.group("fence")) >= len(opened.group("fence")) and not match.group("info")):
+            fence.closed = True
+            fences.append(fence)
+            current = None
+        else:
+            fence.body.append((number, line))
+    if current is not None:
+        fences.append(current[0])
+    return fences
+
+
+def sectionsOf(text):
+    """The sections the file @p text marks: name -> (its lines, whether it ends)."""
+    lines, sections, opened = text.splitlines(), {}, {}
+    for index, line in enumerate(lines):
+        for name in SECTION_START.findall(line):
+            opened[name] = index
+        for name in SECTION_END.findall(line):
+            if name in opened:
+                inner = lines[opened.pop(name) + 1:index]
+                sections[name] = ([text for text in inner
+                                   if not SECTION_START.search(text) and not SECTION_END.search(text)], True)
+    for name, start in opened.items():
+        sections[name] = (lines[start + 1:], False)
+    return sections
+
+
+def dedented(lines):
+    """@p lines from their common left margin."""
+    margin = min((len(line) - len(line.lstrip()) for line in lines if line.strip()), default=0)
+    return [line[margin:] if line.strip() else "" for line in lines]
+
+
+def kindOf(repository, path):
+    """The kind of the file @p path as a block may show it, or None when nothing checks it."""
+    if path.startswith(COMMANDS + "/") and path.endswith(".sh"):
+        return "command"
+    if path in GATED_FILES:
+        return "gated"
+    if repository.tested is not None and path not in repository.tested:
+        return None
+    kinds = repository.tested.get(path, set()) if repository.tested is not None else set()
+    suffix = pathlib.PurePosixPath(path).suffix
+    if suffix == ".console":
+        return "transcript"
+    if suffix in (".wat", ".wit"):
+        return "guest-text"
+    if "expected" in kinds or path.endswith((".expected.txt", ".expected")):
+        return "golden"
+    if suffix in (".cpp", ".hpp", ".c", ".h", ".cmake") or path.endswith("CMakeLists.txt"):
+        return "source"
+    return "data"
+
+
+def checkSection(repository, name, line, path, section, shown):
+    """Shows @p section of @p path (all of it when None) on @p name's @p line: its findings, and its lines or None."""
+    text = repository.text(path)
+    if text is None:
+        return [finding(name, line, "include-untested", f"{path} does not exist")], None
+    if section is None:
+        shown.add(path)
+        return [], text.splitlines()
+    sections = sectionsOf(text)
+    if section not in sections:
+        return [finding(name, line, "section-missing", f"{path} marks no section {section}")], None
+    lines, ends = sections[section]
+    findings = []
+    if not ends:
+        findings.append(finding(name, line, "section-unterminated", f"{path}'s section {section} never ends"))
+    elif not any(text.strip() for text in lines):
+        findings.append(finding(name, line, "section-empty", f"{path}'s section {section} holds nothing"))
+    shown.add(f"{path}:{section}")
+    return findings, lines
+
+
+def languageFindings(name, fence):
+    """The findings of the info string of @p fence, on the page @p name, and the block's language."""
+    language = fence.info.split()[0] if fence.info else ""
+    if not language:
+        return [finding(name, fence.line, "fence-language-missing", "name the block's language")], language
+    if language not in FENCE_CLASSES:
+        return [finding(name, fence.line, "fence-language-unknown",
+                        f"'{language}' is none of {', '.join(sorted(FENCE_CLASSES))}")], language
+    return [], language
+
+
+def pageFindings(repository, name, text, shown):
+    """The findings of the page @p text, called @p name; what it shows is added to @p shown."""
+    findings = []
+    for fence in fencesOf(text, repository.generatedBlocks.get(name, ())):
+        if fence.generated:
+            continue
+        if not fence.closed:
+            findings.append(finding(name, fence.line, "fence-unterminated", "this block never ends"))
+            continue
+        found, language = languageFindings(name, fence)
+        findings += found
+        includes = 0
+        for number, line in fence.body:
+            include = INCLUDE.match(line)
+            if not include:
+                if line.strip():
+                    findings.append(finding(name, number, "fence-not-included",
+                                            "text typed into the page; include it from a checked file instead"))
+                continue
             includes += 1
-            included.add(include.group(1))
-        elif not exempt:
-            findings.append(f"{name}:{number}: code typed into the page; include it from {EXAMPLES}/ instead")
-        previous = line
-    if fence is not None:
-        findings.append(f"{name}:{opened}: a code block that never ends")
-    return findings, included
+            path, section = include.group("path"), include.group("section")
+            found, lines = checkSection(repository, name, number, path, section, shown)
+            findings += found
+            if lines is None and found and "does not exist" in found[0]:
+                continue
+            kind = kindOf(repository, path)
+            if kind is None:
+                findings.append(finding(name, number, "include-untested", f"no CTest checks {path}"))
+            elif language in FENCE_CLASSES and kind not in FENCE_CLASSES[language]:
+                findings.append(finding(name, number, "fence-kind-mismatch",
+                                        f"a {language} block cannot show {path}, a {kind} file"))
+        if includes == 0 and not any(line.strip() for _, line in fence.body):
+            findings.append(finding(name, fence.line, "fence-not-included", "an empty block"))
+    return findings
+
+
+def readmeFindings(repository, name, text, shown):
+    """The findings of the README @p text: each block names the sections it shows, and is them."""
+    findings, lines = [], text.splitlines()
+    for fence in fencesOf(text, repository.generatedBlocks.get(name, ())):
+        if fence.generated:
+            continue
+        if not fence.closed:
+            findings.append(finding(name, fence.line, "fence-unterminated", "this block never ends"))
+            continue
+        previous = next((line for line in reversed(lines[:fence.line - 1]) if line.strip()), "")
+        pair = README_PAIR.match(previous.strip())
+        if not pair:
+            findings.append(finding(name, fence.line, "readme-fence-unpaired",
+                                    "say what it shows: <!-- example: <path>#<section>,... --> on the line above"))
+            continue
+        path, expected, blockFindings = pair.group("path"), [], []
+        kind = kindOf(repository, path)
+        if kind is None:
+            blockFindings.append(finding(name, fence.line, "include-untested", f"no CTest checks {path}"))
+        elif (pair.group("what") == "command") != (kind == "command"):
+            blockFindings.append(finding(name, fence.line, "fence-kind-mismatch",
+                                         f"a {pair.group('what')} line cannot name {path}, a {kind} file"))
+        for section in pair.group("sections").split(","):
+            found, sectionLines = checkSection(repository, name, fence.line, path, section, shown)
+            blockFindings += found
+            if sectionLines is not None:
+                expected += ([""] if expected else []) + dedented(sectionLines)
+        body = [line for _, line in fence.body]
+        if not blockFindings and body != expected:
+            blockFindings.append(finding(name, fence.line, "readme-drift",
+                                         f"the block is not {path}#{pair.group('sections')}; it should read:\n"
+                                         + "\n".join(expected)))
+        findings += blockFindings
+    return findings
+
+
+def commandFindings(repository, name, text):
+    """The findings of the command file @p text, called @p name: what it names must exist."""
+    findings = []
+    for number, line in enumerate(text.splitlines(), 1):
+        command = line.split(" #", 1)[0]
+        if command.lstrip().startswith("#"):
+            continue
+        for preset in re.findall(r"--preset[ =]([\w.-]+)", command):
+            if preset not in repository.presets:
+                findings.append(finding(name, number, "command-unknown-preset", f"no preset {preset}"))
+        for script in re.findall(r"(?<![\w/])(scripts/[\w./-]+)", command):
+            if not (repository.root / script).exists():
+                findings.append(finding(name, number, "command-unknown-script", f"{script} does not exist"))
+        for option in re.findall(r"(?<!\S)-D([A-Za-z_][A-Za-z0-9_]*)(?::\w+)?=", command):
+            if option not in repository.options and not option.startswith(BUILTIN_OPTION_PREFIXES):
+                findings.append(finding(name, number, "command-unknown-option", f"nothing defines {option}"))
+        for label in re.findall(r"(?<!\S)-LE?[ =]['\"]?\^?([\w-]+)\$?['\"]?", command):
+            if label not in repository.labels:
+                findings.append(finding(name, number, "command-unknown-label", f"no test is labelled {label}"))
+    return findings
+
+
+def publicIncludes(repository):
+    """The headers an example may include: the module interface's, and EXTRA_PUBLIC_INCLUDES."""
+    return set(PUBLIC_INCLUDE.findall(repository.text(MODULE_INTERFACE) or "")) | set(EXTRA_PUBLIC_INCLUDES)
+
+
+def exampleFindings(repository):
+    """The findings of the example sources the manifest names: each includes only public headers."""
+    findings, allowed = [], publicIncludes(repository)
+    sources = sorted(path for path, kinds in (repository.tested or {}).items()
+                     if kinds & {"source", "registered"} and path.endswith((".cpp", ".hpp", ".c", ".h")))
+    for path in sources:
+        for number, line in enumerate((repository.text(path) or "").splitlines(), 1):
+            match = PUBLIC_INCLUDE.match(line)
+            if match and match.group(1) not in allowed:
+                findings.append(finding(path, number, "non-public-include",
+                                        f"<{match.group(1)}> is not part of {MODULE_INTERFACE}'s surface"))
+    return findings
 
 
 def shownBy(root):
-    """Every region, transcript and expected output of the examples, as a page includes it."""
+    """Every section and transcript of the examples, as a page shows it."""
     names = set()
     for path in sorted((root / EXAMPLES).rglob("*")):
         if not path.is_file() or "fixtures" in path.parts:
@@ -56,24 +363,91 @@ def shownBy(root):
         name = path.relative_to(root).as_posix()
         if path.suffix == ".console":
             names.add(name)
-        names |= {f"{name}:{region}" for region in REGION.findall(path.read_text(encoding="utf-8"))}
+        names |= {f"{name}:{section}" for section in SECTION_START.findall(path.read_text(encoding="utf-8"))}
     return names
+
+
+def gatedFindings(repository):
+    """The findings of GATED_FILES: the gate must name each."""
+    gate = repository.text("scripts/site-gate.sh") or ""
+    return [finding("scripts/site-gate.sh", 1, "gated-file-unchecked", f"{path}: {reason}, but it is not named")
+            for path, reason in sorted(GATED_FILES.items())
+            if pathlib.PurePosixPath(path).relative_to(EXAMPLES).as_posix() not in gate]
+
+
+def readManifest(path):
+    """The manifest's rows: path -> the kinds it is recorded as."""
+    tested = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            file, _, kind = line.split("\t")
+            tested.setdefault(file, set()).add(kind)
+    return tested
+
+
+def readGeneratedBlocks(repository):
+    """The registry's rows: page -> the names of its generated blocks."""
+    blocks = {}
+    for line in (repository.text(GENERATED_BLOCKS) or "").splitlines():
+        if line.strip() and not line.lstrip().startswith("#"):
+            block, page = line.split()[:2]
+            blocks.setdefault(page, set()).add(block)
+    return blocks
+
+
+def readTables(repository):
+    """Fills @p repository with the presets, cache options, labels and generated blocks the tree defines."""
+    presets = json.loads(repository.text("CMakePresets.json") or "{}")
+    for kind in ("configurePresets", "buildPresets", "testPresets", "workflowPresets", "packagePresets"):
+        repository.presets |= {preset["name"] for preset in presets.get(kind, [])}
+    for pattern in ("**/*.cmake", "**/CMakeLists.txt"):
+        for path in repository.root.glob(pattern):
+            if {"out", "vendor"} & set(path.relative_to(repository.root).parts):
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            repository.options |= set(re.findall(r"\b(?:isoline_option|option)\(\s*(\w+)", text))
+            repository.options |= set(re.findall(r"\bset\(\s*(\w+)\s+[^)]*?\bCACHE\b", text))
+            for quoted, bare in re.findall(r"\bLABELS\s+(?:\"([^\"]*)\"|([\w;-]+))", text):
+                repository.labels |= {label for label in (quoted or bare).split(";") if label and "$" not in label}
+    repository.generatedBlocks = readGeneratedBlocks(repository)
+
+
+def check(repository):
+    """Every finding of the repository's pages, README, command files and examples."""
+    findings, shown = [], set()
+    pages = sorted((repository.root / "website").rglob("*.md"))
+    for page in pages:
+        name = page.relative_to(repository.root).as_posix()
+        findings += pageFindings(repository, name, page.read_text(encoding="utf-8"), shown)
+    readme = repository.text("README.md")
+    if readme is not None:
+        findings += readmeFindings(repository, "README.md", readme, shown)
+    for command in sorted((repository.root / COMMANDS).glob("*.sh")):
+        name = command.relative_to(repository.root).as_posix()
+        findings += commandFindings(repository, name, command.read_text(encoding="utf-8"))
+    findings += exampleFindings(repository)
+    findings += gatedFindings(repository)
+    findings += [finding(name.partition(":")[0], 1, "orphan-example", f"no page shows {name}")
+                 for name in sorted(shownBy(repository.root) - shown)]
+    if not pages:
+        findings.append(finding("website", 1, "fence-not-included", "no page to check"))
+    return findings
 
 
 def main(arguments):
     """Checks the repository named, else the one this script is in."""
-    root = pathlib.Path(arguments[0]) if arguments else pathlib.Path(__file__).resolve().parent.parent
-    pages = sorted((root / "website").rglob("*.md"))
-    findings, included = [], set()
-    for page in pages:
-        found, uses = findingsOf(page.relative_to(root).as_posix(), page.read_text(encoding="utf-8"))
-        findings += found
-        included |= uses
-    findings += [f"{name.partition(':')[0]}: no page shows {name}" for name in sorted(shownBy(root) - included)]
-    if not pages:
-        findings.append("website/: no page to check")
-    for finding in findings:
-        print(finding, file=sys.stderr)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--manifest", type=pathlib.Path, help="the build tree's docs-examples-manifest.txt")
+    parser.add_argument("repository", nargs="?", type=pathlib.Path,
+                        default=pathlib.Path(__file__).resolve().parent.parent)
+    options = parser.parse_args(arguments)
+    repository = Repository(options.repository.resolve())
+    readTables(repository)
+    if options.manifest:
+        repository.tested = readManifest(options.manifest)
+    findings = check(repository)
+    for item in findings:
+        print(item, file=sys.stderr)
     return 1 if findings else 0
 
 

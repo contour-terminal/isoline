@@ -24,21 +24,20 @@ The commands on this page are for Linux and macOS. On Windows, follow
 
 Fetch the source:
 
-<!-- not checked: the gate builds the checkout it runs in -->
 ```sh
-git clone https://github.com/contour-terminal/isoline.git
+--8<-- "examples/website/commands/clone.sh:clone"
 ```
 
 Then build the `isoline` tool:
 
 ```sh
---8<-- "examples/website/build.sh:build"
+--8<-- "examples/website/commands/build.sh:build"
 ```
 
 Put it on your path for this terminal, and check that it answers:
 
 ```sh
---8<-- "examples/website/build.sh:path"
+--8<-- "examples/website/commands/build.sh:path"
 ```
 
 ## Run your first program

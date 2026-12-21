@@ -1112,7 +1112,6 @@ if(ISOLINE_TESTING)
         "ProvidedMemoryAllocator"
         "PublishedLimits"
         "RawValue"
-        "Readme"
         "ReallocatingMemoryAllocator"
         "RecordingBarrier"
         "Reference"

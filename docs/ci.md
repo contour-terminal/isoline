@@ -203,7 +203,14 @@ transcripts in `examples/website/`, so what a reader copies is what was tested:
   (`isoline_add_doc_example()`, `examples/cmake/IsolineDocExamples.cmake`; `ctest -L docs-examples`). The build tree's
   `docs-examples-manifest.txt` lists every file a page may show, with the CTest that checks it;
 - the transcripts (`cli/*.console`) run against the `isoline` tool, and must print what they show;
-- the lint `site-pages` refuses code typed into a page, and an example region no page shows;
+- the lint `docs-examples-lint` (`scripts/check-site-pages.py`, its rules tested by `check-site-pages-selftest`) holds
+  every code block of a page to including a file a CTest checks, in a language that fits it: an example's source or
+  golden output, a transcript, or a command file under `examples/website/commands/`, whose presets, scripts, options and
+  labels must exist. The README's blocks name what they show (`<!-- example: <path>#<sections> -->`) and must equal it.
+  It also refuses a missing, empty or unterminated section, an example section no page shows, and an example that
+  includes a header outside the module's public surface;
+- `scripts/generated-blocks.txt` registers the generated blocks of the documentation; `generated-blocks-current`
+  holds each to its page and, where a row names a generator, to what it prints. A code block inside one is exempt;
 - `docs-requirements-hashed` holds `scripts/site-requirements.txt` to pinning every package by version and hash, which
   is installed with `pip install --require-hashes --no-deps`;
 - the MkDocs hook (`website/hooks/isoline.py`, tested by `docs-hook-selftest`) stamps every page's footer with the

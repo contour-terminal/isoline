@@ -1,0 +1,10 @@
+# The generated blocks of the documentation: the text between `<!-- <block>:begin -->` and `<!-- <block>:end -->` on
+# <page> is written by a program, never by hand, and the CTest <owner> holds it to that. <generator> is the command
+# that prints the block (scripts/check-generated-blocks.py runs it, {bin} the build tree's binaries), or `-` where the
+# owner checks the block itself. A code block inside a generated block is exempt from the pages' fence rule
+# (scripts/check-site-pages.py). Adding a block is adding a row.
+#
+# block        page                  owner                     generator
+badges         README.md             badges-readme-current     -
+exclusions     docs/conformance.md   conformance-doc-current   -
+groups-table   docs/ci.md            ci-plan-selftest          -

@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Tests check-site-pages.py: what it lets a page of the website hold, and what it refuses."""
+"""Tests check-site-pages.py: what a page of the website and the README may hold, and every rule it refuses with.
+
+Each case builds a small repository in a scratch directory (Scratch) and expects exactly the rules it names.
+"""
 
 import importlib.util
 import pathlib
@@ -12,50 +15,206 @@ SPEC = importlib.util.spec_from_file_location("checkSitePages", HERE / "check-si
 checkSitePages = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(checkSitePages)
 
+## The example every case starts from: a program with one section, its golden output, and a page that shows both.
+EXAMPLE = "// --8<-- [start:body]\n    int x = 0;\n// --8<-- [end:body]\n#include <isoline/api/Engine.hpp>\n"
+PAGE = '```cpp\n--8<-- "examples/website/a.cpp:body"\n```\n\n```text\n--8<-- "examples/website/a.expected.txt"\n```\n'
+MANIFEST = ("examples/website/a.cpp\tdocs-example-a\tsource\n"
+            "examples/website/a.expected.txt\tdocs-example-a\texpected\n")
+PRESETS = '{"configurePresets": [{"name": "clang-asan"}]}'
+CMAKE = 'isoline_option(ISOLINE_TESTING "x" ON)\nset_tests_properties(t PROPERTIES LABELS "unit;docs")\n'
 
-class Pages(unittest.TestCase):
-    """findingsOf() on one page's text."""
 
-    def findings(self, text):
-        """The findings of @p text."""
-        return checkSitePages.findingsOf("page.md", text)[0]
+class Scratch:
+    """A repository in a scratch directory, with EXAMPLE, PAGE and MANIFEST unless a case replaces them."""
 
-    def test_includedCodeIsAccepted(self):
-        self.assertEqual(self.findings('```cpp\n--8<-- "a.cpp:b"\n```\n'), [])
+    def __init__(self, files=None, manifest=MANIFEST):
+        self.directory = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.directory.name)
+        tree = {
+            "examples/website/a.cpp": EXAMPLE,
+            "examples/website/a.expected.txt": "0\n",
+            "website/index.md": PAGE,
+            "src/isoline/isoline.cppm": "module;\n#include <isoline/api/Engine.hpp>\nexport module isoline;\n",
+            "CMakePresets.json": PRESETS,
+            "CMakeLists.txt": CMAKE,
+            "scripts/site-gate.sh": "commands/build.sh project/CMakeLists.txt\n",
+            "scripts/exists.py": "",
+        }
+        tree.update(files or {})
+        for name, text in tree.items():
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        self.manifest = None
+        if manifest is not None:
+            self.manifest = self.root / "manifest.txt"
+            self.manifest.write_text(manifest, encoding="utf-8")
 
-    def test_indentedBlockIsReadToo(self):
-        self.assertEqual(len(self.findings("    ```cpp\n    int x;\n    ```\n")), 2)
+    def rules(self):
+        """The rules of the lint's findings on this repository, in order."""
+        repository = checkSitePages.Repository(self.root)
+        checkSitePages.readTables(repository)
+        if self.manifest is not None:
+            repository.tested = checkSitePages.readManifest(self.manifest)
+        return [item.split(": ")[1] for item in checkSitePages.check(repository)]
 
-    def test_typedCodeIsRefused(self):
-        self.assertIn("page.md:3: code typed", self.findings('```cpp\n--8<-- "a.cpp"\nint x;\n```\n')[0])
+    def close(self):
+        """Removes the scratch directory."""
+        self.directory.cleanup()
 
-    def test_emptyBlockIsRefused(self):
-        self.assertIn("page.md:1: a code block that includes no", self.findings("```cpp\n```\n")[0])
 
-    def test_exemptionNeedsAReason(self):
-        self.assertEqual(self.findings("<!-- not checked: needs the network -->\n```sh\ngit clone\n```\n"), [])
-        self.assertNotEqual(self.findings("<!-- not checked: -->\n```sh\ngit clone\n```\n"), [])
+class Rules(unittest.TestCase):
+    """One case per rule (test_every_rule_is_tested holds the list to RULES), and the shapes of block it reads."""
 
-    def test_openBlockIsRefused(self):
-        self.assertIn("never ends", self.findings('```cpp\n--8<-- "a.cpp"\n')[0])
+    def rules(self, files=None, manifest=MANIFEST):
+        """The rules the lint finds in a scratch repository holding @p files."""
+        scratch = Scratch(files, manifest)
+        try:
+            return scratch.rules()
+        finally:
+            scratch.close()
+
+    def page(self, extra):
+        """PAGE with @p extra after it."""
+        return {"website/index.md": PAGE + "\n" + extra}
+
+    def command(self, line):
+        """The rules of a command file holding @p line in a section a page shows."""
+        files = self.page('```sh\n--8<-- "examples/website/commands/c.sh:c"\n```\n')
+        files["examples/website/commands/c.sh"] = f"#!/bin/sh\n# --8<-- [start:c]\n{line}\n# --8<-- [end:c]\n"
+        return self.rules(files)
+
+    def test_clean(self):
+        self.assertEqual(self.rules(), [])
+
+    def test_every_rule_is_tested(self):
+        tested = {name[len("test_"):].replace("_", "-") for name in dir(self) if name.startswith("test_")}
+        self.assertEqual(set(checkSitePages.RULES) - tested, set())
+
+    def test_fence_not_included(self):
+        self.assertEqual(self.rules(self.page("```cpp\nint y;\n```\n")), ["fence-not-included"])
+
+    def test_empty_block(self):
+        self.assertEqual(self.rules(self.page("```cpp\n```\n")), ["fence-not-included"])
+
+    def test_fence_unterminated(self):
+        self.assertEqual(self.rules(self.page('```cpp\n--8<-- "examples/website/a.cpp:body"\n')),
+                         ["fence-unterminated"])
+
+    def test_fence_language_missing(self):
+        self.assertEqual(self.rules(self.page('```\n--8<-- "examples/website/a.cpp:body"\n```\n')),
+                         ["fence-language-missing"])
+
+    def test_fence_language_unknown(self):
+        self.assertEqual(self.rules(self.page('```c++\n--8<-- "examples/website/a.cpp:body"\n```\n')),
+                         ["fence-language-unknown"])
+
+    def test_fence_kind_mismatch(self):
+        self.assertEqual(self.rules(self.page('```cpp\n--8<-- "examples/website/a.expected.txt"\n```\n')),
+                         ["fence-kind-mismatch"])
+
+    def test_include_untested(self):
+        files = self.page('```cpp\n--8<-- "examples/website/b.cpp"\n```\n')
+        files["examples/website/b.cpp"] = "int main() {}\n"
+        self.assertEqual(self.rules(files), ["include-untested"])
+
+    def test_include_of_missing_file(self):
+        self.assertEqual(self.rules(self.page('```cpp\n--8<-- "examples/website/none.cpp"\n```\n')),
+                         ["include-untested"])
+
+    def test_without_manifest_untested_is_not_judged(self):
+        files = self.page('```cpp\n--8<-- "examples/website/b.cpp"\n```\n')
+        files["examples/website/b.cpp"] = "int main() {}\n"
+        self.assertEqual(self.rules(files, manifest=None), [])
+
+    def test_section_missing(self):
+        renamed = EXAMPLE.replace("[start:body]", "[start:bodies]").replace("[end:body]", "[end:bodies]")
+        self.assertEqual(self.rules({"examples/website/a.cpp": renamed}), ["section-missing", "orphan-example"])
+
+    def test_section_empty(self):
+        self.assertEqual(self.rules({"examples/website/a.cpp": "// --8<-- [start:body]\n// --8<-- [end:body]\n"}),
+                         ["section-empty"])
+
+    def test_section_unterminated(self):
+        self.assertEqual(self.rules({"examples/website/a.cpp": "// --8<-- [start:body]\nint x;\n"}),
+                         ["section-unterminated"])
+
+    def test_orphan_example(self):
+        files = {"examples/website/a.cpp": EXAMPLE + "// --8<-- [start:more]\nint y;\n// --8<-- [end:more]\n"}
+        self.assertEqual(self.rules(files), ["orphan-example"])
+
+    def test_non_public_include(self):
+        files = {"examples/website/a.cpp": EXAMPLE + "#include <isoline/runtime/testing/Helpers.hpp>\n"}
+        self.assertEqual(self.rules(files), ["non-public-include"])
+
+    def test_readme_fence_unpaired(self):
+        self.assertEqual(self.rules({"README.md": "# R\n\n```cpp\nint x = 0;\n```\n"}), ["readme-fence-unpaired"])
+
+    def test_readme_pair(self):
+        readme = "# R\n\n<!-- example: examples/website/a.cpp#body -->\n```cpp\nint x = 0;\n```\n"
+        self.assertEqual(self.rules({"README.md": readme}), [])
+
+    def test_readme_drift(self):
+        readme = "# R\n\n<!-- example: examples/website/a.cpp#body -->\n```cpp\nint x = 1;\n```\n"
+        self.assertEqual(self.rules({"README.md": readme}), ["readme-drift"])
+
+    def test_readme_sections_joined_by_a_blank_line(self):
+        source = EXAMPLE + "// --8<-- [start:two]\n        y();\n// --8<-- [end:two]\n"
+        readme = "<!-- example: examples/website/a.cpp#body,two -->\n```cpp\nint x = 0;\n\ny();\n```\n"
+        self.assertEqual(self.rules({"README.md": readme, "examples/website/a.cpp": source}), [])
+
+    def test_readme_section_shown_counts(self):
+        source = EXAMPLE + "// --8<-- [start:more]\nint y;\n// --8<-- [end:more]\n"
+        readme = "<!-- example: examples/website/a.cpp#more -->\n```cpp\nint y;\n```\n"
+        self.assertEqual(self.rules({"README.md": readme, "examples/website/a.cpp": source}), [])
+
+    def test_command_clean(self):
+        self.assertEqual(self.command("cmake --preset clang-asan -DISOLINE_TESTING=ON -DCMAKE_BUILD_TYPE=Release && "
+                                      "python3 scripts/exists.py && ctest -L docs -LE unit"), [])
+
+    def test_command_unknown_preset(self):
+        self.assertEqual(self.command("cmake --preset clang-nope"), ["command-unknown-preset"])
+
+    def test_command_unknown_script(self):
+        self.assertEqual(self.command("python3 scripts/missing.py"), ["command-unknown-script"])
+
+    def test_command_unknown_option(self):
+        self.assertEqual(self.command("cmake -DISOLINE_NOPE=ON ."), ["command-unknown-option"])
+
+    def test_command_unknown_label(self):
+        self.assertEqual(self.command("ctest -L '^nope$'"), ["command-unknown-label"])
+
+    def test_gated_file_unchecked(self):
+        self.assertEqual(self.rules({"scripts/site-gate.sh": "commands/build.sh\n"}), ["gated-file-unchecked"])
+
+    def test_nested_admonition_fence(self):
+        self.assertEqual(self.rules(self.page("!!! note\n\n    ```cpp\n    int typed;\n    ```\n")),
+                         ["fence-not-included"])
+
+    def test_tabbed_fence(self):
+        tabbed = '=== "One"\n\n    ```cpp\n    --8<-- "examples/website/a.cpp:body"\n    ```\n'
+        self.assertEqual(self.rules(self.page(tabbed)), [])
+
+    def test_tilde_fence(self):
+        self.assertEqual(self.rules(self.page("~~~cpp\nint y;\n~~~\n")), ["fence-not-included"])
+
+    def test_indented_fence(self):
+        self.assertEqual(self.rules(self.page("    ```cpp\n    int y;\n    ```\n")), ["fence-not-included"])
+
+    def test_generated_block_exempt(self):
+        files = self.page("<!-- table:begin -->\n```text\nmade by a program\n```\n<!-- table:end -->\n")
+        files["scripts/generated-blocks.txt"] = "table website/index.md owner -\n"
+        self.assertEqual(self.rules(files), [])
+
+    def test_unregistered_block_not_exempt(self):
+        files = self.page("<!-- table:begin -->\n```text\nmade by a program\n```\n<!-- table:end -->\n")
+        self.assertEqual(self.rules(files), ["fence-not-included"])
 
 
 class Repository(unittest.TestCase):
-    """main() on a tree."""
+    """main() on this repository, without a build tree."""
 
-    def test_regionNoPageShowsIsRefused(self):
-        with tempfile.TemporaryDirectory() as scratch:
-            root = pathlib.Path(scratch)
-            (root / "website").mkdir()
-            (root / "examples/website").mkdir(parents=True)
-            (root / "examples/website/a.cpp").write_text("// --8<-- [start:used]\n", encoding="utf-8")
-            page = root / "website/index.md"
-            page.write_text("nothing\n", encoding="utf-8")
-            self.assertEqual(checkSitePages.main([scratch]), 1)
-            page.write_text('```cpp\n--8<-- "examples/website/a.cpp:used"\n```\n', encoding="utf-8")
-            self.assertEqual(checkSitePages.main([scratch]), 0)
-
-    def test_thisRepositoryHolds(self):
+    def test_this_repository_holds(self):
         self.assertEqual(checkSitePages.main([]), 0)
 
 

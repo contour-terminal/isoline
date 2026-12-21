@@ -66,7 +66,7 @@ if [ "$pagesOnly" = no ]; then
     step "the commands of Get started"
     mkdir -p "$buildDirectory/start"
     ln -sfn "$source" "$buildDirectory/start/isoline"
-    (cd "$buildDirectory/start" && sh "$examples/build.sh")
+    (cd "$buildDirectory/start" && sh "$examples/commands/build.sh")
 
     step "the example programs and the terminal transcripts"
     tree="$buildDirectory/start/isoline-build"
