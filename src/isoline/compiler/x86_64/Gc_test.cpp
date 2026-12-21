@@ -178,7 +178,7 @@ TEST_CASE("X86_64Gc.arrayCheckedOnceAheadOfALoop")
           (br $next)))
         (local.get $s)))
     )" };
-    for (auto const [codeIndex, offsets, boundChecks]: { std::tuple { 1U, 1, 2 }, std::tuple { 2U, 2, 3 } })
+    for (auto const& [codeIndex, offsets, boundChecks]: { std::tuple { 1U, 1, 2 }, std::tuple { 2U, 2, 3 } })
     {
         auto options = gcSelection(codeIndex);
         options.optimization = isoline::compiler::x86_64::testing::Optimization::Passes;
