@@ -1374,11 +1374,14 @@ class WorkflowsTest(unittest.TestCase):
         # hosted runner when the plan failed, since a skipped required check counts as passed.
         self.assertEqual(jobs["clang-format"]["if"], "${{ !cancelled() && needs.plan.result != 'skipped' }}")
         self.assertEqual(jobs["doc-checks"]["if"], "needs.plan.outputs.docs_only == 'true'")
+        # The documentation site checks the documents, the website's pages above all: it runs on a docs-only change
+        # too, as clang-format does, a required check never skipped for a failed plan.
+        self.assertEqual(jobs["docs"]["if"], "${{ !cancelled() && needs.plan.result != 'skipped' }}")
         self.assertIn("python3 -I scripts/ci-plan.py --run-doc-checks", jobs["doc-checks"]["text"])
         # Every other job of the plan is skipped in the quick lane without a group, which a docs-only run is.
         for job, fields in jobs.items():
             if job in (*building, "linux-clang-tidy", "extension-guests", "benchmark-guests", "doc-checks", "plan",
-                       "clang-format"):
+                       "clang-format", "docs"):
                 continue
             if "plan" in fields["needs"] and job not in ("badges", "nightly-report"):
                 with self.subTest(job=job):

@@ -542,7 +542,7 @@ TEST_CASE("Verbs.loadFailure")
 
 TEST_CASE("Verbs.documentationListsEveryRefusal")
 {
-    // docs/cli.md's exit status table is Refusals, row for row.
+    // docs/cli.md's exit status table (the cli-exit-codes block) is Refusals, row for row.
     auto const text =
         core::readFileAsString(std::filesystem::path { ISOLINE_SOURCE_DIR } / "docs" / "cli.md");
     REQUIRE_FALSE(text.empty());
@@ -550,7 +550,7 @@ TEST_CASE("Verbs.documentationListsEveryRefusal")
         std::format("| Status | Refusal |\n| --- | --- |\n| 0 | {} |\n", isoline::cli::SuccessMeaning);
     for (auto const& row: Refusals)
         table += std::format("| {} | {} |\n", static_cast<int>(row.exitCode), row.meaning);
-    CHECK(text.contains(table + "<!-- /generated:exit-codes -->\n"));
+    CHECK(text.contains("<!-- cli-exit-codes:begin -->\n" + table + "<!-- cli-exit-codes:end -->\n"));
 }
 
 TEST_CASE("Verbs.threadsInstructionsCompile")

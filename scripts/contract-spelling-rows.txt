@@ -522,6 +522,7 @@ execution/CompiledModuleCode.cpp | dispatchEntriesOf | 3 | allocates (std::bad_a
 execution/PlatformCodeMemory.cpp | SystemCodeMemory::SystemCodeMemory | 1 | a throwing interface
 execution/PlatformCodeMemory.cpp | makeSystemCodeMemoryOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 execution/PlatformCodeMemory.cpp | PlatformCodeMemory::seal | 3 | a throwing interface
+execution/RuntimeStubs.cpp | aggregateOperandsOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 fiber/FiberStackAllocator.cpp | SystemFiberStackAllocator::allocate | 1 | a throwing interface
 garbagecollection/CopyingCollector.cpp | CopyingCollector::collect | 1 | calls a function that may throw
 garbagecollection/CopyingCollector.cpp | CopyingCollector::resumeCollection | 1 | calls a function that may throw

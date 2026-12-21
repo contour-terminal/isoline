@@ -56,8 +56,8 @@ Everything needed to take a task lives on GitHub and in this repository; nothing
    Copy the issue's *area* labels onto the pull request (`engine: compiler`, `backend: arm64`,
    `performance`, …), and `ci:full` where the task asks for it. Do not copy the *triage* labels
    (`help wanted`, `good first issue`, `question`, `needs repro`): they describe the issue, not the change.
-5. **Pass what CI enforces.** A change needs *clang-format*, *Linux Clang (ASan + UBSan, clang-tidy)* and
-   *macOS Apple Clang*, and one approving review. The quick lane
+5. **Pass what CI enforces.** A change needs *clang-format*, *Linux Clang (ASan + UBSan, clang-tidy)*,
+   *macOS Apple Clang* and *Documentation site*, and one approving review. The quick lane
    runs these on every push; [docs/ci.md](docs/ci.md) says what the `ci:full` label adds and when a change
    needs it. GCC's jobs run at night (the owner's decision, 2026-12-16), on `ci:gcc` and on `ci:full`: before a merge,
    the local GCC gate compiles the change instead ([Merge flow](#merge-flow), rule 5). *Windows MSVC* is no required check (the owner's decision, 2026-12-10): it runs as the `windows`

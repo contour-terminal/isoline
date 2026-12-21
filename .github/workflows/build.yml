@@ -2403,6 +2403,47 @@ jobs:
       - name: Check the documents
         run: python3 -I scripts/ci-plan.py --run-doc-checks
 
+  # The website's gate (scripts/site-gate.sh, docs/ci.md "The website"): the pages' lint, Get started's commands, every
+  # example and transcript (ctest -L docs-examples), every docs check (ctest -L docs, with the hashed toolchain, the
+  # pinned Doxygen and the export lint's pinned Clang), a project of its own, and the site with its API reference,
+  # strict, then every link of it. A required check, in every lane and on a change to documentation alone, which is
+  # what it checks; as clang-format's, a plan that failed leaves it the hosted runner rather than skipping it.
+  docs:
+    name: Documentation site
+    if: ${{ !cancelled() && needs.plan.result != 'skipped' }}
+    needs: plan
+    runs-on: ${{ fromJSON(needs.plan.outputs.runners || '{}')['docs'] || 'ubuntu-24.04' }}
+    timeout-minutes: 75
+    env:
+      TOOLS_CACHE: .cache/isoline-tools
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restore the pinned tools' archives
+        id: tools-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.TOOLS_CACHE }}/downloads
+          key: isoline-tools-${{ runner.os }}-${{ hashFiles('scripts/tools.lock') }}
+      - name: Install Ninja and the export lint's pinned Clang
+        run: |
+          scripts/drop-unused-apt-sources.sh
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
+          lintClang="$(python3 -I scripts/fetch-tools.py --tool llvm-lint --cache "$GITHUB_WORKSPACE/$TOOLS_CACHE")"
+          python3 -I scripts/fetch-tools.py --check-version "$lintClang" --tool llvm-lint
+          echo "LINT_CLANG=$lintClang" >> "$GITHUB_ENV"
+          # The pinned Clang where the image has it (our own runner's), else GCC 14 (a hosted Ubuntu, whose default
+          # GCC is too old for C++23). Not the default GCC 16 of our runner's image: its native contracts are the
+          # nightly GCC 16 lane's to check, not the site gate's.
+          if command -v "clang++-$LLVM_VERSION" > /dev/null; then
+              echo "CC=clang-$LLVM_VERSION" >> "$GITHUB_ENV"; echo "CXX=clang++-$LLVM_VERSION" >> "$GITHUB_ENV"
+          elif command -v g++-14 > /dev/null; then
+              echo "CC=gcc-14" >> "$GITHUB_ENV"; echo "CXX=g++-14" >> "$GITHUB_ENV"
+          fi
+      - name: Run the website's gate
+        run: scripts/site-gate.sh --build-dir "$RUNNER_TEMP/site-gate" --lint-clang "$LINT_CLANG"
+
   # It waits for the plan, seconds, only to learn its runner: ours in a trusted run, a hosted one otherwise. A plan that
   # failed leaves it the hosted one rather than skipping it, which a required check would count as passed.
   clang-format:

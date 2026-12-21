@@ -9,7 +9,7 @@ event, and holds the groups and the sharded jobs' matrices as data.
 <!-- groups-table:begin -->
 | Lane | Runs on | What it runs | Groups |
 | --- | --- | --- | --- |
-| **quick** | every pull request push, every merge group, every master push | the required checks: ASan and macOS, on fewer shards, each running the quick share of its suite, and clang-format; the vendor and guest checks | none, unless labelled or matched |
+| **quick** | every pull request push, every merge group, every master push | the required checks: ASan and macOS, on fewer shards, each running the quick share of its suite, clang-format and the documentation site; the vendor and guest checks | none, unless labelled or matched |
 | **full** | a dispatch, a pull request labelled `ci:full`, a merge group with any pull request so labelled | every job, every test, every architecture | `coverage`, `fuzz-smoke`, `tsan`, `gcc`, `modules`, `cxx26`, `qemu`, `hardening`, `simd-sde`, `linux-arm64`, `macos`, `windows`, `windows-arm64` |
 | **nightly** | a timer of ours by a dispatch, at night (the schedule, Build 01:23 UTC and Benchmark arm64 03:07 UTC, where it did not) | the full lane | `bench-arm64`, `coverage`, `fuzz-smoke`, `tsan`, `gcc`, `modules`, `cxx26`, `qemu`, `hardening`, `simd-sde`, `linux-arm64`, `macos`, `windows`, `windows-arm64` |
 
@@ -199,9 +199,41 @@ Three things keep a documentation change on the build:
 transcripts in `examples/website/`, so what a reader copies is what was tested:
 
 - every example build compiles the programs, with the project's warnings and clang-tidy, and CTest holds each to
-  its `<name>.expected.txt` (`ctest -R example.website`);
+  its `<name>.expected.txt`, run in an empty directory with only the data it declares
+  (`isoline_add_doc_example()`, `examples/cmake/IsolineDocExamples.cmake`; `ctest -L docs-examples`). The build tree's
+  `docs-examples-manifest.txt` lists every file a page may show, with the CTest that checks it;
 - the transcripts (`cli/*.console`) run against the `isoline` tool, and must print what they show;
-- the lint `site-pages` refuses code typed into a page, and an example region no page shows.
+- the lint `docs-examples-lint` (`scripts/check-site-pages.py`, its rules tested by `check-site-pages-selftest`) holds
+  every code block of a page to including a file a CTest checks, in a language that fits it: an example's source or
+  golden output, a transcript, or a command file under `examples/website/commands/`, whose presets, scripts, options and
+  labels must exist. The README's blocks name what they show (`<!-- example: <path>#<sections> -->`) and must equal it.
+  It also refuses a missing, empty or unterminated section, an example section no page shows, and an example that
+  includes a header outside the module's public surface;
+- `scripts/generated-blocks.txt` registers the generated blocks of the documentation; `generated-blocks-current`
+  holds each to its page and, where a row names a generator, to what it prints. A code block inside one is exempt;
+- `docs-requirements-hashed` holds `scripts/site-requirements.txt` to pinning every package by version and hash, which
+  is installed with `pip install --require-hashes --no-deps`;
+- the MkDocs hook (`website/hooks/isoline.py`, tested by `docs-hook-selftest`) stamps every page's footer with the
+  project version, puts it on the home page, and writes `site/version.json` (`{"version", "commit"}`);
+- given a Python with the pinned toolchain as `ISOLINE_DOCS_PYTHON`, `docs-snippets-options` proves the two snippet
+  options the pages rely on, and `docs-site-strict` builds the site strict. `ctest -L docs` runs every docs check.
+
+- `scripts/check-site.py` then reads the built site: every link and fragment must resolve, links under the site's own
+  URL included, and every page must be reached from `index.html`, but for the rows of `scripts/site-unreachable.txt`,
+  each with its reason (a row that matches nothing is a finding). `docs-site-check` runs it on the site
+  `docs-site-strict` built; the workflow's weekly `links` job also asks every external link (`--external`), and
+  `--live <url> --expect-version <v>` checks that the published site serves a version.
+
+- the API reference (`/api/`) is Doxygen, pinned in `scripts/tools.lock`, over `docs/Doxyfile`, whose input is
+  `docs/doxygen-surface.cfg`: the headers that declare the module's public names and the headers of what it
+  re-exports, with every other internal name excluded. `scripts/docs-surface.py` writes the cfg and the API names page
+  from the export lint's own walk of the header set (`walkSurface()`), and `docs-surface-current` holds both to it;
+  `docs-doxygen` (given `ISOLINE_DOXYGEN`) writes the reference into the built site, fails on any Doxygen warning,
+  and checks that it documents exactly that surface.
+
+- every declaration of that surface carries a doc comment, on some declaration of its redeclaration chain, and so
+  does every public or protected member of a class it defines and every enumerator: `docs-coverage-<module>`
+  (`scripts/check-docs-coverage.py`, its member-kind table failing closed on a kind it does not know).
 
 `scripts/site-gate.sh` is the local gate. It does all of that, runs the build commands *Get started* gives, builds the
 `CMakeLists.txt` the embedding guide gives as a project of its own, and builds the site, where a missing region, file
@@ -210,7 +242,7 @@ touches the pages, the examples, or the API and tool they show. `scripts/site-ga
 for work on the text. When the tool's output changes on purpose, `examples/website/check-transcript.py --isoline
 <isoline> --update <transcript>` rewrites a transcript.
 
-From `master` the workflow publishes the site, once the repository variable `ISOLINE_PAGES` is `on` and Settings >
+From `master` the workflow publishes the site, on a push or a dispatch only (never on a schedule), once the repository variable `ISOLINE_PAGES` is `on` and Settings >
 Pages deploys from GitHub Actions. Both are a maintainer's to set.
 
 ## Build once, test in shards

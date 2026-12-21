@@ -10,6 +10,13 @@ repo_url: https://github.com/contour-terminal/isoline
 repo_name: contour-terminal/isoline
 edit_uri: edit/master/website/
 docs_dir: website
+# What lives in website/ beside the pages and is not one: the hook (and its test).
+exclude_docs: |
+  hooks/
+# The version stamp (D1 of the P16 plan): the footer, the home page's marker, and site/version.json. Standard library
+# only, so that the lock (scripts/site-requirements.txt) is all a build needs.
+hooks:
+  - website/hooks/isoline.py
 theme:
   name: material
   # The system's fonts: a visit asks no third party for anything.
@@ -59,11 +66,58 @@ markdown_extensions:
       base_path: ["."]
       check_paths: true
       dedent_subsections: true
+# Everything MkDocs can check is a warning, and --strict (scripts/site-gate.sh, CTest docs-site-strict) makes each a
+# failure: a page left out of the navigation, a link to a page or heading that is gone.
 validation:
+  nav:
+    omitted_files: warn
+    not_found: warn
+    absolute_links: warn
   links:
+    not_found: warn
     anchors: warn
+    absolute_links: info
+    unrecognized_links: warn
+# The sections of the site (D9 of the P16 plan): a page that arrives with its phase adds its row here, or --strict
+# refuses it. The reference pages are the repository's own documents, which the hook puts onto the site
+# (website/hooks/isoline.py, DOCUMENTS).
 nav:
   - Home: index.md
-  - Get started: get-started.md
+  - Get started:
+      - Build and run: get-started.md
+      - Your first embedding: getting-started/first-embed.md
+      - Use Isoline from CMake: getting-started/cmake.md
+      - C++ modules: reference/modules.md
   - Command line: command-line.md
-  - Use it in your app: embedding.md
+  - Embedding (C++):
+      - embedding/index.md
+      - Engines: embedding/engines.md
+      - Host functions: embedding/host-functions.md
+      - Errors: embedding/errors.md
+      - Limits: embedding/limits.md
+      - Interrupts: embedding/interrupts.md
+      - Memory: embedding/memory.md
+      - Threads: embedding/threads.md
+      - Determinism: embedding/determinism.md
+  - Components and WASI:
+      - Hosting components: components.md
+      - WASI and its permissions: wasi/permissions.md
+      - The WASI host's reference: reference/wasi.md
+  - AOT cache:
+      - The cache and its trust model: cache/embedding.md
+      - The cache's contract: reference/cache.md
+  - Performance:
+      - How it is measured: benchmarks/methodology.md
+      - The report: reference/performance.md
+  - Platforms: platforms.md
+  - Security: security-model.md
+  - Reference:
+      - API names: reference/api-names.md
+      - API reference: https://contour-terminal.github.io/isoline/api/
+      - The embedding contract: reference/embedding.md
+      - The command-line tool: reference/cli.md
+      - The C API: reference/c-api.md
+      - Conformance: reference/conformance.md
+      - Cross-compiling: reference/cross-compiling.md
+  - Internals:
+      - The component model: internals/component-model.md

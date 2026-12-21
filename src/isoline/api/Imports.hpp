@@ -165,7 +165,7 @@ class Imports
     /// Orders stored names against viewed ones, as ImportName orders its own. Its return type is spelled
     /// and its body is in Imports.cpp, the one place that compares the two (find()): a deduced return
     /// type would make every TU that sees this class deduce it, and an importer of module isoline on
-    /// MSVC then fails with C3889 unless it sees <string_view> itself.
+    /// MSVC then fails with C3889 unless it sees `<string_view>` itself.
     /// @param stored The stored names.
     /// @param viewed The names looked up.
     /// @return Their order, by module name, then field name.

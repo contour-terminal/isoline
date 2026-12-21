@@ -148,12 +148,13 @@ in the deterministic mode, what the default limits' deepest call needs. [threads
 suite holds the engines to.
 
 Every `.wast` file of the pinned `wasm3` `test/core` and `test/custom` trees has a row in
-`tests/spec/files.txt`: a row that imports it, or an `exclude` row with its reason. Checked against a
-checkout of `WebAssembly/spec` (any commit containing the pinned one), in a scratch directory, where
-`comm` printing nothing means the two lists are equal:
+`tests/spec/files.txt`: a row that imports it, or an `exclude` row with its reason. Checked from this checkout,
+against a checkout of `WebAssembly/spec` beside it in `../spec` (any commit containing the pinned one), in a scratch
+directory, where `comm` printing nothing means the two lists are equal:
 
+<!-- command: examples/website/commands/conformance.sh#spec-files -->
 ```sh
-cd "$(mktemp -d)" && repo=<this checkout> && spec=<spec checkout>   # absolute paths
+repo="$PWD" && spec="$(cd ../spec && pwd)" && cd "$(mktemp -d)"
 git -C "$spec" ls-tree -r --name-only 9d36019973201a19f9c9ebb0f10828b2fe2374aa test/core test/custom \
   | sed -n 's|^test/\(.*\)\.wast$|\1|p' | LC_ALL=C sort > pinned.txt
 awk '$1 == "wasm3" { print $2 }' "$repo/tests/spec/files.txt" | LC_ALL=C sort > listed.txt
@@ -233,7 +234,7 @@ by the rights check core-cpp's descriptor makes for every operation a right it l
 whose answer is `not-permitted` everywhere, and the stream reports it through its future. No pinned guest expects
 otherwise: the filesystem group passes 14 of 14.
 
-#### The mechanical 100 % check (D11)
+#### The mechanical 100% check (D11)
 
 Every bound function is an obligation, one per (path, direction): `Coverage.witEqualsBound` holds the generator's
 `BoundFunctions` equal to the vendored WIT's, and `scripts/wasi-coverage.py` (CTest `wasi-coverage`, label `wasi-suite`)
@@ -667,6 +668,7 @@ every module of every object-route run goes through the object.
 
 The language Isoline accepts is exactly what the pinned oracle accepts:
 
+<!-- command: examples/website/commands/conformance.sh#oracle -->
 ```sh
 wasm-tools validate --features=wasm3,threads,wide-arithmetic,compact-imports,custom-page-sizes <module.wasm>
 ```

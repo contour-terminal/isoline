@@ -1844,5 +1844,26 @@ def aaOf(first, second):
     return abs(first - second) / ((first + second) / 2)
 
 
+class TablesTest(unittest.TestCase):
+    """The tables the methodology page shows (`tables`): every row of the harness, each once."""
+
+    def test_every_runner_listed(self):
+        rows = benchmark.runnersMarkdown().splitlines()[2:]
+        self.assertEqual([row.split("`")[1] for row in rows], [runner.name for runner in benchmark.RUNNERS])
+
+    def test_every_bar_listed_with_its_limit(self):
+        rows = benchmark.barsMarkdown().splitlines()[2:]
+        self.assertEqual(len(rows), len(benchmark.ENGINE_BARS))
+        for row, bar in zip(rows, benchmark.ENGINE_BARS):
+            self.assertIn(f"| {bar.title} |", row)
+            self.assertIn(f"| {bar.limit:.2f} |", row)
+
+    def test_command_prints_a_table(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(benchmark.main(["tables", "bars"]), 0)
+        self.assertEqual(output.getvalue(), benchmark.barsMarkdown() + "\n")
+
+
 if __name__ == "__main__":
     unittest.main()

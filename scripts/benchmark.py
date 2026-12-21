@@ -2303,6 +2303,37 @@ def commandGate(arguments):
     return 0
 
 
+def runnersMarkdown(runners=RUNNERS):
+    """The runner table as the methodology page shows it (website/benchmarks/methodology.md): each row's name, what it
+    runs, the build its binary comes from, its roles and the row its ratios are over."""
+    lines = ["| Runner | Kind | Build | Roles | Ratios over |", "|---|---|---|---|---|"]
+    for runner in runners:
+        lines.append(f"| `{runner.name}` | {runner.kind} | {runner.build or 'pinned'} | {', '.join(runner.roles)} "
+                     f"| `{runner.against}` |")
+    return "\n".join(lines)
+
+
+def barsMarkdown(bars=ENGINE_BARS):
+    """The engine bars as the methodology page shows them: each bar's row, the row it is over, its rule, its limit,
+    its role, and the machines whose runs hold it (every machine's where none is named)."""
+    lines = ["| Bar | Row | Over | Rule | Limit | Role | Machines |", "|---|---|---|---|---:|---|---|"]
+    for bar in bars:
+        machines = ", ".join(bar.machines) if bar.machines else "every"
+        lines.append(f"| {bar.title} | `{bar.runner}` | `{bar.against}` | {bar.rule} | {bar.limit:.2f} | {bar.role} "
+                     f"| {machines} |")
+    return "\n".join(lines)
+
+
+## The tables the `tables` command prints, each the generator of a generated block of the methodology page
+## (scripts/generated-blocks.txt). Adding a table is adding a row.
+TABLES = {"runners": runnersMarkdown, "bars": barsMarkdown}
+
+
+def commandTables(arguments):
+    print(TABLES[arguments.table]())
+    return 0
+
+
 def commandReport(arguments):
     if arguments.cells:
         writeReport(arguments.doc, cellsMarkdown(readMeasurements(arguments), cellGateNamed(arguments.cells)),
@@ -2856,6 +2887,9 @@ def main(argv=None):
     cellsOption(report, "the cell gate's report, into its own block of --doc")
     cellCountsOption(report)
 
+    tables = commands.add_parser("tables", help="print a table of the harness's rows as Markdown (TABLES)")
+    tables.add_argument("table", choices=sorted(TABLES))
+
     gate = commands.add_parser("gate", help="exit non-zero unless every blocking engine bar of a benchmark.json is met")
     gate.add_argument("--json", default=str(DEFAULT_JSON))
     cellsOption(gate, "gate the cells of this cell gate instead of the engine bars")
@@ -2884,7 +2918,7 @@ def main(argv=None):
     arguments = parser.parse_args(argv)
     handlers = {"gate": commandGate, "build": commandBuild, "run": commandRun, "calls": commandCalls,
                 "faults": commandFaults, "instructions": commandInstructions, "merge": commandMerge, "report": commandReport,
-                "combine": commandCombine, "threads": commandThreads,
+                "combine": commandCombine, "threads": commandThreads, "tables": commandTables,
                 **{row.command: functools.partial(commandCallBenchmark, row) for row in CALL_BENCHMARKS}}
     try:
         return handlers[arguments.command](arguments)

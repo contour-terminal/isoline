@@ -34,6 +34,52 @@ add_subdirectory(cache-doc)
 # WASI 0.3: the vendored WIT's and the wasi-testsuite's pins.
 add_subdirectory(wasi)
 
+# The documentation examples' harness, whose docs_examples target and doc-source rows the next lines use.
+include("${PROJECT_SOURCE_DIR}/examples/cmake/IsolineDocExamples.cmake")
+# What the documentation's transcripts run beside the tool (examples/website/check-transcript.py).
+add_subdirectory(support)
+
+# The files the documentation shows that are not docs examples of every tree (isoline_register_doc_source(),
+# examples/cmake/IsolineDocExamples.cmake): another phase's test sources, and examples only some hosts run, each with
+# the CI job that runs it where this tree does not. Adding one is adding a row.
+get_property(isolineDocHostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE)
+set(isolineDocInstallCondition "ISOLINE_INSTALL AND ISOLINE_BUILD_EXAMPLES AND NOT CMAKE_CROSSCOMPILING \
+AND NOT ISOLINE_SANITIZE AND NOT ISOLINE_COVERAGE AND CMAKE_GENERATOR MATCHES \"^Ninja\"")
+set(isolineDocGuardPagesCondition "isolineDocHostRunsCompiledCode AND ISOLINE_TEST_RUNS_GUARD_PAGES")
+set(isolineDocCacheCondition "TARGET isoline::cache AND TARGET core::net AND isolineDocHostRunsCompiledCode")
+set(isolineDocModulesCondition "TARGET isoline::core_module AND ISOLINE_BUILD_EXAMPLES")
+set(isolineDocInstallModulesCondition "${isolineDocInstallCondition} AND ISOLINE_MODULES AND ISOLINE_MODULES_INSTALLABLE")
+set(isolineDocSources
+    # PATH, TEST, and the variable holding the CONDITION (its LANE in <variable>Lane) or "-"
+    "src/isoline/wit/generator/CMakeLists.txt" "GeneratorTool.cmakeFunction" "-"
+    "examples/CMakeLists.txt" "install-examples" "isolineDocInstallCondition"
+    "examples/website/guard_pages.cpp" "docs-example-website-guard_pages" "isolineDocGuardPagesCondition"
+    "examples/website/guard_pages.expected.txt" "docs-example-website-guard_pages" "isolineDocGuardPagesCondition"
+    "examples/website/precompiled_cache.cpp" "docs-example-website-precompiled_cache" "isolineDocCacheCondition"
+    "examples/website/precompiled_cache.expected.txt" "docs-example-website-precompiled_cache"
+        "isolineDocCacheCondition"
+    "examples/website/modules/CMakeLists.txt" "docs-example-website-modules" "isolineDocModulesCondition"
+    "examples/website/modules/main.cpp" "docs-example-website-modules" "isolineDocModulesCondition"
+    "examples/website/modules/main.expected.txt" "docs-example-website-modules" "isolineDocModulesCondition"
+    "tests/modules/recipe/CMakeLists.txt" "isoline_recipe_module_test" "isolineDocModulesCondition"
+    "tests/consumer/ImportConsumer.cpp" "install-import-std-consumer" "isolineDocInstallModulesCondition"
+    "tests/consumer/CMakeLists.txt" "install-import-std-consumer" "isolineDocInstallModulesCondition")
+# The job of .github/workflows/build.yml that runs each condition's tests.
+set(isolineDocInstallConditionLane linux-clang-modules)
+set(isolineDocGuardPagesConditionLane docs)
+set(isolineDocCacheConditionLane docs)
+set(isolineDocModulesConditionLane linux-clang-modules)
+set(isolineDocInstallModulesConditionLane linux-clang-modules)
+while(isolineDocSources)
+    list(POP_FRONT isolineDocSources rowPath rowTest rowCondition)
+    if(rowCondition STREQUAL "-")
+        isoline_register_doc_source(PATH "${PROJECT_SOURCE_DIR}/${rowPath}" TEST ${rowTest})
+    else()
+        isoline_register_doc_source(PATH "${PROJECT_SOURCE_DIR}/${rowPath}" TEST ${rowTest}
+                                    CONDITION "${${rowCondition}}" LANE ${${rowCondition}Lane})
+    endif()
+endwhile()
+
 # The spec runner's self-test: a script with wrong assertions the runner must report and fail on.
 # Two are wrong in their values (1 + 2 is not 4, and dividing by zero is no overflow). The rest pin
 # each failure assertion's stage: for every kind, one module that fails at its stage (passes) and
@@ -590,6 +636,12 @@ add_test(NAME check-install-paths
          COMMAND "${CMAKE_COMMAND}" "-DWORK_DIRECTORY=${CMAKE_CURRENT_BINARY_DIR}/check-install-paths"
                  -P "${PROJECT_SOURCE_DIR}/tests/cmake/check-install-paths_test.cmake")
 set_tests_properties(check-install-paths PROPERTIES LABELS lint TIMEOUT 60)
+# How a documentation example is run and held to its golden output (examples/cmake/RunDocExample.cmake): a changed
+# line, stderr or exit status fails it, and so does a file read that the example does not declare as data.
+add_test(NAME docs-example-harness
+         COMMAND "${CMAKE_COMMAND}" "-DWORK_DIRECTORY=${CMAKE_CURRENT_BINARY_DIR}/docs-example-harness"
+                 -P "${PROJECT_SOURCE_DIR}/tests/cmake/DocExampleHarness_test.cmake")
+set_tests_properties(docs-example-harness PROPERTIES LABELS "docs;lint" TIMEOUT 60)
 # A compiler the table refuses because CMake cannot scan its modules (Apple Clang, clang-cl) gets the
 # tripwire that probes CMake itself, module-scanning-tripwire (cmake/IsolineModules.cmake).
 isoline_add_module_tripwires()
@@ -736,10 +788,91 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME ci-plan-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/ci-plan_test.py")
     set_tests_properties(ci-plan-selftest PROPERTIES LABELS lint)
-    # The website's pages hold no code of their own, and show every example made for them (scripts/site-gate.sh).
-    add_test(NAME site-pages
+    # The website's pages hold no code of their own, and show every example made for them (scripts/site-gate.sh):
+    # the lint's rules; the real run, against the build tree's manifest, is docs-examples-lint (examples/website/).
+    add_test(NAME check-site-pages-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-site-pages_test.py")
-    set_tests_properties(site-pages PROPERTIES LABELS lint)
+    # The generated blocks of the documentation stay on their pages (scripts/generated-blocks.txt).
+    add_test(NAME generated-blocks-current
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-generated-blocks.py"
+                     --bin-dir "${PROJECT_BINARY_DIR}")
+    add_test(NAME check-generated-blocks-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-generated-blocks_test.py")
+    # A generated block that quotes a CMake file's message (scripts/quote-cmake-message.py).
+    add_test(NAME quote-cmake-message-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/quote-cmake-message_test.py")
+    # The WASI host's tables of packages and functions, which generated blocks print (scripts/wasi-functions.py).
+    add_test(NAME wasi-functions-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/wasi-functions_test.py")
+    # The built site's checker (scripts/check-site.py): links, fragments, reachability, the published version.
+    add_test(NAME check-site-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-site_test.py")
+    set_tests_properties(check-site-pages-selftest generated-blocks-current check-generated-blocks-selftest
+                         quote-cmake-message-selftest wasi-functions-selftest check-site-selftest
+                         PROPERTIES LABELS "docs;lint")
+    # The website's toolchain is pinned by version and hash, every transitive package included, and its MkDocs hook
+    # stamps the site with this version and is published only on purpose (website/hooks/isoline.py).
+    add_test(NAME docs-requirements-hashed
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-requirements-hashed.py"
+                     "${PROJECT_SOURCE_DIR}/scripts/site-requirements.txt")
+    add_test(NAME docs-requirements-hashed-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-requirements-hashed_test.py")
+    add_test(NAME docs-hook-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/website/hooks/isoline_test.py")
+    set_tests_properties(docs-requirements-hashed docs-requirements-hashed-selftest docs-hook-selftest
+                         PROPERTIES LABELS "docs;lint")
+    # What needs MkDocs itself, at the pinned versions: a Python whose environment has them, such as the venv
+    # scripts/site-gate.sh makes from scripts/site-requirements.txt. Without one these are not registered.
+    set(ISOLINE_DOCS_PYTHON "" CACHE FILEPATH
+        "A Python with the website's pinned toolchain (scripts/site-requirements.txt), for the docs CTests")
+    set(isolineDocsReason "ISOLINE_DOCS_PYTHON is not set")
+    if(ISOLINE_DOCS_PYTHON)
+        execute_process(COMMAND "${ISOLINE_DOCS_PYTHON}" -I -c "import mkdocs, material, pymdownx"
+                        RESULT_VARIABLE isolineDocsImport OUTPUT_QUIET ERROR_QUIET)
+        if(isolineDocsImport EQUAL 0)
+            set(isolineDocsReason "")
+        else()
+            set(isolineDocsReason "ISOLINE_DOCS_PYTHON (${ISOLINE_DOCS_PYTHON}) cannot import mkdocs")
+        endif()
+    endif()
+    if(isolineDocsReason)
+        message(STATUS "[isoline] docs: docs-snippets-options and docs-site-strict not registered: "
+                       "${isolineDocsReason}")
+    else()
+        # The two snippet options the pages rely on hold at the pinned version (scripts/testdata/mkdocs-snippets/).
+        add_test(NAME docs-snippets-options
+                 COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/mkdocs-snippets_test.py"
+                         --python "${ISOLINE_DOCS_PYTHON}")
+        # The site itself, strict: a page out of the navigation, a dead link or anchor, a missing include fails it.
+        add_test(NAME docs-site-strict
+                 COMMAND "${CMAKE_COMMAND}" -E env NO_MKDOCS_2_WARNING=1
+                         "${ISOLINE_DOCS_PYTHON}" -m mkdocs build --strict --quiet
+                         --config-file "${PROJECT_SOURCE_DIR}/mkdocs.yml" --site-dir "${PROJECT_BINARY_DIR}/docs-site"
+                 WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+        set_tests_properties(docs-snippets-options docs-site-strict PROPERTIES LABELS "docs;lint")
+        set_tests_properties(docs-site-strict PROPERTIES FIXTURES_SETUP docs-site)
+        # The API reference, written into that site by the pinned Doxygen (ISOLINE_DOXYGEN, from
+        # scripts/fetch-tools.py --tool doxygen) and held to the surface; then the whole site as it was built: every
+        # link and fragment, and every page reached. Without Doxygen the site's links into /api/ cannot hold.
+        set(ISOLINE_DOXYGEN "" CACHE FILEPATH
+            "The pinned Doxygen (scripts/fetch-tools.py --tool doxygen), for the docs CTests")
+        if(ISOLINE_DOXYGEN)
+            add_test(NAME docs-doxygen
+                     COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/docs-doxygen.py"
+                             --doxygen "${ISOLINE_DOXYGEN}" --build-dir "${PROJECT_BINARY_DIR}"
+                             --site "${PROJECT_BINARY_DIR}/docs-site")
+            add_test(NAME docs-site-check
+                     COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-site.py"
+                             --allow "${PROJECT_SOURCE_DIR}/scripts/site-unreachable.txt"
+                             "${PROJECT_BINARY_DIR}/docs-site")
+            set_tests_properties(docs-doxygen docs-site-check PROPERTIES LABELS "docs;lint" TIMEOUT 600)
+            set_tests_properties(docs-doxygen PROPERTIES FIXTURES_REQUIRED docs-site FIXTURES_SETUP docs-api)
+            set_tests_properties(docs-site-check PROPERTIES FIXTURES_REQUIRED "docs-site;docs-api")
+        else()
+            message(STATUS "[isoline] docs: docs-doxygen and docs-site-check not registered: "
+                           "ISOLINE_DOXYGEN is not set")
+        endif()
+    endif()
     # The x86-simd-tiers-sde job's runner (P5b D27): each SDE chip's rule, and when a spec directory joins it.
     add_test(NAME simd-tiers-sde-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/simd-tiers-sde_test.py")
@@ -1110,6 +1243,31 @@ if(ISOLINE_MODULE_LINT_CLANG)
                      --work-directory "${CMAKE_CURRENT_BINARY_DIR}/check-module-exports-selftest")
     # Two dozen parses of a few lines each.
     set_tests_properties(check-module-exports-selftest PROPERTIES LABELS lint TIMEOUT 300 SKIP_RETURN_CODE 77)
+    # The walk the lint and the docs' tools share (walkSurface(), its AstIndex and visitors; D5 of the P16 plan).
+    add_test(NAME check-module-exports-visitor-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-module-exports-visitor_test.py"
+                     --clang "${ISOLINE_MODULE_LINT_CLANG}")
+    set_tests_properties(check-module-exports-visitor-selftest PROPERTIES LABELS "lint;docs" TIMEOUT 120
+                                                                        SKIP_RETURN_CODE 77)
+    # The docs coverage check's rules (scripts/check-docs-coverage.py), one case each.
+    add_test(NAME check-docs-coverage-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-docs-coverage_test.py"
+                     --clang "${ISOLINE_MODULE_LINT_CLANG}")
+    set_tests_properties(check-docs-coverage-selftest PROPERTIES LABELS "lint;docs" TIMEOUT 120
+                                                                SKIP_RETURN_CODE 77)
+    # The API reference's surface (scripts/docs-surface.py): its rules on the fixture, and docs/doxygen-surface.cfg
+    # and the api-names block current with the isoline module's header set.
+    add_test(NAME docs-surface-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/docs-surface_test.py"
+                     --clang "${ISOLINE_MODULE_LINT_CLANG}")
+    add_test(NAME docs-surface-current
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/docs-surface.py"
+                     --manifest "${PROJECT_BINARY_DIR}/modules/isoline.surface.json"
+                     --clang "${ISOLINE_MODULE_LINT_CLANG}"
+                     --work-directory "${CMAKE_CURRENT_BINARY_DIR}/docs-surface-current" --check)
+    # One parse of the header set, as module-exports-isoline's, and as heavy: alone.
+    set_tests_properties(docs-surface-selftest docs-surface-current PROPERTIES LABELS "lint;docs" TIMEOUT 300)
+    set_tests_properties(docs-surface-current PROPERTIES RUN_SERIAL TRUE)
     # The reflected module surface's comparison (meta-module-surface.reflection), on the lint's fixture module
     # and stand-ins for the reflection program (scripts/testdata/module-surface/): on every lane with the lint,
     # reflection native or not, since the comparison is Python.

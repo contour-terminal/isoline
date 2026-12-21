@@ -40,6 +40,7 @@ target_sources(isoline_cli
         GrantOptions.cpp
         IsolineApp.cpp
         NetworkOptions.cpp
+        Reference.cpp
         RunFailures.cpp
         RequestWatchdog.cpp
         RunVerb.cpp
@@ -66,6 +67,7 @@ target_sources(isoline_cli
             GrantOptions.hpp
             IsolineApp.hpp
             NetworkOptions.hpp
+            Reference.hpp
             RequestWatchdog.hpp
             RunFailures.hpp
             ServeBounds.hpp
@@ -83,6 +85,12 @@ target_sources(isoline_cli
 # (isoline::wasi, ComponentRun.hpp).
 target_link_libraries(isoline_cli PUBLIC isoline::text isoline::component_text isoline::cache isoline::wasi isoline::wasi_http core::cli core::platform core::async core::fs core::net core::http)
 isoline_apply_target_policy(isoline_cli)
+
+# The tool's reference for docs/cli.md, from its own rows (Reference.hpp): scripts/generated-blocks.txt runs it for
+# the page's cli-verbs and cli-options blocks. Built with the tool, never installed.
+add_executable(isoline_cli_reference ReferenceMain.cpp)
+target_link_libraries(isoline_cli_reference PRIVATE isoline::cli)
+isoline_apply_target_policy(isoline_cli_reference)
 
 add_executable(isoline main.cpp ${isolineCliEntry} ${isolineCliHost})
 target_link_libraries(isoline PRIVATE isoline::cli)

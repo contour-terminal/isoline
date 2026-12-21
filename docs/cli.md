@@ -5,6 +5,7 @@ convert between WebAssembly text and binary, `aot` compiles a module to an objec
 object. `aot` and `run` use the compiled engine, and `run` keeps what it compiles in the [cache](cache.md). The
 build makes the tool at `out/<preset>/src/isoline/cli/isoline`.
 
+<!-- command: examples/website/commands/cli.sh#verbs -->
 ```sh
 isoline compile app.wat -o app.wasm       # text to a binary
 isoline disassemble app.wasm -o app.wat   # a binary to text
@@ -14,6 +15,20 @@ isoline run app.wasm                      # compile and cache the first time, lo
 isoline run app.wasm --invoke add 2 3     # call an export with arguments, print its results
 isoline run app.wasm --no-cache           # neither read nor write the cache
 ```
+
+## Every verb
+
+The verbs, and the options each takes, as the tool's own rows (`cli::Verbs`) say; `isoline help` prints the same:
+
+<!-- cli-verbs:begin -->
+| Verb | What it does | Options |
+| --- | --- | --- |
+| `compile` | Compiles a text module (.wat) to a binary (.wasm). | `--output`, `--features` |
+| `disassemble` | Writes a binary (.wasm) as text (.wat). | `--output`, `--features` |
+| `run` | Runs a module (.wasm, .wat) or an object (.isoline): calls its _start, or the export --invoke names; or runs a wasi:cli/command component with the grants given. | `--engine`, `--bounds`, `--mode`, `--cpu-features`, `--features`, `--invoke`, `--no-cache`, `--cache-dir`, `--cache-max-bytes`, `--dir`, `--read-only-dir`, `--env`, `--cwd`, `--wasi-call-log`, `--prepare-only`, `--allow-connect`, `--allow-bind`, `--allow-listen`, `--allow-lookup`, `--inherit-network`, `--tls-trust` |
+| `aot` | Compiles a core module (.wasm) to an object (.isoline) that run loads without compiling. | `--output`, `--engine`, `--bounds`, `--mode`, `--cpu-features`, `--features` |
+| `serve` | Serves a wasi:http/service component over HTTP, a store per request, until interrupted. | `--engine`, `--bounds`, `--mode`, `--cpu-features`, `--features`, `--dir`, `--read-only-dir`, `--env`, `--cwd`, `--wasi-call-log`, `--allow-connect`, `--allow-bind`, `--allow-listen`, `--allow-lookup`, `--inherit-network`, `--tls-trust`, `--listen`, `--max-connections`, `--drain-timeout`, `--max-concurrent-requests`, `--max-queued-requests`, `--request-timeout`, `--post-response-grace`, `--memory-budget` |
+<!-- cli-verbs:end -->
 
 ## `compile` and `disassemble`
 
@@ -220,6 +235,46 @@ An input is opened as you named it, every symbolic link on its path followed, an
 a regular file, decided on the opened file itself: a directory, a FIFO or a device named as the input is refused
 at once. Standard input, `-`, may be a pipe.
 
+## Every option
+
+Every option, the values it accepts, its default and the verbs that take it, from the tool's option rows
+(`cli::VerbOptions`). An option a verb does not take is a command-line error (exit 125):
+
+<!-- cli-options:begin -->
+| Option | Values | Default | Verbs | What it does |
+| --- | --- | --- | --- | --- |
+| `-o FILE`, `--output FILE` | any | none | `compile`, `disassemble`, `aot` | Where to write the result; - is standard output. Required. |
+| `--features SET` | `all`, `wasm3` | `all` | `compile`, `disassemble`, `run`, `aot`, `serve` | The proposals the input may use: all (the default) or wasm3. |
+| `--engine ENGINE` | `compiled`, `interpreter`, `reference` | none | `run`, `aot`, `serve` | The engine: compiled (the default where the host has a code generator), interpreter or reference. |
+| `--bounds BOUNDS` | `explicit`, `guard-pages` | `explicit` | `run`, `aot`, `serve` | How memory accesses are checked: explicit (the default) or guard-pages. |
+| `--mode MODE` | `production`, `deterministic` | `production` | `run`, `aot`, `serve` | How the input runs: production (the default) or deterministic. |
+| `--cpu-features CPU` | `native`, `baseline` | `native` | `run`, `aot`, `serve` | The CPU features compiled code may use: native (the default, this host's) or baseline. |
+| `--invoke EXPORT` | any | `_start` | `run` | The export to call: _start by default. |
+| `--no-cache` | none: a flag | none | `run` | Neither reads nor writes the cache. |
+| `--cache-dir DIRECTORY` | any | none | `run` | The cache's directory, instead of the user's cache directory. |
+| `--cache-max-bytes BYTES` | any | `268435456` | `run` | The most bytes the cache holds: 268435456 (256 MiB) by default; at least 1, --no-cache turns the cache off. |
+| `--dir HOST[::GUEST]` | any | none | `run`, `serve` | Grants a component the directory HOST, read-write, as GUEST (by default, the same path). Repeatable. |
+| `--read-only-dir HOST[::GUEST]` | any | none | `run`, `serve` | Grants a component the directory HOST, read-only, as GUEST. Repeatable. |
+| `--env NAME[=VALUE]` | any | none | `run`, `serve` | Passes a component the variable NAME, with VALUE, or the tool's own value. Repeatable. |
+| `--cwd GUEST` | any | none | `run`, `serve` | A component's initial working directory, by its guest path: none by default. |
+| `--wasi-call-log FILE` | any | none | `run`, `serve` | Writes every WASI function a component reached to FILE, one per line (diagnostics). |
+| `--prepare-only` | none: a flag | none | `run` | Loads a component and exits, running nothing. |
+| `--allow-connect ADDRESS[/PREFIX]:PORT[-PORT]` | any | none | `run`, `serve` | Lets a component connect to the addresses and ports given (* for any): TCP, UDP and HTTP. Repeatable. |
+| `--allow-bind ADDRESS[/PREFIX]:PORT[-PORT]` | any | none | `run`, `serve` | Lets a component bind a socket to the addresses and ports given. Repeatable. |
+| `--allow-listen ADDRESS[/PREFIX]:PORT[-PORT]` | any | none | `run`, `serve` | Lets a component listen on the addresses and ports given. Repeatable. |
+| `--allow-lookup NAME\|*.SUFFIX\|*` | any | none | `run`, `serve` | Lets a component look up the name, every name below the suffix, or every name. Repeatable. |
+| `--inherit-network` | none: a flag | none | `run`, `serve` | Lets a component connect, bind, listen and look up anything, as the tool could. |
+| `--tls-trust system\|FILE` | any | `system` | `run`, `serve` | What a component's TLS connections trust: the system's store (the default) or the certificates of a PEM file. Never nothing. |
+| `--listen ADDRESS:PORT` | any | `127.0.0.1:8080` | `serve` | Where serve accepts connections: 127.0.0.1:8080 by default; port 0 picks a free one. |
+| `--max-connections COUNT` | any | `1024` | `serve` | The connections serve holds at once: 1024 by default; a further one waits to be accepted. |
+| `--drain-timeout DURATION` | any | `10s` | `serve` | How long serve lets its requests finish once asked to stop: 10s by default (ms, s or m). |
+| `--max-concurrent-requests COUNT` | any | `256` | `serve` | The requests serve gives a store at once: 256 by default; a further one waits in the queue. |
+| `--max-queued-requests COUNT` | any | `1024` | `serve` | The requests that may wait for a store: 1024 by default; a further one is answered 503. |
+| `--request-timeout DURATION` | any | `30s` | `serve` | A request's deadline: 30s by default; its store is interrupted past it. |
+| `--post-response-grace DURATION` | any | `1s` | `serve` | How long a store runs on after its response ended: 1s by default; then it goes. |
+| `--memory-budget BYTES` | any | `4GiB` | `serve` | The memory serve's stores may take together, each counted at its worst case: 4GiB by default (B, KiB, MiB or GiB). |
+<!-- cli-options:end -->
+
 ## Where the key and the cache live
 
 | OS | Key (`cache.key`) | Cache |
@@ -246,7 +301,7 @@ and the run goes on uncached.
 The table is generated from the tool's own refusal rows (`cli::Refusals`) and checked against them by the
 lint `cache-doc-current`:
 
-<!-- generated:exit-codes -->
+<!-- cli-exit-codes:begin -->
 | Status | Refusal |
 | --- | --- |
 | 0 | none: the verb did what was asked |
@@ -277,7 +332,7 @@ lint `cache-doc-current`:
 | 125 | the WASI host failed |
 | 126 | the component is not a wasi:http/service component, which serve runs |
 | 125 | serve cannot listen on the address given |
-<!-- /generated:exit-codes -->
+<!-- cli-exit-codes:end -->
 
 The tool used to exit with 1 for a rejected input and 2 for a usage or I/O error; those are 126 and 125 now,
 and a missing input file is 127.

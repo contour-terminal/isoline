@@ -30,11 +30,11 @@ program's `_start` function, if it has one.
 Isoline remembers the native code it makes, so the second run of the same `.wasm` or `.wat` file starts
 faster.
 
-!!! note "What `run` can't do yet"
+!!! note "Programs that need the outside world"
 
-    Programs that need something from the outside, such as files or the clock, don't run from the command
-    line yet. That support (WASI 0.3) is being built. In [your own application](embedding.md#give-the-guest-a-function)
-    you can already give a guest any function you like.
+    A program that needs files, the clock, the network or its environment is a WASI component, and `run`
+    gives it only what you grant on the command line: [WASI and its permissions](wasi/permissions.md) shows
+    how. In [your own application](embedding/host-functions.md) you can give a guest any function you like.
 
 ## Convert between text and binary
 
@@ -71,6 +71,16 @@ Dividing by zero stops the guest. WebAssembly calls that a *trap*, and Isoline t
 --8<-- "examples/website/cli/trap.console"
 ```
 
+A guest that does not compile is refused before anything runs, with the file, line and column of the mistake:
+
+```wat
+--8<-- "examples/website/cli/typo.wat"
+```
+
+```console
+--8<-- "examples/website/cli/compile-error.console"
+```
+
 In scripts, the exit status tells you what happened:
 
 | Status | Meaning |
@@ -82,10 +92,10 @@ In scripts, the exit status tells you what happened:
 | 127 | there is no such file |
 
 A WASI component's own exit status passes through as it is, even one of 125 to 127, so for a component these
-numbers are a hint, not proof: the [reference](https://github.com/contour-terminal/isoline/blob/master/docs/cli.md#exit-status) has the details.
+numbers are a hint, not proof: the [reference](reference/cli.md#exit-status) has the details.
 
 ## Find every option
 
 `isoline help` lists them all. The
-[command-line reference](https://github.com/contour-terminal/isoline/blob/master/docs/cli.md) covers `run`
+[command-line reference](reference/cli.md) covers `run`
 and `aot` in depth.

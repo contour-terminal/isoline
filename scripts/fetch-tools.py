@@ -9,7 +9,8 @@ the CI lanes that install a pinned CMake, Ninja or LLVM.
 
 Every tool is a set of lock rows, so pinning another one is adding rows, not code:
   <tool>.version                the release
-  <tool>.url                    its download URL, a template of {version} and {archive}
+  <tool>.url                    its download URL, a template of {version}, {versionWithUnderscores} (1_18_0 for
+                                1.18.0, as Doxygen's release tags spell it) and {archive}
   <tool>.archive.<platform>     the release asset for a platform, a template of {version}
   <tool>.executable.<platform>  the executable's path inside that archive, a template of {version}
   <tool>.sha256.<platform>      the asset's SHA-256
@@ -363,6 +364,11 @@ def cachedTool(tool, lockPath=DEFAULT_LOCK, cache=DEFAULT_CACHE, name=None):
     return None
 
 
+def templateFields(version):
+    """What a lock row's template may name of @p version: {version} itself and {versionWithUnderscores}."""
+    return {"version": version, "versionWithUnderscores": version.replace(".", "_")}
+
+
 def ensureTool(tool, lockPath=DEFAULT_LOCK, cache=DEFAULT_CACHE, name=None):
     """Returns the path of the pinned tool's executable, downloading and verifying it when not cached.
     name is the platform to fetch for (default: this host's)."""
@@ -372,7 +378,7 @@ def ensureTool(tool, lockPath=DEFAULT_LOCK, cache=DEFAULT_CACHE, name=None):
     archiveName = lockRow(lock, f"{tool}.archive.{name}", lockPath).format(version=version)
     executablePath = lockRow(lock, f"{tool}.executable.{name}", lockPath).format(version=version)
     expected = lockRow(lock, f"{tool}.sha256.{name}", lockPath).lower()
-    url = lockRow(lock, f"{tool}.url", lockPath).format(version=version, archive=archiveName)
+    url = lockRow(lock, f"{tool}.url", lockPath).format(**templateFields(version), archive=archiveName)
     members = [member.format(version=version) for member in lock.get(f"{tool}.members.{name}", "").split()]
     stem = f"{tool}-{version}-{name}"
 
@@ -445,6 +451,8 @@ VERSION_LINES = [
     # cl.exe, run without arguments: "Microsoft (R) C/C++ Optimizing Compiler Version 19.44.35217 for x64".
     ("msvc", re.compile(rf"\bCompiler Version {VERSION}(?:\s|$)"), None),
     ("wasm-tools", re.compile(rf"^wasm-tools {VERSION}"), None),
+    # Doxygen prints its version and the commit: "1.18.0 (8e1b0b2a…)".
+    ("doxygen", re.compile(rf"^{VERSION}(?:\s|$)"), None),
     # "wasmtime 50.0.3 (9bbe3e2f8 2026-11-19)".
     ("wasmtime", re.compile(rf"^wasmtime {VERSION}"), None),
     # wit-bindgen's CLI names its crate: "wit-bindgen-cli 0.63.0".

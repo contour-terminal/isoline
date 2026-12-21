@@ -1,0 +1,2 @@
+$ isoline run hello.wat
+Hello from a WASI command!

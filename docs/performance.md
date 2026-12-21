@@ -292,6 +292,7 @@ over the 19 shootout guests (12 interleaved pairs per runner and guest, and 12 m
 its runners built by msvc-wine's `cl.exe`), then `benchmark.py combine`, which printed the table below. The lanes'
 raw runs are `benchmarks/results/2026-11-29/` (`provenance.txt` the head, the load and Wine's version):
 
+<!-- command: examples/website/commands/performance.sh#combine -->
 ```sh
 python3 -I scripts/benchmark.py combine benchmarks/results/2026-11-29/isoline-interpreter-tailcall.json \
     benchmarks/results/2026-11-29/isoline-interpreter-tailcall-gcc.json \
@@ -552,6 +553,7 @@ The 2026-11-28 interpreter run is generated from the committed raw runs, `benchm
 full run (`run.json`, with the host→guest call rows of `benchmark.py calls`), and the guests measured
 again (`rerun-1.json`, `rerun-2.json`). Nothing in its block was edited by hand:
 
+<!-- command: examples/website/commands/performance.sh#merge -->
 ```sh
 python3 -I scripts/benchmark.py merge benchmarks/results/2026-11-28/run.json \
     benchmarks/results/2026-11-28/rerun-1.json benchmarks/results/2026-11-28/rerun-2.json \
@@ -1139,6 +1141,7 @@ bytecode interpreter's dispatch loop and a garbage collector, running inside Iso
 only**: the `javascript` group of `GUEST_GROUPS` in `scripts/benchmark.py`, never in the bar, which stays the
 shootout's, and run only where `--guests` names them, so a default or `--pinned-n` run is unchanged:
 
+<!-- command: examples/website/commands/performance.sh#javascript -->
 ```sh
 python3 -I scripts/benchmark.py instructions --update --guests javascript \
     --runners isoline-interpreter-tailcall,isoline-interpreter-threaded,isoline-interpreter-switch,wamr-contour,wamr-classic
@@ -1177,6 +1180,7 @@ instructions on the reference machine (x86-64):
   `CollectorKind::None` would be;
 - the non-GC rows must not regress: `benchmarks/baseline-instructions.json` within P4's noise rule.
 
+<!-- command: examples/website/commands/performance.sh#p20a-gc -->
 ```sh
 python3 -I scripts/benchmark.py build
 python3 -I scripts/benchmark.py instructions --cells p20a-gc
@@ -1212,6 +1216,7 @@ callgrind's instructions on the reference machine (x86-64), arm64 following; the
 ([compiler.md](compiler.md#garbage-collection-p20b)) takes P20 Task 23b, a guard reservation in its place, and is
 measured again.
 
+<!-- command: examples/website/commands/performance.sh#p20b-gc -->
 ```sh
 python3 -I scripts/benchmark.py build
 python3 -I scripts/benchmark.py instructions --cells p20b-gc --json out/p20b-gc-instructions.json
@@ -1271,6 +1276,7 @@ work, so the call returns `Interrupted` in a time that does not grow with the li
 measures it on both interpreters, `gc-large-retained-heap`'s shape, each interrupt in a store of its own raised a
 random time into a collection; the bar is p99 ≤ 10 ms (spec §7). Its size comes from the environment:
 
+<!-- command: examples/website/commands/performance.sh#collection-latency -->
 ```sh
 ISOLINE_COLLECTION_LATENCY_LIVE_MIB=512 ISOLINE_COLLECTION_LATENCY_INTERRUPTS=10000 \
     out/clang-release/benchmarks/isoline_benchmark_test "CollectionLatency.interruptP99"
@@ -1298,10 +1304,14 @@ memories, copies the data segments and runs the start functions, and destroys it
 on the wasi-testsuite's `http-service.wasm`, loaded once. It prints each phase's median microseconds per store over
 five timed runs of 1,000 stores after a warm-up run:
 
+<!-- command: examples/website/commands/performance.sh#serve-instantiation -->
 ```sh
-out/<preset>/benchmarks/isoline-benchmark-serve-instantiation \
-    --component out/<preset>/wasi-testsuite/prebuilt/http-service.wasm [--engine compiled|interpreter] [--dir <dir>]
+out/clang-release/benchmarks/isoline-benchmark-serve-instantiation \
+    --component out/clang-release/wasi-testsuite/prebuilt/http-service.wasm --engine compiled
 ```
+
+`--engine interpreter` measures the interpreter instead, and `--dir <dir>` grants each store one read-only
+directory.
 
 | engine | context | instantiate | destroy | request |
 |---|---:|---:|---:|---:|

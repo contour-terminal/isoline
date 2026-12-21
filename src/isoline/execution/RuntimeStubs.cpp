@@ -1231,8 +1231,8 @@ namespace
             case Opcode::ArrayInitElem: return { reference, binary::I32, binary::I32, binary::I32 };
             default: break; // uncovered(stub-of-another-opcode)
         }
-        ISOLINE_INVARIANT(false); // uncovered(stub-of-another-opcode): translation calls these two alone
-        return {};                // uncovered(stub-of-another-opcode)
+        Require(false); // uncovered(stub-of-another-opcode): translation calls these two alone
+        return {};      // uncovered(stub-of-another-opcode)
     }
 
     /// Executes the GC instruction @p opcode of immediates @p a and @p b as the reference interpreter does,

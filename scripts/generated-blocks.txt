@@ -1,0 +1,42 @@
+# The generated blocks of the documentation: the text between `<!-- <block>:begin -->` and `<!-- <block>:end -->` on
+# <page> is written by a program, never by hand, and the CTest <owner> holds it to that. <generator> is the command
+# that prints the block (scripts/check-generated-blocks.py runs it, {bin} the build tree's binaries), or `-` where the
+# owner checks the block itself. A code block inside a generated block is exempt from the pages' fence rule
+# (scripts/check-site-pages.py). Adding a block is adding a row.
+# A `-` row owned by generated-blocks-current is held to its markers alone: its text is written by a program no CTest
+# can run (scripts/benchmark.py report, from a measured run), or is P15b's to fill at 1.0 (tiers, security-facts).
+#
+# block                   page                            owner                    generator
+badges                    README.md                       badges-readme-current    -
+pending                   docs/conformance.md             conformance-doc-current  -
+unrunnable                docs/conformance.md             conformance-doc-current  -
+selections                docs/conformance.md             conformance-doc-current  -
+exclusions                docs/conformance.md             conformance-doc-current  -
+divergences               docs/conformance.md             conformance-doc-current  -
+parity-divergences        docs/conformance.md             conformance-doc-current  -
+component-exclusions      docs/conformance.md             conformance-doc-current  -
+component-skips           docs/conformance.md             conformance-doc-current  -
+component-recorded-skips  docs/conformance.md             conformance-doc-current  -
+component-divergences     docs/conformance.md             conformance-doc-current  -
+cli-verbs                 docs/cli.md                     generated-blocks-current {bin}/src/isoline/cli/isoline_cli_reference cli-verbs
+cli-options               docs/cli.md                     generated-blocks-current {bin}/src/isoline/cli/isoline_cli_reference cli-options
+cli-exit-codes            docs/cli.md                     cache-doc-current        -
+envelope                  docs/cache.md                   cache-doc-current        -
+payload-sections          docs/cache.md                   cache-doc-current        -
+build-identity-exclusions docs/cache.md                   cache-doc-current        -
+build-identity-headers    docs/cache.md                   cache-doc-current        -
+vs-generator-refusal      docs/modules.md                 generated-blocks-current python3 -I scripts/quote-cmake-message.py --indent 2 cmake/isolineConfig.cmake.in "[isoline] installed C++ modules need"
+benchmark                 docs/performance.md             generated-blocks-current -
+benchmark:p5b-a           docs/performance.md             generated-blocks-current -
+benchmark:p5b-b           docs/performance.md             generated-blocks-current -
+benchmark:p5b-c           docs/performance.md             generated-blocks-current -
+benchmark:p20b-gc         docs/performance.md             generated-blocks-current -
+benchmark-runners         website/benchmarks/methodology.md generated-blocks-current python3 -I scripts/benchmark.py tables runners
+benchmark-bars            website/benchmarks/methodology.md generated-blocks-current python3 -I scripts/benchmark.py tables bars
+tiers                     website/platforms.md            generated-blocks-current -
+security-facts            website/security-model.md       generated-blocks-current -
+groups-table              docs/ci.md                      ci-plan-selftest         -
+api-names                 website/reference/api-names.md  docs-surface-current     -
+wasi-packages             docs/wasi.md                    generated-blocks-current python3 -I scripts/wasi-functions.py packages
+wasi-layer                website/wasi/permissions.md     generated-blocks-current python3 -I scripts/wasi-functions.py layer
+wasi-functions            website/wasi/permissions.md     generated-blocks-current python3 -I scripts/wasi-functions.py functions

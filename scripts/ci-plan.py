@@ -250,6 +250,7 @@ RUNNER_JOBS = {
     "extension-guests": "ubuntu-24.04",
     "benchmark-guests": "ubuntu-24.04",
     "doc-checks": "ubuntu-24.04",
+    "docs": "ubuntu-24.04",
 }
 
 # The jobs that need no plan, the plan's own among them, whose runner no plan can choose: their runs-on is the trust
@@ -342,8 +343,8 @@ LANE_TIERS = {"quick": (), "full": ("full",), "nightly": ("full", "nightly")}
 # What docs/ci.md's lane table says of each lane: when it runs, and what it runs besides its groups.
 LANE_DOCS = {
     "quick": ("every pull request push, every merge group, every master push",
-              "the required checks: ASan and macOS, on fewer shards, each running the quick share of its suite, and "
-              "clang-format; the vendor and guest checks"),
+              "the required checks: ASan and macOS, on fewer shards, each running the quick share of its suite, "
+              "clang-format and the documentation site; the vendor and guest checks"),
     "full": ("a dispatch, a pull request labelled `ci:full`, a merge group with any pull request so labelled",
              "every job, every test, every architecture"),
     "nightly": ("a timer of ours by a dispatch, at night (the schedule, Build 01:23 UTC and Benchmark arm64 03:07 UTC, "
@@ -439,7 +440,9 @@ GROUP_NAMES = tuple(group.name for group in GROUPS)
 # Windows MSVC is not one since 2026-12-10 (the owner's decision): it is the windows group. Nor is GCC since
 # 2026-12-16 (the owner's decision too), the gcc group: the ruleset still names Linux GCC (gcc-debug), which a run
 # without the group reports as skipped, and GitHub counts a skipped check as passed.
-REQUIRED_CHECKS = ("clang-format", "Linux Clang (ASan + UBSan, clang-tidy)", "macOS Apple Clang")
+# The documentation site (the docs job: the website's gate, scripts/site-gate.sh) is one since 2026-12-21 (the
+# owner's decision): every page, example and reference it shows is built and checked on every run.
+REQUIRED_CHECKS = ("clang-format", "Linux Clang (ASan + UBSan, clang-tidy)", "macOS Apple Clang", "Documentation site")
 
 # The tiers whose groups a label may enable, by event; any other event's labels enable groups of every tier. A merge
 # group's members ran their nightly-tier groups on their own pull requests, and the queue waits for the required
@@ -488,13 +491,28 @@ DOCS_READ_BY_TESTS = (
     "CONTRIBUTING.md", "README.md", "docs/c-api.md", "docs/cache.md", "docs/cli.md", "docs/compiler.md",
     "docs/conformance.md", "docs/cross-compiling.md", "docs/design/component-model.md", "docs/embedding.md",
     "docs/fuzzing.md", "docs/interpreter.md", "docs/language-features.md", "docs/modules.md", "docs/performance.md",
-    "docs/platform.md", "docs/project-board.md",
+    "docs/platform.md", "docs/project-board.md", "docs/wasi.md",
+    "scripts/testdata/mkdocs-snippets/pages/index.md", "website/reference/api-names.md",
 )
 # Documents the sources name without reading them, each with where and why.
 DOCS_NAMED_NOT_READ = {
     "docs/ci.md": "scripts/tidy-selection_test.py names it as a changed file; DOC_CHECKS' ci-plan_test.py reads it",
     "docs/windows-gate.md": "scripts/windows-affected_test.py names it as a changed path no rule may flag",
     "website/index.md": "scripts/check-site-pages_test.py writes one of its own; DOC_CHECKS runs it over the real pages",
+    "website/benchmarks/methodology.md": "the website's pages are the docs job's, which runs on a docs-only change too",
+    "website/cache/embedding.md": "the website's pages are the docs job's, which runs on a docs-only change too",
+    "website/components.md": "the website's pages are the docs job's, which runs on a docs-only change too",
+    "website/embedding/index.md": "the website's pages are the docs job's, which runs on a docs-only change too",
+    "website/internals/component-model.md": "a bare component-model.md names it too; the site's stub of"
+                                            " docs/design/component-model.md, which the docs job builds",
+    "website/platforms.md": "the website's pages are the docs job's, which runs on a docs-only change too",
+    "website/security-model.md": "the website's pages are the docs job's, which runs on a docs-only change too",
+    "website/wasi/permissions.md": "the website's pages are the docs job's, which runs on a docs-only change too",
+    "website/reference/performance.md": "a bare performance.md names it too; the site's stub of docs/performance.md,"
+                                        " which the docs job builds",
+    "website/reference/cli.md": "a bare cli.md names it too; the site's stub of docs/cli.md, which the docs job builds",
+    "website/reference/conformance.md": "a bare conformance.md names it too; the site's stub of docs/conformance.md,"
+                                        " which the docs job builds",
 }
 
 # The documentation checks a docs-only run runs instead of the build (`--run-doc-checks`): each a script of the

@@ -51,6 +51,8 @@ struct TypedCallError
     std::optional<FuncType> found {}; ///< SignatureMismatch: the type the function has.
 };
 
+/// A guest function called as a C++ function of @p Signature, a function type R(Args...): only the
+/// specialization below is defined.
 template <typename Signature>
 class TypedCall;
 

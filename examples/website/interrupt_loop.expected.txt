@@ -1,0 +1,2 @@
+spin() was interrupted
+and so is every later call

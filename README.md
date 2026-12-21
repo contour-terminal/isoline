@@ -45,6 +45,7 @@ WebAssembly from your terminal.
 You need Git, CMake 3.25 or newer, Ninja, and a recent GCC, Clang or Apple Clang. On Windows with MSVC, see
 [docs/building.md](docs/building.md).
 
+<!-- command: examples/website/commands/try.sh#try -->
 ```sh
 git clone https://github.com/contour-terminal/isoline.git
 cd isoline
@@ -73,8 +74,10 @@ option, and [docs/wasi.md](docs/wasi.md) what WASI covers.
 
 ## A taste of the embedding API
 
-Load a guest, give it a function to call, and call one of its own. The test suite compiles and runs this code:
+Load a guest, give it a function to call, and call one of its own. This is part of
+[examples/website/hello_add.cpp](examples/website/hello_add.cpp), which the test suite compiles and runs:
 
+<!-- example: examples/website/hello_add.cpp#readme-includes,readme-body -->
 ```cpp
 #include <print>
 
@@ -128,11 +131,13 @@ programs.
 
 ## Platforms
 
+<!-- --8<-- [start:platforms] -->
 | | Platforms |
 |---|---|
 | **Main targets** | Linux x86-64 and arm64, macOS arm64, Windows x86-64 |
 | **Also tested** | Windows arm64, macOS x86-64, s390x (interpreter only) |
 | **Should work** | other 64-bit platforms, with the interpreter |
+<!-- --8<-- [end:platforms] -->
 
 FreeBSD support is on hold. [docs/platform.md](docs/platform.md) has the details for each platform.
 

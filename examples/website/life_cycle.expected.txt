@@ -1,0 +1,2 @@
+the guest logs 42
+run(42) = 43

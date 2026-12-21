@@ -1,43 +1,61 @@
-# The website (website/, mkdocs.yml): its gate, scripts/site-gate.sh, on every change that could break a page or what
-# it shows, and from master its publication at https://contour-terminal.github.io/isoline/.
+# The website (website/, mkdocs.yml): from master, its publication at https://contour-terminal.github.io/isoline/,
+# after its gate, scripts/site-gate.sh, passes again on what is published. A pull request's run of the gate is the
+# Build workflow's required check *Documentation site* (the docs job), so this workflow runs on no pull request.
 #
 # Publishing needs two things only a maintainer sets: Settings > Pages deploying from "GitHub Actions", and the
 # repository variable ISOLINE_PAGES, "on". Without the variable the site is built and checked, and not published.
 name: Website
 
 on:
-  pull_request:
-    paths: &paths
+  push:
+    branches: [master]
+    paths:
       - ".github/workflows/pages.yml"
       - "CMakeLists.txt"
       - "cmake/**"
       - "examples/**"
       - "mkdocs.yml"
+      - "README.md"
+      - "scripts/check-generated-blocks.py"
+      - "scripts/generated-blocks.txt"
+      - "scripts/check-requirements-hashed.py"
       - "scripts/check-site-pages.py"
+      - "scripts/check-site.py"
+      - "scripts/docs-doxygen.py"
+      - "scripts/docs-surface.py"
+      - "scripts/tools.lock"
+      - "docs/Doxyfile"
+      - "docs/doxygen-surface.cfg"
+      - "src/isoline/**/*.hpp"
+      - "scripts/site-unreachable.txt"
+      - "scripts/check-site-pages_test.py"
+      - "scripts/mkdocs-snippets_test.py"
       - "scripts/site-gate.sh"
       - "scripts/site-requirements.txt"
       - "src/isoline/api/**"
       - "src/isoline/cli/**"
       - "src/isoline/runtime/**"
       - "src/isoline/text/**"
+      - "scripts/testdata/mkdocs-snippets/**"
+      - "tests/CMakeLists.txt"
       - "website/**"
-  push:
-    branches: [master]
-    paths: *paths
   workflow_dispatch:
+  # Weekly, the links job alone: whether the links that leave the site still answer. It never publishes.
+  schedule:
+    - cron: "17 5 * * 1"
 
 permissions:
   contents: read
 
-# A pull request's newer push replaces its run. Runs on master queue: a deployment is never cut short.
+# Runs queue: a deployment is never cut short.
 concurrency:
   group: website-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 jobs:
   site:
     name: Website
-    if: github.event.pull_request.draft != true
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -61,7 +79,11 @@ jobs:
   publish:
     name: Publish the website
     needs: site
-    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && vars.ISOLINE_PAGES == 'on'
+    # Only on purpose: a push to master or a dispatch, never a schedule or a pull request, whichever triggers the
+    # workflow gains (website/hooks/isoline_test.py holds it to that).
+    if: >-
+      github.ref == 'refs/heads/master' && vars.ISOLINE_PAGES == 'on' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -74,3 +96,19 @@ jobs:
       - name: Deploy
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  links:
+    name: The links that leave the site
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the site
+        run: scripts/site-gate.sh --pages-only --build-dir "$RUNNER_TEMP/site-gate"
+      - name: Check its external links
+        run: >-
+          python3 -I scripts/check-site.py --external --allow scripts/site-unreachable.txt
+          "$RUNNER_TEMP/site-gate/site"

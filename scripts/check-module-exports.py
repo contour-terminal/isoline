@@ -9,6 +9,11 @@ headers are the single source of truth; the interface unit (`isoline.cppm`) decl
 module fragment includes the headers that declare into a public namespace, and its purview holds one
 `export namespace N { using N::leaf; ... }` block per public namespace.
 
+The walk is shared (walkSurface(), D5 of the P16 plan): a SurfaceVisitor is told every public declaration,
+every internal one, and the declarations a public using-declaration names, which the walk's AstIndex resolves
+by node id, with their redeclarations. The docs' tools (scripts/docs-surface.py) read the public surface
+through it, so the API reference and the module agree on one definition of "public".
+
 The lint compiles one umbrella translation unit of the header set with Clang's JSON AST dump, filtered by
 the common root of the public namespaces, and walks the direct children of every public namespace. What a
 child is decides what the lint does with it (DECLARATION_KINDS): a name to export, something to ignore, or,
@@ -695,11 +700,108 @@ def refuseContradictions(manifest):
                         + ", ".join(contradictions))
 
 
+@dataclass
+class AstRecord:
+    """One namespace-scope declaration the walk passed, as the AST index keeps it: the dump is close to a
+    gigabyte, so the index holds what a visitor asks of a declaration after the walk, never the node."""
+
+    id: str
+    kind: str
+    # Its qualified name: the namespace it is a child of, and its own name.
+    qualifiedName: str
+    # The file it is declared in, as Clang's locations name it, or None.
+    file: Optional[str]
+    # The id of the declaration it redeclares, or None for the first.
+    previousDecl: Optional[str]
+    # Whether it carries a documentation comment (a FullComment child).
+    hasComment: bool
+    # Whether it is a definition: a class's, an enumeration's with its enumerators, or a function's body.
+    isDefinition: bool
+    # The class key of a class, or of a class template's class: class, struct or union; None for the rest.
+    tag: Optional[str] = None
+
+
+def classKey(node):
+    """The class key of @p node, a class or a class template: class, struct or union; None for the rest."""
+    if node.get("kind") == "ClassTemplateDecl":
+        node = next((inner for inner in node.get("inner", []) if inner.get("kind") == "CXXRecordDecl"), {})
+    return node.get("tagUsed") if node.get("kind") == "CXXRecordDecl" else None
+
+
+class AstIndex:
+    """The namespace-scope declarations of the walk, public and internal, by Clang's node id, kept past the walk
+    for its visitors (D5 of the P16 plan): what a using-declaration's target is, and its redeclarations."""
+
+    def __init__(self):
+        self._byId = {}
+        self._redeclarations = {}
+
+    def add(self, node, qualifiedName, file):
+        """Records @p node, the declaration @p qualifiedName in @p file."""
+        if "id" not in node:
+            return
+        inner = node.get("inner", [])
+        record = AstRecord(
+            id=node["id"],
+            kind=node.get("kind", ""),
+            qualifiedName=qualifiedName,
+            file=file,
+            previousDecl=node.get("previousDecl"),
+            hasComment=any(child.get("kind") == "FullComment" for child in inner),
+            isDefinition=bool(node.get("completeDefinition"))
+            or any(child.get("kind") in ("CompoundStmt", "EnumConstantDecl") for child in inner),
+            tag=classKey(node),
+        )
+        self._byId[record.id] = record
+        first = self.first(record.id)
+        self._redeclarations.setdefault(first.id if first else record.id, []).append(record)
+
+    def get(self, nodeId):
+        """The record of @p nodeId, or None when the walk passed no such declaration."""
+        return self._byId.get(nodeId)
+
+    def first(self, nodeId):
+        """The first declaration of @p nodeId's redeclaration chain, following previousDecl."""
+        record, seen = self._byId.get(nodeId), set()
+        while record is not None and record.previousDecl in self._byId and record.id not in seen:
+            seen.add(record.id)
+            record = self._byId[record.previousDecl]
+        return record
+
+    def redeclarations(self, nodeId):
+        """Every declaration of @p nodeId's redeclaration chain the walk passed, in document order."""
+        first = self.first(nodeId)
+        return list(self._redeclarations.get(first.id, [])) if first else []
+
+
+class SurfaceVisitor:
+    """What walkSurface() tells a visitor, in document order; every method does nothing unless overridden.
+    P18's own collection of the Surface is the walk itself; the docs' tools (scripts/docs-surface.py, the
+    docs coverage check) are visitors."""
+
+    def onDeclaration(self, node, qualifiedName, header, isDefinition):
+        """A declaration of the public name @p qualifiedName, declared by @p header (a header of the set, or
+        the file it is in), the node itself."""
+
+    def onInternalDeclaration(self, node, qualifiedName, file):
+        """A declaration of an internal namespace, @p qualifiedName, in @p file."""
+
+    def onUsingTarget(self, usingNode, qualifiedName, target):
+        """The using-declaration @p usingNode, which exports @p qualifiedName, and one declaration it names: the
+        AstRecord of @p target, or None where the walk passed none (a name outside the dump's root)."""
+
+
 class SurfaceWalker:
     """Walks the dump's roots and collects the Surface."""
 
-    def __init__(self, manifest, root):
+    def __init__(self, manifest, root, visitor=None):
         self._headers = {str(header.resolve()) for header in umbrellaHeaders(manifest)}
+        self._visitor = visitor or SurfaceVisitor()
+        self.index = AstIndex()
+        # The using-declaration whose shadows follow it, with its qualified name; and (using node, name,
+        # target id) of each shadow, resolved against the index once the walk is done.
+        self._lastUsing = None
+        self.usingTargets = []
         self._public = set(manifest.namespaces)
         self._internal = set(manifest.internalNamespaces)
         self._rootName = root.split("::")[-1]
@@ -754,6 +856,10 @@ class SurfaceWalker:
         self._advancePast(child)
         if not child.get("isImplicit") and child.get("kind") not in DECLARATION_KINDS:
             self.surface.unknownKinds.append((child.get("kind"), f"{namespace}::{child.get('name', UNNAMED)}", file))
+        elif not child.get("isImplicit") and "name" in child:
+            qualifiedName = f"{namespace}::{child['name']}"
+            self.index.add(child, qualifiedName, file)
+            self._visitor.onInternalDeclaration(child, qualifiedName, file)
 
     def _walkChildNamespace(self, child, parent, parentIsPublic, parentIsInternal):
         if self._refuseTuLocal(child, parent):
@@ -808,7 +914,15 @@ class SurfaceWalker:
         header = self._declaringHeader(file, includer)
         self._advancePast(child)
         if child.get("isImplicit"):
+            # The shadows of a using-declaration follow it, one per declaration it names.
+            if child.get("kind") == "UsingShadowDecl" and self._lastUsing is not None:
+                self.usingTargets.append((*self._lastUsing, child.get("target", {}).get("id")))
             return
+        self._lastUsing = None
+        if child.get("kind") == "UsingDecl":
+            self._lastUsing = (child, f"{namespace}::{child.get('name', UNNAMED).split('::')[-1]}")
+        if "name" in child:
+            self.index.add(child, f"{namespace}::{child['name'].split('::')[-1]}", file)
         kind = child.get("kind")
         listedKind = kind  # a template's own kind, not its templated declaration's
         action = DECLARATION_KINDS.get(kind)
@@ -839,6 +953,8 @@ class SurfaceWalker:
             and any(inner.get("kind") == "EnumConstantDecl" for inner in child.get("inner", [])))
         if "name" in child:
             self._addName(namespace, child["name"].split("::")[-1], listedKind, file, header, isDefinition)
+            self._visitor.onDeclaration(child, f"{namespace}::{child['name'].split('::')[-1]}", header,
+                                        isDefinition)
         # An unscoped enumeration's enumerators are names of the namespace, the enumeration named or not.
         if action == EXPORT_ENUMERATION and "scopedEnumTag" not in child:
             for enumerator in child.get("inner", []):
@@ -873,14 +989,28 @@ class SurfaceWalker:
             self.surface.declaringFiles.setdefault(str(pathlib.Path(header).resolve()), set()).add(namespace)
 
 
-def collectSurface(manifest, clang, workDirectory, dumpSizeLimitBytes):
+def walkSurface(manifest, clang, workDirectory, dumpSizeLimitBytes, visitor=None):
+    """The one walk of the header set's AST (D5 of the P16 plan): dumps it, walks it, and tells @p visitor (a
+    SurfaceVisitor) every public declaration, every internal one, and, once the walk is done, every declaration
+    a public using-declaration names.
+    @return The Surface, and the AstIndex of the declarations the walk passed."""
+    visitor = visitor or SurfaceVisitor()
     dump, root = dumpAst(manifest, clang, workDirectory, dumpSizeLimitBytes)
-    walker = SurfaceWalker(manifest, root)
-    for node in readRoots(dump):
-        walker.walkRoot(node)
-    dump.unlink()
+    walker = SurfaceWalker(manifest, root, visitor)
+    try:
+        for node in readRoots(dump):
+            walker.walkRoot(node)
+    finally:
+        dump.unlink()
+    for usingNode, qualifiedName, targetId in walker.usingTargets:
+        visitor.onUsingTarget(usingNode, qualifiedName, walker.index.get(targetId))
     judgeVariables(manifest, clang, workDirectory, walker.surface)
-    return walker.surface
+    return walker.surface, walker.index
+
+
+def collectSurface(manifest, clang, workDirectory, dumpSizeLimitBytes):
+    """The Surface of the header set: walkSurface() without a visitor."""
+    return walkSurface(manifest, clang, workDirectory, dumpSizeLimitBytes)[0]
 
 
 def declaringHeaders(manifest, surface):
