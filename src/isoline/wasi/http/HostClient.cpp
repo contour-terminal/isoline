@@ -201,10 +201,9 @@ core::async::Task<typed::HostResult<SendAnswer>> HostClient::send(typed::HostCal
 
     if (!sent)
     {
+        // A dial the policy refused arrives as destination-IP-prohibited: core::http maps the connector's
+        // code, PermissionDenied, itself (#449), so nothing here reads the words of its detail.
         auto error = errorCodeOf(sent.error());
-        if (sent.error().code == core::http::HttpErrorCode::InternalError
-            && policy::dialVerdictOf(sent.error().detail) == policy::DialVerdict::DestinationDenied)
-            error = errorOf(core::http::HttpErrorCode::DestinationIpProhibited);
         if (body->result)
             body->result->resolve(BodyResult { std::unexpect, error });
         co_return SendAnswer { std::unexpect, std::move(error) };

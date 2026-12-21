@@ -6,7 +6,9 @@
 #include <core/net/SocketAddress.hpp>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -17,14 +19,82 @@
 namespace isoline::wasi::policy
 {
 
-DialVerdict dialVerdictOf(std::string_view detail) noexcept
-{
-    return detail.contains(DeniedDestinationContext) ? DialVerdict::DestinationDenied
-                                                     : DialVerdict::NotRefused;
-}
-
 namespace
 {
+    /// How far a candidate's failure got, which decides whose failure a dial of several reports: a higher
+    /// reach outranks a lower one, and within one the LAST failure wins. Ordered lowest first, as core::net's
+    /// own dial ranks its candidates (core-cpp#153), so that a name the policy polices fails as one it does
+    /// not.
+    enum class Reach : uint8_t
+    {
+        Local,   ///< Never left this machine: no IPv6 (Unsupported), out of descriptors, an OS error.
+        Denied,  ///< A rule refused the address, not the peer (PermissionDenied): the policy's or the OS's.
+        Network, ///< Reached the network or the peer, which answered or failed to.
+    };
+
+    struct ReachRow
+    {
+        core::net::NetErrorCode code;
+        Reach reach;
+    };
+
+    /// A candidate's failure, by its code. Every code not listed is Reach::Local.
+    constexpr auto ReachRows = std::array {
+        ReachRow { .code = core::net::NetErrorCode::PermissionDenied, .reach = Reach::Denied },
+        ReachRow { .code = core::net::NetErrorCode::ConnRefused, .reach = Reach::Network },
+        ReachRow { .code = core::net::NetErrorCode::ConnReset, .reach = Reach::Network },
+        ReachRow { .code = core::net::NetErrorCode::Eof, .reach = Reach::Network },
+        ReachRow { .code = core::net::NetErrorCode::HostUnreach, .reach = Reach::Network },
+        ReachRow { .code = core::net::NetErrorCode::Timeout, .reach = Reach::Network },
+    };
+
+    /// @return How far a candidate that failed with @p code got.
+    [[nodiscard]] constexpr Reach reachOf(core::net::NetErrorCode code) noexcept
+    {
+        auto const row = std::ranges::find(ReachRows, code, &ReachRow::code);
+        return row != ReachRows.end() ? row->reach : Reach::Local;
+    }
+
+    /// The failure a dial of several candidates reports: of those offered, the last of the furthest reach.
+    class FurthestFailure
+    {
+      public:
+        /// Keeps @p error unless a failure that got further was offered before it.
+        void offer(core::net::NetError error)
+        {
+            auto const reach = reachOf(error.code);
+            if (_reach && reach < *_reach)
+                return;
+            _failure = std::move(error);
+            _reach = reach;
+        }
+
+        /// @return The failure to report: a Timeout until one was offered.
+        [[nodiscard]] core::net::NetError take() && { return std::move(_failure); }
+
+      private:
+        core::net::NetError _failure = core::net::makeNetError(core::net::NetErrorCode::Timeout);
+        std::optional<Reach> _reach;
+    };
+
+    /// Whether the policy admits a candidate.
+    enum class Admission : uint8_t
+    {
+        Denied,   ///< A Connect rule does not admit it, or no host can be connected to it.
+        Admitted, ///< Dialled.
+    };
+
+    /// A candidate address of a dial: the literal it is dialled as, and whether the policy admits it.
+    struct Candidate
+    {
+        std::string literal;
+        Admission admission;
+    };
+
+    /// The context of the NetError a dial denied outright fails with, before the host's name: words for a
+    /// reader, never matched (core::http reports the dial by its code, PermissionDenied).
+    constexpr auto DeniedDestinationContext =
+        std::string_view { "the network policy denies every address of " };
     /// The endpoints @p host stands for: itself when it is an IP literal (no lookup), else what @p resolver
     /// answers. A refused lookup is AddressError: core::http reports it as `DNS-error` (D2).
     [[nodiscard]] core::async::Task<core::net::ResolveResult> candidatesOf(
@@ -61,26 +131,25 @@ namespace
         return literal;
     }
 
-    /// The literals of @p candidates a Connect row of @p policy admits, in order (D2); never one no host can
-    /// be connected to (an unspecified, multicast or broadcast address).
-    [[nodiscard]] std::vector<std::string> admitted(
-        NetworkPolicy const& policy,
-        std::vector<core::net::ResolvedEndpoint> const& candidates,
-        uint16_t port)
+    /// @p endpoints in order, each with whether a Connect row of @p policy admits it (D2); never one no host
+    /// can be connected to (an unspecified, multicast or broadcast address).
+    [[nodiscard]] std::vector<Candidate> admissionsOf(
+        NetworkPolicy const& policy, std::vector<core::net::ResolvedEndpoint> const& endpoints, uint16_t port)
     {
-        auto literals = std::vector<std::string> {};
-        for (auto const& candidate: candidates)
+        auto candidates = std::vector<Candidate> {};
+        for (auto const& endpoint: endpoints)
         {
-            auto address = core::net::toIpSocketAddress(candidate);
+            auto address = core::net::toIpSocketAddress(endpoint);
             if (!address)
                 continue; // uncovered(ip-endpoints-only)
             address->port = port;
-            if (isUnspecifiedAddress(*address) || isNotUnicastAddress(*address))
-                continue;
-            if (policy.permits(NetworkOperation::Connect, *address))
-                literals.push_back(literalOf(candidate, *address));
+            auto const admitted = !isUnspecifiedAddress(*address) && !isNotUnicastAddress(*address)
+                                  && policy.permits(NetworkOperation::Connect, *address);
+            candidates.push_back(
+                Candidate { .literal = literalOf(endpoint, *address),
+                            .admission = admitted ? Admission::Admitted : Admission::Denied });
         }
-        return literals;
+        return candidates;
     }
 
     /// The connector makePolicedConnector() makes.
@@ -101,18 +170,27 @@ namespace
             auto const deadline = options.connectTimeout > std::chrono::milliseconds::zero()
                                       ? std::optional { _loop->clock().now() + options.connectTimeout }
                                       : std::nullopt;
-            auto candidates = co_await candidatesOf(_resolver, _loop, host, port);
-            if (!candidates)
-                co_return std::unexpected { std::move(candidates.error()) };
-            auto const literals = admitted(_policy, *candidates, port);
-            if (literals.empty())
+            auto endpoints = co_await candidatesOf(_resolver, _loop, host, port);
+            if (!endpoints)
+                co_return std::unexpected { std::move(endpoints.error()) };
+            auto const candidates = admissionsOf(_policy, *endpoints, port);
+            if (std::ranges::none_of(candidates, [](Candidate const& candidate) noexcept {
+                    return candidate.admission == Admission::Admitted;
+                }))
                 co_return std::unexpected { core::net::makeNetError(core::net::NetErrorCode::PermissionDenied,
                                                                     0,
                                                                     std::string { DeniedDestinationContext }
                                                                         + host) };
-            auto failure = core::net::makeNetError(core::net::NetErrorCode::Timeout);
-            for (auto const& literal: literals)
+            auto failure = FurthestFailure {};
+            for (auto const& [literal, admission]: candidates)
             {
+                if (admission == Admission::Denied)
+                {
+                    failure.offer(core::net::makeNetError(core::net::NetErrorCode::PermissionDenied,
+                                                          0,
+                                                          "the network policy denies " + literal));
+                    continue;
+                }
                 auto attempt = options;
                 if (deadline)
                 {
@@ -125,9 +203,9 @@ namespace
                 auto dialled = co_await _inner->connect(literal, port, attempt);
                 if (dialled)
                     co_return dialled;
-                failure = std::move(dialled.error());
+                failure.offer(std::move(dialled.error()));
             }
-            co_return std::unexpected { std::move(failure) };
+            co_return std::unexpected { std::move(failure).take() };
         }
 
       private:
