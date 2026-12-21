@@ -379,6 +379,32 @@ void matchesAsRefTest(CollectorFactory collector)
                     .value());
 }
 
+void sameReferenceIsRefEq(CollectorFactory collector)
+{
+    // Two handles to one object compare unequal as values, and the same as ref.eq finds them, across a
+    // collection that moves the object; i31s by value, nulls of one hierarchy alike.
+    auto fixture = GcFixture { collector };
+    auto& store = *fixture.store;
+    auto const scope = RootScope { store };
+    auto const box = fixture.newBox(1);
+    auto const other = fixture.newBox(1);
+    auto const kept = store.own(box);
+    REQUIRE(kept.has_value());
+    CHECK(kept->ref() != box);
+    REQUIRE(store.collect().has_value());
+    CHECK(store.sameReference(box, kept->ref()).value());
+    CHECK_FALSE(store.sameReference(box, other).value());
+    auto const i31 = Ref { .kind = RefKind::I31, .heap = { .kind = AbstractHeap::I31 }, .address = 5 };
+    CHECK(store.sameReference(i31, i31).value());
+    CHECK_FALSE(store.sameReference(i31, box).value());
+    auto released = Ref {};
+    {
+        auto const inner = RootScope { store };
+        released = fixture.newBox(2);
+    }
+    CHECK(store.sameReference(released, box).error() == isoline::api::RefError::Released);
+}
+
 void typedCallsTakeHandles(CollectorFactory collector)
 {
     // A typed call whose signature has a reference takes the checked path (Store::call()), so a handle
@@ -521,6 +547,16 @@ TEST_CASE("ApiAggregates.matchesAsRefTest")
 TEST_CASE("ApiAggregates.stress.matchesAsRefTest")
 {
     matchesAsRefTest(stress);
+}
+
+TEST_CASE("ApiAggregates.sameReferenceIsRefEq")
+{
+    sameReferenceIsRefEq(copying);
+}
+
+TEST_CASE("ApiAggregates.stress.sameReferenceIsRefEq")
+{
+    sameReferenceIsRefEq(stress);
 }
 
 TEST_CASE("ApiAggregates.hostCallsCrossAsHandles")

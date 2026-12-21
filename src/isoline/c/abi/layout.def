@@ -172,6 +172,19 @@ ISOLINE_LAYOUT_FIELD_TYPE(isoline_limits64_t, maximum_kind, isoline_maximum_kind
 ISOLINE_LAYOUT_FIELD(isoline_limits64_t, reserved, 25, 7)
 ISOLINE_LAYOUT_FIELD_TYPE(isoline_limits64_t, reserved, uint8_t[7])
 
+ISOLINE_LAYOUT_STRUCT(isoline_val_t, 24, 8)
+ISOLINE_LAYOUT_FIELD(isoline_val_t, kind, 0, 1)
+ISOLINE_LAYOUT_FIELD_TYPE(isoline_val_t, kind, wasm_valkind_t)
+ISOLINE_LAYOUT_FIELD(isoline_val_t, reserved, 1, 7)
+ISOLINE_LAYOUT_FIELD_TYPE(isoline_val_t, reserved, uint8_t[7])
+ISOLINE_LAYOUT_FIELD(isoline_val_t, of, 8, 16)
+ISOLINE_LAYOUT_UNION_MEMBER_TYPE(isoline_val_t, of, i32, int32_t)
+ISOLINE_LAYOUT_UNION_MEMBER_TYPE(isoline_val_t, of, i64, int64_t)
+ISOLINE_LAYOUT_UNION_MEMBER_TYPE(isoline_val_t, of, f32, float32_t)
+ISOLINE_LAYOUT_UNION_MEMBER_TYPE(isoline_val_t, of, f64, float64_t)
+ISOLINE_LAYOUT_UNION_MEMBER_TYPE(isoline_val_t, of, v128, uint8_t[16])
+ISOLINE_LAYOUT_UNION_MEMBER_TYPE(isoline_val_t, of, ref, struct wasm_ref_t*)
+
 #ifdef ISOLINE_LAYOUT_FIELD_TYPE_IS_DEFAULTED
     #undef ISOLINE_LAYOUT_FIELD_TYPE
     #undef ISOLINE_LAYOUT_FIELD_TYPE_IS_DEFAULTED

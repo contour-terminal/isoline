@@ -37,6 +37,7 @@
 #include <isoline/c/error.h>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/HostRoots.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -302,6 +303,30 @@ struct EnumErrorRows<api::FunctionRefError>
 };
 
 template <>
+struct EnumErrorRows<runtime::RefError>
+{
+    static constexpr auto Last = runtime::LastRefError;
+    static constexpr auto Rows = std::to_array<EnumErrorRow<runtime::RefError>>({
+        { runtime::RefError::Released, ISOLINE_ERROR_VALUE_MISMATCH, "the GC handle was released" },
+        { runtime::RefError::NotAnObject, ISOLINE_ERROR_VALUE_MISMATCH, "the reference names no GC object" },
+        { runtime::RefError::WrongStore, ISOLINE_ERROR_FOREIGN_STORE, "the GC handle is another store's" },
+        { runtime::RefError::FieldIndex,
+          ISOLINE_ERROR_OUT_OF_BOUNDS,
+          "the field index is past the struct's" },
+        { runtime::RefError::Immutable, ISOLINE_ERROR_INVALID_ARGUMENT, "the field or element is immutable" },
+        { runtime::RefError::TypeMismatch,
+          ISOLINE_ERROR_VALUE_MISMATCH,
+          "the object or the value is not of the type the access needs" },
+        { runtime::RefError::OutOfBounds,
+          ISOLINE_ERROR_OUT_OF_BOUNDS,
+          "the index is past the array's length" },
+        { runtime::RefError::LimitExceeded,
+          ISOLINE_ERROR_LIMIT_EXCEEDED,
+          "the store's host roots or GC heap are at their limit" },
+    });
+};
+
+template <>
 struct EnumErrorRows<api::GlobalAccessError>
 {
     static constexpr auto Last = api::LastGlobalAccessError;
@@ -491,6 +516,7 @@ static_assert(rowsAreComplete<api::InvalidTypeReason>());
 static_assert(rowsAreComplete<api::MemoryAccessError>());
 static_assert(rowsAreComplete<api::InvalidSharedMemory>());
 static_assert(rowsAreComplete<api::FunctionRefError>());
+static_assert(rowsAreComplete<runtime::RefError>());
 static_assert(rowsAreComplete<api::GlobalAccessError>());
 static_assert(rowsAreComplete<api::TableAccessError>());
 static_assert(rowsAreComplete<api::ExportAccessError>());

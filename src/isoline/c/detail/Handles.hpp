@@ -6,8 +6,7 @@
 //
 // The hierarchy is wasm.h's: a cast between two of its types (wasm_functype_as_externtype(),
 // wasm_extern_as_ref()) gives the same object, so a type is derived from what it can be cast to. A base is
-// abstract, and an object a caller gets is of a final type, so nothing is ever sliced. What references,
-// externs and frames carry is their own task's: until then each is abstract, so none can be made by mistake.
+// abstract, and an object a caller gets is of a final type, so nothing is ever sliced.
 //
 // A type is immutable once made, and owns what it is made of: a function type its parameters' and results'
 // value types, an import its names and its extern type. Copying one copies all of it.
@@ -23,11 +22,13 @@
 
 #include <isoline/api/Extern.hpp>
 #include <isoline/binary/Types.hpp>
+#include <isoline/c/detail/Callback.hpp>
 #include <isoline/c/detail/Object.hpp>
 #include <isoline/c/detail/Vector.hpp>
 // Through the umbrella, never <wasm.h> alone: export.h gives WASM_API_EXTERN the C API's export annotation
 // first, which a definition after a bare <wasm.h> would lack (and be hidden).
 #include <isoline/c/isoline.h>
+#include <isoline/runtime/Value.hpp>
 
 namespace isoline::c::detail
 {
@@ -51,9 +52,40 @@ using NameVector = OwnedVector<ElementOwnership::Plain, wasm_name_t>;
 
 } // namespace isoline::c::detail
 
-/// A reference to a runtime object: what a reference value (wasm_val_t of a reference kind) holds.
+/// A reference to a runtime object: what a reference value (wasm_val_t of a reference kind) holds, and what
+/// every object wasm.h casts to wasm_ref_t is (an extern, an instance, a module, a trap, a foreign object).
+///
+/// What wasm.h's wasm_ref_ functions do with one depends on what it is, so each final type says it: its host
+/// info, whether it is the same object as another, and, for the references a value may hold (a function, a
+/// foreign object, an exception, an i31 or a GC object), the runtime reference it stands for in its store.
 struct wasm_ref_t: isoline::c::detail::Object
 {
+  public:
+    /// Its host info; null for none, and once its store is deleted.
+    [[nodiscard]] virtual auto hostInfo() const noexcept -> void* = 0;
+
+    /// Sets its host info to @p info, finalized by @p finalizer when replaced or when what keeps it ends; the
+    /// host info it replaces is finalized now. With nowhere to keep it (a deleted store), @p finalizer runs
+    /// at once. Throws std::bad_alloc when the host has no memory to record it, @p finalizer then having run.
+    virtual void setHostInfo(void* info, isoline::c::detail::Finalizer finalizer) = 0;
+
+    /// Whether @p other refers to the same runtime object (wasm_ref_same()): a copy of this one, or another
+    /// handle to what this refers to.
+    [[nodiscard]] virtual auto isSame(wasm_ref_t const& other) const noexcept -> bool = 0;
+
+    /// The store it belongs to; null for what belongs to none (a module, a trap).
+    [[nodiscard]] virtual auto owningStore() const noexcept
+        -> std::weak_ptr<isoline::c::detail::StoreContext> const*
+    {
+        return nullptr;
+    }
+
+    /// The reference a value holding it stands for in its store; nullopt for what no value may hold (a
+    /// trap, a module, an instance, and every extern but a function).
+    [[nodiscard]] virtual auto reference() const noexcept -> std::optional<isoline::runtime::Ref>
+    {
+        return std::nullopt;
+    }
 };
 
 /// A function, global, table, memory or tag of a store: the store, held weakly, so that a handle outliving
@@ -71,6 +103,17 @@ struct wasm_extern_t: wasm_ref_t
     /// The C++ handle. Every extern a C caller holds has one; only Vectors_test's test double, of no store,
     /// has none, and never reaches this.
     [[nodiscard]] auto value() const noexcept -> isoline::api::Extern const& { return *_value; }
+
+    [[nodiscard]] auto hostInfo() const noexcept -> void* override;
+    void setHostInfo(void* info, isoline::c::detail::Finalizer finalizer) override;
+    [[nodiscard]] auto isSame(wasm_ref_t const& other) const noexcept -> bool override;
+    [[nodiscard]] auto owningStore() const noexcept
+        -> std::weak_ptr<isoline::c::detail::StoreContext> const* override
+    {
+        return &_context;
+    }
+    /// A function's reference; nullopt for every other kind, which no value holds.
+    [[nodiscard]] auto reference() const noexcept -> std::optional<isoline::runtime::Ref> override;
 
   protected:
     /// An extern of no store: Vectors_test's test double alone.

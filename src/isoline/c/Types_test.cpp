@@ -90,8 +90,6 @@ TEST_CASE("Types.everyRefusalIsAnInvalidArgument", "[c-api][types]")
             CHECK(isoline_error_detail(error) == 2);
         else if (value == static_cast<unsigned>(detail::TypeRefusal::NonReferenceElement))
             CHECK(isoline_error_detail(error) == 4);
-        else if (value == static_cast<unsigned>(detail::TypeRefusal::GarbageCollectionHeap))
-            CHECK(isoline_error_detail(error) == ISOLINE_INVALID_TYPE_GARBAGE_COLLECTION_HEAP);
         else
             CHECK(isoline_error_detail(error) == 0);
         isoline_error_delete(error);
@@ -136,7 +134,7 @@ TEST_CASE("Types.referenceValueKindsAreTheReferenceRows", "[c-api][types]")
     CHECK(detail::holdsReference(ISOLINE_VALKIND_EXNREF));
     CHECK_FALSE(detail::holdsReference(ISOLINE_VALKIND_V128));
     CHECK_FALSE(detail::holdsReference(ISOLINE_VALKIND_INVALID));
-    CHECK(detail::ReferenceValueKinds.size() == 3);
+    CHECK(detail::ReferenceValueKinds.size() == 4);
 }
 
 TEST_CASE("Types.everyDeclarableValueTypeRoundTrips", "[c-api][types]")
@@ -148,15 +146,8 @@ TEST_CASE("Types.everyDeclarableValueTypeRoundTrips", "[c-api][types]")
         auto const object = detail::toCType(type);
         REQUIRE(object != nullptr);
         CHECK(detail::fromCType(*object) == type);
-        // A reference's kind is its hierarchy's, its heap and nullability its own; GC's any hierarchy has no
-        // kind until its values cross C (P17b).
+        // A reference's kind is its hierarchy's, its heap and nullability its own.
         auto const kind = detail::toCKind(type);
-        if (detail::isGarbageCollectionType(type))
-        {
-            CHECK(kind == ISOLINE_VALKIND_INVALID);
-            CHECK(detail::toCHeap(type) != ISOLINE_HEAP_NOT_REFERENCE);
-            continue;
-        }
         CHECK(kind != ISOLINE_VALKIND_INVALID);
         if (type.kind != binary::ValueKind::Ref)
         {
@@ -191,12 +182,12 @@ TEST_CASE("Types.referenceKindIsItsHierarchys", "[c-api][types]")
            Expected { binary::AbstractHeapType::NoExtern, WASM_EXTERNREF, ISOLINE_HEAP_NOEXTERN },
            Expected { binary::AbstractHeapType::Exn, ISOLINE_VALKIND_EXNREF, ISOLINE_HEAP_EXN },
            Expected { binary::AbstractHeapType::NoExn, ISOLINE_VALKIND_EXNREF, ISOLINE_HEAP_NOEXN },
-           Expected { binary::AbstractHeapType::Any, ISOLINE_VALKIND_INVALID, ISOLINE_HEAP_ANY },
-           Expected { binary::AbstractHeapType::Eq, ISOLINE_VALKIND_INVALID, ISOLINE_HEAP_EQ },
-           Expected { binary::AbstractHeapType::I31, ISOLINE_VALKIND_INVALID, ISOLINE_HEAP_I31 },
-           Expected { binary::AbstractHeapType::Struct, ISOLINE_VALKIND_INVALID, ISOLINE_HEAP_STRUCT },
-           Expected { binary::AbstractHeapType::Array, ISOLINE_VALKIND_INVALID, ISOLINE_HEAP_ARRAY },
-           Expected { binary::AbstractHeapType::None, ISOLINE_VALKIND_INVALID, ISOLINE_HEAP_NONE } })
+           Expected { binary::AbstractHeapType::Any, ISOLINE_VALKIND_ANYREF, ISOLINE_HEAP_ANY },
+           Expected { binary::AbstractHeapType::Eq, ISOLINE_VALKIND_ANYREF, ISOLINE_HEAP_EQ },
+           Expected { binary::AbstractHeapType::I31, ISOLINE_VALKIND_ANYREF, ISOLINE_HEAP_I31 },
+           Expected { binary::AbstractHeapType::Struct, ISOLINE_VALKIND_ANYREF, ISOLINE_HEAP_STRUCT },
+           Expected { binary::AbstractHeapType::Array, ISOLINE_VALKIND_ANYREF, ISOLINE_HEAP_ARRAY },
+           Expected { binary::AbstractHeapType::None, ISOLINE_VALKIND_ANYREF, ISOLINE_HEAP_NONE } })
     {
         INFO("heap " << int(expected.heap));
         auto const type = binary::ValueType { .kind = binary::ValueKind::Ref,
@@ -283,11 +274,10 @@ TEST_CASE("Types.limitsClampOneWay", "[c-api][types]")
         detail::fromCLimits(wasm_limits_t { .min = 0, .max = wasm_limits_max_default }).max.has_value());
 }
 
-TEST_CASE("CApi.gcValueRefusedAsErrorValue", "[c-api][types]")
+TEST_CASE("CApi.gcTypesAreAnyref", "[c-api][types]")
 {
-    // GC values do not cross the C API until P17b (P20 Task 13): a type of a heap of the any hierarchy is
-    // described (its heap row), but every constructor that would let one of its values cross refuses it, with
-    // an error value of the existing taxonomy where it returns one.
+    // GC values cross the C API (P17a Task 14): a type of a heap of the any hierarchy is of kind
+    // ISOLINE_VALKIND_ANYREF, and every constructor takes it.
     for (auto const heap: { binary::AbstractHeapType::Any,
                             binary::AbstractHeapType::Eq,
                             binary::AbstractHeapType::I31,
@@ -301,20 +291,19 @@ TEST_CASE("CApi.gcValueRefusedAsErrorValue", "[c-api][types]")
                                               .heap = { .kind = heap } };
         auto element = detail::toCType(type);
         REQUIRE(element != nullptr);
-        CHECK(wasm_valtype_kind(element.get()) == ISOLINE_VALKIND_INVALID);
+        CHECK(wasm_valtype_kind(element.get()) == ISOLINE_VALKIND_ANYREF);
         auto const limits = isoline_limits64_t { .struct_size = sizeof(isoline_limits64_t),
                                                  .minimum = 1,
                                                  .maximum = 0,
                                                  .maximum_kind = ISOLINE_MAXIMUM_NONE,
                                                  .reserved = {} };
         auto* table = static_cast<wasm_tabletype_t*>(nullptr);
-        auto* const error = isoline_tabletype_new(element.get(), &limits, 32, &table);
-        REQUIRE(error != nullptr);
-        CHECK(isoline_error_code(error) == ISOLINE_ERROR_INVALID_ARGUMENT);
-        CHECK(isoline_error_detail(error) == ISOLINE_INVALID_TYPE_GARBAGE_COLLECTION_HEAP);
-        CHECK(table == nullptr);
-        isoline_error_delete(error);
-        // wasm.h's constructors refuse it as they refuse every type: NULL, the content deleted.
-        CHECK(wasm_globaltype_new(element.release(), WASM_VAR) == nullptr);
+        auto copy = detail::toCType(type);
+        REQUIRE(isoline_tabletype_new(copy.release(), &limits, 32, &table) == nullptr);
+        CHECK(table != nullptr);
+        wasm_tabletype_delete(table);
+        auto* const global = wasm_globaltype_new(element.release(), WASM_VAR);
+        CHECK(global != nullptr);
+        wasm_globaltype_delete(global);
     }
 }

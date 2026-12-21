@@ -10,8 +10,8 @@ This page grows with the C API; it describes what is implemented so far.
 
 ## What this release provides
 
-The C API arrives in steps. This release has its foundation, engines, stores, modules and instances; the
-next adds calls, values and references, and the rest of globals, tables and memories.
+The C API arrives in steps. This release has its foundation, engines, stores, modules, instances, values and
+references; the next adds calls, and the rest of globals, tables and memories.
 
 - **The library.** `isoline_c` (shared) and `isoline_c_static`, installed by the install component
   `isoline-c`: the headers beneath `include/isoline/`, the static library and the archives it links beneath
@@ -40,12 +40,17 @@ next adds calls, values and references, and the rest of globals, tables and memo
 - **Instances** (`instance.h`): imports bound by position, refusals that name the import
   (`isoline_error_import_index()`), an initialization's trap reported as a trap, every export in order, a
   tag among them (`isoline_extern_as_tag()`); `wasm_extern_t` and its casts.
+- **Values and references** (`val.h`): `wasm_val_delete()`, `_copy()` and `isoline_val_t`, which holds a
+  v128 too (`isoline_val_delete()`); every `wasm_ref_*` function and every cast between a reference type and
+  `wasm_ref_t`, which gives the same object or NULL; foreign objects (`wasm_foreign_*`,
+  `isoline_foreign_new()`), capped per store by `ISOLINE_LIMIT_FOREIGN_OBJECTS`; GC references (anyref,
+  eqref, i31ref, structref, arrayref, of kind `ISOLINE_VALKIND_ANYREF`), each rooted while a C reference to
+  it lives (*References*, below); `isoline_ref_heap()`, `isoline_ref_i31_new()`, `_i31_value()`.
 - **Memories, minimally** (`extern.h`): `wasm_memory_new()`, `_size()`, `isoline_memory_grow()`.
 - **Host functions and traps, minimally:** `wasm_func_new()` over number values (a trap its callback returns
   ends the call as the embedder's failure), and `wasm_trap_new()`, `_message()`, `_delete()`.
 
-The rest of `wasm.h` (calls, values, references, foreign objects, frames, and the rest of functions,
-globals, tables, memories and traps) is declared by the header and not yet defined by this release: a
+The rest of `wasm.h` (calls, frames, and the rest of functions, globals, tables, memories and traps) is declared by the header and not yet defined by this release: a
 program that calls one of those functions does not link against it.
 
 ## Where Isoline departs from wasm.h
@@ -98,7 +103,9 @@ the `wasm_` functions it extends. The spellings so taken from `wasm.h`:
 | `tabletype` | `wasm_tabletype_*` | `isoline_tabletype_new`, `_limits64`, `_address_bits` |
 | `externtype` | `wasm_externtype_*` | none yet |
 | `func` | `wasm_func_*` | none yet |
-| `val` | `wasm_val_*` | none yet |
+| `val` | `wasm_val_*` | `isoline_val_t`, `isoline_val_delete` |
+| `ref` | `wasm_ref_*` | `isoline_ref_heap`, `_i31_new`, `_i31_value` |
+| `foreign` | `wasm_foreign_*` | `isoline_foreign_new` |
 
 ## Value kinds
 
@@ -113,19 +120,20 @@ right, until upstream numbers them:
 | `WASM_EXTERNREF`, `WASM_FUNCREF` | 128, 129 | wasm.h |
 | `ISOLINE_VALKIND_V128` | `0x7B` | Isoline: v128's byte in the binary format, a number to `wasm_valkind_is_num()` |
 | `ISOLINE_VALKIND_EXNREF` | `0xF1` | Isoline: from the range `0xF0`–`0xFF` it keeps for itself, a reference |
+| `ISOLINE_VALKIND_ANYREF` | `0xF2` | Isoline: from the same range, a reference: every heap of GC's any hierarchy |
 | `ISOLINE_VALKIND_INVALID` | `0xFF` | Isoline: what `wasm_valtype_kind(NULL)` gives; no type has it |
 
 `ISOLINE_VALKIND_INVALID` is `0xFF`, which `wasm_valkind_is_ref()` reports as a reference: test a kind for
 it before asking `wasm.h`. `isoline_valtype_heap()` is the reliable test of a type
 (`ISOLINE_HEAP_NOT_REFERENCE` for numbers and vectors).
 
-GC's heaps have rows (`ISOLINE_HEAP_ANY`, `_EQ`, `_I31`, `_STRUCT`, `_ARRAY`, `_NONE`), so that a type naming
-one reads in C, but no GC value crosses the C API until its GC values land (P17b): such a type's kind is
-`ISOLINE_VALKIND_INVALID`, and `isoline_tabletype_new()` refuses it with `ISOLINE_ERROR_INVALID_ARGUMENT` and
-`ISOLINE_INVALID_TYPE_GARBAGE_COLLECTION_HEAP`, `wasm_globaltype_new()` and `wasm_functype_new()` with `NULL`.
+GC's heaps (`ISOLINE_HEAP_ANY`, `_EQ`, `_I31`, `_STRUCT`, `_ARRAY`, `_NONE`) are of the any hierarchy, whose
+kind is `ISOLINE_VALKIND_ANYREF`; every type constructor takes them. (`ISOLINE_INVALID_TYPE_GARBAGE_COLLECTION_HEAP`,
+which refused them before their values crossed the C API, is no longer given; its number stays.)
 
 No `wasm_` function makes a `wasm_val_t` of kind `ISOLINE_VALKIND_V128`: `wasm_val_t` has no 16-byte member
-to hold one.
+to hold one. `isoline_val_t` has (`of.v128`, the vector's bytes lowest lane byte first, as memory holds them),
+and its seven `reserved` bytes must be zero.
 
 The numbering is to be coordinated upstream (an issue on WebAssembly/wasm-c-api proposing kinds for v128
 and exnref, drafted and not yet filed); until a number is agreed there, Isoline's stay where they are.
@@ -134,6 +142,36 @@ A reference type's kind names its hierarchy: `(ref func)`, `nullfuncref` and a m
 report `WASM_FUNCREF`. `isoline_valtype_heap()`, `isoline_valtype_nullability()` and
 `isoline_valtype_concrete_index()` tell them apart. `wasm_valtype_new()` makes the nullable abstract
 references only.
+
+## References
+
+A value of a reference kind owns the `wasm_ref_t` it holds (NULL is the null of its type's hierarchy):
+`wasm_val_delete()` deletes it, `wasm_val_copy()` copies it, a new handle to the same object. What a reference
+may be, and what it is to the store:
+
+| Reference | Made by | Kind | Same (`wasm_ref_same()`) | Host info |
+|---|---|---|---|---|
+| a function (`wasm_func_t`) | `wasm_func_new()`, an export, a funcref the guest gives | `WASM_FUNCREF` | the same function of the same store | the store's, shared by copies |
+| a foreign object (`wasm_foreign_t`) | `wasm_foreign_new()`, `isoline_foreign_new()`, an externref the guest gives back | `WASM_EXTERNREF` | the same slot of the same store | the store's, shared by copies |
+| an exception | the guest | `ISOLINE_VALKIND_EXNREF` | the same exception | the reference's, shared by copies |
+| an i31 | `isoline_ref_i31_new()`, the guest | `ISOLINE_VALKIND_ANYREF` | the same value, in any store | the reference's, shared by copies |
+| a struct or an array | the guest | `ISOLINE_VALKIND_ANYREF` (`WASM_EXTERNREF` once externalized) | the same object, as `ref.eq` finds it | the reference's, shared by copies |
+
+- **Foreign objects** live as long as their store, whatever handles to them are deleted: an externref's
+  address is the object's slot, never reused. A store holds at most `ISOLINE_LIMIT_FOREIGN_OBJECTS` of them
+  (1,000,000 by default), checked before anything is allocated; `isoline_store_used()` counts them. Their
+  finalizers run at `wasm_store_delete()`, with every other host info, in the order it was given, so foreign
+  objects made with `isoline_foreign_new()` are finalized in slot order.
+- **GC objects** move when the store collects, so a C reference to one holds what the C++ API calls an owned
+  root (`docs/embedding.md`, *Garbage collection*): the object lives while the reference or a copy of it does,
+  and each reference taken to an object (not each copy) is charged against `ISOLINE_LIMIT_HOST_ROOTS`; a value
+  that would need one more is refused with `ISOLINE_ERROR_LIMIT_EXCEEDED`. The C layer opens a root scope
+  around each entry that reads values, so nothing it reads stays rooted past the entry but what a C
+  reference holds. Making and reading structs and arrays from C is not in this release.
+- **Another store's reference is refused** wherever a store takes a value (`ISOLINE_ERROR_VALUE_MISMATCH`,
+  or NULL, false or a trap from a `wasm_` function), never taken for an object of the store at the same
+  address; a reference of a deleted store is another store's. A reference no value may hold (a trap, a
+  module, an instance, a global, table or memory) is refused the same way.
 
 ## Limits
 

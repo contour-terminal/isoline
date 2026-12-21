@@ -65,7 +65,7 @@ struct HostInfo
 ///
 /// Destroyed, it runs its finalizers first, in the order their host info was set, and ends the C++ store
 /// after them, so a finalizer that calls into the store finds it gone (STORE_DELETED), never half-destroyed.
-class StoreContext
+class StoreContext: public std::enable_shared_from_this<StoreContext>
 {
   public:
     /// A store of @p engine keeping to @p limits.
@@ -110,6 +110,19 @@ class StoreContext
     /// A serial for the next instance, unique within the store: what its host info is keyed by.
     [[nodiscard]] auto nextInstanceSerial() noexcept -> uint64_t { return _nextInstanceSerial++; }
 
+    /// Takes the next slot of the store's foreign table: a foreign object's address, which lives as long as
+    /// the store. Checked against the limit before anything is allocated.
+    /// @return The slot; nullopt once limits().maxForeignObjects slots are taken.
+    [[nodiscard]] auto newForeignSlot() noexcept -> std::optional<uint32_t>
+    {
+        if (_foreignCount >= _limits.maxForeignObjects || _foreignCount == UINT32_MAX)
+            return std::nullopt;
+        return _foreignCount++;
+    }
+
+    /// The foreign objects made so far: every slot below it is one.
+    [[nodiscard]] auto foreignCount() const noexcept -> uint32_t { return _foreignCount; }
+
   private:
     StoreContext(std::shared_ptr<EngineState const> engine,
                  std::unique_ptr<api::IMemoryAllocator> allocator,
@@ -121,6 +134,7 @@ class StoreContext
     LimitValues _limits;                               ///< The limits it keeps to.
     std::vector<HostInfo> _hostInfo;                   ///< Host info, in the order it was set.
     uint64_t _nextInstanceSerial = 0;                  ///< The serial of the next instance.
+    uint32_t _foreignCount = 0;                        ///< The foreign objects made so far.
     bool _isDeleted = false;                           ///< Whether wasm_store_delete() ended it.
 };
 

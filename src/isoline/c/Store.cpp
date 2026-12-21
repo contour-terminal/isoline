@@ -115,8 +115,8 @@ isoline_error_t* ISOLINE_CALL isoline_store_used(wasm_store_t const* store,
         return unknownLimit();
     if (store->context->isDeleted())
         return storeDeleted();
-    // The C layer's own limits count what it holds: no foreign object exists until wasm_foreign_new() does.
-    *outUsed = row->limit ? store->context->store().used(*row->limit) : 0;
+    // The C layer's one limit of its own counts the foreign objects it made.
+    *outUsed = row->limit ? store->context->store().used(*row->limit) : store->context->foreignCount();
     return nullptr;
 }
 

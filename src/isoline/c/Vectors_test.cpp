@@ -32,9 +32,8 @@ using isoline::c::testing::makeElement;
 namespace
 {
 
-/// The reference values a vector owns: a test double, the one left, since wasm_ref_t stays abstract until
-/// the store's references exist (Task 14). It counts itself, so that the test sees each reference deleted
-/// once and copied deeply.
+/// The reference values a vector owns: a test double of no store, which counts itself, so that the test sees
+/// each reference deleted once and copied deeply.
 class CountedReference final: public wasm_ref_t
 {
   public:
@@ -47,6 +46,13 @@ class CountedReference final: public wasm_ref_t
     CountedReference& operator=(CountedReference const&) = delete;
     CountedReference& operator=(CountedReference&&) = delete;
     ~CountedReference() override { --*_live; }
+
+    [[nodiscard]] auto hostInfo() const noexcept -> void* override { return nullptr; }
+    void setHostInfo(void* /*info*/, isoline::c::detail::Finalizer /*finalizer*/) noexcept override {}
+    [[nodiscard]] auto isSame(wasm_ref_t const& other) const noexcept -> bool override
+    {
+        return &other == this;
+    }
 
     [[nodiscard]] auto clone() const -> std::unique_ptr<Object> override
     {
@@ -275,8 +281,8 @@ TEST_CASE("Vectors.valuesOwnTheirReferences", "[c-api][vectors]")
     // A value of every reference kind (detail/EnumRows.hpp: externref, funcref, exnref) owns its reference: a
     // copy copies it, and delete deletes it. A null reference is copied as one.
     // The reference kinds, spelled out rather than read from ReferenceValueKinds, which this checks.
-    constexpr auto ReferenceKinds =
-        std::to_array<wasm_valkind_t>({ WASM_EXTERNREF, WASM_FUNCREF, ISOLINE_VALKIND_EXNREF });
+    constexpr auto ReferenceKinds = std::to_array<wasm_valkind_t>(
+        { WASM_EXTERNREF, WASM_FUNCREF, ISOLINE_VALKIND_EXNREF, ISOLINE_VALKIND_ANYREF });
     constexpr auto References = ReferenceKinds.size();
     auto live = 0;
     // Each reference kind twice, a reference then null, and three values whose bits are no pointer: a

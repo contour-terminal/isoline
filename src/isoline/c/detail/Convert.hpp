@@ -106,15 +106,7 @@ enum class TypeRefusal : uint8_t
     MinimumAboveMaximum, ///< The minimum exceeds the maximum.
     SizePastAddressType, ///< A size past the most its address type reaches.
     NonReferenceElement, ///< A table's element type is not a reference type.
-    /// A value type of a heap of GC's any hierarchy, whose values do not cross C until P17b.
-    GarbageCollectionHeap,
 };
-
-/// Whether @p type is a reference to a heap of GC's any hierarchy, whose values do not cross the C API until
-/// P17b: the type constructors refuse it (TypeRefusal::GarbageCollectionHeap).
-/// @param type A value type.
-/// @return Whether it is.
-[[nodiscard]] auto isGarbageCollectionType(binary::ValueType const& type) noexcept -> bool;
 
 /// The C API's error for @p refusal, of code ISOLINE_ERROR_INVALID_ARGUMENT, and of the detail of the
 /// api::InvalidTypeReason that names it, if one does.

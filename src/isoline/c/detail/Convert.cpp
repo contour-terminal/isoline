@@ -90,11 +90,8 @@ namespace
         { TypeRefusal::NonReferenceElement,
           api::InvalidTypeReason::NonReferenceElement,
           "the table's element type is not a reference type" },
-        { TypeRefusal::GarbageCollectionHeap,
-          api::InvalidTypeReason::GarbageCollectionHeap,
-          "the type names a heap of GC's any hierarchy, whose values do not cross the C API" },
     });
-    static_assert(TypeRefusalRows.back().refusal == TypeRefusal::GarbageCollectionHeap,
+    static_assert(TypeRefusalRows.back().refusal == TypeRefusal::NonReferenceElement,
                   "one row per TypeRefusal, the last enumerator last");
     static_assert(
         [] {
@@ -311,12 +308,6 @@ auto fromCType(wasm_functype_t const& type) -> binary::FuncType
     for (auto const* const resultType: std::span { type.results().data, type.results().size })
         result.results.push_back(resultType->type());
     return result;
-}
-
-auto isGarbageCollectionType(binary::ValueType const& type) noexcept -> bool
-{
-    auto const* const row = heapRowOf(type);
-    return row != nullptr && row->top == binary::AbstractHeapType::Any;
 }
 
 auto typeRefusalError(TypeRefusal refusal) noexcept -> isoline_error_t*

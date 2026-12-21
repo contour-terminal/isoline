@@ -63,6 +63,15 @@ struct wasm_instance_t final: wasm_ref_t
         return { .kind = isoline::c::detail::HostInfoKey::Kind::Instance, .address = _serial };
     }
 
+    [[nodiscard]] auto hostInfo() const noexcept -> void* override;
+    void setHostInfo(void* info, isoline::c::detail::Finalizer finalizer) override;
+    [[nodiscard]] auto isSame(wasm_ref_t const& other) const noexcept -> bool override;
+    [[nodiscard]] auto owningStore() const noexcept
+        -> std::weak_ptr<isoline::c::detail::StoreContext> const* override
+    {
+        return &_context;
+    }
+
     [[nodiscard]] auto clone() const -> std::unique_ptr<isoline::c::detail::Object> override
     {
         return std::make_unique<wasm_instance_t>(_context, _instance, _module, _serial);
@@ -75,25 +84,45 @@ struct wasm_instance_t final: wasm_ref_t
     uint64_t _serial;                                         ///< Its serial within the store.
 };
 
-/// wasm.h's trap: its message, NUL-terminated as wasm.h's messages are. Task 15 gives it the call failure.
+/// wasm.h's trap: its message, NUL-terminated as wasm.h's messages are, shared by every copy (what makes two
+/// trap objects the same trap), and this object's own host info, as a module's. Task 15 gives it the call
+/// failure.
 struct wasm_trap_t final: wasm_ref_t
 {
   public:
     /// @param message The message's bytes, its terminator included or not; one is added when it is not.
-    explicit wasm_trap_t(std::string_view message): _message { message }
+    explicit wasm_trap_t(std::string_view message): _message { std::make_shared<std::string>(message) }
     {
-        if (_message.empty() || _message.back() != '\0')
-            _message.push_back('\0');
+        if (_message->empty() || _message->back() != '\0')
+            _message->push_back('\0');
     }
 
     /// The message, its terminator included.
-    [[nodiscard]] auto message() const noexcept -> std::string_view { return _message; }
+    [[nodiscard]] auto message() const noexcept -> std::string_view { return *_message; }
 
+    [[nodiscard]] auto hostInfo() const noexcept -> void* override { return _hostInfo; }
+    void setHostInfo(void* info, isoline::c::detail::Finalizer finalizer) noexcept override
+    {
+        _hostInfo = info;
+        _finalizer = std::move(finalizer);
+    }
+    /// Whether @p other is this trap or a copy of it.
+    [[nodiscard]] auto isSame(wasm_ref_t const& other) const noexcept -> bool override
+    {
+        auto const* const trap = dynamic_cast<wasm_trap_t const*>(&other);
+        return trap != nullptr && trap->_message == _message;
+    }
+
+    /// A copy sharing the trap, with no host info of its own yet.
     [[nodiscard]] auto clone() const -> std::unique_ptr<isoline::c::detail::Object> override
     {
-        return std::make_unique<wasm_trap_t>(*this);
+        return std::unique_ptr<wasm_trap_t> { new wasm_trap_t { _message } };
     }
 
   private:
-    std::string _message; ///< The message, NUL-terminated.
+    explicit wasm_trap_t(std::shared_ptr<std::string> message) noexcept: _message { std::move(message) } {}
+
+    std::shared_ptr<std::string> _message;                         ///< The message, NUL-terminated.
+    void* _hostInfo = nullptr;                                     ///< This object's host info.
+    isoline::c::detail::Finalizer _finalizer { nullptr, nullptr }; ///< Finalizes it.
 };

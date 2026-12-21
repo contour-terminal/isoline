@@ -46,15 +46,22 @@ struct wasm_module_t final: wasm_ref_t
     /// The module, shared.
     [[nodiscard]] auto shared() const noexcept -> SharedModule const& { return _module; }
 
-    /// Its host info; null when none was set.
-    [[nodiscard]] auto hostInfo() const noexcept -> void* { return _hostInfo; }
+    /// Its host info, this object's own; null when none was set.
+    [[nodiscard]] auto hostInfo() const noexcept -> void* override { return _hostInfo; }
 
     /// Sets its host info, finalized by @p finalizer when replaced or when this object is deleted; the host
     /// info it replaces is finalized now.
-    void setHostInfo(void* info, isoline::c::detail::Finalizer finalizer) noexcept
+    void setHostInfo(void* info, isoline::c::detail::Finalizer finalizer) noexcept override
     {
         _hostInfo = info;
         _finalizer = std::move(finalizer);
+    }
+
+    /// Whether @p other is a module of the same load: copies share one loaded module.
+    [[nodiscard]] auto isSame(wasm_ref_t const& other) const noexcept -> bool override
+    {
+        auto const* const module = dynamic_cast<wasm_module_t const*>(&other);
+        return module != nullptr && module->_module == _module;
     }
 
     /// A copy sharing the module, with no host info of its own yet.

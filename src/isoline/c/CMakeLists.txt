@@ -49,12 +49,16 @@ set(isolineCSources
     WasmInstance.cpp
     WasmMemory.cpp
     WasmModule.cpp
+    WasmRefs.cpp
     WasmStore.cpp
     WasmTrap.cpp
     WasmTypes.cpp
+    WasmValues.cpp
     WasmVectors.cpp
     detail/Convert.cpp
-    detail/StoreContext.cpp)
+    detail/Refs.cpp
+    detail/StoreContext.cpp
+    detail/Values.cpp)
 set(isolineCHeaders
     abi.h
     engine.h
