@@ -59,6 +59,10 @@ class StandardInputSource final: public IByteSource<ErrorCode>
     [[nodiscard]] core::async::Task<std::expected<ByteChunk, ErrorCode>> read(std::size_t maxBytes) override;
     void unread(std::vector<std::byte> bytes) noexcept override;
 
+    /// Nothing: core-cpp's input stream has no way to retire a read, so a read waiting on the input ends
+    /// when the input moves, and the input stays claimed until then.
+    void abandon() noexcept override {}
+
   private:
     std::shared_ptr<StandardInputState> _state;
     core::net::IInputStream* _input;

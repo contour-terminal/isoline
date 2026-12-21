@@ -274,3 +274,29 @@ TEST_CASE("TcpData.resetIsConnectionReset")
           == testing::futureError(std::to_underlying(SocketError::ConnectionReset)));
 #endif
 }
+
+TEST_CASE("TcpData.droppedReceiveReleasesSocket")
+{
+    // The guest's read waits on a peer that sends nothing; the guest cancels it, drops the stream and the
+    // socket. The pending read is cancelled with the stream, so the connection closes now: the peer sees the
+    // end, rather than the socket being held until the peer sends or closes.
+    auto connected = Connected {};
+    auto& world = connected.world;
+    REQUIRE(world.await("receive-open", { 0 }) == 0);
+    REQUIRE(world.await("read-start", { 10 }) == 0xffff'ffffU);
+    world.turnFor(20ms);
+    REQUIRE(statusOf(world.await("read-cancel")) == CopyStatus::Cancelled);
+    REQUIRE(world.await("drop-in") == 0);
+    REQUIRE(world.await("drop-socket", { 0 }) == 0);
+    auto const read = connected.peer.read;
+    world.loop.spawn([](std::shared_ptr<core::net::ISocket> socket,
+                        std::shared_ptr<PeerRead> peerRead) -> core::async::Task<void> {
+        auto buffer = std::vector<std::byte>(16);
+        auto const count = co_await socket->read(buffer);
+        peerRead->ended = !count || *count == 0;
+    }(connected.peer.connection, read));
+    world.turnFor(200ms);
+    CHECK(read->ended);
+    connected.peer.connection->close();
+    world.turnFor(10ms);
+}

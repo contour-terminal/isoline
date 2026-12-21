@@ -20,6 +20,7 @@
 #include <expected>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <span>
 #include <tuple>
@@ -62,6 +63,11 @@ class IByteSource
     /// the oldest first. A source that cannot keep them forgets them.
     /// @param bytes The bytes.
     virtual void unread(std::vector<std::byte> bytes) noexcept = 0;
+
+    /// The guest dropped the stream while a read may wait: makes a waiting read return now, its result
+    /// unheard, so that the pump ends and releases the source. A read that never waits long has nothing to
+    /// do. Called on the loop's thread; no read starts after it.
+    virtual void abandon() noexcept = 0;
 
   protected:
     IByteSource() = default;
@@ -237,10 +243,12 @@ namespace detail
     struct ToGuestState
     {
         /// @param loop The loop the coroutine runs on, the demand queue's executor.
-        explicit ToGuestState(core::net::EventLoop& loop):
-            demand { loop, core::async::AsyncQueueOptions { .capacity = 1 } }
+        explicit ToGuestState(core::net::EventLoop& eventLoop):
+            loop { &eventLoop }, demand { eventLoop, core::async::AsyncQueueOptions { .capacity = 1 } }
         {
         }
+
+        core::net::EventLoop* loop; ///< Where the coroutine runs.
 
         std::mutex mutex;                                 ///< Guards everything below but the queue.
         std::vector<std::byte> ready;                     ///< Read, not yet taken by the guest.
@@ -250,6 +258,7 @@ namespace detail
         std::optional<component::api::Waker> futureWaker; ///< The guest's read of the future.
         SourceRead read = SourceRead::Idle;               ///< Whether a read of the source is wanted or runs.
         core::async::AsyncQueue<uint8_t> demand;          ///< A read is wanted; closed when abandoned.
+        std::weak_ptr<IByteSource<Error>> source;         ///< What the coroutine reads, while it does.
     };
 
     /// The guest's stream of a pump to it.
@@ -267,7 +276,8 @@ namespace detail
         ToGuestProducer& operator=(ToGuestProducer&&) = delete;
 
         /// The guest dropped the stream (or the store ended): the coroutine stops and gives back what it
-        /// read.
+        /// read. A read of the source that waits (a connection whose peer sends nothing) is abandoned on the
+        /// loop's thread, so that the source is released now rather than when its input moves.
         ~ToGuestProducer() override
         {
             auto const lock = std::scoped_lock { _state->mutex };
@@ -277,6 +287,8 @@ namespace detail
             _state->demand.close();
             if (auto const& waker = _state->futureWaker)
                 waker->wake();
+            if (_state->read == SourceRead::Wanted)
+                abandonSource();
         }
 
         [[nodiscard]] std::expected<component::api::Progress, isoline::runtime::HostFailure> produce(
@@ -312,6 +324,23 @@ namespace detail
         }
 
       private:
+        /// Abandons the source's waiting read on the loop's thread. Under the lock.
+        void abandonSource() noexcept
+        {
+            try
+            {
+                _state->loop->post([source = _state->source] {
+                    if (auto const held = source.lock())
+                        held->abandon();
+                });
+            }
+            catch (std::bad_alloc const&)
+            {
+                // No memory to post: the read ends when the source's input moves, as before.
+                return;
+            }
+        }
+
         std::shared_ptr<ToGuestState<Error>> _state;
     };
 
@@ -327,6 +356,13 @@ namespace detail
             auto const wanted = co_await state->demand.pop();
             if (!wanted)
                 break;
+            {
+                // A demand the guest dropped the stream after: no read starts (its abandon() has run, or
+                // runs on this thread after this turn).
+                auto const lock = std::scoped_lock { state->mutex };
+                if (state->phase == PumpPhase::Abandoned)
+                    break;
+            }
             auto chunk = co_await source->read(maxChunk);
             auto const lock = std::scoped_lock { state->mutex };
             state->read = SourceRead::Idle;
@@ -536,6 +572,7 @@ template <typename Error>
     std::size_t maxChunk)
 {
     auto state = std::make_shared<detail::ToGuestState<Error>>(loop);
+    state->source = source;
     auto stream = component::api::HostStream<uint8_t>::create(
         store, std::make_shared<detail::ToGuestProducer<Error>>(state));
     if (!stream)

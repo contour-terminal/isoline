@@ -25,7 +25,9 @@ inline constexpr uint32_t SocketErrorBit = 0x10'0000;
 /// send's future, waiting: 0 for ok, 1 | case << 8 for an error); `receive-open (slot)` (the slot's receive,
 /// keeping the stream and the future), `read(n)` (reads at most n bytes into address 0, waiting; the read's
 /// payload), `read-all(n)` (reads n-byte chunks until the stream ends; the bytes read, whose sum is `sum`'s),
-/// `drop-in` (drops the stream it reads), `receive-future` (as send-future), `byte(at)`.
+/// `read-start(n)` (starts a read of at most n bytes into address 0 without waiting; its status, 0xffffffff
+/// while it waits), `read-cancel` (cancels the read read-start left waiting; its status), `drop-in` (drops
+/// the stream it reads), `receive-future` (as send-future), `byte(at)`.
 inline constexpr auto SocketsGuest = std::string_view { R"((component
   (type $s (stream u8))
   (type $ec (variant (case "access-denied") (case "not-supported") (case "invalid-argument") (case "out-of-memory") (case "timeout") (case "invalid-state") (case "address-not-bindable") (case "address-in-use") (case "remote-unreachable") (case "connection-refused") (case "connection-broken") (case "connection-reset") (case "connection-aborted") (case "datagram-too-large") (case "other" (option string))))
@@ -82,6 +84,7 @@ inline constexpr auto SocketsGuest = std::string_view { R"((component
   (core func $read (canon stream.read $s async (memory $mem)))
   (core func $write (canon stream.write $s async (memory $mem)))
   (core func $drop-readable (canon stream.drop-readable $s))
+  (core func $cancel-read (canon stream.cancel-read $s))
   (core func $drop-writable (canon stream.drop-writable $s))
   (core func $fread (canon future.read $f async (memory $mem) (realloc $realloc)))
   (core func $return (canon task.return (result u32)))
@@ -103,6 +106,7 @@ inline constexpr auto SocketsGuest = std::string_view { R"((component
     (import "" "read" (func $read (param i32 i32 i32) (result i32)))
     (import "" "write" (func $write (param i32 i32 i32) (result i32)))
     (import "" "drop-readable" (func $drop-readable (param i32)))
+    (import "" "cancel-read" (func $cancel-read (param i32) (result i32)))
     (import "" "drop-writable" (func $drop-writable (param i32)))
     (import "" "fread" (func $fread (param i32 i32) (result i32)))
     (import "" "set-new" (func $set-new (result i32)))
@@ -231,6 +235,9 @@ inline constexpr auto SocketsGuest = std::string_view { R"((component
     (func (export "read") (param $n i32) (call $return (call $impl-read (local.get $n))))
     (func (export "read-all") (param $n i32) (call $return (call $impl-read-all (local.get $n))))
     (func (export "sum") (call $return (global.get $sum)))
+    (func (export "read-start") (param $n i32)
+      (call $return (call $read (global.get $in) (i32.const 0) (local.get $n))))
+    (func (export "read-cancel") (call $return (call $cancel-read (global.get $in))))
     (func (export "drop-in") (call $impl-drop-in) (call $return (i32.const 0)))
     (func (export "receive-future") (call $return (call $future (global.get $receive-future))))
     (func (export "byte") (param $at i32) (call $return (i32.load8_u (local.get $at)))))
@@ -249,6 +256,7 @@ inline constexpr auto SocketsGuest = std::string_view { R"((component
     (export "read" (func $read))
     (export "write" (func $write))
     (export "drop-readable" (func $drop-readable))
+    (export "cancel-read" (func $cancel-read))
     (export "drop-writable" (func $drop-writable))
     (export "fread" (func $fread))
     (export "set-new" (func $set-new))
@@ -269,6 +277,8 @@ inline constexpr auto SocketsGuest = std::string_view { R"((component
   (func (export "read") async (param "n" u32) (result u32) (canon lift (core func $i "read") async))
   (func (export "read-all") async (param "n" u32) (result u32) (canon lift (core func $i "read-all") async))
   (func (export "sum") async (result u32) (canon lift (core func $i "sum") async))
+  (func (export "read-start") async (param "n" u32) (result u32) (canon lift (core func $i "read-start") async))
+  (func (export "read-cancel") async (result u32) (canon lift (core func $i "read-cancel") async))
   (func (export "drop-in") async (result u32) (canon lift (core func $i "drop-in") async))
   (func (export "receive-future") async (result u32) (canon lift (core func $i "receive-future") async))
   (func (export "byte") async (param "at" u32) (result u32) (canon lift (core func $i "byte") async)))

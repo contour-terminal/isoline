@@ -62,6 +62,9 @@ class FileSource final: public IByteSource<ErrorCode>
     /// Forgets @p bytes: the file holds them still, and a new stream reads them at its own offset.
     void unread(std::vector<std::byte> bytes) noexcept override { bytes.clear(); }
 
+    /// A file's read never waits on anyone: it ends by itself.
+    void abandon() noexcept override {}
+
   private:
     std::shared_ptr<core::fs::IDescriptor> _descriptor;
     uint64_t _offset;

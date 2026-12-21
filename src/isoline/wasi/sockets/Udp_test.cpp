@@ -337,3 +337,30 @@ TEST_CASE("Udp.socketCapSharedWithTcp")
     REQUIRE(second.has_value());
     CHECK(caseOf(*second) == "out-of-memory");
 }
+
+TEST_CASE("Udp.cancelledReceiveReleasesSocket")
+{
+    // The UDP twin of TcpData.droppedReceiveReleasesSocket: receive is a subtask, not a stream, so the guest
+    // gives a waiting receive up by cancelling it. The receive ends now, and the socket dropped after it
+    // closes now: its port is free again, though no datagram ever came.
+    auto udp = UdpWorld {};
+    auto socket = udp.udp();
+    udp.bindLoopback(*socket);
+    auto const port = udp.portOfSocket(*socket);
+    auto stop = core::async::StopSource {};
+    auto receive = socket->receive(udp.world.call());
+    start(receive, stop);
+    udp.world.turnFor(5ms);
+    REQUIRE_FALSE(receive.done());
+    stop.request_stop();
+    udp.world.turnFor(5ms);
+    CHECK(receive.done());
+    socket.reset();
+    udp.world.turnFor(5ms);
+    auto rebound = core::net::openAsyncDatagramSocket(udp.world.loop, AddressFamily::Ipv4);
+    REQUIRE(rebound.has_value());
+    CHECK((*rebound)
+              ->bind(core::net::toEndpoint(core::net::IpSocketAddress {
+                  .address = core::net::Ipv4Address { .octets = { 127, 0, 0, 1 } }, .port = port }))
+              .has_value());
+}
