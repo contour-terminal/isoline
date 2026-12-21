@@ -17,14 +17,20 @@
 #include <isoline/wasi/WasiHost.hpp>
 #include <isoline/wasi/generated/http/types.hpp>
 #include <isoline/wasi/http/Bodies.hpp>
+#include <isoline/wasi/http/HostClient.hpp>
 #include <isoline/wasi/http/HostMessages.hpp>
 
 namespace isoline::wasi::http
 {
 
-/// What the wasi:http host is built over, beside the WasiHost's services.
+/// What the wasi:http host is built over, beside the WasiHost's services. Each reference outlives the host.
 struct WasiHttpServices
 {
+    core::net::IConnector& connector;      ///< The policed connector the client dials through (D3).
+    policy::DialRefusals& refusals;        ///< Where that connector records a denied destination.
+    core::net::ITlsContext* tls = nullptr; ///< The client TLS context (makeClientTls()); null: `https` fails.
+    core::http::HttpClientOptions
+        client {};                    ///< The client's pool and default deadlines; its limits are @c limits.
     core::http::HttpLimits limits {}; ///< The bounds of every message and fields (D5).
 };
 
@@ -114,14 +120,18 @@ class WasiHttp
     /// @param http The wasi:http services.
     WasiHttp(WasiHost const& host, WasiHttpServices http);
 
-    /// Defines `wasi:http/types` on @p linker.
+    /// Defines `wasi:http/types` and `wasi:http/client` on @p linker.
     /// @return Nothing; or the linker's refusal (a name defined twice).
     [[nodiscard]] std::expected<void, component::api::LinkerError> define(
         component::api::Linker& linker) const;
 
+    /// The client every store of the WasiHost sends through (D2: one pool per WasiHost).
+    [[nodiscard]] HostClient& client() const noexcept { return *_client; }
+
   private:
     WasiHost const* _host;
     WasiHttpServices _http;
+    std::shared_ptr<HostClient> _client;
 };
 
 } // namespace isoline::wasi::http

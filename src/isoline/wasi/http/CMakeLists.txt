@@ -9,6 +9,7 @@ target_sources(isoline_wasi_http
     PRIVATE
         Bodies.cpp
         ErrorMapping.cpp
+        HostClient.cpp
         HostFields.cpp
         HostMessages.cpp
         WasiHttp.cpp
@@ -19,11 +20,23 @@ target_sources(isoline_wasi_http
             Bodies.hpp
             ErrorMapping.hpp
             Guarded.hpp
+            HostClient.hpp
             HostFields.hpp
             HostMessages.hpp
             WasiHttp.hpp
             ${isolineWasiHttpHeaders})
 target_link_libraries(isoline_wasi_http PUBLIC isoline::wasi core::http)
+# The client TLS context (D8): core-cpp's core::net_tls under ISOLINE_WITH_TLS, else none (https fails with
+# configuration-error). One CMake-selected source decides, never an #ifdef.
+if(ISOLINE_WITH_TLS)
+    if(NOT TARGET core::net_tls)
+        message(FATAL_ERROR "ISOLINE_WITH_TLS needs core-cpp's core::net_tls: a core-cpp built with CORE_CPP_WITH_TLS.")
+    endif()
+    target_sources(isoline_wasi_http PRIVATE ClientTls.cpp)
+    target_link_libraries(isoline_wasi_http PUBLIC core::net_tls)
+else()
+    target_sources(isoline_wasi_http PRIVATE ClientTlsNone.cpp)
+endif()
 isoline_apply_target_policy(isoline_wasi_http)
 isoline_apply_language_features(isoline_wasi_http)
 
@@ -31,11 +44,19 @@ if(ISOLINE_TESTING)
     # The wasi:http host's unit tests, a binary of their own (label unit), over HttpTestRig.hpp and the WASI
     # host's testing/ fixtures.
     file(GLOB isolineWasiHttpTestSources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*_test.cpp")
+    # The TLS cases (label tls) need a TLS build.
+    if(NOT ISOLINE_WITH_TLS)
+        list(FILTER isolineWasiHttpTestSources EXCLUDE REGEX "/Tls_test\\.cpp$")
+    endif()
     add_executable(isoline_wasi_http_test ${isolineWasiHttpTestSources})
     target_link_libraries(isoline_wasi_http_test PRIVATE isoline::wasi_http isoline::component_text isoline::text
                                                          isoline_file_testing core::net core::testing
                                                          Catch2::Catch2WithMain)
     isoline_apply_target_policy(isoline_wasi_http_test TEST)
     add_test(NAME isoline_wasi_http_test COMMAND isoline_wasi_http_test)
-    set_tests_properties(isoline_wasi_http_test PROPERTIES LABELS unit TIMEOUT 300)
+    if(ISOLINE_WITH_TLS)
+        set_tests_properties(isoline_wasi_http_test PROPERTIES LABELS "unit;tls" TIMEOUT 300)
+    else()
+        set_tests_properties(isoline_wasi_http_test PROPERTIES LABELS unit TIMEOUT 300)
+    endif()
 endif()

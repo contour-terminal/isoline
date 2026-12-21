@@ -46,6 +46,11 @@ whose core-cpp has no MANIFEST and no core/Config.hpp, whose objects then surviv
 isoline_option(ISOLINE_C_API "Build the C API (wasm.h + isoline.h): the isoline_c shared and static libraries"
                ${PROJECT_IS_TOP_LEVEL})
 
+# TLS for wasi:http's `https` (P14b D8): core-cpp's core::net_tls over the system's OpenSSL, the trust from each OS's
+# store. Off by default, as core-cpp's; on in every preset that runs the WASI suite and in release packages. Without
+# it an `https` request is `configuration-error`.
+isoline_option(ISOLINE_WITH_TLS "Build wasi:http's https client over core-cpp's core::net_tls (system OpenSSL)" OFF)
+
 isoline_option(ISOLINE_BUILD_EXAMPLES "Build the embedding examples of examples/ and register their runs with CTest"
                ${PROJECT_IS_TOP_LEVEL})
 

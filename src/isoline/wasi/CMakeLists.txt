@@ -36,6 +36,7 @@ target_sources(isoline_wasi
         filesystem/HostPaths.cpp
         policy/KeyDirectoryGuard.cpp
         policy/NetworkPolicy.cpp
+        policy/PolicedConnector.cpp
         policy/PolicedResolver.cpp
         policy/PolicedSocketFactory.cpp
         random/HostRandom.cpp
@@ -63,6 +64,7 @@ target_sources(isoline_wasi
             policy/ImplicitBindRows.hpp
             policy/KeyDirectoryGuard.hpp
             policy/NetworkPolicy.hpp
+            policy/PolicedConnector.hpp
             policy/PolicedResolver.hpp
             policy/PolicedSocketFactory.hpp
             random/HostRandom.hpp

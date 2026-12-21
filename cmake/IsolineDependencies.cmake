@@ -25,7 +25,7 @@ if(NOT TARGET core::base)
     set(CORE_CPP_WITH_TUI OFF)
     set(CORE_CPP_WITH_TUI_OUTPUT OFF)
     set(CORE_CPP_WITH_TUI_CORE OFF)
-    set(CORE_CPP_WITH_TLS OFF)
+    set(CORE_CPP_WITH_TLS ${ISOLINE_WITH_TLS})
     set(CORE_CPP_WITH_SYSTEMD OFF)
     set(CORE_CPP_FETCH_DEPS ${ISOLINE_FETCH_DEPS})
     # core-cpp includes its CPM.cmake bootstrap when it fetches a dependency; seeding the bootstrap

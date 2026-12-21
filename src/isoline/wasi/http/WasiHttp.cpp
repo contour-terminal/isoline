@@ -200,7 +200,26 @@ typed::HostResult<ConsumedStreams> HostHttpTypes::consumed(typed::HostCall& call
     return std::move(*streams);
 }
 
-WasiHttp::WasiHttp(WasiHost const& host, WasiHttpServices http): _host { &host }, _http { http }
+namespace
+{
+    /// The client options of @p http: its limits are the host's (D5).
+    [[nodiscard]] core::http::HttpClientOptions clientOptionsOf(WasiHttpServices const& http)
+    {
+        auto options = http.client;
+        options.limits = http.limits;
+        return options;
+    }
+} // namespace
+
+WasiHttp::WasiHttp(WasiHost const& host, WasiHttpServices http):
+    _host { &host },
+    _http { http },
+    _client { std::make_shared<HostClient>(host,
+                                           HostHttpTypes { host, http }.environment(),
+                                           ClientServices { .connector = http.connector,
+                                                            .refusals = http.refusals,
+                                                            .tls = http.tls,
+                                                            .options = clientOptionsOf(http) }) }
 {
 }
 
@@ -209,7 +228,11 @@ std::expected<void, component::api::LinkerError> WasiHttp::define(component::api
     return types::define(linker,
                          _host->resourceTypes(),
                          std::make_shared<HostHttpTypes>(*_host, _http),
-                         _host->services().recorder);
+                         _host->services().recorder)
+        .and_then([&] {
+            return generated::http::client::define(
+                linker, _host->resourceTypes(), _client, _host->services().recorder);
+        });
 }
 
 } // namespace isoline::wasi::http

@@ -4,6 +4,9 @@
 // wasi:http) to call the host's objects in, the HostHttpTypes over its WasiHost, and helpers that turn the
 // owns the host hands out back into the objects behind them.
 
+#include <core/net/IConnector.hpp>
+#include <core/net/NetError.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstdint>
@@ -48,6 +51,17 @@ constexpr auto HttpTypesGuest = std::string_view { R"((component
     (export "response" (type (sub resource))))))
 )" };
 
+/// A connector that refuses every dial (PermissionDenied): the rig's network, which nothing here dials.
+class RefusingConnector final: public core::net::IConnector
+{
+  public:
+    [[nodiscard]] core::async::Task<core::net::SocketResult> connect(
+        std::string /*host*/, std::uint16_t /*port*/, core::net::DialOptions /*options*/) override
+    {
+        co_return std::unexpected { core::net::makeNetError(core::net::NetErrorCode::PermissionDenied) };
+    }
+};
+
 /// A store, a host call in it, and the wasi:http types host over its WasiHost.
 class HttpRig
 {
@@ -55,8 +69,10 @@ class HttpRig
     /// The rig; the fields are held to @p limits.
     explicit HttpRig(core::http::HttpLimits limits = {}):
         _host { _fixture.services(), WasiLimits {} },
-        _http { _host, WasiHttpServices { .limits = limits } },
-        _types { _host, WasiHttpServices { .limits = limits } }
+        _http { _host,
+                WasiHttpServices { .connector = _connector, .refusals = _refusals, .limits = limits } },
+        _types { _host,
+                 WasiHttpServices { .connector = _connector, .refusals = _refusals, .limits = limits } }
     {
         namespace api = isoline::component::api;
         auto const component = _harness.load(isoline::wasi::testing::componentBytes(HttpTypesGuest));
@@ -157,6 +173,8 @@ class HttpRig
   private:
     isoline::wasi::testing::WasiFixture _fixture;
     component::api::testing::ApiHarness _harness;
+    RefusingConnector _connector;
+    policy::DialRefusals _refusals;
     WasiHost _host;
     WasiHttp _http;
     HostHttpTypes _types;
