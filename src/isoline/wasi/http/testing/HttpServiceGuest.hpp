@@ -15,6 +15,8 @@ namespace isoline::wasi::http::testing
 ///   `err(connection-refused)`;
 /// - `/abort` returns a response, writes `partial` to its body, and traps once the connection took it;
 /// - `/spin` loops for ever before it returns (serve's request deadline, Task 16);
+/// - `/sleep` waits on monotonic-clock.wait-for(u64::MAX) before it returns: no guest code runs while it
+///   waits (serve's request deadline, which the host's loop must see by itself);
 /// - `/linger` answers as any other path, then waits for ever on a stream nobody reads (serve's post-response
 ///   grace, Task 16);
 /// - any other path returns a response whose body is `ok\n`, trailers `ok(none)`.
@@ -55,10 +57,13 @@ inline constexpr auto HttpServiceGuest = std::string_view { R"((component
       (func (param "self" (borrow $request)) (result (option string))))
     (export "[static]response.new" (func (param "headers" (own $fields)) (param "contents" (option (stream u8)))
       (param "trailers" $tf) (result (tuple (own $response) $rf))))))
+  (import "wasi:clocks/monotonic-clock@0.3.2" (instance $clock
+    (export "wait-for" (func async (param "how-long" u64)))))
   (alias export $types "fields" (type $fields))
   (alias export $types "request" (type $request))
   (alias export $types "response" (type $response))
   (alias export $types "error-code" (type $e))
+  (alias export $clock "wait-for" (func $wait-for))
   (type $s (stream u8))
   (type $tf (future (result (option (own $fields)) (error $e))))
   (type $answer (result (own $response) (error $e)))
@@ -77,6 +82,7 @@ inline constexpr auto HttpServiceGuest = std::string_view { R"((component
   (alias core export $libc "mem" (core memory $mem))
   (alias core export $libc "realloc" (core func $realloc))
   (core func $new-fields-l (canon lower (func $new-fields)))
+  (core func $wait-for-l (canon lower (func $wait-for)))
   (core func $path-l (canon lower (func $path) (memory $mem) (realloc $realloc)))
   (core func $response-new-l (canon lower (func $response-new) (memory $mem)))
   (core func $s-new (canon stream.new $s))
@@ -93,6 +99,7 @@ inline constexpr auto HttpServiceGuest = std::string_view { R"((component
     (import "" "mem" (memory 1))
     (import "" "return" (func $return (param i32 i32 i32 i64 i32 i32 i32 i32)))
     (import "" "new-fields" (func $new-fields (result i32)))
+    (import "" "wait-for" (func $wait-for (param i64)))
     (import "" "path" (func $path (param i32 i32)))
     (import "" "response-new" (func $response-new (param i32 i32 i32 i32 i32)))
     (import "" "s-new" (func $s-new (result i64)))
@@ -137,7 +144,13 @@ inline constexpr auto HttpServiceGuest = std::string_view { R"((component
       (if (i32.eq (local.get $which) (i32.const 116)) (then (call $fail (i32.const 8)) (return))) ;; t
       (if (i32.eq (local.get $which) (i32.const 105)) (then (call $fail (i32.const 38)) (return))) ;; i
       (if (i32.eq (local.get $which) (i32.const 114)) (then (call $fail (i32.const 6)) (return))) ;; r
-      (if (i32.eq (local.get $which) (i32.const 115)) (then (loop $spin (br $spin)))) ;; s
+      (if (i32.eq (local.get $which) (i32.const 115)) ;; s
+        (then
+          (if (i32.and (i32.gt_u (i32.load (i32.const 64008)) (i32.const 2))
+                       (i32.eq (i32.load8_u (i32.add (i32.load (i32.const 64004)) (i32.const 2)))
+                               (i32.const 108))) ;; sl
+            (then (call $wait-for (i64.const -1))))
+          (loop $spin (br $spin))))
       (local.set $pair (call $s-new))
       (local.set $body-in (i32.wrap_i64 (local.get $pair)))
       (local.set $body-out (i32.wrap_i64 (i64.shr_u (local.get $pair) (i64.const 32))))
@@ -162,6 +175,7 @@ inline constexpr auto HttpServiceGuest = std::string_view { R"((component
     (export "mem" (memory $mem))
     (export "return" (func $return))
     (export "new-fields" (func $new-fields-l))
+    (export "wait-for" (func $wait-for-l))
     (export "path" (func $path-l))
     (export "response-new" (func $response-new-l))
     (export "s-new" (func $s-new))

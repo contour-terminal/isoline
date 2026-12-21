@@ -618,6 +618,23 @@ def case_serve_cpu_spinner_interrupted(context):
     require(code == 0, f"exit {code}; stderr {stderr!r}")
 
 
+def case_serve_sleeper_interrupted(context):
+    # A handler asleep in monotonic-clock.wait-for runs no guest code: the host's loop sees the deadline itself,
+    # answers 500 and releases the one slot, so the next request is served.
+    server = served(context, "--request-timeout", "1s", "--max-concurrent-requests", "1", service_guest(context))
+    try:
+        started = time.monotonic()
+        sleep = server.request("GET", "/sleep")
+        elapsed = time.monotonic() - started
+        ok = server.request("GET", "/ok")
+    finally:
+        code, stderr = server.interrupt()
+    require(sleep[0] == 500, f"/sleep answered {sleep!r}")
+    require(elapsed < 3.0, f"took {elapsed:.3f} s")
+    require(ok == (200, b"ok\n"), f"/ok answered {ok!r}")
+    require(code == 0, f"exit {code}; stderr {stderr!r}")
+
+
 def case_serve_lingering_task_ended(context):
     # One store at a time: the next request gets one only once the lingering store went, after the grace.
     server = served(context, "--max-concurrent-requests", "1", "--post-response-grace", "500ms",
@@ -728,6 +745,7 @@ SERVE_CASES = {
     "callLogWritten": case_serve_call_log_written,
     "notAServiceIs126": case_serve_not_a_service_is_126,
     "cpuSpinnerInterrupted": case_serve_cpu_spinner_interrupted,
+    "sleeperInterrupted": case_serve_sleeper_interrupted,
     "lingeringTaskEnded": case_serve_lingering_task_ended,
     "storesFreedAfterResponse": case_serve_stores_freed_after_response,
     "queueThen503": case_serve_queue_then_503,

@@ -10,6 +10,7 @@
 
 #include <isoline/component/runtime/ComponentStore.hpp>
 #include <isoline/component/runtime/Scheduler.hpp>
+#include <isoline/runtime/Interrupt.hpp>
 #include <isoline/wasi/StoreThread.hpp>
 #include <isoline/wasi/generated/BoundFunctions.hpp>
 #include <isoline/wasi/http/Bodies.hpp>
@@ -99,14 +100,25 @@ namespace
         Stuck,    ///< The call runs, and nothing can move it on.
     };
 
+    /// Whether @p run's store was interrupted (its lease's deadline, or the drain's end). The guest's code
+    /// polls the interrupt, and a completion's drain reads it, but a guest that only waits on the host (a
+    /// sleep) runs no code and gets no completion: the loops that turn the store ask it themselves.
+    [[nodiscard]] bool isInterrupted(RequestRun const& run) noexcept
+    {
+        return run.store.store->interrupter()->state() == isoline::runtime::InterruptState::Interrupted;
+    }
+
     /// Turns @p run's store until its call resolves, giving the loop a turn whenever the store awaits the
-    /// host and every RunsPerLoopTurn threads it resumed (as `run` drives its call).
+    /// host and every RunsPerLoopTurn threads it resumed (as `run` drives its call). An interrupted store
+    /// fails: what it was waiting for is not waited for any longer.
     [[nodiscard]] core::async::Task<TurnsEnd> driveCall(core::net::EventLoop* loop, RequestRun* run)
     {
         auto wait = std::chrono::microseconds { 0 };
         auto runs = 0;
         while (run->call->state() == api::PendingState::Running)
         {
+            if (isInterrupted(*run))
+                co_return TurnsEnd::Failed;
             auto const ticked = run->store.store->tick();
             if (!ticked)
                 co_return TurnsEnd::Failed;
@@ -130,8 +142,9 @@ namespace
     }
 
     /// Turns the store of @p weak after the response head went out, as long as the response's body holds the
-    /// run: the guest writes the body (and may run on) after `handle` returned. A turn that fails (a trap)
-    /// closes the body's channel, so the connection aborts instead of ending the body (D9).
+    /// run: the guest writes the body (and may run on) after `handle` returned. A turn that fails (a trap),
+    /// or a store interrupted while it waits on the host, closes the body's channel, so the connection aborts
+    /// instead of ending the body (D9).
     [[nodiscard]] core::async::Task<void> driveBody(core::net::EventLoop* loop,
                                                     std::weak_ptr<RequestRun> weak)
     {
@@ -143,7 +156,7 @@ namespace
             if (!run)
                 co_return;
             auto const ticked = run->store.store->tick();
-            if (!ticked)
+            if (!ticked || isInterrupted(*run))
             {
                 run->state = RunState::Failed;
                 if (run->channel)
