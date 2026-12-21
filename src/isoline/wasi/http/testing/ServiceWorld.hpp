@@ -22,9 +22,9 @@
 #include <expected>
 #include <filesystem>
 #include <fstream>
-#include <iterator>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -56,8 +56,11 @@ namespace isoline::wasi::http::testing
     auto file = std::ifstream { path, std::ios::binary };
     if (!file)
         return std::nullopt;
-    auto const text =
-        std::string { std::istreambuf_iterator<char> { file }, std::istreambuf_iterator<char> {} };
+    // Through rdbuf(): slurped through an istreambuf_iterator instead, GCC 14's release build reports a
+    // potential null dereference of the stream buffer (as ReadmeExample_test.cpp's linesOfFile() notes).
+    auto buffer = std::ostringstream {};
+    buffer << file.rdbuf();
+    auto const text = std::move(buffer).str();
     auto bytes = std::vector<std::byte> {};
     bytes.reserve(text.size());
     for (auto const character: text)
