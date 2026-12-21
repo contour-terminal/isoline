@@ -13,6 +13,7 @@
 #include <vector>
 
 #include <isoline/c/detail/Boundary.hpp>
+#include <isoline/c/detail/Call.hpp>
 #include <isoline/c/detail/Error.hpp>
 #include <isoline/c/detail/ErrorRows.hpp>
 #include <isoline/c/detail/Module.hpp>
@@ -66,14 +67,6 @@ auto invalid(std::string_view message) noexcept -> isoline_error_t*
     return detail::newError(ISOLINE_ERROR_INVALID_ARGUMENT, 0, message);
 }
 
-/// A trap of @p error's message, which it deletes. Throws std::bad_alloc when the host has no memory for it,
-/// @p error deleted.
-auto trapOf(isoline_error_t* error) -> wasm_trap_t*
-{
-    auto const owned = detail::ErrorPtr { error };
-    return std::make_unique<wasm_trap_t>(owned->message).release();
-}
-
 } // namespace
 
 isoline_error_t* ISOLINE_CALL isoline_instance_new(wasm_store_t* store,
@@ -93,6 +86,9 @@ isoline_error_t* ISOLINE_CALL isoline_instance_new(wasm_store_t* store,
             auto const context = detail::lockContext(store->context);
             if (context == nullptr)
                 return detail::newError(ISOLINE_ERROR_STORE_DELETED, 0, "the store is deleted");
+            if (auto* const refused = detail::refuseReentry(*context, detail::Reentry::Define);
+                refused != nullptr)
+                return refused;
             auto const given = importCount == 0
                                    ? std::span<wasm_extern_t const* const> {}
                                    : std::span<wasm_extern_t const* const> { imports, importCount };
@@ -112,6 +108,8 @@ isoline_error_t* ISOLINE_CALL isoline_instance_new(wasm_store_t* store,
                         isoline::runtime::LinkErrorCode::UnknownImport, static_cast<uint32_t>(index) });
                 externs.push_back(value->value());
             }
+            // A start function calls into the guest, and its host functions run inside this entry.
+            auto const entry = detail::StoreContext::EntryScope { *context };
             auto instance = context->store().instantiateByPosition(module->module(), externs);
             if (instance)
             {
@@ -121,11 +119,15 @@ isoline_error_t* ISOLINE_CALL isoline_instance_new(wasm_store_t* store,
                         .release();
                 return nullptr;
             }
-            // Initializing the instance failed as a call does: a trap, unless the caller takes none.
+            // Initializing the instance failed as a call does: a trap (a host function's own, by identity),
+            // or, for a caller that takes none, an error of code CALL holding it.
             if (auto const* const failed = std::get_if<isoline::api::CallError>(&instance.error());
-                failed != nullptr && outTrap != nullptr)
+                failed != nullptr)
             {
-                *outTrap = trapOf(detail::makeError(*failed));
+                auto trap = detail::trapOf(*context, *failed);
+                if (outTrap == nullptr)
+                    return detail::errorOfTrap(std::move(trap));
+                *outTrap = trap.release();
                 return nullptr;
             }
             return detail::makeError(instance.error());

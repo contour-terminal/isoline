@@ -7,6 +7,7 @@
 #include <memory>
 
 #include <isoline/c/detail/Boundary.hpp>
+#include <isoline/c/detail/Call.hpp>
 #include <isoline/c/detail/Externs.hpp>
 #include <isoline/c/detail/StoreContext.hpp>
 #include <isoline/c/isoline.h>
@@ -30,6 +31,12 @@ wasm_memory_t* wasm_memory_new(wasm_store_t* store, wasm_memorytype_t const* typ
         [&]() -> wasm_memory_t* {
             if (store == nullptr || type == nullptr || store->context->isDeleted())
                 return nullptr;
+            if (auto* const refused = detail::refuseReentry(*store->context, detail::Reentry::Define);
+                refused != nullptr)
+            {
+                isoline_error_delete(refused);
+                return nullptr;
+            }
             auto memory = store->context->store().defineMemory(type->type());
             if (!memory)
                 return nullptr;

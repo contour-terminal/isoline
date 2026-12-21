@@ -6,6 +6,7 @@
 #include <variant>
 
 #include <isoline/c/detail/ErrorRows.hpp>
+#include <isoline/c/detail/Trap.hpp>
 
 namespace isoline::c::detail
 {
@@ -39,6 +40,9 @@ StoreContext::~StoreContext()
     // destroyed.
     for (auto& entry: _hostInfo)
         entry.finalizer = Finalizer { nullptr, nullptr };
+    // What the C layer holds of the store goes with it, before it.
+    _resolving.clear();
+    _parkedTraps.clear();
     _store.reset();
 }
 
@@ -58,6 +62,44 @@ void StoreContext::setHostInfo(HostInfoKey key, void* info, Finalizer finalizer)
         return;
     }
     _hostInfo.push_back(HostInfo { .key = key, .info = info, .finalizer = std::move(finalizer) });
+}
+
+StoreContext::EntryScope::~EntryScope()
+{
+    if (--_context->_entries != 0)
+        return;
+    // A trap no call claimed (its failure absorbed on the way) and a result the guest resolved are done with.
+    _context->_parkedTraps.clear();
+    _context->_resolving.clear();
+}
+
+auto StoreContext::parkTrap(std::unique_ptr<wasm_trap_t> trap) -> uint32_t
+{
+    auto const token = _nextTrapToken;
+    // Unique while parked: the counter skips 0, and a token is consumed by its claim.
+    _nextTrapToken = _nextTrapToken == UINT32_MAX ? 1 : _nextTrapToken + 1;
+    _parkedTraps.push_back(ParkedTrap { .token = token, .trap = std::move(trap) });
+    return token;
+}
+
+auto StoreContext::claimTrap(uint32_t token) noexcept -> std::unique_ptr<wasm_trap_t>
+{
+    auto const found = std::ranges::find(_parkedTraps, token, &ParkedTrap::token);
+    if (token == 0 || found == _parkedTraps.end())
+        return nullptr;
+    auto trap = std::move(found->trap);
+    _parkedTraps.erase(found);
+    return trap;
+}
+
+void StoreContext::releaseResolved() noexcept
+{
+    _resolving.clear();
+}
+
+void StoreContext::holdUntilResolved(std::unique_ptr<wasm_ref_t> reference)
+{
+    _resolving.push_back(std::move(reference));
 }
 
 auto hostInfoKeyOf(api::Extern const& value) noexcept -> HostInfoKey

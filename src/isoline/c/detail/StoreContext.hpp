@@ -20,6 +20,9 @@
 #include <isoline/c/detail/EngineRows.hpp>
 #include <isoline/c/isoline.h>
 
+struct wasm_ref_t;
+struct wasm_trap_t;
+
 namespace isoline::c::detail
 {
 
@@ -123,19 +126,77 @@ class StoreContext: public std::enable_shared_from_this<StoreContext>
     /// The foreign objects made so far: every slot below it is one.
     [[nodiscard]] auto foreignCount() const noexcept -> uint32_t { return _foreignCount; }
 
+    /// A call into the store from C, for as long as it lives: what tells a host function's re-entry from a
+    /// call of the embedder's own (isRunning()), and what ends the outermost one. Its caller holds the
+    /// context for the whole call, so a store deleted meanwhile lives on until the outermost call returns
+    /// (D3, D7).
+    class EntryScope
+    {
+      public:
+        /// Enters @p context's store.
+        explicit EntryScope(StoreContext& context) noexcept: _context { &context } { ++context._entries; }
+
+        /// Leaves it: the outermost call's end discards the traps no call claimed and the results the guest
+        /// resolved.
+        ~EntryScope();
+
+        EntryScope(EntryScope const&) = delete;
+        EntryScope(EntryScope&&) = delete;
+        EntryScope& operator=(EntryScope const&) = delete;
+        EntryScope& operator=(EntryScope&&) = delete;
+
+      private:
+        StoreContext* _context; ///< The store entered.
+    };
+
+    /// Whether a call into the store is in progress: a host function runs inside one.
+    [[nodiscard]] auto isRunning() const noexcept -> bool { return _entries != 0; }
+
+    /// Parks a host function's trap until the call it ends claims it (D4).
+    /// @param trap The trap, which the store owns until claimTrap() hands it back.
+    /// @return Its token: what the host function's failure carries, never 0, unique among the store's tokens.
+    ///         Throws std::bad_alloc when the host has no memory to park it, @p trap then deleted.
+    [[nodiscard]] auto parkTrap(std::unique_ptr<wasm_trap_t> trap) -> uint32_t;
+
+    /// The trap parked under @p token, which is consumed: a token claims its trap once.
+    /// @return The trap, owned by the caller; null when no trap is parked under @p token.
+    [[nodiscard]] auto claimTrap(uint32_t token) noexcept -> std::unique_ptr<wasm_trap_t>;
+
+    /// The traps parked and not yet claimed.
+    [[nodiscard]] auto parkedTrapCount() const noexcept -> std::size_t { return _parkedTraps.size(); }
+
+    /// Keeps @p reference, a host function's result, until the guest has resolved it: the next host
+    /// function's call, or the outermost call's end, releases it (a GC object's root is what keeps its handle
+    /// valid). Throws std::bad_alloc when the host has no memory to keep it, @p reference then deleted.
+    void holdUntilResolved(std::unique_ptr<wasm_ref_t> reference);
+
+    /// Releases the results held for the guest to resolve, which it has.
+    void releaseResolved() noexcept;
+
   private:
+    /// A trap parked under its token.
+    struct ParkedTrap
+    {
+        uint32_t token;                    ///< Its token.
+        std::unique_ptr<wasm_trap_t> trap; ///< The trap.
+    };
+
     StoreContext(std::shared_ptr<EngineState const> engine,
                  std::unique_ptr<api::IMemoryAllocator> allocator,
                  LimitValues const& limits) noexcept;
 
-    std::shared_ptr<EngineState const> _engine;        ///< The engine; destroyed last.
-    std::unique_ptr<api::IMemoryAllocator> _allocator; ///< Allocates the store's memories.
-    std::unique_ptr<api::Store> _store;                ///< The C++ store; ended after the finalizers.
-    LimitValues _limits;                               ///< The limits it keeps to.
-    std::vector<HostInfo> _hostInfo;                   ///< Host info, in the order it was set.
-    uint64_t _nextInstanceSerial = 0;                  ///< The serial of the next instance.
-    uint32_t _foreignCount = 0;                        ///< The foreign objects made so far.
-    bool _isDeleted = false;                           ///< Whether wasm_store_delete() ended it.
+    std::shared_ptr<EngineState const> _engine;          ///< The engine; destroyed last.
+    std::unique_ptr<api::IMemoryAllocator> _allocator;   ///< Allocates the store's memories.
+    std::unique_ptr<api::Store> _store;                  ///< The C++ store; ended after the finalizers.
+    LimitValues _limits;                                 ///< The limits it keeps to.
+    std::vector<HostInfo> _hostInfo;                     ///< Host info, in the order it was set.
+    uint64_t _nextInstanceSerial = 0;                    ///< The serial of the next instance.
+    uint32_t _foreignCount = 0;                          ///< The foreign objects made so far.
+    uint32_t _entries = 0;                               ///< The calls into the store in progress.
+    uint32_t _nextTrapToken = 1;                         ///< The token of the next parked trap; never 0.
+    std::vector<ParkedTrap> _parkedTraps;                ///< The traps parked, unclaimed.
+    std::vector<std::unique_ptr<wasm_ref_t>> _resolving; ///< Host functions' results the guest resolves.
+    bool _isDeleted = false;                             ///< Whether wasm_store_delete() ended it.
 };
 
 /// The context @p context refers to, when its store is alive and not deleted; null otherwise. What every

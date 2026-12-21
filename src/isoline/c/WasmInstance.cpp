@@ -9,6 +9,7 @@
 #include <memory>
 
 #include <isoline/c/detail/Boundary.hpp>
+#include <isoline/c/detail/Call.hpp>
 #include <isoline/c/detail/Error.hpp>
 #include <isoline/c/detail/Instance.hpp>
 #include <isoline/c/detail/StoreContext.hpp>
@@ -44,8 +45,7 @@ wasm_instance_t* wasm_instance_new(wasm_store_t* store,
             if (error != nullptr && trap != nullptr)
             {
                 // A refusal is a trap that says why: wasm.h's only channel.
-                auto const owned = detail::ErrorPtr { error };
-                *trap = std::make_unique<wasm_trap_t>(owned->message).release();
+                *trap = detail::trapOfRefusal(error);
                 return nullptr;
             }
             isoline_error_delete(error);

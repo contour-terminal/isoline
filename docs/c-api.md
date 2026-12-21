@@ -10,8 +10,8 @@ This page grows with the C API; it describes what is implemented so far.
 
 ## What this release provides
 
-The C API arrives in steps. This release has its foundation, engines, stores, modules, instances, values and
-references; the next adds calls, and the rest of globals, tables and memories.
+The C API arrives in steps. This release has its foundation, engines, stores, modules, instances, values,
+references, functions and traps; the next adds the rest of globals, tables and memories.
 
 - **The library.** `isoline_c` (shared) and `isoline_c_static`, installed by the install component
   `isoline-c`: the headers beneath `include/isoline/`, the static library and the archives it links beneath
@@ -46,11 +46,15 @@ references; the next adds calls, and the rest of globals, tables and memories.
   `isoline_foreign_new()`), capped per store by `ISOLINE_LIMIT_FOREIGN_OBJECTS`; GC references (anyref,
   eqref, i31ref, structref, arrayref, of kind `ISOLINE_VALKIND_ANYREF`), each rooted while a C reference to
   it lives (*References*, below); `isoline_ref_heap()`, `isoline_ref_i31_new()`, `_i31_value()`.
+- **Functions and traps** (`func.h`): `wasm_func_new()`, `_new_with_env()`, `_type()`, `_param_arity()`,
+  `_result_arity()`, `_call()`; `isoline_func_new()` over `isoline_val_t` with its caller
+  (`isoline_caller_invoke()`, `isoline_caller_memory()`), `isoline_func_call()`, which calls with any value and
+  says why a call was refused; every `wasm_trap_*` and `wasm_frame_*` function (no origin, an empty trace),
+  `isoline_trap_new_host_trap()`, `_failure()`, `_code()`, `_refused_growth()`, `_exception()`,
+  `isoline_error_trap()` and `isoline_error_refusal()` (*Calls and traps*, below).
 - **Memories, minimally** (`extern.h`): `wasm_memory_new()`, `_size()`, `isoline_memory_grow()`.
-- **Host functions and traps, minimally:** `wasm_func_new()` over number values (a trap its callback returns
-  ends the call as the embedder's failure), and `wasm_trap_new()`, `_message()`, `_delete()`.
 
-The rest of `wasm.h` (calls, frames, and the rest of functions, globals, tables, memories and traps) is declared by the header and not yet defined by this release: a
+The rest of `wasm.h` (the rest of globals, tables and memories) is declared by the header and not yet defined by this release: a
 program that calls one of those functions does not link against it.
 
 ## Where Isoline departs from wasm.h
@@ -102,7 +106,7 @@ the `wasm_` functions it extends. The spellings so taken from `wasm.h`:
 | `memorytype` | `wasm_memorytype_*` | `isoline_memorytype_new`, `_limits64`, `_page_size_log2`, `_address_bits` |
 | `tabletype` | `wasm_tabletype_*` | `isoline_tabletype_new`, `_limits64`, `_address_bits` |
 | `externtype` | `wasm_externtype_*` | none yet |
-| `func` | `wasm_func_*` | none yet |
+| `func` | `wasm_func_*` | `isoline_func_new`, `_call` |
 | `val` | `wasm_val_*` | `isoline_val_t`, `isoline_val_delete` |
 | `ref` | `wasm_ref_*` | `isoline_ref_heap`, `_i31_new`, `_i31_value` |
 | `foreign` | `wasm_foreign_*` | `isoline_foreign_new` |
@@ -172,6 +176,55 @@ may be, and what it is to the store:
   or NULL, false or a trap from a `wasm_` function), never taken for an object of the store at the same
   address; a reference of a deleted store is another store's. A reference no value may hold (a trap, a
   module, an instance, a global, table or memory) is refused the same way.
+
+## Calls and traps
+
+A call is refused before the guest runs, or it runs and returns or ends abruptly. `isoline_func_call()`
+reports a refusal as an error (`VALUE_MISMATCH` for an argument not of its type or of another store,
+`INVALID_ARGUMENT` for a count not the type's, `UNSUPPORTED_VALUE`, `FOREIGN_STORE`, `STORE_DELETED`) and an
+abrupt end as a trap; with no trap to take, as an error of code `CALL` holding it (`isoline_error_trap()`).
+`wasm_func_call()` has only traps: a refusal is a trap of failure `ISOLINE_CALL_FAILURE_ARGUMENT_MISMATCH` whose
+message says why (`"store deleted"` for a deleted store; a v128 argument, which `wasm_val_t` cannot hold, says
+to use `isoline_func_call()`, where Wasmtime aborts).
+
+| Failure (`isoline_trap_failure()`) | How the call ended | `isoline_trap_code()` |
+|---|---|---|
+| `ISOLINE_CALL_FAILURE_TRAP` | the guest trapped, or a host function returned a host trap | its code; a host trap's subject is the embedder's own |
+| `ISOLINE_CALL_FAILURE_INTERRUPTED` | the store's interrupt stopped it | `ISOLINE_TRAP_INTERRUPTED` |
+| `ISOLINE_CALL_FAILURE_HOST_FAILURE` | a host function returned a trap of `wasm_trap_new()`, or results not of its type | none |
+| `ISOLINE_CALL_FAILURE_UNCAUGHT_EXCEPTION` | the guest threw an exception nothing caught (`isoline_trap_exception()`) | none |
+| `ISOLINE_CALL_FAILURE_ARGUMENT_MISMATCH` | refused before the guest ran (`wasm_` functions only) | none |
+
+- **A host function's trap comes back by identity.** The trap a callback returns is handed to whoever called
+  into the guest as the same object, its message intact, however deeply the callback ran. A nested call's
+  trap stays with the nested caller (the callback that made the call) unless that callback returns it.
+- **`isoline_trap_refused_growth()`** names the first `memory.grow` and `table.grow` the call was refused, which
+  may be why the guest gave up.
+- **Results.** A callback's results start of their kinds and zero (a null reference) until it writes them; one
+  of another kind ends the call as a host failure. Its arguments are borrowed for the call; a reference it
+  writes as a result passes to the library.
+- **Finalizers.** The environment of `wasm_func_new_with_env()` and the context of `isoline_func_new()` are
+  finalized once: when the store is deleted, or at once when no function is made.
+- **Binding authors.** A callback must return: it must not unwind or `longjmp` through Isoline (a C++ throw,
+  Lua's `lua_error`, a Rust panic). Python's ctypes turns an exception in a callback into a NULL return, which
+  reads as success: wrap callbacks so they return a trap.
+
+### Re-entrancy
+
+What a host function, or a finalizer, may call on the store it runs in, on the store's thread
+(`src/isoline/c/detail/ReentrancyRows.hpp`, walked row by row by `tests/c/reentrancy_test.c`):
+
+| Call, on the store being driven | Outcome |
+|---|---|
+| `wasm_func_call`, `isoline_func_call`, `isoline_caller_invoke` | allowed: a nested invocation, charged against `ISOLINE_LIMIT_NESTED_INVOCATIONS` |
+| global, table and memory accessors, `*_type`, host info, `wasm_ref_*`, `wasm_foreign_new` | allowed |
+| `wasm_memory_grow`, `wasm_table_grow`, `isoline_*_grow` | allowed: every engine sees the grown memory when the callback returns |
+| `wasm_store_delete` | deferred to the end of the outermost call into the store; every later call on the store is refused (`STORE_DELETED`) |
+| `*_delete` of a handle, `wasm_engine_delete`, `wasm_module_delete` | allowed |
+| `wasm_instance_new`, `wasm_func_new*`, `wasm_{memory,table,global}_new`, `isoline_instance_new`, `isoline_func_new` | refused: `REENTRANT_CALL`, or NULL (and a trap from `wasm_instance_new()`), so that no store grows under an activation |
+| `isoline_interrupt_handle_*` | allowed |
+| any call on the store from a finalizer its deletion runs | refused: `STORE_DELETED` |
+| calls on another store | allowed: an independent unit |
 
 ## Limits
 

@@ -40,6 +40,7 @@ set(isolineCSources
     Engine.cpp
     Error.cpp
     Extern.cpp
+    Func.cpp
     Instance.cpp
     Module.cpp
     Store.cpp
@@ -55,6 +56,8 @@ set(isolineCSources
     WasmTypes.cpp
     WasmValues.cpp
     WasmVectors.cpp
+    detail/Call.cpp
+    detail/CallbackHostFunction.cpp
     detail/Convert.cpp
     detail/Refs.cpp
     detail/StoreContext.cpp
@@ -65,6 +68,7 @@ set(isolineCHeaders
     error.h
     export.h
     extern.h
+    func.h
     instance.h
     isoline.h
     module.h
