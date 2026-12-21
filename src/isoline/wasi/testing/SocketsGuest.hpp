@@ -13,19 +13,19 @@ namespace isoline::wasi::testing
 /// index in the low byte.
 inline constexpr uint32_t SocketErrorBit = 0x10'0000;
 
-/// The guest. Its exports, each lifted async (stackful) and returning a u32 (0 where it has nothing to say).
-/// Sockets sit in slots 0–7: `hold(slot, s)` keeps the socket s in a slot, `drop-socket(slot)` drops it.
-/// `listen(slot)` (the slot's listen, keeping the accept stream; 0 or SocketErrorBit | case), `accept(slot)`
-/// (reads one socket of the accept stream into the slot, waiting; the read's payload), `drop-accepts` (drops
-/// the accept stream), `local-port(slot)` and `remote-port(slot)` (the port of get-local-address or
-/// get-remote-address, or SocketErrorBit | case). `send-open(slot)` (a stream passed to the slot's send,
-/// keeping its writable end and the future), `send-pattern(total)` (writes total bytes, byte i being i mod
-/// 251, in chunks of at most 16 KiB, waiting; the bytes the reader took), `close-out` (drops the writable
-/// end), `send-future` (reads send's future, waiting: 0 for ok, 1 | case << 8 for an error); `receive-open
-/// (slot)` (the slot's receive, keeping the stream and the future), `read(n)` (reads at most n bytes into
-/// address 0, waiting; the read's payload), `read-all(n)` (reads n-byte chunks until the stream ends; the
-/// bytes read, whose sum is `sum`'s), `drop-in` (drops the stream it reads), `receive-future` (as
-/// send-future), `byte(at)`.
+/// The guest imports udp-socket too, so that its store holds UDP sockets the host makes. Its exports, each
+/// lifted async (stackful) and returning a u32 (0 where it has nothing to say). Sockets sit in slots 0–7:
+/// `hold(slot, s)` keeps the socket s in a slot, `drop-socket(slot)` drops it. `listen(slot)` (the slot's
+/// listen, keeping the accept stream; 0 or SocketErrorBit | case), `accept(slot)` (reads one socket of the
+/// accept stream into the slot, waiting; the read's payload), `drop-accepts` (drops the accept stream),
+/// `local-port(slot)` and `remote-port(slot)` (the port of get-local-address or get-remote-address, or
+/// SocketErrorBit | case). `send-open(slot)` (a stream passed to the slot's send, keeping its writable end
+/// and the future), `send-pattern(total)` (writes total bytes, byte i being i mod 251, in chunks of at most
+/// 16 KiB, waiting; the bytes the reader took), `close-out` (drops the writable end), `send-future` (reads
+/// send's future, waiting: 0 for ok, 1 | case << 8 for an error); `receive-open (slot)` (the slot's receive,
+/// keeping the stream and the future), `read(n)` (reads at most n bytes into address 0, waiting; the read's
+/// payload), `read-all(n)` (reads n-byte chunks until the stream ends; the bytes read, whose sum is `sum`'s),
+/// `drop-in` (drops the stream it reads), `receive-future` (as send-future), `byte(at)`.
 inline constexpr auto SocketsGuest = std::string_view { R"((component
   (type $s (stream u8))
   (type $ec (variant (case "access-denied") (case "not-supported") (case "invalid-argument") (case "out-of-memory") (case "timeout") (case "invalid-state") (case "address-not-bindable") (case "address-in-use") (case "remote-unreachable") (case "connection-refused") (case "connection-broken") (case "connection-reset") (case "connection-aborted") (case "datagram-too-large") (case "other" (option string))))
@@ -35,6 +35,7 @@ inline constexpr auto SocketsGuest = std::string_view { R"((component
   (type $v6sa (record (field "port" u16) (field "flow-info" u32) (field "address" (tuple u16 u16 u16 u16 u16 u16 u16 u16)) (field "scope-id" u32)))
   (import "wasi:sockets/types@0.3.2" (instance $types
     (export "tcp-socket" (type $tcp (sub resource)))
+    (export "udp-socket" (type $udp (sub resource)))
     (export "error-code" (type $e (eq $ec)))
     (export "ipv4-socket-address" (type $a4 (eq $v4sa)))
     (export "ipv6-socket-address" (type $a6 (eq $v6sa)))
