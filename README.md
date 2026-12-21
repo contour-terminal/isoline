@@ -35,8 +35,8 @@ WebAssembly from your terminal.
   runs, and you can stop it from another thread at any time. When it crashes, you get an error value and your
   application carries on.
 - **Modern standards only.** WebAssembly 3.0, its garbage collection on the interpreters so far (compiled code
-  follows), plus threads and the component model with async, and WASI 0.3's command-line, clock, random and
-  file-system interfaces. The older WASI versions are left out on purpose.
+  follows), plus threads and the component model with async, and all of WASI 0.3: command line, clocks,
+  randomness, files, sockets and HTTP. The older WASI versions are left out on purpose.
 - **Tested hard.** The official WebAssembly test suites, fuzzing that compares the engines with each other, and
   sanitizer builds.
 
@@ -59,12 +59,15 @@ can do more:
 | Command | What it does |
 |---|---|
 | `isoline run` | runs a WebAssembly program |
+| `isoline serve` | serves a WASI 0.3 HTTP component, a fresh instance for each request |
 | `isoline compile` | turns WebAssembly text (`.wat`) into a binary (`.wasm`) |
 | `isoline disassemble` | turns a binary back into readable text |
 | `isoline aot` | compiles ahead of time, so that the program starts without compiling |
 
 `run` also runs WASI 0.3 command components, which see only what you grant them: `isoline run app.wasm --dir data`
-lets one use the directory `data` and nothing else. A core module that imports anything is still refused; in your
+lets one use the directory `data` and nothing else, and the network stays closed unless you open it, rule by rule:
+`--allow-connect 127.0.0.1:8080` lets it connect there and nowhere else. `isoline serve app.wasm --listen
+127.0.0.1:8080` serves an HTTP component. A core module that imports anything is still refused; in your
 own application, you can give a guest any function you like. The [command-line reference](docs/cli.md) has every
 option, and [docs/wasi.md](docs/wasi.md) what WASI covers.
 
@@ -141,9 +144,6 @@ WebAssembly: Isoline is to replace the two runtimes Contour carries today.
 
 Next up:
 
-- **WASI 0.3's network**: sockets and HTTP, so that guests can use the network too, with your permission (files,
-  clocks, randomness and the command line are in)
-- **Web services on the command line**: host them with `isoline serve`, as `isoline run` runs commands
 - **A complete C API**: [its foundation](docs/c-api.md) is in place
 - **The first stable release**
 

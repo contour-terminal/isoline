@@ -174,11 +174,15 @@ were mapped function by function against that tag. wasi:sockets' name lookup mak
 | wasi-testsuite sources (the runner) | [WebAssembly/wasi-testsuite](https://github.com/WebAssembly/wasi-testsuite) | (none; `main`) | `a7b7e2a67db7db64cd012701642c8bcf388be255` |
 | wasi-testsuite prebuilt guests (`tests/rust/testsuite/wasm32-wasip3/`, 55 guests) | [WebAssembly/wasi-testsuite](https://github.com/WebAssembly/wasi-testsuite) | (none; `prod/testsuite-base`) | `de056c60895ff589996da758c91200cda41feebe` |
 
-**Scope (P14a).** This build implements `wasi:cli`, `wasi:clocks`, `wasi:random` and `wasi:filesystem` at 0.3.2,
-whole but for `wasi:clocks/timezone` (`@unstable(feature = clocks-timezone)`, excluded: WIT's unstable items are
-dropped unless their feature is enabled), and the fourteen WASI 0.2.9 interfaces of D13's exception (below).
-P14b adds `wasi:sockets` and `wasi:http` (the client, and the `wasi:http/service` world through `isoline serve`),
-every network operation denied unless the command line grants it. [wasi.md](wasi.md) has what each interface does, the grants and the permission
+**Scope: all of WASI 0.3.** This build implements every package of WASI 0.3.2, `wasi:cli`, `wasi:clocks`,
+`wasi:random`, `wasi:filesystem` (P14a), `wasi:sockets` and `wasi:http` (P14b: the client, the `wasi:http/service`
+world through `isoline serve`, and the middleware world's imported handler), whole but for `wasi:clocks/timezone`
+(`@unstable(feature = clocks-timezone)`, excluded: WIT's unstable items are dropped unless their feature is
+enabled), and the fourteen WASI 0.2.9 interfaces of D13's exception (below); every network operation is denied
+unless the command line grants it. **The claim** is D11's: every one of the 128 bound functions is reached by the
+pinned wasi-testsuite or covered by a named test that passed over native services, on Linux, macOS and Windows,
+in the TLS build (`ISOLINE_WITH_TLS`), as `.github/workflows/wasi-coverage.yml` merges them; a build without TLS
+answers `https` with `configuration-error` and is not what the claim covers. [wasi.md](wasi.md) has what each interface does, the grants and the permission
 model, and the error mappings.
 
 The WIT is vendored verbatim into `wit/wasi/<release>/<package>/` by `scripts/vendor-wasi-wit.py`, which reads
@@ -207,7 +211,8 @@ standard library), which D13's exception below serves; `NeedsWasi029Layer` is th
 import outside it.
 
 At the pin (clang-asan, Linux, 2026-12-20) no guest is skipped: `wasi-suite-cli` passes 7 of 7, `-clocks` 3 of 3,
-`-random` 1 of 1, and `-filesystem` 14 of 14. Each guest runs in a directory of its own with its own copy of its root:
+`-random` 1 of 1, and `-filesystem` 14 of 14; with P14b (macOS arm64, TLS off, 2026-12-21) `-sockets` passes 12 of
+12 and `-http` 18 of 18, `http-client-path-none` and `http-service-uri` among them, which Wasmtime expects to fail. Each guest runs in a directory of its own with its own copy of its root:
 the upstream runner shares a root between the guests of a directory and its cleanup leaves the `*.cleanup` symbolic
 links they make, so one guest's `parent.cleanup` was the next one's unexpected entry (`filesystem-read-directory`).
 Where the WIT says an operation "is similar to" a POSIX call and is silent on an error, the host answers that call's:

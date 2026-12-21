@@ -6,6 +6,23 @@ The changes an embedder notices, newest first. Isoline has not made a release ye
 
 ## Unreleased
 
+### Added
+
+- **WASI 0.3's network: `wasi:sockets` and `wasi:http`** ([docs/wasi.md](docs/wasi.md)). TCP, UDP and name
+  lookup, and an HTTP/1.1 client, service and middleware over core-cpp's `core::http`, all behind one network
+  policy per `WasiHost` (`policy::NetworkPolicy`) that denies everything by default and is checked on the address
+  at the moment of each operation. An embedder passes the policy to `makeNativeWasiServices`
+  (`NativeNetworkOptions`) and defines wasi:http with `wasi::http::WasiHttp` beside `WasiHost`
+  ([embedding.md](docs/embedding.md#the-wasi-host)). `https` needs a build with `ISOLINE_WITH_TLS` (system
+  OpenSSL); without it an `https` request is `configuration-error`.
+- **`isoline serve`** serves a `wasi:http/service` component, a fresh store per request, bounded by a request
+  deadline, a post-response grace, admission by concurrency and memory budget, and a drain on SIGINT or SIGTERM
+  ([docs/cli.md](docs/cli.md#serve-input-options)).
+- **Network grants for `isoline run` and `serve`**: `--allow-connect`, `--allow-bind`, `--allow-listen`,
+  `--allow-lookup`, `--inherit-network` and `--tls-trust`; with none, a component has no network.
+- **The 100 % WASI 0.3 check covers all six packages**: every bound function is reached by the pinned
+  wasi-testsuite or covered by a named test that passed, on every OS ([docs/conformance.md](docs/conformance.md)).
+
 ### Changed
 
 - **A component store's lockdown destroys the host resources it holds, and a store's end destroys the guests' owns

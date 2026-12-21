@@ -142,7 +142,10 @@ listen and name lookup is denied (wasi:sockets answers `access-denied`, wasi:htt
 
 An address is an IPv4 address, an IPv6 one in brackets (`[::1]`, `[2001:db8::]/32`) or `*`; a port is a number, a
 range or `*`. Rules are checked on the resolved address at the moment of the operation, never on a name. A build
-without TLS (`ISOLINE_WITH_TLS` off, the default) answers an `https` request with `configuration-error`.
+without TLS (`ISOLINE_WITH_TLS` off, the default) answers an `https` request with `configuration-error`. With TLS,
+every `https` connection is TLS 1.2 or later and verified for the host the request named (an IP literal by its
+certificate's IP address); a `--tls-trust` file that cannot be read or holds no certificate ends the run or serve
+with exit 125, naming the file: trust never falls back to nothing.
 
 ## `serve <input> [options]`
 
@@ -178,6 +181,18 @@ SIGINT or SIGTERM (Ctrl-C, Ctrl-Break or a closed console on Windows) stops the 
 idle keep-alive connections at once, lets the requests in flight finish within `--drain-timeout`, each connection
 closed once its response is written, closes what remains and interrupts their stores, writes the call log and
 exits 0, saying so on standard error.
+
+How the request arrives differs per OS (core-cpp's `core::net::makeTerminationRequests`, set up before anything
+else, so a request that arrives while the component loads is kept):
+
+| OS | Requests | How |
+| --- | --- | --- |
+| Linux, macOS, FreeBSD | SIGINT, SIGTERM | a `sigaction` handler writing to a self-pipe the loop watches: correct whichever thread the kernel picks. A serve that cannot claim both signals (something else handles them) exits 125 |
+| Windows | Ctrl-C, Ctrl-Break, closing the console, logging off, shutting down | a console control handler; for a close, the handler holds Windows' thread until the serve has drained (within the few seconds Windows grants) |
+
+Windows has no SIGTERM to send another process: `TerminateProcess` ends the serve at once, with no drain, exit 1.
+To stop a serve gracefully from a script there, start it in a process group of its own and send it Ctrl-Break
+(`GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid)`); Ctrl-C would reach every process on the console.
 
 ## Inputs, outputs and diagnostics
 
