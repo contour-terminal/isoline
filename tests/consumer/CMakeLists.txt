@@ -60,7 +60,9 @@ if(isolineConsumerImportsStd)
         endif()
     endwhile()
     if(isolineConsumerGate)
-        set(CMAKE_EXPERIMENTAL_CXX_IMPORT_STD "${isolineConsumerGate}")
+        # --8<-- [start:import-std-gate]
+        set(CMAKE_EXPERIMENTAL_CXX_IMPORT_STD "${isolineConsumerGate}") # before project()
+        # --8<-- [end:import-std-gate]
     else()
         set(isolineConsumerImportStdUnavailable
             "CMake ${CMAKE_VERSION} has no row in the consumer's import std gate table")
@@ -148,7 +150,9 @@ if(isolineConsumerImportsIsoline OR isolineConsumerImportsStd)
 endif()
 set_target_properties(isoline_consumer PROPERTIES CXX_SCAN_FOR_MODULES ${isolineConsumerScansForModules})
 if(isolineConsumerImportsStd)
+    # --8<-- [start:import-std-target]
     set_target_properties(isoline_consumer PROPERTIES CXX_MODULE_STD ON)
+    # --8<-- [end:import-std-target]
     target_compile_definitions(isoline_consumer PRIVATE ISOLINE_CONSUMER_IMPORT_STD=1)
 endif()
 if(MSVC)

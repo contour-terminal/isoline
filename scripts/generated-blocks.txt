@@ -23,5 +23,6 @@ envelope                  docs/cache.md                   cache-doc-current     
 payload-sections          docs/cache.md                   cache-doc-current        -
 build-identity-exclusions docs/cache.md                   cache-doc-current        -
 build-identity-headers    docs/cache.md                   cache-doc-current        -
+vs-generator-refusal      docs/modules.md                 generated-blocks-current python3 -I scripts/quote-cmake-message.py --indent 2 cmake/isolineConfig.cmake.in "[isoline] installed C++ modules need"
 groups-table              docs/ci.md                      ci-plan-selftest         -
 api-names                 website/reference/api-names.md  docs-surface-current     -

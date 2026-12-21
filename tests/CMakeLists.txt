@@ -47,6 +47,8 @@ set(isolineDocInstallCondition "ISOLINE_INSTALL AND ISOLINE_BUILD_EXAMPLES AND N
 AND NOT ISOLINE_SANITIZE AND NOT ISOLINE_COVERAGE AND CMAKE_GENERATOR MATCHES \"^Ninja\"")
 set(isolineDocGuardPagesCondition "isolineDocHostRunsCompiledCode AND ISOLINE_TEST_RUNS_GUARD_PAGES")
 set(isolineDocCacheCondition "TARGET isoline::cache AND TARGET core::net AND isolineDocHostRunsCompiledCode")
+set(isolineDocModulesCondition "TARGET isoline::core_module AND ISOLINE_BUILD_EXAMPLES")
+set(isolineDocInstallModulesCondition "${isolineDocInstallCondition} AND ISOLINE_MODULES AND ISOLINE_MODULES_INSTALLABLE")
 set(isolineDocSources
     # PATH, TEST, and the variable holding the CONDITION (its LANE in <variable>Lane) or "-"
     "src/isoline/wit/generator/CMakeLists.txt" "GeneratorTool.cmakeFunction" "-"
@@ -55,11 +57,19 @@ set(isolineDocSources
     "examples/website/guard_pages.expected.txt" "docs-example-website-guard_pages" "isolineDocGuardPagesCondition"
     "examples/website/precompiled_cache.cpp" "docs-example-website-precompiled_cache" "isolineDocCacheCondition"
     "examples/website/precompiled_cache.expected.txt" "docs-example-website-precompiled_cache"
-        "isolineDocCacheCondition")
+        "isolineDocCacheCondition"
+    "examples/website/modules/CMakeLists.txt" "docs-example-website-modules" "isolineDocModulesCondition"
+    "examples/website/modules/main.cpp" "docs-example-website-modules" "isolineDocModulesCondition"
+    "examples/website/modules/main.expected.txt" "docs-example-website-modules" "isolineDocModulesCondition"
+    "tests/modules/recipe/CMakeLists.txt" "isoline_recipe_module_test" "isolineDocModulesCondition"
+    "tests/consumer/ImportConsumer.cpp" "install-import-std-consumer" "isolineDocInstallModulesCondition"
+    "tests/consumer/CMakeLists.txt" "install-import-std-consumer" "isolineDocInstallModulesCondition")
 # The job of .github/workflows/build.yml that runs each condition's tests.
 set(isolineDocInstallConditionLane linux-clang-modules)
 set(isolineDocGuardPagesConditionLane docs)
 set(isolineDocCacheConditionLane docs)
+set(isolineDocModulesConditionLane linux-clang-modules)
+set(isolineDocInstallModulesConditionLane linux-clang-modules)
 while(isolineDocSources)
     list(POP_FRONT isolineDocSources rowPath rowTest rowCondition)
     if(rowCondition STREQUAL "-")
@@ -788,11 +798,14 @@ if(Python3_Interpreter_FOUND)
                      --bin-dir "${PROJECT_BINARY_DIR}")
     add_test(NAME check-generated-blocks-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-generated-blocks_test.py")
+    # A generated block that quotes a CMake file's message (scripts/quote-cmake-message.py).
+    add_test(NAME quote-cmake-message-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/quote-cmake-message_test.py")
     # The built site's checker (scripts/check-site.py): links, fragments, reachability, the published version.
     add_test(NAME check-site-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-site_test.py")
     set_tests_properties(check-site-pages-selftest generated-blocks-current check-generated-blocks-selftest
-                         check-site-selftest PROPERTIES LABELS "docs;lint")
+                         quote-cmake-message-selftest check-site-selftest PROPERTIES LABELS "docs;lint")
     # The website's toolchain is pinned by version and hash, every transitive package included, and its MkDocs hook
     # stamps the site with this version and is published only on purpose (website/hooks/isoline.py).
     add_test(NAME docs-requirements-hashed

@@ -114,6 +114,10 @@ EXTRA_PUBLIC_INCLUDES = {
     "isoline/cache/ObjectError.hpp": CACHE_REASON,
 }
 
+## The vendored projects whose cache options a command may set: core-cpp, which a reader configures on its own to
+## install it beside Isoline (examples/website/commands/install.sh). Every other vendored file is not read.
+VENDORED_OPTION_SOURCES = ("vendor/core-cpp",)
+
 ## The cache options a command may set without Isoline defining them: CMake's own.
 BUILTIN_OPTION_PREFIXES = ("CMAKE_", "FETCHCONTENT_", "BUILD_SHARED_LIBS")
 
@@ -138,6 +142,7 @@ class Fence:
     body: list
     closed: bool
     generated: bool = False
+    indent: str = ""
 
 
 @dataclasses.dataclass
@@ -181,7 +186,8 @@ def fencesOf(text, generatedBlocks=()):
                 continue
             match = FENCE.match(line)
             if match:
-                current = (Fence(number, match.group("info").strip(), [], False, bool(inside)), match)
+                current = (Fence(number, match.group("info").strip(), [], False, bool(inside), match.group("indent")),
+                           match)
             continue
         fence, opened = current
         match = FENCE.match(line)
@@ -336,7 +342,8 @@ def readmeFindings(repository, name, text, shown):
             blockFindings += found
             if sectionLines is not None:
                 expected += ([""] if expected else []) + dedented(sectionLines)
-        body = [line for _, line in fence.body]
+        # A block inside a list item is indented with it; its text is what lies right of the fence's own margin.
+        body = [line.removeprefix(fence.indent) for _, line in fence.body]
         if not blockFindings and body != expected:
             blockFindings.append(finding(name, fence.line, "readme-drift",
                                          f"the block is not {path}#{pair.group('sections')}; it should read:\n"
@@ -472,11 +479,15 @@ def readTables(repository):
         repository.presets |= {preset["name"] for preset in presets.get(kind, [])}
     for pattern in ("**/*.cmake", "**/CMakeLists.txt"):
         for path in repository.root.glob(pattern):
-            if {"out", "vendor"} & set(path.relative_to(repository.root).parts):
+            relative = path.relative_to(repository.root)
+            vendored = relative.as_posix().startswith(tuple(source + "/" for source in VENDORED_OPTION_SOURCES))
+            if "out" in relative.parts or ("vendor" in relative.parts and not vendored):
                 continue
             text = path.read_text(encoding="utf-8", errors="replace")
             repository.options |= set(re.findall(r"\b(?:isoline_option|option)\(\s*(\w+)", text))
             repository.options |= set(re.findall(r"\bset\(\s*(\w+)\s+[^)]*?\bCACHE\b", text))
+            if vendored:
+                continue
             for quoted, bare in re.findall(r"\bLABELS\s+(?:\"([^\"]*)\"|([\w;-]+))", text):
                 repository.labels |= {label for label in (quoted or bare).split(";") if label and "$" not in label}
     repository.generatedBlocks = readGeneratedBlocks(repository)

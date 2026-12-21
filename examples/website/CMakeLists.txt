@@ -56,6 +56,14 @@ if(TARGET isoline::cache AND hostRunsCompiledCode)
     # The header they share is part of each, and the page shows its sealing and loading.
     isoline_register_doc_file(PATH Objects.hpp TEST docs-example-website-seal_and_verify)
 endif()
+# A target of this build that imports module isoline, as a reader's would (docs/modules.md): in Isoline's own tree
+# alone, not against an installed module (install-examples), whose consumers the install tests build.
+if(TARGET isoline::core_module)
+    get_target_property(isolineModuleIsImported isoline::core_module IMPORTED)
+    if(NOT isolineModuleIsImported)
+        add_subdirectory(modules)
+    endif()
+endif()
 # The header the programs share is part of each, and a page links it.
 isoline_register_doc_file(PATH Guest.hpp TEST docs-example-website-first_call)
 

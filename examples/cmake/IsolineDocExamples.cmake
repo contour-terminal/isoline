@@ -28,16 +28,22 @@ endfunction()
 ## isoline_add_doc_example(NAME <name> SOURCES <file>... LIBRARIES <target>... EXPECTED <file>
 ##                         [EXPECTED_STDERR <file>] [DATA <file>...] [ARGS <argument>...] [EXIT <status>]
 ##                         [TIMEOUT <seconds>] [LABELS <label>...])
+## isoline_add_doc_example(NAME <name> TARGET <target> SOURCES <file>... EXPECTED <file> ...)
 ##
 ## The program is the target docs_example_<name>, built with the policy of Isoline's own targets inside its tree
-## (isoline_example_policy()); its run is the CTest docs-example-<name>, labelled docs-examples (with unit and example,
+## (isoline_example_policy()); or, with TARGET, a target the example's own CMakeLists.txt defines as a reader would
+## write it, which a page shows (SOURCES then only records its sources). Its run is the CTest docs-example-<name>, labelled docs-examples (with unit and example,
 ## the labels every example run has) and LABELS. The run happens in an empty directory holding only DATA, under a
 ## cross build's emulator, within TIMEOUT seconds (default 30), and must exit with EXIT (default 0) and print exactly
 ## EXPECTED, and EXPECTED_STDERR on stderr if given.
 function(isoline_add_doc_example)
-    cmake_parse_arguments(PARSE_ARGV 0 arg "" "NAME;EXPECTED;EXPECTED_STDERR;EXIT;TIMEOUT"
+    cmake_parse_arguments(PARSE_ARGV 0 arg "" "NAME;TARGET;EXPECTED;EXPECTED_STDERR;EXIT;TIMEOUT"
                           "SOURCES;LIBRARIES;DATA;ARGS;LABELS")
-    foreach(required IN ITEMS NAME SOURCES LIBRARIES EXPECTED)
+    set(requiredArguments NAME SOURCES EXPECTED)
+    if(NOT arg_TARGET)
+        list(APPEND requiredArguments LIBRARIES)
+    endif()
+    foreach(required IN LISTS requiredArguments)
         if(NOT arg_${required})
             message(FATAL_ERROR "isoline_add_doc_example: ${required} is required")
         endif()
@@ -53,6 +59,9 @@ function(isoline_add_doc_example)
     endif()
 
     set(target "docs_example_${arg_NAME}")
+    if(arg_TARGET)
+        set(target "${arg_TARGET}")
+    endif()
     set(test "docs-example-${arg_NAME}")
     # Beside this file, found from the function: a variable set where the file is included would be empty in every
     # directory the include guard kept it from being included again, and `cmake -P ""` passes, running nothing.
@@ -60,8 +69,10 @@ function(isoline_add_doc_example)
     if(NOT EXISTS "${runner}")
         message(FATAL_ERROR "isoline_add_doc_example(${arg_NAME}): no runner at '${runner}'")
     endif()
-    add_executable(${target} ${arg_SOURCES})
-    target_link_libraries(${target} PRIVATE ${arg_LIBRARIES})
+    if(NOT arg_TARGET)
+        add_executable(${target} ${arg_SOURCES})
+        target_link_libraries(${target} PRIVATE ${arg_LIBRARIES})
+    endif()
     isoline_example_policy(${target})
     add_dependencies(docs_examples ${target})
 

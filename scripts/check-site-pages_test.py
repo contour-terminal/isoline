@@ -189,6 +189,11 @@ class Rules(unittest.TestCase):
                  "scripts/generated-blocks.txt": "table docs/guide.md owner -\n"}
         self.assertEqual(self.rules(files), [])
 
+    def test_readme_block_in_a_list_item(self):
+        readme = "1. Step:\n\n   <!-- example: examples/website/a.cpp#body -->\n   ```cpp\n   int x = 0;\n   ```\n"
+        self.assertEqual(self.rules({"README.md": readme}), [])
+        self.assertEqual(self.rules({"README.md": readme.replace("x = 0", "x = 1")}), ["readme-drift"])
+
     def test_readme_sections_joined_by_a_blank_line(self):
         source = EXAMPLE + "// --8<-- [start:two]\n        y();\n// --8<-- [end:two]\n"
         readme = "<!-- example: examples/website/a.cpp#body,two -->\n```cpp\nint x = 0;\n\ny();\n```\n"
@@ -211,6 +216,16 @@ class Rules(unittest.TestCase):
 
     def test_command_unknown_option(self):
         self.assertEqual(self.command("cmake -DISOLINE_NOPE=ON ."), ["command-unknown-option"])
+
+    def test_command_vendored_core_cpp_option(self):
+        core = {"vendor/core-cpp/cmake/Options.cmake": 'option(CORE_CPP_INSTALL "x" OFF)\n',
+                "vendor/other/CMakeLists.txt": 'option(OTHER_INSTALL "x" OFF)\n'}
+        files = self.page('```sh\n--8<-- "examples/website/commands/c.sh:c"\n```\n')
+        files.update(core)
+        files["examples/website/commands/c.sh"] = "# --8<-- [start:c]\ncmake -DCORE_CPP_INSTALL=ON\n# --8<-- [end:c]\n"
+        self.assertEqual(self.rules(files), [])
+        files["examples/website/commands/c.sh"] = "# --8<-- [start:c]\ncmake -DOTHER_INSTALL=ON\n# --8<-- [end:c]\n"
+        self.assertEqual(self.rules(files), ["command-unknown-option"])
 
     def test_command_unknown_label(self):
         self.assertEqual(self.command("ctest -L '^nope$'"), ["command-unknown-label"])

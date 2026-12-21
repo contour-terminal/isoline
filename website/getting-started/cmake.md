@@ -2,7 +2,7 @@
 
 This page shows the two ways a CMake project gets Isoline: built along with it from source, or found as an
 installed package. It does not cover installing Isoline itself, or `import isoline;`, which the
-[C++ modules guide](https://github.com/contour-terminal/isoline/blob/master/docs/modules.md) covers, with the
+[C++ modules guide](../reference/modules.md) covers, with the
 toolchains that support it.
 
 ## Build it along with your project

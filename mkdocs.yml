@@ -87,6 +87,7 @@ nav:
       - Build and run: get-started.md
       - Your first embedding: getting-started/first-embed.md
       - Use Isoline from CMake: getting-started/cmake.md
+      - C++ modules: reference/modules.md
   - Command line: command-line.md
   - Embedding (C++):
       - embedding/index.md
