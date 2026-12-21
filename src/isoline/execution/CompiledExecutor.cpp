@@ -16,6 +16,7 @@
 
 #include <isoline/HostTarget.hpp>
 #include <isoline/compiler/BoundsMode.hpp>
+#include <isoline/compiler/HostScratch.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/execution/FrameWalker.hpp>
 #include <isoline/execution/InlineCells.hpp>
@@ -131,21 +132,21 @@ CompiledExecutor::StoreBinding::StoreBinding(runtime::Store& store, CompiledExec
              .codeIndex = &codeIndex,
              .preparedThreads = executor.config().preparedThreads.get(),
              .stackBounds = executor._stackBounds },
-    state { lineAlignedState(
-        { .interruptFlag = store.interrupter()->flagForGeneratedCode(),
-          .stubs = stubEntries().data(),
-          .dispatchRows = store.dispatchRows(),
-          .dispatchCapacity = store.dispatchCapacity(),
-          .executorState = &record,
-          .copyBytes = helperEntry<RuntimeHelper::CopyBytes>(),
-          .copyStored = helperEntry<RuntimeHelper::CopyStored>(),
-          .sharedCopyStored = helperEntry<RuntimeHelper::SharedCopyStored>(),
-          .sharedCopyBytes = runtime::hostSharedCopyEntry(),
-          .fillStored = helperEntry<RuntimeHelper::FillStored>(),
-          .sharedFillStored = helperEntry<RuntimeHelper::SharedFillStored>(),
-          .fillBytes = runtime::hostUnsharedFillEntry(),
-          .sharedFillBytes = runtime::hostSharedFillEntry(),
-          .typedHostFrame = { .abrupt = &record.abrupt, .runContext = &runTypedContext } }) },
+    state { lineAlignedState({ .interruptFlag = store.interrupter()->flagForGeneratedCode(),
+                               .stubs = stubEntries().data(),
+                               .dispatchRows = store.dispatchRows(),
+                               .dispatchCapacity = store.dispatchCapacity(),
+                               .executorState = &record,
+                               .copyBytes = helperEntry<RuntimeHelper::CopyBytes>(),
+                               .copyStored = helperEntry<RuntimeHelper::CopyStored>(),
+                               .sharedCopyStored = helperEntry<RuntimeHelper::SharedCopyStored>(),
+                               .sharedCopyBytes = runtime::hostSharedCopyEntry(),
+                               .fillStored = helperEntry<RuntimeHelper::FillStored>(),
+                               .sharedFillStored = helperEntry<RuntimeHelper::SharedFillStored>(),
+                               .fillBytes = runtime::hostUnsharedFillEntry(),
+                               .sharedFillBytes = runtime::hostSharedFillEntry(),
+                               .typedHostFrame = { .abrupt = &record.abrupt, .runContext = &runTypedContext },
+                               .gcHeap = &store.lendHeapViewToGeneratedCode() }) },
     stack { *executor._stackBounds }
 {
     coverHostScratch(*state, record);
@@ -262,6 +263,11 @@ void CompiledExecutor::prepareInstance(runtime::Store& store, uint32_t moduleIns
         binding.record.instanceCode.resize(std::size_t { moduleInstance } + 1);
     }
     binding.record.instanceCode[moduleInstance] = prepared->code.get();
+    // Its GC instructions' operands cross the host scratch (P20b): the next entry covers them
+    // (storeOutgrewHostScratch()).
+    if (instance.module != nullptr)
+        binding.record.aggregateCells = std::max<std::size_t>(
+            binding.record.aggregateCells, compiler::aggregateScratchCellsOf(*instance.module));
     binding.instances[moduleInstance] = std::move(prepared);
 }
 

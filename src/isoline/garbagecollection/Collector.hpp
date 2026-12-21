@@ -11,6 +11,7 @@
 #include <string_view>
 
 #include <isoline/garbagecollection/CollectionPoll.hpp>
+#include <isoline/garbagecollection/CollectorTraits.hpp>
 #include <isoline/garbagecollection/Heap.hpp>
 #include <isoline/garbagecollection/ObjectLayout.hpp>
 #include <isoline/garbagecollection/Roots.hpp>
@@ -88,6 +89,13 @@ class CollectionTrigger
     /// Whether a real collection is due.
     [[nodiscard]] bool isDue() const noexcept { return _allocatedBytes >= _thresholdBytes; }
 
+    /// The bytes that may still be allocated before a real collection is due: 0 once it is. What generated
+    /// code may allocate inline without the trigger's check (runtime::GcHeapView::limit).
+    [[nodiscard]] uint64_t bytesUntilDue() const noexcept
+    {
+        return isDue() ? 0 : _thresholdBytes - _allocatedBytes;
+    }
+
     /// Records a completed collection of @p cause, which left @p liveBytes live: one whose cause resets the
     /// trigger restarts the count, due again after max(minimumBytes, @p liveBytes); any other changes
     /// nothing.
@@ -108,39 +116,6 @@ class CollectionTrigger
     uint64_t _minimumBytes;
     uint64_t _thresholdBytes;
     uint64_t _allocatedBytes = 0;
-};
-
-/// Whether a collector moves the objects it keeps.
-enum class MovesObjects : uint8_t
-{
-    No,  ///< Objects stay where they were allocated.
-    Yes, ///< Objects move: every root and field referring to one is rewritten.
-};
-
-/// The write barrier a collector needs at every reference store (D4).
-enum class BarrierKind : uint8_t
-{
-    None,      ///< None: no store is recorded.
-    Recording, ///< Test-only: records every reference store, so that tests see the hook fire at every site.
-};
-
-/// When a store asks a collector to collect (D5).
-enum class CollectionSchedule : uint8_t
-{
-    Trigger,        ///< When the trigger is due, the heap is full, or the host asks (CollectionTrigger).
-    EverySafepoint, ///< Test-only: also at every safepoint, with CollectionCause::Stress (StressCollector).
-};
-
-/// What engines must know of a collector.
-struct CollectorTraits
-{
-    MovesObjects moves;  ///< Whether it moves objects.
-    BarrierKind barrier; ///< The barrier it needs.
-    /// When the store asks it to collect. It may change only within a collection, as a StressCollector's
-    /// ends once its budget is spent; the store reads it again after each.
-    CollectionSchedule schedule;
-
-    [[nodiscard]] bool operator==(CollectorTraits const&) const = default;
 };
 
 /// Whether a collection resumed from outside guest code polls.

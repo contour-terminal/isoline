@@ -48,10 +48,11 @@ enum class Pass : uint8_t
     ForwardStoredValues,     ///< Replaces a load by the value its block stored or loaded at its address.
     EliminateDeadCode,       ///< Removes unused Pure and ReadsContext instructions and unused parameters.
     HoistLoopConstants,      ///< Moves the integer constants a loop defines out of it.
+    ShareHeapBases,          ///< Replaces a heapBase one before it makes redundant by that one (P20b).
 };
 
 /// The last Pass enumerator.
-inline constexpr auto LastPass = Pass::HoistLoopConstants;
+inline constexpr auto LastPass = Pass::ShareHeapBases;
 
 /// When the pass manager verifies the function (intermediate::verify()).
 ///
@@ -241,6 +242,11 @@ PassOutcome eliminateBoundsChecks(intermediate::Function& function, PassContext&
 /// known. Counts each load in PassStatistics.
 PassOutcome forwardStoredValues(intermediate::Function& function, PassContext& context);
 
+/// Replaces each heapBase that every path from the entry reaches through one heapBase and no collection site
+/// after it (intermediate::CollectionSiteTable: never a poll) by that heapBase, and removes it: a forward
+/// must-availability over reverse postorder, then one rewrite. A loop free of collection sites so keeps the
+/// heapBase translation loads ahead of it, and with it the selector's checks of the arrays it reads (D12).
+PassOutcome shareHeapBases(intermediate::Function& function, PassContext& context);
 /// Removes every Pure and ReadsContext instruction no kept instruction, return or branch condition needs,
 /// and every parameter (the entry's aside) no such use needs, with the arguments passed to it: liveness is
 /// marked from the effects and terminators by one worklist, so a value used only to compute itself around
@@ -258,7 +264,8 @@ PassOutcome hoistLoopConstants(intermediate::Function& function, PassContext& co
 /// disconnected; stored values forwarded after bounds checks, which give the accesses of one address one
 /// guarded address; dead code after both, which leave dead index computations and addresses; and control
 /// flow again, to merge what dead code emptied; loop constants last, over the blocks and loops that are
-/// final.
+/// final. Heap bases are shared before dead code, which removes those loaded ahead of a loop that no
+/// heapBase in it took.
 inline constexpr auto PassTable = std::to_array<PassRow>({
     { .pass = Pass::RemoveTrivialParameters,
       .name = "remove-trivial-parameters",
@@ -267,6 +274,7 @@ inline constexpr auto PassTable = std::to_array<PassRow>({
     { .pass = Pass::SimplifyControlFlow, .name = "simplify-control-flow", .run = simplifyControlFlow },
     { .pass = Pass::EliminateBoundsChecks, .name = "eliminate-bounds-checks", .run = eliminateBoundsChecks },
     { .pass = Pass::ForwardStoredValues, .name = "forward-stored-values", .run = forwardStoredValues },
+    { .pass = Pass::ShareHeapBases, .name = "share-heap-bases", .run = shareHeapBases },
     { .pass = Pass::EliminateDeadCode, .name = "eliminate-dead-code", .run = eliminateDeadCode },
     { .pass = Pass::SimplifyControlFlow, .name = "simplify-control-flow", .run = simplifyControlFlow },
     { .pass = Pass::HoistLoopConstants, .name = "hoist-loop-constants", .run = hoistLoopConstants },

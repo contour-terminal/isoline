@@ -159,7 +159,13 @@ class SplitMix
 [[nodiscard]] std::shared_ptr<validate::ValidatedModule const> loaded(std::span<std::byte const> module,
                                                                       uint32_t index)
 {
-    auto result = validate::ValidatedModule::load(module, GeneratorFeatures, binary::DecodeLimits {});
+    // GC bodies load: GeneratorMode::Compiled draws GC since the compiler compiles it (P20b), as
+    // GeneratorMode::GarbageCollection does.
+    auto result = validate::ValidatedModule::load(module,
+                                                  GeneratorFeatures,
+                                                  binary::DecodeLimits {},
+                                                  validate::BodyOrder::InSectionOrder,
+                                                  differential::ComparedUnrunnableProposals);
     if (!result)
         UNSCOPED_INFO("entropy " << index << ": " << describe(result.error()));
     REQUIRE(result.has_value());
@@ -373,8 +379,12 @@ TEST_CASE("ModuleGenerator.mContourDrawsOnlyCompiledFeatures")
         auto const input =
             fuzz::DifferentialInput { .seed = (uint64_t { index } << 32U) | index, .moduleEntropy = entropy };
         auto const module = fuzz::differentialModule(input, lane, engines, selection.modes);
-        auto const validated =
-            validate::ValidatedModule::load(module, compiler::compiledFeatures(), binary::DecodeLimits {});
+        // Within what the compiled engine runs, GC bodies included (P20b), so loaded as its engine row does.
+        auto const validated = validate::ValidatedModule::load(module,
+                                                               compiler::compiledFeatures(),
+                                                               binary::DecodeLimits {},
+                                                               validate::BodyOrder::InSectionOrder,
+                                                               differential::ComparedUnrunnableProposals);
         if (!validated)
             UNSCOPED_INFO("entropy " << index << ": " << describe(validated.error()));
         REQUIRE(validated.has_value());
@@ -941,13 +951,22 @@ TEST_CASE("ModuleGenerator.canonicalizedModulesKeepTheMemoryOperandRows")
     }
 }
 
+/// The GC instructions no generated module writes yet: GarbageCollectionProgram, which writes every GC body,
+/// draws array.new_data of the passive data segment, but none of the other segment-sourced array
+/// instructions. Each is a row the generator is short of, so that adding it to the writer is removing it
+/// here.
+constexpr auto UngeneratedGcRows = std::to_array<binary::Opcode>(
+    { binary::Opcode::ArrayNewElem, binary::Opcode::ArrayInitData, binary::Opcode::ArrayInitElem });
+
 TEST_CASE("ModuleGenerator.compiledModeCompiles")
 {
     // GeneratorMode::Compiled stays within the compiled engine's features, so the compiler refuses none of
-    // its modules for a deferred feature, and it still writes every instruction those features decode.
+    // its modules for a deferred feature, and it still writes every instruction those features decode, but
+    // UngeneratedGcRows (GC's since P20b compiles it).
     auto missingRows = std::set<binary::Opcode> {};
     for (auto const& row: binary::OpcodeTable)
-        if (fuzz::CompiledGeneratorFeatures.includes(row.required))
+        if (fuzz::CompiledGeneratorFeatures.includes(row.required)
+            && !std::ranges::contains(UngeneratedGcRows, row.opcode))
             missingRows.insert(row.opcode);
     for (auto const index: std::views::iota(uint32_t { 0 }, SeedCount))
     {
@@ -1637,6 +1656,38 @@ TEST_CASE("ModuleGenerator.gcModulesValidate")
     CHECK(withGcTypes + 1 >= static_cast<uint64_t>(count));
 }
 
+TEST_CASE("ModuleGenerator.gcModulesCapTheirGlobals")
+{
+    // The stress collector walks every global at each of its collections (P20b's campaign timed out on
+    // modules of 12,463 to 32,766 of them), so a GC module's tail of extra globals stays within
+    // maxGcExtraGlobals; a module of another mode keeps maxExtraGlobals. The extra globals are the immutable
+    // ones: the module's own are mutable.
+    constexpr auto Seeds = uint32_t { 200 };
+    constexpr auto Cap = uint32_t { 64 };
+    auto const limits = GeneratorLimits { .maxGcExtraGlobals = Cap };
+    auto const extraGlobalsOf = [](validate::ValidatedModule const& module) {
+        return std::ranges::count_if(module.module().globals, [](binary::Global const& global) {
+            return global.type.mutability == binary::Mutability::Const;
+        });
+    };
+    auto gcTails = 0;
+    auto widestHarness = std::ptrdiff_t { 0 };
+    for (auto const index: std::views::iota(uint32_t { 0 }, Seeds))
+    {
+        auto const entropy = randomBytes(std::size_t { 8 } << 10, 1'000 + index);
+        auto const gc = loaded(generateModule(entropy, limits, GeneratorMode::GarbageCollection), index);
+        auto const gcGlobals = extraGlobalsOf(*gc);
+        INFO("entropy " << index);
+        CHECK(gcGlobals <= std::ptrdiff_t { Cap });
+        gcTails += gcGlobals > 0 ? 1 : 0;
+        auto const harness = loaded(generateModule(entropy, limits, GeneratorMode::Harness), index);
+        widestHarness = std::max(widestHarness, extraGlobalsOf(*harness));
+    }
+    INFO("GC tails " << gcTails << ", widest harness tail " << widestHarness);
+    CHECK(gcTails > 0);                            // The GC modules reach the tail.
+    CHECK(widestHarness > std::ptrdiff_t { Cap }); // The other modes keep theirs.
+}
+
 TEST_CASE("ModuleGenerator.forcesCollections")
 {
     // A GC module's calls collect: at least one completed collection in at least 30 % of the seeds, under
@@ -1735,14 +1786,64 @@ TEST_CASE("Differential.stressLaneOfARow")
     CHECK(participants[0].collector == differential::ParticipantCollector::Copying);
     CHECK(participants[1].collector == differential::ParticipantCollector::Stress);
     CHECK(participants[1].name == "reference.stress");
-    // An engine that defers GC (the compiled engine, until P20b) is refused for a gc row, on any host.
-    auto const compiled = fuzz::parseFuzzRowOptions(std::to_array<std::string_view>(
-        { "-isoline_participants=reference,compiled-explicit", "-isoline_features=gc" }));
-    REQUIRE(compiled.has_value());
+    // A gc row names its participants: `every` is refused, on any host.
+    auto const every = fuzz::parseFuzzRowOptions(
+        std::to_array<std::string_view>({ "-isoline_participants=every", "-isoline_features=gc" }));
+    REQUIRE(every.has_value());
     auto const refused =
-        fuzz::checkParticipants(*compiled, fuzz::thisParticipantHost(differential::EngineSet::Explicit));
+        fuzz::checkParticipants(*every, fuzz::thisParticipantHost(differential::EngineSet::Explicit));
     REQUIRE_FALSE(refused.has_value());
     CHECK(refused.error().kind == fuzz::FuzzRowOptionsErrorKind::GarbageCollectionDeferred);
+}
+
+TEST_CASE("Differential.compiledJoinsGcLanes")
+{
+    // P20b (D17): the compiled engine runs GC, so a gc row may name its explicit participant, and its runs
+    // over GC modules agree with the reference in every active lane, on either collector: lane 1 exactly,
+    // lane 2 by D6's verdict. The P20b campaign's gc-compiled-x86-64, gc-compiled-arm64 and
+    // gc-compiled-stress rows (tests/fuzz/targets.txt) are this case under libFuzzer. On the stress lane,
+    // lane 2 compares the compiled engine with the reference at its relaxed SIMD choices, which names
+    // exceptions by content as the first one does (finding A of campaigns/p20b.json: it named them by
+    // address, so that 14 of these inputs differed in the exception a call threw).
+    // The typed entries' participant joins them too: its calls return through the typed lane, whose end
+    // adopts what they allocated inline (finding B: it left them to a later call, so that the heap's bytes
+    // differed from the reference's in lane 1 on 17 of these inputs).
+    if (!differential::hasCompiledEngine())
+        return;
+    auto const participant =
+        GENERATE(std::string_view { "compiled-explicit" }, std::string_view { "compiled-typed" });
+    auto const collector = GENERATE(std::string_view { "copying" }, std::string_view { "stress" });
+    CAPTURE(participant, collector);
+    auto const participantsFlag = std::format("-isoline_participants=reference,{}", participant);
+    auto const collectorFlag = std::format("-isoline_collector={}", collector);
+    auto const options = fuzz::parseFuzzRowOptions(
+        std::to_array<std::string_view>({ participantsFlag, "-isoline_features=gc", collectorFlag }));
+    REQUIRE(options.has_value());
+    REQUIRE(fuzz::checkParticipants(*options, fuzz::thisParticipantHost(differential::EngineSet::Explicit))
+                .has_value());
+    auto const selection = fuzz::selectionFor(*options, differential::EngineSet::Explicit);
+    // The reference and the compiled engine; on the stress lane, the reference first, then each under the
+    // stress collector.
+    auto const stressed = options->collector == differential::ParticipantCollector::Stress;
+    CHECK(selection.participants(differential::Lane::Deterministic).size() == (stressed ? 3U : 2U));
+
+    constexpr auto Seeds = uint32_t { 40 };
+    auto agreed = uint32_t { 0 };
+    for (auto const index: std::views::iota(uint32_t { 3 }, Seeds + 3))
+    {
+        auto input = std::vector<std::byte>(fuzz::ArgumentSeedBytes);
+        std::ranges::copy(differential::seedBytes(index), input.begin());
+        std::ranges::copy(entropyOf(index), std::back_inserter(input));
+        auto const verdict = fuzz::runDifferential(input, selection);
+        if (!verdict)
+            UNSCOPED_INFO("entropy " << index << ": " << verdict.error().participant << " differs in "
+                                     << verdict.error().field << ": expected " << verdict.error().expected
+                                     << ", actual " << verdict.error().actual);
+        CHECK(verdict.has_value());
+        agreed += verdict == differential::Verdict::Agree ? 1 : 0;
+    }
+    // Not vacuous: a run the compiled engine refused would be Inconclusive.
+    CHECK(agreed == Seeds);
 }
 
 TEST_CASE("Differential.interpreterJoinsGcLanes")

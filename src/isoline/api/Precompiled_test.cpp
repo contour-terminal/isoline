@@ -42,6 +42,7 @@
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
+#include <isoline/compiler/RootPolicy.hpp>
 #include <isoline/compiler/StackMaps.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/x86_64/SimdTierTable.hpp>
@@ -695,9 +696,12 @@ TEST_CASE("Precompiled.refusesAnotherIdentity")
         auto const engine = Engine { compiledConfig() };
         auto const other = GENERATE(
             changed(EngineIdentity {}, [](EngineIdentity&) {}),
-            changed(
-                Engine { compiledConfig() }.identity(),
-                [](EngineIdentity& identity) { identity.mode = isoline::api::ExecutionMode::Deterministic; }),
+            changed(Engine { compiledConfig() }.identity(),
+                    [](EngineIdentity& identity) {
+                        // Its root policy is its mode's, or the identity is no engine's (P20b Task 25).
+                        identity.mode = isoline::api::ExecutionMode::Deterministic;
+                        identity.rootPolicy = isoline::compiler::rootPolicyOf(identity.mode);
+                    }),
             changed(Engine { compiledConfig() }.identity(),
                     [](EngineIdentity& identity) {
                         identity.guardLayout =

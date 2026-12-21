@@ -128,7 +128,7 @@ enum isoline_invalid_type_detail_enum
      * land (P17b). */
     ISOLINE_INVALID_TYPE_GARBAGE_COLLECTION_HEAP = 6,
     /** A struct or an array type, in a store whose engine runs no garbage collection (the compiled engine,
-     * until P20b): no C function defines one until the C API's GC values land (P17b). */
+     * before P20b; none since): no C function defines one until the C API's GC values land (P17b). */
     ISOLINE_INVALID_TYPE_OBJECTS_UNROOTED = 7,
 };
 

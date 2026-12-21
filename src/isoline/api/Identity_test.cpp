@@ -24,11 +24,13 @@
 #include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/CompilerFeatureTable.hpp>
+#include <isoline/compiler/RootPolicy.hpp>
 #include <isoline/compiler/SpectreGuard.hpp>
 #include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/execution/PageSizeProbe.hpp>
+#include <isoline/garbagecollection/CollectorTraits.hpp>
 #include <isoline/interpreter/DispatchKind.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/MemoryLayoutTable.hpp>
@@ -287,7 +289,8 @@ constexpr auto EmptyModule = std::to_array<std::byte>({ std::byte { 0x00 },
     return EngineIdentity {
         .engine = row.engine,
         .mode = row.mode,
-        // the compiled engine's are its compiler's part (Wasm 3.0 but garbage collection, deferred to P20b)
+        // the compiled engine's are its compiler's part (all of Wasm 3.0 since P20b compiles garbage
+        // collection)
         .features = row.engine == ExecutionEngine::Compiled
                         ? isoline::api::compiledPart(isoline::FeatureSet::wasm3())
                         : isoline::FeatureSet::wasm3(),
@@ -296,6 +299,13 @@ constexpr auto EmptyModule = std::to_array<std::byte>({ std::byte { 0x00 },
         .target = row.expectedTarget == Target::Host ? host : interpreted,
         .guardLayout = row.expectedLayout,
         .dispatch = row.expectedDispatch,
+        .rootPolicy = row.engine == ExecutionEngine::Compiled ? isoline::compiler::rootPolicyOf(row.mode)
+                                                              : isoline::compiler::RootPolicy::AbstractStack,
+        .collectorMoves = row.engine == ExecutionEngine::Compiled
+                              ? isoline::garbagecollection::MovesObjects::Yes
+                              : isoline::garbagecollection::MovesObjects::No,
+        .objectLayoutVersion =
+            row.engine == ExecutionEngine::Compiled ? isoline::garbagecollection::ObjectLayoutVersion : 0,
     };
 }
 
@@ -368,13 +378,13 @@ TEST_CASE("Identity.engineAndEmbedderAgree")
 TEST_CASE("Identity.aCompiledEnginesProposalsAreItsCompilersPart")
 {
     // identityOf() narrows a compiled engine's proposals to those its compiler compiles, as the engine's own
-    // are: asked with Wasm 3.0 or with its compiled part, the identity is one. Since P5b Task 28 the compiler
-    // compiles every feature but the Deferred rows' (garbage collection, P20b), so the compiled part of
-    // Wasm 3.0 is all of it but those. An interpreter keeps them all.
+    // are: asked with Wasm 3.0 or with its compiled part, the identity is one. Since P20b Task 26 the
+    // compiler compiles every feature, garbage collection included, so the compiled part of Wasm 3.0 is all
+    // of it. An interpreter keeps them all too.
     auto inputs =
         IdentityInputs { .engine = ExecutionEngine::Compiled, .features = isoline::FeatureSet::wasm3() };
     auto const asked = identityOf(inputs);
-    CHECK(asked.features == isoline::FeatureSet::wasm3().without(isoline::Feature::GarbageCollection));
+    CHECK(asked.features == isoline::FeatureSet::wasm3());
     CHECK(asked.features == isoline::api::compiledPart(isoline::FeatureSet::wasm3()));
     inputs.features = isoline::api::compiledPart(isoline::FeatureSet::wasm3());
     CHECK(identityOf(inputs) == asked);
@@ -476,6 +486,17 @@ TEST_CASE("Identity.rowContextEntryIsPartOfTheIdentity")
     CHECK(isoline::cache::encodeIdentity(kept) != isoline::cache::encodeIdentity(loaded));
     config.engine = ExecutionEngine::Interpreter;
     CHECK(config.identity().rowContextEntry == RowContextEntry::SameInstanceKept);
+}
+
+TEST_CASE("Identity.rootPolicyReachesTheCompile")
+{
+    // P20b Task 25: the compile a payload is decoded under takes its identity's root policy, its key row.
+    auto identity = identityOf(IdentityInputs { .engine = ExecutionEngine::Compiled,
+                                                .mode = ExecutionMode::Production,
+                                                .features = isoline::FeatureSet::wasm3() });
+    CHECK(isoline::api::compileConfigOf(identity).rootPolicy == isoline::compiler::RootPolicy::Live);
+    identity.rootPolicy = isoline::compiler::RootPolicy::AbstractStack;
+    CHECK(isoline::api::compileConfigOf(identity).rootPolicy == isoline::compiler::RootPolicy::AbstractStack);
 }
 
 TEST_CASE("Identity.hostTargetIsTheBuildsHost")

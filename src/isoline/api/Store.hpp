@@ -139,7 +139,7 @@ enum class InvalidTypeReason : uint8_t
     /// constructors refuse it. The C++ api defines such entities, its objects held as handles (D9).
     GarbageCollectionHeap,
     /// It is a struct or an array type, and the store's engine runs no GC (engines::runsObjects()): the
-    /// compiled engine until P20b, whose frames root no object, so no object may exist in its stores.
+    /// compiled engine's before P20b, whose frames rooted no object; no engine's since, every row running GC.
     ObjectsUnrooted,
 };
 
@@ -964,8 +964,8 @@ class Store
     /// Interns @p type as a recursion group of its own, final and with no supertype: the type a module
     /// declaring `(type (struct ...))` alone in its group has, so the guest's objects of it are of it too.
     /// @param type The struct type; its fields name abstract heaps only.
-    /// @return Its handle; InvalidType{ObjectsUnrooted} in a store whose engine runs no GC (the compiled
-    ///         engine until P20b: its frames root no object, so none may exist in its stores);
+    /// @return Its handle; InvalidType{ObjectsUnrooted} in a store whose engine runs no GC (none since P20b
+    ///         rooted every compiled frame's objects);
     ///         InvalidType{ConcreteTypeIndex} for a field of a concrete heap, which only a module's own types
     ///         may name; LimitExceeded past StoreLimits::maxTypes.
     [[nodiscard]] std::expected<StructTypeHandle, DefineError> defineStructType(StructType const& type);

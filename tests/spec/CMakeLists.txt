@@ -117,10 +117,11 @@ set(specGuardWithheldStatus 4)
 ## (compiled-skips.txt), in either bounds mode. A source with a count in specSeeds_<source> runs each script
 ## that starts threads again under that many seeds (isoline_spec_runner --seeds).
 ## The reference interpreter also runs every file under the stress collector, as spec.reference-stress.<source>.<path>
-## (label spec), and the interpreter on every dispatch, as spec.interpreter-stress.<dispatch>.<source>.<path> (labels
-## spec and interpreter).
-## @param engine reference, reference-stress, interpreter, interpreter-stress, compiled, compiled-guard,
-##               compiled-object or compiled-object-guard.
+## (label spec), the interpreter on every dispatch, as spec.interpreter-stress.<dispatch>.<source>.<path> (labels
+## spec and interpreter), and the compiled engine in each mode, as spec.compiled-stress.<mode>.<source>.<path>
+## (labels spec and compiled).
+## @param engine reference, reference-stress, interpreter, interpreter-stress, compiled, compiled-stress,
+##               compiled-guard, compiled-object or compiled-object-guard.
 ## @param variant The interpreter's dispatch (switch, threaded or tailcall), the compiled engine's mode
 ##                (production or deterministic), the guard-page run's <layout>.<mode> (specGuardLayouts);
 ##                empty for the reference.
@@ -161,6 +162,12 @@ function(isoline_add_spec_test engine variant source path skips pending)
         set(testName "spec.${engine}.${variant}.${testName}")
         set(engineArguments --engine ${engine} --mode ${variant})
         set(labels spec ${engine})
+    elseif(engine STREQUAL "compiled-stress")
+        # The whole suite under the stress collector on compiled code (P20b Task 26): a root a stack map leaves
+        # out, in either mode's root policy (D6), reads poison.
+        set(testName "spec.${engine}.${variant}.${testName}")
+        set(engineArguments --engine compiled --mode ${variant} --collector stress)
+        set(labels spec compiled)
     elseif(engine STREQUAL "compiled-object")
         set(testName "spec.${engine}.${variant}.${testName}")
         set(engineArguments --engine compiled --mode ${variant} --via-object alternate ${outsideArguments})
@@ -293,6 +300,7 @@ foreach(entry IN LISTS specFiles)
             # The compiled engine defers a GC module, so its commands skip there (compiled-skips.txt) rather
             # than pend.
             isoline_add_spec_test(compiled "${mode}" "${source}" "${path}" "${compiledSkips}" 0)
+            isoline_add_spec_test(compiled-stress "${mode}" "${source}" "${path}" "${compiledSkips}" 0)
             foreach(layout IN LISTS specGuardLayouts)
                 isoline_add_spec_test(compiled-guard "${layout}.${mode}" "${source}" "${path}" "${compiledSkips}" 0)
             endforeach()

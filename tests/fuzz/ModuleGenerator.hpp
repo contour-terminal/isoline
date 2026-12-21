@@ -129,6 +129,10 @@ struct GeneratorLimits
     uint32_t maxGcFunctions = 6;
     /// The most GC statements one of them holds.
     uint32_t maxGcStatements = 24;
+    /// The most globals such a module defines now and then past its own, within maxExtraGlobals: the stress
+    /// collector walks every global at each of its collections, work no step charges
+    /// (differential::budgetedGcGlobals()).
+    uint32_t maxGcExtraGlobals = 32'768;
     /// The most iterations of one allocation loop: enough that a few calls fill the collection trigger
     /// (garbagecollection::GcTriggerMinimumBytes) within differential::FuzzLimits' steps.
     uint32_t maxAllocationIterations = 512;

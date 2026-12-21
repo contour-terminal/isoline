@@ -1,13 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <core/Utils.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include <array>
 #include <cstdint>
+#include <cstring>
 #include <expected>
+#include <memory>
 #include <span>
 #include <tuple>
+#include <variant>
 #include <vector>
 
+#include <isoline/binary/Types.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/execution/CompiledCodeIndex.hpp>
@@ -17,6 +24,7 @@
 #include <isoline/garbagecollection/Heap.hpp>
 #include <isoline/garbagecollection/HeapMemory.hpp>
 #include <isoline/garbagecollection/Roots.hpp>
+#include <isoline/garbagecollection/testing/StressCollector.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Value.hpp>
@@ -359,6 +367,242 @@ TEST_CASE("CompiledRoots.parkedInvocationWalksFromItsOwnExitFrame")
     state.exitFramePointer = waitingExit.framePointer;
     state.exitReturnAddress = waitingExit.returnAddress;
     CHECK(valuesOf(rootsOf(waiting)) == std::vector<Value> { exnref(waitingException) });
+}
+
+namespace
+{
+
+/// A store of one struct type, (i64), whose collector is @p collector: what the compiled frames' cells refer
+/// to objects of (P20b Task 22).
+struct ObjectFixture
+{
+    static constexpr auto StructType = isoline::runtime::TypeId { 0 };
+
+    explicit ObjectFixture(std::unique_ptr<isoline::garbagecollection::ICollector> (*collector)()):
+        store { StoreLimits {},
+                isoline::runtime::StoreServices { .allocator = allocator, .collector = collector } },
+        invocation { store }
+    {
+        auto const structure = isoline::binary::SubType {
+            .composite =
+                isoline::binary::StructType {
+                    .fields = { isoline::binary::FieldType {
+                        .storage = { .value = { .kind = isoline::binary::ValueKind::I64 } } } } }
+        };
+        REQUIRE(store.internRecursionGroup(std::vector { structure }) == StructType);
+    }
+
+    /// A new struct holding @p payload.
+    [[nodiscard]] Ref object(uint64_t payload)
+    {
+        auto fields = std::vector<Value> { isoline::runtime::I64 { payload } };
+        auto const made = store.allocateStruct(StructType, fields);
+        REQUIRE(made.has_value());
+        return *made;
+    }
+
+    /// New structs holding @p payloads, in order: each earlier one rooted while the later ones are allocated,
+    /// at whose safepoints the stress collector moves it.
+    [[nodiscard]] std::vector<Ref> objects(std::span<uint64_t const> payloads)
+    {
+        auto held = std::vector<Value>(
+            payloads.size(), Value { Ref { .heap = { .kind = isoline::binary::AbstractHeapType::None } } });
+        auto source = isoline::garbagecollection::ValueSpanRoots { held };
+        auto const registration =
+            isoline::garbagecollection::RootSourceRegistration { store.rootSources(), source };
+        for (auto const [index, payload]: core::views::enumerate(payloads))
+            held[static_cast<std::size_t>(index)] = object(payload);
+        auto made = std::vector<Ref> {};
+        for (auto const& value: held)
+            made.push_back(std::get<Ref>(value));
+        return made;
+    }
+
+    /// The payload of the struct @p reference refers to.
+    [[nodiscard]] uint64_t payloadOf(Ref const& reference) const
+    {
+        auto const& layout = store.objectLayouts().layoutOf(StructType);
+        auto payload = uint64_t { 0 };
+        std::memcpy(
+            &payload, store.heap().at(reference.address) + layout.fieldOffsets.at(0), sizeof(payload));
+        return payload;
+    }
+
+    /// Allocates one more struct: a safepoint, at which the stress collector moves every object.
+    void collectByAllocating() { std::ignore = object(0); }
+
+    isoline::runtime::HeapMemoryAllocator allocator;
+    Store store;
+    isoline::runtime::InvocationScope invocation;
+};
+
+/// The reference in the cell at @p offset from @p chain's frame @p frame.
+[[nodiscard]] Ref cellOf(FrameChain const& chain, std::size_t frame, int32_t offset)
+{
+    auto word = uint64_t { 0 };
+    std::memcpy(
+        &word,
+        reinterpret_cast<void const*>(chain.framePointer(frame)
+                                      + static_cast<std::uintptr_t>(static_cast<std::intptr_t>(offset))),
+        sizeof(word));
+    return isoline::execution::decodeReferenceWord(word);
+}
+
+} // namespace
+
+TEST_CASE("StackMaps.sharedSpillSlotForwardedOnce")
+{
+    // A frame whose stack map lists one spill slot twice, as P5b's allocator does where one slot backs two
+    // operands, plus one opaque item (P20 Decision D18). Under the stress collector every allocation moves
+    // every object: the walk counts both reports, three logical roots, and forwards the cell once, so it
+    // holds the moved object, its payload intact; a second forward of the to-space offset would read past
+    // the copy.
+    auto const architecture = GENERATE(Architecture::X64, Architecture::Arm64);
+    constexpr auto Base = std::uintptr_t { 0x1000'0000 };
+    auto fixture = ObjectFixture { isoline::garbagecollection::testing::makeStressCollector };
+    auto const object = fixture.object(0x5EED);
+    auto const code = syntheticCode(
+        architecture,
+        std::vector<SyntheticFrame> { { .rootSlots = { RootSlot, RootSlot }, .opaqueCount = 1 } });
+    auto index = CompiledCodeIndex {};
+    index.add(code, Base);
+    auto chain = FrameChain { architecture, 1 };
+    chain.link(0, 0x10, Base + syntheticAdapterReturnOffset(code));
+    chain.setCell(0, RootSlot, encodeReferenceWord(object));
+    auto state = ExecutionState {};
+    state.exitFramePointer = chain.framePointer(0);
+    state.exitReturnAddress = Base + syntheticSiteOffset(0);
+    auto const stack = stackOf(1);
+    auto roots = CompiledRoots { index, state, stack };
+    CHECK(rootsOf(roots).logicalRoots == 2 + 1);
+    {
+        auto const registration =
+            isoline::garbagecollection::RootSourceRegistration { fixture.store.rootSources(), roots };
+        fixture.collectByAllocating();
+        fixture.collectByAllocating();
+    }
+    auto const moved = cellOf(chain, 0, RootSlot);
+    CHECK(moved.kind == RefKind::Struct);
+    CHECK(moved.address != object.address);
+    CHECK(fixture.store.heap().isInToSpace(moved.address));
+    CHECK(fixture.payloadOf(moved) == 0x5EED);
+}
+
+TEST_CASE("FrameWalker.walksThroughHostReentry")
+{
+    // Compiled code of module A calls a host function, which calls compiled code of module B, which allocates
+    // (P20b Task 22): A's invocation waits with its exit frame parked by the host call, B's runs with the
+    // execution state's. A's frame holds one object and B's another and the first again. A collection at
+    // B's allocation walks both invocations, each from its own exit frame along the frame-pointer chain to
+    // its entry adapter, and moves every object they hold: each cell then holds its object's copy, the
+    // shared one's two cells the same one, every payload intact.
+    auto const architecture = GENERATE(Architecture::X64, Architecture::Arm64);
+    constexpr auto OuterBase = std::uintptr_t { 0x1000'0000 };
+    constexpr auto InnerBase = std::uintptr_t { 0x3000'0000 };
+    auto fixture = ObjectFixture { isoline::garbagecollection::testing::makeStressCollector };
+    auto const made = fixture.objects(std::array { uint64_t { 11 }, uint64_t { 22 } });
+    auto const shared = made[0];
+    auto const own = made[1];
+    auto const outerCode = syntheticCode(
+        architecture, std::vector<SyntheticFrame> { { .rootSlots = { RootSlot }, .opaqueCount = 2 } });
+    auto const innerCode = syntheticCode(
+        architecture,
+        std::vector<SyntheticFrame> { { .rootSlots = { RootSlot, RootSlot - 8 }, .opaqueCount = 1 } });
+    auto index = CompiledCodeIndex {};
+    index.add(outerCode, OuterBase);
+    index.add(innerCode, InnerBase);
+    auto chain = FrameChain { architecture, 2 };
+    chain.link(0, chain.framePointer(1), InnerBase + syntheticAdapterReturnOffset(innerCode));
+    chain.link(1, 0x10, OuterBase + syntheticAdapterReturnOffset(outerCode));
+    chain.setCell(1, RootSlot, encodeReferenceWord(shared));
+    chain.setCell(0, RootSlot, encodeReferenceWord(own));
+    chain.setCell(0, RootSlot - 8, encodeReferenceWord(shared));
+    auto state = ExecutionState {};
+    auto stack = stackOf(1);
+    auto outerRoots = CompiledRoots { index, state, stack };
+    auto const outerRegistration =
+        isoline::garbagecollection::RootSourceRegistration { fixture.store.rootSources(), outerRoots };
+    state.exitFramePointer = chain.framePointer(1);
+    state.exitReturnAddress = OuterBase + syntheticSiteOffset(0);
+    {
+        // A's host call parks its exit frame; B's entry scopes the state's exit frame and counts itself.
+        auto const outerParked = ParkedExit { .exit = { .framePointer = state.exitFramePointer,
+                                                        .returnAddress = state.exitReturnAddress },
+                                              .depth = stack.entries,
+                                              .outer = nullptr };
+        stack.parked = &outerParked;
+        auto const nested = isoline::execution::ExitFrameScope { state };
+        ++stack.entries;
+        auto innerRoots = CompiledRoots { index, state, stack };
+        auto const innerRegistration =
+            isoline::garbagecollection::RootSourceRegistration { fixture.store.rootSources(), innerRoots };
+        state.exitFramePointer = chain.framePointer(0);
+        state.exitReturnAddress = InnerBase + syntheticSiteOffset(0);
+        CHECK(rootsOf(innerRoots).logicalRoots == 2 + 1);
+        CHECK(rootsOf(outerRoots).logicalRoots == 1 + 2);
+        fixture.collectByAllocating();
+        stack.parked = nullptr;
+        --stack.entries;
+    }
+    auto const outerShared = cellOf(chain, 1, RootSlot);
+    auto const innerOwn = cellOf(chain, 0, RootSlot);
+    auto const innerShared = cellOf(chain, 0, RootSlot - 8);
+    CHECK(outerShared.address != shared.address);
+    CHECK(innerOwn.address != own.address);
+    CHECK(innerShared == outerShared);
+    CHECK(fixture.store.heap().isInToSpace(outerShared.address));
+    CHECK(fixture.store.heap().isInToSpace(innerOwn.address));
+    CHECK(fixture.payloadOf(outerShared) == 11);
+    CHECK(fixture.payloadOf(innerOwn) == 22);
+}
+
+TEST_CASE("FrameWalker.walksTrampolineFrames")
+{
+    // A walk passes the native frames between Wasm frames and stops at the entry trampoline's adapter (P5b
+    // Decisions D7, D17): a host tail call's out-of-line call of CallHost is a Discarded site, a frame of no
+    // roots and no opaque items, which the walk reads past to its caller; and the frame past the entry
+    // adapter, which holds what looks like a root, is never read. The collection moves the objects of the two
+    // Wasm frames alone.
+    auto const architecture = GENERATE(Architecture::X64, Architecture::Arm64);
+    constexpr auto Base = std::uintptr_t { 0x1000'0000 };
+    auto fixture = ObjectFixture { isoline::garbagecollection::testing::makeStressCollector };
+    auto const made = fixture.objects(std::array { uint64_t { 1 }, uint64_t { 2 }, uint64_t { 3 } });
+    auto const newest = made[0];
+    auto const oldest = made[1];
+    auto const beyond = made[2];
+    auto const frames = std::vector<SyntheticFrame> {
+        { .kind = SiteKind::Call, .rootSlots = { RootSlot }, .opaqueCount = 1 },
+        { .kind = SiteKind::Discarded },
+        { .kind = SiteKind::Call, .rootSlots = { RootSlot }, .opaqueCount = 2 },
+    };
+    auto const code = syntheticCode(architecture, frames);
+    auto index = CompiledCodeIndex {};
+    index.add(code, Base);
+    auto chain = FrameChain { architecture, 4 };
+    chain.link(0, chain.framePointer(1), Base + syntheticSiteOffset(1));
+    chain.link(1, chain.framePointer(2), Base + syntheticSiteOffset(2));
+    chain.link(2, chain.framePointer(3), Base + syntheticAdapterReturnOffset(code, 2));
+    chain.link(3, 0x10, 0x20);
+    chain.setCell(0, RootSlot, encodeReferenceWord(newest));
+    chain.setCell(2, RootSlot, encodeReferenceWord(oldest));
+    chain.setCell(3, RootSlot, encodeReferenceWord(beyond));
+    auto state = ExecutionState {};
+    state.exitFramePointer = chain.framePointer(0);
+    state.exitReturnAddress = Base + syntheticSiteOffset(0);
+    auto const stack = stackOf(1);
+    auto roots = CompiledRoots { index, state, stack };
+    CHECK(rootsOf(roots).logicalRoots == (1 + 1) + 0 + (1 + 2));
+    {
+        auto const registration =
+            isoline::garbagecollection::RootSourceRegistration { fixture.store.rootSources(), roots };
+        fixture.collectByAllocating();
+    }
+    CHECK(fixture.payloadOf(cellOf(chain, 0, RootSlot)) == 1);
+    CHECK(fixture.payloadOf(cellOf(chain, 2, RootSlot)) == 2);
+    CHECK(cellOf(chain, 0, RootSlot).address != newest.address);
+    CHECK(cellOf(chain, 2, RootSlot).address != oldest.address);
+    // Past the adapter: untouched, its object unreached, so the stress collection did not keep it.
+    CHECK(cellOf(chain, 3, RootSlot) == beyond);
 }
 
 TEST_CASE("Contract.CompiledRoots.appendedOnlyWhileInnermost", "[.contract]")

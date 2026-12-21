@@ -10,10 +10,12 @@
 #include <isoline/Features.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/ObserverPolls.hpp>
+#include <isoline/compiler/RootPolicy.hpp>
 #include <isoline/compiler/RowContextEntry.hpp>
 #include <isoline/compiler/SpectreGuard.hpp>
 #include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/garbagecollection/CollectorTraits.hpp>
 #include <isoline/interpreter/DispatchKind.hpp>
 #include <isoline/runtime/ExecutionEngine.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
@@ -80,6 +82,19 @@ struct EngineIdentity
     /// How the compiled engine's calls through a dispatch row enter the row's context
     /// (EngineConfig::rowContextEntry), which changes the code; SameInstanceKept for the interpreters.
     compiler::RowContextEntry rowContextEntry = compiler::RowContextEntry::SameInstanceKept;
+    /// Which references the compiled engine's stack maps keep where a collection may move objects (P20 D6):
+    /// its mode's (compiler::rootPolicyOf()), which decides its spills and its maps; AbstractStack, the
+    /// interpreters' root set, for the interpreters.
+    compiler::RootPolicy rootPolicy = compiler::RootPolicy::AbstractStack;
+    /// Whether the collectors the compiled engine's code runs under may move objects (P20 D4): Yes, its roots
+    /// reloaded from their cells after every safepoint; No for the interpreters, whose code holds no root.
+    garbagecollection::MovesObjects collectorMoves = garbagecollection::MovesObjects::No;
+    /// The write barrier the compiled engine's code performs at a reference store (P20 D4): None, the only
+    /// one it lowers; None for the interpreters, which call the store's own.
+    garbagecollection::BarrierKind collectorBarrier = garbagecollection::BarrierKind::None;
+    /// The object layout the compiled engine's code bakes its field offsets and inline allocations by
+    /// (garbagecollection::ObjectLayoutVersion, P20 D3); 0 for the interpreters, which read the store's.
+    uint32_t objectLayoutVersion = 0;
 
     /// Two identities are equal when every field is.
     bool operator==(EngineIdentity const&) const = default;

@@ -224,13 +224,28 @@ std::expected<void, Abrupt> callTypedHost(Store& store,
                                           TypedHostBody body,
                                           void* data) noexcept
 {
-    return runHostFrame(store, cost, HostOrigin::Embedder, [&] {
-        auto context = HostContext { store, executor, caller };
-        // Its numbers need no check, their types being static; an exception it throws does
-        // (checkHostAbrupt()), as checkHostOutcome() checks a generic host function's.
-        return body(context, data).transform_error([&](Abrupt abrupt) {
-            return checkHostAbrupt(std::as_const(store), abrupt);
+    auto const frame = [&] {
+        return runHostFrame(store, cost, HostOrigin::Embedder, [&] {
+            auto context = HostContext { store, executor, caller };
+            // Its numbers need no check, their types being static; an exception it throws does
+            // (checkHostAbrupt()), as checkHostOutcome() checks a generic host function's.
+            return body(context, data).transform_error([&](Abrupt abrupt) {
+                return checkHostAbrupt(std::as_const(store), abrupt);
+            });
         });
+    };
+    // In a store without object types it pays nothing for GC, as callWithoutObjects() pays nothing. In one
+    // with them it opens the call's own root scope, as callWithObjects() does: what the host takes during the
+    // call (the handle of an object a re-entry returned, an exception a re-entry threw, pinned for the host's
+    // frame) is released when the call returns, not kept for the store's life (D9). And its return is a
+    // safepoint (D5), as a generic host function's is (takeHostResults()); its numbers hold no handle.
+    if (!store.hasObjectTypes()) [[likely]]
+        return frame();
+    auto const scope = HostRootScope { store.hostRoots(), store.innermostRootScope() };
+    return frame().and_then([&]() -> std::expected<void, Abrupt> {
+        if (auto const safe = store.hostReturnSafepoint(); !safe)
+            return std::unexpected { Abrupt { safe.error() } }; // uncovered(typed-return-collection-stopped)
+        return {};
     });
 }
 

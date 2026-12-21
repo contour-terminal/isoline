@@ -456,10 +456,10 @@ TEST_CASE("Arm64Target.compilesForEveryAbi")
 TEST_CASE("Arm64Target.compilesEveryGuestUnderEveryAbiAndMode")
 {
     // The benchmark guests are real programs the spec suite's modules are not: each compiles for arm64 under
-    // every ABI row and mode, on every host, or is refused for a feature the backend defers (SIMD, and GC
-    // until P20b). Under a sanitizer each of the three JavaScript engines' 1 MiB guests takes minutes a
-    // compile, so the compiles (guest by guest, ABI by ABI, mode by mode) are dealt round-robin into
-    // ISOLINE_TEST_PARTS parts and this run compiles part ISOLINE_TEST_PART, every compile when they are
+    // every ABI row and mode, on every host, or is refused for a feature compiledFeatures() leaves out (none
+    // since P20b compiles GC). Under a sanitizer each of the three JavaScript engines' 1 MiB guests takes
+    // minutes a compile, so the compiles (guest by guest, ABI by ABI, mode by mode) are dealt round-robin
+    // into ISOLINE_TEST_PARTS parts and this run compiles part ISOLINE_TEST_PART, every compile when they are
     // unset: CMake runs the parts as the entries
     // isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.<part> side by side
     // (isolineTestAreaCases), the large guests' compiles spread over all of them.
@@ -490,7 +490,7 @@ TEST_CASE("Arm64Target.compilesEveryGuestUnderEveryAbiAndMode")
         auto const text = core::platform::NativeFileSystem::instance().readFile(guest);
         REQUIRE(text.has_value());
         // Loaded with no proposal unrunnable, so that a guest of one validate::UnrunnableProposals lists (a
-        // GC guest) reaches the compiler, whose feature table refuses it.
+        // GC guest) reaches the compiler, which compiles it since P20b.
         auto const module =
             isoline::validate::ValidatedModule::load(std::as_bytes(std::span { *text }),
                                                      isoline::FeatureSet::all(),

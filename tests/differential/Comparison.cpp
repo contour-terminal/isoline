@@ -458,20 +458,24 @@ NanRule ruleOf(Lane lane, ModuleNans nans) noexcept
 std::expected<Verdict, FieldDifference> compare(ModuleObservation const& expected,
                                                 ModuleObservation const& actual,
                                                 NanRule rule,
+                                                RootRule roots,
                                                 CollectorComparison collectors)
 {
     if (expected.instantiation != actual.instantiation)
         return std::unexpected { FieldDifference {
             .field = "instantiation", .expected = expected.instantiation, .actual = actual.instantiation } };
     auto verdict = Verdict::Agree;
+    // What collections keep alive differs between collectors, and between participants that root different
+    // references (P20 D6): the fields that depend on it are left out of either comparison.
+    auto const comparesCollections =
+        collectors == CollectorComparison::SameCollector && roots == RootRule::Exact;
     auto const compareCall =
-        [rule, collectors, &verdict](Observation const& expectedCall,
-                                     Observation const& actualCall,
-                                     std::size_t call) -> std::optional<FieldDifference> {
+        [rule, comparesCollections, &verdict](Observation const& expectedCall,
+                                              Observation const& actualCall,
+                                              std::size_t call) -> std::optional<FieldDifference> {
         for (auto const& field: ObservationFields)
         {
-            if (collectors == CollectorComparison::DifferentCollector
-                && field.collector == CollectorDependence::Dependent)
+            if (!comparesCollections && field.collector == CollectorDependence::Dependent)
                 continue;
             if (field.agree(expectedCall, actualCall))
                 continue;
@@ -488,13 +492,30 @@ std::expected<Verdict, FieldDifference> compare(ModuleObservation const& expecte
         }
         return std::nullopt;
     };
+    // D6's verdict: a first difference at a call the first participant ended on a limit its roots decide,
+    // nothing after it compared.
+    auto const outOfHeap = [roots](Observation const& expectedCall) {
+        if (roots != RootRule::FewerRootsMaySucceed)
+            return false;
+        auto const* abrupt = std::get_if<runtime::Abrupt>(&expectedCall.outcome);
+        auto const* trap = abrupt != nullptr ? std::get_if<runtime::Trap>(abrupt) : nullptr;
+        return trap != nullptr && std::ranges::contains(RootDecidedTraps, trap->code);
+    };
     if (auto difference = compareCall(expected.instantiated, actual.instantiated, 0))
+    {
+        if (outOfHeap(expected.instantiated))
+            return Verdict::FewerRootsSucceeded;
         return std::unexpected { std::move(*difference) };
+    }
     for (auto const index:
          std::views::iota(std::size_t { 0 }, std::min(expected.calls.size(), actual.calls.size())))
     {
         if (auto difference = compareCall(expected.calls[index], actual.calls[index], index + 1))
+        {
+            if (outOfHeap(expected.calls[index]))
+                return Verdict::FewerRootsSucceeded;
             return std::unexpected { std::move(*difference) };
+        }
     }
     if (expected.calls.size() != actual.calls.size())
         return std::unexpected { FieldDifference { .field = "calls",

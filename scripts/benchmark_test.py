@@ -1633,12 +1633,13 @@ class GcGroupTest(unittest.TestCase):
         self.assertEqual(benchmark.runnerNamed("wasmtime-gc").roles, ("baseline",))
         self.assertEqual(benchmark.runnerNamed("wamr-gc").roles, ("baseline",))
         self.assertEqual(benchmark.runnerNamed("wasmtime-gc-null").roles, ("information",))
-        # Every column runs every kernel but the compiled engine, which gains GC with P20b.
-        for name in ("isoline-interpreter-tailcall", "isoline-reference", "wasmtime-gc", "wasmtime-gc-null",
-                     "wamr-gc"):
+        # Every column runs every kernel, the compiled engine's since P20b (its guard-page rows too); WAMR without
+        # GC runs none.
+        for name in ("isoline-interpreter-tailcall", "isoline-reference", "isoline-compiled",
+                     "isoline-compiled-guard-parity", "isoline-compiled-guard-capped", "wasmtime-gc",
+                     "wasmtime-gc-null", "wamr-gc"):
             for kernel in self.KERNELS:
                 self.assertTrue(benchmark.runnerNamed(name).runs(committed[kernel]), (name, kernel))
-        self.assertFalse(benchmark.runnerNamed("isoline-compiled").runs(committed["gc-casts"]))
         self.assertFalse(benchmark.runnerNamed("wamr-contour").runs(committed["gc-casts"]))
 
     def test_gc_columns_name_their_collector(self):

@@ -76,12 +76,12 @@ namespace isoline::execution
     runtime::ExnAddr exception) noexcept;
 
 /// The roots of one invocation of compiled code, registered with the store for its run
-/// (garbagecollection::RootSourceRegistration): only exnrefs, as compiled code runs no GC module, every Wasm
-/// frame of the invocation from its exit frame to its entry adapter, each at its site's stack map. The exit
-/// frame is the one the invocation parked, while it waits in a host call that may yield
-/// (runtime::ParkedExit): whatever ran since, nested on its stack or on another stack, left its own in the
-/// execution state. Otherwise it is the execution state's, the invocation then the one running. No frame of
-/// another invocation is read: the walk ends at the invocation's own adapter.
+/// (garbagecollection::RootSourceRegistration): its exnrefs and, in a compile with garbage collection, its
+/// objects and externrefs (P20b), every Wasm frame of the invocation from its exit frame to its entry
+/// adapter, each at its site's stack map. The exit frame is the one the invocation parked, while it waits in
+/// a host call that may yield (runtime::ParkedExit): whatever ran since, nested on its stack or on another
+/// stack, left its own in the execution state. Otherwise it is the execution state's, the invocation then the
+/// one running. No frame of another invocation is read: the walk ends at the invocation's own adapter.
 class CompiledRoots final: public garbagecollection::IRootSource
 {
   public:

@@ -198,6 +198,17 @@ class Function
     /// @param value A value of the function.
     [[nodiscard]] Type typeOf(ValueId value) const noexcept;
 
+    /// Records that @p value holds a reference a collection traces: one translation makes a root wherever it
+    /// is on the abstract stack or in a local at a safepoint (translation::rootReferenceOf(), whose
+    /// TracedHeapTable leaves out function references). verify() refuses such a value live past a safepoint
+    /// that does not list it among its roots (VerifierErrorCode::ReferenceNotRooted).
+    /// @param value A value of the function.
+    void markTraced(ValueId value);
+
+    /// The values markTraced() recorded, in the order it recorded them; compact() renumbers them and drops
+    /// those whose definitions it removed.
+    [[nodiscard]] std::span<ValueId const> tracedValues() const noexcept { return _tracedValues; }
+
     /// The size of the operand pool, which every OperandRange of the function lies within.
     [[nodiscard]] std::size_t operandPoolSize() const noexcept { return _operands.size(); }
 
@@ -313,6 +324,7 @@ class Function
     std::pmr::vector<ValueId> _operands;
     std::pmr::vector<uint64_t> _immediates;
     std::pmr::vector<Type> _valueTypes;
+    std::pmr::vector<ValueId> _tracedValues; ///< tracedValues().
     std::pmr::vector<HandlerRecord> _handlers;
     std::pmr::vector<CatchRecord> _catches;
 };

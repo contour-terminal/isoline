@@ -53,9 +53,9 @@ inline constexpr auto NoTarget = machine::ArchitectureSet {};
 /// Every target: what a Compiled row's lowered column holds, and a Staged row's once both lowerings landed.
 inline constexpr auto EveryTarget = machine::ArchitectureSet::every();
 
-/// Every Feature's support by the compiler, in enumerator order. The deferred ones are P5b's
+/// Every Feature's support by the compiler, in enumerator order. The deferred ones were P5b's
 /// ("compiler language completion"), every one compiled since its sub-phase's gate; threads is compiled since
-/// P21b; garbage collection is deferred to P20b. The api refuses to construct a compiled engine whose
+/// P21b, garbage collection since P20b (Task 26). The api refuses to construct a compiled engine whose
 /// FeatureSet is not within compiledFeatures().
 inline constexpr auto CompilerFeatureTable = std::to_array<CompilerFeatureRow>({
     { .feature = Feature::SignExtension,
@@ -136,8 +136,8 @@ inline constexpr auto CompilerFeatureTable = std::to_array<CompilerFeatureRow>({
       .lowered = EveryTarget,
       .plan = "P21b" },
     { .feature = Feature::GarbageCollection,
-      .support = CompilerSupport::Deferred,
-      .lowered = NoTarget,
+      .support = CompilerSupport::Compiled,
+      .lowered = EveryTarget,
       .plan = "P20b" },
 });
 
@@ -222,9 +222,10 @@ static_assert(std::ranges::all_of(CompilerFeatureTable, lowersAsSupported),
 /// The features a compiled engine's configuration may name by @p rows: its Compiled rows' and its Deferred
 /// rows'. A Deferred row compiles no code on any target, so a configuration may name it and a module that
 /// uses it is refused by use (checkModule(), UnsupportedFeature): a configuration of a standard that holds a
-/// deferred proposal (WebAssembly 3.0 holds garbage collection, deferred to P20b) still makes a compiled
-/// engine, whose identity names its compiled part alone (compiledPartOf()). An Intermediate or Staged row's
-/// feature is not admitted: the compiler translates or compiles some of its code (P5b ruling 2026-12-09).
+/// deferred proposal (as WebAssembly 3.0 held garbage collection until P20b compiled it) still makes a
+/// compiled engine, whose identity names its compiled part alone (compiledPartOf()). An Intermediate or
+/// Staged row's feature is not admitted: the compiler translates or compiles some of its code (P5b ruling
+/// 2026-12-09).
 /// @param rows The rows of a feature table.
 /// @return The set.
 [[nodiscard]] constexpr FeatureSet admittedFeaturesOf(std::span<CompilerFeatureRow const> rows) noexcept
@@ -263,6 +264,19 @@ static_assert(std::ranges::all_of(CompilerFeatureTable, lowersAsSupported),
 [[nodiscard]] constexpr FeatureSet translatedFeatures() noexcept
 {
     return translatedFeaturesOf(CompilerFeatureTable);
+}
+
+/// translatedFeatures() and @p compiled: what a compile translates, the features its target lowers ahead of
+/// CompilerFeatureTable among them (compiledFeaturesFor(), a test's target).
+/// @param compiled The features the compile compiles code for.
+/// @return The set.
+[[nodiscard]] constexpr FeatureSet translatedFeaturesWith(FeatureSet compiled) noexcept
+{
+    auto translated = translatedFeatures();
+    for (auto const& row: CompilerFeatureTable)
+        if (compiled.has(row.feature))
+            translated = translated.with(row.feature);
+    return translated;
 }
 
 /// The features whose modules @p rows compile for @p target: the rows whose lowered column names it.

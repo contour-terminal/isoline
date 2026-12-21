@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -35,7 +36,10 @@
 #include <isoline/compiler/translation/NumericRules.hpp>
 #include <isoline/compiler/translation/TailCalls.hpp>
 #include <isoline/compiler/translation/VectorTranslation.hpp>
+#include <isoline/garbagecollection/ObjectLayout.hpp>
+#include <isoline/garbagecollection/StorageTypes.hpp>
 #include <isoline/meta/Check.hpp>
+#include <isoline/runtime/GcHeapView.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/RefSlot.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -47,11 +51,6 @@ namespace isoline::compiler::translation
 
 namespace
 {
-    /// The composite kind of every concrete type the compiler meets: a function type's, as checkModule()
-    /// refuses a module declaring a struct or an array type until P20b compiles garbage collection.
-    constexpr auto FunctionTypesOnly = [](uint32_t) noexcept {
-        return binary::CompositeKind::Func;
-    };
 } // namespace
 
 ModuleIndex::ModuleIndex(binary::Module const& module, std::pmr::memory_resource& memory):
@@ -171,6 +170,73 @@ namespace
         });
     }
 
+    /// Whether a struct field or an array element holds a reference: a write barrier stands before its store
+    /// (D4).
+    enum class FieldReference : uint8_t
+    {
+        No,  ///< A number, a vector or a packed integer.
+        Yes, ///< A reference, a RefWord.
+    };
+
+    /// Where a struct field or an array element lies in its object, and what it holds (D3).
+    struct FieldAccess
+    {
+        uint64_t offset = 0;                           ///< From the object's start, or an element's address.
+        uint8_t size = 0;                              ///< Its storage kind's bytes.
+        intermediate::Type type {};                    ///< The IR type it is read and written as.
+        binary::ValueType value {};                    ///< The value type it is read as, a packed one's I32.
+        FieldReference reference = FieldReference::No; ///< Whether it holds a reference.
+    };
+
+    /// Whether @p opcode is garbage collection's (Opcodes.def's GarbageCollection rows).
+    [[nodiscard]] bool isGarbageCollectionInstruction(binary::Opcode opcode) noexcept
+    {
+        return binary::opcodeInfo(opcode).proposal == Feature::GarbageCollection;
+    }
+
+    /// Whether a function's code reaches the GC heap.
+    enum class HeapUse : uint8_t
+    {
+        None,    ///< No garbage-collection instruction.
+        Reaches, ///< Some garbage-collection instruction.
+    };
+
+    /// Whether @p body holds a garbage-collection instruction.
+    [[nodiscard]] HeapUse heapUseOf(std::span<binary::Instruction const> body) noexcept
+    {
+        return std::ranges::any_of(body,
+                                   [](binary::Instruction const& instruction) {
+                                       return isGarbageCollectionInstruction(instruction.opcode);
+                                   })
+                   ? HeapUse::Reaches
+                   : HeapUse::None;
+    }
+
+    /// The access of a field or element stored as @p storage at @p offset.
+    [[nodiscard]] FieldAccess fieldAccessOf(binary::StorageType const& storage, uint64_t offset) noexcept
+    {
+        auto const kind = garbagecollection::storageKindOf(storage);
+        auto const value = binary::unpackedType(storage);
+        auto const type = [&] {
+            switch (value.kind)
+            {
+                case binary::ValueKind::I32: return intermediate::Type::I32;
+                case binary::ValueKind::I64: return intermediate::Type::I64;
+                case binary::ValueKind::F32: return intermediate::Type::F32;
+                case binary::ValueKind::F64: return intermediate::Type::F64;
+                case binary::ValueKind::Ref: return intermediate::Type::Ref;
+                case binary::ValueKind::V128: break;
+            }
+            return intermediate::Type::V128;
+        }();
+        return FieldAccess { .offset = offset,
+                             .size = static_cast<uint8_t>(garbagecollection::storageRowOf(kind).bytes),
+                             .type = type,
+                             .value = value,
+                             .reference = kind == garbagecollection::StorageKind::Ref ? FieldReference::Yes
+                                                                                      : FieldReference::No };
+    }
+
     using intermediate::BlockId;
     using intermediate::BranchTo;
     using intermediate::Builder;
@@ -195,6 +261,26 @@ namespace
     /// The pool entries one WebAssembly instruction may append beyond the demand it reserves: its fixed
     /// part, of which the longest (a trapping truncation's checks) takes some 40.
     constexpr auto FixedEmission = uint64_t { 1'024 };
+
+    /// The largest object an allocation's inline fast path takes (Translation::inlineBytesOf()): a larger one
+    /// takes the runtime alone, so that no fast path stores more than a few dozen fields twice over.
+    constexpr auto InlineObjectBytes = uint64_t { 512 };
+
+    /// The pool entries an allocation's inline fast path takes beyond a store of each operand: reserveObject
+    /// and its test, the branch around it, the heap's base, the header's stores, and both jumps to the join.
+    constexpr auto InlineAllocationValues = uint64_t { 32 };
+
+    /// The pool entries the inline fast path of array.new or array.new_default takes beyond
+    /// InlineAllocationValues: its bytes worked out from the length, and the loop that fills its elements.
+    constexpr auto InlineFillValues = uint64_t { 32 };
+
+    // An array whose reference allocation polls at PollSite::BulkGranule, of a length past one granule
+    // (BulkPollBytes / its element's bytes, D5), takes at least BulkPollBytes plus an element plus its
+    // header: more than the window the heap's view ever leaves past its bump pointer, so reserveArray never
+    // takes one.
+    static_assert(runtime::InlineAllocationWindowBytes
+                      <= runtime::BulkPollBytes + garbagecollection::ArrayHeaderBytes,
+                  "an array that fits the inline window is one granule's at most");
 
     /// The operand pool entries a loop's edge block emits before its jump: the interrupt flag's address, its
     /// poll's two operands (the countdown and that address) and the countdown it returns (emitPoll()).
@@ -474,12 +560,18 @@ namespace
         /// Fills the landing pads prepareLandings() made, then leaves the state as the safepoint found it.
         [[nodiscard]] Outcome fillLandings();
         [[nodiscard]] Outcome fillLanding(Landing const& landing);
-        void markException(ValueId value, ExceptionReference reference);
-        void markException(ValueId value, binary::ValueType const& type)
+        /// Records whether @p value is a root of the safepoints it is live in the abstract stack at.
+        void markRoot(ValueId value, RootReference reference);
+        /// Records whether @p value, of @p type, is a root (rootTypeOf()).
+        void markRoot(ValueId value, binary::ValueType const& type) { markRoot(value, rootTypeOf(type)); }
+        /// Whether @p value is a root, as markRoot() recorded it; No for one never recorded.
+        [[nodiscard]] RootReference rootOf(ValueId value) const noexcept;
+        /// Whether a value of @p type is a root under the compile's traced references (rootReferenceOf()): an
+        /// exnref always, an object or an externref where the compile has garbage collection (P20 D2, D6).
+        [[nodiscard]] RootReference rootTypeOf(binary::ValueType const& type) const noexcept
         {
-            markException(value, exceptionReferenceOf(type));
+            return rootReferenceOf(type, _input.tracedReferences, _module);
         }
-        [[nodiscard]] ExceptionReference exceptionOf(ValueId value) const noexcept;
         [[nodiscard]] bool isSafepointing() const noexcept { return _sites == ExceptionSites::AtEveryCall; }
         /// call_ref and return_call_ref: checkFunctionReference, then the call through its dispatch row.
         [[nodiscard]] Outcome callReference(binary::Instruction const& instruction, CallFormRow const& form);
@@ -508,6 +600,68 @@ namespace
         /// A scope not given out before (Frame::scope).
         [[nodiscard]] uint32_t nextScope() noexcept { return ++_lastScope; }
         void select(binary::Instruction const& instruction);
+
+        // --- garbage collection (P20b Task 21; GarbageCollection.hpp)
+        /// A GC instruction: its checks, then its operation (Operations.def's garbage collection rows).
+        [[nodiscard]] Outcome garbageCollection(uint32_t index);
+        /// The GC heap's base in this block since the last safepoint, loaded where there is none.
+        [[nodiscard]] ValueId heapBase();
+        /// Traps with @p code where @p reference is null, unless translation proved it is not; it is not
+        /// after.
+        void checkNotNull(ValueId reference, runtime::TrapCode code);
+        /// An allocation of @p operation whose operands are the top @p operands of the stack, with
+        /// @p immediates: the countdown stored, a safepoint with the root set below them, no handler and no
+        /// exception edges (an allocation unwinds nothing), its Ref replacing them, the context reloaded.
+        [[nodiscard]] Outcome allocate(Operation operation,
+                                       uint32_t operands,
+                                       std::span<uint64_t const> immediates);
+        /// The bytes the object of allocation @p operation of @p immediates takes, @p operands its values,
+        /// where its inline fast path may take it (reserveObject): a struct.new, struct.new_default or
+        /// array.new_fixed of at most InlineObjectBytes; none for any other.
+        [[nodiscard]] std::optional<uint64_t> inlineBytesOf(Operation operation,
+                                                            uint32_t operands,
+                                                            std::span<uint64_t const> immediates) const;
+        /// The inline fast path of allocation @p operation of @p immediates, @p operands its values, where it
+        /// has one: reserveObject of the bytes inlineBytesOf() gives, or reserveArray of an array.new's or
+        /// array.new_default's bytes, worked out from its length; none for any other allocation.
+        [[nodiscard]] std::optional<ValueId> reserveInline(Operation operation,
+                                                           uint32_t operands,
+                                                           std::span<uint64_t const> immediates);
+        /// The header and the fields of the object @p reserved, which reserveObject or reserveArray placed in
+        /// a window of zeroes: its TypeId, an array's length, and every field or element the operands give or
+        /// whose default is no zero (a null's word).
+        void initializeInline(ValueId reserved,
+                              Operation operation,
+                              uint32_t operands,
+                              std::span<uint64_t const> immediates);
+        /// initializeInline() of a struct of the type @p type, @p values its fields' (none for
+        /// struct.new_default): its fields from the last down, then its TypeId.
+        void initializeStructInline(ValueId reserved, uint32_t type, std::span<ValueId const> values);
+        /// Stores @p value into each of the @p length elements of the array @p reserved (@p element their
+        /// access), which reserveArray placed and whose header is written: a loop without a poll, as the
+        /// reference interpreter polls no granule within one (D5).
+        void fillInline(ValueId reserved, ValueId length, ValueId value, FieldAccess const& element);
+        /// struct.get (_s, _u) and array.get (_s, _u) of @p field through @p address, @p extension for a
+        /// packed one.
+        void loadField(ValueId address,
+                       ValueId object,
+                       FieldAccess const& field,
+                       intermediate::Extension extension);
+        /// struct.set and array.set: the write barrier first where @p field holds a reference.
+        void storeField(ValueId address, ValueId object, ValueId value, FieldAccess const& field);
+        /// An array element's address: the array checked not null, then its index against its length.
+        [[nodiscard]] ValueId elementAddress(ValueId array, ValueId index, FieldAccess const& element);
+        /// testCast of @p reference against @p target, a reference type.
+        [[nodiscard]] ValueId testCast(ValueId reference, binary::ValueType const& target);
+        /// call_indirect's type check of a callee whose TypeId @p actual is not the expected type's @p
+        /// expected
+        /// (@p mismatch), where that type is not final (P20b): a cold block asks the CastSlow stub whether
+        /// the callee's type is declared below it (D11), and traps IndirectCallTypeMismatch where not. A
+        /// final type has no subtype, so an unequal TypeId traps at once, as before garbage collection.
+        void checkCalleeSubtype(ValueId mismatch, ValueId actual, ValueId expected);
+
+        /// A bulk array instruction of @p kind on the top of the stack (BulkArrayTable).
+        void bulkArray(binary::Instruction const& instruction, intermediate::BulkArrayKind kind);
 
         // --- memories, tables, indirect calls
         [[nodiscard]] Outcome memoryInstruction(binary::Instruction const& instruction);
@@ -580,7 +734,7 @@ namespace
         void addMergeParameters(Frame const& frame,
                                 BlockId label,
                                 std::span<Type const> resultTypes,
-                                std::span<ExceptionReference const> resultExceptions);
+                                std::span<RootReference const> resultRoots);
         void settleEdges(Frame const& frame, uint64_t parameters);
         void noteModification(uint32_t local, ValueId entry);
         void dropModifications(uint32_t begin);
@@ -627,6 +781,7 @@ namespace
         {
             _builder.switchTo(block);
             _memoryValues.clear(); // reused within a block only
+            _heapBase.reset();
         }
         [[nodiscard]] BlockId createBlock(Hotness hotness = Hotness::Normal);
         /// Ends the current block with a jump to a new block, which it returns.
@@ -651,15 +806,16 @@ namespace
         std::pmr::vector<Type> _localTypes;
         std::pmr::vector<Frame> _frames;
         std::pmr::vector<Type> _frameTypes;
-        std::pmr::vector<ExceptionReference> _frameExceptions; ///< Per _frameTypes entry, whether an exnref.
-        std::pmr::vector<ExceptionReference> _localExceptions; ///< Per local, whether its type is an exnref.
-        std::pmr::vector<ExceptionReference> _valueExceptions; ///< Per value, whether it holds an exnref.
-        std::pmr::vector<ValueId> _roots;                      ///< The current safepoint's roots.
-        std::pmr::vector<Landing> _landings;                   ///< The current safepoint's exception edges.
-        std::pmr::vector<BranchTo> _landingTargets;            ///< Their targets, passing the locals.
-        std::pmr::vector<ValueId> _savedLocals;                ///< The locals at the safepoint.
-        std::pmr::vector<ValueId> _savedStack;                 ///< The operand stack at the safepoint.
-        std::pmr::vector<ValueId> _callResults;                ///< A safepoint call's results.
+        std::pmr::vector<RootReference>
+            _frameRoots; ///< Per _frameTypes entry, whether a root (rootTypeOf()).
+        std::pmr::vector<RootReference> _localRoots; ///< Per local, whether its type is a root's.
+        std::pmr::vector<RootReference> _valueRoots; ///< Per value, whether it is a root.
+        std::pmr::vector<ValueId> _roots;            ///< The current safepoint's roots.
+        std::pmr::vector<Landing> _landings;         ///< The current safepoint's exception edges.
+        std::pmr::vector<BranchTo> _landingTargets;  ///< Their targets, passing the locals.
+        std::pmr::vector<ValueId> _savedLocals;      ///< The locals at the safepoint.
+        std::pmr::vector<ValueId> _savedStack;       ///< The operand stack at the safepoint.
+        std::pmr::vector<ValueId> _callResults;      ///< A safepoint call's results.
         std::pmr::vector<ValueId> _snapshots;
         std::pmr::vector<Edge> _edges;
         std::pmr::vector<ValueId> _arguments;
@@ -686,7 +842,14 @@ namespace
         uint32_t _contextCount;
         std::optional<ValueId> _storedCountdown; ///< The countdown the execution state holds, if known.
         std::array<std::optional<ValueId>, intermediate::TypeTable.size()> _zeros {};
-        std::array<std::optional<ValueId>, std::to_underlying(binary::AbstractHeapType::NoExn) + 1> _nulls {};
+        std::array<std::optional<ValueId>, std::to_underlying(binary::AbstractHeapType::None) + 1> _nulls {};
+        /// The GC heap's base in the current block, since its last safepoint (heapBase()).
+        std::optional<ValueId> _heapBase;
+        /// Whether the function reaches the GC heap: then every loop has the heap's base loaded ahead of it
+        /// (openLoop()).
+        HeapUse _heapUse = heapUseOf(_body);
+        /// Per struct type index, its fields' offsets, worked out once (fieldOf()).
+        std::pmr::map<uint32_t, std::pmr::vector<uint32_t>> _fieldOffsets;
         std::span<binary::BranchHint const> _hints;
         std::size_t _hintCursor = 0;
         ExceptionSites _sites;                     ///< Whether the calls are safepoints.
@@ -729,9 +892,9 @@ namespace
         _localTypes(&memory),
         _frames(&memory),
         _frameTypes(&memory),
-        _frameExceptions(&memory),
-        _localExceptions(&memory),
-        _valueExceptions(&memory),
+        _frameRoots(&memory),
+        _localRoots(&memory),
+        _valueRoots(&memory),
         _roots(&memory),
         _landings(&memory),
         _landingTargets(&memory),
@@ -759,8 +922,14 @@ namespace
         _memoryValues(&memory),
         _contextCount { input.index.memoryCount() > 0 ? static_cast<uint32_t>(MemoryContextValues) : 1U },
         _storedCountdown {},
-        _sites { input.exceptionSites == ExceptionSites::AtEveryCall ? ExceptionSites::AtEveryCall
-                                                                     : input.index.exceptionSites() },
+        _fieldOffsets(&memory),
+        // Every call is a safepoint where the compile says so, where the module uses exception handling, and
+        // where objects are traced (P20 Decision D5: any callee may collect), as exceptionSitesFor() decides
+        // it from the same features for a compile.
+        _sites { input.exceptionSites == ExceptionSites::AtEveryCall
+                         || input.tracedReferences == TracedReferences::ExceptionsAndObjects
+                     ? ExceptionSites::AtEveryCall
+                     : input.index.exceptionSites() },
         _nonNull(&memory)
     {
         // The hints of this function: a run of the module's, which are ordered by function.
@@ -850,8 +1019,8 @@ namespace
                 return std::unexpected { type.error() };
             _locals.push_back(_builder.addParameter(entry, *type));
             _localTypes.push_back(*type);
-            _localExceptions.push_back(exceptionReferenceOf(parameter));
-            markException(_locals.back(), parameter);
+            _localRoots.push_back(rootTypeOf(parameter));
+            markRoot(_locals.back(), parameter);
         }
 
         // The callee's entry, in the reference's order: the poll, then the frame (depth, stack, native).
@@ -866,7 +1035,7 @@ namespace
             auto const zero = zeroOf(*type, run.type.heap);
             _locals.insert(_locals.end(), run.count, zero);
             _localTypes.insert(_localTypes.end(), run.count, *type);
-            _localExceptions.insert(_localExceptions.end(), run.count, exceptionReferenceOf(run.type));
+            _localRoots.insert(_localRoots.end(), run.count, rootTypeOf(run.type));
         }
 
         _modifiedAt.assign(_locals.size(), Unnumbered);
@@ -944,7 +1113,7 @@ namespace
                                            *type,
                                            {},
                                            std::array { uint64_t { instruction.a }, immediateOf(*type) }));
-                markException(_stack.back(), _input.index.globalType(instruction.a).type);
+                markRoot(_stack.back(), _input.index.globalType(instruction.a).type);
                 return {};
             }
             case Opcode::GlobalSet: {
@@ -968,7 +1137,9 @@ namespace
                               Type::Ref,
                               {},
                               std::array { immediateOf(
-                                  runtime::bottomOf(instruction.type.heap, FunctionTypesOnly).kind) }));
+                                  runtime::bottomOf(instruction.type.heap,
+                                                    runtime::SectionKinds { .types = _module.types })
+                                      .kind) }));
                 return {};
             }
             case Opcode::RefIsNull: {
@@ -991,6 +1162,8 @@ namespace
             case Opcode::AtomicFence: atomicFence(); return {};
             default: break;
         }
+        if (isGarbageCollectionInstruction(instruction.opcode))
+            return garbageCollection(index);
         if (auto const* stub = atomicStubOf(instruction.opcode))
         {
             if (stub->poll == StubPoll::Inline)
@@ -1291,6 +1464,7 @@ namespace
 
     void Translation::afterCall(CalleeCharge charge)
     {
+        _heapBase.reset(); // the callee may have collected (D5)
         if (charge == CalleeCharge::Unknown)
         {
             loadContext();
@@ -1332,7 +1506,7 @@ namespace
         Require(_callee != nullptr);
         for (auto const [position, result]: core::views::enumerate(_callResults))
         {
-            markException(result, _callee->results[static_cast<std::size_t>(position)]);
+            markRoot(result, _callee->results[static_cast<std::size_t>(position)]);
             _stack.push_back(result);
         }
         afterCall(charge);
@@ -1387,17 +1561,19 @@ namespace
 
     std::expected<SafepointSite, CompileError> Translation::collectRoots(uint32_t above)
     {
-        // The reference's root set at the site (P3's exception-roots contract): every local, then every
-        // operand below the safepoint's own, each visited; those holding an exnref are read, dead ones
-        // included, the rest only counted.
+        // The reference's root set at the site (P3's exception-roots contract, P20 Decision D6's abstract
+        // stack): every local, then every operand below the safepoint's own, each visited; the traced
+        // references among them (rootTypeOf(): exnrefs, and objects and externrefs under garbage collection)
+        // are read, dead ones included, the rest only counted. The allocator narrows them to the live ones
+        // under RootPolicy::Live (SafepointRoots::MovingLive).
         Require(above <= _stack.size());
         _roots.clear();
         auto const below = std::span { _stack }.first(_stack.size() - above);
         for (auto const value: _locals)
-            if (exceptionOf(value) == ExceptionReference::Yes)
+            if (rootOf(value) == RootReference::Yes)
                 _roots.push_back(value);
         for (auto const value: below)
-            if (exceptionOf(value) == ExceptionReference::Yes)
+            if (rootOf(value) == RootReference::Yes)
                 _roots.push_back(value);
         // Each root is one slot of the safepoint's stack map (P5b Decision D16): the cap holds here, as the
         // roots are listed, rather than once every safepoint's slots are placed after code generation.
@@ -1479,8 +1655,7 @@ namespace
             landing.pad = createBlock(Hotness::Cold);
             _builder.reserveParameters(landing.pad, locals);
             for (auto const local: std::views::iota(std::size_t { 0 }, _locals.size()))
-                markException(_builder.addParameter(landing.pad, _localTypes[local]),
-                              _localExceptions[local]);
+                markRoot(_builder.addParameter(landing.pad, _localTypes[local]), _localRoots[local]);
             _landingTargets.push_back(BranchTo { .block = landing.pad, .arguments = _locals });
         }
         return {};
@@ -1527,7 +1702,7 @@ namespace
             Require(irType.has_value()); // the tag's type was checked where the tag is
             _stack.push_back(emitValue(
                 Operation::CaughtValue, *irType, {}, std::array { uint64_t { cell }, immediateOf(*irType) }));
-            markException(_stack.back(), type);
+            markRoot(_stack.back(), type);
         };
         for (auto const [cell, type]: core::views::enumerate(payload))
             caught(static_cast<uint32_t>(cell), type);
@@ -1540,21 +1715,22 @@ namespace
         return fillEdgeBlock(landing.pad, depth);
     }
 
-    void Translation::markException(ValueId value, ExceptionReference reference)
+    void Translation::markRoot(ValueId value, RootReference reference)
     {
-        if (reference == ExceptionReference::No)
+        if (reference == RootReference::No)
             return;
         auto const index = std::size_t { std::to_underlying(value) };
-        if (_valueExceptions.size() <= index)
-            _valueExceptions.resize(std::max<std::size_t>(index + 1, _function.valueCount()),
-                                    ExceptionReference::No);
-        _valueExceptions[index] = reference;
+        if (_valueRoots.size() <= index)
+            _valueRoots.resize(std::max<std::size_t>(index + 1, _function.valueCount()), RootReference::No);
+        // The function keeps the record for the verifier (ReferenceNotRooted), once per value.
+        if (std::exchange(_valueRoots[index], reference) == RootReference::No)
+            _function.markTraced(value);
     }
 
-    ExceptionReference Translation::exceptionOf(ValueId value) const noexcept
+    RootReference Translation::rootOf(ValueId value) const noexcept
     {
         auto const index = std::size_t { std::to_underlying(value) };
-        return index < _valueExceptions.size() ? _valueExceptions[index] : ExceptionReference::No;
+        return index < _valueRoots.size() ? _valueRoots[index] : RootReference::No;
     }
 
     Translation::Outcome Translation::calleeTypes(binary::FuncType const& type)
@@ -1586,7 +1762,7 @@ namespace
         // only), never one operand's: either may be a constant null that no root reads.
         if (instruction.opcode == binary::Opcode::SelectTyped)
             for (auto const& type: binary::selectTypesOf(_code, instruction))
-                markException(_stack.back(), type);
+                markRoot(_stack.back(), type);
     }
 
     Translation::Outcome Translation::memoryInstruction(binary::Instruction const& instruction)
@@ -1708,7 +1884,7 @@ namespace
         auto const element = checkTable(table, index, runtime::TrapCode::OutOfBoundsTableAccess);
         _stack.push_back(emitValue(
             Operation::LoadTableElement, Type::Ref, std::array { element }, tableElementImmediates(table)));
-        markException(_stack.back(), _input.index.tableType(table).element);
+        markRoot(_stack.back(), _input.index.tableType(table).element);
     }
 
     void Translation::tableSet(uint32_t table)
@@ -1786,7 +1962,7 @@ namespace
                 break;
             case StubResult::Reference:
                 _stack.push_back(value);
-                markException(value, _input.index.tableType(instruction.a).element);
+                markRoot(value, _input.index.tableType(instruction.a).element);
                 break;
         }
     }
@@ -1811,18 +1987,29 @@ namespace
         // Stored once for the call, before its trap sites, which then store nothing.
         if (_storedCountdown != _context[0])
             storeCountdown();
-        auto const slot = checkTable(table, index, runtime::TrapCode::UndefinedElement);
-        auto const row = emitValue(Operation::LoadTableRow,
-                                   Type::Pointer,
-                                   std::array { slot, index },
-                                   std::array { uint64_t { table },
-                                                uint64_t { runtime::RefSlot::layout().rowOffset },
-                                                immediateOf(runtime::TrapCode::UninitializedElement) });
+        auto const rowOf = [&] {
+            auto const slot = checkTable(table, index, runtime::TrapCode::UndefinedElement);
+            return emitValue(Operation::LoadTableRow,
+                             Type::Pointer,
+                             std::array { slot, index },
+                             std::array { uint64_t { table },
+                                          uint64_t { runtime::RefSlot::layout().rowOffset },
+                                          immediateOf(runtime::TrapCode::UninitializedElement) });
+        };
+        auto row = rowOf();
         auto const actual = emitValue(Operation::LoadDispatchType, Type::I32, std::array { row });
         auto const expected =
             emitValue(Operation::TypeId, Type::I32, {}, std::array { uint64_t { typeIndex } });
-        trapIf(emitValue(Operation::I32Ne, Type::I32, std::array { actual, expected }),
-               runtime::TrapCode::IndirectCallTypeMismatch);
+        auto const mismatch = emitValue(Operation::I32Ne, Type::I32, std::array { actual, expected });
+        if (_module.types[typeIndex].finality == binary::Finality::Final)
+            trapIf(mismatch, runtime::TrapCode::IndirectCallTypeMismatch);
+        else
+        {
+            // The slow path's stub ends the row's guarded stretch (MemoryMotionTable): the call takes the row
+            // checked anew, which no trap of it can fail now.
+            checkCalleeSubtype(mismatch, actual, expected);
+            row = rowOf();
+        }
         auto const arguments = static_cast<uint32_t>(type.params.size());
         _arguments.clear();
         _arguments.push_back(row);
@@ -2308,6 +2495,11 @@ namespace
         // The jump's arguments, then the header's parameters in a run sized once to hold exactly them.
         if (auto reserved = reserve(2 * width, 2); !reserved)
             return reserved;
+        // The heap's base ahead of the loop, where the function reaches the heap: where no collection site
+        // lies in the loop, the loop's own heapBases become this one (ShareHeapBases), and with it the
+        // selector's checks of the arrays it reads; elsewhere dead code removes it.
+        if (_heapUse == HeapUse::Reaches)
+            std::ignore = heapBase();
         auto const header = createBlock();
         _builder.reserveParameters(header, width);
         _builder.jump(header, loopArguments(frame));
@@ -2318,13 +2510,13 @@ namespace
         for (auto const [position, type]: core::views::enumerate(params))
         {
             _stack[frame.height + position] = _builder.addParameter(header, type);
-            markException(_stack[frame.height + position], _frameExceptions[frame.typesBegin + position]);
+            markRoot(_stack[frame.height + position], _frameRoots[frame.typesBegin + position]);
         }
         for (auto const local: setOf(frame))
         {
             noteModification(local, _locals[local]);
             _locals[local] = _builder.addParameter(header, _localTypes[local]);
-            markException(_locals[local], _localExceptions[local]);
+            markRoot(_locals[local], _localRoots[local]);
         }
         for (auto const position: std::views::iota(uint32_t { 0 }, _contextCount))
             _context[position] =
@@ -2422,7 +2614,7 @@ namespace
                 }
                 _frames.pop_back();
                 _frameTypes.resize(done.typesBegin);
-                _frameExceptions.resize(done.typesBegin);
+                _frameRoots.resize(done.typesBegin);
                 return {};
             }
             case ConstructKind::If:
@@ -2525,7 +2717,7 @@ namespace
     void Translation::addMergeParameters(Frame const& frame,
                                          BlockId label,
                                          std::span<Type const> resultTypes,
-                                         std::span<ExceptionReference const> resultExceptions)
+                                         std::span<RootReference const> resultRoots)
     {
         // In merge order: the results, the union's locals, the context values.
         auto const ends = std::size_t { frame.resultCount } + _contextCount;
@@ -2533,13 +2725,13 @@ namespace
             if (_merges[position] == Merge::Differs)
             {
                 _merged[position] = _builder.addParameter(label, resultTypes[position]);
-                markException(_merged[position], resultExceptions[position]);
+                markRoot(_merged[position], resultRoots[position]);
             }
         for (auto& member: _union)
             if (member.merge == Merge::Differs)
             {
                 member.merged = _builder.addParameter(label, _localTypes[member.local]);
-                markException(member.merged, _localExceptions[member.local]);
+                markRoot(member.merged, _localRoots[member.local]);
             }
         for (auto const position: std::views::iota(std::size_t { frame.resultCount }, ends))
             if (_merges[position] == Merge::Differs)
@@ -2596,12 +2788,12 @@ namespace
             _frameTypes.begin() + frame.typesBegin + frame.paramCount,
             _frameTypes.begin() + frame.typesBegin + frame.paramCount + frame.resultCount,
             &_memory);
-        auto const resultExceptions = std::pmr::vector<ExceptionReference>(
-            _frameExceptions.begin() + frame.typesBegin + frame.paramCount,
-            _frameExceptions.begin() + frame.typesBegin + frame.paramCount + frame.resultCount,
+        auto const resultRoots = std::pmr::vector<RootReference>(
+            _frameRoots.begin() + frame.typesBegin + frame.paramCount,
+            _frameRoots.begin() + frame.typesBegin + frame.paramCount + frame.resultCount,
             &_memory);
         _frameTypes.resize(frame.typesBegin);
-        _frameExceptions.resize(frame.typesBegin);
+        _frameRoots.resize(frame.typesBegin);
         _snapshots.resize(frame.kind == ConstructKind::If ? frame.snapshotBegin : _snapshots.size());
         _stack.resize(frame.height);
         if (frame.edges == Unnumbered)
@@ -2631,7 +2823,7 @@ namespace
             return reserved;
         auto const label = BlockId { frame.label };
         _builder.reserveParameters(label, parameters);
-        addMergeParameters(frame, label, resultTypes, resultExceptions);
+        addMergeParameters(frame, label, resultTypes, resultRoots);
         settleEdges(frame, parameters);
 
         // The path after the end. A single edge that is the fallthrough leaves the path as it was: its
@@ -2845,12 +3037,12 @@ namespace
         for (auto const [position, type]: core::views::enumerate(paramTypes(frame)))
         {
             _stack.push_back(_builder.addParameter(block, type));
-            markException(_stack.back(), _frameExceptions[frame.typesBegin + position]);
+            markRoot(_stack.back(), _frameRoots[frame.typesBegin + position]);
         }
         for (auto const local: setOf(frame))
         {
             _locals[local] = _builder.addParameter(block, _localTypes[local]);
-            markException(_locals[local], _localExceptions[local]);
+            markRoot(_locals[local], _localRoots[local]);
         }
         for (auto const position: std::views::iota(uint32_t { 0 }, _contextCount))
             _context[position] = _builder.addParameter(block, intermediate::ContextValueTable[position].type);
@@ -3058,7 +3250,7 @@ namespace
             if (!irType)
                 return std::unexpected { irType.error() };
             _frameTypes.push_back(*irType);
-            _frameExceptions.push_back(exceptionReferenceOf(type));
+            _frameRoots.push_back(rootTypeOf(type));
         }
         return {};
     }
@@ -3107,7 +3299,8 @@ namespace
         if (type == Type::Ref)
         {
             // A null as every engine holds it: its hierarchy's bottom (runtime::nullReference()).
-            auto const bottom = runtime::bottomOf(heap, FunctionTypesOnly).kind;
+            auto const bottom =
+                runtime::bottomOf(heap, runtime::SectionKinds { .types = _module.types }).kind;
             auto& null = _nulls[std::to_underlying(bottom)];
             if (!null)
                 null = emitValue(Operation::RefNull, Type::Ref, {}, std::array { immediateOf(bottom) });
@@ -3124,6 +3317,7 @@ namespace
     void Translation::loadContext()
     {
         _memoryValues.clear(); // a call or stub may have grown any memory
+        _heapBase.reset();     // and a call or allocation may have collected (D5)
         for (auto const position: std::views::iota(uint32_t { 0 }, _contextCount))
         {
             auto const& row = intermediate::ContextValueTable[position];
@@ -3137,6 +3331,7 @@ namespace
 
     void Translation::loadCountdown()
     {
+        _heapBase.reset(); // a stub may have suspended the fiber while another collected
         auto const& row = intermediate::ContextValueTable[std::to_underlying(ContextValue::StepCountdown)];
         _context[0] = emitValue(Operation::LoadContext,
                                 row.type,
@@ -3195,6 +3390,566 @@ namespace
         _function.block(block).hotness = hotness;
         return block;
     }
+
+    ValueId Translation::heapBase()
+    {
+        // Loaded again after every safepoint: a collection may flip the semispaces or move the heap (D4).
+        if (!_heapBase)
+            _heapBase = emitValue(Operation::HeapBase, Type::Pointer, {});
+        return *_heapBase;
+    }
+
+    void Translation::checkNotNull(ValueId reference, runtime::TrapCode code)
+    {
+        if (nullnessOf(reference) == intermediate::Nullness::NonNull)
+            return;
+        trapIf(emitValue(Operation::RefIsNull, Type::I32, std::array { reference }), code);
+        proveNonNull(reference);
+    }
+
+    std::optional<uint64_t> Translation::inlineBytesOf(Operation operation,
+                                                       uint32_t operands,
+                                                       std::span<uint64_t const> immediates) const
+    {
+        auto const& composite = _module.types[immediates[0]].composite;
+        auto bytes = uint64_t { 0 };
+        if (operation == Operation::AllocateStruct)
+            bytes = garbagecollection::layoutOf(composite).fixedBytes;
+        else if (immediates[1] == immediateOf(intermediate::ArraySource::Fixed))
+            bytes = garbagecollection::arrayBytes(garbagecollection::layoutOf(composite), operands);
+        else
+            return std::nullopt; // an array of a length the guest computes, or of a segment's
+        if (bytes > InlineObjectBytes)
+            return std::nullopt;
+        return bytes;
+    }
+
+    std::optional<ValueId> Translation::reserveInline(Operation operation,
+                                                      uint32_t operands,
+                                                      std::span<uint64_t const> immediates)
+    {
+        if (auto const bytes = inlineBytesOf(operation, operands, immediates))
+            return emitValue(Operation::ReserveObject, Type::Ref, {}, std::array { immediates[0], *bytes });
+        if (operation != Operation::AllocateArray
+            || (immediates[1] != immediateOf(intermediate::ArraySource::Fill)
+                && immediates[1] != immediateOf(intermediate::ArraySource::Default)))
+            return std::nullopt;
+        // align8(header + length * element bytes) (arrayBytes()), in an i64 that a u32 length cannot wrap.
+        auto const layout = garbagecollection::layoutOf(_module.types[immediates[0]].composite);
+        Require(std::has_single_bit(layout.elementBytes));
+        auto const length = emitValue(Operation::I64ExtendI32U, Type::I64, top(operands).last(1));
+        auto const elements =
+            layout.elementBytes == 1
+                ? length
+                : emitValue(
+                      Operation::I64Shl,
+                      Type::I64,
+                      std::array { length,
+                                   constant(Type::I64,
+                                            static_cast<uint64_t>(std::countr_zero(layout.elementBytes))) });
+        constexpr auto Alignment = uint64_t { garbagecollection::ObjectAlignment };
+        auto const isAligned = layout.fixedBytes % Alignment == 0 && layout.elementBytes % Alignment == 0;
+        auto bytes = emitValue(
+            Operation::I64Add,
+            Type::I64,
+            std::array { elements,
+                         constant(Type::I64, layout.fixedBytes + (isAligned ? 0 : Alignment - 1)) });
+        if (!isAligned)
+            bytes = emitValue(
+                Operation::I64And, Type::I64, std::array { bytes, constant(Type::I64, ~(Alignment - 1)) });
+        if (immediates[1] == immediateOf(intermediate::ArraySource::Fill))
+        {
+            // An array.new past runtime::InlineFillElements asks for more than the inline window ever holds,
+            // so that reserveArray refuses it and the runtime fills it.
+            auto const isLong =
+                emitValue(Operation::I32GtU,
+                          Type::I32,
+                          std::array { top(operands).back(),
+                                       constant(Type::I32, uint64_t { runtime::InlineFillElements }) });
+            bytes = emitValue(
+                Operation::Select,
+                Type::I64,
+                std::array {
+                    constant(Type::I64, runtime::InlineAllocationWindowBytes + Alignment), bytes, isLong });
+        }
+        return emitValue(
+            Operation::ReserveArray, Type::Ref, std::array { bytes }, std::array { immediates[0] });
+    }
+
+    void Translation::fillInline(ValueId reserved, ValueId length, ValueId value, FieldAccess const& element)
+    {
+        // for (index = 0; index < length; ++index): the index always within the length the header holds, so
+        // checkArrayIndex never traps here, and nothing in the loop is a safepoint. The body loads the heap's
+        // base itself, as every block does (switchTo()): a base is good only within its stretch, which a
+        // block's merge of edges may end (MemoryStretches).
+        auto const header = createBlock();
+        auto const body = createBlock();
+        auto const done = createBlock();
+        auto const index = _builder.addParameter(header, Type::I32);
+        _builder.jump(header, std::array { constant(Type::I32, 0) });
+        switchTo(header);
+        _builder.branch(
+            emitValue(Operation::I32LtU, Type::I32, std::array { index, length }), body, {}, done, {});
+        switchTo(body);
+        auto const address = emitValue(
+            Operation::CheckArrayIndex,
+            Type::Pointer,
+            std::array { heapBase(), reserved, index },
+            std::array { uint64_t { element.size }, immediateOf(runtime::TrapCode::ArrayOutOfBounds) });
+        storeField(address, reserved, value, element);
+        _builder.jump(header,
+                      std::array { emitValue(
+                          Operation::I32Add, Type::I32, std::array { index, constant(Type::I32, 1) }) });
+        switchTo(done);
+    }
+
+    void Translation::initializeInline(ValueId reserved,
+                                       Operation operation,
+                                       uint32_t operands,
+                                       std::span<uint64_t const> immediates)
+    {
+        auto const type = static_cast<uint32_t>(immediates[0]);
+        auto const base = heapBase();
+        auto const word = [&](uint64_t offset, ValueId value) {
+            emitEffect(Operation::StoreField,
+                       std::array { base, reserved, value },
+                       std::array { offset, uint64_t { sizeof(uint32_t) } });
+        };
+        auto const values = top(operands);
+        if (operation != Operation::AllocateArray)
+        {
+            initializeStructInline(reserved, type, values);
+            return;
+        }
+        word(garbagecollection::ObjectTypeIdOffset,
+             emitValue(Operation::TypeId, Type::I32, {}, std::array { uint64_t { type } }));
+        if (immediates[1] != immediateOf(intermediate::ArraySource::Fixed))
+        {
+            // array.new (value, length) and array.new_default (length): the window is zero, so a default
+            // element needs no store unless it is a reference, whose null is its bottom's word (D2).
+            auto const length = values.back();
+            word(garbagecollection::ArrayLengthOffset, length);
+            auto const& storage = std::get<binary::ArrayType>(_module.types[type].composite).element.storage;
+            auto const element = fieldAccessOf(storage, garbagecollection::ArrayHeaderBytes);
+            if (immediates[1] == immediateOf(intermediate::ArraySource::Fill))
+                fillInline(reserved, length, values.front(), element);
+            else if (element.reference == FieldReference::Yes)
+            {
+                auto const bottom =
+                    runtime::bottomOf(element.value.heap, runtime::SectionKinds { .types = _module.types })
+                        .kind;
+                fillInline(reserved,
+                           length,
+                           emitValue(Operation::RefNull, Type::Ref, {}, std::array { immediateOf(bottom) }),
+                           element);
+            }
+            return;
+        }
+        word(garbagecollection::ArrayLengthOffset, constant(Type::I32, operands));
+        auto const& element = std::get<binary::ArrayType>(_module.types[type].composite).element;
+        for (auto const [index, value]: core::views::enumerate(values))
+        {
+            auto const access = fieldAccessOf(
+                element.storage,
+                garbagecollection::ArrayHeaderBytes
+                    + (static_cast<uint64_t>(index)
+                       * garbagecollection::storageRowOf(garbagecollection::storageKindOf(element.storage))
+                             .bytes));
+            storeField(base, reserved, value, access);
+        }
+    }
+
+    void Translation::initializeStructInline(ValueId reserved, uint32_t type, std::span<ValueId const> values)
+    {
+        auto const base = heapBase();
+        auto const& fields = std::get<binary::StructType>(_module.types[type].composite).fields;
+        auto offsets = garbagecollection::FieldOffsets {};
+        auto accesses = std::vector<FieldAccess> {};
+        accesses.reserve(fields.size());
+        for (auto const& field: fields)
+            accesses.push_back(
+                fieldAccessOf(field.storage, offsets.next(garbagecollection::storageKindOf(field.storage))));
+        // From the last field down, and the header last: the first store's bound check reaches the object's
+        // end, so that a selector's per-object check (extendObjectReach()) adds none for the later ones.
+        for (auto const index: std::views::iota(std::size_t { 0 }, accesses.size()) | std::views::reverse)
+        {
+            auto const& access = accesses[index];
+            if (!values.empty())
+                storeField(base, reserved, values[index], access);
+            else if (access.reference == FieldReference::Yes)
+            {
+                // struct.new_default: a numeric default is the window's zero, a null its bottom's word (D2).
+                auto const bottom =
+                    runtime::bottomOf(access.value.heap, runtime::SectionKinds { .types = _module.types })
+                        .kind;
+                storeField(base,
+                           reserved,
+                           emitValue(Operation::RefNull, Type::Ref, {}, std::array { immediateOf(bottom) }),
+                           access);
+            }
+        }
+        emitEffect(
+            Operation::StoreField,
+            std::array { base,
+                         reserved,
+                         emitValue(Operation::TypeId, Type::I32, {}, std::array { uint64_t { type } }) },
+            std::array { uint64_t { garbagecollection::ObjectTypeIdOffset }, uint64_t { sizeof(uint32_t) } });
+    }
+
+    Translation::Outcome Translation::allocate(Operation operation,
+                                               uint32_t operands,
+                                               std::span<uint64_t const> immediates)
+    {
+        // The allocation polls at PollSite::Allocation, charging its steps, and may collect (D5): the
+        // countdown stored, the root set below its operands recorded, the context loaded again after.
+        if (_storedCountdown != _context[0])
+            storeCountdown();
+        auto const site = collectRoots(operands);
+        if (!site)
+            return std::unexpected { site.error() };
+        // Its operands, its result, a root each and its immediates, the site's four among them; and its
+        // inline path's: a store of each operand, its header's, and the branch around it.
+        auto const inlineValues =
+            InlineAllocationValues
+            + (operation == Operation::AllocateArray ? InlineFillValues : uint64_t { 0 });
+        if (auto reserved = reserve((2 * uint64_t { operands }) + 1 + _roots.size() + inlineValues,
+                                    immediates.size() + 4 + (2 * uint64_t { operands }) + inlineValues);
+            !reserved)
+            return reserved;
+        // The inline fast path (P20b): where the heap's view has room, reserveObject places the object and
+        // charges its steps, and its header and fields are written here; elsewhere the allocation's stub
+        // runs, the safepoint, as it would without one. Both join with the object's Ref.
+        auto join = std::optional<BlockId> {};
+        auto joined = ValueId {};
+        if (auto const inlined = reserveInline(operation, operands, immediates))
+        {
+            auto const reserved = *inlined;
+            auto const fast = createBlock();
+            auto const slow = createBlock(Hotness::Cold);
+            join = createBlock();
+            joined = _builder.addParameter(*join, Type::Ref);
+            _builder.branch(
+                emitValue(Operation::RefIsNull, Type::I32, std::array { reserved }), slow, {}, fast, {});
+            switchTo(fast);
+            initializeInline(reserved, operation, operands, immediates);
+            _builder.jump(*join, std::array { reserved });
+            switchTo(slow);
+        }
+        auto result = _builder.emitSafepoint(operation,
+                                             std::array { Type::Ref },
+                                             top(operands),
+                                             immediates,
+                                             SafepointSite { .opaqueCount = site->opaqueCount,
+                                                             .labelDepth = site->labelDepth,
+                                                             .handler = NoHandler },
+                                             _roots,
+                                             {})[0];
+        if (join)
+        {
+            _builder.jump(*join, std::array { result });
+            switchTo(*join);
+            result = joined;
+        }
+        _stack.resize(_stack.size() - operands);
+        _stack.push_back(result);
+        // The new object is a root at every later safepoint it is live past (D6): a reference to its type.
+        markRoot(result,
+                 binary::ValueType { .kind = binary::ValueKind::Ref,
+                                     .nullable = binary::Nullable::No,
+                                     .heap = { .kind = binary::AbstractHeapType::Concrete,
+                                               .typeIndex = static_cast<uint32_t>(immediates[0]) } });
+        afterCall(CalleeCharge::Unknown);
+        return {};
+    }
+
+    void Translation::loadField(ValueId address,
+                                ValueId object,
+                                FieldAccess const& field,
+                                intermediate::Extension extension)
+    {
+        auto const isPacked = field.size < intermediate::typeRow(field.type).bytes;
+        auto const value =
+            emitValue(Operation::LoadField,
+                      field.type,
+                      std::array { address, object },
+                      std::array { field.offset,
+                                   uint64_t { field.size },
+                                   immediateOf(isPacked ? extension : intermediate::Extension::Zero),
+                                   immediateOf(field.type) });
+        markRoot(value, field.value);
+        _stack.push_back(value);
+    }
+
+    void Translation::storeField(ValueId address, ValueId object, ValueId value, FieldAccess const& field)
+    {
+        if (field.reference == FieldReference::Yes)
+            emitEffect(Operation::WriteBarrier, std::array { object });
+        emitEffect(Operation::StoreField,
+                   std::array { address, object, value },
+                   std::array { field.offset, uint64_t { field.size } });
+    }
+
+    ValueId Translation::elementAddress(ValueId array, ValueId index, FieldAccess const& element)
+    {
+        checkNotNull(array, runtime::TrapCode::NullArrayReference);
+        auto const base = heapBase();
+        storeCountdownForTrap(); // a trap site
+        return emitValue(
+            Operation::CheckArrayIndex,
+            Type::Pointer,
+            std::array { base, array, index },
+            std::array { uint64_t { element.size }, immediateOf(runtime::TrapCode::ArrayOutOfBounds) });
+    }
+
+    ValueId Translation::testCast(ValueId reference, binary::ValueType const& target)
+    {
+        // A cast never rewrites the reference (D2): it tests its kind, its view and, for a concrete target,
+        // its header's TypeId by the supertype display (D11).
+        auto const isConcrete = target.heap.kind == binary::AbstractHeapType::Concrete;
+        return emitValue(Operation::TestCast,
+                         Type::I32,
+                         std::array { heapBase(), reference },
+                         std::array { immediateOf(target.heap.kind),
+                                      uint64_t { isConcrete ? target.heap.typeIndex : 0 },
+                                      immediateOf(target.nullable) });
+    }
+
+    void Translation::checkCalleeSubtype(ValueId mismatch, ValueId actual, ValueId expected)
+    {
+        auto const slow = createBlock(Hotness::Cold);
+        auto const join = createBlock();
+        _builder.branch(mismatch, slow, {}, join, {});
+        switchTo(slow);
+        // A leaf stub: it reads the store's displays alone, so the countdown stored for the call's trap
+        // sites stays where it is.
+        auto const arguments =
+            std::array { emitValue(Operation::I64ExtendI32U, Type::I64, std::array { actual }),
+                         emitValue(Operation::I64ExtendI32U, Type::I64, std::array { expected }) };
+        auto const result = Type::I64;
+        auto const isSubtype = _builder
+                                   .emit(Operation::CallStub,
+                                         std::span<Type const> { &result, 1 },
+                                         arguments,
+                                         std::array { immediateOf(RuntimeStub::CastSlow) })
+                                   .front();
+        trapIf(emitValue(Operation::I64Eqz, Type::I32, std::array { isSubtype }),
+               runtime::TrapCode::IndirectCallTypeMismatch);
+        _builder.jump(join, {});
+        switchTo(join);
+    }
+
+    void Translation::bulkArray(binary::Instruction const& instruction, intermediate::BulkArrayKind kind)
+    {
+        // A stub that checks, polls at PollSite::BulkGranule and writes the heap (D5), but never collects:
+        // the countdown stored before, the context loaded after. A reference array's write barrier stands
+        // before it (D4).
+        auto const& row = intermediate::BulkArrayTable[std::to_underlying(kind)];
+        auto const operands = top(row.operands);
+        auto const destination = operands.front();
+        auto const& element = std::get<binary::ArrayType>(_module.types[instruction.a].composite).element;
+        auto const references = kind == intermediate::BulkArrayKind::InitElement
+                                || fieldAccessOf(element.storage, 0).reference == FieldReference::Yes;
+        if (_storedCountdown != _context[0])
+            storeCountdown();
+        if (references)
+            emitEffect(Operation::WriteBarrier, std::array { destination });
+        auto const source =
+            kind == intermediate::BulkArrayKind::Fill ? uint64_t { 0 } : uint64_t { instruction.b };
+        // A numeric or packed array.copy copies inline where both ranges fit and it takes one granule
+        // (copyArrayInline), charging the granule's step as the stub's poll would; the stub takes every
+        // other, and every trap but a null's, which is trapped on here first, as the stub would. A reference
+        // array keeps the stub, whose copy tells the barrier of each element (D4).
+        auto join = std::optional<BlockId> {};
+        if (kind == intermediate::BulkArrayKind::Copy && !references)
+        {
+            auto const copy = std::array { operands[0], operands[1], operands[2], operands[3], operands[4] };
+            checkNotNull(copy[0], runtime::TrapCode::NullArrayReference);
+            checkNotNull(copy[2], runtime::TrapCode::NullArrayReference);
+            auto const copied =
+                emitValue(Operation::CopyArrayInline,
+                          Type::I32,
+                          std::array { heapBase(), copy[0], copy[1], copy[2], copy[3], copy[4] },
+                          std::array { uint64_t { instruction.a } });
+            auto const slow = createBlock(Hotness::Cold);
+            join = createBlock();
+            _builder.branch(copied, *join, {}, slow, {});
+            switchTo(slow);
+        }
+        emitEffect(Operation::BulkArray,
+                   top(row.operands),
+                   std::array { immediateOf(kind), uint64_t { instruction.a }, source });
+        if (join)
+        {
+            _builder.jump(*join, {});
+            switchTo(*join);
+        }
+        _stack.resize(_stack.size() - row.operands);
+        afterCall(CalleeCharge::Unknown);
+    }
+
+    Translation::Outcome Translation::garbageCollection(uint32_t index)
+    {
+        using binary::Opcode;
+        using intermediate::ArraySource;
+        using intermediate::BulkArrayKind;
+        using intermediate::Extension;
+        auto const& instruction = _body[index];
+        auto const structOf = [this](uint32_t type) -> binary::StructType const& {
+            return std::get<binary::StructType>(_module.types[type].composite);
+        };
+        auto const elementOf = [this](uint32_t type) {
+            auto const& array = std::get<binary::ArrayType>(_module.types[type].composite);
+            return fieldAccessOf(array.element.storage, garbagecollection::ArrayHeaderBytes);
+        };
+        auto const fieldOf = [&](uint32_t type, uint32_t field) {
+            auto const& fields = structOf(type).fields;
+            auto [found, inserted] = _fieldOffsets.try_emplace(type);
+            if (inserted)
+            {
+                // Each field's offset, worked out once per type (D3: declaration order, natural alignment).
+                found->second.reserve(fields.size());
+                auto offsets = garbagecollection::FieldOffsets {};
+                for (auto const& each: fields)
+                    found->second.push_back(offsets.next(garbagecollection::storageKindOf(each.storage)));
+            }
+            return fieldAccessOf(fields[field].storage, found->second[field]);
+        };
+        auto const arrayImmediates = [&](ArraySource source, uint32_t segment) {
+            return std::array { uint64_t { instruction.a }, immediateOf(source), uint64_t { segment } };
+        };
+        switch (instruction.opcode)
+        {
+            case Opcode::StructNew:
+                return allocate(Operation::AllocateStruct,
+                                static_cast<uint32_t>(structOf(instruction.a).fields.size()),
+                                std::array { uint64_t { instruction.a } });
+            case Opcode::StructNewDefault:
+                return allocate(Operation::AllocateStruct, 0, std::array { uint64_t { instruction.a } });
+            case Opcode::ArrayNew:
+                return allocate(Operation::AllocateArray, 2, arrayImmediates(ArraySource::Fill, 0));
+            case Opcode::ArrayNewDefault:
+                return allocate(Operation::AllocateArray, 1, arrayImmediates(ArraySource::Default, 0));
+            case Opcode::ArrayNewFixed:
+                return allocate(
+                    Operation::AllocateArray, instruction.b, arrayImmediates(ArraySource::Fixed, 0));
+            case Opcode::ArrayNewData:
+                return allocate(
+                    Operation::AllocateArray, 2, arrayImmediates(ArraySource::Data, instruction.b));
+            case Opcode::ArrayNewElem:
+                return allocate(
+                    Operation::AllocateArray, 2, arrayImmediates(ArraySource::Element, instruction.b));
+            case Opcode::StructGet:
+            case Opcode::StructGetS:
+            case Opcode::StructGetU: {
+                auto const object = pop();
+                checkNotNull(object, runtime::TrapCode::NullStructReference);
+                loadField(heapBase(),
+                          object,
+                          fieldOf(instruction.a, instruction.b),
+                          instruction.opcode == Opcode::StructGetS ? Extension::Sign : Extension::Zero);
+                return {};
+            }
+            case Opcode::StructSet: {
+                auto const value = pop();
+                auto const object = pop();
+                checkNotNull(object, runtime::TrapCode::NullStructReference);
+                storeField(heapBase(), object, value, fieldOf(instruction.a, instruction.b));
+                return {};
+            }
+            case Opcode::ArrayGet:
+            case Opcode::ArrayGetS:
+            case Opcode::ArrayGetU: {
+                auto const element = elementOf(instruction.a);
+                auto const position = pop();
+                auto const array = pop();
+                loadField(elementAddress(array, position, element),
+                          array,
+                          element,
+                          instruction.opcode == Opcode::ArrayGetS ? Extension::Sign : Extension::Zero);
+                return {};
+            }
+            case Opcode::ArraySet: {
+                auto const element = elementOf(instruction.a);
+                auto const value = pop();
+                auto const position = pop();
+                auto const array = pop();
+                storeField(elementAddress(array, position, element), array, value, element);
+                return {};
+            }
+            case Opcode::ArrayLen: {
+                auto const array = pop();
+                checkNotNull(array, runtime::TrapCode::NullArrayReference);
+                _stack.push_back(
+                    emitValue(Operation::ArrayLength, Type::I32, std::array { heapBase(), array }));
+                return {};
+            }
+            case Opcode::ArrayFill: bulkArray(instruction, BulkArrayKind::Fill); return {};
+            case Opcode::ArrayCopy: bulkArray(instruction, BulkArrayKind::Copy); return {};
+            case Opcode::ArrayInitData: bulkArray(instruction, BulkArrayKind::InitData); return {};
+            case Opcode::ArrayInitElem: bulkArray(instruction, BulkArrayKind::InitElement); return {};
+            case Opcode::RefTest:
+            case Opcode::RefTestNull: {
+                auto const reference = pop();
+                _stack.push_back(testCast(reference, instruction.type));
+                return {};
+            }
+            case Opcode::RefCast:
+            case Opcode::RefCastNull: {
+                auto const test = testCast(_stack.back(), instruction.type);
+                trapIf(emitValue(Operation::I32Eqz, Type::I32, std::array { test }),
+                       runtime::TrapCode::CastFailure);
+                return {};
+            }
+            case Opcode::BrOnCast:
+            case Opcode::BrOnCastFail: {
+                // A test, then br_if's branch (whose selection may fuse the two, as it fuses a compare into
+                // its branch): the reference is the label's last value either way.
+                auto const test = testCast(_stack.back(), instruction.type);
+                _stack.push_back(instruction.opcode == Opcode::BrOnCast
+                                     ? test
+                                     : emitValue(Operation::I32Eqz, Type::I32, std::array { test }));
+                return branchIf(index, instruction.a);
+            }
+            case Opcode::AnyConvertExtern:
+            case Opcode::ExternConvertAny: {
+                auto const reference = pop();
+                auto const top = instruction.opcode == Opcode::AnyConvertExtern
+                                     ? binary::AbstractHeapType::Any
+                                     : binary::AbstractHeapType::Extern;
+                _stack.push_back(emitValue(Operation::ConvertView,
+                                           Type::Ref,
+                                           std::array { reference },
+                                           std::array { immediateOf(top) }));
+                // Either view may hold an object (D2): a root as its new type is.
+                markRoot(_stack.back(),
+                         binary::ValueType { .kind = binary::ValueKind::Ref, .heap = { .kind = top } });
+                return {};
+            }
+            case Opcode::RefEq: {
+                auto const rhs = pop();
+                auto const lhs = pop();
+                _stack.push_back(emitValue(Operation::RefEq, Type::I32, std::array { lhs, rhs }));
+                return {};
+            }
+            case Opcode::RefI31:
+                _stack.push_back(emitValue(Operation::RefI31, Type::Ref, std::array { pop() }));
+                return {};
+            case Opcode::I31GetS:
+            case Opcode::I31GetU: {
+                auto const reference = pop();
+                checkNotNull(reference, runtime::TrapCode::NullI31Reference);
+                auto const extension =
+                    instruction.opcode == Opcode::I31GetS ? Extension::Sign : Extension::Zero;
+                _stack.push_back(emitValue(Operation::I31Get,
+                                           Type::I32,
+                                           std::array { reference },
+                                           std::array { immediateOf(extension) }));
+                return {};
+            }
+            default: break; // uncovered(gc-opcode-without-case)
+        }
+        core::unreachable(); // uncovered(gc-opcode-without-case): every GC row has its case above
+    } // uncovered(gc-opcode-without-case)
 } // namespace
 
 void ReservationCeiling::check(PoolEntries pools) const noexcept

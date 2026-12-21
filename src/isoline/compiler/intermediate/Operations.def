@@ -326,6 +326,68 @@ ISOLINE_OPERATION(TrapIf, "trap_if", I32, None, MayTrap, Trap)
 // cells.
 ISOLINE_OPERATION(CaughtValue, "caught_value", None, FromImmediate, ReadsContext, CaughtValue)
 
+// Garbage collection (P20b; Decisions D2-D5, D11, D12). A GC reference is a Ref word whose address is its
+// object's offset into the store's GC heap, or an i31's payload (D2). heapBase is the heap's base, so that
+// base + offset is an object's first byte: a context value of the safepoint-reload set, which a collection may
+// move, so the verifier holds every use of it, and of every address derived from it (checkArrayIndex's), to
+// the stretch of code no collection site interrupts (HeapAddresses.hpp: CollectionSiteTable): translation
+// re-materializes it after every call and allocation. allocateStruct [type_index] takes its fields' values,
+// or none for struct.new_default; allocateArray [type_index, array_source, segment] its ArraySourceTable
+// row's operands; each is a safepoint, always (AllocationTable): the collection it may run polls at
+// PollSite::Allocation, charging its steps (D5). reserveObject [type_index, bytes] is an allocation's inline
+// fast path: where the heap's view leaves room for the bytes before its limit, the step countdown holds the
+// allocation's steps (runtime::stepsCharged() of PerAllocationUnit) and no interrupt is flagged, it advances
+// the view's bump pointer past them, charges the steps to the countdown the execution state holds, and is the
+// new object's Ref word, its header and fields not yet written (the window it lands in is zero); elsewhere it
+// is a null and changes nothing, and translation's allocation takes its runtime path. It never collects, so
+// it is no collection site. reserveArray(bytes) [type_index] is the same for an array of a length the guest
+// computes (array.new, array.new_default): its bytes an i64 operand, its steps worked out from them; translation
+// computes the bytes only where they cannot wrap, and a length past one granule never fits the window
+// (runtime::InlineAllocationWindowBytes), so an array whose reference allocation polls at BulkGranule always
+// takes the runtime. loadField(address, object) [offset, size, extension, type]
+// reads the field at address + object's offset + offset, storeField(address, object, value) [offset, size]
+// writes it; the address is heapBase's for a struct's field, checkArrayIndex's for an array's element, whose
+// header the offset then skips. Both check the object's offset against the heap's bound (D12, HeapCorrupted,
+// which valid code never meets); a null is translation's to trap on before (trapIf of ref.is_null), so they
+// never trap otherwise. writeBarrier(object) is the write-barrier hook (D4): it stands right before every
+// storeField of a Ref in its block, no collection site between (BarrierKind::None lowers it to nothing; a
+// null records nothing). arrayLength(base, array) reads an array's length. checkArrayIndex(base, array, index)
+// [size, trap] traps with `trap` unless index < the array's length, and returns base + index × size, the index
+// clamped under misspeculation: the derived address its element's loadField and storeField take.
+// testCast(base, object) [cast_heap, type_index, nullable] is 1 where the object is of the target heap, or a
+// null and `nullable` Yes: a concrete target by the supertype display of its header's TypeId (D11); ref.cast,
+// br_on_cast and br_on_cast_fail test with it, then trap or branch with trapIf and branch. bulkArray [bulk,
+// type_index, source] is array.fill, array.copy, array.init_data or array.init_elem, its operands
+// BulkArrayTable's: a runtime stub that traps, polls at PollSite::BulkGranule (D5) and writes the heap, but
+// never collects. copyArrayInline(base, destination, destination_offset, source, source_offset, count)
+// [type_index] is a numeric or packed array.copy's inline fast path (type_index the destination's): where both
+// ranges lie within their arrays' lengths, the count is 1 to one granule of elements, the countdown the
+// execution state holds has a step and no interrupt is flagged, it charges the granule's step there, copies
+// the elements as memmove does (overlap included) and is 1; elsewhere it is 0 and changes nothing, and
+// translation's bulkArray takes the stub. Both arrays are non-null (translation trapped on nulls before), and
+// each is checked against the heap's bound whole (D12, HeapCorrupted). It calls the CopyElements stub, which
+// never collects, so it is no collection site. ref.eq compares two references' kind and address, never their views (D2); ref.i31 boxes an
+// I32's low 31 bits, i31.get [extension] unboxes them, a null trapped on before; convertView [heap] rewrites
+// a reference's view to the hierarchy top `heap` names, a null's to that hierarchy's bottom
+// (any.convert_extern, extern.convert_any; D2).
+ISOLINE_OPERATION(HeapBase, "heap_base", None, Pointer, ReadsContext, None)
+ISOLINE_OPERATION(AllocateStruct, "allocate_struct", Variadic, Ref, Call, TypeIndex)
+ISOLINE_OPERATION(AllocateArray, "allocate_array", Variadic, Ref, Call, ArrayAllocation)
+ISOLINE_OPERATION(ReserveObject, "reserve_object", None, Ref, Poll, Reservation)
+ISOLINE_OPERATION(ReserveArray, "reserve_array", I64, Ref, Poll, TypeIndex)
+ISOLINE_OPERATION(LoadField, "load_field", PointerRef, FromImmediate, ReadsMemory, FieldLoad)
+ISOLINE_OPERATION(StoreField, "store_field", PointerRefWasm, None, WritesMemory, FieldStore)
+ISOLINE_OPERATION(WriteBarrier, "write_barrier", Ref, None, WritesMemory, None)
+ISOLINE_OPERATION(ArrayLength, "array_length", PointerRef, I32, ReadsMemory, None)
+ISOLINE_OPERATION(CheckArrayIndex, "check_array_index", PointerRefI32, Pointer, MayTrap, ArrayIndexCheck)
+ISOLINE_OPERATION(TestCast, "test_cast", PointerRef, I32, ReadsMemory, Cast)
+ISOLINE_OPERATION(BulkArray, "bulk_array", Variadic, None, Call, BulkArray)
+ISOLINE_OPERATION(CopyArrayInline, "copy_array_inline", ArrayCopy, I32, Call, TypeIndex)
+ISOLINE_OPERATION(RefEq, "ref.eq", RefRef, I32, Pure, None)
+ISOLINE_OPERATION(RefI31, "ref.i31", I32, Ref, Pure, None)
+ISOLINE_OPERATION(I31Get, "i31.get", Ref, I32, Pure, Extension)
+ISOLINE_OPERATION(ConvertView, "convert_view", Ref, Ref, Pure, Heap)
+
 // Terminators, one ending every block. A target is a (block, argumentCount) pair of immediates; the
 // arguments of each target follow the fixed operands, target after target. switch's first target is its
 // fallback, taken when the index is not below the number of the others.

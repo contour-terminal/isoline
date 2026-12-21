@@ -54,8 +54,9 @@ FEATURE_SETS = {
     "full": None,
     "m-contour": None,
     # GC modules (GeneratorMode::GarbageCollection): the engines whose ParticipantNameRow::garbageCollection is
-    # Runs, the reference and the fast interpreter on every dispatch (P20 Task 17); the compiled rows join in P20b.
-    "gc": ("reference", "interpreter"),
+    # Runs, the reference, the fast interpreter on every dispatch (P20 Task 17) and the compiled engine's explicit,
+    # guard-page and typed participants (P20b).
+    "gc": ("reference", "interpreter", "compiled-explicit", "compiled-guard", "compiled-typed"),
 }
 
 # The values each enumerated column may hold.
@@ -63,7 +64,7 @@ TARGET_VALUES = {
     "main": ("entry", "component"),
     "bounds": ("explicit", "guard-pages", "-"),
     "kind": ("parser", "host", "differential", "oracle", "canary"),
-    "milestone": ("m-contour", "1.0", "p20a", "-"),
+    "milestone": ("m-contour", "1.0", "p20a", "p20b", "-"),
     "feature-set": (*FEATURE_SETS, "-"),
     "lane": ("deterministic", "production", "t1", "t2", "t2s", "-"),
     "smoke": ("run", "skip"),

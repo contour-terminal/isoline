@@ -3,11 +3,16 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -29,6 +34,7 @@
 #include <isoline/garbagecollection/Collector.hpp>
 #include <isoline/garbagecollection/testing/StressCollector.hpp>
 #include <isoline/runtime/Interrupt.hpp>
+#include <isoline/text/TopLevel.hpp>
 
 // The host's side of garbage collection (P20 Task 13, D9): handles, the struct and array accessors, and the
 // host calls that hand objects across. Every ApiAggregates case runs twice: under the copying collector, and
@@ -132,12 +138,14 @@ Bytes gc(uint8_t index, Bytes const& immediates = {})
 /// A store of the reference interpreter, which runs GC bodies, its collector chosen.
 struct GcFixture
 {
-    explicit GcFixture(CollectorFactory collector = copying):
+    explicit GcFixture(CollectorFactory collector = copying,
+                       EngineConfig const& config = EngineConfig { .engine = ExecutionEngine::Reference }):
+        engine { config },
         store { isoline::api::testing::RuntimeAccess::storeWithCollector(engine, allocator, collector) }
     {
     }
 
-    Engine engine { EngineConfig { .engine = ExecutionEngine::Reference } };
+    Engine engine;
     HeapMemoryAllocator allocator;
     std::unique_ptr<Store> store;
 
@@ -885,39 +893,100 @@ TEST_CASE("ApiAggregates.heapLimitRefusesAllocation")
     CHECK(refusalOf(store.newArray(numbers, 64, I32 { 0 })) == RefError::LimitExceeded);
 }
 
-TEST_CASE("ApiAggregates.compiledStoreRefusesObjectTypesUntilP20b")
+TEST_CASE("ApiAggregates.everyEngineDefinesObjectTypes")
 {
-    // Compiled frames root no object until P20b gives them stack maps for GC (their stack maps root exnref
-    // alone): an object the host made would reach compiled code as an externref (any.convert_extern's view,
-    // ViewTable's {Struct, Extern}), and a collection while a compiled frame holds it would leave the frame
-    // a from-space offset. So a store whose engine runs no GC defines no object type, and no object can
-    // exist in it; the interpreters' stores define them. P20b flips the compiled engine's row to run GC, and
-    // this case with it: every engine's store then defines object types.
+    // Every engine runs GC since P20b gave compiled frames stack maps that root every GC reference
+    // (engines::runsObjects()): its stores define struct and array types, as the interpreters' do. Until
+    // P20b, a compiled store refused them (InvalidType{ObjectsUnrooted}), its frames rooting exnref alone.
     auto const row = GENERATE(from_range(isoline::api::testing::engineRows()));
-    // A few nestings, as Store.createChecksTheNativeStack's limits that fit: Store::create() checks
-    // maxNestedInvocations nestings of an interpreter against the creating thread's stack, and the default
-    // 100 of a debug or MSVC build's (runtime::nestedInvocationBytes(), 13 KB each) outgrow the 1 MiB that
-    // Windows gives the test's main thread.
+    CAPTURE(row.name);
+    // Store::create() checks maxNestedInvocations nestings of an interpreter against the creating thread's
+    // stack, and the default 100 of a debug or MSVC build's (runtime::nestedInvocationBytes(), 13 KB each)
+    // outgrow the 1 MiB that Windows gives the test's main thread; a few are all this case nests.
     auto const engine = Engine { isoline::api::testing::contract::configOf(
         isoline::api::StoreLimits { .maxNestedInvocations = 4 }, row) };
     auto allocator = HeapMemoryAllocator {};
     auto const created = Store::create(engine, allocator, isoline::api::StoreOptions {});
     REQUIRE(created.has_value());
     auto const& store = *created;
-    auto const defined = store->defineStructType(boxType());
-    auto const array = store->defineArrayType(ArrayType { .element = fieldOf(isoline::binary::I32) });
-    if (row.engine == ExecutionEngine::Compiled)
-    {
-        auto const unrooted = isoline::api::DefineError { isoline::api::InvalidType {
-            .reason = isoline::api::InvalidTypeReason::ObjectsUnrooted } };
-        CHECK(refusalOf(defined) == unrooted);
-        CHECK(refusalOf(array) == unrooted);
-    }
-    else
-    {
-        CHECK(defined.has_value());
-        CHECK(array.has_value());
-    }
+    CHECK(store->defineStructType(boxType()).has_value());
+    CHECK(store->defineArrayType(ArrayType { .element = fieldOf(isoline::binary::I32) }).has_value());
+}
+
+TEST_CASE("ApiAggregates.externalizedObjectStaysRootedInAGuestFrame")
+{
+    // P20a's final review: a host-made object passed as an externref (its handle viewed by extern, as
+    // extern.convert_any makes it) reaches the guest as a plain externref parameter. A collection while a
+    // frame holds it moves the object; a frame that did not root it kept a from-space offset, so that the
+    // field read after failed its precondition, and a table.set of the stale value made the next collection
+    // forward garbage. Every engine's frame roots it: after a collection the guest reads the field, stores
+    // the reference into a table, collects again, and reads the field through the table; the host then reads
+    // the object the table kept.
+    constexpr auto Text = std::string_view { R"((module
+        (type $box (struct (field (mut i32))))
+        (import "env" "collect" (func $collect))
+        (table $kept 1 externref)
+        (func (export "hold") (param externref) (result i32)
+            (call $collect)
+            (struct.get $box 0 (ref.cast (ref $box) (any.convert_extern (local.get 0))))
+            (table.set $kept (i32.const 0) (local.get 0))
+            (call $collect)
+            (struct.get $box 0
+                (ref.cast (ref $box) (any.convert_extern (table.get $kept (i32.const 0)))))
+            (i32.add))
+        (func (export "kept") (result externref) (table.get $kept (i32.const 0))))
+    )" };
+    auto const row = GENERATE(from_range(isoline::api::testing::engineRows()));
+    CAPTURE(row.name);
+    // Store::create() checks maxNestedInvocations nestings of an interpreter against the creating thread's
+    // stack, and the default 100 of a debug or MSVC build's (runtime::nestedInvocationBytes(), 13 KB each)
+    // outgrow the 1 MiB that Windows gives the test's main thread; a few are all this case nests.
+    auto const engine = Engine { isoline::api::testing::contract::configOf(
+        isoline::api::StoreLimits { .maxNestedInvocations = 4 }, row) };
+    auto allocator = HeapMemoryAllocator {};
+    auto const created = Store::create(engine, allocator, isoline::api::StoreOptions {});
+    REQUIRE(created.has_value());
+    auto const& store = *created;
+    auto const bytes = isoline::text::compileText(Text, isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    auto module = engine.load(*bytes);
+    REQUIRE(module.has_value());
+    auto collections = 0;
+    auto imports = Imports {};
+    imports.define("env",
+                   "collect",
+                   FuncType {},
+                   makeHostFunction([&](HostContext&, std::span<Value const>, std::span<Value>) noexcept {
+                       REQUIRE(store->collect().has_value());
+                       ++collections;
+                       return std::expected<void, isoline::api::Abrupt> {};
+                   }));
+    auto const instance = store->instantiate(*module, imports);
+    REQUIRE(instance.has_value());
+    auto const type = store->defineStructType(boxType());
+    REQUIRE(type.has_value());
+    // Garbage first, so that the collection moves the object the guest holds.
+    for ([[maybe_unused]] auto const garbage: std::views::iota(0, 64))
+        REQUIRE(store->newStruct(*type, std::vector<Value> { I32 { 0 } }).has_value());
+    auto object = store->newStruct(*type, std::vector<Value> { I32 { 21 } });
+    REQUIRE(object.has_value());
+    auto externalized = *object;
+    externalized.heap.kind = isoline::binary::AbstractHeapType::Extern;
+    auto const hold = instance->function("hold");
+    REQUIRE(hold.has_value());
+    auto results = std::vector<Value>(1);
+    auto const args = std::vector<Value> { externalized };
+    REQUIRE(store->call(*hold, args, results).has_value());
+    CHECK(collections == 2);
+    CHECK(std::get<I32>(results[0]).bits == 42U);
+    // The table's reference, read by the host after both collections, is the object still.
+    auto const kept = instance->function("kept");
+    REQUIRE(kept.has_value());
+    REQUIRE(store->call(*kept, {}, results).has_value());
+    auto internalized = std::get<Ref>(results[0]);
+    REQUIRE(internalized.kind == RefKind::Struct);
+    internalized.heap.kind = isoline::binary::AbstractHeapType::Any;
+    CHECK(std::get<I32>(store->structGet(internalized, 0).value()).bits == 21U);
 }
 
 TEST_CASE("ApiAggregates.hostRootLimitRefusesReads")
@@ -1274,6 +1343,118 @@ TEST_CASE("Store.callStopsAtAPausedCollection")
         store.call(instance.function("mark").value(), std::vector<Value> { owned.ref() }, marks);
     REQUIRE_FALSE(called.has_value());
     CHECK(called.error().detail == CallError::Detail { Trap { TrapCode::Interrupted } });
+}
+
+TEST_CASE("Store.nestedCallStopsAtAPausedCollection")
+{
+    // D7, inside an invocation: a host function's collection pauses, interrupted, and its own call of the
+    // guest with an object argument completes it first, polling. The interrupt still raised and the table
+    // wide enough for the completion to poll, the nested call ends Interrupted before it resolves the handle.
+    auto fixture = GcFixture {};
+    auto& store = *fixture.store;
+    auto const owned = pauseCollectionOver(fixture, 16, 4 * PausingTableSize);
+    auto mark = std::optional<Function> {};
+    auto nested = std::optional<CallError> {};
+    auto const instance = fixture.instantiate(
+        passingModule(),
+        importsOf([&](HostContext&, std::span<Value const> args, std::span<Value> results) noexcept {
+            store.interrupter()->interrupt();
+            CHECK_FALSE(store.collect().has_value());
+            auto marks = std::vector<Value>(1);
+            auto const called = store.call(*mark, std::vector<Value> { owned.ref() }, marks);
+            if (!called)
+                nested = called.error();
+            results[0] = args[0];
+            return std::expected<void, isoline::api::Abrupt> {};
+        }));
+    mark = instance.function("mark").value();
+    auto const called = pass(store, instance, 3);
+    REQUIRE_FALSE(called.has_value());
+    CHECK(called.error().detail == CallError::Detail { Trap { TrapCode::Interrupted } });
+    REQUIRE(nested.has_value());
+    CHECK(nested->detail == CallError::Detail { Trap { TrapCode::Interrupted } });
+    CHECK(fixture.markOf(owned.ref()) == 16);
+}
+
+TEST_CASE("Store.collectionPausesWithinCompiledFrames")
+{
+    // A collection a host function runs, interrupted, pauses at its first poll, CollectionPollItems units
+    // into the walk: within the compiled frame below the host call, among its root cells (a function of more
+    // live anyref locals than that) or among the values its map only counts (one of as many i32 locals). Its
+    // return completes the collection, polling, meets the sticky interrupt again, and ends the call
+    // Interrupted.
+    auto const rows = isoline::api::testing::engineRows();
+    auto const compiled =
+        std::ranges::find(rows, ExecutionEngine::Compiled, &isoline::api::testing::EngineRow::engine);
+    if (compiled == rows.end())
+        SKIP("this build runs no compiled code");
+    constexpr auto Locals = isoline::garbagecollection::CollectionPollItems + 64;
+    // Each anyref local a select of the anyref parameter on a condition of the i32 one: a reference of its
+    // own, which no pass folds to another or to a constant.
+    auto live = std::string { "(func (export \"live\") (param anyref i32) (result i32)" };
+    auto counted = std::string { "(func (export \"counted\") (param anyref i32) (result i32)" };
+    for ([[maybe_unused]] auto const index: std::views::iota(uint64_t { 0 }, Locals))
+    {
+        live += " (local anyref)";
+        counted += " (local i32)";
+    }
+    for (auto const index: std::views::iota(uint64_t { 2 }, Locals + 2))
+        live += std::format(" (local.set {} (select (result anyref) (ref.null any) (local.get 0)"
+                            " (i32.add (local.get 1) (i32.const {}))))",
+                            index,
+                            index);
+    live += " (drop (call $h)) (i32.const 0)";
+    counted += " (call $h)";
+    for (auto const index: std::views::iota(uint64_t { 2 }, Locals + 2))
+    {
+        live += std::format(" (i32.add (ref.is_null (local.get {})))", index);
+        counted += std::format(" (i32.add (local.get {}))", index);
+    }
+    auto const wat = std::format(R"((module
+  (type $box (struct (field (mut i32))))
+  (import "env" "h" (func $h (result i32)))
+  {})
+  {}))
+)",
+                                 live,
+                                 counted);
+    for (auto const function: { std::string_view { "live" }, std::string_view { "counted" } })
+    {
+        INFO(function);
+        auto fixture =
+            GcFixture { copying,
+                        isoline::api::testing::contract::configOf(isoline::api::StoreLimits {}, *compiled) };
+        auto& store = *fixture.store;
+        auto& runtime = isoline::api::testing::runtimeOf(store);
+        auto paused = false;
+        auto imports = Imports {};
+        imports.define(
+            "env",
+            "h",
+            FuncType { .params = {}, .results = { isoline::binary::I32 } },
+            makeHostFunction([&](HostContext&, std::span<Value const>, std::span<Value> results) noexcept {
+                store.interrupter()->interrupt();
+                CHECK_FALSE(store.collect().has_value());
+                paused = runtime.isCollectionPaused();
+                results[0] = I32 { 0 };
+                return std::expected<void, isoline::api::Abrupt> {};
+            }));
+        auto const bytes = isoline::text::compileText(wat, isoline::text::TextLimits {});
+        REQUIRE(bytes.has_value());
+        auto const module = fixture.engine.load(*bytes);
+        REQUIRE(module.has_value());
+        auto const instance = store.instantiate(*module, imports);
+        REQUIRE(instance.has_value());
+        auto results = std::vector<Value>(1);
+        auto const called =
+            store.call(instance->function(function).value(),
+                       std::vector<Value> {
+                           Ref { .heap = { .kind = isoline::binary::AbstractHeapType::None } }, I32 { 1 } },
+                       results);
+        REQUIRE_FALSE(called.has_value());
+        CHECK(called.error().detail == CallError::Detail { Trap { TrapCode::Interrupted } });
+        CHECK(paused);
+    }
 }
 
 namespace

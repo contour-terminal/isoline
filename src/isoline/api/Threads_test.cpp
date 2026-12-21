@@ -996,6 +996,8 @@ TEST_CASE("Threads.onlyAStoreWithThreadsMakesAFutex")
     options.waitEnvironment = &given;
     auto const givenStore = Store { threads, allocator, options };
     CHECK(isoline::api::testing::RuntimeAccess::futexWaitEnvironmentOf(givenStore) == nullptr);
+    // What the component runtime's event loops wait through: the environment the store was given.
+    CHECK(&givenStore.waitEnvironment(isoline::api::testing::RuntimeAccess::executionContextKey()) == &given);
 }
 
 TEST_CASE("Threads.storesFutexSpinsAsTheEngineSays")

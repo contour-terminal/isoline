@@ -21,6 +21,7 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/Features.hpp>
 #include <isoline/api/CallError.hpp>
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/Imports.hpp>
@@ -28,6 +29,9 @@
 #include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/api/testing/RuntimeAccess.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
+#include <isoline/execution/CompiledExecutor.hpp>
+#include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/execution/testing/EnvironmentNumber.hpp>
 #include <isoline/garbagecollection/Heap.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -36,8 +40,8 @@
 // The interrupt latency inside a collection (P20 D7, Task 19 Step 2b; spec §7): an interrupt raised at a
 // random point of a collection over a large live heap pauses the collection, and the call returns Interrupted
 // within CollectionPollItems units of work, whatever the heap's size. CollectionLatency.interruptP99 measures
-// the time from the interrupt to the call's return, on both interpreters, and holds the 99th percentile to 10
-// ms.
+// the time from the interrupt to the call's return, on both interpreters and the compiled engine, and holds
+// the 99th percentile to 10 ms.
 //
 // It is wall-clock time, so a Release build measures it, alone on a quiet machine, as
 // Wait.interruptLatencyP99 is (the [.perf] tag keeps it out of every other run; isoline_collection_latency is
@@ -134,15 +138,41 @@ constexpr auto CalibrationCollections = uint64_t { 4 };
 /// An engine the latency is measured on.
 struct EngineRow
 {
-    std::string_view name;  ///< How the report names it.
-    ExecutionEngine engine; ///< The engine.
+    std::string_view name;           ///< How the report names it.
+    ExecutionEngine engine;          ///< The engine.
+    isoline::FeatureSet features {}; ///< The features it is constructed with: what it runs.
 };
 
-/// Both interpreters: the reference interpreter and the interpreter on its best dispatch.
+/// Both interpreters, the reference interpreter and the interpreter on its best dispatch, and the compiled
+/// engine with the subset it compiles (P20b Task 27 repeats Task 19's measurement on it), where the host runs
+/// compiled code.
 constexpr auto LatencyEngines = std::to_array<EngineRow>({
-    { .name = "reference", .engine = ExecutionEngine::Reference },
-    { .name = "interpreter", .engine = ExecutionEngine::Interpreter },
+    { .name = "reference", .engine = ExecutionEngine::Reference, .features = isoline::FeatureSet::wasm3() },
+    { .name = "interpreter",
+      .engine = ExecutionEngine::Interpreter,
+      .features = isoline::FeatureSet::wasm3() },
+    { .name = "compiled",
+      .engine = ExecutionEngine::Compiled,
+      .features = isoline::compiler::compiledFeatures() },
 });
+
+/// The configuration of @p row's engine: its engine and features, and the running CPU's features for compiled
+/// code, which runs where it compiles.
+EngineConfig configOf(EngineRow const& row)
+{
+    auto config = EngineConfig {};
+    config.engine = row.engine;
+    config.features = row.features;
+    config.cpuFeatures = isoline::execution::HostCpuFeatureProbe {}.features();
+    return config;
+}
+
+/// Whether this build and host run @p row's engine: the interpreters always, the compiled engine where a
+/// backend generates code for the host.
+bool runsHere(EngineRow const& row)
+{
+    return row.engine != ExecutionEngine::Compiled || isoline::execution::hostRunsCompiledCode();
+}
 
 /// Whether a poll observer's guest is inside a collection, as far as its polls tell.
 enum class CollectionState : uint8_t
@@ -375,9 +405,11 @@ TEST_CASE("CollectionLatency.interruptP99", "[.perf]")
     REQUIRE(bytes.has_value());
     for (auto const& row: LatencyEngines)
     {
+        if (!runsHere(row))
+            continue;
         DYNAMIC_SECTION(row.name)
         {
-            auto engine = Engine { EngineConfig { .engine = row.engine } };
+            auto engine = Engine { configOf(row) };
             auto const module = engine.load(*bytes);
             REQUIRE(module.has_value());
             checkLatencies(row.name, shape, interruptLatencies(engine, *module, shape));

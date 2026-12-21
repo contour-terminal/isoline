@@ -853,8 +853,9 @@ struct WeightProbe
 /// The module every probe's function lives in: $probe (params 0–1 i32, 2 i64, 3 f64, then the probe's own
 /// i64 parameters; locals 4 i32 and 5 f32 ($f32, which moduleOf() seeds from 3 for a piece that reads it)
 /// past those), first, so that its window is the first, then what its pieces reach: a 32-bit memory, a 64-bit
-/// one ($wide) and a third ($other), whose accesses each lower differently. A piece of a probe of its own
-/// parameters names its locals by name.
+/// one ($wide) and a third ($other), whose accesses each lower differently, and GC's: a struct type ($pair),
+/// an array type ($words) and globals of each and of anyref, which GC probes read and write (P20b Task 26). A
+/// piece of a probe of its own parameters names its locals by name.
 constexpr auto ProbeModuleBefore = std::string_view { R"wat((module
     (type $none (func))
     (type $two (func (param i32 i32) (result i32)))
@@ -869,6 +870,11 @@ constexpr auto ProbeModuleBefore = std::string_view { R"wat((module
     (global $reference (mut funcref) (ref.func $callee))
     (data $data "abcdefgh")
     (elem $element func $callee)
+    (type $pair (struct (field (mut i32)) (field (mut i64))))
+    (type $words (array (mut i32)))
+    (global $object (mut (ref null $pair)) (ref.null $pair))
+    (global $array (mut (ref null $words)) (ref.null $words))
+    (global $any (mut anyref) (ref.null any))
     (func $probe (param i32 i32 i64 f64))wat" };
 
 /// What follows $probe's parameters: its result and its locals.
@@ -994,6 +1000,44 @@ std::vector<WeightProbe> const& weightProbes()
           "local.set "
           "0",
           10'000 },
+        // Garbage collection (P20b Task 26): each piece stores what it makes or reads, so that the passes
+        // keep every copy.
+        { CompileWeightClass::GcAllocation,
+          "struct.new",
+          "local.get 0 local.get 2 struct.new $pair global.set $object",
+          5'000 },
+        { CompileWeightClass::GcAllocation,
+          "array.new and array.new_default",
+          "local.get 0 local.get 1 array.new $words global.set $array local.get 1 array.new_default $words "
+          "global.set $array",
+          5'000 },
+        { CompileWeightClass::GcAllocation,
+          "array.new_fixed",
+          "local.get 0 local.get 1 local.get 0 local.get 1 array.new_fixed $words 4 global.set $array",
+          5'000 },
+        { CompileWeightClass::GcAccess,
+          "struct.get and struct.set",
+          "global.get $object local.get 0 struct.set $pair 0 global.get $object struct.get $pair 0 local.get "
+          "0 "
+          "i32.add local.set 0",
+          5'000 },
+        { CompileWeightClass::GcAccess,
+          "array.get, array.set and array.len",
+          "global.get $array local.get 1 local.get 0 array.set $words global.get $array local.get 0 "
+          "array.get "
+          "$words global.get $array array.len i32.add local.get 0 i32.add local.set 0",
+          5'000 },
+        { CompileWeightClass::GcCast,
+          "ref.test and ref.cast",
+          "global.get $any ref.test (ref $pair) local.get 0 i32.add local.set 0 global.get $any ref.cast "
+          "(ref null $pair) global.set $object",
+          5'000 },
+        { CompileWeightClass::GcCast,
+          "br_on_cast and br_on_cast_fail",
+          "block (result (ref null $pair)) global.get $any br_on_cast 0 anyref (ref null $pair) drop "
+          "global.get $object end global.set $object block (result anyref) global.get $any br_on_cast_fail 0 "
+          "anyref (ref $pair) global.set $object global.get $any end global.set $any",
+          5'000 },
         { CompileWeightClass::Plain,
           "branches",
           "block local.get 0 br_if 0 local.get 1 local.set 0 end",
@@ -1271,7 +1315,15 @@ static_assert(
                     << " at line " << (bytes ? 0 : bytes.error().position.line) << ", column "
                     << (bytes ? 0 : bytes.error().position.column));
     REQUIRE(bytes.has_value());
-    auto module = ValidatedModule::load(*bytes, isoline::FeatureSet::all(), isoline::binary::DecodeLimits {});
+    // Every proposal runnable: the compiler runs garbage collection's (P20b), which UnrunnableProposals still
+    // names for the fast interpreter.
+    auto module = ValidatedModule::load(*bytes,
+                                        isoline::FeatureSet::all(),
+                                        isoline::binary::DecodeLimits {},
+                                        isoline::validate::BodyOrder::InSectionOrder,
+                                        isoline::FeatureSet::none());
+    INFO((module ? std::string {}
+                 : std::visit([](auto const& error) { return specMessage(error); }, module.error())));
     REQUIRE(module.has_value());
     return std::move(*module);
 }

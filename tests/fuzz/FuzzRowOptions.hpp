@@ -50,7 +50,8 @@ enum class ParticipantNeed : uint8_t
 /// Whether a participant's engine runs GC bodies (P20): a row of feature set gc names only those that do.
 enum class GarbageCollectionSupport : uint8_t
 {
-    Defers, ///< Its engine refuses a GC body (validate::UnrunnableProposals): until its task flips the row.
+    Defers, ///< It does not take part in GC lanes yet: its engine refuses a GC body, or its row's runs
+            ///< differ.
     Runs,   ///< Its engine runs every GC instruction.
 };
 
@@ -66,7 +67,8 @@ struct ParticipantNameRow
     /// Its participants in a lane.
     std::vector<differential::Participant> (*make)(differential::Lane);
     /// Whether it runs GC bodies, which a row of feature set gc needs of every participant: the reference's
-    /// and the fast interpreter's (P20 Task 17) do; the compiled engine's rows flip with P20b.
+    /// and the fast interpreter's (P20 Task 17) do, and the compiled engine's explicit, guard-page and typed
+    /// ones (P20b Task 27).
     GarbageCollectionSupport garbageCollection = GarbageCollectionSupport::Defers;
 };
 
@@ -118,19 +120,19 @@ inline constexpr auto ParticipantNames = std::to_array<ParticipantNameRow>({
       .need = ParticipantNeed::CompiledCode,
       .peer = std::nullopt,
       .make = &compiledExplicitParticipants,
-      .garbageCollection = GarbageCollectionSupport::Defers },
+      .garbageCollection = GarbageCollectionSupport::Runs },
     { .name = ParticipantName::CompiledGuard,
       .spelling = "compiled-guard",
       .need = ParticipantNeed::GuardPageCode,
       .peer = ParticipantName::CompiledExplicit,
       .make = &compiledGuardParticipants,
-      .garbageCollection = GarbageCollectionSupport::Defers },
+      .garbageCollection = GarbageCollectionSupport::Runs },
     { .name = ParticipantName::CompiledTyped,
       .spelling = "compiled-typed",
       .need = ParticipantNeed::CompiledCode,
       .peer = std::nullopt,
       .make = &compiledTypedParticipants,
-      .garbageCollection = GarbageCollectionSupport::Defers },
+      .garbageCollection = GarbageCollectionSupport::Runs },
 });
 
 static_assert(meta::firstMisplacedRow<LastParticipantName>(ParticipantNames, &ParticipantNameRow::name)

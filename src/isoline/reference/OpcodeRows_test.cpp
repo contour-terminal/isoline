@@ -50,7 +50,6 @@ using isoline::binary::testing::fixtures;
 using isoline::binary::testing::isGarbageCollectionRow;
 using isoline::binary::testing::isThreadsRow;
 using isoline::binary::testing::moduleOf;
-using isoline::binary::testing::recursiveModuleOf;
 using isoline::validate::ValidatedModule;
 using isoline::validate::validateModule;
 
@@ -124,7 +123,7 @@ TEST_CASE("Opcode.everyGcRowExecutes")
         INFO(row.text);
         ++rows;
         auto const fixture = fixtureOf(row);
-        auto validated = ValidatedModule::load(recursiveModuleOf(fixture).build(),
+        auto validated = ValidatedModule::load(isoline::binary::testing::recursiveModuleOf(fixture).build(),
                                                FeatureSet::all(),
                                                DecodeLimits {},
                                                isoline::validate::BodyOrder::InSectionOrder,

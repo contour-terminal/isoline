@@ -8,10 +8,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <ranges>
 #include <set>
+#include <span>
 #include <string_view>
 #include <utility>
 
@@ -24,6 +26,7 @@
 #include <isoline/compiler/machine/FaultSiteLocation.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/machine/VectorConstantPool.hpp>
+#include <isoline/compiler/testing/GcModule.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/object/PayloadError.hpp>
 #include <isoline/object/RegisterFiles.hpp>
@@ -689,6 +692,25 @@ constexpr auto Defects = std::to_array<DefectRow>({
       },
       "frames",
       PayloadError::FrameMismatch },
+    // frames: the typed leaf host adapters past the trampoline, ascending
+    { "a host adapter offset at the trampoline",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          REQUIRE(code.hostAdapterOffsets.size() == 1);
+          code.hostAdapterOffsets[0] = code.trampolineOffset;
+      },
+      "frames",
+      PayloadError::FrameMismatch },
+    { "a host adapter offset twice",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          REQUIRE(code.hostAdapterOffsets.size() == 1);
+          code.hostAdapterOffsets.push_back(code.hostAdapterOffsets[0]);
+      },
+      "frames",
+      PayloadError::NotAscending },
     // tail-code-offsets
     { "a tail code offset short",
       Arm64,
@@ -1833,6 +1855,24 @@ struct Sample
     return sample;
 }
 
+/// GcModule compiled with garbage collection for (@p architecture, @p abi) in deterministic mode (P20b):
+/// every call and allocation a safepoint whose map holds the abstract stack's moving roots, accepted as it
+/// is.
+[[nodiscard]] Sample gcSampleFor(Architecture architecture, OperatingSystemAbi abi)
+{
+    auto module = isoline::execution::testing::moduleOf(isoline::compiler::testing::GcModule);
+    auto const config = isoline::object::testing::withGarbageCollection(
+        configOf(architecture, abi, isoline::compiler::BoundsMode::Explicit));
+    auto sample =
+        Sample { .module = module, .code = isoline::object::testing::compiledWithGc(*module, config) };
+    auto const accepted = checkStructure(sample.code, *sample.module, sample.code.config.target);
+    if (!accepted)
+        FAIL("refused with " << isoline::object::toString(accepted.error()));
+    REQUIRE(sample.code.stackMaps.size() > 1);
+    REQUIRE_FALSE(sample.code.stackMapSlots.empty());
+    return sample;
+}
+
 /// The error checkStructure() refuses @p sample with (REQUIRE: it refuses it).
 [[nodiscard]] PayloadError refusalOf(Sample const& sample)
 {
@@ -1912,6 +1952,46 @@ TEST_CASE("Structure.acceptsCompilerOutput")
     auto const blob = wordAt(arm64.code, last + Arm64UnwindData);
     putWordAt(arm64.code, blob, wordAt(arm64.code, blob) | (1U << 21) | (31U << 22));
     CHECK(checkStructure(arm64.code, *arm64.module, arm64.code.config.target).has_value());
+}
+
+TEST_CASE("Structure.typedEntryRuleRefusesOnItsOwn")
+{
+    // The typed-entry-offsets rule, called on its own as structureRules() offers it: what the rules before it
+    // would refuse first (a target no backend creates, which target-values refuses) it refuses too, and each
+    // of its own refusals: an entry missing for a type that has one, entries of two types not ascending, and
+    // an entry where no frame starts.
+    auto const rules = structureRules();
+    auto const rule = std::ranges::find(
+        rules, std::string_view { "typed-entry-offsets" }, &isoline::object::StructureRule::name);
+    REQUIRE(rule != rules.end());
+    auto const refusalOf = [&](CompiledCode const& code,
+                               isoline::validate::ValidatedModule const& module,
+                               TargetDescription const& target) {
+        auto const checked = rule->check(
+            isoline::object::StructureSubject { .code = code, .module = module, .target = target });
+        REQUIRE_FALSE(checked.has_value());
+        return checked.error();
+    };
+    auto const sample = sampleFor(DefectModule, Architecture::X64, OperatingSystemAbi::SystemV);
+    auto const& offsets = sample.code.typedEntryOffsets;
+    // $load and $call share a type, $store has its own: the entries are a, b, a, ascending.
+    REQUIRE(offsets.size() == 3);
+    REQUIRE(offsets[0] == offsets[2]);
+    REQUIRE(offsets[0] < offsets[1]);
+    REQUIRE(rule->check(isoline::object::StructureSubject { .code = sample.code,
+                                                            .module = *sample.module,
+                                                            .target = sample.code.config.target })
+                .has_value());
+    auto target = sample.code.config.target;
+    target.features = target.features.with(isoline::compiler::machine::CpuFeature::Cssc);
+    CHECK(refusalOf(sample.code, *sample.module, target) == PayloadError::ValueMismatch);
+    auto code = sample.code;
+    code.typedEntryOffsets = { 0, offsets[1], 0 };
+    CHECK(refusalOf(code, *sample.module, sample.code.config.target) == PayloadError::ValueMismatch);
+    code.typedEntryOffsets = { offsets[1], offsets[0], offsets[1] };
+    CHECK(refusalOf(code, *sample.module, sample.code.config.target) == PayloadError::NotAscending);
+    code.typedEntryOffsets = { offsets[0], offsets[1] + 1, offsets[0] };
+    CHECK(refusalOf(code, *sample.module, sample.code.config.target) == PayloadError::FrameMismatch);
 }
 
 TEST_CASE("Structure.tailCallFramesAreBounded")
@@ -2162,6 +2242,62 @@ TEST_CASE("StackMapValidation.everySafepointInARange")
         CHECK(refusalOf(inLeadingPad) == PayloadError::SafepointOutsideFrame);
         CHECK(firstRefusingRule(inLeadingPad.code, *inLeadingPad.module, inLeadingPad.code.config.target)
               == "stack-maps");
+    }
+
+    // P20b Task 25: a module with garbage collection, whose calls and allocations are all safepoints, keeps
+    // every map strictly inside its function's frame, sorted and unique, its slots in that frame's spill
+    // range; a map moved out of every frame, or two maps of one safepoint, are refused.
+    for (auto const& [architecture, abi]: isoline::object::testing::Targets)
+    {
+        INFO("garbage collection, architecture " << std::to_underlying(architecture) << ", ABI "
+                                                 << std::to_underlying(abi));
+        auto sample = gcSampleFor(architecture, abi);
+        auto& code = sample.code;
+        CHECK(std::ranges::adjacent_find(
+                  code.stackMaps, std::greater_equal {}, &isoline::compiler::StackMapEntry::codeOffset)
+              == code.stackMaps.end());
+        for (auto const& map: code.stackMaps)
+        {
+            auto const& frame = frameHolding(code, map.codeOffset);
+            for (auto const slot: std::span { code.stackMapSlots }.subspan(map.firstSlot, map.slotCount))
+            {
+                CHECK(slot >= frame.spillOffset);
+                CHECK(int64_t { slot } + 8 <= int64_t { frame.spillOffset } + frame.spillBytes);
+            }
+        }
+
+        auto inTrampoline = sample;
+        inTrampoline.code.stackMaps.back().codeOffset = inTrampoline.code.trampolineOffset + 1;
+        CHECK(refusalOf(inTrampoline) == PayloadError::SafepointOutsideFrame);
+
+        auto repeated = sample;
+        auto& maps = repeated.code.stackMaps;
+        maps[1].codeOffset = maps[0].codeOffset;
+        CHECK(refusalOf(repeated) == PayloadError::NotAscending);
+    }
+}
+
+TEST_CASE("StackMapValidation.slotOutsideFrameRefused")
+{
+    // P20b Task 25: a moving root's slot is a cell of its own frame's spill range, which a collection
+    // rewrites; one above the frame pointer (the caller's frame, the return address) or below the frame's
+    // own spill range is refused, as a load would write the collector's forwarded word there.
+    for (auto const& [architecture, abi]: isoline::object::testing::Targets)
+    {
+        INFO("architecture " << std::to_underlying(architecture) << ", ABI " << std::to_underlying(abi));
+        auto const sample = gcSampleFor(architecture, abi);
+        auto with = [&](int32_t slot) {
+            auto copy = sample;
+            auto& map = mapWithSlotsOf(copy.code);
+            copy.code.stackMapSlots[map.firstSlot] = slot;
+            return copy;
+        };
+        auto copy = sample;
+        auto const& frame = frameHolding(copy.code, mapWithSlotsOf(copy.code).codeOffset);
+        CHECK(refusalOf(with(8)) == PayloadError::SlotOutsideSpillRange);
+        CHECK(refusalOf(with(0)) == PayloadError::SlotOutsideSpillRange);
+        CHECK(refusalOf(with(frame.spillOffset - 8)) == PayloadError::SlotOutsideSpillRange);
+        CHECK(refusalOf(with(std::numeric_limits<int32_t>::min())) == PayloadError::SlotOutsideSpillRange);
     }
 }
 

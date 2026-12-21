@@ -305,13 +305,16 @@ TEST_CASE("Translator.stepCountdownIsALoopParameter")
 {
     // (loop (call $f) (br 0)): the header takes the countdown, stores it before the call and reloads it
     // after; the back edge polls what the call left.
+    // The call is a safepoint, as every call of a compile that holds garbage collection is (P20 Decision D5).
     auto builder = ModuleBuilder {};
     builder.type(FuncType {}).importFunction("env", "f", 0).function(0, {}, loop(code({ call(0), br(0) })));
     auto const translated = translateOf(builder);
     auto const text = translated->text();
+    INFO(text);
     CHECK(text.contains("b1(v1:i64):\n"
                         "  store_context v1 [field=step_countdown]\n"
-                        "  call_import [function=0]\n"
+                        "  call_import {} [function=0, roots=0, opaque=0, label_depth=1, "
+                        "handler=4294967295]\n"
                         "  v2 = load_context [field=step_countdown, type=i64]\n"
                         "  jump b2()\n"
                         "b2():\n"
@@ -725,7 +728,8 @@ TEST_CASE("Translator.refNullKeepsItsHeap")
     auto const parameter = std::string { lines[*merge].substr(lines[*merge].find('(') + 1) };
     auto const name = parameter.substr(0, parameter.find(':'));
     REQUIRE(name.starts_with("v"));
-    CHECK(text.contains("call_import " + name + " [function=0]"));
+    // The call's argument is the merge's parameter; its safepoint's roots follow it (P20 Decision D5).
+    CHECK(text.contains("call_import " + name + " {"));
 }
 
 TEST_CASE("Translator.callWithAThousandArguments")
@@ -970,7 +974,8 @@ std::expected<Function, CompileError> translateOn(ModuleBuilder const& builder,
                            .storeAtomicity = isoline::runtime::StoreFaultAtomicity::AllOrNothing,
                            .features = loweredFeatures,
                            .observerPolls = isoline::compiler::ObserverPolls::Omitted,
-                           .exceptionSites = isoline::compiler::translation::ExceptionSites::None },
+                           .exceptionSites = isoline::compiler::translation::ExceptionSites::None,
+                           .tracedReferences = isoline::compiler::translation::TracedReferences::Exceptions },
         memory);
 }
 
@@ -1253,7 +1258,9 @@ std::vector<double> interleavedTranslationSeconds(std::span<ModuleBuilder const>
                                    .storeAtomicity = isoline::runtime::StoreFaultAtomicity::AllOrNothing,
                                    .features = loweredFeatures,
                                    .observerPolls = isoline::compiler::ObserverPolls::Omitted,
-                                   .exceptionSites = isoline::compiler::translation::ExceptionSites::None },
+                                   .exceptionSites = isoline::compiler::translation::ExceptionSites::None,
+                                   .tracedReferences =
+                                       isoline::compiler::translation::TracedReferences::Exceptions },
                 memory);
             auto const seconds =
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();

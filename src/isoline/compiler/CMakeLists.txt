@@ -39,6 +39,7 @@ target_sources(isoline_core
         optimization/ConstantFolding.cpp
         optimization/ControlFlow.cpp
         optimization/DeadCode.cpp
+        optimization/HeapBases.cpp
         optimization/LoopConstants.cpp
         optimization/PassTable.cpp
         optimization/Rewrite.cpp
@@ -58,6 +59,7 @@ target_sources(isoline_core
         x86_64/Encoder.cpp
         x86_64/InstructionText.cpp
         x86_64/Lowering.cpp
+        x86_64/LoweringAggregates.cpp
         x86_64/LoweringAtomics.cpp
         x86_64/LoweringVector.cpp
         x86_64/Selector.cpp
@@ -82,6 +84,7 @@ target_sources(isoline_core
             FunctionArena.hpp
             LiveInCharge.hpp
             FrameDescription.hpp
+            GcSelection.hpp
             HostScratch.hpp
             IndirectTargets.hpp
             StackMapBuilder.hpp
@@ -90,6 +93,7 @@ target_sources(isoline_core
             intermediate/FrameAccounting.hpp
             intermediate/Function.hpp
             intermediate/Guards.hpp
+            intermediate/HeapAddresses.hpp
             intermediate/Interruption.hpp
             intermediate/KnownBits.hpp
             intermediate/MemoryStretches.hpp

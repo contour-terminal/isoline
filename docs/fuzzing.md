@@ -612,7 +612,10 @@ A file name instead of a directory runs that input once and exits. Then decide w
   hang or a cost a poll does not account for, and a finding: fix the engine or the charge, not the budget.
   Work no step can charge, as compiling and lowering each function the module defines, is bounded in the
   generator instead: `budgetedFunctions()` caps the extra functions at what fits the same share on the
-  slowest runner (`timeout-wide-functions-production.bin`).
+  slowest runner (`timeout-wide-functions-production.bin`), and `budgetedGcGlobals()` caps a GC module's extra
+  globals (`GeneratorLimits::maxGcExtraGlobals`) at what fits it on the stress lane, whose collector walks every
+  global at each of its collections (`StressGlobalMicroseconds`; P20b's campaign timed out on modules of 12,463
+  to 32,766 of them).
   When the input's work is legal and a factor is just wrong for a new runner or build, measure it and correct
   that row. An out-of-memory within the other limits (`FuzzLimits` in `tests/differential/Observation.hpp`: a
   million stack values, 64 MiB per memory, eight nested invocations), or one that only ASan's quarantine
@@ -691,9 +694,9 @@ other function:
   pinned before GC builds the module it did.
 
 A lane opts into GC by feature set `gc` (`-isoline_features=gc`). Only participants whose
-`ParticipantNameRow::garbageCollection` is `Runs` may take part: the reference and the fast interpreter on every
-dispatch (P20 Task 17). The compiled engine's rows flip with P20b. `every` is refused, and so is a participant that
-defers GC.
+`ParticipantNameRow::garbageCollection` is `Runs` may take part: the reference, the fast interpreter on every
+dispatch (P20 Task 17) and, since P20b, the compiled engine's explicit, guard-page and typed participants. `every`
+is refused, and so is a participant that defers GC (none does now).
 
 What a GC reference shows (`tests/differential/ObservedReference.hpp`) is never its offset. Each struct and array
 that a result, a global, a table, or an exception payload refers to is observed once (`Observation::references`):
@@ -742,6 +745,15 @@ libFuzzer: each input's GC module, its first 8 bytes the argument seed, called e
 and on the Wasmtime `ISOLINE_WASMTIME` names, which `fuzz.yml` fetches for every run: 100. Without
 `ISOLINE_WASMTIME` it runs the reference alone; its first line and its `stat::wasmtime_oracle_compared` say
 which, and a run that compared nothing counts no hour. `tests/fuzz/campaigns/p20a.json` is the ledger.
+
+**The P20b campaign** (P20 D17) runs the same GC modules against the compiled engine: three rows, milestone
+`p20b`, feature set `gc`, participants `reference,compiled-explicit`, none of them in the smoke run.
+`gc-compiled-x86-64` compares them on x86-64 in both lanes (lane 2 by D6's verdict, `Comparison.hpp`'s
+`LaneRootRules`): 100 CPU-hours. `gc-compiled-arm64` compares them on arm64 in lane 1, natively, as the compiled
+engine's code is its host's: 100. `gc-compiled-stress` is the pair on the stress lane, on both hosts: 25.
+`Differential.compiledJoinsGcLanes` is the first two rows' unit twin. `tests/fuzz/campaigns/p20b.json` is the
+ledger: the campaign ran at 100287cb (16 jobs, 112 + 112 + 32 CPU-hours) and found nothing; findings A–G, found
+before and in its first run, are fixed with tests.
 
 ## Guard pages
 

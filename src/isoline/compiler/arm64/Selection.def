@@ -301,6 +301,27 @@ ISOLINE_ARM64_SELECTION(CallStub,           CallStub,          Any,             
 ISOLINE_ARM64_SELECTION(TrapIfCompare,      TrapIf,            CompareIntoBranch,      Baseline, 2,  special(TrapIf))
 ISOLINE_ARM64_SELECTION(TrapIf,             TrapIf,            Any,                    Baseline, 2,  special(TrapIf))
 ISOLINE_ARM64_SELECTION(CaughtValue,        CaughtValue,       Any,                    Baseline, 2,  special(CaughtValue))
+// Garbage collection (P20b Task 24; LoweringAggregates.cpp): the heap's accesses checked against its bound
+// (D12) and addressed as base + uxtw(offset), an element's index clamped by csel (and csdb under
+// SpeculationBarrier::AfterClamp), allocations and bulk operations through their stubs, casts by a kind mask
+// or the supertype display. writeBarrier is BarrierKind::None's: nothing.
+ISOLINE_ARM64_SELECTION(HeapBase,          HeapBase,          Any,                    Baseline, 4,  special(HeapBase))
+ISOLINE_ARM64_SELECTION(AllocateStruct,    AllocateStruct,    Any,                    Baseline, 12, special(AllocateObject))
+ISOLINE_ARM64_SELECTION(AllocateArray,     AllocateArray,     Any,                    Baseline, 12, special(AllocateObject))
+ISOLINE_ARM64_SELECTION(ReserveObject,     ReserveObject,     Any,                    Baseline, 24, special(ReserveObject))
+ISOLINE_ARM64_SELECTION(ReserveArray,      ReserveArray,      Any,                    Baseline, 28, special(ReserveObject))
+ISOLINE_ARM64_SELECTION(LoadField,         LoadField,         Any,                    Baseline, 7,  special(LoadField))
+ISOLINE_ARM64_SELECTION(StoreField,        StoreField,        Any,                    Baseline, 7,  special(StoreField))
+ISOLINE_ARM64_SELECTION(WriteBarrier,      WriteBarrier,      Any,                    Baseline, 0,  nothing())
+ISOLINE_ARM64_SELECTION(ArrayLength,       ArrayLength,       Any,                    Baseline, 7,  special(ArrayLength))
+ISOLINE_ARM64_SELECTION(CheckArrayIndex,   CheckArrayIndex,   Any,                    Baseline, 14, special(CheckArrayIndex))
+ISOLINE_ARM64_SELECTION(TestCast,          TestCast,          Any,                    Baseline, 22, special(TestCast))
+ISOLINE_ARM64_SELECTION(BulkArray,         BulkArray,         Any,                    Baseline, 12, special(BulkArray))
+ISOLINE_ARM64_SELECTION(CopyArrayInline,   CopyArrayInline,   Any,                    Baseline, 44, special(CopyArrayInline))
+ISOLINE_ARM64_SELECTION(RefEq,             RefEq,             Any,                    Baseline, 3,  special(RefEq))
+ISOLINE_ARM64_SELECTION(RefI31,            RefI31,            Any,                    Baseline, 3,  special(RefI31))
+ISOLINE_ARM64_SELECTION(I31Get,            I31Get,            Any,                    Baseline, 2,  special(I31Get))
+ISOLINE_ARM64_SELECTION(ConvertView,       ConvertView,       Any,                    Baseline, 6,  special(ConvertView))
 ISOLINE_ARM64_SELECTION(Jump,               Jump,              Any,                    Baseline, 1,  of(Jump, B))
 ISOLINE_ARM64_SELECTION(BranchBitTest,      Branch,            BitTestIntoBranch,      Baseline, 2,  special(BitTestBranch))
 ISOLINE_ARM64_SELECTION(BranchZeroTest,     Branch,            ZeroTestIntoBranch,     Baseline, 2,  special(ZeroTestBranch))

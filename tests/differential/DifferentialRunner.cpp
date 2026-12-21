@@ -35,8 +35,10 @@
 #include "WorkBudget.hpp"
 #include <isoline/Features.hpp>
 #include <isoline/HostTarget.hpp>
+#include <isoline/api/ExecutionEngines.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/binary/Module.hpp>
+#include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
@@ -77,6 +79,8 @@
 #include <isoline/runtime/testing/DispatchRows.hpp>
 #include <isoline/runtime/testing/SmallStackThread.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
+#include <isoline/validate/ValidationError.hpp>
+#include <isoline/validate/Validator.hpp>
 
 namespace isoline::differential
 {
@@ -616,11 +620,29 @@ namespace
         return {};
     }
 
+    /// Whether a function body of @p module holds an instruction of a proposal the fast interpreter does not
+    /// run yet (its engine row's unrunnable proposals: garbage collection until P20 Task 17), which its
+    /// engine refuses at validation, before any lowering.
+    [[nodiscard]] bool holdsUnrunnableInstruction(binary::Module const& module) noexcept
+    {
+        auto const unrunnable = api::engines::rowOf(runtime::ExecutionEngine::Interpreter)->unrunnable;
+        return std::ranges::any_of(module.code, [&](binary::Function const& function) {
+            return std::ranges::any_of(function.body, [&](binary::Instruction const& instruction) {
+                auto const proposal = binary::opcodeInfo(instruction.opcode).proposal;
+                return proposal && unrunnable.has(*proposal);
+            });
+        });
+    }
+
     [[nodiscard]] LoweredCode lowerForInterpreter(
         interpreter::Dispatch dispatch,
         std::shared_ptr<validate::ValidatedModule const> const& module,
         runtime::ExecutionMode mode)
     {
+        // The comparison loads a module with every proposal runnable (loadForComparison()): one the fast
+        // interpreter's engine would refuse is a feature it defers.
+        if (holdsUnrunnableInstruction(module->module()))
+            return std::unexpected { LoweringRefusal::DeferredFeature };
         auto lowered = interpreter::lower(
             *module,
             interpreter::LoweringConfig { .mode = mode, .dispatch = dispatch },
@@ -758,6 +780,11 @@ namespace
             // A harness fault: a participant of other choices beside a first one that computes only its own.
             Require(participants.front().atRelaxedChoices != nullptr);
             auto atChoices = participants.front().atRelaxedChoices(relaxed);
+            // It stands in for the first, so it takes the lane's settings the first was given: on the stress
+            // lane, its collector and its naming of exceptions by content (underStressCollector()), without
+            // which it names them by address where the one compared with it names them by position.
+            atChoices.collector = participants.front().collector;
+            atChoices.exceptionNaming = participants.front().exceptionNaming;
             expectedOf[index] = participants.size();
             expectedOf.push_back(participants.size());
             participants.push_back(std::move(atChoices));
@@ -794,15 +821,20 @@ std::vector<Participant> underStressCollector(std::span<Participant const> parti
     lane.push_back(participants.front());
     lane.front().exceptionNaming = ExceptionNaming::ByContent;
     auto const lock = std::scoped_lock { mutex };
+    auto const stressedName = [](std::string_view name) -> std::string_view {
+        auto const spelled = std::format(
+            "{}.{}", name, ParticipantCollectors[std::to_underlying(ParticipantCollector::Stress)].name);
+        auto const known = std::ranges::find(names, spelled);
+        return known != names.end() ? *known : names.emplace_back(spelled);
+    };
     for (auto const& participant: participants)
     {
         auto stressed = participant;
-        auto const name =
-            std::format("{}.{}",
-                        participant.name,
-                        ParticipantCollectors[std::to_underlying(ParticipantCollector::Stress)].name);
-        auto const known = std::ranges::find(names, name);
-        stressed.name = known != names.end() ? *known : names.emplace_back(name);
+        stressed.name = stressedName(participant.name);
+        // Its exact peer runs in the lane stressed too, under its stressed name: the unstressed one does not
+        // run in it (a guard-page participant's, the compiled engine checking explicitly).
+        if (participant.exactPeer)
+            stressed.exactPeer = stressedName(*participant.exactPeer);
         stressed.collector = ParticipantCollector::Stress;
         stressed.exceptionNaming = ExceptionNaming::ByContent;
         lane.push_back(std::move(stressed));
@@ -1055,8 +1087,9 @@ Verdict verdictOf(std::expected<Verdict, Divergence> const& outcome) noexcept
 std::expected<std::shared_ptr<validate::ValidatedModule const>, Applicability> loadForComparison(
     std::span<std::byte const> module)
 {
-    // GC bodies load (P20 Task 14): the reference runs them, and a lane of GC modules names only the
-    // participants that do (fuzz::ParticipantNameRow::garbageCollection).
+    // GC bodies load (P20 Task 14): the reference, the fast interpreter and the compiled engine run them (P20
+    // Tasks 12 and 16, P20b Task 26), and a lane of GC modules names only the participants that do
+    // (fuzz::ParticipantNameRow::garbageCollection).
     auto loaded = validate::ValidatedModule::load(module,
                                                   FeatureSet::all(),
                                                   binary::DecodeLimits {},
@@ -1259,7 +1292,8 @@ std::expected<Verdict, Divergence> DifferentialRunner::comparePair(LoadedModule&
     auto tolerated = *actual.observation;
     auto const collectors = expected.collector == actual.collector ? CollectorComparison::SameCollector
                                                                    : CollectorComparison::DifferentCollector;
-    auto compared = differential::compare(*expected.observation, tolerated, rule, collectors);
+    auto compared =
+        differential::compare(*expected.observation, tolerated, rule, rootRuleOf(_lane), collectors);
     auto const participantNamed = [this](std::string_view name) {
         return std::ranges::find(_participants, name, &Participant::name);
     };
@@ -1310,7 +1344,8 @@ std::expected<Verdict, Divergence> DifferentialRunner::comparePair(LoadedModule&
         toleratedCall.memoryHashes = call == 0 ? expected.observation->instantiated.memoryHashes
                                                : expected.observation->calls[call - 1].memoryHashes;
         pairVerdict = std::max(pairVerdict, Verdict::NanPayload);
-        compared = differential::compare(*expected.observation, tolerated, rule, collectors);
+        compared =
+            differential::compare(*expected.observation, tolerated, rule, rootRuleOf(_lane), collectors);
     }
     if (compared)
         return std::max(pairVerdict, *compared);

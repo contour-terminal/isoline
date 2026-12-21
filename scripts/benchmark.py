@@ -305,15 +305,16 @@ BASE_FEATURES = frozenset(("mvp", "mutable-global", "sign-extension", "saturatin
 P5B_FEATURES = frozenset(("simd", "relaxed-simd", "exceptions", "tail-call", "function-references",
                           "wide-arithmetic"))
 EVERY_FEATURE = BASE_FEATURES | P5B_FEATURES
-# P5b's flips (the P5b-a gate, #242; the P5b-b gate, #254; the P5b-c flip, #312) compile every feature on every
-# target: every guest runs on the compiled runners too.
-COMPILED_FEATURES = EVERY_FEATURE
-# P20's garbage collection (docs/design: the P20 plan's D13, D14): the interpreters and Wasmtime run it; the
-# compiled engine gains it with P20b, which adds it to COMPILED_FEATURES; WAMR runs it where it is built with
+# P20's garbage collection (docs/design: the P20 plan's D13, D14): the interpreters, Wasmtime and, since P20b
+# (its CompilerFeatureTable row flipped at Task 26), the compiled engine run it; WAMR runs it where it is built with
 # WAMR_BUILD_GC (the wamr-gc variant, benchmarks/wamr/GcOptions.cmake), the GC kernels' typed function
 # references with it.
 GC_FEATURES = frozenset(("gc",))
 INTERPRETER_FEATURES = EVERY_FEATURE | GC_FEATURES
+# P5b's flips (the P5b-a gate, #242; the P5b-b gate, #254; the P5b-c flip, #312) compile every feature on every
+# target, and P20b's adds garbage collection: every guest runs on the compiled runners too, the GC kernels of the
+# p20b-gc cells among them.
+COMPILED_FEATURES = INTERPRETER_FEATURES
 WAMR_GC_FEATURES = BASE_FEATURES | GC_FEATURES | frozenset(("function-references",))
 
 

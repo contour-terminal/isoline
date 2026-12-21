@@ -6,12 +6,15 @@
 // finds the values its clause hands its label. The translator emits the safepoints, the exception edges and
 // the landing pads from these.
 
+#include <array>
 #include <cstdint>
 #include <span>
 
 #include <isoline/Features.hpp>
 #include <isoline/binary/Module.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/RootPolicy.hpp>
+#include <isoline/meta/EnumRows.hpp>
 
 namespace isoline::compiler::translation
 {
@@ -34,6 +37,80 @@ enum class ExceptionReference : uint8_t
     Yes, ///< An exnref: a root.
 };
 
+/// Which references a safepoint's root set reads (P20 Decisions D2, D6, D8).
+enum class TracedReferences : uint8_t
+{
+    Exceptions, ///< Exnrefs only (P5b Decision D16): a compile without garbage collection.
+    /// Exnrefs, every reference of the any hierarchy (an i31's and a null's too, which a collection leaves),
+    /// and every externref, which may hold an externalized object (D2); never a function reference.
+    ExceptionsAndObjects,
+};
+
+/// Which references a compile of @p features roots: objects too where they hold garbage collection
+/// (rootMotionFor()), whether or not the module uses the feature, since an externref of any module may hold
+/// an externalized object.
+/// @param features The compile's features (CompileConfig::features).
+/// @param lowered The features its target lowers (ITarget::loweredFeatures()).
+[[nodiscard]] constexpr TracedReferences tracedReferencesFor(FeatureSet features, FeatureSet lowered) noexcept
+{
+    return rootMotionFor(features, lowered) == RootMotion::Moving ? TracedReferences::ExceptionsAndObjects
+                                                                  : TracedReferences::Exceptions;
+}
+
+/// Whether a value is one of a safepoint's roots: what its root set reads rather than counts.
+enum class RootReference : uint8_t
+{
+    No,  ///< A number, a vector, a function reference, or a reference the compile does not trace: counted.
+    Yes, ///< A traced reference: a root, its cell read.
+};
+
+/// Under which TracedReferences a reference of an abstract heap is a root.
+enum class TracedBy : uint8_t
+{
+    Never,      ///< None: a function reference, or bot, which no value has.
+    Exceptions, ///< Both: the exception hierarchy's.
+    Objects,    ///< ExceptionsAndObjects: the any and the extern hierarchies'.
+    Composite,  ///< A concrete type: ExceptionsAndObjects for a struct or an array type, never a function's.
+};
+
+/// One abstract heap and when a reference of it is a root.
+struct TracedHeapRow
+{
+    binary::AbstractHeapType heap; ///< The heap; equal to the row's index.
+    TracedBy tracedBy;             ///< When a reference of it is a root.
+};
+
+/// Every abstract heap, at its enumerator's index.
+inline constexpr auto TracedHeapTable = std::to_array<TracedHeapRow>({
+    { .heap = binary::AbstractHeapType::Func, .tracedBy = TracedBy::Never },
+    { .heap = binary::AbstractHeapType::Extern, .tracedBy = TracedBy::Objects },
+    { .heap = binary::AbstractHeapType::Exn, .tracedBy = TracedBy::Exceptions },
+    { .heap = binary::AbstractHeapType::NoFunc, .tracedBy = TracedBy::Never },
+    { .heap = binary::AbstractHeapType::NoExtern, .tracedBy = TracedBy::Objects },
+    { .heap = binary::AbstractHeapType::NoExn, .tracedBy = TracedBy::Exceptions },
+    { .heap = binary::AbstractHeapType::Bot, .tracedBy = TracedBy::Never },
+    { .heap = binary::AbstractHeapType::Any, .tracedBy = TracedBy::Objects },
+    { .heap = binary::AbstractHeapType::Eq, .tracedBy = TracedBy::Objects },
+    { .heap = binary::AbstractHeapType::I31, .tracedBy = TracedBy::Objects },
+    { .heap = binary::AbstractHeapType::Struct, .tracedBy = TracedBy::Objects },
+    { .heap = binary::AbstractHeapType::Array, .tracedBy = TracedBy::Objects },
+    { .heap = binary::AbstractHeapType::None, .tracedBy = TracedBy::Objects },
+    { .heap = binary::AbstractHeapType::Concrete, .tracedBy = TracedBy::Composite },
+});
+
+static_assert(meta::firstMisplacedRow<binary::LastAbstractHeapType>(TracedHeapTable, &TracedHeapRow::heap)
+                  == meta::NoMisplacedRow,
+              "TracedHeapTable has one row per AbstractHeapType, at its enumerator's index");
+
+/// Whether a value of @p type is a root under @p traced (TracedHeapTable).
+/// @param type The value type.
+/// @param traced The compile's traced references.
+/// @param module The module, whose type section a concrete heap type indexes.
+/// @return Yes for a root; No otherwise.
+[[nodiscard]] RootReference rootReferenceOf(binary::ValueType const& type,
+                                            TracedReferences traced,
+                                            binary::Module const& module) noexcept;
+
 /// Whether @p module uses exception handling anywhere: a tag, defined or imported; an exnref at any type
 /// position (a function type, a local, a global, a table's element, a block type, ref.null's heap, a typed
 /// select's types); or an instruction of the feature (try_table, throw, throw_ref). One pass over the module,
@@ -43,12 +120,16 @@ enum class ExceptionReference : uint8_t
 [[nodiscard]] ExceptionSites exceptionSitesOf(binary::Module const& module);
 
 /// Whether a compile of @p features makes its calls safepoints (P5b Decision D6): where the set holds
-/// exception handling, every module's, whether it uses the feature or not.
+/// exception handling, every module's, whether it uses the feature or not; and where it holds garbage
+/// collection (P20 Decision D5), since any callee may collect and any frame may hold an object.
 /// @param features The compile's features (CompileConfig::features).
+/// @param lowered The features its target lowers (ITarget::loweredFeatures()).
 /// @return AtEveryCall where it does; None otherwise.
-[[nodiscard]] constexpr ExceptionSites exceptionSitesFor(FeatureSet features) noexcept
+[[nodiscard]] constexpr ExceptionSites exceptionSitesFor(FeatureSet features, FeatureSet lowered) noexcept
 {
-    return features.has(Feature::ExceptionHandling) ? ExceptionSites::AtEveryCall : ExceptionSites::None;
+    return features.has(Feature::ExceptionHandling) || rootMotionFor(features, lowered) == RootMotion::Moving
+               ? ExceptionSites::AtEveryCall
+               : ExceptionSites::None;
 }
 
 /// Whether a value of @p type holds an exnref: a reference into the exception hierarchy (exn, noexn).

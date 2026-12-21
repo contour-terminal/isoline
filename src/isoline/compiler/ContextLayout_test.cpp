@@ -124,10 +124,16 @@ TEST_CASE("ContextLayout.rowsCoverEveryMember")
         CHECK(&layoutOf(row.field) == &row);
     for (auto const& row: RefSlotFieldLayout)
         CHECK(&layoutOf(row.field) == &row);
+    for (auto const& row: isoline::compiler::GcHeapViewLayout)
+        CHECK(&layoutOf(row.field) == &row);
+    for (auto const& row: isoline::compiler::DisplayEntryLayout)
+        CHECK(&layoutOf(row.field) == &row);
     // The store's views and rows generated code reads by offset (ledger carry to T13).
     CHECK(rowsCoverEveryMember<isoline::runtime::MemoryView>(MemoryViewLayout));
     CHECK(rowsCoverEveryMember<isoline::runtime::TableView>(TableViewLayout));
     CHECK(rowsCoverEveryMember<isoline::runtime::FunctionDispatch>(FunctionDispatchLayout));
+    CHECK(rowsCoverEveryMember<isoline::runtime::GcHeapView>(isoline::compiler::GcHeapViewLayout));
+    CHECK(rowsCoverEveryMember<isoline::runtime::DisplayEntry>(isoline::compiler::DisplayEntryLayout));
 
     // The predicate fails each way a table can be wrong.
     STATIC_CHECK(memberCount<Probe>() == 3);
@@ -171,6 +177,8 @@ TEST_CASE("ContextLayout.matchesTheGolden")
     render(rendered, "TableView", TableViewLayout);
     render(rendered, "FunctionDispatch", FunctionDispatchLayout);
     render(rendered, "RefSlot", RefSlotFieldLayout);
+    render(rendered, "GcHeapView", isoline::compiler::GcHeapViewLayout);
+    render(rendered, "DisplayEntry", isoline::compiler::DisplayEntryLayout);
     for (auto const& row: isoline::compiler::ContextSlotTable)
     {
         auto const& slot = isoline::compiler::contextSlot(row.architecture);

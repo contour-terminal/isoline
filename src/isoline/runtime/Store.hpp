@@ -32,6 +32,7 @@
 #include <isoline/runtime/ExecutionContext.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/Forwarders.hpp>
+#include <isoline/runtime/GcHeapView.hpp>
 #include <isoline/runtime/HostRoots.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
@@ -971,6 +972,22 @@ class Store
     /// The store's GC heap (D4).
     [[nodiscard]] garbagecollection::Heap const& heap() const noexcept { return _heap; }
 
+    /// The GC heap and the type displays as generated code reads them (P20b): at a stable address for the
+    /// store's life, rewritten whenever the heap moves, flips, grows or bumps, and whenever types are
+    /// interned.
+    [[nodiscard]] GcHeapView const& gcHeapView() const noexcept { return _gcHeapView; }
+
+    /// gcHeapView(), lent to generated code (a compiled executor's binding): from this call on, every publish
+    /// opens an inline-allocation window past the bump pointer (GcHeapView::limit), zeroed ahead. A store no
+    /// generated code reads keeps its limit at the bump pointer and zeroes nothing ahead, so interpreters
+    /// allocate as they did before inline allocation existed.
+    /// @return The view, at its stable address.
+    [[nodiscard]] GcHeapView const& lendHeapViewToGeneratedCode() noexcept;
+
+    /// The bytes generated code allocated inline, past the runtime (GcHeapView::limit), as the store adopted
+    /// them: a statistic, counted toward the collection trigger as every other allocation's bytes are.
+    [[nodiscard]] uint64_t inlineAllocatedBytes() const noexcept { return _inlineAllocatedBytes; }
+
     /// The GC heap's active half as an engine reads and writes objects through it (D12): valid until the next
     /// safepoint (an allocation, a call, a throw), after which an engine that keeps it reads it again.
     [[nodiscard]] garbagecollection::HeapWindow heapWindow() noexcept { return _heap.window(); }
@@ -1614,14 +1631,92 @@ class Store
     /// Counts a completed collection of @p cause, and tells the trigger (D5).
     void recordCompletedCollection(garbagecollection::CollectionCause cause) noexcept;
 
+    /// Whether a runtime allocation counts toward the inline window the next publish zeroes ahead
+    /// (publishHeapView()).
+    enum class WindowDemand : uint8_t
+    {
+        /// A long array its fill writes in full (array.new's, array.new_data's past InlineFillElements): no
+        /// inline allocation would have taken it, and it wants no zero.
+        None,
+        /// A struct, a default array or a short one: what an inline allocation takes, from zeroed memory.
+        Counted,
+    };
+
     /// Reserves @p bytes of the GC heap for a new object (allocateStruct(), allocateArray()): polls, meets a
     /// safepoint, then bumps; when the active half has no room, collects if the trigger is due, else grows,
     /// and on a refused growth collects and tries once more.
     /// @param bytes The object's size (its layout's).
     /// @param pending The values being allocated: rooted, rewritten in place.
+    /// @param demand Whether the object is one generated code could have placed inline: what sizes the
+    ///               window the next publish zeroes ahead (publishHeapView()).
     /// @return The object's offset, its bytes not yet written; or AllocationLimitExceeded, or a poll's trap.
     [[nodiscard]] std::expected<garbagecollection::HeapOffset, Trap> reserveObject(uint64_t bytes,
-                                                                                   std::span<Value> pending);
+                                                                                   std::span<Value> pending,
+                                                                                   WindowDemand demand);
+
+    /// What allocateArray() reserves for an array: its bytes, and what it asks of the inline window.
+    struct ArrayReservation
+    {
+        uint64_t bytes;      ///< The array's size (its layout's).
+        WindowDemand demand; ///< Counted for a default array or one generated code's fill takes.
+    };
+
+    /// The reservation of an array of @p type and @p length filled as @p init says from @p pendingValues
+    /// values, its preconditions checked. A frame of its own, as initializeArray() is: allocateArray()'s own
+    /// stays small under reserveObject(), deep in a compiled AllocateObject's stub reserve.
+    /// @param type The array's type, an array type of the store.
+    /// @param length Its length.
+    /// @param init How its elements are filled.
+    /// @param pendingValues How many values allocateArray() was given.
+    /// @return Its reservation.
+    [[nodiscard]] ArrayReservation arrayReservationOf(TypeId type,
+                                                      uint32_t length,
+                                                      ArrayInit const& init,
+                                                      std::size_t pendingValues) const;
+
+    /// Writes the array allocateArray() reserved at @p offset: its header, and its elements as @p init says
+    /// (of @p pending's values where it names them). A frame of its own, entered once reserveObject()
+    /// returned: its locals are not on the stack while the reservation collects or zeroes the inline window
+    /// ahead, deep in the stub reserve of a compiled AllocateObject (StackBounds.stubReserveCoversEveryStub).
+    /// @param offset The array's heap offset.
+    /// @param type Its type, an array type.
+    /// @param length Its length.
+    /// @param init How its elements are filled.
+    /// @param pending The values it is filled with, as allocateArray() took them.
+    void initializeArray(garbagecollection::HeapOffset offset,
+                         TypeId type,
+                         uint32_t length,
+                         ArrayInit const& init,
+                         std::span<Value const> pending);
+
+    /// Whether a change of the heap left its active region where it was (a bump, an intern) or moved it (a
+    /// growth, a collection): what publishHeapView() keeps of the zeroed window past the bump pointer.
+    enum class HeapRegion : uint8_t
+    {
+        Kept,  ///< The region and every byte past the bump pointer as they were.
+        Moved, ///< A new region, or a new half: nothing past the bump pointer is known zero.
+    };
+
+    /// Whether generated code reads the store's heap view (lendHeapViewToGeneratedCode()): only then does a
+    /// publish open, and zero, an inline-allocation window.
+    enum class InlineAllocation : uint8_t
+    {
+        Closed, ///< No generated code reads the view: its limit is the bump pointer.
+        Open,   ///< Generated code may allocate inline up to the view's limit.
+    };
+
+    /// Writes the heap's and the displays' state into _gcHeapView, after anything that changed either: its
+    /// limit the most inline allocation may reach (GcHeapView::limit), the bytes up to it zeroed first; the
+    /// bump pointer where the heap may not allocate inline (no generated code reads the view, a stress
+    /// collector's, a collection in progress).
+    /// @param region Whether the heap's active region moved since the last publish.
+    void publishHeapView(HeapRegion region) noexcept;
+
+    /// Adopts the allocations generated code made inline since the last publish (GcHeapView::bump past the
+    /// heap's bump pointer): the heap's bump pointer taken there, the bytes counted toward the trigger (D5).
+    /// PollGate::settle() runs it whenever generated code settles its budget, before anything may read the
+    /// heap; the store's own allocations and collections run it first too.
+    void adoptInlineAllocations() noexcept;
 
     /// Tries to place @p bytes in the active half, growing it once.
     /// @param bytes The object's size.
@@ -1756,6 +1851,22 @@ class Store
     StoreLayouts _objectLayouts { *this };        ///< _layouts as a collection reads them.
     /// The supertype display of every interned type, by TypeId (D11); store-wide, and stable in place.
     StableVector<TypeDisplay> _displays;
+    /// Each display as generated code reads it, by TypeId (GcHeapView::displays points at it; moved by every
+    /// intern): its ancestors are _displays'.
+    std::vector<DisplayEntry> _displayEntries;
+    GcHeapView _gcHeapView {}; ///< What generated code reads the heap through (gcHeapView()).
+    /// The offset up to which the active half past its bump pointer is zero (publishHeapView()).
+    uint64_t _zeroedEnd = 0;
+    /// The offset up to which the object bumpOrGrow() reserved last was zero already: _zeroedEnd as the
+    /// publish before its bump left it, 0 where the heap grew (allocateArray() zeroes only the rest).
+    uint64_t _reservationZeroedEnd = 0;
+    /// Whether publishHeapView() opens an inline window (lendHeapViewToGeneratedCode()).
+    InlineAllocation _inlineAllocation = InlineAllocation::Closed;
+    uint64_t _inlineAllocatedBytes = 0; ///< inlineAllocatedBytes().
+    /// The bytes allocated since the last publishHeapView() that wanted zeroed memory: generated code's
+    /// inline allocations and the runtime's of WindowDemand::Counted. How far the next publish zeroes ahead
+    /// (InlineAllocationMinimumWindowBytes).
+    uint64_t _zeroDemandSincePublish = 0;
 };
 
 /// A store's types as subtyping reads them (validate::ITypeContext), every concrete type index a TypeId:

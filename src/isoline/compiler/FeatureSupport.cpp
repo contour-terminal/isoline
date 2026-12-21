@@ -236,6 +236,21 @@ namespace
             return checkValueTypeIn(type, function, _admitted);
         }
 
+        /// Checks the value types of a struct's fields or an array's element (a packed one needs nothing).
+        [[nodiscard]] std::expected<void, CompileError> checkStorageTypes(
+            binary::SubType const& type) const noexcept
+        {
+            auto const checkField =
+                [this](binary::FieldType const& field) -> std::expected<void, CompileError> {
+                if (field.storage.packed != binary::PackedType::None)
+                    return {};
+                return checkType(field.storage.value, std::nullopt);
+            };
+            if (auto const* structType = std::get_if<binary::StructType>(&type.composite))
+                return each(structType->fields, checkField);
+            return checkField(std::get<binary::ArrayType>(type.composite).element);
+        }
+
         /// Checks @p types, in order.
         [[nodiscard]] std::expected<void, CompileError> checkTypes(
             std::span<binary::ValueType const> types, std::optional<uint32_t> function) const noexcept
@@ -309,17 +324,19 @@ namespace
         }
 
         /// Checks a type of the type section: a final function type as its value types allow; a struct or an
-        /// array type, or a function type open to subtypes (whose call_indirect would need the subtype
-        /// check), needs garbage collection, which P20b compiles. A final function type never declares a
-        /// supertype here: the supertype comes earlier and is open, so it is refused first.
+        /// array type, or a function type open to subtypes (whose call_indirect takes the subtype check),
+        /// needs garbage collection, which a target lowers once its admitted features hold it (P20b: x86-64's
+        /// by Task 23, offered by Task 26). A final function type never declares a supertype here: the
+        /// supertype comes earlier and is open, so it is refused first.
         [[nodiscard]] std::expected<void, CompileError> checkSubType(
             binary::SubType const& type) const noexcept
         {
-            static_assert(!compiledFeatures().has(Feature::GarbageCollection),
-                          "the compiler compiles GC's types once P20b gives it GC");
             auto const* const function = binary::asFuncType(type);
-            if (function == nullptr || type.finality != binary::Finality::Final)
+            if ((function == nullptr || type.finality != binary::Finality::Final)
+                && !_admitted.has(Feature::GarbageCollection))
                 return unsupported(Feature::GarbageCollection, std::nullopt);
+            if (function == nullptr)
+                return checkStorageTypes(type);
             return checkFunctionType(*function);
         }
 

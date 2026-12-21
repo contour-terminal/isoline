@@ -368,6 +368,7 @@ Store::Store(StoreLimits limits, StoreServices services):
     Require(policyMatchesParkTarget(_waitPolicy, *_waitEnvironment));
     _threadContext._use = ExecutionContext::Use::Current;
     _threadContext._nestingLimit = nestingLimitOf(_limits, _threadContext);
+    publishHeapView(HeapRegion::Moved);
 }
 
 std::expected<WaitOutcome, Trap> Store::atomicWait(SharedLinearMemory const& memory,
@@ -467,7 +468,20 @@ std::expected<TypeId, LimitExceeded> Store::internRecursionGroup(std::span<binar
         _groups.erase(entry);
         throw;
     }
+    try
+    {
+        _displayEntries.reserve(_displays.size());
+    }
+    catch (std::bad_alloc const&)
+    {
+        _displays.truncate(next);
+        _groups.erase(entry);
+        throw;
+    }
     // Reserved above: these cannot fail.
+    for (auto const index: std::views::iota(std::size_t { next }, _displays.size()))
+        _displayEntries.push_back(
+            DisplayEntry { .ancestors = _displays[index].ancestors.data(), .depth = _displays[index].depth });
     for (auto const& type: entry->second.types)
         _types.push_back(&type);
     for (auto const& layout: entry->second.layouts)
@@ -477,6 +491,8 @@ std::expected<TypeId, LimitExceeded> Store::internRecursionGroup(std::span<binar
             _objectTypes = ObjectTypes::Interned;
     }
     _typeUnits += units;
+    adoptInlineAllocations();
+    publishHeapView(HeapRegion::Kept);
     return next;
 }
 
@@ -1130,6 +1146,7 @@ std::expected<void, Trap> Store::collectWith(garbagecollection::CollectionCause 
 {
     requireUnobserved();
     Require(!_collector->isPaused());
+    adoptInlineAllocations();
     auto collection = Collection { *this, pending, pendingBytes };
     // A collection starts with no exception reached; a resumed one keeps what its earlier slices reached.
     _exceptionMarks.assign(_exceptions.size(), 0);
@@ -1142,6 +1159,8 @@ std::expected<void, Trap> Store::collectWith(garbagecollection::CollectionCause 
     Require(_pausedCause.has_value() == _collector->isPaused());
     _rootSources.setUnregistering(_pausedCause ? garbagecollection::Unregistering::TailOnly
                                                : garbagecollection::Unregistering::Any);
+    // After the trigger learned of it: the limit reads what the trigger has left.
+    publishHeapView(HeapRegion::Moved);
     return collection.outcome(collected);
 }
 
@@ -1170,6 +1189,7 @@ std::expected<void, Trap> Store::resumePausedCollection(garbagecollection::PollM
         _pausedCause.reset();
         _rootSources.setUnregistering(garbagecollection::Unregistering::Any);
     }
+    publishHeapView(HeapRegion::Moved);
     return collection.outcome(resumed);
 }
 
@@ -1185,20 +1205,96 @@ std::expected<void, Trap> Store::collect(garbagecollection::CollectionCause caus
     return collectWith(cause, {}, 0);
 }
 
+void Store::publishHeapView(HeapRegion region) noexcept
+{
+    auto const start = _heap.activeHalfStart();
+    auto const bump = uint64_t { _heap.bumpOffset() };
+    _gcHeapView.base = _heap.bound() == 0 ? nullptr : _heap.base() - std::ptrdiff_t { start };
+    _gcHeapView.activeHalfStart = start;
+    _gcHeapView.bound = _heap.bound();
+    _gcHeapView.bump = bump;
+    _gcHeapView.displays = _displayEntries.data();
+    // Past the bump pointer only what this publish zeroed, or an earlier one of the same region did, is known
+    // zero: the store's own allocations write their bytes below the bump pointer they leave.
+    if (region == HeapRegion::Moved || _zeroedEnd < bump)
+        _zeroedEnd = bump;
+    // Generated code allocates inline only where the runtime's allocation would neither collect nor poll
+    // anything but its own charge (D5): never under a collector that collects at every safepoint, nor while
+    // a collection is in progress, and never past the bytes the trigger has left.
+    auto limit = bump;
+    if (_inlineAllocation == InlineAllocation::Open
+        && _heap.phase() == garbagecollection::HeapPhase::Allocating && !_collector->isPaused()
+        && _collector->traits().schedule == garbagecollection::CollectionSchedule::Trigger)
+    {
+        auto const room = std::min({ uint64_t { start } + _heap.bound() - bump,
+                                     _trigger.bytesUntilDue(),
+                                     InlineAllocationWindowBytes });
+        limit = bump + (room & ~uint64_t { garbagecollection::ObjectAlignment - 1 });
+        // Zeroed ahead: what is zero already, or twice the zeroed memory allocated since the last publish, so
+        // that a run of runtime allocations that write their objects themselves zeroes little for nothing.
+        auto const wanted = std::max(InlineAllocationMinimumWindowBytes, 2 * _zeroDemandSincePublish);
+        limit = std::min(limit, std::max(_zeroedEnd, bump + wanted));
+    }
+    _zeroDemandSincePublish = 0;
+    if (limit > _zeroedEnd)
+    {
+        std::memset(_heap.base() + (_zeroedEnd - start), 0, static_cast<std::size_t>(limit - _zeroedEnd));
+        _zeroedEnd = limit;
+    }
+    _gcHeapView.limit = limit;
+}
+
+GcHeapView const& Store::lendHeapViewToGeneratedCode() noexcept
+{
+    if (_inlineAllocation == InlineAllocation::Closed)
+    {
+        _inlineAllocation = InlineAllocation::Open;
+        // Nothing allocated inline yet, so nothing to adopt: the window opens past the heap's bump pointer.
+        publishHeapView(HeapRegion::Kept);
+    }
+    return _gcHeapView;
+}
+
+void Store::adoptInlineAllocations() noexcept
+{
+    auto const bump = _gcHeapView.bump;
+    auto const heapBump = uint64_t { _heap.bumpOffset() };
+    if (bump == heapBump)
+        return;
+    // Generated code advances the bump pointer up to the limit, never past it, nor back.
+    ISOLINE_INVARIANT(bump > heapBump && bump <= _gcHeapView.limit);
+    _heap.adoptBump(static_cast<garbagecollection::HeapOffset>(bump));
+    _trigger.recordAllocation(bump - heapBump);
+    _inlineAllocatedBytes += bump - heapBump;
+    _zeroDemandSincePublish += bump - heapBump;
+}
+
 std::optional<garbagecollection::HeapOffset> Store::bumpOrGrow(uint64_t bytes)
 {
-    if (auto const offset = _heap.tryBump(bytes))
-        return offset;
-    if (!_heap.grow(bytes))
-        return std::nullopt;
-    return _heap.tryBump(bytes);
+    auto region = HeapRegion::Kept;
+    // Every collection and growth published the heap as moved, so _zeroedEnd is this half's: the bytes the
+    // bump takes below it are zero, written by nothing since that publish zeroed them.
+    auto const zeroedEnd = _zeroedEnd;
+    auto offset = _heap.tryBump(bytes);
+    if (!offset && _heap.grow(bytes))
+    {
+        region = HeapRegion::Moved;
+        offset = _heap.tryBump(bytes);
+    }
+    _reservationZeroedEnd = region == HeapRegion::Kept ? zeroedEnd : 0;
+    publishHeapView(region);
+    return offset;
 }
 
 std::expected<garbagecollection::HeapOffset, Trap> Store::reserveObject(uint64_t bytes,
-                                                                        std::span<Value> pending)
+                                                                        std::span<Value> pending,
+                                                                        WindowDemand demand)
 {
     requireUnobserved();
     Require(!isCollectionPaused());
+    adoptInlineAllocations();
+    if (demand == WindowDemand::Counted)
+        _zeroDemandSincePublish += bytes;
     // The pending values are rooted as a span of their own (RootCategory::Pending): a view over a registered
     // source's cells would be reported twice, its object forwarded once and the other report's view left
     // stale (D18).
@@ -1258,7 +1354,7 @@ std::expected<Ref, Trap> Store::allocateStruct(TypeId type, std::span<Value> fie
     auto const* const structType = std::get_if<binary::StructType>(&_types[type]->composite);
     Require(structType != nullptr && fields.size() == structType->fields.size());
     auto const& layout = *_layouts[type];
-    auto const offset = reserveObject(layout.fixedBytes, fields);
+    auto const offset = reserveObject(layout.fixedBytes, fields, WindowDemand::Counted);
     if (!offset)
         return std::unexpected { offset.error() };
     auto* const object = _heap.at(*offset);
@@ -1279,7 +1375,7 @@ std::expected<Ref, Trap> Store::allocateDefaultStruct(TypeId type)
     auto const* const structType = std::get_if<binary::StructType>(&_types[type]->composite);
     Require(structType != nullptr);
     auto const& layout = *_layouts[type];
-    auto const offset = reserveObject(layout.fixedBytes, {});
+    auto const offset = reserveObject(layout.fixedBytes, {}, WindowDemand::Counted);
     if (!offset)
         return std::unexpected { offset.error() };
     auto* const object = _heap.at(*offset);
@@ -1301,6 +1397,21 @@ std::expected<Ref, Trap> Store::allocateArray(TypeId type,
                                               ArrayInit const& init,
                                               std::span<Value> pending)
 {
+    auto const reservation = arrayReservationOf(type, length, init, pending.size());
+    auto const offset = reserveObject(reservation.bytes, pending, reservation.demand);
+    if (!offset)
+        return std::unexpected { offset.error() };
+    initializeArray(*offset, type, length, init, pending);
+    return Ref { .kind = RefKind::Array,
+                 .heap = { .kind = binary::AbstractHeapType::Any },
+                 .address = *offset };
+}
+
+Store::ArrayReservation Store::arrayReservationOf(TypeId type,
+                                                  uint32_t length,
+                                                  ArrayInit const& init,
+                                                  std::size_t pendingValues) const
+{
     Require(type < _types.size());
     auto const* const arrayType = std::get_if<binary::ArrayType>(&_types[type]->composite);
     Require(arrayType != nullptr);
@@ -1308,17 +1419,45 @@ std::expected<Ref, Trap> Store::allocateArray(TypeId type,
     auto const elementBytes = uint64_t { layout.elementBytes } * length;
     switch (init.fill)
     {
-        case ArrayFill::Default: Require(pending.empty()); break;
-        case ArrayFill::Repeat: Require(pending.size() == 1); break;
-        case ArrayFill::Each: Require(pending.size() == length); break;
-        case ArrayFill::Bytes: Require(pending.empty() && init.bytes.size() == elementBytes); break;
+        case ArrayFill::Default: Require(pendingValues == 0); break;
+        case ArrayFill::Repeat: Require(pendingValues == 1); break;
+        case ArrayFill::Each: Require(pendingValues == length); break;
+        case ArrayFill::Bytes: Require(pendingValues == 0 && init.bytes.size() == elementBytes); break;
     }
+    // A default array, or one short enough for generated code's fill, is what an inline allocation takes.
+    return ArrayReservation { .bytes = garbagecollection::arrayBytes(layout, length),
+                              .demand = init.fill == ArrayFill::Default || length <= InlineFillElements
+                                            ? WindowDemand::Counted
+                                            : WindowDemand::None };
+}
+
+void Store::initializeArray(garbagecollection::HeapOffset offset,
+                            TypeId type,
+                            uint32_t length,
+                            ArrayInit const& init,
+                            std::span<Value const> pending)
+{
+    auto const* const arrayType = std::get_if<binary::ArrayType>(&_types[type]->composite);
+    auto const& layout = *_layouts[type];
+    auto const elementBytes = uint64_t { layout.elementBytes } * length;
     auto const bytes = garbagecollection::arrayBytes(layout, length);
-    auto const offset = reserveObject(bytes, pending);
-    if (!offset)
-        return std::unexpected { offset.error() };
-    auto* const object = _heap.at(*offset);
-    std::memset(object, 0, static_cast<std::size_t>(bytes));
+    auto* const object = _heap.at(offset);
+    // The bytes the inline window's publish zeroed ahead of the bump pointer are zero still: only the rest.
+    auto const zeroed = std::min(std::max(_reservationZeroedEnd, uint64_t { offset }) - offset, bytes);
+    auto const zero = [&](uint64_t from, uint64_t to) {
+        from = std::max(from, zeroed);
+        if (from < to)
+            std::memset(object + from, 0, static_cast<std::size_t>(to - from));
+    };
+    // A fill that writes every element leaves only the header and the padding past the elements to zero:
+    // nothing runs between the reservation and the fill, so no reader ever sees the bytes in between.
+    if (init.fill == ArrayFill::Default)
+        zero(0, bytes);
+    else
+    {
+        zero(0, layout.fixedBytes);
+        zero(layout.fixedBytes + elementBytes, bytes);
+    }
     std::memcpy(object + garbagecollection::ObjectTypeIdOffset, &type, sizeof(type));
     std::memcpy(object + garbagecollection::ArrayLengthOffset, &length, sizeof(length));
     auto* const elements = object + layout.fixedBytes;
@@ -1335,10 +1474,20 @@ std::expected<Ref, Trap> Store::allocateArray(TypeId type,
                 writeStored(elements + (uint64_t { index } * layout.elementBytes), kind, null);
             break;
         }
-        case ArrayFill::Repeat:
-            for (auto const index: std::views::iota(uint32_t { 0 }, length))
-                writeStored(elements + (uint64_t { index } * layout.elementBytes), kind, pending.front());
+        case ArrayFill::Repeat: {
+            if (length == 0)
+                break;
+            // The first element written, its bytes then doubled into the rest.
+            writeStored(elements, kind, pending.front());
+            auto filled = uint64_t { layout.elementBytes };
+            while (filled < elementBytes)
+            {
+                auto const chunk = std::min(filled, elementBytes - filled);
+                std::memcpy(elements + filled, elements, static_cast<std::size_t>(chunk));
+                filled += chunk;
+            }
             break;
+        }
         case ArrayFill::Each:
             for (auto const index: std::views::iota(uint32_t { 0 }, length))
                 writeStored(elements + (uint64_t { index } * layout.elementBytes), kind, pending[index]);
@@ -1348,9 +1497,6 @@ std::expected<Ref, Trap> Store::allocateArray(TypeId type,
                 std::memcpy(elements, init.bytes.data(), init.bytes.size());
             break;
     }
-    return Ref { .kind = RefKind::Array,
-                 .heap = { .kind = binary::AbstractHeapType::Any },
-                 .address = *offset };
 }
 
 uint32_t Store::addModuleInstance(ModuleInstance instance)

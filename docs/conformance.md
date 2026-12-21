@@ -2,8 +2,8 @@
 
 Isoline implements the WebAssembly core language of the 3.0 release, plus four proposals beyond 3.0: wide
 arithmetic, custom page sizes, the compact import section and threads, which every engine runs, the compiled one
-included; garbage collection it decodes, validates, reads the text of and executes on both interpreters, while the
-compiled engine refuses it until P20b (below). This page pins, for each feature, the proposal and specification revision it follows and the
+included; garbage collection it decodes, validates, reads the text of and executes on every engine: both
+interpreters (P20a) and the compiled engine (P20b, below). This page pins, for each feature, the proposal and specification revision it follows and the
 spec test suite that proves it. The suites are imported by `scripts/import-spec-tests.py` into
 `tests/spec/<source>/<path>/` and run by CTest (label `spec`), one test per file and engine;
 `tests/spec/files.txt` names every imported file and pins its skip and pending counts.
@@ -363,7 +363,7 @@ Suite paths are relative to the source's `test/` directory.
 | Typed function references | [function-references](https://github.com/WebAssembly/function-references) | WebAssembly 3.0 (`wg-3.0`) | `wasm3` | `core/call_ref.wast`, `core/br_on_*null.wast`, `core/ref_as_non_null.wast`, `core/local_init.wast`, `core/type-equivalence.wast`, … |
 | Multiple memories | [multi-memory](https://github.com/WebAssembly/multi-memory) | WebAssembly 3.0 (`wg-3.0`) | `wasm3` | `core/multi-memory/*.wast` |
 | Relaxed SIMD | [relaxed-simd](https://github.com/WebAssembly/relaxed-simd) | WebAssembly 3.0 (`wg-3.0`) | `wasm3` | `core/relaxed-simd/*.wast` |
-| Garbage collection | [gc](https://github.com/WebAssembly/gc) | WebAssembly 3.0 (`wg-3.0`): decoding, validation and text; executed by both interpreters (see Pending) | `wasm3` | `core/gc/*.wast`, `core/ref_null.wast`, `core/type-canon.wast`, `core/type-rec.wast`, `core/type-equivalence.wast` |
+| Garbage collection | [gc](https://github.com/WebAssembly/gc) | WebAssembly 3.0 (`wg-3.0`): decoding, validation and text; executed by both interpreters and the compiled engine (P20b) | `wasm3` | `core/gc/*.wast`, `core/ref_null.wast`, `core/type-canon.wast`, `core/type-rec.wast`, `core/type-equivalence.wast` |
 | Exception handling (`exnref`) | [exception-handling](https://github.com/WebAssembly/exception-handling) | WebAssembly 3.0 (`wg-3.0`) | `wasm3` | `core/exceptions/*.wast` |
 | memory64 and table64 | [memory64](https://github.com/WebAssembly/memory64) | WebAssembly 3.0 (`wg-3.0`) | `wasm3` | `core/memory64/*.wast` |
 | Branch hinting | [branch-hinting](https://github.com/WebAssembly/branch-hinting) | WebAssembly 3.0 (`wg-3.0`) | `wasm3` | `custom/metadata.code.branch_hint/branch_hint.wast` |
@@ -384,10 +384,8 @@ whose compiled engine refuses every load: `docs/embedding.md`, *Floating point*)
 runner drives the compiler below the API, so the compiler refuses a module by its use of a feature, not by
 the feature set it was validated with: a module it refuses `UnsupportedFeature`, and every command on it or on
 a module importing from it, is skipped with the reason `compiler: <feature> deferred to <plan>`, the plan
-being the feature's `compiler::CompilerFeatureTable` row's: P5b (none is since P5b-c's gate), or P20b for garbage
-collection, whose modules the validator refuses as pending while a function body holds a GC instruction (the
-compiled engine's row leaves garbage collection unrunnable, `api::engines::EngineRow::unrunnable`) and the
-compiled engine skips as deferred.
+being the feature's `compiler::CompilerFeatureTable` row's: P5b, or P20b for garbage collection; none is since
+P20b compiled garbage collection (Task 26), so nothing skips as deferred.
 `tests/spec/compiled-skips.txt` pins those skips per file beside `files.txt`'s; every other refusal, and every
 failed command, fails the file. A row of it may name an architecture (`X64` or `Arm64`, as
 `compiler::machine::Architecture` spells them), and then counts on that target alone: a feature P5b stages for
@@ -397,19 +395,18 @@ the other. CMake refuses an architecture it does not know at configure time (`sp
 `requiredNativeStack()` of the default store limits and runs the script on a thread that holds it.
 
 **Implementation limits.** The compiled engine compiles the subset `compiler::compiledFeatures()` names: every
-feature of the table above but garbage collection, as roadmap row P5b completed it (tail calls, typed function
-references and wide arithmetic are compiled since P5b-a's gate, Task 9, exception handling since P5b-b's, Task 17, and
-128-bit SIMD and relaxed SIMD since P5b-c's, Task 28). Every row of `compiler::CompilerFeatureTable` but garbage
-collection's (`Deferred`, P20b) is `Compiled`, so the compiled engine deviates from the interpreters in GC alone:
-`tests/spec/compiled-skips.txt` holds only the rows of the files whose modules use GC, and threads, compiled since
-P21b, runs its suite on compiled code as every other source does. An embedder's `api::Engine` of the compiled
-engine is constructed with features within that subset or a `Deferred` row's (`compiler::admittedFeatures()`,
-checked), so it decodes and validates exactly the modules the other engines do with those features; it refuses a
-module whose function body holds a GC instruction as an unrunnable proposal (`UnsupportedProposal`, as the fast
-interpreter did until P20 Task 16), and one that uses garbage collection otherwise (its types, a constant
-expression) by use (`CompileRefused`, `UnsupportedFeature`); its identity names the
-compiled part alone, so the modules that need GC's validation rules only (a constant expression reading a defined
-global, a recursion group) go outside the object route (`tests/spec/object-outside.txt`). Its own caps are `compiler::CompileLimits`, each refused with
+feature of the table above, as roadmap row P5b completed it (tail calls, typed function references and wide
+arithmetic are compiled since P5b-a's gate, Task 9, exception handling since P5b-b's, Task 17, and 128-bit SIMD and
+relaxed SIMD since P5b-c's, Task 28), threads since P21b and garbage collection since P20b (Task 26). Every row of
+`compiler::CompilerFeatureTable` is `Compiled`, so the compiled engine deviates from the interpreters in no
+feature: `tests/spec/compiled-skips.txt` holds no row, and `tests/spec/object-outside.txt` none either, its last
+rows having been the modules that needed GC's validation rules alone (a constant expression reading a defined
+global, a recursion group), which an engine whose identity named the compiled part without GC could not decode. An
+embedder's `api::Engine` of the compiled engine is constructed with features within that subset or a `Deferred`
+row's (`compiler::admittedFeatures()`, checked), so it decodes and validates exactly the modules the other engines
+do with those features. Compiled GC code roots the abstract stack in Deterministic mode and the live references
+alone in Production (P20 D6), so Production may succeed where Deterministic runs out of GC heap, never the
+reverse; the step counts are the same. Its own caps are `compiler::CompileLimits`, each refused with
 a named `CompileRefused`: `maxFunctionInstructions` of 4'000'000 IR instructions per function, the block
 parameter, branch argument, pool and live-in caps (`maxLiveInEntries`, 2^24 values live into blocks), and the
 per-function code cap, derived from the function's shape (its body units, parameters, results and declared
@@ -425,10 +422,10 @@ them):
 
 | Targets | Mode | Commands passed | Skipped: pinned in files.txt | Skipped: deferred | Failed |
 |---|---|---|---|---|---|
-| x86-64 | Production | 65'329 | 0 | 724 | 0 |
-| x86-64 | Deterministic | 65'329 | 0 | 724 | 0 |
-| arm64 | Production | 65'329 | 0 | 724 | 0 |
-| arm64 | Deterministic | 65'329 | 0 | 724 | 0 |
+| x86-64 | Production | 66'053 | 0 | 0 | 0 |
+| x86-64 | Deterministic | 66'053 | 0 | 0 | 0 |
+| arm64 | Production | 66'053 | 0 | 0 | 0 |
+| arm64 | Deterministic | 66'053 | 0 | 0 | 0 |
 
 **On guard pages.** The compiled engine runs the whole suite, the derived scripts included, with its bounds
 checks left to guard pages too (spec §7, opt-in): CTest registers
@@ -444,14 +441,14 @@ the same steps; the totals are the explicit run's, command for command, with no 
 
 | Layout | Targets | Mode | Commands passed | Skipped: pinned in files.txt | Skipped: deferred | Failed | Derived commands |
 |---|---|---|---|---|---|---|---|
-| `parity` | x86-64 | Production | 65'329 | 0 | 724 | 0 | 0 |
-| `parity` | x86-64 | Deterministic | 65'329 | 0 | 724 | 0 | 0 |
-| `parity` | arm64 | Production | 65'329 | 0 | 724 | 0 | 0 |
-| `parity` | arm64 | Deterministic | 65'329 | 0 | 724 | 0 | 0 |
-| `capped` | x86-64 | Production | 65'329 | 0 | 724 | 0 | 0 |
-| `capped` | x86-64 | Deterministic | 65'329 | 0 | 724 | 0 | 0 |
-| `capped` | arm64 | Production | 65'329 | 0 | 724 | 0 | 0 |
-| `capped` | arm64 | Deterministic | 65'329 | 0 | 724 | 0 | 0 |
+| `parity` | x86-64 | Production | 66'053 | 0 | 0 | 0 | 0 |
+| `parity` | x86-64 | Deterministic | 66'053 | 0 | 0 | 0 | 0 |
+| `parity` | arm64 | Production | 66'053 | 0 | 0 | 0 | 0 |
+| `parity` | arm64 | Deterministic | 66'053 | 0 | 0 | 0 | 0 |
+| `capped` | x86-64 | Production | 66'053 | 0 | 0 | 0 | 0 |
+| `capped` | x86-64 | Deterministic | 66'053 | 0 | 0 | 0 | 0 |
+| `capped` | arm64 | Production | 66'053 | 0 | 0 | 0 | 0 |
+| `capped` | arm64 | Deterministic | 66'053 | 0 | 0 | 0 | 0 |
 
 ThreadSanitizer's run excludes the `guardpages` label (sanitizer jobs do not run guard mode); AddressSanitizer's
 runs them with Isoline's handler allowed over its own. The guard rows run wherever the suite runs compiled code
@@ -548,13 +545,13 @@ of `annotations.wast`, `custom_annot.wast`, `name_annot.wast` and `branch_hint.w
 
 While P20 gave the engines garbage collection, an engine that did not execute it yet refused a valid module
 that holds a GC instruction in a function body, as a proposal its row leaves unrunnable
-(`ValidationErrorCode::UnsupportedProposal` naming garbage collection, `validate::UnrunnableProposals`). Both
-interpreters execute GC now, the reference interpreter since P20 Task 12 and the fast one since Task 16, and
-every command of the suite runs on them, under the copying collector and again under the stress collector
-(`spec.reference-stress.*`, and `spec.interpreter-stress.<dispatch>.*` on every dispatch), which collects and
-moves every object at every safepoint. The compiled engine refuses such a module until P20b, and its commands
-skip as deferred instead. A GC instruction in a constant expression the runtime evaluates, allocating in the
-store's GC heap. The runner reported such a module as
+(`ValidationErrorCode::UnsupportedProposal` naming garbage collection, `validate::UnrunnableProposals`). Every
+engine executes GC now: the reference interpreter since P20 Task 12, the fast one since Task 16 and the compiled
+engine since P20b Task 26. Every command of the suite runs on each of them, under the copying collector and again
+under the stress collector (`spec.reference-stress.*`, `spec.interpreter-stress.<dispatch>.*` on every dispatch,
+and `spec.compiled-stress.<mode>.*` in both compiled modes), which collects and moves every object at every
+safepoint. A GC instruction in a constant expression the runtime evaluates, allocating in the store's GC heap. The
+runner reported such a module as
 pending, and every command that uses it: an action on it, its registration, an instance of its
 definition, and a module or assertion importing from its registration. Each was pending for its engine,
 `pending: <engine> (<task>)`, one row of `PendingRows` (`tests/spec/SpecCheck.hpp`) each; Tasks 12 and 17
