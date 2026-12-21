@@ -895,10 +895,14 @@ jobs:
           version: ${{ env.LLVM_VERSION }}
           packages: clang-tidy-${{ env.LLVM_VERSION }} ninja-build
       - name: Configure
+        # Two links at a time: an arm64 runner was shut down twice (exit 143, #448, 2026-12-21) while ninja linked
+        # several coverage-instrumented test binaries at once, about 72 minutes in; compiles keep every core.
         run: >
           cmake --preset clang-coverage
           -DCMAKE_C_COMPILER="clang-$LLVM_VERSION"
           -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"
+          -DCMAKE_JOB_POOLS=link=2
+          -DCMAKE_JOB_POOL_LINK=link
           -DISOLINE_CLANG_TIDY=OFF
           -DISOLINE_CLANG_TIDY_EXE="/usr/bin/clang-tidy-$LLVM_VERSION"
           -DISOLINE_FETCH_DEPS=ON
