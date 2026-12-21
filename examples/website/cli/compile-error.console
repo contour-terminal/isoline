@@ -1,0 +1,4 @@
+$ isoline compile typo.wat -o typo.wasm
+typo.wat:5:5: error: unknown operator i32.dvi_s
+$ echo $?
+126

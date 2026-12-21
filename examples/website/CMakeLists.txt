@@ -53,6 +53,10 @@ if(TARGET isoline AND hostRunsCompiledCode AND NOT CMAKE_CROSSCOMPILING AND NOT 
     if(Python3_Interpreter_FOUND)
         set(checkTranscript "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/check-transcript.py"
                             --isoline "$<TARGET_FILE:isoline>")
+        # With the tests, the transcripts prove that the tool's key and cache stay in their scratch directory.
+        if(TARGET docs_env_printer)
+            list(APPEND checkTranscript --env-printer "$<TARGET_FILE:docs_env_printer>")
+        endif()
         file(GLOB transcripts CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cli/*.console")
         file(GLOB guests CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cli/*.wat")
         foreach(transcript IN LISTS transcripts)
@@ -70,6 +74,11 @@ if(TARGET isoline AND hostRunsCompiledCode AND NOT CMAKE_CROSSCOMPILING AND NOT 
                  COMMAND ${checkTranscript} "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/wrong.console")
         set_tests_properties(docs-transcript-check-refuses PROPERTIES LABELS "unit;example;docs;lint"
                              PASS_REGULAR_EXPRESSION "-41\n\\+42")
+        # The checker's rules, against stand-in tools: streams, exit statuses, the deadline, the environment.
+        add_test(NAME check-transcript-selftest
+                 COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/check-transcript_test.py")
+        set_tests_properties(check-transcript-selftest PROPERTIES LABELS "docs;lint"
+                             ENVIRONMENT PYTHONDONTWRITEBYTECODE=1)
         # The pages and the README against what is tested (scripts/check-site-pages.py): here, where every file a
         # page shows, the transcripts included, is a row of the manifest.
         add_test(NAME docs-examples-lint

@@ -3,11 +3,19 @@
 """Runs the commands of a terminal transcript and holds it to what they print.
 
 A transcript (cli/*.console) is what the website shows of the `isoline` tool: lines that start with "$ " are commands,
-the lines after each are what it prints, standard output and standard error together. The commands run without a shell,
-in a fresh directory that holds a copy of the guests beside the transcript, with a home of their own, so that no
-user's cache or key is read or written. Two commands are known: `isoline ...`, and `echo $?`, the last exit status.
+the lines after each are what it prints, its standard output first and then its standard error, each compared in its
+place, so that a line printed to the wrong stream fails the check. The commands run without a shell, in a fresh
+directory that holds a copy of the guests beside the transcript. Two commands are known: `isoline ...`, and `echo $?`,
+the last exit status; a command that fails must be followed by `echo $?`, so that no failure goes unshown.
 
-Usage: check-transcript.py --isoline <executable> [--update] <transcript>
+No command may read or write a user's own key or cache. The commands run in the process's environment, with every
+variable of the target system's row of TRANSCRIPT_ENVIRONMENT pointing into the scratch directory. The row is not
+trusted: --env-printer names a program built for the target (docs_env_printer) that prints where the tool would put its
+key and cache in that environment, run as the tool is (under --emulator in a cross tree), and every directory it
+prints must lie inside the scratch directory.
+
+Usage: check-transcript.py --isoline <executable> [--env-printer <executable>] [--emulator <command>]
+                           [--target-system <system>] [--deadline <seconds>] [--update] <transcript>
   --update   writes what the commands print into the transcript instead of checking it
 Exit 0: the transcript is true. 1: it is not. 2: it cannot be run.
 """
@@ -24,46 +32,109 @@ import tempfile
 
 PROMPT = "$ "
 
+## The command that shows the last exit status.
+SHOW_STATUS = ["echo", "$?"]
 
-def environmentIn(home):
-    """The environment of a user whose home is @p home: the tool's cache and key live below it."""
-    environment = {name: value for name, value in os.environ.items() if not name.startswith("XDG_")}
-    environment["HOME"] = str(home)
+## Per target system (as sys.platform begins), the variables a user's directories are read from, each pointing to a
+## directory relative to the scratch directory. A row names every variable the tool reads a user directory from
+## (src/isoline/cli/UserDirectories.hpp), so that none keeps the user's own value.
+TRANSCRIPT_ENVIRONMENT = {
+    "linux": {"HOME": "home", "XDG_CONFIG_HOME": "home/.config", "XDG_CACHE_HOME": "home/.cache"},
+    "freebsd": {"HOME": "home", "XDG_CONFIG_HOME": "home/.config", "XDG_CACHE_HOME": "home/.cache"},
+    "darwin": {"HOME": "home", "XDG_CONFIG_HOME": "home/.config", "XDG_CACHE_HOME": "home/Library/Caches"},
+    "win32": {"USERPROFILE": "home", "LOCALAPPDATA": "home/AppData/Local"},
+}
+
+
+class TranscriptError(Exception):
+    """A transcript that cannot be run: exit status 2."""
+
+
+class Refused(Exception):
+    """A run that breaks a rule before its output is compared: exit status 1."""
+
+
+def systemOf(platform):
+    """The row of TRANSCRIPT_ENVIRONMENT for the system sys.platform calls @p platform."""
+    for system in TRANSCRIPT_ENVIRONMENT:
+        if platform.startswith(system):
+            return system
+    raise TranscriptError(f"TRANSCRIPT_ENVIRONMENT has no row for the system {platform}")
+
+
+def environmentIn(scratch, system, inherited=None):
+    """The commands' environment: @p inherited (by default the process's), @p system's row pointing into @p scratch."""
+    environment = dict(os.environ if inherited is None else inherited)
+    for name, relative in TRANSCRIPT_ENVIRONMENT[system].items():
+        directory = pathlib.Path(scratch, relative)
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        environment[name] = str(directory)
     return environment
 
 
-def transcriptOf(commands, isoline, guests):
-    """What a terminal shows of @p commands, as lines; ValueError for a command that is neither known one."""
+def isolationFindings(printer, emulator, environment, scratch, deadline):
+    """Each directory @p printer reports outside @p scratch; it prints one `<role> <directory>` line per directory."""
+    try:
+        ran = subprocess.run([*emulator, str(printer)], env=environment, check=False, timeout=deadline,
+                             stdin=subprocess.DEVNULL, capture_output=True)
+    except subprocess.TimeoutExpired as error:
+        raise TranscriptError(f"the environment printer ran past {deadline} s") from error
+    if ran.returncode != 0:
+        raise TranscriptError(f"the environment printer failed ({ran.returncode}): {ran.stderr.decode()}")
+    rows = [line.split(" ", 1) for line in ran.stdout.decode("utf-8").splitlines() if line.strip()]
+    if not rows or any(len(row) != 2 for row in rows):
+        raise TranscriptError(f"the environment printer printed no `<role> <directory>` lines: {ran.stdout!r}")
+    root = pathlib.Path(scratch).resolve()
+    return [f"the {role} directory {directory} lies outside the scratch directory {root}"
+            for role, directory in rows if not pathlib.Path(directory).resolve().is_relative_to(root)]
+
+
+def transcriptOf(commands, isoline, guests, system, envPrinter=None, emulator=(), deadline=60):
+    """What a terminal shows of @p commands, as lines."""
     shown, status = [], 0
     with tempfile.TemporaryDirectory() as scratch:
-        home, work = pathlib.Path(scratch, "home"), pathlib.Path(scratch, "work")
-        home.mkdir(mode=0o700)
+        work = pathlib.Path(scratch, "work")
         work.mkdir()
+        environment = environmentIn(scratch, system)
+        if envPrinter is not None:
+            findings = isolationFindings(envPrinter, emulator, environment, scratch, deadline)
+            if findings:
+                raise Refused("\n".join(findings))
         for guest in guests:
             shutil.copy(guest, work)
-        for command in commands:
+        for index, command in enumerate(commands):
             shown.append(PROMPT + command)
             words = shlex.split(command)
-            if words == ["echo", "$?"]:
+            if words == SHOW_STATUS:
                 shown.append(str(status))
                 status = 0
-            elif words[:1] == ["isoline"]:
-                ran = subprocess.run([isoline, *words[1:]], cwd=work, env=environmentIn(home), check=False, timeout=120,
-                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-                status = ran.returncode
-                shown += ran.stdout.decode("utf-8").splitlines()
-            else:
-                raise ValueError(f"unknown command: {command}")
+                continue
+            if words[:1] != ["isoline"]:
+                raise TranscriptError(f"unknown command: {command}")
+            try:
+                ran = subprocess.run([*emulator, str(isoline), *words[1:]], cwd=work, env=environment, check=False,
+                                     timeout=deadline, stdin=subprocess.DEVNULL, capture_output=True)
+            except subprocess.TimeoutExpired as error:
+                raise Refused(f"{command}: ran past the deadline of {deadline:g} s") from error
+            status = ran.returncode
+            shown += ran.stdout.decode("utf-8").splitlines() + ran.stderr.decode("utf-8").splitlines()
+            following = shlex.split(commands[index + 1]) if index + 1 < len(commands) else []
+            if status != 0 and following != SHOW_STATUS:
+                raise Refused(f"{command}: exited with {status}, which the transcript does not show (echo $?)")
     return shown
 
 
-def main():
+def main(arguments=None):
     """Checks or updates one transcript."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--isoline", required=True, type=pathlib.Path)
+    parser.add_argument("--env-printer", type=pathlib.Path)
+    parser.add_argument("--emulator", default="", help="the command a cross tree's programs run under")
+    parser.add_argument("--target-system", default=sys.platform)
+    parser.add_argument("--deadline", type=float, default=60, help="the seconds a command may take")
     parser.add_argument("--update", action="store_true")
     parser.add_argument("transcript", type=pathlib.Path)
-    options = parser.parse_args()
+    options = parser.parse_args(arguments)
 
     told = options.transcript.read_text(encoding="utf-8").splitlines()
     commands = [line.removeprefix(PROMPT) for line in told if line.startswith(PROMPT)]
@@ -71,8 +142,13 @@ def main():
         print(f"{options.transcript}: no command to run", file=sys.stderr)
         return 2
     try:
-        shown = transcriptOf(commands, options.isoline.resolve(), sorted(options.transcript.parent.glob("*.wat")))
-    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        shown = transcriptOf(commands, options.isoline.resolve(), sorted(options.transcript.parent.glob("*.wat")),
+                             systemOf(options.target_system), options.env_printer, shlex.split(options.emulator),
+                             options.deadline)
+    except Refused as error:
+        print(f"{options.transcript}: {error}", file=sys.stderr)
+        return 1
+    except (OSError, TranscriptError) as error:
         print(f"{options.transcript}: {error}", file=sys.stderr)
         return 2
     if options.update:

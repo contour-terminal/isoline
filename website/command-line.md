@@ -71,6 +71,16 @@ Dividing by zero stops the guest. WebAssembly calls that a *trap*, and Isoline t
 --8<-- "examples/website/cli/trap.console"
 ```
 
+A guest that does not compile is refused before anything runs, with the file, line and column of the mistake:
+
+```wat
+--8<-- "examples/website/cli/typo.wat"
+```
+
+```console
+--8<-- "examples/website/cli/compile-error.console"
+```
+
 In scripts, the exit status tells you what happened:
 
 | Status | Meaning |

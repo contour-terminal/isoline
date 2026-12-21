@@ -34,10 +34,14 @@ add_subdirectory(cache-doc)
 # WASI 0.3: the vendored WIT's and the wasi-testsuite's pins.
 add_subdirectory(wasi)
 
+# The documentation examples' harness, whose docs_examples target and doc-source rows the next lines use.
+include("${PROJECT_SOURCE_DIR}/examples/cmake/IsolineDocExamples.cmake")
+# What the documentation's transcripts run beside the tool (examples/website/check-transcript.py).
+add_subdirectory(support)
+
 # The files the documentation shows that are not docs examples of every tree (isoline_register_doc_source(),
 # examples/cmake/IsolineDocExamples.cmake): another phase's test sources, and examples only some hosts run, each with
 # the CI job that runs it where this tree does not. Adding one is adding a row.
-include("${PROJECT_SOURCE_DIR}/examples/cmake/IsolineDocExamples.cmake")
 get_property(isolineDocHostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE)
 set(isolineDocInstallCondition "ISOLINE_INSTALL AND ISOLINE_BUILD_EXAMPLES AND NOT CMAKE_CROSSCOMPILING \
 AND NOT ISOLINE_SANITIZE AND NOT ISOLINE_COVERAGE AND CMAKE_GENERATOR MATCHES \"^Ninja\"")
