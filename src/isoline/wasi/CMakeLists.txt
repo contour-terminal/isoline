@@ -69,6 +69,7 @@ target_sources(isoline_wasi
             sockets/ErrorMapping.hpp
             sockets/HostNameLookup.hpp
             sockets/HostTcpSocket.hpp
+            sockets/SocketOptions.hpp
             sockets/TcpStates.hpp
             NativeWasiServices.hpp
             StandardStreams.hpp
