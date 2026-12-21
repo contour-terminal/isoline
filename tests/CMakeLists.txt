@@ -1196,6 +1196,12 @@ if(ISOLINE_MODULE_LINT_CLANG)
                      --clang "${ISOLINE_MODULE_LINT_CLANG}")
     set_tests_properties(check-module-exports-visitor-selftest PROPERTIES LABELS "lint;docs" TIMEOUT 120
                                                                         SKIP_RETURN_CODE 77)
+    # The docs coverage check's rules (scripts/check-docs-coverage.py), one case each.
+    add_test(NAME check-docs-coverage-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-docs-coverage_test.py"
+                     --clang "${ISOLINE_MODULE_LINT_CLANG}")
+    set_tests_properties(check-docs-coverage-selftest PROPERTIES LABELS "lint;docs" TIMEOUT 120
+                                                                SKIP_RETURN_CODE 77)
     # The API reference's surface (scripts/docs-surface.py): its rules on the fixture, and docs/doxygen-surface.cfg
     # and the api-names block current with the isoline module's header set.
     add_test(NAME docs-surface-selftest

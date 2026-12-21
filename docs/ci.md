@@ -231,6 +231,10 @@ transcripts in `examples/website/`, so what a reader copies is what was tested:
   `docs-doxygen` (given `ISOLINE_DOXYGEN`) writes the reference into the built site, fails on any Doxygen warning,
   and checks that it documents exactly that surface.
 
+- every declaration of that surface carries a doc comment, on some declaration of its redeclaration chain, and so
+  does every public or protected member of a class it defines and every enumerator: `docs-coverage-<module>`
+  (`scripts/check-docs-coverage.py`, its member-kind table failing closed on a kind it does not know).
+
 `scripts/site-gate.sh` is the local gate. It does all of that, runs the build commands *Get started* gives, builds the
 `CMakeLists.txt` the embedding guide gives as a project of its own, and builds the site, where a missing region, file
 or page is an error. The *Website* workflow (`.github/workflows/pages.yml`) runs the same script on a pull request that

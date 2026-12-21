@@ -595,6 +595,13 @@ function(isoline_add_module)
     # shard's other tests that passed the self-hosted runner's 14 GiB and had it killed (#409); until the lint
     # reads the dump without holding it whole.
     set_tests_properties(module-exports-${arg_NAME} PROPERTIES LABELS lint TIMEOUT 300 RUN_SERIAL TRUE)
+    # Every declaration of the module's surface carries a doc comment (scripts/check-docs-coverage.py, P16 Task 8):
+    # the same walk of the same header set, as heavy, so alone too.
+    add_test(NAME docs-coverage-${arg_NAME}
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-docs-coverage.py"
+                     --clang "${ISOLINE_MODULE_LINT_CLANG}" --manifest "${manifest}"
+                     --work-directory "${PROJECT_BINARY_DIR}/modules/${arg_NAME}.docs-coverage")
+    set_tests_properties(docs-coverage-${arg_NAME} PROPERTIES LABELS "lint;docs" TIMEOUT 300 RUN_SERIAL TRUE)
     add_custom_target(isoline_write_module_exports_${arg_NAME}
                       COMMAND ${lint} --write
                       COMMENT "Generating the interface unit of module ${arg_NAME}: ${arg_SOURCE}"
