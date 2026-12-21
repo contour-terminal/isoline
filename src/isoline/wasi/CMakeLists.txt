@@ -82,7 +82,7 @@ target_sources(isoline_wasi
             WasiServices.hpp
             ${isolineWasiHeaders})
 target_link_libraries(isoline_wasi PUBLIC isoline::component isoline::component_async_task core::async core::base
-                                          core::fs core::net)
+                                          core::fs core::net core::text)
 # The clocks' resolutions, the broken-pipe codes and the sockets' system codes: this operating system's rows.
 if(WIN32)
     target_sources(isoline_wasi PRIVATE clocks/ClockResolutionRowsWindows.cpp cli/PipeRowsWindows.cpp
