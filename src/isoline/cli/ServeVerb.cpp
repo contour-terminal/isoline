@@ -1,0 +1,320 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <core/async/Task.hpp>
+#include <core/async/ThreadPoolExecutor.hpp>
+#include <core/net/EventLoop.hpp>
+#include <core/net/Sockets.hpp>
+#include <core/net/TerminationRequests.hpp>
+
+#include <chrono>
+#include <cstddef>
+#include <expected>
+#include <format>
+#include <memory>
+#include <optional>
+#include <ostream>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <isoline/api/Engine.hpp>
+#include <isoline/cli/ComponentSupport.hpp>
+#include <isoline/cli/EngineChoice.hpp>
+#include <isoline/cli/GrantOptions.hpp>
+#include <isoline/cli/NetworkOptions.hpp>
+#include <isoline/cli/ServeLifecycle.hpp>
+#include <isoline/cli/ToolCache.hpp>
+#include <isoline/cli/VerbSupport.hpp>
+#include <isoline/cli/Verbs.hpp>
+#include <isoline/component/Limits.hpp>
+#include <isoline/component/api/Component.hpp>
+#include <isoline/component/api/ComponentStore.hpp>
+#include <isoline/component/api/Linker.hpp>
+#include <isoline/wasi/CallRecorder.hpp>
+#include <isoline/wasi/NativeWasiServices.hpp>
+#include <isoline/wasi/StoreThread.hpp>
+#include <isoline/wasi/WasiContext.hpp>
+#include <isoline/wasi/WasiHost.hpp>
+#include <isoline/wasi/WasiLimits.hpp>
+#include <isoline/wasi/http/HostService.hpp>
+#include <isoline/wasi/http/WasiHttp.hpp>
+#include <isoline/wasi/policy/KeyDirectoryGuard.hpp>
+
+// `isoline serve` (P14b D9, Task 15): a wasi:http/service component, a store per request, until the operator
+// asks the process to end; the lifecycle itself is ServeLifecycle's.
+namespace isoline::cli
+{
+
+namespace
+{
+    namespace componentApi = component::api;
+
+    /// The start of the name of the interface a service exports (D9).
+    constexpr auto ServiceInterface = std::string_view { "wasi:http/handler@" };
+
+    /// The threads the WASI services' blocking calls run on (as `run`'s).
+    constexpr auto WasiBlockingThreads = std::size_t { 2 };
+
+    /// How long the serve waits, once it drained, for the flows its stores spawned on the loop to end.
+    constexpr auto PumpDrainDeadline = std::chrono::seconds { 5 };
+
+    /// How often it looks while it waits.
+    constexpr auto PumpDrainPoll = std::chrono::milliseconds { 1 };
+
+    /// The words of a TerminationSetupError.
+    [[nodiscard]] std::string_view wordsOf(core::net::TerminationSetupError error) noexcept
+    {
+        switch (error)
+        {
+            case core::net::TerminationSetupError::AlreadyHandled:
+                return "another handler holds SIGINT or SIGTERM";
+            case core::net::TerminationSetupError::SystemError: break;
+        }
+        return "the system refused the handler";
+    }
+
+    /// The URL @p address serves at, the port the one the listener got.
+    [[nodiscard]] std::string urlOf(ListenAddress const& address, uint16_t port)
+    {
+        if (address.host.contains(':'))
+            return std::format("http://[{}]:{}/", address.host, port);
+        return std::format("http://{}:{}/", address.host, port);
+    }
+
+    /// What every store of a serve is made of; borrowed, outliving the stores.
+    struct StoreParts
+    {
+        std::string_view input;                       ///< The component's path, for diagnostics.
+        api::Engine const* engine;                    ///< The component's engine.
+        api::IMemoryAllocator* allocator;             ///< Its memories' allocator.
+        componentApi::ComponentConfig const* config;  ///< Its features and caps.
+        componentApi::Component const* component;     ///< The component.
+        componentApi::Linker const* linker;           ///< WASI and wasi:http, defined.
+        wasi::WasiServices services;                  ///< Every store's services.
+        wasi::Grants const* grants;                   ///< Every store's grants.
+        wasi::WasiLimits const* limits;               ///< Their caps.
+        wasi::policy::KeyDirectoryGuard const* guard; ///< What the grants are checked against.
+        ToolKeyDirectory const* keyDirectory;         ///< The key directory, for a refusal's words.
+    };
+
+    /// A store with the service instantiated in it, over a fresh WasiContext of the grants.
+    [[nodiscard]] core::async::Task<std::expected<wasi::http::RequestStore, Failure>> makeStore(
+        StoreParts parts)
+    {
+        auto context =
+            co_await wasi::WasiContext::create(parts.services, *parts.grants, *parts.limits, parts.guard);
+        if (!context)
+            co_return std::unexpected { setupFailure(context.error(), parts.input, *parts.keyDirectory) };
+        auto store = std::make_unique<componentApi::ComponentStore>(
+            *parts.engine, *parts.allocator, *parts.config, std::move(*context));
+        auto instance = store->instantiate(*parts.component, *parts.linker);
+        if (!instance)
+            co_return std::unexpected { instantiateRefusal(instance.error(), parts.input) };
+        co_return wasi::http::RequestStore { .store = std::move(store), .instance = std::move(*instance) };
+    }
+
+    /// A store per request (D9).
+    class ServeStores final: public wasi::http::IRequestStoreFactory
+    {
+      public:
+        explicit ServeStores(StoreParts parts) noexcept: _parts { parts } {}
+
+        [[nodiscard]] core::async::Task<std::expected<wasi::http::RequestStore, std::string>> create()
+            override
+        {
+            auto made = co_await makeStore(_parts);
+            if (!made)
+                co_return std::unexpected { std::move(made.error().message) };
+            co_return std::move(*made);
+        }
+
+      private:
+        StoreParts _parts;
+    };
+
+    /// The services of a service's stores: the native ones, standard input at its end (the service world has
+    /// none to read).
+    [[nodiscard]] wasi::WasiServices serviceServices(wasi::WasiServices const& native,
+                                                     core::net::IInputStream& input)
+    {
+        return wasi::WasiServices { .loop = native.loop,
+                                    .blocking = native.blocking,
+                                    .fileSystem = native.fileSystem,
+                                    .pathPolicy = native.pathPolicy,
+                                    .random = native.random,
+                                    .insecureRandom = native.insecureRandom,
+                                    .wallClock = native.wallClock,
+                                    .standardInput = input,
+                                    .standardOutput = native.standardOutput,
+                                    .standardError = native.standardError,
+                                    .resolver = native.resolver,
+                                    .sockets = native.sockets,
+                                    .terminals = native.terminals,
+                                    .recorder = native.recorder };
+    }
+
+    /// The words of a serve's end.
+    [[nodiscard]] std::string endWords(ServeEnd const& end)
+    {
+        return std::format(
+            "isoline: {} requested: stopped serving ({} idle connections closed, {} closed at the "
+            "drain timeout, {} requests abandoned)",
+            core::net::toString(end.request),
+            end.closedIdle,
+            end.closedAtTimeout,
+            end.abandoned);
+    }
+
+    /// Serves the component @p arguments names.
+    Work serve(VerbContext context, VerbArguments arguments)
+    {
+        auto const& input = arguments.input;
+        auto* const loop = context.environment.loop;
+        auto const makeTermination = context.environment.terminationRequests;
+        if (loop == nullptr || makeTermination == nullptr)
+            co_return fail(
+                Refusal::InternalError,
+                std::format("{}: error: internal error: no event loop or termination requests", input));
+        // First, so that a request that arrives while the component loads is kept, not the default action.
+        auto termination = makeTermination(*loop);
+        if (!termination)
+            co_return fail(Refusal::HostFailure,
+                           std::format("isoline: host failure: cannot receive termination requests: {}",
+                                       wordsOf(termination.error())));
+
+        auto grants = grantsFrom(arguments, context.environment.processEnvironment, input);
+        if (!grants)
+            co_return fail(Refusal::CommandLine, std::format("{}: error: {}", input, grants.error()));
+        auto policy = networkPolicyFrom(arguments);
+        if (!policy)
+            co_return fail(Refusal::CommandLine, std::format("{}: error: {}", input, policy.error()));
+        auto const listenAddress = parseListenAddress(arguments.value(VerbOption::Listen));
+        if (!listenAddress)
+            co_return fail(Refusal::CommandLine,
+                           std::format("{}: error: --listen {}", input, listenAddress.error()));
+        auto const lifecycle = serveLifecycleOptionsFrom(arguments);
+        if (!lifecycle)
+            co_return fail(Refusal::CommandLine, std::format("{}: error: {}", input, lifecycle.error()));
+
+        auto const maxBytes = readLimitOf(input, context);
+        auto read = inputOf(co_await context.files.read(input, maxBytes), input, maxBytes);
+        if (!read)
+            co_return std::unexpected { std::move(read).error() };
+        if (!isBinary(*read))
+        {
+            auto compiled =
+                compiledText(std::string_view { reinterpret_cast<char const*>(read->data()), read->size() },
+                             context,
+                             input);
+            if (!compiled)
+                co_return std::unexpected { std::move(compiled).error() };
+            read = std::move(*compiled);
+        }
+        if (formatOf(*read).kind != BinaryKind::Component)
+            co_return fail(
+                Refusal::NotAService,
+                std::format("{}: error: not a wasi:http/service component: it is a core module", input));
+        auto const choice =
+            engineConfigFrom(arguments, context.features, context.limits, context.environment);
+        if (!choice)
+            co_return std::unexpected { choice.error() };
+        auto const engine = api::Engine { choice->config };
+        auto const config = componentApi::ComponentConfig {
+            .features = componentRunFeatures(),
+            .limits = component::ComponentLimits { .maxComponentBytes = context.limits.maxModuleBytes }
+        };
+        auto loader = componentApi::EngineCoreModuleLoader { engine };
+        auto validator = componentApi::EngineCoreModuleValidator { engine };
+        auto component = componentApi::Component::load(engine, *read, config, loader, validator);
+        if (!component)
+            co_return std::unexpected { componentLoadFailure(component.error(), input) };
+        if (!exportsInterface(*component, ServiceInterface))
+            co_return fail(Refusal::NotAService,
+                           std::format("{}: error: not a wasi:http/service component: it exports no {}",
+                                       input,
+                                       ServiceInterface));
+
+        auto keyDirectory = co_await openToolKeyDirectory(context.environment);
+        if (!keyDirectory)
+            co_return std::unexpected { keyUnavailable(keyDirectory.error(), input) };
+
+        // Every store runs on the loop's thread, the verb's.
+        wasi::requireStoreOnLoopThread(*loop);
+        auto const thread = engine.prepareThread();
+        if (!thread)
+            co_return fail(
+                Refusal::EngineRefused,
+                std::format("{}: error: the engine cannot run here: this thread cannot be prepared", input));
+        auto blocking = core::async::ThreadPoolExecutor { WasiBlockingThreads };
+        auto tls = co_await clientTlsFor(context, arguments, &blocking);
+        if (!tls)
+            co_return std::unexpected { std::move(tls.error()) };
+        auto native = wasi::makeNativeWasiServices(*loop,
+                                                   blocking,
+                                                   context.environment.fileSystem,
+                                                   wasi::NativeNetworkOptions { .policy = *policy });
+        auto log = wasi::CallLog {};
+        auto const& logPath = arguments.option(VerbOption::WasiCallLog);
+        auto closedInput = ClosedStandardInput {};
+        auto const services = serviceServices(native->services(logPath ? &log : nullptr), closedInput);
+        auto const limits = wasi::WasiLimits {};
+        auto network = ComponentNetwork { *loop, services.resolver, std::move(*policy), std::move(*tls) };
+        auto const host = wasi::WasiHost { services, limits };
+        auto const http = wasi::http::WasiHttp { host, network.services() };
+        auto linker = componentApi::Linker { config };
+        if (auto const defined = host.define(linker).and_then([&] { return http.define(linker); }); !defined)
+            co_return fail(Refusal::InternalError,
+                           std::format("{}: error: internal error: the WASI host cannot be defined", input));
+        auto const guard =
+            wasi::policy::KeyDirectoryGuard { context.environment.fileSystem, *keyDirectory->handle };
+        auto const allocator = engine.defaultMemoryAllocator();
+        auto const parts = StoreParts { .input = input,
+                                        .engine = &engine,
+                                        .allocator = allocator.get(),
+                                        .config = &config,
+                                        .component = &*component,
+                                        .linker = &linker,
+                                        .services = services,
+                                        .grants = &*grants,
+                                        .limits = &limits,
+                                        .guard = &guard,
+                                        .keyDirectory = &*keyDirectory };
+        // One store before listening: a refused grant or an import this build lacks ends the serve here.
+        if (auto probe = co_await makeStore(parts); !probe)
+            co_return std::unexpected { std::move(probe.error()) };
+
+        auto listener = core::net::listen(*loop, listenAddress->host, listenAddress->port);
+        if (!listener)
+            co_return fail(Refusal::ListenFailed,
+                           std::format("isoline: error: cannot listen on {}: {}",
+                                       arguments.value(VerbOption::Listen),
+                                       listener.error().toString()));
+        // The first line of the diagnostics, which a client waits for (D9).
+        context.diagnostics << "isoline: serving " << urlOf(*listenAddress, (*listener)->boundPort()) << '\n'
+                            << std::flush;
+
+        auto const spawnedBefore = loop->spawnedCount();
+        auto stores = ServeStores { parts };
+        auto handler = wasi::http::ComponentHttpHandler { http, stores };
+        auto const end =
+            co_await serveUntilTerminated(loop, listener->get(), &handler, termination->get(), *lifecycle);
+        // The stores still streaming a response hold flows on the loop, which end with their connections.
+        auto const deadline = loop->clock().now() + PumpDrainDeadline;
+        while (loop->spawnedCount() > spawnedBefore && loop->clock().now() < deadline)
+            co_await loop->delay(PumpDrainPoll);
+        context.diagnostics << endWords(end) << '\n' << std::flush;
+        auto outcome = std::expected<void, Failure> {};
+        if (logPath)
+            outcome = writeCallLog(context, *logPath, log);
+        (*termination)->acknowledge();
+        co_return outcome;
+    }
+} // namespace
+
+core::async::Task<ExitCode> serveVerb(VerbContext context, VerbArguments arguments)
+{
+    auto subject = arguments.input;
+    co_return reported(context, co_await guarded(serve(context, std::move(arguments)), std::move(subject)));
+}
+
+} // namespace isoline::cli

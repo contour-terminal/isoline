@@ -21,8 +21,10 @@
 #include <vector>
 
 #include <isoline/api/Engine.hpp>
+#include <isoline/cli/ComponentSupport.hpp>
 #include <isoline/cli/EngineChoice.hpp>
 #include <isoline/cli/GrantOptions.hpp>
+#include <isoline/cli/NetworkOptions.hpp>
 #include <isoline/cli/ToolCache.hpp>
 #include <isoline/component/Features.hpp>
 #include <isoline/component/Limits.hpp>
@@ -37,6 +39,7 @@
 #include <isoline/wasi/WasiHost.hpp>
 #include <isoline/wasi/WasiLimits.hpp>
 #include <isoline/wasi/generated/BoundFunctions.hpp>
+#include <isoline/wasi/http/WasiHttp.hpp>
 #include <isoline/wasi/policy/KeyDirectoryGuard.hpp>
 
 namespace isoline::cli
@@ -48,6 +51,12 @@ namespace
 
     /// The export a wasi:cli/command component runs by (D10).
     constexpr auto RunExport = std::string_view { "wasi:cli/run@0.3.2#run" };
+
+    /// The start of the name of the interface a wasi:cli/command component exports.
+    constexpr auto CommandInterface = std::string_view { "wasi:cli/run@" };
+
+    /// The start of the name of the interface a wasi:http service exports, which `serve` runs (P14b D9).
+    constexpr auto ServiceInterface = std::string_view { "wasi:http/handler@" };
 
     /// The run export as the bound-function table spells it, which the call log records.
     constexpr auto RunExportPath = std::string_view { "wasi:cli/run#run" };
@@ -69,36 +78,6 @@ namespace
         { .caseIndex = 1, .status = ExitCode { 1 } },
     });
 
-    /// The gated features a component `run` takes beyond WASI 0.3's own: the async built-ins and stackful
-    /// lifts a toolchain's async guests use, and error contexts. Adding one is adding a row.
-    constexpr auto RunFeatureRows = std::to_array<component::ComponentFeature>({
-        component::ComponentFeature::MoreAsyncBuiltins,
-        component::ComponentFeature::StackfulAsync,
-        component::ComponentFeature::ErrorContext,
-    });
-
-    /// WASI 0.3's features and RunFeatureRows.
-    [[nodiscard]] constexpr component::ComponentFeatureSet runFeatures() noexcept
-    {
-        auto features = component::ComponentFeatureSet::wasi03();
-        for (auto const feature: RunFeatureRows)
-            features = features.with(feature);
-        return features;
-    }
-
-    /// What a refusal of an unsatisfied import adds for the packages this build does not implement (D13).
-    struct UnimplementedPackageRow
-    {
-        std::string_view prefix; ///< The start of the import's name.
-        std::string_view words;  ///< What the refusal adds.
-    };
-
-    /// wasi:sockets and wasi:http are P14b's.
-    constexpr auto UnimplementedPackageRows = std::to_array<UnimplementedPackageRow>({
-        { .prefix = "wasi:sockets/", .words = ": not implemented in this build" },
-        { .prefix = "wasi:http/", .words = ": not implemented in this build" },
-    });
-
     /// The longest the drive waits on the loop between two turns of a store that awaits the host.
     constexpr auto MaxHostWait = std::chrono::microseconds { 1000 };
 
@@ -107,117 +86,6 @@ namespace
 
     /// How many threads the store resumes in a row before the loop gets a turn.
     constexpr auto RunsPerLoopTurn = 64;
-
-    /// The words of a grant's refusal (D9).
-    struct GrantRefusalRow
-    {
-        wasi::GrantRefusal refusal; ///< Why.
-        std::string_view words;     ///< What the diagnostic says of it.
-    };
-
-    /// One row per GrantRefusal.
-    constexpr auto GrantRefusalRows = std::to_array<GrantRefusalRow>({
-        { .refusal = wasi::GrantRefusal::IsKeyDirectory, .words = "it is the key directory" },
-        { .refusal = wasi::GrantRefusal::ContainsKeyDirectory, .words = "it contains the key directory" },
-        { .refusal = wasi::GrantRefusal::InsideKeyDirectory, .words = "it lies inside the key directory" },
-        { .refusal = wasi::GrantRefusal::IdentityUnavailable,
-          .words = "the file system cannot tell whether it holds the key directory" },
-    });
-
-    /// The words of @p refusal.
-    [[nodiscard]] std::string_view wordsOf(wasi::GrantRefusal refusal)
-    {
-        auto const row = std::ranges::find(GrantRefusalRows, refusal, &GrantRefusalRow::refusal);
-        return row == GrantRefusalRows.end() ? std::string_view { "refused" } : row->words;
-    }
-
-    /// The failure of a WASI context that could not be made.
-    [[nodiscard]] Failure setupFailure(wasi::WasiSetupError const& error,
-                                       std::string_view input,
-                                       ToolKeyDirectory const& keyDirectory)
-    {
-        auto const message = wasi::messageOf(error.failure);
-        switch (error.failure)
-        {
-            case wasi::WasiSetupFailure::GrantRefused:
-                return Failure { .refusal = Refusal::GrantRefused,
-                                 .message = std::format(
-                                     "{}: error: {} {}: {} ({})",
-                                     input,
-                                     message,
-                                     error.subject,
-                                     wordsOf(error.refusal.value_or(wasi::GrantRefusal::IdentityUnavailable)),
-                                     core::pathToUtf8(keyDirectory.path)) };
-            case wasi::WasiSetupFailure::PreopenFailed:
-                return Failure { .refusal = Refusal::GrantRefused,
-                                 .message =
-                                     std::format("{}: error: {} {}: {}",
-                                                 input,
-                                                 message,
-                                                 error.subject,
-                                                 error.cause ? error.cause->toString() : std::string {}) };
-            case wasi::WasiSetupFailure::TooManyPreopens:
-            case wasi::WasiSetupFailure::ArgumentsTooLarge:
-            case wasi::WasiSetupFailure::EnvironmentTooLarge:
-                return Failure { .refusal = Refusal::CommandLine,
-                                 .message =
-                                     std::format("{}: error: {} ({})", input, message, error.subject) };
-            case wasi::WasiSetupFailure::StandardStreamsFailed:
-            case wasi::WasiSetupFailure::FileSystemFailed: break;
-        }
-        return Failure { .refusal = Refusal::HostFailure,
-                         .message = std::format("{}: error: {}: {}", input, message, error.subject) };
-    }
-
-    /// The failure of an instantiation the store refused.
-    [[nodiscard]] Failure instantiateRefusal(componentApi::InstantiateComponentError const& error,
-                                             std::string_view input)
-    {
-        auto const unimplemented = [](std::string_view name) {
-            auto const row = std::ranges::find_if(UnimplementedPackageRows,
-                                                  [name](UnimplementedPackageRow const& candidate) {
-                                                      return name.starts_with(candidate.prefix);
-                                                  });
-            return row == UnimplementedPackageRows.end() ? std::string_view {} : row->words;
-        };
-        return std::visit(
-            core::Overloaded {
-                [&](componentApi::UnsatisfiedImport const& import) {
-                    return Failure { .refusal = Refusal::ImportsUnprovided,
-                                     .message = std::format("{}: error: unsatisfied import `{}`{}",
-                                                            input,
-                                                            import.name,
-                                                            unimplemented(import.name)) };
-                },
-                [&](componentApi::ImportTypeMismatch const& import) {
-                    return Failure { .refusal = Refusal::ImportsUnprovided,
-                                     .message = std::format("{}: error: import `{}` is not of the type this "
-                                                            "build provides: {}",
-                                                            input,
-                                                            import.name,
-                                                            import.detail) };
-                },
-                [&](component::runtime::InstantiationFailure const& failure) {
-                    if (auto const* const trap = std::get_if<component::canonical::Trap>(&failure.detail))
-                        return Failure { .refusal = Refusal::Trapped,
-                                         .message = std::format("{}: trap: {}", input, trap->message()) };
-                    if (failure.kind == component::runtime::InstantiationFailureKind::HostMemoryExhausted)
-                        return Failure { .refusal = Refusal::OutOfMemory,
-                                         .message = std::format("{}: error: out of memory", input) };
-                    return Failure { .refusal = Refusal::EngineRefused,
-                                     .message = std::format("{}: error: the component cannot be instantiated",
-                                                            input) };
-                },
-                [&](auto const& /*internal*/) {
-                    return Failure { .refusal = Refusal::InternalError,
-                                     .message =
-                                         std::format("{}: error: internal error: the instantiation was "
-                                                     "refused",
-                                                     input) };
-                },
-            },
-            error);
-    }
 
     /// How driving a call ended.
     enum class DriveState : uint8_t
@@ -310,18 +178,6 @@ namespace
         return fail(Refusal::HostFailure, std::format("isoline: host failure: {}", error.message()));
     }
 
-    /// Writes the WASI functions a run reached to @p path (`--wasi-call-log`).
-    [[nodiscard]] std::expected<void, Failure> writeCallLog(VerbContext const& context,
-                                                            std::string_view path,
-                                                            wasi::CallLog const& log)
-    {
-        auto const lines = log.lines();
-        auto const bytes = std::span { reinterpret_cast<std::byte const*>(lines.data()), lines.size() };
-        if (!context.files.write(path, bytes))
-            return fail(Refusal::Unwritable, std::format("{}: error: cannot write the call log", path));
-        return {};
-    }
-
     /// What runInStore() runs with; every pointer borrowed, outliving the task.
     struct StoreRun
     {
@@ -331,6 +187,7 @@ namespace
         componentApi::Component const* component;    ///< The component.
         wasi::WasiServices const* services;          ///< The WASI services.
         wasi::WasiLimits const* limits;              ///< Their caps.
+        wasi::http::WasiHttpServices const* http;    ///< The wasi:http host's network (P14b D3).
         wasi::ICallRecorder* recorder;               ///< Sees every call; none when null.
         core::net::EventLoop* loop;                  ///< Where the store is driven.
         std::optional<ExitCode>* status;             ///< Where the guest's exit status goes.
@@ -365,8 +222,9 @@ namespace
         auto const input = run.input;
         auto const* const wasi = wasiContext.get();
         auto const host = wasi::WasiHost { *run.services, *run.limits };
+        auto const http = wasi::http::WasiHttp { host, *run.http };
         auto linker = componentApi::Linker { *run.config };
-        if (auto const defined = host.define(linker); !defined)
+        if (auto const defined = host.define(linker).and_then([&] { return http.define(linker); }); !defined)
             co_return fail(Refusal::InternalError,
                            std::format("{}: error: internal error: the WASI host cannot be defined", input));
         auto const thread = run.engine->prepareThread();
@@ -439,12 +297,15 @@ Work runComponent(VerbContext context,
     auto grants = grantsFrom(arguments, context.environment.processEnvironment, input);
     if (!grants)
         co_return fail(Refusal::CommandLine, std::format("{}: error: {}", input, grants.error()));
+    auto policy = networkPolicyFrom(arguments);
+    if (!policy)
+        co_return fail(Refusal::CommandLine, std::format("{}: error: {}", input, policy.error()));
     auto const choice = engineConfigFrom(arguments, context.features, context.limits, context.environment);
     if (!choice)
         co_return std::unexpected { choice.error() };
     auto const engine = api::Engine { choice->config };
     auto const config = componentApi::ComponentConfig {
-        .features = runFeatures(),
+        .features = componentRunFeatures(),
         .limits = component::ComponentLimits { .maxComponentBytes = context.limits.maxModuleBytes }
     };
     // Uncached: P8's tool cache keeps core modules, and P11's loader seam is synchronous (left for a later
@@ -456,6 +317,12 @@ Work runComponent(VerbContext context,
         co_return std::unexpected { componentLoadFailure(component.error(), input) };
     if (arguments.isGiven(VerbOption::PrepareOnly))
         co_return std::expected<void, Failure> {};
+    if (!exportsInterface(*component, CommandInterface) && exportsInterface(*component, ServiceInterface))
+        co_return fail(
+            Refusal::NotACommand,
+            std::format("{}: error: not a wasi:cli/command component: it serves wasi:http/handler; use "
+                        "`isoline serve`",
+                        input));
 
     // The key directory first, created where missing, so that no grant can cover a key that does not exist
     // yet.
@@ -466,12 +333,18 @@ Work runComponent(VerbContext context,
     // The store's thread is the loop's (Task 17 ruling): the verb runs on it, and drives the store there.
     wasi::requireStoreOnLoopThread(*loop);
     auto blocking = core::async::ThreadPoolExecutor { WasiBlockingThreads };
-    auto native = wasi::makeNativeWasiServices(*loop, blocking, context.environment.fileSystem);
+    auto tls = co_await clientTlsFor(context, arguments, &blocking);
+    if (!tls)
+        co_return std::unexpected { std::move(tls.error()) };
+    auto native = wasi::makeNativeWasiServices(
+        *loop, blocking, context.environment.fileSystem, wasi::NativeNetworkOptions { .policy = *policy });
     auto log = wasi::CallLog {};
     auto const& logPath = arguments.option(VerbOption::WasiCallLog);
     auto* const recorder = logPath ? &log : nullptr;
     auto const services = native->services(recorder);
     auto const limits = wasi::WasiLimits {};
+    auto network = ComponentNetwork { *loop, services.resolver, std::move(*policy), std::move(*tls) };
+    auto const http = network.services();
     auto const guard =
         wasi::policy::KeyDirectoryGuard { context.environment.fileSystem, *keyDirectory->handle };
     auto made = co_await wasi::WasiContext::create(services, std::move(*grants), limits, &guard);
@@ -484,6 +357,7 @@ Work runComponent(VerbContext context,
                                                   .component = &*component,
                                                   .services = &services,
                                                   .limits = &limits,
+                                                  .http = &http,
                                                   .recorder = recorder,
                                                   .loop = loop,
                                                   .status = status },

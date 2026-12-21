@@ -1,18 +1,29 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""`isoline run` for wasi:cli/command components (P14a Task 17), end to end in real processes.
+"""`isoline run` for wasi:cli/command components (P14a Task 17) and `isoline serve` for wasi:http/service components
+(P14b Task 15), end to end in real processes.
 
-    component_run.py --isoline PROGRAM --scratch DIRECTORY CASE
+    component_run.py --isoline PROGRAM --scratch DIRECTORY [--suite DIRECTORY] CASE
     component_run.py --list-cases
 
 Every case writes its guests as component text (`isoline run` takes text as it takes a binary) from one template,
 and runs the real `isoline` binary with the user's directories (XDG_*, APPDATA, LOCALAPPDATA, HOME) pointed into a
 fresh directory below SCRATCH, each process under a timeout. The exit status is 0 when the case passed, 77 when it
-skipped (CTest's SKIP_RETURN_CODE), else 1. Python standard library only.
+skipped (CTest's SKIP_RETURN_CODE), else 1. The cases named RunComponent.* run `run`, those named Serve.* `serve`:
+these take their guests from the pinned wasi-testsuite (SUITE, filled by the target wasi-testsuite-fetch) and skip
+without it, signal the `serve` child they started (never this process), and kill it by its PID when a case fails.
+Python standard library only.
 """
 
 import argparse
+import http.client
+import http.server
 import os
+import re
+import select
+import socket
+import threading
+import time
 import shutil
 import signal
 import stat
@@ -155,9 +166,10 @@ def guest(text="", byte_count=None, action="ok", imports=""):
 class Context:
     """The isoline binary, run in one home directory."""
 
-    def __init__(self, isoline, scratch):
+    def __init__(self, isoline, scratch, suite=None):
         self.isoline = isoline
         self.scratch = scratch
+        self.suite = suite
         self.home = scratch / "home"
         self.config = scratch / "config"
         self.environment = {name: value for name, value in os.environ.items() if not name.startswith("CONTOUR_")}
@@ -185,10 +197,17 @@ class Context:
         path.write_text(text, encoding="utf-8")
         return path
 
-    def run(self, *arguments, stdin=b""):
-        process = subprocess.run([self.isoline, "run", *map(str, arguments)], input=stdin, capture_output=True,
+    def run(self, *arguments, stdin=b"", verb="run"):
+        process = subprocess.run([self.isoline, verb, *map(str, arguments)], input=stdin, capture_output=True,
                                  env=self.environment, timeout=TIMEOUT_SECONDS, check=False)
         return Result(process.returncode, process.stdout, process.stderr.decode("utf-8", "replace"))
+
+    def suite_guest(self, name):
+        """The pinned wasi-testsuite's guest NAME (`http-service`), or Skip without the suite."""
+        path = None if self.suite is None else self.suite / "prebuilt" / f"{name}.wasm"
+        if path is None or not path.is_file():
+            raise Skip("wasi-testsuite not fetched (target wasi-testsuite-fetch)")
+        return path
 
 
 def expect(result, status, stdout=None, stderr_contains=()):
@@ -277,9 +296,33 @@ def case_not_a_command(context):
 
 
 def case_unsatisfied_import_named(context):
-    text = guest("hi", imports='(import "wasi:sockets/types@0.3.2" (instance (export "f" (func))))')
-    expect(context.run(context.write_guest("sockets", text)), 126, stdout=b"",
-           stderr_contains=("wasi:sockets/types@0.3.2", "not implemented in this build"))
+    text = guest("hi", imports='(import "wasi:nonesuch/types@0.3.2" (instance (export "f" (func))))')
+    expect(context.run(context.write_guest("nonesuch", text)), 126, stdout=b"",
+           stderr_contains=("unsatisfied import `wasi:nonesuch/types@0.3.2`",))
+
+
+# A component that exports wasi:http/handler and no wasi:cli/run: a service, which `run` refuses for `serve`.
+HANDLER_ONLY = """(component
+  (core module $m (func (export "f")))
+  (core instance $i (instantiate $m))
+  (func $f (canon lift (core func $i "f")))
+  (instance $h (export "handle" (func $f)))
+  (export "wasi:http/handler@0.3.2" (instance $h)))
+"""
+
+
+def case_handler_only_is_126(context):
+    expect(context.run(context.write_guest("service", HANDLER_ONLY)), 126, stdout=b"",
+           stderr_contains=("not a wasi:cli/command component", "use `isoline serve`"))
+
+
+def case_default_denies_network(context):
+    # The suite's TCP bind test binds and listens on loopback: denied without a network flag (P14b D2), so the
+    # guest sees access-denied and fails its own assertion; with --inherit-network it passes.
+    path = context.suite_guest("sockets-tcp-bind")
+    denied = context.run(path)
+    require(denied.status not in (0, 125, 126, 127), f"exit {denied.status} without a grant; {denied.stderr!r}")
+    expect(context.run("--inherit-network", path), 0)
 
 
 def case_prepare_only(context):
@@ -326,6 +369,207 @@ def case_invalid_component_refused(context):
     text = "(component (core module (func (result i32))))"
     expect(context.run(context.write_guest("invalid", text)), 126, stdout=b"")
 
+# `isoline serve` (P14b Task 15). POSIX only: the cases signal the child they started.
+SERVING = re.compile(r"^isoline: serving http://127\.0\.0\.1:(\d+)/$")
+
+
+class Served:
+    """An `isoline serve` child: started, its URL read from the first line of its standard error, stopped by SIGINT
+    or killed by its PID."""
+
+    def __init__(self, context, *arguments):
+        if os.name != "posix":
+            raise Skip("the serve cases signal their child, which is POSIX's")
+        self.process = subprocess.Popen([context.isoline, "serve", "--listen", "127.0.0.1:0", *map(str, arguments)],
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                        env=context.environment)
+        self.first_line = self._line(TIMEOUT_SECONDS)
+        match = SERVING.match(self.first_line)
+        if not match:
+            self.kill()
+            raise Failure(f"first stderr line {self.first_line!r}; rest {self.process.stderr.read()!r}")
+        self.port = int(match.group(1))
+
+    def _line(self, timeout):
+        deadline = time.monotonic() + timeout
+        line = b""
+        while not line.endswith(b"\n"):
+            left = deadline - time.monotonic()
+            if left <= 0 or not select.select([self.process.stderr], [], [], left)[0]:
+                self.kill()
+                raise Failure(f"no stderr line within {timeout} s")
+            # Unbuffered, a byte at a time: a buffered read would take more than the line, and select() would then
+            # wait for bytes already read.
+            byte = os.read(self.process.stderr.fileno(), 1)
+            if not byte:
+                break
+            line += byte
+        return line.decode("utf-8", "replace").rstrip("\n")
+
+    def request(self, method, path, body=None):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=TIMEOUT_SECONDS)
+        try:
+            connection.request(method, path, body=body)
+            response = connection.getresponse()
+            return response.status, response.read()
+        finally:
+            connection.close()
+
+    def interrupt(self):
+        """Sends SIGINT and waits for the exit: its status and the rest of its standard error."""
+        self.process.send_signal(signal.SIGINT)
+        return self.wait()
+
+    def wait(self):
+        try:
+            _, stderr = self.process.communicate(timeout=TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            self.kill()
+            raise
+        return self.process.returncode, stderr.decode("utf-8", "replace")
+
+    def kill(self):
+        if self.process.poll() is None:
+            os.kill(self.process.pid, signal.SIGKILL)
+            self.process.wait()
+
+
+def served(context, *arguments):
+    try:
+        return Served(context, *arguments)
+    except OSError as error:
+        raise Failure(f"cannot start isoline serve: {error}") from error
+
+
+def case_serve_first_line_is_the_url(context):
+    server = served(context, context.suite_guest("http-service"))
+    try:
+        status, body = server.request("GET", "/")
+        require((status, body) == (200, b"hey\n"), f"GET / answered {status} {body!r}")
+        require(server.request("GET", "/whatever")[0] == 404, "GET /whatever is not 404")
+    finally:
+        code, stderr = server.interrupt()
+    require(code == 0, f"exit {code}; stderr {stderr!r}")
+
+
+def raw_request(port, text):
+    connection = socket.create_connection(("127.0.0.1", port), timeout=TIMEOUT_SECONDS)
+    connection.sendall(text)
+    return connection
+
+
+def read_response(connection):
+    """One response with a Content-Length, read to its end: its status and body."""
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = connection.recv(4096)
+        require(chunk, f"the connection ended within a head: {data!r}")
+        data += chunk
+    head, _, body = data.partition(b"\r\n\r\n")
+    length = 0
+    for line in head.split(b"\r\n")[1:]:
+        name, _, value = line.partition(b":")
+        if name.strip().lower() == b"content-length":
+            length = int(value.strip())
+    while len(body) < length:
+        chunk = connection.recv(4096)
+        require(chunk, "the connection ended within a body")
+        body += chunk
+    return int(head.split(b" ")[1]), body[:length]
+
+
+def case_serve_sigint_drains_and_exits_zero(context):
+    server = served(context, "--drain-timeout", "10s", context.suite_guest("http-service-echo"))
+    try:
+        # A request in flight: its body arrives in two halves, the second after SIGINT.
+        connection = raw_request(server.port, b"POST /echo HTTP/1.1\r\nHost: t\r\nContent-Length: 10\r\n\r\nhello")
+        time.sleep(0.5)
+        server.process.send_signal(signal.SIGINT)
+        time.sleep(0.5)
+        require(server.process.poll() is None, "serve exited with a request in flight")
+        connection.sendall(b"world")
+        status, body = read_response(connection)
+        require((status, body) == (200, b"helloworld"), f"answered {status} {body!r}")
+        connection.close()
+        code, stderr = server.wait()
+    finally:
+        server.kill()
+    require(code == 0, f"exit {code}; stderr {stderr!r}")
+    require("interrupt requested" in stderr, f"stderr {stderr!r}")
+
+
+def case_serve_idle_keep_alive_closed_at_once(context):
+    server = served(context, context.suite_guest("http-service"))
+    try:
+        connection = raw_request(server.port, b"GET / HTTP/1.1\r\nHost: t\r\n\r\n")
+        require(read_response(connection) == (200, b"hey\n"), "GET / was not answered")
+        asked = time.monotonic()
+        server.process.send_signal(signal.SIGINT)
+        require(connection.recv(1) == b"", "the idle connection got bytes")
+        closed = time.monotonic() - asked
+        code, stderr = server.wait()
+        exited = time.monotonic() - asked
+    finally:
+        server.kill()
+    require(closed < 0.1, f"the idle connection closed after {closed:.3f} s")
+    require(exited < 1.0, f"serve exited after {exited:.3f} s")
+    require(code == 0, f"exit {code}; stderr {stderr!r}")
+
+
+class EchoHandler(http.server.BaseHTTPRequestHandler):
+    """The suite runner's `echo-body` endpoint: a POST's body back, 200."""
+
+    protocol_version = "HTTP/1.1"
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("content-length", "0")))
+        self.send_response(200)
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format, *args):
+        del format, args
+
+
+def case_serve_env_and_cli_imports(context):
+    # The suite's http-client reads its server from HTTP_SERVER_MAIN through wasi:cli/environment (D9).
+    guest_path = context.suite_guest("http-client")
+    echo = http.server.ThreadingHTTPServer(("127.0.0.1", 0), EchoHandler)
+    thread = threading.Thread(target=echo.serve_forever, daemon=True)
+    thread.start()
+    try:
+        server = served(context, "--env", f"HTTP_SERVER_MAIN=127.0.0.1:{echo.server_address[1]}",
+                        "--allow-connect", "127.0.0.1:*", guest_path)
+        try:
+            status, body = server.request("GET", "/")
+        finally:
+            code, stderr = server.interrupt()
+    finally:
+        echo.shutdown()
+        thread.join()
+    require(status == 200, f"GET / answered {status} {body!r}; stderr {stderr!r}")
+    require(code == 0, f"exit {code}; stderr {stderr!r}")
+
+
+def case_serve_call_log_written(context):
+    log = context.scratch / "calls.log"
+    server = served(context, "--wasi-call-log", log, context.suite_guest("http-service"))
+    try:
+        server.request("GET", "/")
+    finally:
+        code, stderr = server.interrupt()
+    require(code == 0, f"exit {code}; stderr {stderr!r}")
+    lines = log.read_text(encoding="utf-8").splitlines()
+    require("wasi:http/handler#handle export" in lines, f"no handle export in {lines!r}")
+    require("wasi:http/types#response.new import" in lines, f"no response.new in {lines!r}")
+
+
+def case_serve_not_a_service_is_126(context):
+    result = context.run(context.write_guest("hello", guest("hi")), verb="serve")
+    expect(result, 126, stdout=b"", stderr_contains=("not a wasi:http/service component",))
+
+
 CASES = {
     "helloWorld": case_hello_world,
     "exitStatusPassThrough": case_exit_status_pass_through,
@@ -344,26 +588,43 @@ CASES = {
     "missingGrantRefused": case_missing_grant_refused,
     "malformedGrantRefused": case_malformed_grant_refused,
     "invalidComponentRefused": case_invalid_component_refused,
+    "handlerOnlyIs126": case_handler_only_is_126,
+    "defaultDeniesNetwork": case_default_denies_network,
 }
+
+# `serve`'s cases, registered as Serve.<name>.
+SERVE_CASES = {
+    "firstLineIsTheUrl": case_serve_first_line_is_the_url,
+    "sigintDrainsAndExitsZero": case_serve_sigint_drains_and_exits_zero,
+    "idleKeepAliveClosedAtOnce": case_serve_idle_keep_alive_closed_at_once,
+    "envAndCliImports": case_serve_env_and_cli_imports,
+    "callLogWritten": case_serve_call_log_written,
+    "notAServiceIs126": case_serve_not_a_service_is_126,
+}
+
+# Every case by its CTest name.
+ALL_CASES = {**{f"RunComponent.{name}": case for name, case in CASES.items()},
+             **{f"Serve.{name}": case for name, case in SERVE_CASES.items()}}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--isoline")
     parser.add_argument("--scratch", type=Path)
+    parser.add_argument("--suite", type=Path)
     parser.add_argument("--list-cases", action="store_true")
     parser.add_argument("case", nargs="?")
     options = parser.parse_args()
     if options.list_cases:
-        print("\n".join(CASES))
+        print("\n".join(ALL_CASES))
         return 0
-    if options.case not in CASES or not options.isoline or not options.scratch:
+    if options.case not in ALL_CASES or not options.isoline or not options.scratch:
         parser.error("give --isoline, --scratch and one case of --list-cases")
     scratch = options.scratch.resolve()
     shutil.rmtree(scratch, ignore_errors=True)
     scratch.mkdir(parents=True)
     try:
-        CASES[options.case](Context(options.isoline, scratch))
+        ALL_CASES[options.case](Context(options.isoline, scratch, options.suite))
     except Skip as skip:
         print(f"SKIP {options.case}: {skip}")
         return SKIPPED

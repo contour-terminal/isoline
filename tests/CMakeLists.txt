@@ -1376,7 +1376,8 @@ if(isolineHostRunsCompiledCode AND Python3_Interpreter_FOUND)
                              SKIP_RETURN_CODE 77)
     endforeach()
 endif()
-# `run` for wasi:cli/command components (P14a Task 17), end to end in real processes (cli/component_run.py): each
+# `run` for wasi:cli/command components (P14a Task 17) and `serve` for wasi:http/service ones (P14b Task 15), end to
+# end in real processes (cli/component_run.py): each
 # case writes its guests as component text and runs the real tool in a home of its own. Not under an emulator: the
 # cases spawn the tool with POSIX paths.
 if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
@@ -1388,13 +1389,16 @@ if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
     endif()
     string(REGEX REPLACE "\n+$" "" isolineComponentCaseNames "${isolineComponentCaseNames}")
     string(REPLACE "\n" ";" isolineComponentCases "${isolineComponentCaseNames}")
+    # The cases name themselves (RunComponent.*, Serve.*); the Serve cases' guests are the pinned wasi-testsuite's,
+    # and they skip until wasi-testsuite-fetch ran.
     foreach(isolineComponentCase IN LISTS isolineComponentCases)
-        add_test(NAME RunComponent.${isolineComponentCase}
+        add_test(NAME ${isolineComponentCase}
                  COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/cli/component_run.py"
                          --isoline "$<TARGET_FILE:isoline>"
                          --scratch "${CMAKE_CURRENT_BINARY_DIR}/cli-component/${isolineComponentCase}"
+                         --suite "${ISOLINE_WASI_TESTSUITE_DIR}"
                          ${isolineComponentCase})
-        set_tests_properties(RunComponent.${isolineComponentCase} PROPERTIES LABELS "cli;unit" TIMEOUT 600
+        set_tests_properties(${isolineComponentCase} PROPERTIES LABELS "cli;unit" TIMEOUT 600
                              SKIP_RETURN_CODE 77)
     endforeach()
 endif()

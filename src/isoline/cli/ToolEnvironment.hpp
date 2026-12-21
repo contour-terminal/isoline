@@ -5,8 +5,11 @@
 #include <core/Random.hpp>
 #include <core/fs/Descriptor.hpp>
 #include <core/net/EventLoop.hpp>
+#include <core/net/TerminationRequests.hpp>
 #include <core/platform/Clock.hpp>
+#include <core/platform/FileSystem.hpp>
 
+#include <expected>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -20,6 +23,12 @@
 // What the tool's verbs reach the host through, beside their files and streams.
 namespace isoline::cli
 {
+
+/// What starts receiving the operator's requests to end the process (`serve`, P14b D1):
+/// core::net::makeTerminationRequests in the tool, a double in a test.
+using TerminationRequestsFactory =
+    std::expected<std::unique_ptr<core::net::ITerminationRequests>, core::net::TerminationSetupError> (*)(
+        core::net::EventLoop& loop);
 
 /// The host's collaborators a verb runs with, every one borrowed from the composition root (main.cpp) and
 /// outliving the verbs: the file system the per-user key and cache are opened on (openToolKey(),
@@ -47,6 +56,11 @@ struct ToolEnvironment
     core::net::EventLoop* loop = nullptr;
     /// The process's environment, which `--env NAME` reads a value from (P14a); none: no value is read.
     ::core::Environment const* processEnvironment = nullptr;
+    /// The file system a component's TLS trust is read from (`--tls-trust`, P14b D8); none: a component gets
+    /// no TLS context, and its `https` requests fail.
+    core::platform::FileSystem const* platformFileSystem = nullptr;
+    /// Starts receiving termination requests (`serve`, P14b D1); none: `serve` refuses to start.
+    TerminationRequestsFactory terminationRequests = nullptr;
 };
 
 } // namespace isoline::cli

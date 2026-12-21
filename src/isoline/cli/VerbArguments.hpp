@@ -42,10 +42,19 @@ enum class VerbOption : uint8_t
     WorkingDirectory,  ///< `--cwd`: a component's initial working directory (P14a).
     WasiCallLog,       ///< `--wasi-call-log`: where the WASI functions a component reached are listed (D11).
     PrepareOnly,       ///< `--prepare-only`: load a component and exit, running nothing (D12).
+    AllowConnect,      ///< `--allow-connect`: an address a component may connect to (P14b D10).
+    AllowBind,         ///< `--allow-bind`: an address a component may bind (P14b D10).
+    AllowListen,       ///< `--allow-listen`: an address a component may listen on (P14b D10).
+    AllowLookup,       ///< `--allow-lookup`: a name a component may look up (P14b D10).
+    InheritNetwork,    ///< `--inherit-network`: every network operation allowed (P14b D10).
+    TlsTrust,          ///< `--tls-trust`: what a component's TLS connections trust (P14b D8).
+    Listen,            ///< `--listen`: where `serve` accepts connections (P14b D9).
+    MaxConnections,    ///< `--max-connections`: the connections `serve` holds at once (P14b D9).
+    DrainTimeout,      ///< `--drain-timeout`: how long `serve` drains its requests once asked to stop (D9).
 };
 
 /// The last VerbOption enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastVerbOption = VerbOption::PrepareOnly;
+inline constexpr auto LastVerbOption = VerbOption::DrainTimeout;
 
 /// Whether an option takes a value.
 enum class OptionKind : uint8_t
@@ -236,6 +245,90 @@ inline constexpr auto VerbOptions = std::to_array<VerbOptionRow>({
       .choices = {},
       .choiceName = {},
       .help = "Loads a component and exits, running nothing." },
+    { .option = VerbOption::AllowConnect,
+      .shortName = '\0',
+      .name = "allow-connect",
+      .kind = OptionKind::Repeated,
+      .placeholder = "ADDRESS[/PREFIX]:PORT[-PORT]",
+      .defaultValue = {},
+      .choices = {},
+      .choiceName = {},
+      .help = "Lets a component connect to the addresses and ports given (* for any): TCP, UDP and HTTP. "
+              "Repeatable." },
+    { .option = VerbOption::AllowBind,
+      .shortName = '\0',
+      .name = "allow-bind",
+      .kind = OptionKind::Repeated,
+      .placeholder = "ADDRESS[/PREFIX]:PORT[-PORT]",
+      .defaultValue = {},
+      .choices = {},
+      .choiceName = {},
+      .help = "Lets a component bind a socket to the addresses and ports given. Repeatable." },
+    { .option = VerbOption::AllowListen,
+      .shortName = '\0',
+      .name = "allow-listen",
+      .kind = OptionKind::Repeated,
+      .placeholder = "ADDRESS[/PREFIX]:PORT[-PORT]",
+      .defaultValue = {},
+      .choices = {},
+      .choiceName = {},
+      .help = "Lets a component listen on the addresses and ports given. Repeatable." },
+    { .option = VerbOption::AllowLookup,
+      .shortName = '\0',
+      .name = "allow-lookup",
+      .kind = OptionKind::Repeated,
+      .placeholder = "NAME|*.SUFFIX|*",
+      .defaultValue = {},
+      .choices = {},
+      .choiceName = {},
+      .help = "Lets a component look up the name, every name below the suffix, or every name. Repeatable." },
+    { .option = VerbOption::InheritNetwork,
+      .shortName = '\0',
+      .name = "inherit-network",
+      .kind = OptionKind::Flag,
+      .placeholder = {},
+      .defaultValue = {},
+      .choices = {},
+      .choiceName = {},
+      .help = "Lets a component connect, bind, listen and look up anything, as the tool could." },
+    { .option = VerbOption::TlsTrust,
+      .shortName = '\0',
+      .name = "tls-trust",
+      .kind = OptionKind::Value,
+      .placeholder = "system|FILE",
+      .defaultValue = "system",
+      .choices = {},
+      .choiceName = {},
+      .help = "What a component's TLS connections trust: the system's store (the default) or the "
+              "certificates of a PEM file. Never nothing." },
+    { .option = VerbOption::Listen,
+      .shortName = '\0',
+      .name = "listen",
+      .kind = OptionKind::Value,
+      .placeholder = "ADDRESS:PORT",
+      .defaultValue = "127.0.0.1:8080",
+      .choices = {},
+      .choiceName = {},
+      .help = "Where serve accepts connections: 127.0.0.1:8080 by default; port 0 picks a free one." },
+    { .option = VerbOption::MaxConnections,
+      .shortName = '\0',
+      .name = "max-connections",
+      .kind = OptionKind::Value,
+      .placeholder = "COUNT",
+      .defaultValue = "1024",
+      .choices = {},
+      .choiceName = {},
+      .help = "The connections serve holds at once: 1024 by default; a further one waits to be accepted.",
+      .minimum = 1 },
+    { .option = VerbOption::DrainTimeout,
+      .shortName = '\0',
+      .name = "drain-timeout",
+      .kind = OptionKind::Value,
+      .placeholder = "DURATION",
+      .defaultValue = "10s",
+      .choices = {},
+      .choiceName = {},
+      .help = "How long serve lets its requests finish once asked to stop: 10s by default (ms, s or m)." },
 });
 
 static_assert(meta::firstMisplacedRow<LastVerbOption>(VerbOptions, &VerbOptionRow::option)

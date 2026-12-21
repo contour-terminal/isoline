@@ -92,8 +92,8 @@ the lower limit rather than being refused.
 ### Components: `wasi:cli/command`
 
 `isoline run app.wasm [grants] [-- arguments]` instantiates a component over the WASI 0.3.2 host (wasi:cli,
-wasi:clocks, wasi:random, wasi:filesystem and wasi:sockets, every network operation denied; wasi:http is not in
-this build) and calls its
+wasi:clocks, wasi:random, wasi:filesystem, wasi:sockets and wasi:http, every network operation denied unless
+granted, see [Network grants](#network-grants)) and calls its
 `wasi:cli/run@0.3.2#run` (the WASI 0.2.9 interfaces `wasm32-wasip3` toolchains still link are served too, and
 `wasi:cli/run@0.2.0` is never called: [wasi.md](wasi.md) has what is implemented and the permission model). A
 component gets its arguments (the first is the component file's name, without its directory), the standard
@@ -111,8 +111,8 @@ may be, contain or lie inside the directory that holds the tool's key (`cache.ke
 symbolic link on either path too, and with `--read-only-dir` as with `--dir`: such a grant is refused with exit
 125, naming the grant, the key directory and the reason. The key directory is created before any grant is
 checked, under `--no-cache` too. `--invoke` is refused for a component (126); so is a component without
-`wasi:cli/run` (126, "not a wasi:cli/command component") and one importing what this build does not provide
-(126, naming the import). `--prepare-only` loads the component (decodes, validates and compiles its core modules)
+`wasi:cli/run` (126, "not a wasi:cli/command component"; a component that exports `wasi:http/handler` instead is told to use
+`isoline serve`) and one importing what this build does not provide (126, naming the import). `--prepare-only` loads the component (decodes, validates and compiles its core modules)
 and exits 0: it parses the grants but opens none, does not instantiate (an import this build lacks is not yet
 found), and runs nothing; as components are not cached yet, it warms nothing for the next run.
 `--wasi-call-log FILE` writes every WASI function the component reached to FILE, one `<path> import|export`
@@ -124,6 +124,47 @@ trap is 134 on every OS, and a failure of the host (not the guest) 125 with an `
 Standard output and error are written through, never buffered by the tool, and a write to a closed pipe
 (`isoline run app.wasm | head -c1`) is the component's `pipe` error, not the tool's death by SIGPIPE: the tool
 ignores SIGPIPE. Components' core modules are compiled on every run: they do not go through the cache yet.
+
+### Network grants
+
+A component reaches the network only as its command line allows, row by row; with no flag, every connect, bind,
+listen and name lookup is denied (wasi:sockets answers `access-denied`, wasi:http `destination-IP-prohibited` or a
+`DNS-error`). The same flags apply to `run` and to the guest side of `serve`:
+
+| Option | Allows |
+| --- | --- |
+| `--allow-connect ADDRESS[/PREFIX]:PORT[-PORT]` | TCP and UDP connects, UDP sends and HTTP requests to those addresses and ports; repeatable |
+| `--allow-bind ADDRESS[/PREFIX]:PORT[-PORT]` | binding a socket there (the implicit bind of an unbound listen too); repeatable |
+| `--allow-listen ADDRESS[/PREFIX]:PORT[-PORT]` | listening there, on the address the socket is bound to; repeatable |
+| `--allow-lookup NAME\|*.SUFFIX\|*` | looking up the name, every name below the suffix, or every name; repeatable |
+| `--inherit-network` | everything, as the tool itself could |
+| `--tls-trust system\|FILE` | what `https` trusts: the system's store (the default) or a PEM file; never nothing |
+
+An address is an IPv4 address, an IPv6 one in brackets (`[::1]`, `[2001:db8::]/32`) or `*`; a port is a number, a
+range or `*`. Rules are checked on the resolved address at the moment of the operation, never on a name. A build
+without TLS (`ISOLINE_WITH_TLS` off, the default) answers an `https` request with `configuration-error`.
+
+## `serve <input> [options]`
+
+`isoline serve app.wasm --listen 127.0.0.1:8080` serves a `wasi:http/service` component: it loads the component
+once, listens, and answers each request with a store of its own (a fresh instance, its grants opened anew), calling
+its `wasi:http/handler@0.3.2#handle` and streaming the response as the component writes it. The first line on
+standard error is `isoline: serving http://ADDRESS:PORT/`, with the port the system picked for `:0`. The guest side
+takes `run`'s grants (`--dir`, `--read-only-dir`, `--env`, `--cwd`), its network grants and `--wasi-call-log`, and
+its standard input is at its end. A component without a `wasi:http/handler` export is refused (126, "not a
+wasi:http/service component"); an address that cannot be listened on is 125. A trap before the response head is a
+500 for that request alone; one after it aborts the connection.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--listen ADDRESS:PORT` | `127.0.0.1:8080` | where to accept connections; port 0 picks a free one |
+| `--max-connections COUNT` | 1024 | connections held at once; a further one waits, unaccepted |
+| `--drain-timeout DURATION` | `10s` | how long requests in flight may finish once asked to stop (`ms`, `s`, `m`) |
+
+SIGINT or SIGTERM (Ctrl-C, Ctrl-Break or a closed console on Windows) stops the serve: it stops accepting, closes
+idle keep-alive connections at once, lets the requests in flight finish within `--drain-timeout`, each connection
+closed once its response is written, closes what remains, writes the call log and exits 0, saying so on standard
+error.
 
 ## Inputs, outputs and diagnostics
 
@@ -204,6 +245,8 @@ lint `cache-doc-current`:
 | 126 | the component is not a wasi:cli/command component |
 | 125 | a granted directory cannot be opened or holds the key |
 | 125 | the WASI host failed |
+| 126 | the component is not a wasi:http/service component, which serve runs |
+| 125 | serve cannot listen on the address given |
 <!-- /generated:exit-codes -->
 
 The tool used to exit with 1 for a rejected input and 2 for a usage or I/O error; those are 126 and 125 now,

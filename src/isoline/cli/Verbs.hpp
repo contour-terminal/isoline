@@ -74,10 +74,12 @@ enum class Refusal : uint8_t
     NotACommand,         ///< `run`: the component exports no wasi:cli/run (P14a).
     GrantRefused,        ///< `run`: a directory grant cannot be given: missing, or holding the key (P14a D9).
     HostFailure,         ///< `run`: the WASI host failed, not the guest (P14a D10).
+    NotAService,         ///< `serve`: the component exports no wasi:http/handler (P14b D9).
+    ListenFailed,        ///< `serve`: the address to listen on cannot be listened on (P14b D9).
 };
 
 /// The last Refusal enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastRefusal = Refusal::HostFailure;
+inline constexpr auto LastRefusal = Refusal::ListenFailed;
 
 /// One row of Refusals: a refusal, the exit code it ends the run with, and what it means.
 struct RefusalRow
@@ -160,6 +162,12 @@ inline constexpr auto Refusals = std::to_array<RefusalRow>({
       .exitCode = ExitCode::ToolFailure,
       .meaning = "a granted directory cannot be opened or holds the key" },
     { .refusal = Refusal::HostFailure, .exitCode = ExitCode::ToolFailure, .meaning = "the WASI host failed" },
+    { .refusal = Refusal::NotAService,
+      .exitCode = ExitCode::InputRefused,
+      .meaning = "the component is not a wasi:http/service component, which serve runs" },
+    { .refusal = Refusal::ListenFailed,
+      .exitCode = ExitCode::ToolFailure,
+      .meaning = "serve cannot listen on the address given" },
 });
 
 static_assert(meta::firstMisplacedRow<LastRefusal>(Refusals, &RefusalRow::refusal) == meta::NoMisplacedRow,
@@ -279,6 +287,19 @@ struct VerbContext
 /// @return Success; or the failure's exit code, reported on the diagnostics.
 [[nodiscard]] core::async::Task<ExitCode> aotVerb(VerbContext context, VerbArguments arguments);
 
+/// `serve`: serves a wasi:http/service component (P14b D9). It starts receiving termination requests first,
+/// loads the component (refusing one without a wasi:http/handler export, NotAService), opens the key
+/// directory, makes one store to check the grants and the imports, listens on `--listen` (ListenFailed), and
+/// writes `isoline: serving http://ADDRESS:PORT/` as its first line on the diagnostics, the port the one it
+/// got. Each request is then served by a store of its own (a fresh WasiContext of the grants, standard input
+/// at its end), until SIGINT or SIGTERM (Ctrl-C, Ctrl-Break or a closed console on Windows): it stops
+/// accepting, closes idle connections, lets the requests in flight finish within `--drain-timeout`, closes
+/// what remains, writes the call log (`--wasi-call-log`) and exits with Success.
+/// @param context The files, the streams, the environment (its loop, its termination requests), the features.
+/// @param arguments The component's path, the engine, the grants, the network and the serve's bounds.
+/// @return Success once it drained; or the failure's exit code, reported on the diagnostics.
+[[nodiscard]] core::async::Task<ExitCode> serveVerb(VerbContext context, VerbArguments arguments);
+
 /// What runs a verb: its context and its arguments, both by value, as the task keeps them.
 using VerbFunction = core::async::Task<ExitCode> (*)(VerbContext, VerbArguments);
 
@@ -308,7 +329,13 @@ inline constexpr auto RunOptions = std::to_array<VerbOption>({ VerbOption::Engin
                                                                VerbOption::Environment,
                                                                VerbOption::WorkingDirectory,
                                                                VerbOption::WasiCallLog,
-                                                               VerbOption::PrepareOnly });
+                                                               VerbOption::PrepareOnly,
+                                                               VerbOption::AllowConnect,
+                                                               VerbOption::AllowBind,
+                                                               VerbOption::AllowListen,
+                                                               VerbOption::AllowLookup,
+                                                               VerbOption::InheritNetwork,
+                                                               VerbOption::TlsTrust });
 
 /// The options `aot` takes: where its object goes, and the engine it is compiled for, which `run` must
 /// choose alike to find the object again.
@@ -318,6 +345,27 @@ inline constexpr auto AotOptions = std::to_array<VerbOption>({ VerbOption::Outpu
                                                                VerbOption::Mode,
                                                                VerbOption::CpuFeatures,
                                                                VerbOption::Features });
+
+/// The options of `serve`: a component's engine, grants and network, and the serve's own bounds (P14b D9).
+inline constexpr auto ServeOptions = std::to_array<VerbOption>({ VerbOption::Engine,
+                                                                 VerbOption::Bounds,
+                                                                 VerbOption::Mode,
+                                                                 VerbOption::CpuFeatures,
+                                                                 VerbOption::Features,
+                                                                 VerbOption::Directory,
+                                                                 VerbOption::ReadOnlyDirectory,
+                                                                 VerbOption::Environment,
+                                                                 VerbOption::WorkingDirectory,
+                                                                 VerbOption::WasiCallLog,
+                                                                 VerbOption::AllowConnect,
+                                                                 VerbOption::AllowBind,
+                                                                 VerbOption::AllowListen,
+                                                                 VerbOption::AllowLookup,
+                                                                 VerbOption::InheritNetwork,
+                                                                 VerbOption::TlsTrust,
+                                                                 VerbOption::Listen,
+                                                                 VerbOption::MaxConnections,
+                                                                 VerbOption::DrainTimeout });
 
 /// One verb of the tool.
 struct VerbRow
@@ -357,6 +405,12 @@ inline constexpr auto Verbs = std::to_array<VerbRow>({
       .output = OutputRule::Required,
       .trailing = TrailingArguments::Refused,
       .run = &aotVerb },
+    { .name = "serve",
+      .help = "Serves a wasi:http/service component over HTTP, a store per request, until interrupted.",
+      .options = ServeOptions,
+      .output = OutputRule::None,
+      .trailing = TrailingArguments::Refused,
+      .run = &serveVerb },
 });
 
 static_assert(meta::firstRepeatedKey(Verbs, &VerbRow::name) == meta::NoRepeatedKey,
