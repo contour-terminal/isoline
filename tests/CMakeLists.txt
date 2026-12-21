@@ -1220,10 +1220,12 @@ if(NOT ISOLINE_SANITIZE STREQUAL "thread")
     add_test(NAME isoline_text_memory_test COMMAND isoline_text_memory_test)
     set_tests_properties(isoline_text_memory_test PROPERTIES LABELS unit TIMEOUT ${isolineMemoryTestTimeout})
 
-    # What reading WIT and serving a WASI guest may hold (P14a Task 20), measured the same way: a binary of its own,
+    # What reading WIT and serving a WASI guest may hold (P14a Task 20) and what a guest may make it hold at the
+    # network boundary (P14b Task 19), measured the same way: a binary of its own,
     # since only it links the WIT reader and the WASI host, which the other memory tests must not.
     add_executable(isoline_wasi_memory_test
-                   memory/AllocationCounter.cpp memory/WasiMemory_test.cpp memory/WitMemory_test.cpp)
+                   memory/AllocationCounter.cpp memory/WasiMemory_test.cpp memory/WasiNetworkMemory_test.cpp
+                   memory/WitMemory_test.cpp)
     target_link_libraries(isoline_wasi_memory_test PRIVATE isoline::wasi isoline::wit isoline_file_testing
                           isoline::component_text isoline::text core::testing_dialogs Catch2::Catch2WithMain)
     isoline_apply_target_policy(isoline_wasi_memory_test TEST)

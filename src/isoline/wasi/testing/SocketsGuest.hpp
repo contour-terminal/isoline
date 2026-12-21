@@ -27,7 +27,10 @@ inline constexpr uint32_t SocketErrorBit = 0x10'0000;
 /// payload), `read-all(n)` (reads n-byte chunks until the stream ends; the bytes read, whose sum is `sum`'s),
 /// `read-start(n)` (starts a read of at most n bytes into address 0 without waiting; its status, 0xffffffff
 /// while it waits), `read-cancel` (cancels the read read-start left waiting; its status), `drop-in` (drops
-/// the stream it reads), `receive-future` (as send-future), `byte(at)`.
+/// the stream it reads), `receive-future` (as send-future), `byte(at)`. `grow(pages)` grows the memory (its
+/// previous size in pages, or 0xffffffff); `stash(k)` keeps the streams and futures of send-open and
+/// receive-open in entry k (0–4095) of a table on the memory's second page, and `unstash(k)` makes entry k's
+/// the current ones again, so that a test holds many sockets' streams at once.
 inline constexpr auto SocketsGuest = std::string_view { R"((component
   (type $s (stream u8))
   (type $ec (variant (case "access-denied") (case "not-supported") (case "invalid-argument") (case "out-of-memory") (case "timeout") (case "invalid-state") (case "address-not-bindable") (case "address-in-use") (case "remote-unreachable") (case "connection-refused") (case "connection-broken") (case "connection-reset") (case "connection-aborted") (case "datagram-too-large") (case "other" (option string))))
@@ -62,7 +65,7 @@ inline constexpr auto SocketsGuest = std::string_view { R"((component
   (alias export $types "[method]tcp-socket.get-local-address" (func $local))
   (alias export $types "[method]tcp-socket.get-remote-address" (func $remote))
   (core module $libc
-    (memory (export "mem") 1)
+    (memory (export "mem") 2)
     (global $next (mut i32) (i32.const 40960))
     (func (export "realloc") (param i32 i32 i32 i32) (result i32)
       (local $at i32)
@@ -137,7 +140,9 @@ inline constexpr auto SocketsGuest = std::string_view { R"((component
         (else (i32.or (i32.const 0x100000) (i32.load8_u (i32.const 65304))))))
     (func $future (param $future i32) (result i32)
       (drop (call $await (local.get $future) (call $fread (local.get $future) (i32.const 65200))))
-      (i32.or (i32.load8_u (i32.const 65200)) (i32.shl (i32.load8_u (i32.const 65204)) (i32.const 8))))
+      (if (result i32) (i32.eqz (i32.load8_u (i32.const 65200)))
+        (then (i32.const 0))
+        (else (i32.or (i32.const 1) (i32.shl (i32.load8_u (i32.const 65204)) (i32.const 8))))))
     (func $impl-hold (param $slot i32) (param $s i32)
       (i32.store (call $slot (local.get $slot)) (local.get $s)))
     (func $impl-drop-socket (param $slot i32)
@@ -215,6 +220,22 @@ inline constexpr auto SocketsGuest = std::string_view { R"((component
           (br $more)))
       (local.get $total))
     (func $impl-drop-in (call $drop-readable (global.get $in)))
+    (func $entry (param $k i32) (result i32)
+      (i32.add (i32.const 65536) (i32.shl (i32.and (local.get $k) (i32.const 4095)) (i32.const 4))))
+    (func $impl-stash (param $k i32)
+      (local $at i32)
+      (local.set $at (call $entry (local.get $k)))
+      (i32.store (local.get $at) (global.get $in))
+      (i32.store offset=4 (local.get $at) (global.get $out))
+      (i32.store offset=8 (local.get $at) (global.get $send-future))
+      (i32.store offset=12 (local.get $at) (global.get $receive-future)))
+    (func $impl-unstash (param $k i32)
+      (local $at i32)
+      (local.set $at (call $entry (local.get $k)))
+      (global.set $in (i32.load (local.get $at)))
+      (global.set $out (i32.load offset=4 (local.get $at)))
+      (global.set $send-future (i32.load offset=8 (local.get $at)))
+      (global.set $receive-future (i32.load offset=12 (local.get $at))))
     (func (export "hold") (param $slot i32) (param $s i32)
       (call $impl-hold (local.get $slot) (local.get $s)) (call $return (i32.const 0)))
     (func (export "drop-socket") (param $slot i32)
@@ -240,7 +261,10 @@ inline constexpr auto SocketsGuest = std::string_view { R"((component
     (func (export "read-cancel") (call $return (call $cancel-read (global.get $in))))
     (func (export "drop-in") (call $impl-drop-in) (call $return (i32.const 0)))
     (func (export "receive-future") (call $return (call $future (global.get $receive-future))))
-    (func (export "byte") (param $at i32) (call $return (i32.load8_u (local.get $at)))))
+    (func (export "byte") (param $at i32) (call $return (i32.load8_u (local.get $at))))
+    (func (export "grow") (param $pages i32) (call $return (memory.grow (local.get $pages))))
+    (func (export "stash") (param $k i32) (call $impl-stash (local.get $k)) (call $return (i32.const 0)))
+    (func (export "unstash") (param $k i32) (call $impl-unstash (local.get $k)) (call $return (i32.const 0))))
   (core instance $i (instantiate $m (with "" (instance
     (export "mem" (memory $mem))
     (export "return" (func $return))
@@ -281,7 +305,10 @@ inline constexpr auto SocketsGuest = std::string_view { R"((component
   (func (export "read-cancel") async (result u32) (canon lift (core func $i "read-cancel") async))
   (func (export "drop-in") async (result u32) (canon lift (core func $i "drop-in") async))
   (func (export "receive-future") async (result u32) (canon lift (core func $i "receive-future") async))
-  (func (export "byte") async (param "at" u32) (result u32) (canon lift (core func $i "byte") async)))
+  (func (export "byte") async (param "at" u32) (result u32) (canon lift (core func $i "byte") async))
+  (func (export "grow") async (param "pages" u32) (result u32) (canon lift (core func $i "grow") async))
+  (func (export "stash") async (param "k" u32) (result u32) (canon lift (core func $i "stash") async))
+  (func (export "unstash") async (param "k" u32) (result u32) (canon lift (core func $i "unstash") async)))
 )" };
 
 } // namespace isoline::wasi::testing

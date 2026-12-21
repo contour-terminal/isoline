@@ -39,6 +39,8 @@ using core::net::AddressFamily;
 using isoline::wasi::sockets::SocketError;
 using isoline::wasi::testing::CopyStatus;
 using isoline::wasi::testing::countOf;
+using isoline::wasi::testing::patternSum;
+using isoline::wasi::testing::PeerRead;
 using isoline::wasi::testing::SocketWorld;
 using isoline::wasi::testing::statusOf;
 using isoline::wasi::testing::witV4;
@@ -47,85 +49,30 @@ using namespace std::chrono_literals;
 namespace
 {
 
-/// The sum of the bytes of a SocketsGuest pattern of @p total bytes (byte i is i mod 251), modulo 2^32.
-[[nodiscard]] uint32_t patternSum(std::size_t total)
-{
-    auto sum = uint32_t { 0 };
-    for (auto const index: std::views::iota(std::size_t { 0 }, total))
-        sum += static_cast<uint32_t>(index % 251);
-    return sum;
-}
-
-/// What the peer read.
-struct PeerRead
-{
-    std::size_t bytes = 0; ///< How many.
-    uint32_t sum = 0;      ///< Their sum.
-    bool ended = false;    ///< Whether it saw the end (the guest's half-close).
-};
-
-/// The peer: a core-cpp listener on 127.0.0.1 that accepts one connection and runs @p serve on it.
+/// The peer: a loopback server that accepts one connection.
 class Peer
 {
   public:
-    explicit Peer(core::net::EventLoop& loop): _loop { &loop }
-    {
-        auto socket = core::net::openTcpSocket(loop, AddressFamily::Ipv4);
-        REQUIRE(socket.has_value());
-        REQUIRE((*socket)
-                    ->bind(core::net::toEndpoint(core::net::IpSocketAddress {
-                        .address = core::net::Ipv4Address { .octets = { 127, 0, 0, 1 } } }))
-                    .has_value());
-        auto listening = (*socket)->listen(4);
-        REQUIRE(listening.has_value());
-        _listener = std::move(*listening);
-        port = _listener->boundPort();
-    }
+    explicit Peer(core::net::EventLoop& loop): _loop { &loop }, _server { loop }, port { _server.port } {}
 
     /// Accepts the connection (driving the loop).
-    void accept()
-    {
-        auto accepted = _loop->blockOn(_listener->accept());
-        REQUIRE(accepted.has_value());
-        connection = std::shared_ptr<core::net::ISocket> { std::move(*accepted) };
-    }
+    void accept() { connection = _server.accept(); }
 
     /// Reads until the end, in the background; then writes @p reply (a pattern of that many bytes) and
     /// closes.
     void readAllThenReply(std::size_t reply)
     {
-        _loop->spawn([](std::shared_ptr<core::net::ISocket> socket,
-                        std::shared_ptr<PeerRead> read,
-                        std::size_t replyBytes) -> core::async::Task<void> {
-            auto buffer = std::vector<std::byte>(std::size_t { 64 } * 1024);
-            while (true)
-            {
-                auto const count = co_await socket->read(buffer);
-                if (!count || *count == 0)
-                {
-                    read->ended = count.has_value();
-                    break;
-                }
-                for (auto const byte: std::span { buffer }.first(*count))
-                    read->sum += static_cast<uint32_t>(byte);
-                read->bytes += *count;
-            }
-            auto reply = std::vector<std::byte>(replyBytes);
-            for (auto const index: std::views::iota(std::size_t { 0 }, replyBytes))
-                reply[index] = static_cast<std::byte>(index % 251);
-            if (!reply.empty())
-                std::ignore = co_await socket->write(reply);
-            socket->close();
-        }(connection, read, reply));
+        _loop->spawn(testing::readAllThenReply(connection, read, reply));
     }
-
-    uint16_t port = 0;                                             ///< Its port.
-    std::shared_ptr<core::net::ISocket> connection;                ///< The accepted connection.
-    std::shared_ptr<PeerRead> read = std::make_shared<PeerRead>(); ///< What it read.
 
   private:
     core::net::EventLoop* _loop;
-    std::unique_ptr<core::net::IListener> _listener;
+    testing::LoopbackServer _server;
+
+  public:
+    uint16_t port = 0;                                             ///< Its port.
+    std::shared_ptr<core::net::ISocket> connection;                ///< The accepted connection.
+    std::shared_ptr<PeerRead> read = std::make_shared<PeerRead>(); ///< What it read.
 };
 
 /// A world whose guest holds, in slot 0, a socket connected to a fresh peer.

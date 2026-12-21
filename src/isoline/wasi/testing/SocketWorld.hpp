@@ -5,6 +5,7 @@
 // SocketsGuest.
 
 #include <core/async/ResumeOn.hpp>
+#include <core/async/Task.hpp>
 #include <core/net/IAsyncDatagramSocket.hpp>
 #include <core/net/IListener.hpp>
 #include <core/net/ISocket.hpp>
@@ -17,10 +18,12 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string_view>
 #include <utility>
 #include <variant>
@@ -92,6 +95,56 @@ struct SocketSpyCounts
     std::size_t connects = 0;           ///< Connects asked for.
     std::size_t listens = 0;            ///< Listens asked for.
     std::optional<uint32_t> backlog {}; ///< The backlog of the last listen.
+    std::size_t accepts = 0;            ///< Accepts asked of the listeners.
+};
+
+/// A listener that counts the accepts asked of it, then asks its inner listener.
+class SpyListener final: public core::net::IListener
+{
+  public:
+    SpyListener(std::unique_ptr<core::net::IListener> inner, std::shared_ptr<SocketSpyCounts> counts) noexcept
+        :
+        _inner { std::move(inner) }, _counts { std::move(counts) }
+    {
+    }
+
+    [[nodiscard]] core::async::Task<core::net::AcceptResult> accept() override
+    {
+        ++_counts->accepts;
+        return _inner->accept();
+    }
+
+    [[nodiscard]] uint16_t boundPort() const noexcept override { return _inner->boundPort(); }
+
+    [[nodiscard]] core::platform::NativeHandle nativeHandle() const noexcept override
+    {
+        return _inner->nativeHandle();
+    }
+
+    [[nodiscard]] std::expected<core::net::ResolvedEndpoint, core::net::NetError> localEndpoint()
+        const override
+    {
+        return _inner->localEndpoint();
+    }
+
+    [[nodiscard]] std::expected<uint64_t, core::net::NetError> option(
+        core::net::SocketOption option) const override
+    {
+        return _inner->option(option);
+    }
+
+    [[nodiscard]] std::expected<void, core::net::NetError> setOption(core::net::SocketOption option,
+                                                                     uint64_t value) override
+    {
+        return _inner->setOption(option, value);
+    }
+
+  protected:
+    void doClose() noexcept override { _inner->close(); }
+
+  private:
+    std::unique_ptr<core::net::IListener> _inner;
+    std::shared_ptr<SocketSpyCounts> _counts;
 };
 
 /// A TCP socket that counts what is asked of it, then asks its inner socket.
@@ -123,7 +176,10 @@ class SpyTcpSocket final: public core::net::ITcpSocket
     {
         ++_counts->listens;
         _counts->backlog = backlog;
-        return _inner->listen(backlog);
+        return _inner->listen(backlog).transform([this](std::unique_ptr<core::net::IListener> listener) {
+            return std::unique_ptr<core::net::IListener> { std::make_unique<SpyListener>(std::move(listener),
+                                                                                         _counts) };
+        });
     }
 
     [[nodiscard]] std::expected<core::net::ResolvedEndpoint, core::net::NetError> localEndpoint()
@@ -307,6 +363,86 @@ class SpySocketFactory final: public policy::ISocketFactory
                       { NetworkOperation::Listen, "127.0.0.1:*" },
                       { NetworkOperation::Listen, "[::1]:*" } });
 }
+
+/// The sum of the bytes of a SocketsGuest pattern of @p total bytes (byte i is i mod 251), modulo 2^32.
+[[nodiscard]] inline uint32_t patternSum(std::size_t total)
+{
+    auto sum = uint32_t { 0 };
+    for (auto const index: std::views::iota(std::size_t { 0 }, total))
+        sum += static_cast<uint32_t>(index % 251);
+    return sum;
+}
+
+/// What a peer read.
+struct PeerRead
+{
+    std::size_t bytes = 0; ///< How many.
+    uint32_t sum = 0;      ///< Their sum.
+    bool ended = false;    ///< Whether it saw the end (the guest's half-close).
+};
+
+/// A peer's connection: reads @p socket until its end into @p read; then writes @p reply bytes of the
+/// SocketsGuest pattern and closes.
+[[nodiscard]] inline core::async::Task<void> readAllThenReply(std::shared_ptr<core::net::ISocket> socket,
+                                                              std::shared_ptr<PeerRead> read,
+                                                              std::size_t reply)
+{
+    auto buffer = std::vector<std::byte>(std::size_t { 64 } * 1024);
+    while (true)
+    {
+        auto const count = co_await socket->read(buffer);
+        if (!count || *count == 0)
+        {
+            read->ended = count.has_value();
+            break;
+        }
+        for (auto const byte: std::span { buffer }.first(*count))
+            read->sum += static_cast<uint32_t>(byte);
+        read->bytes += *count;
+    }
+    auto bytes = std::vector<std::byte>(reply);
+    for (auto const index: std::views::iota(std::size_t { 0 }, reply))
+        bytes[index] = static_cast<std::byte>(index % 251);
+    if (!bytes.empty())
+        std::ignore = co_await socket->write(bytes);
+    socket->close();
+}
+
+/// A core-cpp listener on 127.0.0.1, the peer of the guest's connections.
+class LoopbackServer
+{
+  public:
+    /// @param loop The loop it accepts on.
+    /// @param backlog Its listen backlog.
+    explicit LoopbackServer(core::net::EventLoop& loop, uint32_t backlog = 4): _loop { &loop }
+    {
+        auto socket = core::net::openTcpSocket(loop, core::net::AddressFamily::Ipv4);
+        REQUIRE(socket.has_value());
+        REQUIRE((*socket)
+                    ->bind(core::net::toEndpoint(core::net::IpSocketAddress {
+                        .address = core::net::Ipv4Address { .octets = { 127, 0, 0, 1 } } }))
+                    .has_value());
+        auto listening = (*socket)->listen(backlog);
+        REQUIRE(listening.has_value());
+        _listener = std::move(*listening);
+        port = _listener->boundPort();
+    }
+
+    /// Accepts the next connection, driving the loop.
+    /// @return The connection.
+    [[nodiscard]] std::shared_ptr<core::net::ISocket> accept()
+    {
+        auto accepted = _loop->blockOn(_listener->accept());
+        REQUIRE(accepted.has_value());
+        return std::shared_ptr<core::net::ISocket> { std::move(*accepted) };
+    }
+
+    uint16_t port = 0; ///< Its port.
+
+  private:
+    core::net::EventLoop* _loop;
+    std::unique_ptr<core::net::IListener> _listener;
+};
 
 /// How long a test waits for the loopback at most.
 inline constexpr auto LoopbackDeadline = std::chrono::seconds { 10 };
