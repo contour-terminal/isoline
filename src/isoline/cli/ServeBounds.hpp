@@ -4,11 +4,14 @@
 #include <core/async/Task.hpp>
 #include <core/net/EventLoop.hpp>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <string_view>
+#include <vector>
 
 #include <isoline/api/Engine.hpp>
 #include <isoline/component/Limits.hpp>
@@ -118,6 +121,55 @@ class ServeAdmission
     uint32_t _live = 0;
     uint64_t _lastTicket = 0;
     std::deque<uint64_t> _queue;
+};
+
+/// The leases of the stores `serve` made, held weakly so that the drain's end can interrupt those alive. An
+/// entry outlives its store until the next prune: add() prunes once the entries reach twice what survived the
+/// last prune (and at least FirstPrune), so they stay within twice the stores alive, amortized O(1) each.
+/// @tparam Lease A store's lease.
+template <typename Lease>
+class LiveLeases
+{
+  public:
+    /// The entries before the first prune.
+    static constexpr std::size_t FirstPrune = 64;
+
+    /// Adds @p lease, pruning first if the entries are due.
+    void add(std::weak_ptr<Lease> lease)
+    {
+        if (_entries.size() >= _pruneAt)
+            prune();
+        _entries.push_back(std::move(lease));
+    }
+
+    /// Calls @p visit with each lease alive.
+    /// @return How many there were.
+    template <typename Visit>
+    std::size_t forEachLive(Visit&& visit)
+    {
+        prune();
+        auto count = std::size_t { 0 };
+        for (auto const& weak: _entries)
+            if (auto const lease = weak.lock())
+            {
+                visit(*lease);
+                ++count;
+            }
+        return count;
+    }
+
+    /// The entries held, expired ones not yet pruned included.
+    [[nodiscard]] std::size_t entries() const noexcept { return _entries.size(); }
+
+  private:
+    void prune()
+    {
+        std::erase_if(_entries, [](std::weak_ptr<Lease> const& lease) { return lease.expired(); });
+        _pruneAt = std::max(FirstPrune, 2 * _entries.size());
+    }
+
+    std::vector<std::weak_ptr<Lease>> _entries;
+    std::size_t _pruneAt = FirstPrune;
 };
 
 } // namespace isoline::cli

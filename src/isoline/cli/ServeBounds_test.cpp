@@ -9,7 +9,9 @@
 
 #include <chrono>
 #include <cstdint>
+#include <memory>
 #include <optional>
+#include <ranges>
 #include <vector>
 
 #include <isoline/cli/ServeBounds.hpp>
@@ -138,4 +140,23 @@ TEST_CASE("ServeBounds.memoryBudgetAdmits")
     CHECK(ServeAdmission { loop, AdmissionBounds { .memoryBudget = 50 * MiB, .perStoreBytes = 100 * MiB } }
               .slots()
           == 0);
+}
+
+TEST_CASE("ServeBounds.liveLeasesPruned")
+{
+    // serve keeps a weak entry per store's lease, to interrupt the stores alive at the drain's end: entries
+    // of stores long gone are pruned as new ones are added, so a long-running serve holds a bounded number.
+    auto registry = isoline::cli::LiveLeases<int> {};
+    auto const alive = std::vector { std::make_shared<int>(1), std::make_shared<int>(2) };
+    for (auto const& lease: alive)
+        registry.add(lease);
+    for (auto const request: std::views::iota(0, 10'000))
+    {
+        auto const lease = std::make_shared<int>(request);
+        registry.add(lease);
+    }
+    CHECK(registry.entries() <= isoline::cli::LiveLeases<int>::FirstPrune);
+    auto seen = std::vector<int> {};
+    CHECK(registry.forEachLive([&seen](int const& lease) { seen.push_back(lease); }) == 2);
+    CHECK(seen == std::vector { 1, 2 });
 }

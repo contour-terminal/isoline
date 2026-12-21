@@ -194,7 +194,7 @@ namespace
                     .reason = std::move(made.error().message) } };
             }
             auto lease = std::make_shared<ServeLease>(_leases, made->store->interrupter());
-            _live.push_back(lease);
+            _live.add(lease);
             made->lease = std::move(lease);
             co_return std::move(*made);
         }
@@ -202,17 +202,13 @@ namespace
         /// Interrupts every store still alive. @return How many.
         [[nodiscard]] std::size_t interruptAll()
         {
-            std::erase_if(_live, [](std::weak_ptr<ServeLease> const& lease) { return lease.expired(); });
-            for (auto const& weak: _live)
-                if (auto const lease = weak.lock())
-                    lease->interrupt();
-            return _live.size();
+            return _live.forEachLive([](ServeLease const& lease) { lease.interrupt(); });
         }
 
       private:
         StoreParts _parts;
         LeaseParts _leases;
-        std::vector<std::weak_ptr<ServeLease>> _live;
+        LiveLeases<ServeLease> _live;
     };
 
     /// The services of a service's stores: the native ones, standard input at its end (the service world has
