@@ -140,7 +140,7 @@ TEST_CASE("Fields.sizeExceeded")
     // One line past maxFieldBytes.
     CHECK(outcomeOf(fields.append(rig.call(), "long", FieldValue(64, 'x'))) == "size-exceeded");
     // Lines that each fit, summing past maxHeadBytes.
-    auto appended = 0;
+    auto appended = std::size_t { 0 };
     while (outcomeOf(fields.append(rig.call(), "v", FieldValue(40, 'x'))) == "ok")
         ++appended;
     CHECK(appended == 256 / lineBytes("v", 40));

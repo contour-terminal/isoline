@@ -254,10 +254,12 @@ typed::HostResult<typed::Own<generated::http::types::IRequestOptions>> HostReque
 HostRequest::HostRequest(RequestLine line,
                          std::shared_ptr<FieldsData> headers,
                          std::shared_ptr<OptionsData> options,
+                         MessageBody body,
                          MessageEnvironment environment):
     _line { std::move(line) },
     _headers { std::move(headers) },
     _options { std::move(options) },
+    _body { std::move(body) },
     _environment { std::move(environment) }
 {
 }
@@ -352,8 +354,12 @@ typed::HostResult<typed::Own<generated::http::types::IFields>> HostRequest::getH
 
 HostResponse::HostResponse(StatusCode status,
                            std::shared_ptr<FieldsData> headers,
+                           MessageBody body,
                            MessageEnvironment environment):
-    _status { status }, _headers { std::move(headers) }, _environment { std::move(environment) }
+    _status { status },
+    _headers { std::move(headers) },
+    _body { std::move(body) },
+    _environment { std::move(environment) }
 {
 }
 

@@ -7,6 +7,7 @@ add_library(isoline_wasi_http STATIC)
 add_library(isoline::wasi_http ALIAS isoline_wasi_http)
 target_sources(isoline_wasi_http
     PRIVATE
+        Bodies.cpp
         ErrorMapping.cpp
         HostFields.cpp
         HostMessages.cpp
@@ -15,6 +16,7 @@ target_sources(isoline_wasi_http
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
+            Bodies.hpp
             ErrorMapping.hpp
             Guarded.hpp
             HostFields.hpp

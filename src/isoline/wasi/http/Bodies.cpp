@@ -1,0 +1,546 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <isoline/wasi/http/Bodies.hpp>
+
+#include <core/http/Framing.hpp>
+
+#include <algorithm>
+#include <charconv>
+#include <new>
+#include <string>
+#include <string_view>
+#include <utility>
+
+#include <isoline/wasi/HostFailures.hpp>
+
+namespace isoline::wasi::http
+{
+
+namespace
+{
+    namespace api = component::api;
+    namespace types = generated::http::types;
+
+    /// Whether @p name is `content-length`, without regard to case.
+    [[nodiscard]] bool isContentLength(std::string_view name) noexcept
+    {
+        constexpr auto ContentLength = std::string_view { "content-length" };
+        return name.size() == ContentLength.size()
+               && std::ranges::equal(name, ContentLength, [](char a, char b) {
+                      return (a >= 'A' && a <= 'Z' ? static_cast<char>(a - 'A' + 'a') : a) == b;
+                  });
+    }
+
+    /// The internal-error of @p detail.
+    [[nodiscard]] ErrorCode internalError(std::string detail)
+    {
+        auto error = core::http::HttpError {};
+        error.code = core::http::HttpErrorCode::InternalError;
+        error.detail = std::move(detail);
+        return errorCodeOf(error);
+    }
+
+    /// The result future a guest reads.
+    class BodyResultProducer final: public api::IFutureProducer<BodyResult>
+    {
+      public:
+        explicit BodyResultProducer(std::shared_ptr<BodyResultState> state) noexcept:
+            _state { std::move(state) }
+        {
+        }
+
+        [[nodiscard]] std::expected<std::variant<api::FuturePending, BodyResult, api::FutureCancelled>,
+                                    isoline::runtime::HostFailure>
+        produce(api::HostComponentContext& /*context*/,
+                api::Finish finish,
+                api::Waker const& waker) noexcept override
+        {
+            if (auto value = _state->poll(waker))
+                return std::move(*value);
+            if (finish == api::Finish::Yes)
+                return api::FutureCancelled {};
+            return api::FuturePending {};
+        }
+
+      private:
+        std::shared_ptr<BodyResultState> _state;
+    };
+
+    /// The guest's `res` future, resolving a message's result (none: ignored).
+    class BodyResultConsumer final: public api::IFutureConsumer<BodyResult>
+    {
+      public:
+        explicit BodyResultConsumer(std::shared_ptr<BodyResultState> state) noexcept:
+            _state { std::move(state) }
+        {
+        }
+
+        [[nodiscard]] std::expected<void, isoline::runtime::HostFailure> consume(
+            api::HostComponentContext& /*context*/, BodyResult value) noexcept override
+        {
+            if (_state != nullptr)
+                _state->resolve(std::move(value));
+            return {};
+        }
+
+      private:
+        std::shared_ptr<BodyResultState> _state;
+    };
+
+    /// A stream that ends at once: a body of none.
+    class EndedProducer final: public api::IStreamProducer<uint8_t>
+    {
+      public:
+        [[nodiscard]] std::expected<api::Progress, isoline::runtime::HostFailure> produce(
+            api::HostComponentContext& /*context*/,
+            api::Destination<uint8_t>& /*destination*/,
+            api::Finish /*finish*/,
+            api::Waker const& /*waker*/) noexcept override
+        {
+            return api::Progress::Dropped;
+        }
+    };
+
+    /// The guest's stream's sink: the channel.
+    class ChannelSink final: public IByteSink<ErrorCode>
+    {
+      public:
+        explicit ChannelSink(std::shared_ptr<GuestBodyChannel> channel) noexcept:
+            _channel { std::move(channel) }
+        {
+        }
+
+        [[nodiscard]] core::async::Task<std::expected<std::size_t, ErrorCode>> write(
+            std::vector<std::byte> bytes) override
+        {
+            co_return co_await _channel->write(std::move(bytes));
+        }
+
+        [[nodiscard]] core::async::Task<std::expected<void, ErrorCode>> finish() override
+        {
+            _channel->finish();
+            co_return std::expected<void, ErrorCode> {};
+        }
+
+      private:
+        std::shared_ptr<GuestBodyChannel> _channel;
+    };
+
+    /// The guest's trailers future, into the channel.
+    class TrailersConsumer final: public api::IFutureConsumer<TrailersResult>
+    {
+      public:
+        TrailersConsumer(std::shared_ptr<GuestBodyChannel> channel, api::HostResourceType fieldsType) noexcept
+            :
+            _channel { std::move(channel) }, _fieldsType { std::move(fieldsType) }
+        {
+        }
+
+        [[nodiscard]] std::expected<void, isoline::runtime::HostFailure> consume(
+            api::HostComponentContext& context, TrailersResult value) noexcept override
+        {
+            try
+            {
+                if (!value)
+                {
+                    _channel->resolveTrailers(std::unexpected { std::move(value.error()) });
+                    return {};
+                }
+                if (!value->has_value())
+                {
+                    _channel->resolveTrailers(std::optional<FieldsData> {});
+                    return {};
+                }
+                auto call = typed::HostCall { context };
+                auto released = call.release<types::IFields>(_fieldsType, **value);
+                if (!released)
+                    return std::unexpected { released.error() };
+                auto const* fields = dynamic_cast<HostFields const*>(released->get());
+                _channel->resolveTrailers(std::optional<FieldsData> { *fields->data() });
+                return {};
+            }
+            catch (std::bad_alloc const&)
+            {
+                return std::unexpected { hostFailure(WasiHostFailure::HostMemoryExhausted) };
+            }
+        }
+
+      private:
+        std::shared_ptr<GuestBodyChannel> _channel;
+        api::HostResourceType _fieldsType;
+    };
+
+    /// An incoming body's trailers future: immutable fields, adopted when the guest reads them.
+    class IncomingTrailersProducer final: public api::IFutureProducer<TrailersResult>
+    {
+      public:
+        IncomingTrailersProducer(std::shared_ptr<IncomingTrailersState> state,
+                                 FieldsEnvironment environment) noexcept:
+            _state { std::move(state) }, _environment { std::move(environment) }
+        {
+        }
+
+        [[nodiscard]] std::expected<std::variant<api::FuturePending, TrailersResult, api::FutureCancelled>,
+                                    isoline::runtime::HostFailure>
+        produce(api::HostComponentContext& context,
+                api::Finish finish,
+                api::Waker const& waker) noexcept override
+        {
+            try
+            {
+                auto outcome = _state->poll(waker);
+                if (!outcome)
+                {
+                    if (finish == api::Finish::Yes)
+                        return api::FutureCancelled {};
+                    return api::FuturePending {};
+                }
+                if (!*outcome)
+                    return TrailersResult { std::unexpect, std::move(outcome->error()) };
+                if ((*outcome)->entries().empty())
+                    return TrailersResult { std::optional<typed::Own<types::IFields>> {} };
+                auto call = typed::HostCall { context };
+                auto own = call.adopt<types::IFields>(
+                    _environment.type,
+                    std::make_unique<HostFields>(std::make_shared<FieldsData>(fieldsDataOf(**outcome)),
+                                                 FieldsMutability::Immutable,
+                                                 _environment));
+                if (!own)
+                    return std::unexpected { own.error() };
+                return TrailersResult { std::optional<typed::Own<types::IFields>> { std::move(*own) } };
+            }
+            catch (std::bad_alloc const&)
+            {
+                return std::unexpected { hostFailure(WasiHostFailure::HostMemoryExhausted) };
+            }
+        }
+
+      private:
+        std::shared_ptr<IncomingTrailersState> _state;
+        FieldsEnvironment _environment;
+    };
+
+    /// Pipes the guest's @p res future into @p state (none: ignored).
+    [[nodiscard]] std::expected<void, api::ComponentCallError> pipeResult(
+        api::ComponentStore& store,
+        typed::PassedFuture<BodyResult> const& res,
+        std::shared_ptr<BodyResultState> state)
+    {
+        auto future = api::HostFuture<BodyResult>::adopt(store, res.value());
+        if (!future)
+            return std::unexpected { std::move(future.error()) };
+        return api::HostFuture<BodyResult>::pipe(*future,
+                                                 std::make_shared<BodyResultConsumer>(std::move(state)));
+    }
+} // namespace
+
+std::optional<uint64_t> declaredLength(FieldsData const& headers)
+{
+    auto length = std::optional<uint64_t> {};
+    for (auto const& entry: headers.entries)
+    {
+        if (!isContentLength(entry.name))
+            continue;
+        auto value = uint64_t { 0 };
+        auto const text = std::string { entry.value.begin(), entry.value.end() };
+        auto const* const first = text.data();
+        auto const* const last = first + text.size();
+        auto const [end, error] = std::from_chars(first, last, value);
+        if (entry.value.empty() || error != std::errc {} || end != last || (length && *length != value))
+            return std::nullopt;
+        length = value;
+    }
+    return length;
+}
+
+core::http::Fields headFieldsOf(FieldsData const& headers)
+{
+    auto fields = core::http::Fields {};
+    for (auto const& entry: headers.entries)
+        if (!core::http::isFramingField(entry.name))
+            std::ignore = fields.append(entry.name, std::string { entry.value.begin(), entry.value.end() });
+    return fields;
+}
+
+// ----- the result future -----
+
+void BodyResultState::resolve(BodyResult value)
+{
+    auto const lock = std::scoped_lock { _mutex };
+    if (_value)
+        return;
+    _value = std::move(value);
+    if (_waker)
+        _waker->wake();
+}
+
+std::optional<BodyResult> BodyResultState::poll(component::api::Waker const& waker)
+{
+    auto const lock = std::scoped_lock { _mutex };
+    if (!_value)
+        _waker = waker;
+    return _value;
+}
+
+std::optional<BodyResult> BodyResultState::peek()
+{
+    auto const lock = std::scoped_lock { _mutex };
+    return _value;
+}
+
+PendingBodyResult& PendingBodyResult::operator=(PendingBodyResult&& other) noexcept
+{
+    if (this != &other)
+    {
+        if (_state != nullptr)
+            _state->resolve(typed::Unit {});
+        _state = std::move(other._state);
+    }
+    return *this;
+}
+
+PendingBodyResult::~PendingBodyResult()
+{
+    if (_state != nullptr)
+        _state->resolve(typed::Unit {});
+}
+
+std::expected<component::api::HostFuture<BodyResult>, component::api::ComponentCallError> bodyResultFuture(
+    component::api::ComponentStore& store, std::shared_ptr<BodyResultState> state)
+{
+    return api::HostFuture<BodyResult>::create(store, std::make_shared<BodyResultProducer>(std::move(state)));
+}
+
+// ----- the channel -----
+
+GuestBodyChannel::GuestBodyChannel(core::net::EventLoop& loop):
+    _chunks { loop, core::async::AsyncQueueOptions { .capacity = 1 } },
+    _taken { loop, core::async::AsyncQueueOptions { .capacity = 1 } },
+    _trailers { loop, core::async::AsyncQueueOptions { .capacity = 1 } }
+{
+}
+
+core::async::Task<std::expected<std::size_t, ErrorCode>> GuestBodyChannel::write(std::vector<std::byte> bytes)
+{
+    auto const size = bytes.size();
+    std::ignore = _chunks.push(std::move(bytes));
+    if (!co_await _taken.pop())
+        co_return std::unexpected { internalError("the body's connection went away") };
+    co_return size;
+}
+
+void GuestBodyChannel::finish()
+{
+    std::ignore = _chunks.push(std::vector<std::byte> {});
+}
+
+void GuestBodyChannel::resolveTrailers(Trailers trailers)
+{
+    std::ignore = _trailers.push(std::move(trailers));
+}
+
+core::async::Task<std::optional<std::vector<std::byte>>> GuestBodyChannel::next()
+{
+    auto chunk = co_await _chunks.pop();
+    if (chunk && !chunk->empty())
+        std::ignore = _taken.push(uint8_t { 1 });
+    co_return chunk;
+}
+
+core::async::Task<std::optional<GuestBodyChannel::Trailers>> GuestBodyChannel::trailers()
+{
+    co_return co_await _trailers.pop();
+}
+
+void GuestBodyChannel::close()
+{
+    _chunks.close();
+    _taken.close();
+    _trailers.close();
+}
+
+// ----- the guest's body as a source -----
+
+GuestBodySource::GuestBodySource(std::shared_ptr<GuestBodyChannel> channel,
+                                 std::optional<uint64_t> knownLength,
+                                 BodyOf of):
+    _channel { std::move(channel) }, _knownLength { knownLength }, _of { of }
+{
+}
+
+GuestBodySource::~GuestBodySource()
+{
+    _channel->close();
+}
+
+core::http::TrailerIntent GuestBodySource::trailerIntent() const noexcept
+{
+    return _knownLength ? core::http::TrailerIntent::None : core::http::TrailerIntent::Possible;
+}
+
+core::http::HttpError GuestBodySource::sizeError(uint64_t size) const
+{
+    auto error = core::http::HttpError {};
+    error.code = _of == BodyOf::Request ? core::http::HttpErrorCode::RequestBodySize
+                                        : core::http::HttpErrorCode::ResponseBodySize;
+    error.size = size;
+    return error;
+}
+
+core::async::Task<core::http::HttpResult<core::http::BodyChunk>> GuestBodySource::next()
+{
+    auto chunk = co_await _channel->next();
+    if (!chunk)
+        co_return std::unexpected { httpErrorOf(internalError("the guest's body went away")) };
+    if (chunk->empty())
+    {
+        if (_knownLength && *_knownLength != _sent)
+            co_return std::unexpected { sizeError(_sent) };
+        co_return core::http::BodyChunk { .bytes = {}, .end = core::http::BodyEnd::Reached };
+    }
+    _sent += chunk->size();
+    if (_knownLength && _sent > *_knownLength)
+        co_return std::unexpected { sizeError(_sent) };
+    co_return core::http::BodyChunk { .bytes = std::move(*chunk), .end = core::http::BodyEnd::More };
+}
+
+core::async::Task<core::http::HttpResult<core::http::Fields>> GuestBodySource::trailers()
+{
+    auto trailers = co_await _channel->trailers();
+    if (!trailers)
+        co_return std::unexpected { httpErrorOf(internalError("the guest's trailers went away")) };
+    if (!*trailers)
+        co_return std::unexpected { httpErrorOf(trailers->error()) };
+    if (!**trailers)
+        co_return core::http::Fields {};
+    co_return headFieldsOf(***trailers);
+}
+
+std::expected<void, component::api::ComponentCallError> feedChannel(
+    core::net::EventLoop& loop,
+    GuestBody& body,
+    std::shared_ptr<GuestBodyChannel> channel,
+    component::api::HostResourceType const& fieldsType,
+    std::size_t maxChunk)
+{
+    if (auto piped = api::HostFuture<TrailersResult>::pipe(
+            body.trailers, std::make_shared<TrailersConsumer>(channel, fieldsType));
+        !piped)
+        return piped;
+    if (!body.contents)
+    {
+        channel->finish();
+        return {};
+    }
+    auto state = std::make_shared<wasi::detail::FromGuestState<ErrorCode>>(loop);
+    if (auto piped =
+            api::HostStream<uint8_t>::pipe(*body.contents,
+                                           std::make_shared<wasi::detail::FromGuestConsumer<ErrorCode>>(
+                                               state, std::max<std::size_t>(maxChunk, 1)));
+        !piped)
+        return piped;
+    wasi::detail::spawnOn(
+        loop,
+        wasi::detail::runFromGuest<ErrorCode>(state, std::make_shared<ChannelSink>(std::move(channel))));
+    return {};
+}
+
+// ----- an incoming body -----
+
+void IncomingTrailersState::resolve(Outcome outcome)
+{
+    auto const lock = std::scoped_lock { _mutex };
+    if (_outcome)
+        return;
+    _outcome = std::move(outcome);
+    if (_waker)
+        _waker->wake();
+}
+
+std::optional<IncomingTrailersState::Outcome> IncomingTrailersState::poll(component::api::Waker const& waker)
+{
+    auto const lock = std::scoped_lock { _mutex };
+    if (!_outcome)
+        _waker = waker;
+    return _outcome;
+}
+
+std::optional<IncomingTrailersState::Outcome> IncomingTrailersState::peek()
+{
+    auto const lock = std::scoped_lock { _mutex };
+    return _outcome;
+}
+
+BodyReaderSource::BodyReaderSource(std::shared_ptr<core::http::IBodyReader> reader,
+                                   std::shared_ptr<IncomingTrailersState> trailers):
+    _reader { std::move(reader) }, _trailers { std::move(trailers) }
+{
+}
+
+BodyReaderSource::~BodyReaderSource()
+{
+    _trailers->resolve(std::unexpected { internalError("the body's stream was dropped before its end") });
+}
+
+core::async::Task<std::expected<ByteChunk, ErrorCode>> BodyReaderSource::read(std::size_t maxBytes)
+{
+    auto chunk = co_await _reader->read(maxBytes);
+    if (!chunk)
+    {
+        auto error = errorCodeOf(chunk.error());
+        _trailers->resolve(std::unexpected { error });
+        co_return std::unexpected { std::move(error) };
+    }
+    if (chunk->end == core::http::BodyEnd::More)
+        co_return ByteChunk { .bytes = std::move(chunk->bytes), .end = ChunkEnd::More };
+    auto trailers = co_await _reader->trailers();
+    if (!trailers)
+        _trailers->resolve(std::unexpected { errorCodeOf(trailers.error()) });
+    else
+        _trailers->resolve(std::move(*trailers));
+    co_return ByteChunk { .bytes = std::move(chunk->bytes), .end = ChunkEnd::Reached };
+}
+
+void BodyReaderSource::unread(std::vector<std::byte> /*bytes*/) noexcept
+{
+    // The body is the guest's alone: what it left unread is gone with its stream.
+}
+
+std::expected<ConsumedStreams, component::api::ComponentCallError> consumeBody(
+    component::api::ComponentStore& store,
+    core::net::EventLoop& loop,
+    MessageBody body,
+    typed::PassedFuture<BodyResult> const& res,
+    FieldsEnvironment const& fields,
+    std::size_t maxChunk)
+{
+    if (auto* guest = std::get_if<GuestBody>(&body))
+    {
+        auto contents = guest->contents
+                            ? std::expected<api::HostStream<uint8_t>, api::ComponentCallError> { std::move(
+                                  *guest->contents) }
+                            : api::HostStream<uint8_t>::create(store, std::make_shared<EndedProducer>());
+        if (!contents)
+            return std::unexpected { std::move(contents.error()) };
+        if (auto piped = pipeResult(store, res, guest->result.take()); !piped)
+            return std::unexpected { std::move(piped.error()) };
+        return ConsumedStreams { std::move(*contents), std::move(guest->trailers) };
+    }
+    auto& incoming = std::get<IncomingBody>(body);
+    if (auto piped = pipeResult(store, res, incoming.result); !piped)
+        return std::unexpected { std::move(piped.error()) };
+    auto trailers = std::make_shared<IncomingTrailersState>();
+    auto future = api::HostFuture<TrailersResult>::create(
+        store, std::make_shared<IncomingTrailersProducer>(trailers, fields));
+    if (!future)
+        return std::unexpected { std::move(future.error()) };
+    auto pumped = pumpToGuest<ErrorCode>(
+        store,
+        loop,
+        std::make_shared<BodyReaderSource>(std::move(incoming.reader), std::move(trailers)),
+        maxChunk);
+    if (!pumped)
+        return std::unexpected { std::move(pumped.error()) };
+    return ConsumedStreams { std::move(std::get<0>(*pumped)), std::move(*future) };
+}
+
+} // namespace isoline::wasi::http

@@ -16,6 +16,7 @@
 #include <isoline/component/api/Linker.hpp>
 #include <isoline/wasi/WasiHost.hpp>
 #include <isoline/wasi/generated/http/types.hpp>
+#include <isoline/wasi/http/Bodies.hpp>
 #include <isoline/wasi/http/HostMessages.hpp>
 
 namespace isoline::wasi::http
@@ -78,6 +79,29 @@ class HostHttpTypes final: public generated::http::types::IHost
     [[nodiscard]] MessageEnvironment const& environment() const noexcept { return _environment; }
 
   private:
+    /// A guest's body as request.new and response.new adopt it, and its result future.
+    struct AdoptedBody
+    {
+        GuestBody body;                                ///< The body.
+        component::api::HostFuture<BodyResult> result; ///< The guest's result future.
+    };
+
+    /// Takes the guest's @p headers (an own): their shared entries.
+    [[nodiscard]] typed::HostResult<std::shared_ptr<FieldsData>> releasedHeaders(
+        typed::HostCall& call, typed::Own<generated::http::types::IFields>& headers) const;
+
+    /// Adopts the guest's @p contents and @p trailers, and makes the result future.
+    [[nodiscard]] typed::HostResult<AdoptedBody> adoptedBody(
+        typed::HostCall& call,
+        std::optional<typed::PassedStream<uint8_t>> const& contents,
+        typed::PassedFuture<TrailersResult> const& trailers);
+
+    /// Hands @p body to the guest (consume-body), its @p res resolving the body's result.
+    [[nodiscard]] typed::HostResult<ConsumedStreams> consumed(typed::HostCall& call,
+                                                              MessageBody body,
+                                                              typed::PassedFuture<BodyResult> const& res);
+
+    WasiHost const* _host;
     MessageEnvironment _environment;
 };
 

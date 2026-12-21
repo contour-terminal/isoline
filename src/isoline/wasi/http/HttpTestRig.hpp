@@ -61,7 +61,8 @@ class HttpRig
         namespace api = isoline::component::api;
         auto const component = _harness.load(isoline::wasi::testing::componentBytes(HttpTypesGuest));
         REQUIRE(_http.define(_linker).has_value());
-        auto context = _fixture.run(WasiContext::create(_fixture.services(), Grants {}, WasiLimits {}, nullptr));
+        auto context =
+            _fixture.run(WasiContext::create(_fixture.services(), Grants {}, WasiLimits {}, nullptr));
         REQUIRE(context.has_value());
         _store = std::make_unique<api::ComponentStore>(
             _harness.engine, _harness.allocator, api::ComponentConfig {}, std::move(*context));
@@ -124,8 +125,11 @@ class HttpRig
     {
         auto own = _call->adopt<generated::http::types::IRequest>(
             resourceTypes().httpTypesRequest,
-            std::make_unique<HostRequest>(
-                std::move(line), std::move(headers), std::move(options), _types.environment()));
+            std::make_unique<HostRequest>(std::move(line),
+                                          std::move(headers),
+                                          std::move(options),
+                                          ConsumedBody {},
+                                          _types.environment()));
         REQUIRE(own.has_value());
         return std::move(*own);
     }
@@ -136,7 +140,8 @@ class HttpRig
     {
         auto own = _call->adopt<generated::http::types::IResponse>(
             resourceTypes().httpTypesResponse,
-            std::make_unique<HostResponse>(status, std::move(headers), _types.environment()));
+            std::make_unique<HostResponse>(
+                status, std::move(headers), ConsumedBody {}, _types.environment()));
         REQUIRE(own.has_value());
         return std::move(*own);
     }

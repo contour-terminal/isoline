@@ -1,0 +1,468 @@
+// SPDX-License-Identifier: Apache-2.0
+// wasi:http's bodies and trailers (P14b Task 12, D6): a guest's body as a core::http body source, written by
+// a core::http connection onto an in-memory socket and read back by one; an incoming body pumped to the guest
+// on demand only; and the headers that outlive their message.
+
+#include <core/async/Task.hpp>
+#include <core/http/Connection.hpp>
+#include <core/http/Framing.hpp>
+#include <core/net/testing/InMemorySocket.hpp>
+#include <core/net/testing/TestLoop.hpp>
+#include <core/platform/Clock.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <isoline/wasi/Pump.hpp>
+#include <isoline/wasi/http/Bodies.hpp>
+#include <isoline/wasi/http/HttpTestRig.hpp>
+
+using namespace isoline::wasi::http;
+using isoline::wasi::ChunkEnd;
+using isoline::wasi::http::testing::bytesOf;
+using isoline::wasi::http::testing::HttpRig;
+using isoline::wasi::http::testing::textOf;
+
+namespace
+{
+
+/// @p text as bytes.
+[[nodiscard]] std::vector<std::byte> chunkOf(std::string_view text)
+{
+    auto bytes = std::vector<std::byte> {};
+    for (auto const character: text)
+        bytes.push_back(static_cast<std::byte>(character));
+    return bytes;
+}
+
+/// What the server end of a connection read: the head's fields, the body and its trailers.
+struct Received
+{
+    core::http::Fields head;     ///< The head's fields.
+    std::string body;            ///< The body.
+    core::http::Fields trailers; ///< The trailers.
+    bool complete = false;       ///< Whether it read to the end.
+};
+
+/// Reads one request from @p connection into @p received.
+[[nodiscard]] core::async::Task<void> receive(core::http::Connection* connection, Received* received)
+{
+    auto head = co_await connection->readRequestHead();
+    if (!head)
+        co_return;
+    received->head = head->fields;
+    auto const framing = core::http::requestFraming(head->version, head->fields);
+    if (!framing)
+        co_return;
+    auto reader = connection->bodyReader(*framing);
+    while (true)
+    {
+        auto chunk = co_await reader->read(1024);
+        if (!chunk)
+            co_return;
+        for (auto const byte: chunk->bytes)
+            received->body.push_back(static_cast<char>(byte));
+        if (chunk->end == core::http::BodyEnd::Reached)
+            break;
+    }
+    auto trailers = co_await reader->trailers();
+    if (trailers)
+        received->trailers = std::move(*trailers);
+    received->complete = true;
+}
+
+/// Writes a POST of @p headers and @p source's body on @p connection.
+[[nodiscard]] core::async::Task<void> send(core::http::Connection* connection,
+                                           core::http::Fields headers,
+                                           GuestBodySource* source,
+                                           std::optional<core::http::HttpResult<void>>* result)
+{
+    auto const method = core::http::Method::parse("POST");
+    auto head = core::http::RequestHead { .method = *method,
+                                          .target = core::http::RequestTarget {},
+                                          .version = core::http::HttpVersion::Http11,
+                                          .fields = std::move(headers) };
+    std::ignore = head.fields.append("Host", "example.test");
+    auto const framing = core::http::framingFor(source);
+    auto written = co_await connection->writeRequestHead(std::move(head), framing);
+    if (!written)
+    {
+        *result = std::move(written);
+        co_return;
+    }
+    *result = co_await connection->writeBody(source, framing);
+}
+
+/// Writes what a guest would: each of @p chunks, then (with @p finish) the end of the stream.
+[[nodiscard]] core::async::Task<void> guestWrites(std::shared_ptr<GuestBodyChannel> channel,
+                                                  std::vector<std::string> chunks,
+                                                  ChunkEnd finish)
+{
+    for (auto const& chunk: chunks)
+        if (!co_await channel->write(chunkOf(chunk)))
+            co_return;
+    if (finish == ChunkEnd::Reached)
+        channel->finish();
+}
+
+/// A wire: a client connection and a server connection over an in-memory pair, on a test loop.
+struct Wire
+{
+    explicit Wire(std::size_t maxBytesInFlight = 0):
+        pair { core::net::testing::InMemorySocketPair::create(maxBytesInFlight) },
+        client { loop, std::move(pair.client), core::http::MessageRole::Response, {}, {} },
+        server { loop, std::move(pair.server), core::http::MessageRole::Request, {}, {} }
+    {
+    }
+
+    core::platform::ManualClock clock;
+    core::net::testing::TestLoop loop { clock };
+    core::net::testing::InMemorySocketPair pair;
+    core::http::Connection client;
+    core::http::Connection server;
+};
+
+/// The values @p fields hold for @p name, compared without regard to case.
+[[nodiscard]] std::size_t countOf(core::http::Fields const& fields, std::string_view name)
+{
+    return fields.get(name).size();
+}
+
+/// A body reader of @p total bytes in chunks of what is asked, then @p trailers; counts its reads.
+class ScriptedReader final: public core::http::IBodyReader
+{
+  public:
+    ScriptedReader(std::string body, core::http::Fields trailers):
+        _body { std::move(body) }, _trailers { std::move(trailers) }
+    {
+    }
+
+    [[nodiscard]] core::async::Task<core::http::HttpResult<core::http::BodyChunk>> read(
+        std::size_t maxBytes) override
+    {
+        ++reads;
+        auto const count = std::min(maxBytes, _body.size() - _offset);
+        auto chunk =
+            core::http::BodyChunk { .bytes = chunkOf(std::string_view { _body }.substr(_offset, count)),
+                                    .end = core::http::BodyEnd::More };
+        _offset += count;
+        if (_offset == _body.size())
+            chunk.end = core::http::BodyEnd::Reached;
+        co_return chunk;
+    }
+
+    [[nodiscard]] core::async::Task<core::http::HttpResult<core::http::Fields>> trailers() override
+    {
+        co_return _trailers;
+    }
+
+    std::size_t reads = 0; ///< The reads asked for.
+
+  private:
+    std::string _body;
+    std::size_t _offset = 0;
+    core::http::Fields _trailers;
+};
+
+/// A body reader that never ends: 2^30 bytes, counted as they are read.
+class EndlessReader final: public core::http::IBodyReader
+{
+  public:
+    [[nodiscard]] core::async::Task<core::http::HttpResult<core::http::BodyChunk>> read(
+        std::size_t maxBytes) override
+    {
+        ++reads;
+        co_return core::http::BodyChunk { .bytes = std::vector<std::byte>(maxBytes),
+                                          .end = core::http::BodyEnd::More };
+    }
+
+    [[nodiscard]] core::async::Task<core::http::HttpResult<core::http::Fields>> trailers() override
+    {
+        co_return core::http::Fields {};
+    }
+
+    std::size_t reads = 0; ///< The reads asked for.
+};
+
+/// An HttpError of @p code, no payload.
+[[nodiscard]] core::http::HttpError httpErrorOf(core::http::HttpErrorCode code)
+{
+    auto error = core::http::HttpError {};
+    error.code = code;
+    return error;
+}
+
+} // namespace
+
+TEST_CASE("Bodies.guestBodyWithTrailers")
+{
+    auto wire = Wire {};
+    auto channel = std::make_shared<GuestBodyChannel>(wire.loop);
+    auto source = GuestBodySource { channel, std::nullopt, BodyOf::Request };
+    CHECK(source.trailerIntent() == core::http::TrailerIntent::Possible);
+    auto result = std::optional<core::http::HttpResult<void>> {};
+    auto received = Received {};
+    wire.loop.spawn(receive(&wire.server, &received));
+    wire.loop.spawn(send(&wire.client, {}, &source, &result));
+    wire.loop.spawn(guestWrites(channel, { "a", "bc" }, ChunkEnd::Reached));
+    auto trailers = FieldsData {};
+    trailers.entries.push_back(FieldEntry { .name = "x", .value = bytesOf("1") });
+    channel->resolveTrailers(std::optional<FieldsData> { trailers });
+    wire.loop.drain();
+    REQUIRE(result.has_value());
+    CHECK(result->has_value());
+    REQUIRE(received.complete);
+    CHECK(received.body == "abc");
+    CHECK(countOf(received.head, "transfer-encoding") == 1);
+    REQUIRE(received.trailers.get("x").size() == 1);
+    CHECK(received.trailers.get("x").front() == "1");
+}
+
+TEST_CASE("Bodies.declaredLengthHonoured")
+{
+    auto headers = FieldsData {};
+    headers.entries.push_back(FieldEntry { .name = "Content-Length", .value = bytesOf("3") });
+    headers.entries.push_back(FieldEntry { .name = "te", .value = bytesOf("trailers") });
+    headers.entries.push_back(FieldEntry { .name = "x-kept", .value = bytesOf("yes") });
+    REQUIRE(declaredLength(headers) == 3);
+    auto wire = Wire {};
+    auto channel = std::make_shared<GuestBodyChannel>(wire.loop);
+    auto source = GuestBodySource { channel, declaredLength(headers), BodyOf::Request };
+    CHECK(source.trailerIntent() == core::http::TrailerIntent::None);
+    auto result = std::optional<core::http::HttpResult<void>> {};
+    auto received = Received {};
+    wire.loop.spawn(receive(&wire.server, &received));
+    wire.loop.spawn(send(&wire.client, headFieldsOf(headers), &source, &result));
+    wire.loop.spawn(guestWrites(channel, { "abc" }, ChunkEnd::Reached));
+    wire.loop.drain();
+    REQUIRE(result.has_value());
+    CHECK(result->has_value());
+    REQUIRE(received.complete);
+    CHECK(received.body == "abc");
+    REQUIRE(countOf(received.head, "content-length") == 1);
+    CHECK(received.head.get("content-length").front() == "3");
+    CHECK(countOf(received.head, "transfer-encoding") == 0);
+    CHECK(countOf(received.head, "te") == 0);
+    CHECK(countOf(received.head, "x-kept") == 1);
+}
+
+TEST_CASE("Bodies.declaredLengthRows")
+{
+    auto const lengthOf = [](std::vector<std::string> const& values) {
+        auto headers = FieldsData {};
+        for (auto const& value: values)
+            headers.entries.push_back(FieldEntry { .name = "content-length", .value = bytesOf(value) });
+        return declaredLength(headers);
+    };
+    CHECK(lengthOf({}) == std::nullopt);
+    CHECK(lengthOf({ "0" }) == 0);
+    CHECK(lengthOf({ "7", "7" }) == 7);
+    CHECK(lengthOf({ "7", "8" }) == std::nullopt);
+    CHECK(lengthOf({ "x" }) == std::nullopt);
+    CHECK(lengthOf({ "" }) == std::nullopt);
+    CHECK(lengthOf({ "1 " }) == std::nullopt);
+}
+
+TEST_CASE("Bodies.lyingLengthIsBodySize")
+{
+    auto wire = Wire {};
+    auto channel = std::make_shared<GuestBodyChannel>(wire.loop);
+    auto source = GuestBodySource { channel, 5, BodyOf::Request };
+    auto result = std::optional<core::http::HttpResult<void>> {};
+    auto received = Received {};
+    wire.loop.spawn(receive(&wire.server, &received));
+    wire.loop.spawn(send(&wire.client, {}, &source, &result));
+    wire.loop.spawn(guestWrites(channel, { "abc" }, ChunkEnd::Reached));
+    wire.loop.drain();
+    REQUIRE(result.has_value());
+    REQUIRE_FALSE(result->has_value());
+    auto const error = errorCodeOf(result->error());
+    REQUIRE(error.index() == caseIndexOf<ErrorCode>("HTTP-request-body-size"));
+    CHECK(std::get<caseIndexOf<ErrorCode>("HTTP-request-body-size")>(error).value == uint64_t { 3 });
+    // A response's body runs past its length: its own code, the size so far.
+    auto longer = std::make_shared<GuestBodyChannel>(wire.loop);
+    auto response = GuestBodySource { longer, 2, BodyOf::Response };
+    auto chunk = std::optional<core::http::HttpResult<core::http::BodyChunk>> {};
+    wire.loop.spawn(
+        [](GuestBodySource* source,
+           std::optional<core::http::HttpResult<core::http::BodyChunk>>* out) -> core::async::Task<void> {
+            *out = co_await source->next();
+        }(&response, &chunk));
+    wire.loop.spawn(guestWrites(longer, { "abc" }, ChunkEnd::More));
+    wire.loop.drain();
+    REQUIRE(chunk.has_value());
+    REQUIRE_FALSE(chunk->has_value());
+    CHECK(chunk->error().code == core::http::HttpErrorCode::ResponseBodySize);
+    CHECK(chunk->error().size == 3);
+}
+
+TEST_CASE("Bodies.guestTrailersError")
+{
+    auto wire = Wire {};
+    auto channel = std::make_shared<GuestBodyChannel>(wire.loop);
+    auto source = GuestBodySource { channel, std::nullopt, BodyOf::Request };
+    auto trailers = std::optional<core::http::HttpResult<core::http::Fields>> {};
+    channel->resolveTrailers(
+        std::unexpected { errorCodeOf(httpErrorOf(core::http::HttpErrorCode::ConnectionTerminated)) });
+    wire.loop.spawn(
+        [](GuestBodySource* source,
+           std::optional<core::http::HttpResult<core::http::Fields>>* out) -> core::async::Task<void> {
+            *out = co_await source->trailers();
+        }(&source, &trailers));
+    wire.loop.drain();
+    REQUIRE(trailers.has_value());
+    REQUIRE_FALSE(trailers->has_value());
+    CHECK(trailers->error().code == core::http::HttpErrorCode::ConnectionTerminated);
+}
+
+TEST_CASE("Bodies.consumeIncomingWithTrailers")
+{
+    auto clock = core::platform::ManualClock {};
+    auto loop = core::net::testing::TestLoop { clock };
+    auto trailerFields = core::http::Fields {};
+    REQUIRE(trailerFields.append("t", "v").has_value());
+    auto reader = std::make_shared<ScriptedReader>("hello", trailerFields);
+    auto trailers = std::make_shared<IncomingTrailersState>();
+    auto source = BodyReaderSource { reader, trailers };
+    auto body = std::string {};
+    auto ended = false;
+    loop.spawn([](BodyReaderSource* source, std::string* body, bool* ended) -> core::async::Task<void> {
+        while (true)
+        {
+            auto chunk = co_await source->read(2);
+            if (!chunk)
+                co_return;
+            for (auto const byte: chunk->bytes)
+                body->push_back(static_cast<char>(byte));
+            if (chunk->end == ChunkEnd::Reached)
+            {
+                *ended = true;
+                co_return;
+            }
+        }
+    }(&source, &body, &ended));
+    loop.drain();
+    CHECK(ended);
+    CHECK(body == "hello");
+    CHECK(reader->reads == 3);
+    auto const outcome = trailers->peek();
+    REQUIRE(outcome.has_value());
+    REQUIRE(outcome->has_value());
+    REQUIRE((*outcome)->get("t").size() == 1);
+    CHECK((*outcome)->get("t").front() == "v");
+}
+
+TEST_CASE("Messages.headersSurviveConsumeBody")
+{
+    auto rig = HttpRig {};
+    auto headers = std::make_shared<FieldsData>();
+    headers->entries.push_back(FieldEntry { .name = "a", .value = bytesOf("1") });
+    headers->entries.push_back(FieldEntry { .name = "b", .value = bytesOf("2") });
+    auto request = rig.newRequest({}, headers);
+    auto headersOwn =
+        rig.objectOf<HostRequest>(rig.resourceTypes().httpTypesRequest, request).getHeaders(rig.call());
+    REQUIRE(headersOwn.has_value());
+    headers.reset();
+    // consume-body moves the request out of the store (release) and takes its body; the request is gone.
+    auto released = rig.call().release(rig.resourceTypes().httpTypesRequest, request);
+    REQUIRE(released.has_value());
+    auto* const host = dynamic_cast<HostRequest*>(released->get());
+    REQUIRE(host != nullptr);
+    std::ignore = host->takeBody();
+    released->reset();
+    auto& fields = rig.fieldsOf(*headersOwn);
+    auto const all = fields.copyAll(rig.call());
+    REQUIRE(all.has_value());
+    REQUIRE(all->size() == 2);
+    CHECK(textOf(std::get<1>(all->at(1))) == "2");
+}
+
+TEST_CASE("Bodies.neverReadIsBounded")
+{
+    auto rig = HttpRig {};
+    auto& loop = rig.fixture().loop();
+    auto reader = std::make_shared<EndlessReader>();
+    auto trailers = std::make_shared<IncomingTrailersState>();
+    auto made = isoline::wasi::pumpToGuest<ErrorCode>(
+        rig.store(), loop, std::make_shared<BodyReaderSource>(reader, trailers), 1024);
+    REQUIRE(made.has_value());
+    auto pumped = std::optional<isoline::wasi::GuestReadable<ErrorCode>> { std::move(*made) };
+    loop.drain();
+    // Nothing is read for a guest that does not read: no host memory for the body at all.
+    CHECK(reader->reads == 0);
+    CHECK(reader.use_count() == 2);
+    // The guest drops the stream: the pump ends, the reader's share goes, and the trailers fail.
+    pumped.reset();
+    loop.drain();
+    CHECK(reader.use_count() == 1);
+    auto const outcome = trailers->peek();
+    REQUIRE(outcome.has_value());
+    CHECK_FALSE(outcome->has_value());
+}
+
+TEST_CASE("Bodies.endlessGuestBodyToSlowServer")
+{
+    constexpr auto Chunk = std::size_t { 4096 };
+    auto wire = Wire { 1024 };
+    auto channel = std::make_shared<GuestBodyChannel>(wire.loop);
+    auto source = GuestBodySource { channel, std::nullopt, BodyOf::Request };
+    auto result = std::optional<core::http::HttpResult<void>> {};
+    auto written = std::size_t { 0 };
+    wire.loop.spawn(send(&wire.client, {}, &source, &result));
+    wire.loop.spawn(
+        [](std::shared_ptr<GuestBodyChannel> channel, std::size_t* written) -> core::async::Task<void> {
+            // Endless as far as the host can tell; bounded here, so that a broken rendezvous fails the case
+            // instead of hanging it.
+            for ([[maybe_unused]] auto const attempt: std::views::iota(0, 64))
+            {
+                if (!co_await channel->write(std::vector<std::byte>(Chunk)))
+                    co_return;
+                ++*written;
+            }
+        }(channel, &written));
+    wire.loop.drain();
+    // The server reads nothing: the connection holds the one chunk it took, and the guest's next write waits
+    // (a rendezvous), so the guest got no further than that chunk.
+    CHECK(written == 1);
+    CHECK_FALSE(result.has_value());
+    wire.loop.drain();
+    CHECK(written == 1);
+}
+
+TEST_CASE("Bodies.consumeTwiceTraps")
+{
+    auto rig = HttpRig {};
+    auto request = rig.newRequest();
+    auto first = rig.call().release(rig.resourceTypes().httpTypesRequest, request);
+    REQUIRE(first.has_value());
+    auto second = rig.call().release(rig.resourceTypes().httpTypesRequest, request);
+    REQUIRE_FALSE(second.has_value());
+    CHECK(second.error().code
+          == static_cast<uint32_t>(isoline::component::api::typed::BindingFailureCode::ReleaseRefused));
+}
+
+TEST_CASE("Bodies.droppedUnsentResolvesOk")
+{
+    auto state = std::make_shared<BodyResultState>();
+    {
+        auto pending = PendingBodyResult { state };
+        CHECK_FALSE(state->peek().has_value());
+    }
+    REQUIRE(state->peek().has_value());
+    CHECK(state->peek().value().has_value());
+    // A taken one is its taker's to resolve.
+    auto taken = std::make_shared<BodyResultState>();
+    {
+        auto pending = PendingBodyResult { taken };
+        auto const kept = pending.take();
+        CHECK(kept == taken);
+    }
+    CHECK_FALSE(taken->peek().has_value());
+}

@@ -17,6 +17,7 @@
 
 #include <isoline/component/api/ComponentStore.hpp>
 #include <isoline/wasi/generated/http/types.hpp>
+#include <isoline/wasi/http/Bodies.hpp>
 #include <isoline/wasi/http/HostFields.hpp>
 
 namespace isoline::wasi::http
@@ -153,10 +154,12 @@ class HostRequest final: public generated::http::types::IRequest
     /// @param line The start-line parts.
     /// @param headers The headers, immutable from now on (shared with get-headers' children).
     /// @param options The options, if the request has any (shared with get-options' children).
+    /// @param body The body.
     /// @param environment The resource types and the limits.
     HostRequest(RequestLine line,
                 std::shared_ptr<FieldsData> headers,
                 std::shared_ptr<OptionsData> options,
+                MessageBody body,
                 MessageEnvironment environment);
 
     [[nodiscard]] typed::HostResult<Method> getMethod(typed::HostCall& call) noexcept override;
@@ -187,10 +190,14 @@ class HostRequest final: public generated::http::types::IRequest
     /// The options; null for none.
     [[nodiscard]] std::shared_ptr<OptionsData> const& options() const noexcept { return _options; }
 
+    /// Takes the body (`consume-body`, a send): the request holds a consumed one from now on.
+    [[nodiscard]] MessageBody takeBody() noexcept { return std::exchange(_body, ConsumedBody {}); }
+
   private:
     RequestLine _line;
     std::shared_ptr<FieldsData> _headers;
     std::shared_ptr<OptionsData> _options;
+    MessageBody _body;
     MessageEnvironment _environment;
 };
 
@@ -200,8 +207,12 @@ class HostResponse final: public generated::http::types::IResponse
   public:
     /// @param status The status code (`response.new`: 200).
     /// @param headers The headers, immutable from now on (shared with get-headers' children).
+    /// @param body The body.
     /// @param environment The resource types and the limits.
-    HostResponse(StatusCode status, std::shared_ptr<FieldsData> headers, MessageEnvironment environment);
+    HostResponse(StatusCode status,
+                 std::shared_ptr<FieldsData> headers,
+                 MessageBody body,
+                 MessageEnvironment environment);
 
     [[nodiscard]] typed::HostResult<StatusCode> getStatusCode(typed::HostCall& call) noexcept override;
     [[nodiscard]] typed::HostResult<std::expected<typed::Unit, typed::Unit>> setStatusCode(
@@ -215,9 +226,13 @@ class HostResponse final: public generated::http::types::IResponse
     /// The headers.
     [[nodiscard]] std::shared_ptr<FieldsData> const& headers() const noexcept { return _headers; }
 
+    /// Takes the body (`consume-body`, a send): the response holds a consumed one from now on.
+    [[nodiscard]] MessageBody takeBody() noexcept { return std::exchange(_body, ConsumedBody {}); }
+
   private:
     StatusCode _status;
     std::shared_ptr<FieldsData> _headers;
+    MessageBody _body;
     MessageEnvironment _environment;
 };
 

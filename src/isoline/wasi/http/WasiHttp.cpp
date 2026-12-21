@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/wasi/http/WasiHttp.hpp>
 
+#include <core/Assert.hpp>
+
 #include <utility>
+#include <variant>
 
 #include <isoline/wasi/HostFailures.hpp>
 #include <isoline/wasi/http/Guarded.hpp>
@@ -12,6 +15,7 @@ namespace isoline::wasi::http
 namespace types = generated::http::types;
 
 HostHttpTypes::HostHttpTypes(WasiHost const& host, WasiHttpServices http):
+    _host { &host },
     _environment { .fieldsType = host.resourceTypes().httpTypesFields,
                    .requestOptionsType = host.resourceTypes().httpTypesRequestOptions,
                    .limits = FieldsLimits::of(http.limits) }
@@ -56,48 +60,144 @@ typed::HostResult<std::unique_ptr<types::IRequestOptions>> HostHttpTypes::makeRe
     });
 }
 
-typed::HostResult<std::tuple<typed::Own<types::IRequest>,
-                             component::api::HostFuture<std::expected<typed::Unit, ErrorCode>>>>
-HostHttpTypes::requestNew(
-    typed::HostCall& /*call*/,
-    typed::Own<types::IFields> /*headers*/,
-    std::optional<typed::PassedStream<uint8_t>> /*contents*/,
-    typed::PassedFuture<std::expected<std::optional<typed::Own<types::IFields>>, ErrorCode>> /*trailers*/,
-    std::optional<typed::Own<types::IRequestOptions>> /*options*/) noexcept
+typed::HostResult<std::tuple<typed::Own<types::IRequest>, component::api::HostFuture<BodyResult>>>
+HostHttpTypes::requestNew(typed::HostCall& call,
+                          typed::Own<types::IFields> headers,
+                          std::optional<typed::PassedStream<uint8_t>> contents,
+                          typed::PassedFuture<TrailersResult> trailers,
+                          std::optional<typed::Own<types::IRequestOptions>> options) noexcept
 {
-    return std::unexpected { hostFailure(WasiHostFailure::HostEndRefused) };
+    using Result = std::tuple<typed::Own<types::IRequest>, component::api::HostFuture<BodyResult>>;
+    return guarded([&]() -> typed::HostResult<Result> {
+        auto data = releasedHeaders(call, headers);
+        if (!data)
+            return std::unexpected { data.error() };
+        auto optionsData = std::shared_ptr<OptionsData> {};
+        if (options)
+        {
+            auto released = call.release<types::IRequestOptions>(
+                _host->resourceTypes().httpTypesRequestOptions, *options);
+            if (!released)
+                return std::unexpected { released.error() };
+            optionsData = dynamic_cast<HostRequestOptions const&>(**released).data();
+        }
+        auto body = adoptedBody(call, contents, trailers);
+        if (!body)
+            return std::unexpected { body.error() };
+        auto own = call.adopt<types::IRequest>(_host->resourceTypes().httpTypesRequest,
+                                               std::make_unique<HostRequest>(RequestLine {},
+                                                                             std::move(*data),
+                                                                             std::move(optionsData),
+                                                                             std::move(body->body),
+                                                                             _environment));
+        if (!own)
+            return std::unexpected { own.error() };
+        return Result { std::move(*own), std::move(body->result) };
+    });
 }
 
-typed::HostResult<std::tuple<
-    component::api::HostStream<uint8_t>,
-    component::api::HostFuture<std::expected<std::optional<typed::Own<types::IFields>>, ErrorCode>>>>
-HostHttpTypes::requestConsumeBody(typed::HostCall& /*call*/,
-                                  typed::Own<types::IRequest> /*thisParameter*/,
-                                  typed::PassedFuture<std::expected<typed::Unit, ErrorCode>> /*res*/) noexcept
+typed::HostResult<ConsumedStreams> HostHttpTypes::requestConsumeBody(
+    typed::HostCall& call,
+    typed::Own<types::IRequest> thisParameter,
+    typed::PassedFuture<BodyResult> res) noexcept
 {
-    return std::unexpected { hostFailure(WasiHostFailure::HostEndRefused) };
+    return guarded([&]() -> typed::HostResult<ConsumedStreams> {
+        auto released = call.release<types::IRequest>(_host->resourceTypes().httpTypesRequest, thisParameter);
+        if (!released)
+            return std::unexpected { released.error() };
+        return consumed(call, dynamic_cast<HostRequest&>(**released).takeBody(), res);
+    });
 }
 
-typed::HostResult<std::tuple<typed::Own<types::IResponse>,
-                             component::api::HostFuture<std::expected<typed::Unit, ErrorCode>>>>
-HostHttpTypes::responseNew(typed::HostCall& /*call*/,
-                           typed::Own<types::IFields> /*headers*/,
-                           std::optional<typed::PassedStream<uint8_t>> /*contents*/,
-                           typed::PassedFuture<std::expected<std::optional<typed::Own<types::IFields>>,
-                                                             ErrorCode>> /*trailers*/) noexcept
+typed::HostResult<std::tuple<typed::Own<types::IResponse>, component::api::HostFuture<BodyResult>>>
+HostHttpTypes::responseNew(typed::HostCall& call,
+                           typed::Own<types::IFields> headers,
+                           std::optional<typed::PassedStream<uint8_t>> contents,
+                           typed::PassedFuture<TrailersResult> trailers) noexcept
 {
-    return std::unexpected { hostFailure(WasiHostFailure::HostEndRefused) };
+    using Result = std::tuple<typed::Own<types::IResponse>, component::api::HostFuture<BodyResult>>;
+    return guarded([&]() -> typed::HostResult<Result> {
+        auto data = releasedHeaders(call, headers);
+        if (!data)
+            return std::unexpected { data.error() };
+        auto body = adoptedBody(call, contents, trailers);
+        if (!body)
+            return std::unexpected { body.error() };
+        auto own = call.adopt<types::IResponse>(
+            _host->resourceTypes().httpTypesResponse,
+            std::make_unique<HostResponse>(
+                StatusCode { 200 }, std::move(*data), std::move(body->body), _environment));
+        if (!own)
+            return std::unexpected { own.error() };
+        return Result { std::move(*own), std::move(body->result) };
+    });
 }
 
-typed::HostResult<std::tuple<
-    component::api::HostStream<uint8_t>,
-    component::api::HostFuture<std::expected<std::optional<typed::Own<types::IFields>>, ErrorCode>>>>
-HostHttpTypes::responseConsumeBody(
-    typed::HostCall& /*call*/,
-    typed::Own<types::IResponse> /*thisParameter*/,
-    typed::PassedFuture<std::expected<typed::Unit, ErrorCode>> /*res*/) noexcept
+typed::HostResult<ConsumedStreams> HostHttpTypes::responseConsumeBody(
+    typed::HostCall& call,
+    typed::Own<types::IResponse> thisParameter,
+    typed::PassedFuture<BodyResult> res) noexcept
 {
-    return std::unexpected { hostFailure(WasiHostFailure::HostEndRefused) };
+    return guarded([&]() -> typed::HostResult<ConsumedStreams> {
+        auto released =
+            call.release<types::IResponse>(_host->resourceTypes().httpTypesResponse, thisParameter);
+        if (!released)
+            return std::unexpected { released.error() };
+        return consumed(call, dynamic_cast<HostResponse&>(**released).takeBody(), res);
+    });
+}
+
+typed::HostResult<std::shared_ptr<FieldsData>> HostHttpTypes::releasedHeaders(
+    typed::HostCall& call, typed::Own<types::IFields>& headers) const
+{
+    auto released = call.release<types::IFields>(_environment.fieldsType, headers);
+    if (!released)
+        return std::unexpected { released.error() };
+    return dynamic_cast<HostFields const&>(**released).data();
+}
+
+typed::HostResult<HostHttpTypes::AdoptedBody> HostHttpTypes::adoptedBody(
+    typed::HostCall& call,
+    std::optional<typed::PassedStream<uint8_t>> const& contents,
+    typed::PassedFuture<TrailersResult> const& trailers)
+{
+    auto& store = call.context().store();
+    auto stream = std::optional<component::api::HostStream<uint8_t>> {};
+    if (contents)
+    {
+        auto adopted = component::api::HostStream<uint8_t>::adopt(store, contents->value());
+        if (!adopted)
+            return std::unexpected { hostFailure(WasiHostFailure::HostEndRefused) };
+        stream = std::move(*adopted);
+    }
+    auto future = component::api::HostFuture<TrailersResult>::adopt(store, trailers.value());
+    if (!future)
+        return std::unexpected { hostFailure(WasiHostFailure::HostEndRefused) };
+    auto state = std::make_shared<BodyResultState>();
+    auto result = bodyResultFuture(store, state);
+    if (!result)
+        return std::unexpected { hostFailure(WasiHostFailure::HostEndRefused) };
+    return AdoptedBody { .body = GuestBody { .contents = std::move(stream),
+                                             .trailers = std::move(*future),
+                                             .result = PendingBodyResult { std::move(state) } },
+                         .result = std::move(*result) };
+}
+
+typed::HostResult<ConsumedStreams> HostHttpTypes::consumed(typed::HostCall& call,
+                                                           MessageBody body,
+                                                           typed::PassedFuture<BodyResult> const& res)
+{
+    // The own is gone with its first consume-body: a body is consumed once.
+    Require(!std::holds_alternative<ConsumedBody>(body));
+    auto streams = consumeBody(call.context().store(),
+                               _host->services().loop,
+                               std::move(body),
+                               res,
+                               _environment.fields(),
+                               _host->limits().maxReadChunk);
+    if (!streams)
+        return std::unexpected { hostFailure(WasiHostFailure::HostEndRefused) };
+    return std::move(*streams);
 }
 
 WasiHttp::WasiHttp(WasiHost const& host, WasiHttpServices http): _host { &host }, _http { http }
