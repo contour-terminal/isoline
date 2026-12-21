@@ -95,7 +95,7 @@ inline constexpr uint64_t NanosecondsPerSecond = 1'000'000'000;
         case OptionUnit::Nanoseconds:
             return (value / NanosecondsPerSecond) + (value % NanosecondsPerSecond != 0 ? 1 : 0);
     }
-    return value;
+    return value; // uncovered(exhaustive-switch)
 }
 
 /// The WIT's value of core-cpp's @p value of @p row.
@@ -116,7 +116,7 @@ template <typename Object>
 {
     auto const value = object.option(row.option);
     if (!value)
-        return std::unexpected { socketErrorCodeOf(value.error()) };
+        return std::unexpected { socketErrorCodeOf(value.error()) }; // uncovered(socket-option-refused)
     return witValueOf(row, *value);
 }
 
@@ -131,7 +131,7 @@ template <typename Object>
     if (!wire)
         return std::unexpected { socketErrorCodeOf(wire.error()) };
     if (auto set = object.setOption(row.option, *wire); !set)
-        return std::unexpected { socketErrorCodeOf(set.error()) };
+        return std::unexpected { socketErrorCodeOf(set.error()) }; // uncovered(socket-option-refused)
     return {};
 }
 

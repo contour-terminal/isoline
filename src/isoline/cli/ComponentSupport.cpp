@@ -187,6 +187,7 @@ core::async::Task<std::expected<std::shared_ptr<core::net::ITlsContext>, Failure
     auto* const loop = context.environment.loop;
     if (!wasi::http::hasTls() || files == nullptr || environment == nullptr || loop == nullptr)
         co_return std::shared_ptr<core::net::ITlsContext> {};
+    // uncovered-begin(no-tls-in-coverage)
     auto made = co_await wasi::http::makeClientTls(
         std::move(*settings),
         wasi::http::TlsServices {
@@ -197,5 +198,6 @@ core::async::Task<std::expected<std::shared_ptr<core::net::ITlsContext>, Failure
             .message = std::format("{}: error: --tls-trust: {}", input, made.error()) } };
     co_return std::move(*made);
 }
+// uncovered-end(no-tls-in-coverage)
 
 } // namespace isoline::cli

@@ -1494,6 +1494,84 @@ exclude src/isoline/runtime/WaitingPosix.cpp host-refusal pipe() refusing a pair
 exclude src/isoline/text/ModuleWriter.cpp non-indirect-kind innerLimitOf() of a name kind whose NameSubsections row is not Indirect: every kind has a case and the direct ones end in core::unreachable(), as namesAreInRange() asks it of the Indirect rows only
 exclude src/isoline/validate/Validator.cpp special-default a Special opcode without a case: every one has a case or a MemoryAccessTable row
 exclude src/isoline/validate/Validator.cpp aggregate-default a GC instruction special() hands to aggregate() without a case there: every one has one
+exclude src/isoline/cli/ComponentRun.cpp arguments-of-its-own-function argumentsFor() refused the instance's own `run`: it refuses only a function of another instance or store, and this one was just looked up in this instance
+exclude src/isoline/cli/ComponentRun.cpp call-failed-untrapped a call of `run` that failed other than by a trap, with no exit asked for: a WASI host function's HostFailure (host memory, a refused end), which no test's host produces; RunComponent.stuckIsAHostFailure and .noResult cover the other host failures
+exclude src/isoline/cli/ComponentRun.cpp exit-then-returned a `run` that returned with no result after it asked to exit: wasi:cli/exit ends the call (RunComponent.noResult), so a guest that asked to exit does not return
+exclude src/isoline/cli/ComponentRun.cpp host-undefinable defining the WASI and wasi:http hosts into a fresh linker failed: their names are distinct and the linker empty, so only an internal error could
+exclude src/isoline/cli/ComponentRun.cpp resolved-unreturned the call resolved without a failure and did not return: driveCall() stops only when the call left Running, and it is cancelled only by its caller, which `run` never does; a lock-down or a lost store is a failure of the tick, which failedOutcome() reports
+exclude src/isoline/cli/ComponentRun.cpp thread-unprepared Engine::prepareThread() refused the loop's thread: only guard mode with an alternate stack the host refuses, which the tool's own process never does; Run.aThreadThatCannotBePreparedIsARefusalOfTheEngine covers the refusal for a module
+exclude src/isoline/cli/ComponentSupport.cpp no-tls-in-coverage a client TLS context made from --tls-trust: only a build with ISOLINE_WITH_TLS has one (hasTls()), and the coverage build has none; Tls_test covers makeClientTls() where it is built
+exclude src/isoline/cli/ServeLifecycle.cpp peer-unknown a request without its connection's peer, or of a peer the registry does not hold: core::http's server gives every request the peer of the socket the registry took it from at accept, so only a connection whose peer was gone before getpeername() has none
+exclude src/isoline/cli/ServeLifecycle.cpp unasked-socket-operations TrackedSocket's forwarding of what core::http's server never asks of a connection's socket (readWithFd, write, waitReadable, keep-alive, the local endpoint, options, TLS): kept so the socket stays the one it wraps whoever asks
+exclude src/isoline/cli/ServeVerb.cpp host-undefinable defining the WASI and wasi:http hosts into a fresh linker failed: their names are distinct and the linker empty, so only an internal error could
+exclude src/isoline/cli/ServeVerb.cpp lease-rearm-fails arming the post-response grace allocates a map node: only a host out of memory refuses it, and the store is then interrupted at once
+exclude src/isoline/cli/ServeVerb.cpp store-after-probe a request's store refused after the probe store of the same component, grants and limits was made before listening: only the host's memory or file system failing between them refuses it (Serve.firstStoreRefused covers the probe's refusals)
+exclude src/isoline/cli/ServeVerb.cpp thread-unprepared Engine::prepareThread() refused the loop's thread: only guard mode with an alternate stack the host refuses, which the tool's own process never does; Run.aThreadThatCannotBePreparedIsARefusalOfTheEngine covers the refusal for a module
+exclude src/isoline/wasi/NativeWasiServices.cpp no-native-file-system core::fs::makeNativeDescriptorFileSystem() refused: on Windows when the process token cannot be read, elsewhere only for a maxReadChunk of 0, which the defaults are not (as main.cpp's no-native-file-system)
+exclude src/isoline/wasi/Pump.hpp cancel-after-chunk a guest cancelling its write to a pump with no chunk in flight: the test guests cancel no write
+exclude src/isoline/wasi/Pump.hpp chunk-in-flight-reread the store asking a guest-to-host pump for more while the sink still writes the last chunk: the store asks again only once a write was heard, and no test's sink is slower than that
+exclude src/isoline/wasi/Pump.hpp demand-after-drop a demand the coroutine pops after the guest dropped the stream: the drop closes the queue, so only a demand pushed in the same turn as the drop reaches it, which no test can order
+exclude src/isoline/wasi/Pump.hpp future-read-cancelled a guest cancelling its read of a pump's future: the test guests await their futures to the end
+exclude src/isoline/wasi/Pump.hpp future-waiting-at-drop a guest waiting on a pump's future when it drops the pump's stream: the test guests read a stream to its end or drop it before they wait on its future
+exclude src/isoline/wasi/Pump.hpp future-waiting-at-end a guest waiting on a pump's future while the pump ends: the test guests wait on the future only once they read or wrote the stream to its end
+exclude src/isoline/wasi/Pump.hpp out-of-memory a std::bad_alloc caught: only a host out of memory throws it, which no test can make the host do; the call fails with HostMemoryExhausted
+exclude src/isoline/wasi/Pump.hpp store-refused-end the store refused a stream or future end the host creates, adopts or pipes: it refuses one only past its handle cap or once it is gone, and this end is the call's own, in a live store far within its caps
+exclude src/isoline/wasi/cli/HostCli.hpp out-of-memory a std::bad_alloc caught: only a host out of memory throws it, which no test can make the host do; the call fails with HostMemoryExhausted
+exclude src/isoline/wasi/cli/HostCli.hpp read-abandoned-in-flight abandon() runs only for a read still in flight when the guest drops its stream: this source's reads end by themselves (a file's at once; standard input's and an incoming body's when their input moves), and no test drops a stream mid-read of one
+exclude src/isoline/wasi/filesystem/HostDescriptor.hpp read-abandoned-in-flight abandon() runs only for a read still in flight when the guest drops its stream: this source's reads end by themselves (a file's at once; standard input's and an incoming body's when their input moves), and no test drops a stream mid-read of one
+exclude src/isoline/wasi/http/Bodies.cpp guest-consumes-own-body consume-body of a message the guest made itself (its own outgoing body): no test guest consumes what it built
+exclude src/isoline/wasi/http/Bodies.cpp out-of-memory a std::bad_alloc caught: only a host out of memory throws it, which no test can make the host do; the call fails with HostMemoryExhausted
+exclude src/isoline/wasi/http/Bodies.cpp own-argument-held release() of an own the guest passed to this call: the binding lifted it into the store as the call's argument, of this very type, so the store holds it and release() takes it
+exclude src/isoline/wasi/http/Bodies.cpp result-read-early a guest reading the future of its message's body result before the host settled it: the test guests read it only after the send or the response ended
+exclude src/isoline/wasi/http/Bodies.cpp store-refused-end the store refused a stream or future end the host creates, adopts or pipes: it refuses one only past its handle cap or once it is gone, and this end is the call's own, in a live store far within its caps
+exclude src/isoline/wasi/http/Bodies.cpp store-refused-own the store refused to adopt the host's object as an own: only past its handle cap (ComponentLimits::maxHandles), which no test's store reaches
+exclude src/isoline/wasi/http/Bodies.cpp trailers-failed-read a guest reading the trailers of an incoming body that failed: the test guests stop at the body's failure
+exclude src/isoline/wasi/http/Bodies.cpp trailers-read-early a guest reading an incoming body's trailers before the body ended: the test guests read the body to its end first
+exclude src/isoline/wasi/http/Bodies.hpp read-abandoned-in-flight abandon() runs only for a read still in flight when the guest drops its stream: this source's reads end by themselves (a file's at once; standard input's and an incoming body's when their input moves), and no test drops a stream mid-read of one
+exclude src/isoline/wasi/http/Guarded.hpp out-of-memory a std::bad_alloc caught: only a host out of memory throws it, which no test can make the host do; the call fails with HostMemoryExhausted
+exclude src/isoline/wasi/http/HostClient.cpp own-argument-held release() of an own the guest passed to this call: the binding lifted it into the store as the call's argument, of this very type, so the store holds it and release() takes it
+exclude src/isoline/wasi/http/HostClient.cpp send-cancelled the send's flow stopped while the connection answered: only the store's end stops it, and no test ends a store mid-send
+exclude src/isoline/wasi/http/HostClient.cpp store-refused-end the store refused a stream or future end the host creates, adopts or pipes: it refuses one only past its handle cap or once it is gone, and this end is the call's own, in a live store far within its caps
+exclude src/isoline/wasi/http/HostClient.cpp store-refused-own the store refused to adopt the host's object as an own: only past its handle cap (ComponentLimits::maxHandles), which no test's store reaches
+exclude src/isoline/wasi/http/HostService.cpp body-after-failure a response body chunk after the request's run failed: the run fails only by its call, before the head, which then is a 500 without the guest's body
+exclude src/isoline/wasi/http/HostService.cpp handler-checked-at-load the handle export missing, mistyped or not answering one result: serve and the service world load only a component that exports wasi:http/handler, whose binder checks the export's type
+exclude src/isoline/wasi/http/HostService.cpp handler-stuck a handler that waits on nothing that can happen: the test guests' handlers always return or await the host
+exclude src/isoline/wasi/http/HostService.cpp many-threads-per-turn a store that resumes RunsPerLoopTurn threads in one turn without awaiting the host: the test handlers run one thread each
+exclude src/isoline/wasi/http/HostService.cpp own-argument-held release() of an own the guest passed to this call: the binding lifted it into the store as the call's argument, of this very type, so the store holds it and release() takes it
+exclude src/isoline/wasi/http/HostService.cpp response-unmade outgoingOf() refused the handler's response: it refuses only for a response own the store does not hold (the call returned it, so it does) or an end the store refused past its handle cap
+exclude src/isoline/wasi/http/HostService.cpp service-response-consumed consume-body takes the response's own with its body, so a response the guest consumed is no longer one it can hand back
+exclude src/isoline/wasi/http/HostService.cpp service-result-unread the binder's type check admits only a handler whose result is this type, so its result always reads
+exclude src/isoline/wasi/http/HostService.cpp store-refused-end the store refused a stream or future end the host creates, adopts or pipes: it refuses one only past its handle cap or once it is gone, and this end is the call's own, in a live store far within its caps
+exclude src/isoline/wasi/http/HostService.cpp store-refused-own the store refused to adopt the host's object as an own: only past its handle cap (ComponentLimits::maxHandles), which no test's store reaches
+exclude src/isoline/wasi/http/HostService.cpp tick-failed tick() failing for a request's store: only a store locked down or gone fails a tick, and a trap in the handler resolves its call instead (Service tests' traps answer 500 through the call's state)
+exclude src/isoline/wasi/http/WasiHttp.cpp message-charge-refused request.new or response.new refused by the store's host-byte budget after the headers it moves in were charged: only a guest whose maxHttpHostBytes falls between the two reaches it; Fields.hostBudgetRefuses and Messages.requestLineHeldToTheBudget cover the budget's refusals
+exclude src/isoline/wasi/http/WasiHttp.cpp own-argument-held release() of an own the guest passed to this call: the binding lifted it into the store as the call's argument, of this very type, so the store holds it and release() takes it
+exclude src/isoline/wasi/http/WasiHttp.cpp store-refused-end the store refused a stream or future end the host creates, adopts or pipes: it refuses one only past its handle cap or once it is gone, and this end is the call's own, in a live store far within its caps
+exclude src/isoline/wasi/http/WasiHttp.cpp store-refused-own the store refused to adopt the host's object as an own: only past its handle cap (ComponentLimits::maxHandles), which no test's store reaches
+exclude src/isoline/wasi/policy/PolicedConnector.cpp deadline-spent-between-attempts the connect deadline spent between two attempts at a name's addresses: an attempt is bounded by what is left of it, so it ends only at or after the deadline when it times out, which the loopback tests' attempts never do
+exclude src/isoline/wasi/policy/PolicedConnector.cpp ip-endpoints-only an endpoint that is no IP one: wasi:sockets and the policed network deal in IP addresses only (the WIT's ip-socket-address, the resolvers' IP answers), so none reaches here
+exclude src/isoline/wasi/policy/PolicedConnector.cpp literal-parsed-twice core::net's endpointOfLiteral() refused a host parseIpAddress() just read as an IP literal: both read the same literal grammar
+exclude src/isoline/wasi/policy/PolicedResolver.cpp late-grant a waiter stopped after leave() had handed it the slot but before it resumed: a race between two threads' leave() and a stop, which no test can order
+exclude src/isoline/wasi/policy/PolicedSocketFactory.cpp exhaustive-switch the fall-through after a switch whose every case returns; -Wswitch makes a new enumerator without a case a build error
+exclude src/isoline/wasi/policy/PolicedSocketFactory.cpp ip-endpoints-only an endpoint that is no IP one: wasi:sockets and the policed network deal in IP addresses only (the WIT's ip-socket-address, the resolvers' IP answers), so none reaches here
+exclude src/isoline/wasi/policy/PolicedSocketFactory.cpp local-endpoint-of-open-socket getsockname() refused on an open socket the factory made: only a closed descriptor fails it
+exclude src/isoline/wasi/sockets/Addresses.cpp exhaustive-switch the fall-through after a switch whose every case returns; -Wswitch makes a new enumerator without a case a build error
+exclude src/isoline/wasi/sockets/Addresses.cpp ip-endpoints-only an endpoint that is no IP one: wasi:sockets and the policed network deal in IP addresses only (the WIT's ip-socket-address, the resolvers' IP answers), so none reaches here
+exclude src/isoline/wasi/sockets/HostTcpSocket.cpp accept-after-drop a connection accepted after the guest dropped its accept stream: the drop closes the demand the accept loop waits on, so only an accept already in flight at the drop lands here, a race no test can order
+exclude src/isoline/wasi/sockets/HostTcpSocket.cpp accept-failed the OS refusing an accept (EMFILE, ECONNABORTED), or the listener closing under one in flight: the accept coroutine accepts only on the guest's demand and the listener closes only with its last share, so neither happens to a loopback listener in a test; the stream then reports its end
+exclude src/isoline/wasi/sockets/HostTcpSocket.cpp accept-read-cancelled the guest cancelling its read of the accept stream, then reading again: the sockets guest cancels reads of its receive stream only (TcpData.droppedReceiveReleasesSocket)
+exclude src/isoline/wasi/sockets/HostTcpSocket.cpp accept-read-of-none a read of the accept stream for no element: the sockets guest always reads one
+exclude src/isoline/wasi/sockets/HostTcpSocket.cpp out-of-memory a std::bad_alloc caught: only a host out of memory throws it, which no test can make the host do; the call fails with HostMemoryExhausted
+exclude src/isoline/wasi/sockets/HostTcpSocket.cpp shutdown-refused shutdown(SHUT_WR) refused on a connected socket: only a closed descriptor fails it; on Linux even a reset connection's shutdown succeeds
+exclude src/isoline/wasi/sockets/HostTcpSocket.cpp store-refused-end the store refused a stream or future end the host creates, adopts or pipes: it refuses one only past its handle cap or once it is gone, and this end is the call's own, in a live store far within its caps
+exclude src/isoline/wasi/sockets/HostTcpSocket.cpp store-refused-own the store refused to adopt the host's object as an own: only past its handle cap (ComponentLimits::maxHandles), which no test's store reaches
+exclude src/isoline/wasi/sockets/HostUdpSocket.cpp ip-endpoints-only an endpoint that is no IP one: wasi:sockets and the policed network deal in IP addresses only (the WIT's ip-socket-address, the resolvers' IP answers), so none reaches here
+exclude src/isoline/wasi/sockets/HostUdpSocket.cpp lane-left-once a send's turn left by a waiter the lane no longer holds: LaneTurn leaves each waiter once, and only it does
+exclude src/isoline/wasi/sockets/HostUdpSocket.cpp out-of-memory a std::bad_alloc caught: only a host out of memory throws it, which no test can make the host do; the call fails with HostMemoryExhausted
+exclude src/isoline/wasi/sockets/HostUdpSocket.cpp udp-disconnect-refused connect(AF_UNSPEC) dissolving a connected UDP socket's association refused: it fails only for a closed descriptor
+exclude src/isoline/wasi/sockets/HostUdpSocket.cpp udp-receive-refused a datagram receive the OS failed: only an ICMP error queued on a connected socket (ECONNREFUSED) or a closed descriptor fails it, and the Udp tests' peers are bound and open
+exclude src/isoline/wasi/sockets/SocketOptions.hpp exhaustive-switch the fall-through after a switch whose every case returns; -Wswitch makes a new enumerator without a case a build error
+exclude src/isoline/wasi/sockets/SocketOptions.hpp socket-option-refused getsockopt()/setsockopt() refused for an option of the WIT on an open TCP or UDP socket with a value wireValueOf() admitted: only a closed descriptor fails it
 
 src/isoline/Contracts.cpp                                 100.00 -
 src/isoline/Features.hpp                                  100.00 100.00
@@ -1591,7 +1669,9 @@ src/isoline/cache/detail/PathNames.cpp                    100.00 100.00
 src/isoline/cache/detail/Secret.hpp                       100.00 50.00
 src/isoline/cache/detail/StaleTemporaries.cpp             100.00 91.30
 src/isoline/cli/AotVerb.cpp                               100.00 100.00
-src/isoline/cli/ComponentRun.cpp                          68.45 54.68
+src/isoline/cli/ComponentRun.cpp                          94.66 83.00
+src/isoline/cli/ComponentSupport.cpp                      93.54 70.00
+src/isoline/cli/ComponentSupport.hpp                      100.00 -
 src/isoline/cli/EngineChoice.cpp                          97.45 96.55
 src/isoline/cli/EntryPosix.cpp                            100.00 -
 src/isoline/cli/FaultHandlerProvider.cpp                  100.00 100.00
@@ -1601,8 +1681,14 @@ src/isoline/cli/FileAccess.hpp                            100.00 -
 src/isoline/cli/GrantOptions.cpp                          98.21 90.62
 src/isoline/cli/HostPosix.cpp                             100.00 -
 src/isoline/cli/IsolineApp.cpp                            100.00 100.00
+src/isoline/cli/NetworkOptions.cpp                        100.00 92.85
+src/isoline/cli/RequestWatchdog.cpp                       100.00 91.66
 src/isoline/cli/RunFailures.cpp                           99.10 91.66
 src/isoline/cli/RunVerb.cpp                               97.91 97.00
+src/isoline/cli/ServeBounds.cpp                           100.00 89.28
+src/isoline/cli/ServeBounds.hpp                           100.00 83.33
+src/isoline/cli/ServeLifecycle.cpp                        89.39 78.70
+src/isoline/cli/ServeVerb.cpp                             95.89 86.20
 src/isoline/cli/ToolCache.cpp                             100.00 98.38
 src/isoline/cli/ToolCache.hpp                             100.00 100.00
 src/isoline/cli/ToolRuntime.cpp                           100.00 -
@@ -1616,7 +1702,7 @@ src/isoline/cli/Verbs.cpp                                 96.61 100.00
 src/isoline/cli/VerbArguments.hpp                         100.00 100.00
 src/isoline/cli/VerbSupport.cpp                           100.00 100.00
 src/isoline/cli/Verbs.hpp                                 100.00 -
-src/isoline/cli/main.cpp                                  83.05 66.66
+src/isoline/cli/main.cpp                                  84.37 66.66
 src/isoline/compiler/CancellationPoll.hpp                 100.00 100.00
 src/isoline/compiler/CodeDump.cpp                         100.00 98.30
 src/isoline/compiler/CodeDump.hpp                         100.00 -
@@ -2224,21 +2310,22 @@ src/isoline/validate/ValidationError.hpp                  100.00 94.87
 src/isoline/validate/Validator.cpp                        99.78 97.82
 src/isoline/validate/Validator.hpp                        100.00 -
 src/isoline/wasi/CallRecorder.cpp                         91.30 100.00
+src/isoline/wasi/HostBytes.hpp                            100.00 88.88
 src/isoline/wasi/HostFailures.hpp                         100.00 -
-src/isoline/wasi/NativeWasiServices.cpp                   95.31 50.00
-src/isoline/wasi/Pump.hpp                                 87.64 72.44
+src/isoline/wasi/NativeWasiServices.cpp                   96.29 50.00
+src/isoline/wasi/Pump.hpp                                 91.87 79.80
 src/isoline/wasi/StandardStreams.cpp                      80.70 76.19
 src/isoline/wasi/StandardStreams.hpp                      87.50 25.00
 src/isoline/wasi/StoreThread.cpp                          100.00 66.66
 src/isoline/wasi/StoreThread.hpp                          100.00 100.00
 src/isoline/wasi/WasiContext.cpp                          98.91 96.66
-src/isoline/wasi/WasiContext.hpp                          97.29 -
+src/isoline/wasi/WasiContext.hpp                          100.00 -
 src/isoline/wasi/WasiHost.cpp                             100.00 -
 src/isoline/wasi/WasiHost.hpp                             33.33 -
 src/isoline/wasi/WasiServices.hpp                         100.00 -
 src/isoline/wasi/cli/ErrorMapping.cpp                     100.00 87.50
 src/isoline/wasi/cli/HostCli.cpp                          86.39 88.88
-src/isoline/wasi/cli/HostCli.hpp                          76.19 100.00
+src/isoline/wasi/cli/HostCli.hpp                          86.36 100.00
 src/isoline/wasi/cli/PipeRowsPosix.cpp                    100.00 -
 src/isoline/wasi/clocks/ClockResolutionRowsPosix.cpp      100.00 -
 src/isoline/wasi/clocks/HostClocks.cpp                    67.92 50.00
@@ -2248,7 +2335,7 @@ src/isoline/wasi/compat/Wasi029.cpp                       91.37 66.66
 src/isoline/wasi/filesystem/ErrorMapping.cpp              94.73 50.00
 src/isoline/wasi/filesystem/ErrorMapping.hpp              68.18 83.33
 src/isoline/wasi/filesystem/HostDescriptor.cpp            82.14 69.23
-src/isoline/wasi/filesystem/HostDescriptor.hpp            88.88 -
+src/isoline/wasi/filesystem/HostDescriptor.hpp            90.00 -
 src/isoline/wasi/filesystem/HostDirectories.cpp           85.18 71.11
 src/isoline/wasi/filesystem/HostPaths.cpp                 93.02 78.94
 src/isoline/wasi/generated/BoundFunctions.cpp             100.00 -
@@ -2317,9 +2404,45 @@ src/isoline/wasi/generated/random/insecureSeed.cpp        78.12 50.00
 src/isoline/wasi/generated/random/insecureSeed.hpp        100.00 -
 src/isoline/wasi/generated/random/random.cpp              85.45 50.00
 src/isoline/wasi/generated/random/random.hpp              100.00 -
+src/isoline/wasi/http/Bodies.cpp                          89.18 79.03
+src/isoline/wasi/http/Bodies.hpp                          95.00 -
+src/isoline/wasi/http/ClientTlsNone.cpp                   100.00 -
+src/isoline/wasi/http/ErrorMapping.cpp                    98.82 90.00
+src/isoline/wasi/http/ErrorMapping.hpp                    100.00 83.33
+src/isoline/wasi/http/Guarded.hpp                         80.00 -
+src/isoline/wasi/http/HostClient.cpp                      96.85 86.48
+src/isoline/wasi/http/HostClient.hpp                      100.00 -
+src/isoline/wasi/http/HostFields.cpp                      100.00 100.00
+src/isoline/wasi/http/HostFields.hpp                      100.00 -
+src/isoline/wasi/http/HostMessages.cpp                    100.00 91.17
+src/isoline/wasi/http/HostMessages.hpp                    100.00 100.00
+src/isoline/wasi/http/HostService.cpp                     93.35 80.34
+src/isoline/wasi/http/HostService.hpp                     100.00 -
+src/isoline/wasi/http/HttpTestRig.hpp                     100.00 100.00
+src/isoline/wasi/http/WasiHttp.cpp                        94.20 62.22
+src/isoline/wasi/http/WasiHttp.hpp                        100.00 -
+src/isoline/wasi/policy/ImplicitBindRows.hpp              100.00 50.00
 src/isoline/wasi/policy/KeyDirectoryGuard.cpp             93.75 87.50
 src/isoline/wasi/policy/KeyDirectoryGuard.hpp             100.00 -
+src/isoline/wasi/policy/NetworkPolicy.cpp                 100.00 95.33
+src/isoline/wasi/policy/PolicedConnector.cpp              96.10 89.47
+src/isoline/wasi/policy/PolicedResolver.cpp               98.18 79.41
+src/isoline/wasi/policy/PolicedResolver.hpp               100.00 -
+src/isoline/wasi/policy/PolicedSocketFactory.cpp          94.55 90.00
+src/isoline/wasi/policy/PolicedSocketFactory.hpp          100.00 -
 src/isoline/wasi/random/HostRandom.cpp                    68.18 -
+src/isoline/wasi/sockets/Addresses.cpp                    96.72 93.33
+src/isoline/wasi/sockets/ContextQuota.cpp                 100.00 100.00
+src/isoline/wasi/sockets/ContextQuota.hpp                 100.00 -
+src/isoline/wasi/sockets/ErrorMapping.cpp                 100.00 84.52
+src/isoline/wasi/sockets/HostNameLookup.cpp               100.00 90.00
+src/isoline/wasi/sockets/HostTcpSocket.cpp                91.31 79.69
+src/isoline/wasi/sockets/HostTcpSocket.hpp                100.00 -
+src/isoline/wasi/sockets/HostUdpSocket.cpp                96.34 89.28
+src/isoline/wasi/sockets/HostUdpSocket.hpp                100.00 -
+src/isoline/wasi/sockets/SocketOptions.hpp                91.89 82.14
+src/isoline/wasi/sockets/SocketSystemRowsPosix.cpp        100.00 -
+src/isoline/wasi/sockets/TcpStates.hpp                    100.00 75.00
 src/isoline/wit/Functions.cpp                             86.04 81.25
 src/isoline/wit/Lexer.cpp                                 99.64 98.31
 src/isoline/wit/Lexer.hpp                                 100.00 -

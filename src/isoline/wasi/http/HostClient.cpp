@@ -112,7 +112,7 @@ namespace
             if (auto fed =
                     feedChannel(host.services().loop, *guest, channel, environment.fieldsType, maxChunk);
                 !fed)
-                return std::unexpected { std::move(fed.error()) };
+                return std::unexpected { std::move(fed.error()) }; // uncovered(store-refused-end)
             return SentBody { .source = std::make_unique<GuestBodySource>(
                                   std::move(channel), knownLength, BodyOf::Request),
                               .result = guest->result.take() };
@@ -154,7 +154,7 @@ core::async::Task<typed::HostResult<SendAnswer>> HostClient::send(typed::HostCal
     requireStoreOnLoopThread(loop);
     auto released = call.release<types::IRequest>(_host->resourceTypes().httpTypesRequest, request);
     if (!released)
-        co_return std::unexpected { released.error() };
+        co_return std::unexpected { released.error() }; // uncovered(own-argument-held)
     auto& message = dynamic_cast<HostRequest&>(**released);
     auto const& line = message.line();
 
@@ -185,7 +185,9 @@ core::async::Task<typed::HostResult<SendAnswer>> HostClient::send(typed::HostCal
         };
     auto body = sentBodyOf(*_host, _environment, message.takeBody(), declaredLength(*message.headers()));
     if (!body)
+        // uncovered-begin(store-refused-end)
         co_return std::unexpected { hostFailure(WasiHostFailure::HostEndRefused) };
+    // uncovered-end(store-refused-end)
     outgoing.body = std::move(body->source);
     released->reset();
 
@@ -195,7 +197,7 @@ core::async::Task<typed::HostResult<SendAnswer>> HostClient::send(typed::HostCal
     // Awaited apart: GCC 14 cannot parse `(co_await …).stop_requested()` in a template.
     auto const stop = co_await core::async::thisCoroStopToken();
     if (stop.stop_requested())
-        throw core::async::OperationCancelled {};
+        throw core::async::OperationCancelled {}; // uncovered(send-cancelled)
 
     if (!sent)
     {
@@ -219,7 +221,7 @@ core::async::Task<typed::HostResult<SendAnswer>> HostClient::send(typed::HostCal
             _environment,
             HostBytesCharge {})); // A peer's: bounded by core::http's limits.
     if (!own)
-        co_return std::unexpected { own.error() };
+        co_return std::unexpected { own.error() }; // uncovered(store-refused-own)
     co_return SendAnswer { std::move(*own) };
 }
 

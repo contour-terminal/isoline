@@ -124,12 +124,12 @@ namespace
         {
             ++_inFlight;
             if (!peer)
-                return std::nullopt;
+                return std::nullopt; // uncovered(peer-unknown)
             auto const entry = std::ranges::find_if(_entries, [&peer](Entry const& candidate) {
                 return candidate.peer && sameEndpoint(*candidate.peer, *peer);
             });
             if (entry == _entries.end())
-                return std::nullopt;
+                return std::nullopt; // uncovered(peer-unknown)
             ++entry->requests;
             return entry->id;
         }
@@ -140,7 +140,7 @@ namespace
         {
             --_inFlight;
             if (!id)
-                return;
+                return; // uncovered(peer-unknown)
             auto const entry = std::ranges::find(_entries, *id, &Entry::id);
             if (entry != _entries.end() && entry->requests > 0)
                 --entry->requests;
@@ -221,18 +221,6 @@ namespace
             return _inner->read(buffer);
         }
 
-        [[nodiscard]] core::net::ResultAwaitable<core::net::ReadWithFd> readWithFd(
-            std::span<std::byte> buffer) override
-        {
-            closeIfIdleWhileDraining();
-            return _inner->readWithFd(buffer);
-        }
-
-        [[nodiscard]] core::net::IoAwaitable write(std::span<std::byte const> buffer) override
-        {
-            return _inner->write(buffer);
-        }
-
         [[nodiscard]] core::net::IoAwaitable writeVectored(
             std::span<std::span<std::byte const> const> segments,
             std::shared_ptr<void const> keepAlive = {}) override
@@ -243,12 +231,6 @@ namespace
         [[nodiscard]] core::net::ResultAwaitable<void> handshakeIfNeeded() override
         {
             return _inner->handshakeIfNeeded();
-        }
-
-        [[nodiscard]] core::net::IoAwaitable waitReadable() override
-        {
-            closeIfIdleWhileDraining();
-            return _inner->waitReadable();
         }
 
         void cancelRead() noexcept override { _inner->cancelRead(); }
@@ -263,6 +245,33 @@ namespace
             _inner->setReceiveDeadline(deadline);
         }
 
+        [[nodiscard]] std::expected<core::net::ResolvedEndpoint, core::net::NetError> remoteEndpoint()
+            const override
+        {
+            return _inner->remoteEndpoint();
+        }
+
+        // What core::http's server never asks of a connection's socket: forwarded all the same, so that the
+        // socket stays the one it wraps whoever asks.
+        // uncovered-begin(unasked-socket-operations)
+        [[nodiscard]] core::net::ResultAwaitable<core::net::ReadWithFd> readWithFd(
+            std::span<std::byte> buffer) override
+        {
+            closeIfIdleWhileDraining();
+            return _inner->readWithFd(buffer);
+        }
+
+        [[nodiscard]] core::net::IoAwaitable write(std::span<std::byte const> buffer) override
+        {
+            return _inner->write(buffer);
+        }
+
+        [[nodiscard]] core::net::IoAwaitable waitReadable() override
+        {
+            closeIfIdleWhileDraining();
+            return _inner->waitReadable();
+        }
+
         [[nodiscard]] std::expected<void, core::net::NetError> armKeepAlive(
             core::net::KeepAliveSettings const& settings) override
         {
@@ -275,12 +284,6 @@ namespace
             const override
         {
             return _inner->localEndpoint();
-        }
-
-        [[nodiscard]] std::expected<core::net::ResolvedEndpoint, core::net::NetError> remoteEndpoint()
-            const override
-        {
-            return _inner->remoteEndpoint();
         }
 
         [[nodiscard]] std::expected<uint64_t, core::net::NetError> option(
@@ -299,6 +302,7 @@ namespace
         {
             return _inner->tlsSession();
         }
+        // uncovered-end(unasked-socket-operations)
 
         void close() noexcept override { _inner->close(); }
 

@@ -72,7 +72,7 @@ class FileSource final: public IByteSource<ErrorCode>
     void unread(std::vector<std::byte> bytes) noexcept override { bytes.clear(); }
 
     /// A file's read never waits on anyone: it ends by itself.
-    void abandon() noexcept override {}
+    void abandon() noexcept override {} // uncovered(read-abandoned-in-flight)
 
   private:
     std::shared_ptr<core::fs::IDescriptor> _descriptor;

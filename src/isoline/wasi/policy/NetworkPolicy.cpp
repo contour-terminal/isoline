@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/wasi/policy/NetworkPolicy.hpp>
 
+#include <core/Assert.hpp>
+
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -248,10 +250,9 @@ namespace
         auto const isBracketed = text.starts_with('[');
         if (isBracketed)
         {
+            // parseNetworkRule() takes a bracketed address only with its closing bracket.
             auto const close = text.find(']');
-            if (close == std::string_view::npos)
-                return std::unexpected { std::format("'{}': an IPv6 address lacks its closing bracket",
-                                                     text) };
+            Require(close != std::string_view::npos);
             host = text.substr(1, close - 1);
             auto const after = text.substr(close + 1);
             if (!after.empty())

@@ -156,21 +156,23 @@ namespace
                 co_return TurnsEnd::Failed;
             auto const ticked = tickOnce(*run);
             if (!ticked)
-                co_return TurnsEnd::Failed;
+                co_return TurnsEnd::Failed; // uncovered(tick-failed)
             switch (*ticked)
             {
                 case api::TickResult::Ran:
                     wait = std::chrono::microseconds { 0 };
                     if (++runs < RunsPerLoopTurn)
                         continue;
+                    // uncovered-begin(many-threads-per-turn)
                     runs = 0;
                     co_await loop->delay(std::chrono::microseconds { 0 });
                     continue;
+                    // uncovered-end(many-threads-per-turn)
                 case api::TickResult::AwaitingHost:
                     co_await loop->delay(wait);
                     wait = std::min(std::max(wait * 2, FirstHostWait), MaxHostWait);
                     continue;
-                case api::TickResult::Idle: co_return TurnsEnd::Stuck;
+                case api::TickResult::Idle: co_return TurnsEnd::Stuck; // uncovered(handler-stuck)
             }
         }
         co_return TurnsEnd::Resolved;
@@ -284,8 +286,10 @@ namespace
         {
             auto chunk = co_await _body->next();
             if (chunk && _run->state == RunState::Failed)
+                // uncovered-begin(body-after-failure)
                 chunk = std::unexpected { httpErrorOf(ErrorCode {
                     std::in_place_index<caseIndexOf<ErrorCode>("internal-error")>, std::nullopt }) };
+            // uncovered-end(body-after-failure)
             if (!chunk)
                 settle(BodyResult { std::unexpect, errorCodeOf(chunk.error()) });
             else if (chunk->end == core::http::BodyEnd::Reached
@@ -346,7 +350,7 @@ namespace
         auto const& instance = run.store.instance;
         auto const function = instance.function(HandleExport);
         if (!function || !*function)
-            return HandleStart::Refused;
+            return HandleStart::Refused; // uncovered(handler-checked-at-load)
         auto context = api::HostComponentContext { *run.store.store };
         auto call = typed::HostCall { context };
         auto own = call.adopt<types::IRequest>(
@@ -360,14 +364,14 @@ namespace
                 http.environment(),
                 HostBytesCharge {})); // A peer's: bounded by core::http's limits.
         if (!own)
-            return HandleStart::Refused;
+            return HandleStart::Refused; // uncovered(store-refused-own)
         auto arguments = instance.argumentsFor(**function);
         if (!arguments)
-            return HandleStart::Refused;
+            return HandleStart::Refused; // uncovered(handler-checked-at-load)
         typed::TypeOf<typed::Own<types::IRequest>>::write(*arguments, *own);
         auto const built = arguments->finish();
         if (!built)
-            return HandleStart::Refused;
+            return HandleStart::Refused; // uncovered(handler-checked-at-load)
         recordHandleExport(http.host().services().recorder);
         auto pending = [&] {
             auto const turn = StoreTurn { run.store.lease.get() };
@@ -392,7 +396,7 @@ namespace
         auto call = typed::HostCall { context };
         auto released = call.release<types::IResponse>(host.resourceTypes().httpTypesResponse, own);
         if (!released)
-            return std::nullopt;
+            return std::nullopt; // uncovered(own-argument-held)
         auto& message = dynamic_cast<HostResponse&>(**released);
         auto response = statusResponse(message.status());
         response.head.fields = headFieldsOf(*message.headers());
@@ -405,7 +409,7 @@ namespace
         {
             run->channel = std::make_shared<GuestBodyChannel>(loop);
             if (!feedChannel(loop, *guest, run->channel, http.environment().fieldsType, maxChunk))
-                return std::nullopt;
+                return std::nullopt; // uncovered(store-refused-end)
             source = std::make_unique<GuestBodySource>(
                 run->channel, declaredLength(*message.headers()), BodyOf::Response);
             result = guest->result.take();
@@ -416,9 +420,8 @@ namespace
             source = std::make_unique<IncomingBodySource>(incoming->reader, maxChunk);
             result = incoming->result;
         }
-        else
-            // uncovered(service-response-consumed): consume-body takes the response's own with its body
-            return response;
+        else // uncovered(service-response-consumed): consume-body takes the response's own with its body
+            return response; // uncovered(service-response-consumed)
         loop.spawn(driveBody(&loop, run));
         response.body = std::make_unique<ResponseBodySource>(std::move(source),
                                                              std::move(result),
@@ -471,16 +474,16 @@ core::async::Task<core::http::HttpResult<core::http::OutgoingResponse>> Componen
         co_return statusResponse(500);
     auto results = run->call->takeResults();
     if (!results || results->rootCount() != 1)
-        co_return statusResponse(500);
+        co_return statusResponse(500); // uncovered(handler-checked-at-load)
     auto answer = typed::TypeOf<HandleResult>::read(results->root(0));
+    // The binder's type check admits only a handler of this result type.
     if (!answer)
-        // uncovered(service-result-unread): the binder's type check admits only this result type
-        co_return statusResponse(500);
+        co_return statusResponse(500); // uncovered(service-result-unread)
     if (!*answer)
         co_return statusResponse(responseStatusOf(answer->error()));
     auto response = outgoingOf(*_http, std::move(run), **answer, _options.postResponseGrace);
     if (!response)
-        co_return statusResponse(500);
+        co_return statusResponse(500); // uncovered(response-unmade)
     co_return std::move(*response);
 }
 

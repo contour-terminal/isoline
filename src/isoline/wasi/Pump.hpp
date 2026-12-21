@@ -228,7 +228,7 @@ namespace detail
                 case PumpPhase::Failed: return Value { std::unexpect, *_state->error };
             }
             if (finish == component::api::Finish::Yes)
-                return component::api::FutureCancelled {};
+                return component::api::FutureCancelled {}; // uncovered(future-read-cancelled)
             _state->futureWaker = waker;
             return component::api::FuturePending {};
         }
@@ -286,7 +286,7 @@ namespace detail
             _state->streamWaker.reset();
             _state->demand.close();
             if (auto const& waker = _state->futureWaker)
-                waker->wake();
+                waker->wake(); // uncovered(future-waiting-at-drop)
             if (_state->read == SourceRead::Wanted)
                 abandonSource();
         }
@@ -337,8 +337,10 @@ namespace detail
             catch (std::bad_alloc const&)
             {
                 // No memory to post: the read ends when the source's input moves, as before.
+                // uncovered-begin(out-of-memory)
                 return;
             }
+            // uncovered-end(out-of-memory)
         }
 
         std::shared_ptr<ToGuestState<Error>> _state;
@@ -361,7 +363,7 @@ namespace detail
                 // runs on this thread after this turn).
                 auto const lock = std::scoped_lock { state->mutex };
                 if (state->phase == PumpPhase::Abandoned)
-                    break;
+                    break; // uncovered(demand-after-drop)
             }
             auto chunk = co_await source->read(maxChunk);
             auto const lock = std::scoped_lock { state->mutex };
@@ -382,7 +384,7 @@ namespace detail
             if (state->phase != PumpPhase::Running)
             {
                 if (auto const& waker = state->futureWaker)
-                    waker->wake();
+                    waker->wake(); // uncovered(future-waiting-at-end)
                 co_return;
             }
         }
@@ -452,6 +454,7 @@ namespace detail
                 case ChunkWrite::None:
                 case ChunkWrite::WrittenUnheard: break;
                 case ChunkWrite::Written: return component::api::Progress::Completed;
+                // uncovered-begin(chunk-in-flight-reread)
                 case ChunkWrite::Writing:
                 case ChunkWrite::WritingUnheard:
                     if (finish == component::api::Finish::Yes)
@@ -463,9 +466,10 @@ namespace detail
                     _state->chunk = chunk;
                     _state->streamWaker = waker;
                     return component::api::Progress::Pending;
+                    // uncovered-end(chunk-in-flight-reread)
             }
             if (finish == component::api::Finish::Yes)
-                return component::api::Progress::Cancelled;
+                return component::api::Progress::Cancelled; // uncovered(cancel-after-chunk)
             if (source.remaining() == 0)
                 return component::api::Progress::Completed;
             auto bytes = readBytes(
@@ -506,7 +510,7 @@ namespace detail
             if (state->phase == PumpPhase::Failed)
             {
                 if (auto const& waker = state->futureWaker)
-                    waker->wake();
+                    waker->wake(); // uncovered(future-waiting-at-end)
                 co_return;
             }
         }
@@ -601,17 +605,17 @@ template <typename Error>
 {
     auto stream = component::api::HostStream<uint8_t>::adopt(store, data.value());
     if (!stream)
-        return std::unexpected { std::move(stream.error()) };
+        return std::unexpected { std::move(stream.error()) }; // uncovered(store-refused-end)
     auto state = std::make_shared<detail::FromGuestState<Error>>(loop);
     auto future = PumpFuture<Error>::create(
         store, std::make_shared<detail::PumpFutureProducer<Error, detail::FromGuestState<Error>>>(state));
     if (!future)
-        return std::unexpected { std::move(future.error()) };
+        return std::unexpected { std::move(future.error()) }; // uncovered(store-refused-end)
     if (auto piped = component::api::HostStream<uint8_t>::pipe(
             *stream,
             std::make_shared<detail::FromGuestConsumer<Error>>(state, std::max<std::size_t>(maxChunk, 1)));
         !piped)
-        return std::unexpected { std::move(piped.error()) };
+        return std::unexpected { std::move(piped.error()) }; // uncovered(store-refused-end)
     detail::spawnOn(loop, detail::runFromGuest<Error>(state, std::move(sink)));
     return std::move(*future);
 }

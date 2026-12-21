@@ -37,7 +37,9 @@ namespace
         {
             auto literal = core::net::detail::endpointOfLiteral(host, port);
             if (!literal)
+                // uncovered-begin(literal-parsed-twice)
                 co_return std::unexpected { core::net::makeNetError(core::net::NetErrorCode::AddressError) };
+            // uncovered-end(literal-parsed-twice)
             co_return std::vector<core::net::ResolvedEndpoint> { *literal };
         }
         auto resolved = co_await resolver->resolve(std::move(host), port, loop);
@@ -71,7 +73,7 @@ namespace
         {
             auto address = core::net::toIpSocketAddress(candidate);
             if (!address)
-                continue;
+                continue; // uncovered(ip-endpoints-only)
             address->port = port;
             if (isUnspecifiedAddress(*address) || isNotUnicastAddress(*address))
                 continue;
@@ -117,7 +119,7 @@ namespace
                     auto const left =
                         std::chrono::ceil<std::chrono::milliseconds>(*deadline - _loop->clock().now());
                     if (left <= std::chrono::milliseconds::zero())
-                        break;
+                        break; // uncovered(deadline-spent-between-attempts)
                     attempt.connectTimeout = left;
                 }
                 auto dialled = co_await _inner->connect(literal, port, attempt);

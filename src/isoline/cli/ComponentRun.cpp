@@ -155,6 +155,16 @@ namespace
             recorder->reached(*found);
     }
 
+    /// The outcome of a call that ended where the guest asked to exit: its exit status.
+    /// @param status Where the exit status goes.
+    /// @param code The status the guest asked for.
+    /// @return Nothing: the run did what it was asked.
+    [[nodiscard]] std::expected<void, Failure> exitAsked(std::optional<ExitCode>* status, ExitCode code)
+    {
+        *status = code;
+        return {};
+    }
+
     /// The outcome of a call that failed: the guest's exit status where it asked for one, else the failure.
     [[nodiscard]] std::expected<void, Failure> failedOutcome(componentApi::ComponentCallError const& error,
                                                              wasi::WasiContext const& wasi,
@@ -162,20 +172,14 @@ namespace
                                                              std::optional<ExitCode>* status)
     {
         if (auto const request = wasi.exitRequest())
-        {
-            *status = ExitCode { request->code };
-            return {};
-        }
-        switch (error.failure)
-        {
-            case componentApi::ComponentCallFailure::Trap:
-            case componentApi::ComponentCallFailure::Interrupted:
-                return fail(Refusal::Trapped, std::format("{}: trap: {}", input, error.message()));
-            case componentApi::ComponentCallFailure::HostFailure:
-                return fail(Refusal::HostFailure, std::format("isoline: host failure: {}", error.message()));
-            default: break;
-        }
+            return exitAsked(status, ExitCode { request->code });
+        using enum componentApi::ComponentCallFailure;
+        if (error.failure == Trap || error.failure == Interrupted)
+            return fail(Refusal::Trapped, std::format("{}: trap: {}", input, error.message()));
+        // A host function's failure, or a refusal of the call itself.
+        // uncovered-begin(call-failed-untrapped)
         return fail(Refusal::HostFailure, std::format("isoline: host failure: {}", error.message()));
+        // uncovered-end(call-failed-untrapped)
     }
 
     /// What runInStore() runs with; every pointer borrowed, outliving the task.
@@ -205,11 +209,11 @@ namespace
             *status = row == RunResultRows.end() ? ExitCode { 1 } : row->status;
             return {};
         }
+        // wasi:cli/exit ends the call (RunComponent.noResult): a `run` that asked to exit does not return.
         if (auto const request = wasi.exitRequest())
-        {
-            *status = ExitCode { request->code };
-            return {};
-        }
+            // uncovered-begin(exit-then-returned)
+            return exitAsked(status, ExitCode { request->code });
+        // uncovered-end(exit-then-returned)
         return fail(Refusal::HostFailure,
                     std::format("isoline: host failure: {} returned no result", RunExport));
     }
@@ -225,13 +229,17 @@ namespace
         auto const http = wasi::http::WasiHttp { host, *run.http };
         auto linker = componentApi::Linker { *run.config };
         if (auto const defined = host.define(linker).and_then([&] { return http.define(linker); }); !defined)
+            // uncovered-begin(host-undefinable)
             co_return fail(Refusal::InternalError,
                            std::format("{}: error: internal error: the WASI host cannot be defined", input));
+        // uncovered-end(host-undefinable)
         auto const thread = run.engine->prepareThread();
         if (!thread)
+            // uncovered-begin(thread-unprepared)
             co_return fail(
                 Refusal::EngineRefused,
                 std::format("{}: error: the engine cannot run here: this thread cannot be prepared", input));
+        // uncovered-end(thread-unprepared)
         auto const allocator = run.engine->defaultMemoryAllocator();
         auto store =
             componentApi::ComponentStore { *run.engine, *allocator, *run.config, std::move(wasiContext) };
@@ -246,9 +254,11 @@ namespace
                                        RunExport));
         auto callArguments = instance->argumentsFor(**function);
         if (!callArguments)
+            // uncovered-begin(arguments-of-its-own-function)
             co_return fail(
                 Refusal::InternalError,
                 std::format("{}: error: internal error: {}", input, callArguments.error().message()));
+        // uncovered-end(arguments-of-its-own-function)
         auto const built = callArguments->finish();
         if (!built)
             co_return fail(Refusal::NotACommand,
@@ -263,9 +273,8 @@ namespace
         switch (end.state)
         {
             case DriveState::Failed:
-                if (end.failure)
-                    co_return failedOutcome(*end.failure, *wasi, input, run.status);
-                break;
+                co_return failedOutcome(
+                    end.failure.value_or(componentApi::ComponentCallError {}), *wasi, input, run.status);
             case DriveState::Stuck:
                 co_return fail(
                     Refusal::HostFailure,
@@ -273,7 +282,9 @@ namespace
             case DriveState::Resolved: break;
         }
         if (pending->state() != componentApi::PendingState::Returned)
+            // uncovered-begin(resolved-unreturned)
             co_return failedOutcome(componentApi::ComponentCallError {}, *wasi, input, run.status);
+        // uncovered-end(resolved-unreturned)
         co_return returnedOutcome(*pending, *wasi, run.status);
     }
 } // namespace

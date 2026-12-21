@@ -36,7 +36,7 @@ namespace
             case NetworkOperation::Bind: return "bind";
             case NetworkOperation::Listen: return "listen on";
         }
-        return "use";
+        return "use"; // uncovered(exhaustive-switch)
     }
 
     /// Checks @p operation on @p endpoint against @p policy.
@@ -49,12 +49,14 @@ namespace
     {
         auto const address = core::net::toIpSocketAddress(endpoint);
         if (!address)
+            // uncovered-begin(ip-endpoints-only)
             return std::unexpected { core::net::makeNetError(
                 NetErrorCode::PermissionDenied,
                 0,
                 std::format("the network policy checks IP addresses only: not allowed to {} a {} endpoint",
                             wordOf(operation),
                             address.error().toString())) };
+        // uncovered-end(ip-endpoints-only)
         if (policy.permits(operation, *address))
             return {};
         return std::unexpected { core::net::makeNetError(
@@ -123,7 +125,7 @@ namespace
             }
             auto const local = _inner->localEndpoint();
             if (!local)
-                return std::unexpected { local.error() };
+                return std::unexpected { local.error() }; // uncovered(local-endpoint-of-open-socket)
             return check(*_policy, NetworkOperation::Listen, *local).and_then([&] {
                 return _inner->listen(backlog);
             });

@@ -56,10 +56,12 @@ namespace
         {
             if (auto value = _state->poll(waker))
                 return std::move(*value);
+            // uncovered-begin(result-read-early)
             if (finish == api::Finish::Yes)
                 return api::FutureCancelled {};
             return api::FuturePending {};
         }
+        // uncovered-end(result-read-early)
 
       private:
         std::shared_ptr<BodyResultState> _state;
@@ -78,7 +80,7 @@ namespace
             api::HostComponentContext& /*context*/, BodyResult value) noexcept override
         {
             if (_state != nullptr)
-                _state->resolve(std::move(value));
+                _state->resolve(std::move(value)); // uncovered(guest-consumes-own-body)
             return {};
         }
 
@@ -95,9 +97,11 @@ namespace
             api::Destination<uint8_t>& /*destination*/,
             api::Finish /*finish*/,
             api::Waker const& /*waker*/) noexcept override
+        // uncovered-begin(guest-consumes-own-body)
         {
             return api::Progress::Dropped;
         }
+        // uncovered-end(guest-consumes-own-body)
     };
 
     /// The guest's stream's sink: the channel.
@@ -153,7 +157,7 @@ namespace
                 auto call = typed::HostCall { context };
                 auto released = call.release<types::IFields>(_fieldsType, **value);
                 if (!released)
-                    return std::unexpected { released.error() };
+                    return std::unexpected { released.error() }; // uncovered(own-argument-held)
                 // The entries go to the wire: a copy for the channel, uncharged (one per body).
                 auto const& data = *dynamic_cast<HostFields const&>(**released).data();
                 _channel->resolveTrailers(std::optional<FieldsData> {
@@ -162,8 +166,10 @@ namespace
             }
             catch (std::bad_alloc const&)
             {
+                // uncovered-begin(out-of-memory)
                 return std::unexpected { hostFailure(WasiHostFailure::HostMemoryExhausted) };
             }
+            // uncovered-end(out-of-memory)
         }
 
       private:
@@ -191,13 +197,17 @@ namespace
             {
                 auto outcome = _state->poll(waker);
                 if (!outcome)
-                {
+                { // uncovered(trailers-read-early)
+                    // uncovered-begin(trailers-read-early)
                     if (finish == api::Finish::Yes)
                         return api::FutureCancelled {};
                     return api::FuturePending {};
                 }
+                // uncovered-end(trailers-read-early)
                 if (!*outcome)
+                    // uncovered-begin(trailers-failed-read)
                     return TrailersResult { std::unexpect, std::move(outcome->error()) };
+                // uncovered-end(trailers-failed-read)
                 if ((*outcome)->entries().empty())
                     return TrailersResult { std::optional<typed::Own<types::IFields>> {} };
                 auto call = typed::HostCall { context };
@@ -207,13 +217,15 @@ namespace
                                                  FieldsMutability::Immutable,
                                                  _environment));
                 if (!own)
-                    return std::unexpected { own.error() };
+                    return std::unexpected { own.error() }; // uncovered(store-refused-own)
                 return TrailersResult { std::optional<typed::Own<types::IFields>> { std::move(*own) } };
             }
             catch (std::bad_alloc const&)
             {
+                // uncovered-begin(out-of-memory)
                 return std::unexpected { hostFailure(WasiHostFailure::HostMemoryExhausted) };
             }
+            // uncovered-end(out-of-memory)
         }
 
       private:
@@ -229,7 +241,7 @@ namespace
     {
         auto future = api::HostFuture<BodyResult>::adopt(store, res.value());
         if (!future)
-            return std::unexpected { std::move(future.error()) };
+            return std::unexpected { std::move(future.error()) }; // uncovered(store-refused-end)
         return api::HostFuture<BodyResult>::pipe(*future,
                                                  std::make_shared<BodyResultConsumer>(std::move(state)));
     }
@@ -429,7 +441,7 @@ std::expected<void, component::api::ComponentCallError> feedChannel(
     if (auto piped = api::HostFuture<TrailersResult>::pipe(
             body.trailers, std::make_shared<TrailersConsumer>(channel, fieldsType));
         !piped)
-        return piped;
+        return piped; // uncovered(store-refused-end)
     if (!body.contents)
     {
         channel->finish();
@@ -441,7 +453,7 @@ std::expected<void, component::api::ComponentCallError> feedChannel(
                                            std::make_shared<wasi::detail::FromGuestConsumer<ErrorCode>>(
                                                state, std::max<std::size_t>(maxChunk, 1)));
         !piped)
-        return piped;
+        return piped; // uncovered(store-refused-end)
     wasi::detail::spawnOn(
         loop,
         wasi::detail::runFromGuest<ErrorCode>(state, std::make_shared<ChannelSink>(std::move(channel))));
@@ -518,7 +530,8 @@ std::expected<ConsumedStreams, component::api::ComponentCallError> consumeBody(
     std::size_t maxChunk)
 {
     if (auto* guest = std::get_if<GuestBody>(&body))
-    {
+    { // uncovered(guest-consumes-own-body)
+        // uncovered-begin(guest-consumes-own-body)
         auto contents = guest->contents
                             ? std::expected<api::HostStream<uint8_t>, api::ComponentCallError> { std::move(
                                   *guest->contents) }
@@ -526,24 +539,25 @@ std::expected<ConsumedStreams, component::api::ComponentCallError> consumeBody(
         if (!contents)
             return std::unexpected { std::move(contents.error()) };
         if (auto piped = pipeResult(store, res, guest->result.take()); !piped)
-            return std::unexpected { std::move(piped.error()) };
+            return std::unexpected { std::move(piped.error()) }; // uncovered(store-refused-end)
         return ConsumedStreams { std::move(*contents), std::move(guest->trailers) };
     }
+    // uncovered-end(guest-consumes-own-body)
     auto& incoming = std::get<IncomingBody>(body);
     if (auto piped = pipeResult(store, res, incoming.result); !piped)
-        return std::unexpected { std::move(piped.error()) };
+        return std::unexpected { std::move(piped.error()) }; // uncovered(store-refused-end)
     auto trailers = std::make_shared<IncomingTrailersState>();
     auto future = api::HostFuture<TrailersResult>::create(
         store, std::make_shared<IncomingTrailersProducer>(trailers, fields));
     if (!future)
-        return std::unexpected { std::move(future.error()) };
+        return std::unexpected { std::move(future.error()) }; // uncovered(store-refused-end)
     auto pumped = pumpToGuest<ErrorCode>(
         store,
         loop,
         std::make_shared<BodyReaderSource>(std::move(incoming.reader), std::move(trailers)),
         maxChunk);
     if (!pumped)
-        return std::unexpected { std::move(pumped.error()) };
+        return std::unexpected { std::move(pumped.error()) }; // uncovered(store-refused-end)
     return ConsumedStreams { std::move(std::get<0>(*pumped)), std::move(*future) };
 }
 

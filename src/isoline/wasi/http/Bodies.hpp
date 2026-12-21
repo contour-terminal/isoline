@@ -285,7 +285,7 @@ class BodyReaderSource final: public IByteSource<ErrorCode>
     void unread(std::vector<std::byte> bytes) noexcept override;
     /// Nothing: core::http's IBodyReader has no cancel, so a waiting read ends by the connection's own
     /// deadline (HttpLimits) or the peer, as standard input's does.
-    void abandon() noexcept override {}
+    void abandon() noexcept override {} // uncovered(read-abandoned-in-flight)
 
   private:
     std::shared_ptr<core::http::IBodyReader> _reader;

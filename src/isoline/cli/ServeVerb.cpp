@@ -160,10 +160,13 @@ namespace
             {
                 _ticket = _parts.watchdog->arm(_parts.clock->now() + grace, _interrupter);
             }
-            catch (...) // uncovered(lease-rearm-fails): arming allocates a map node
+            // Arming allocates a map node, which only a host out of memory refuses.
+            catch (...)
             {
+                // uncovered-begin(lease-rearm-fails)
                 _interrupter->interrupt();
             }
+            // uncovered-end(lease-rearm-fails)
         }
 
         void turnStarted() noexcept override
@@ -197,11 +200,13 @@ namespace
                 co_return std::unexpected { wasi::http::StoreRefusal { .status = 503, .reason = "no room" } };
             auto made = co_await makeStore(_parts);
             if (!made)
-            {
+            { // uncovered(store-after-probe)
+                // uncovered-begin(store-after-probe)
                 _leases.admission->release();
                 co_return std::unexpected { wasi::http::StoreRefusal {
                     .reason = std::move(made.error().message) } };
             }
+            // uncovered-end(store-after-probe)
             auto lease = std::make_shared<ServeLease>(_leases, made->store->interrupter());
             _live.add(lease);
             made->lease = std::move(lease);
@@ -257,8 +262,8 @@ namespace
             if (text.empty() || error != std::errc {} || end != text.data() + text.size())
                 return std::unexpected { std::format("--{} {}: not a count", rowOf(option).name, text) };
         }
-        if (bounds.maxConcurrent == 0)
-            return std::unexpected { std::string { "--max-concurrent-requests: at least 1" } };
+        // parseVerbArguments() refuses a count below the option's minimum, 1 (VerbOptionRow::minimum).
+        Require(bounds.maxConcurrent > 0);
         auto const budget = parseByteSize(arguments.value(VerbOption::MemoryBudget));
         if (!budget)
             return std::unexpected { std::format("--memory-budget {}", budget.error()) };
@@ -375,9 +380,11 @@ namespace
         wasi::requireStoreOnLoopThread(*loop);
         auto const thread = engine.prepareThread();
         if (!thread)
+            // uncovered-begin(thread-unprepared)
             co_return fail(
                 Refusal::EngineRefused,
                 std::format("{}: error: the engine cannot run here: this thread cannot be prepared", input));
+        // uncovered-end(thread-unprepared)
         auto blocking = core::async::ThreadPoolExecutor { WasiBlockingThreads };
         auto tls = co_await clientTlsFor(context, arguments, &blocking);
         if (!tls)
@@ -395,8 +402,10 @@ namespace
         auto const http = wasi::http::WasiHttp { host, network.services() };
         auto linker = componentApi::Linker { config };
         if (auto const defined = host.define(linker).and_then([&] { return http.define(linker); }); !defined)
+            // uncovered-begin(host-undefinable)
             co_return fail(Refusal::InternalError,
                            std::format("{}: error: internal error: the WASI host cannot be defined", input));
+        // uncovered-end(host-undefinable)
         auto const guard =
             wasi::policy::KeyDirectoryGuard { context.environment.fileSystem, *keyDirectory->handle };
         auto const allocator = engine.defaultMemoryAllocator();
@@ -451,8 +460,10 @@ namespace
             loop, listener->get(), &handler, termination->get(), std::move(serving));
         // The stores still streaming a response hold flows on the loop, which end with their connections.
         auto const deadline = loop->clock().now() + PumpDrainDeadline;
-        while (loop->spawnedCount() > spawnedBefore && loop->clock().now() < deadline)
+        // One poll at least: whether a pump outlived its store is the loop's timing, which a test cannot fix.
+        do
             co_await loop->delay(PumpDrainPoll);
+        while (loop->spawnedCount() > spawnedBefore && loop->clock().now() < deadline);
         context.diagnostics << endWords(end) << '\n' << std::flush;
         auto outcome = std::expected<void, Failure> {};
         if (logPath)

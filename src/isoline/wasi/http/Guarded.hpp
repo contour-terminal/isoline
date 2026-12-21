@@ -26,8 +26,10 @@ template <typename Body>
     }
     catch (std::bad_alloc const&)
     {
+        // uncovered-begin(out-of-memory)
         return std::unexpected { hostFailure(WasiHostFailure::HostMemoryExhausted) };
     }
+    // uncovered-end(out-of-memory)
 }
 
 } // namespace isoline::wasi::http

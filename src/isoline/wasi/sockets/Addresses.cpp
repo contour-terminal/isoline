@@ -28,7 +28,7 @@ namespace
             case AddressRule::Unspecified: return policy::isUnspecifiedAddress(address);
             case AddressRule::PortZero: return address.port == 0;
         }
-        return false;
+        return false; // uncovered(exhaustive-switch)
     }
 } // namespace
 
@@ -82,7 +82,9 @@ std::expected<types::IpSocketAddress, types::ErrorCode> witEndpointOf(
         return std::unexpected { socketErrorCodeOf(endpoint.error()) };
     auto const address = core::net::toIpSocketAddress(*endpoint);
     if (!address)
+        // uncovered-begin(ip-endpoints-only)
         return std::unexpected { socketErrorCodeOf(SocketError::InvalidState) };
+    // uncovered-end(ip-endpoints-only)
     return witAddressOf(*address);
 }
 

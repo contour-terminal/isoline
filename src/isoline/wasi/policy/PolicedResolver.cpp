@@ -75,7 +75,7 @@ core::async::Task<LookupSlot> LookupGate::enter(core::async::IExecutor* executor
         // Stopped while waiting: out of the queue; or, if leave() had already handed it the slot, the slot
         // goes on (once: whichever of the two takes the late grant passes it).
         if (!forget(waiter.get()) && waiter->call.takeLateAnswer())
-            leave();
+            leave(); // uncovered(late-grant)
         throw;
     }
     co_return LookupSlot { this };
@@ -95,25 +95,27 @@ std::size_t LookupGate::waiting() const
 
 void LookupGate::leave() noexcept
 {
-    while (true)
+    // The slot changes hands without being given back. A waiter whose flow was stopped first keeps the grant
+    // as a late answer, which is taken back here (or by the waiter itself) and passed on.
+    while (auto const next = nextWaiter())
     {
-        auto next = std::shared_ptr<Waiter> {};
-        {
-            auto const guard = std::scoped_lock { _mutex };
-            if (_waiters.empty())
-            {
-                --_inFlight;
-                return;
-            }
-            next = std::move(_waiters.front());
-            _waiters.pop_front();
-        }
-        // The slot changes hands without being given back. A waiter whose flow was stopped first keeps the
-        // grant as a late answer, which is taken back here (or by the waiter itself) and passed on.
         next->call.settle(SlotGrant::Granted);
         if (!next->call.takeLateAnswer())
             return;
     }
+}
+
+std::shared_ptr<LookupGate::Waiter> LookupGate::nextWaiter() noexcept
+{
+    auto const guard = std::scoped_lock { _mutex };
+    if (_waiters.empty())
+    {
+        --_inFlight;
+        return nullptr;
+    }
+    auto next = std::move(_waiters.front());
+    _waiters.pop_front();
+    return next;
 }
 
 bool LookupGate::forget(Waiter const* waiter) noexcept
@@ -122,7 +124,7 @@ bool LookupGate::forget(Waiter const* waiter) noexcept
     auto const found = std::ranges::find_if(
         _waiters, [waiter](std::shared_ptr<Waiter> const& queued) { return queued.get() == waiter; });
     if (found == _waiters.end())
-        return false;
+        return false; // uncovered(late-grant)
     _waiters.erase(found);
     return true;
 }

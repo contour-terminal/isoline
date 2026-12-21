@@ -76,22 +76,24 @@ HostHttpTypes::requestNew(typed::HostCall& call,
     return guarded([&]() -> typed::HostResult<Result> {
         auto data = releasedHeaders(call, headers);
         if (!data)
-            return std::unexpected { data.error() };
+            return std::unexpected { data.error() }; // uncovered(own-argument-held)
         auto optionsData = std::shared_ptr<OptionsData> {};
         if (options)
         {
             auto released = call.release<types::IRequestOptions>(
                 _host->resourceTypes().httpTypesRequestOptions, *options);
             if (!released)
-                return std::unexpected { released.error() };
+                return std::unexpected { released.error() }; // uncovered(own-argument-held)
             optionsData = dynamic_cast<HostRequestOptions const&>(**released).data();
         }
         auto charge = HostBytesCharge { call.state<WasiContext>().httpBytes() };
         if (charge.resize(requestHeldBytes(RequestLine {})) == BudgetAnswer::Refused)
+            // uncovered-begin(message-charge-refused)
             return std::unexpected { hostFailure(WasiHostFailure::HostMemoryExhausted) };
+        // uncovered-end(message-charge-refused)
         auto body = adoptedBody(call, contents, trailers);
         if (!body)
-            return std::unexpected { body.error() };
+            return std::unexpected { body.error() }; // uncovered(store-refused-end)
         auto own = call.adopt<types::IRequest>(_host->resourceTypes().httpTypesRequest,
                                                std::make_unique<HostRequest>(RequestLine {},
                                                                              std::move(*data),
@@ -100,7 +102,7 @@ HostHttpTypes::requestNew(typed::HostCall& call,
                                                                              _environment,
                                                                              std::move(charge)));
         if (!own)
-            return std::unexpected { own.error() };
+            return std::unexpected { own.error() }; // uncovered(store-refused-own)
         return Result { std::move(*own), std::move(body->result) };
     });
 }
@@ -113,7 +115,7 @@ typed::HostResult<ConsumedStreams> HostHttpTypes::requestConsumeBody(
     return guarded([&]() -> typed::HostResult<ConsumedStreams> {
         auto released = call.release<types::IRequest>(_host->resourceTypes().httpTypesRequest, thisParameter);
         if (!released)
-            return std::unexpected { released.error() };
+            return std::unexpected { released.error() }; // uncovered(own-argument-held)
         return consumed(call, dynamic_cast<HostRequest&>(**released).takeBody(), res);
     });
 }
@@ -128,13 +130,15 @@ HostHttpTypes::responseNew(typed::HostCall& call,
     return guarded([&]() -> typed::HostResult<Result> {
         auto data = releasedHeaders(call, headers);
         if (!data)
-            return std::unexpected { data.error() };
+            return std::unexpected { data.error() }; // uncovered(own-argument-held)
         auto charge = HostBytesCharge { call.state<WasiContext>().httpBytes() };
         if (charge.resize(sizeof(HostResponse)) == BudgetAnswer::Refused)
+            // uncovered-begin(message-charge-refused)
             return std::unexpected { hostFailure(WasiHostFailure::HostMemoryExhausted) };
+        // uncovered-end(message-charge-refused)
         auto body = adoptedBody(call, contents, trailers);
         if (!body)
-            return std::unexpected { body.error() };
+            return std::unexpected { body.error() }; // uncovered(store-refused-end)
         auto own = call.adopt<types::IResponse>(_host->resourceTypes().httpTypesResponse,
                                                 std::make_unique<HostResponse>(StatusCode { 200 },
                                                                                std::move(*data),
@@ -142,7 +146,7 @@ HostHttpTypes::responseNew(typed::HostCall& call,
                                                                                _environment,
                                                                                std::move(charge)));
         if (!own)
-            return std::unexpected { own.error() };
+            return std::unexpected { own.error() }; // uncovered(store-refused-own)
         return Result { std::move(*own), std::move(body->result) };
     });
 }
@@ -156,7 +160,7 @@ typed::HostResult<ConsumedStreams> HostHttpTypes::responseConsumeBody(
         auto released =
             call.release<types::IResponse>(_host->resourceTypes().httpTypesResponse, thisParameter);
         if (!released)
-            return std::unexpected { released.error() };
+            return std::unexpected { released.error() }; // uncovered(own-argument-held)
         return consumed(call, dynamic_cast<HostResponse&>(**released).takeBody(), res);
     });
 }
@@ -166,7 +170,7 @@ typed::HostResult<std::shared_ptr<FieldsData>> HostHttpTypes::releasedHeaders(
 {
     auto released = call.release<types::IFields>(_environment.fieldsType, headers);
     if (!released)
-        return std::unexpected { released.error() };
+        return std::unexpected { released.error() }; // uncovered(own-argument-held)
     return dynamic_cast<HostFields const&>(**released).data();
 }
 
@@ -181,16 +185,22 @@ typed::HostResult<HostHttpTypes::AdoptedBody> HostHttpTypes::adoptedBody(
     {
         auto adopted = component::api::HostStream<uint8_t>::adopt(store, contents->value());
         if (!adopted)
+            // uncovered-begin(store-refused-end)
             return std::unexpected { hostFailure(WasiHostFailure::HostEndRefused) };
+        // uncovered-end(store-refused-end)
         stream = std::move(*adopted);
     }
     auto future = component::api::HostFuture<TrailersResult>::adopt(store, trailers.value());
     if (!future)
+        // uncovered-begin(store-refused-end)
         return std::unexpected { hostFailure(WasiHostFailure::HostEndRefused) };
+    // uncovered-end(store-refused-end)
     auto state = std::make_shared<BodyResultState>();
     auto result = bodyResultFuture(store, state);
     if (!result)
+        // uncovered-begin(store-refused-end)
         return std::unexpected { hostFailure(WasiHostFailure::HostEndRefused) };
+    // uncovered-end(store-refused-end)
     return AdoptedBody { .body = GuestBody { .contents = std::move(stream),
                                              .trailers = std::move(*future),
                                              .result = PendingBodyResult { std::move(state) } },
@@ -210,7 +220,9 @@ typed::HostResult<ConsumedStreams> HostHttpTypes::consumed(typed::HostCall& call
                                _environment.fields(),
                                _host->limits().maxReadChunk);
     if (!streams)
+        // uncovered-begin(store-refused-end)
         return std::unexpected { hostFailure(WasiHostFailure::HostEndRefused) };
+    // uncovered-end(store-refused-end)
     return std::move(*streams);
 }
 

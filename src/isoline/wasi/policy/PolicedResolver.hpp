@@ -76,6 +76,11 @@ class LookupGate
     /// Gives a slot back: to the first waiter still waiting, or to the gate.
     void leave() noexcept;
 
+    /// Takes the first waiter out of the queue, the slot leave() gives back changing hands to it; with none
+    /// waiting, the slot goes back to the gate.
+    /// @return The waiter; null when none waited.
+    [[nodiscard]] std::shared_ptr<Waiter> nextWaiter() noexcept;
+
     /// Removes @p waiter from the queue if it is still there.
     /// @return Whether it was there; when it was not, a slot had been handed to it.
     [[nodiscard]] bool forget(Waiter const* waiter) noexcept;

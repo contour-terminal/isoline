@@ -110,9 +110,11 @@ std::expected<std::unique_ptr<NativeWasiServices>, WasiSetupError> makeNativeWas
     auto fileSystem =
         core::fs::makeNativeDescriptorFileSystem(loop, blocking, systemWallClock(), core::systemRandom());
     if (!fileSystem)
+        // uncovered-begin(no-native-file-system)
         return std::unexpected { WasiSetupError { .failure = WasiSetupFailure::FileSystemFailed,
                                                   .subject = fileSystem.error().toString(),
                                                   .cause = fileSystem.error() } };
+    // uncovered-end(no-native-file-system)
     auto const handles = core::net::processStandardHandles();
     return std::make_unique<NativeWasiServices>(loop,
                                                 blocking,

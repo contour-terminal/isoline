@@ -63,15 +63,19 @@ namespace
 
     /// The failure of a call the host had no memory for.
     [[nodiscard]] isoline::api::HostFailure outOfMemory() noexcept
+    // uncovered-begin(out-of-memory)
     {
         return hostFailure(WasiHostFailure::HostMemoryExhausted);
     }
+    // uncovered-end(out-of-memory)
 
     /// The failure of a call whose stream or future the store refused.
     [[nodiscard]] isoline::api::HostFailure endRefused() noexcept
+    // uncovered-begin(store-refused-end)
     {
         return hostFailure(WasiHostFailure::HostEndRefused);
     }
+    // uncovered-end(store-refused-end)
 
     /// Reads the connection into the guest's receive stream: a chunk per demand (Pump.hpp), the end at the
     /// peer's FIN.
@@ -131,7 +135,7 @@ namespace
             auto const socket = _socket;
             auto const shut = co_await socket->shutdownWrite();
             if (!shut)
-                co_return std::unexpected { socketErrorCodeOf(shut.error()) };
+                co_return std::unexpected { socketErrorCodeOf(shut.error()) }; // uncovered(shutdown-refused)
             co_return std::expected<void, types::ErrorCode> {};
         }
 
@@ -240,7 +244,7 @@ namespace
     void wantAccept(AcceptState& state)
     {
         if (state.read != detail::SourceRead::Idle)
-            return;
+            return; // uncovered(accept-read-cancelled)
         state.read = detail::SourceRead::Wanted;
         std::ignore = state.demand.push(uint8_t { 1 });
     }
@@ -261,7 +265,7 @@ namespace
                     auto const lock = std::scoped_lock { state->mutex };
                     state->read = detail::SourceRead::Idle;
                     if (state->phase != detail::PumpPhase::Running)
-                        break;
+                        break; // uncovered(accept-after-drop)
                     state->ready.push_back(std::shared_ptr<core::net::ISocket> { std::move(*accepted) });
                     if (auto const& waker = state->streamWaker)
                         waker->wake();
@@ -269,19 +273,21 @@ namespace
                 }
                 auto const disposition = core::net::acceptDispositionOf(accepted.error().code);
                 if (disposition == core::net::AcceptDisposition::Closed
-                    || disposition == core::net::AcceptDisposition::Dead)
+                    || disposition == core::net::AcceptDisposition::Dead) // uncovered(accept-failed)
                 {
                     auto const lock = std::scoped_lock { state->mutex };
                     if (state->phase == detail::PumpPhase::Running)
-                        state->phase = detail::PumpPhase::Ended;
+                        state->phase = detail::PumpPhase::Ended; // uncovered(accept-failed)
                     if (auto const& waker = state->streamWaker)
-                        waker->wake();
+                        waker->wake(); // uncovered(accept-failed)
                     co_return;
                 }
+                // uncovered-begin(accept-failed)
                 if (disposition == core::net::AcceptDisposition::Exhausted
                     || disposition == core::net::AcceptDisposition::Unclassified)
                     co_await state->loop->delay(AcceptBackoff);
             }
+            // uncovered-end(accept-failed)
         }
     }
 
@@ -327,19 +333,21 @@ namespace
             {
                 auto const lock = std::scoped_lock { _state->mutex };
                 if (finish == api::Finish::Yes)
-                {
+                { // uncovered(accept-read-cancelled)
+                    // uncovered-begin(accept-read-cancelled)
                     _state->streamWaker.reset();
                     return api::Progress::Cancelled;
                 }
+                // uncovered-end(accept-read-cancelled)
                 if (!_owned.empty() || !_state->ready.empty())
                 {
                     if (destination.remaining() == 0)
-                        return api::Progress::Completed;
+                        return api::Progress::Completed; // uncovered(accept-read-of-none)
                     if (_owned.empty())
                     {
                         auto adopted = adopt(context);
                         if (!adopted)
-                            return std::unexpected { adopted.error() };
+                            return std::unexpected { adopted.error() }; // uncovered(store-refused-own)
                     }
                     if (!_owned.empty())
                     {
@@ -349,15 +357,17 @@ namespace
                     }
                 }
                 if (_state->phase != detail::PumpPhase::Running)
-                    return api::Progress::Dropped;
+                    return api::Progress::Dropped; // uncovered(accept-failed)
                 _state->streamWaker = waker;
                 wantAccept(*_state);
                 return api::Progress::Pending;
             }
             catch (std::bad_alloc const&)
             {
+                // uncovered-begin(out-of-memory)
                 return std::unexpected { outOfMemory() };
             }
+            // uncovered-end(out-of-memory)
         }
 
       private:
@@ -378,7 +388,7 @@ namespace
                 std::make_unique<HostTcpSocket>(
                     _family, std::move(connection), _environment, std::move(place)));
             if (!own)
-                return std::unexpected { own.error() };
+                return std::unexpected { own.error() }; // uncovered(store-refused-own)
             _owned.push_back(std::move(*own));
             return {};
         }
@@ -498,14 +508,16 @@ typed::HostResult<std::expected<api::HostStream<SocketOwn>, types::ErrorCode>> H
             call.context().store(),
             std::make_shared<AcceptProducer>(state, sharedListener(_core), _environment, _core->family));
         if (!stream)
-            return std::unexpected { endRefused() };
+            return std::unexpected { endRefused() }; // uncovered(store-refused-end)
         detail::spawnOn(*_environment.loop, runAccept(std::move(state), listener));
         return Answer { std::move(*stream) };
     }
     catch (std::bad_alloc const&)
     {
+        // uncovered-begin(out-of-memory)
         return std::unexpected { outOfMemory() };
     }
+    // uncovered-end(out-of-memory)
 }
 
 typed::HostResult<api::HostFuture<UnitAnswer>> HostTcpSocket::send(
@@ -521,7 +533,7 @@ typed::HostResult<api::HostFuture<UnitAnswer>> HostTcpSocket::send(
             auto failed =
                 failedFuture<types::ErrorCode>(store, *_environment.loop, codeOf(SocketError::InvalidState));
             if (!failed)
-                return std::unexpected { endRefused() };
+                return std::unexpected { endRefused() }; // uncovered(store-refused-end)
             return std::move(*failed);
         }
         auto future = pumpFromGuest<types::ErrorCode>(store,
@@ -530,13 +542,15 @@ typed::HostResult<api::HostFuture<UnitAnswer>> HostTcpSocket::send(
                                                       std::make_shared<TcpSink>(sharedConnection(_core)),
                                                       _environment.limits.maxReadChunk);
         if (!future)
-            return std::unexpected { endRefused() };
+            return std::unexpected { endRefused() }; // uncovered(store-refused-end)
         return std::move(*future);
     }
     catch (std::bad_alloc const&)
     {
+        // uncovered-begin(out-of-memory)
         return std::unexpected { outOfMemory() };
     }
+    // uncovered-end(out-of-memory)
 }
 
 typed::HostResult<std::tuple<api::HostStream<uint8_t>, api::HostFuture<UnitAnswer>>> HostTcpSocket::receive(
@@ -553,7 +567,7 @@ typed::HostResult<std::tuple<api::HostStream<uint8_t>, api::HostFuture<UnitAnswe
             auto failed =
                 failedToGuest<types::ErrorCode>(store, *_environment.loop, codeOf(SocketError::InvalidState));
             if (!failed)
-                return std::unexpected { endRefused() };
+                return std::unexpected { endRefused() }; // uncovered(store-refused-end)
             return std::move(*failed);
         }
         auto streams = pumpToGuest<types::ErrorCode>(store,
@@ -561,13 +575,15 @@ typed::HostResult<std::tuple<api::HostStream<uint8_t>, api::HostFuture<UnitAnswe
                                                      std::make_shared<TcpSource>(sharedConnection(_core)),
                                                      _environment.limits.maxReadChunk);
         if (!streams)
-            return std::unexpected { endRefused() };
+            return std::unexpected { endRefused() }; // uncovered(store-refused-end)
         return std::move(*streams);
     }
     catch (std::bad_alloc const&)
     {
+        // uncovered-begin(out-of-memory)
         return std::unexpected { outOfMemory() };
     }
+    // uncovered-end(out-of-memory)
 }
 
 typed::HostResult<std::expected<types::IpSocketAddress, types::ErrorCode>> HostTcpSocket::getLocalAddress(
@@ -725,8 +741,10 @@ typed::HostResult<std::expected<SocketOwn, types::ErrorCode>> HostSockets::tcpSo
     }
     catch (std::bad_alloc const&)
     {
+        // uncovered-begin(out-of-memory)
         return std::unexpected { outOfMemory() };
     }
+    // uncovered-end(out-of-memory)
 }
 
 typed::HostResult<std::expected<typed::Own<types::IUdpSocket>, types::ErrorCode>> HostSockets::
@@ -751,8 +769,10 @@ typed::HostResult<std::expected<typed::Own<types::IUdpSocket>, types::ErrorCode>
     }
     catch (std::bad_alloc const&)
     {
+        // uncovered-begin(out-of-memory)
         return std::unexpected { outOfMemory() };
     }
+    // uncovered-end(out-of-memory)
 }
 
 } // namespace isoline::wasi::sockets

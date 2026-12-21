@@ -82,7 +82,7 @@ void DatagramLane::leave(Waiter const* waiter) noexcept
     auto const lock = std::scoped_lock { _mutex };
     auto const found = std::ranges::find(_waiters, waiter, &std::shared_ptr<Waiter>::get);
     if (found == _waiters.end())
-        return;
+        return; // uncovered(lane-left-once)
     auto const wasOldest = found == _waiters.begin();
     _waiters.erase(found);
     if (wasOldest && !_waiters.empty())
@@ -140,7 +140,9 @@ typed::HostResult<UnitAnswer> HostUdpSocket::connect(typed::HostCall& /*call*/,
     if (_core->remote)
     {
         if (auto disconnected = _core->socket->connect(std::nullopt); !disconnected)
+            // uncovered-begin(udp-disconnect-refused)
             return UnitAnswer { std::unexpect, socketErrorCodeOf(disconnected.error()) };
+        // uncovered-end(udp-disconnect-refused)
         _core->remote.reset();
     }
     if (auto connected = _core->socket->connect(core::net::toEndpoint(address)); !connected)
@@ -154,7 +156,9 @@ typed::HostResult<UnitAnswer> HostUdpSocket::disconnect(typed::HostCall& /*call*
     if (!_core->remote)
         return UnitAnswer { std::unexpect, codeOf(SocketError::InvalidState) };
     if (auto disconnected = _core->socket->connect(std::nullopt); !disconnected)
+        // uncovered-begin(udp-disconnect-refused)
         return UnitAnswer { std::unexpect, socketErrorCodeOf(disconnected.error()) };
+    // uncovered-end(udp-disconnect-refused)
     _core->remote.reset();
     return Unit {};
 }
@@ -182,7 +186,7 @@ core::async::Task<typed::HostResult<UnitAnswer>> HostUdpSocket::send(
 
     auto waiter = core->sends.enter();
     if (waiter == nullptr)
-        co_return UnitAnswer { std::unexpect, codeOf(SocketError::OutOfMemory) };
+        co_return UnitAnswer { std::unexpect, codeOf(SocketError::OutOfMemory) }; // uncovered(out-of-memory)
     auto const turn = LaneTurn { core->sends, waiter };
     co_await core->sends.awaitTurn(waiter);
     auto payload = std::vector<std::byte>(data.size());
@@ -207,10 +211,12 @@ core::async::Task<typed::HostResult<DatagramAnswer>> HostUdpSocket::receive(type
     co_await core->receives.awaitTurn(waiter);
     auto received = co_await core->socket->receive(MaxDatagramBytes);
     if (!received)
+        // uncovered-begin(udp-receive-refused)
         co_return DatagramAnswer { std::unexpect, socketErrorCodeOf(received.error()) };
+    // uncovered-end(udp-receive-refused)
     auto from = witEndpointOf(received->from);
     if (!from)
-        co_return DatagramAnswer { std::unexpect, std::move(from.error()) };
+        co_return DatagramAnswer { std::unexpect, std::move(from.error()) }; // uncovered(ip-endpoints-only)
     auto bytes = std::vector<uint8_t>(received->payload.size());
     std::ranges::transform(
         received->payload, bytes.begin(), [](std::byte byte) { return static_cast<uint8_t>(byte); });
