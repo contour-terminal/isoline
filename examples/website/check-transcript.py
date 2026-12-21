@@ -5,8 +5,12 @@
 A transcript (cli/*.console) is what the website shows of the `isoline` tool: lines that start with "$ " are commands,
 the lines after each are what it prints, its standard output first and then its standard error, each compared in its
 place, so that a line printed to the wrong stream fails the check. The commands run without a shell, in a fresh
-directory that holds a copy of the fixtures beside the transcript (FIXTURES). Two commands are known: `isoline ...`, and `echo $?`,
-the last exit status; a command that fails must be followed by `echo $?`, so that no failure goes unshown.
+directory that holds a copy of the fixtures beside the transcript (FIXTURES: files, and directories with their
+symbolic links kept as links). Two commands are known: `isoline ...`, and `echo $?`, the last exit status; a command
+that fails must be followed by `echo $?`, so that no failure goes unshown.
+
+`~` is the user's home directory, as a shell and a reader read it: a word of a command that is `~` or starts with
+`~/` names the scratch home (HOME_DIRECTORY), and that directory is shown as `~` wherever a command prints it.
 
 No command may read or write a user's own key or cache. The commands run in the process's environment, with every
 variable of the target system's row of TRANSCRIPT_ENVIRONMENT pointing into the scratch directory. The row is not
@@ -38,8 +42,15 @@ PROMPT = "$ "
 ## The command that shows the last exit status.
 SHOW_STATUS = ["echo", "$?"]
 
-## The files beside a transcript that its commands find in their directory: the guests, and objects made elsewhere.
-FIXTURES = ("*.wat", "*.isoline")
+## What beside a transcript its commands find in their directory: the guests, objects made elsewhere, the files a
+## guest is shown, and `data`, a directory a guest is granted (its symbolic links copied as links).
+FIXTURES = ("*.wat", "*.isoline", "*.txt", "data")
+
+## The home directory of every row of TRANSCRIPT_ENVIRONMENT, relative to the scratch directory, which `~` names.
+HOME_DIRECTORY = "home"
+
+## How a transcript writes the home directory.
+HOME = "~"
 
 ## Per target system (as sys.platform begins), the variables a user's directories are read from, each pointing to a
 ## directory relative to the scratch directory. A row names every variable the tool reads a user directory from
@@ -141,16 +152,40 @@ def transcriptOf(commands, isoline, guests, system, envPrinter=None, emulator=()
         return shown
 
 
+def copyFixture(fixture, work):
+    """Copies @p fixture into @p work: a file as it is, a directory with its symbolic links kept as links."""
+    fixture = pathlib.Path(fixture)
+    if fixture.is_dir() and not fixture.is_symlink():
+        shutil.copytree(fixture, work / fixture.name, symlinks=True)
+    else:
+        shutil.copy(fixture, work, follow_symlinks=False)
+
+
+def expandHome(word, home):
+    """@p word with a leading `~` naming @p home, as a shell expands it."""
+    if word == HOME or word.startswith(HOME + "/"):
+        return str(home) + word[len(HOME):]
+    return word
+
+
+def foldHome(text, home):
+    """@p text with @p home, as given and as resolved, shown as `~`."""
+    for spelling in dict.fromkeys((str(home.resolve()), str(home))):
+        text = text.replace(spelling, HOME)
+    return text
+
+
 def runCommands(commands, isoline, guests, emulator, deadline, scratch, environment):
     """What a terminal shows of @p commands, run in @p scratch's work directory with @p environment."""
     shown, status = [], 0
     work = pathlib.Path(scratch, "work")
     work.mkdir()
+    home = pathlib.Path(scratch, HOME_DIRECTORY)
     for guest in guests:
-        shutil.copy(guest, work)
+        copyFixture(guest, work)
     for index, command in enumerate(commands):
         shown.append(PROMPT + command)
-        words = shlex.split(command)
+        words = [expandHome(word, home) for word in shlex.split(command)]
         if words == SHOW_STATUS:
             shown.append(str(status))
             status = 0
@@ -163,7 +198,8 @@ def runCommands(commands, isoline, guests, emulator, deadline, scratch, environm
         except subprocess.TimeoutExpired as error:
             raise Refused(f"{command}: ran past the deadline of {deadline:g} s") from error
         status = ran.returncode
-        shown += ran.stdout.decode("utf-8").splitlines() + ran.stderr.decode("utf-8").splitlines()
+        shown += (foldHome(ran.stdout.decode("utf-8"), home).splitlines()
+                  + foldHome(ran.stderr.decode("utf-8"), home).splitlines())
         following = shlex.split(commands[index + 1]) if index + 1 < len(commands) else []
         if status != 0 and following != SHOW_STATUS:
             raise Refused(f"{command}: exited with {status}, which the transcript does not show (echo $?)")

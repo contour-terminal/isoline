@@ -17,11 +17,18 @@ checkTranscript = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(checkTranscript)
 
 ## A stand-in for the tool: `add A B` prints the sum on stdout, `warn` a line on each stream, `fail` exits 3, `hang`
-## sleeps past any deadline a case sets, `touch PATH` writes a file and `mkdir PATH` makes a directory.
+## sleeps past any deadline a case sets, `touch PATH` writes a file, `mkdir PATH` makes a directory, `say WORD...`
+## prints its words, `readlink PATH` where the symbolic link PATH points and `isdir PATH` whether PATH is a directory.
 TOOL = """
-import pathlib, sys, time
+import os, pathlib, sys, time
 verb, *rest = sys.argv[1:]
-if verb == "touch":
+if verb == "say":
+    print(" ".join(rest))
+elif verb == "isdir":
+    print(pathlib.Path(rest[0]).is_dir())
+elif verb == "readlink":
+    print(os.readlink(rest[0]))
+elif verb == "touch":
     pathlib.Path(rest[0]).write_text("x")
 elif verb == "mkdir":
     pathlib.Path(rest[0]).mkdir(parents=True)
@@ -163,6 +170,19 @@ class Transcripts(unittest.TestCase):
         return checkTranscript.transcriptOf(commands, self.scratch.program("isoline", TOOL), [], "linux",
                                             self.scratch.program("printer", ISOLATED_PRINTER), (), 10, inherited)
 
+    def test_home_is_tilde_both_ways(self):
+        # `~/x` reaches the tool as the scratch home's x, which it prints, and the transcript shows as ~/x again.
+        self.assertEqual(self.scratch.run("$ isoline say ~/x ~ a~\n~/x ~ a~\n$ isoline isdir ~/.config\nTrue\n")[0], 0)
+        status, errors = self.scratch.run("$ isoline say ~/x\n/home/x\n")
+        self.assertEqual(status, 1)
+        self.assertIn("+~/x", errors)
+
+    def test_fixture_directory_keeps_its_links(self):
+        (self.scratch.root / "data").mkdir()
+        (self.scratch.root / "data" / "escape").symlink_to("../secret.txt")
+        (self.scratch.root / "secret.txt").write_text("s")
+        self.assertEqual(self.scratch.run("$ isoline readlink data/escape\n../secret.txt\n")[0], 0)
+
     def test_system_without_row_refused(self):
         self.assertEqual(self.scratch.run("$ isoline add 1 1\n2\n", "--target-system", "plan9")[0], 2)
 
@@ -177,6 +197,11 @@ class Environment(unittest.TestCase):
                 environment = checkTranscript.environmentIn(scratch, system, inherited)
                 for name in row:
                     self.assertTrue(pathlib.Path(environment[name]).is_relative_to(scratch), (system, name))
+
+    def test_every_rows_home_is_the_one_tilde_names(self):
+        for system, row in checkTranscript.TRANSCRIPT_ENVIRONMENT.items():
+            homes = [relative for name, relative in row.items() if name in ("HOME", "USERPROFILE")]
+            self.assertEqual(homes, [checkTranscript.HOME_DIRECTORY], system)
 
     def test_this_host_has_a_row(self):
         self.assertIn(checkTranscript.systemOf(sys.platform), checkTranscript.TRANSCRIPT_ENVIRONMENT)
