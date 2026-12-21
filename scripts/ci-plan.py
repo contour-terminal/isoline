@@ -118,6 +118,9 @@ BUILD_JOBS = {
     "gcc": BuildJobs("linux-gcc-build", "linux-gcc", "linux-gcc-result", group="gcc"),
     "msvc": BuildJobs("windows-msvc-build", "windows-msvc", "windows-msvc-result", group="windows"),
     "macos": BuildJobs("macos-clang-build", "macos-clang", "macos-clang-result"),
+    # The coverage report is the verdict: it checks the build and the shards first, then merges their profiles.
+    "coverage": BuildJobs("linux-clang-coverage-build", "linux-clang-coverage-shard", "linux-clang-coverage",
+                          group="coverage"),
 }
 
 
@@ -133,6 +136,9 @@ MSVC_X64 = {"arch": "x64", "runner": "windows-latest", "suffix": "", "tests": ""
 MSVC_ARM64 = {"arch": "arm64", "runner": "windows-11-arm", "suffix": " ARM64", "tests": "-L unit", "pace": "",
               "build": "msvc-arm64"}
 MACOS_CLANG = {"runner": "macos-15", "pace": "macos-clang", "build": "macos-clang"}
+# The coverage builds have no compile cache (no `pace`): Pace 0.8.0 caches no coverage build.
+COVERAGE_X64 = {"arch": "x64", "runner": "ubuntu-24.04", "suffix": "", "build": "coverage-x64"}
+COVERAGE_ARM64 = {"arch": "arm64", "runner": "ubuntu-24.04-arm", "suffix": " arm64", "build": "coverage-arm64"}
 GCC_DEBUG = {"runner": "ubuntu-24.04", "preset": "gcc-debug", "pace": "gcc-debug", "build": "gcc-debug"}
 GCC_RELEASE = {"runner": "ubuntu-24.04", "preset": "gcc-release", "pace": "gcc-release", "build": "gcc-release"}
 
@@ -159,6 +165,13 @@ MATRICES = {
     "macos": {
         "full": shardRows(4, lane="full", **MACOS_CLANG),
         "quick": shardRows(3, lane="quick", **MACOS_CLANG),
+    },
+    # The coverage group's: x86-64 and arm64, four shards each, in either lane. Its ratchet holds the whole suite,
+    # so a quick run that enables the group (ci:coverage) runs the same shards, every entry (the shard job passes
+    # --lane full whatever its row's lane).
+    "coverage": {
+        "full": shardRows(4, lane="full", **COVERAGE_X64) + shardRows(4, lane="full", **COVERAGE_ARM64),
+        "quick": shardRows(4, lane="quick", **COVERAGE_X64) + shardRows(4, lane="quick", **COVERAGE_ARM64),
     },
 }
 
@@ -383,8 +396,10 @@ GROUPS = (
     # measures (CONTRIBUTING.md, "Merge flow"); a CI gate on them is #149.
     Group("bench-arm64", "nightly", "ci:bench", ("bars",),
           "Floor and Wasmtime bars (arm64), nightly at 03:07 UTC", "71–211 min", workflow="benchmark-arm64.yml"),
-    Group("coverage", "full", "ci:coverage", ("linux-clang-coverage-shard", "linux-clang-coverage"),
-          "Linux Clang coverage, x86-64 and arm64, four shards each, and the ratchet", "56–86 min",
+    # Built once per architecture and tested in shards (BUILD_JOBS["coverage"]).
+    Group("coverage", "full", "ci:coverage",
+          ("linux-clang-coverage-build", "linux-clang-coverage-shard", "linux-clang-coverage"),
+          "Linux Clang coverage, x86-64 and arm64: one build and four shards each, and the ratchet", "56–86 min",
           paths=("coverage-baseline*.txt", "scripts/coverage-check.py", "scripts/coverage-test-times.txt")),
     Group("fuzz-smoke", "full", "ci:fuzz", ("linux-clang-fuzz-smoke",),
           "fuzz smoke, x86-64 and arm64", "41–60 min",

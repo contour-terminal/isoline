@@ -18,7 +18,7 @@ event, and holds the groups and the sharded jobs' matrices as data.
 | `freebsd-x86` | FreeBSD x86_64 Clang, in a VM | 10–22 min | deferred | `ci:freebsd` | none |
 | `freebsd-arm64` | FreeBSD aarch64 Clang, in an emulated VM | 222–300 min (its cap) | deferred | `ci:freebsd-arm64` | none |
 | `bench-arm64` | Floor and Wasmtime bars (arm64), nightly at 03:07 UTC (`benchmark-arm64.yml`) | 71–211 min | nightly | `ci:bench` | none |
-| `coverage` | Linux Clang coverage, x86-64 and arm64, four shards each, and the ratchet | 56–86 min | full | `ci:coverage` | `coverage-baseline*.txt`, `scripts/coverage-check.py`, `scripts/coverage-test-times.txt` |
+| `coverage` | Linux Clang coverage, x86-64 and arm64: one build and four shards each, and the ratchet | 56–86 min | full | `ci:coverage` | `coverage-baseline*.txt`, `scripts/coverage-check.py`, `scripts/coverage-test-times.txt` |
 | `fuzz-smoke` | fuzz smoke, x86-64 and arm64 | 41–60 min | full | `ci:fuzz` | `tests/fuzz/*`, `.github/workflows/fuzz.yml`, `scripts/fuzz-tables.py`, `scripts/build-kinds.txt` |
 | `tsan` | Linux Clang TSan, eight shards | 70–96 min | full | `ci:tsan` | none |
 | `gcc` | Linux GCC 14: debug (quick lane: three shards of the quick share), and release in the full lane | 15–48 min | full | `ci:gcc` | none |
@@ -215,17 +215,22 @@ Pages deploys from GitHub Actions. Both are a maintainer's to set.
 
 ## Build once, test in shards
 
-The jobs behind the sharded checks (ASan, GCC and macOS, which the ruleset requires, and MSVC, the `windows` group)
-compile each configuration once and test it in shards. Each configuration has two jobs (`BUILD_JOBS` in `scripts/ci-plan.py`):
-- **The build job** (`linux-clang-asan-build`, `linux-gcc-build`, `windows-msvc-build`, `macos-clang-build`) builds
-  the tree, with the compile cache. It uploads the tree as one artifact of the run, `build-tree-<build>`
-  (`.github/actions/build-tree`).
+The jobs behind the sharded checks (ASan, GCC and macOS, which the ruleset requires, MSVC, the `windows` group, and
+coverage, the `coverage` group) compile each configuration once and test it in shards. Each configuration has two
+jobs (`BUILD_JOBS` in `scripts/ci-plan.py`):
+- **The build job** (`linux-clang-asan-build`, `linux-gcc-build`, `windows-msvc-build`, `macos-clang-build`,
+  `linux-clang-coverage-build`) builds the tree, with the compile cache where its configuration has one (coverage has
+  none). It uploads the tree as one artifact of the run, `build-tree-<build>` (`.github/actions/build-tree`).
 - **The shard jobs** download that tree into the same path and run their share of its tests
   (`.github/actions/ctest-shard`). They compile nothing and start no compile cache of their own.
 
+Coverage's verdict is its report job (`linux-clang-coverage`, one per architecture): it checks the build and the shards,
+then restores the same tree, for the instrumented binaries llvm-cov reads, and merges the shards' profiles into the
+report and the ratchet.
+
 Each sharded row of `MATRICES` names its configuration in `build`. The build jobs' matrix is derived from the shards'
 rows, one row per configuration (`buildRows`). In the full lane, ASan and MSVC have an x86-64 and an arm64
-configuration, and GCC has a debug and a release one.
+configuration, and GCC has a debug and a release one. Coverage has an x86-64 and an arm64 configuration in either lane.
 
 **What the artifact holds.** The artifact is the whole build tree, packed as a tar and compressed with zstd. The tests
 use more of the tree than their executables:
