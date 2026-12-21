@@ -4,6 +4,8 @@
 // socket factory under a spy that counts what reaches it, the WASI fixture over both, and a guest of
 // SocketsGuest.
 
+#include <core/async/ResumeOn.hpp>
+#include <core/net/IAsyncDatagramSocket.hpp>
 #include <core/net/IListener.hpp>
 #include <core/net/ISocket.hpp>
 #include <core/net/ITcpSocket.hpp>
@@ -13,6 +15,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -146,11 +149,107 @@ class SpyTcpSocket final: public core::net::ITcpSocket
     std::shared_ptr<SocketSpyCounts> _counts;
 };
 
+/// What a spy saw of the datagram sockets below it.
+struct DatagramSpyCounts
+{
+    std::size_t sendsInFlight = 0;     ///< Sends started and not yet ended.
+    std::size_t mostSendsInFlight = 0; ///< The most at once.
+};
+
+/// A datagram socket that counts its sends in flight, then asks its inner socket.
+class SpyDatagramSocket final: public core::net::IAsyncDatagramSocket
+{
+  public:
+    SpyDatagramSocket(std::shared_ptr<core::net::IAsyncDatagramSocket> inner,
+                      std::shared_ptr<DatagramSpyCounts> counts,
+                      core::net::EventLoop& loop) noexcept:
+        _inner { std::move(inner) }, _counts { std::move(counts) }, _loop { &loop }
+    {
+    }
+
+    [[nodiscard]] std::expected<void, core::net::NetError> bind(
+        core::net::ResolvedEndpoint const& local) override
+    {
+        return _inner->bind(local);
+    }
+
+    [[nodiscard]] std::expected<void, core::net::NetError> connect(
+        std::optional<core::net::ResolvedEndpoint> remote) override
+    {
+        return _inner->connect(remote);
+    }
+
+    [[nodiscard]] core::async::Task<std::expected<core::net::AsyncDatagram, core::net::NetError>> receive(
+        std::size_t maxBytes) override
+    {
+        return _inner->receive(maxBytes);
+    }
+
+    [[nodiscard]] core::async::Task<std::expected<void, core::net::NetError>> send(
+        std::vector<std::byte> payload, std::optional<core::net::ResolvedEndpoint> to) override
+    {
+        return counted(_inner, _counts, _loop, std::move(payload), to);
+    }
+
+    [[nodiscard]] std::expected<core::net::ResolvedEndpoint, core::net::NetError> localEndpoint()
+        const override
+    {
+        return _inner->localEndpoint();
+    }
+
+    [[nodiscard]] std::expected<core::net::ResolvedEndpoint, core::net::NetError> remoteEndpoint()
+        const override
+    {
+        return _inner->remoteEndpoint();
+    }
+
+    [[nodiscard]] std::expected<uint64_t, core::net::NetError> option(
+        core::net::SocketOption option) const override
+    {
+        return _inner->option(option);
+    }
+
+    [[nodiscard]] std::expected<void, core::net::NetError> setOption(core::net::SocketOption option,
+                                                                     uint64_t value) override
+    {
+        return _inner->setOption(option, value);
+    }
+
+    void close() noexcept override { _inner->close(); }
+
+  private:
+    /// The send of @p inner, counted in flight while it runs, which is at least one turn of @p loop: a send
+    /// on the loopback completes at once otherwise, and two would never overlap.
+    [[nodiscard]] static core::async::Task<std::expected<void, core::net::NetError>> counted(
+        std::shared_ptr<core::net::IAsyncDatagramSocket> inner,
+        std::shared_ptr<DatagramSpyCounts> counts,
+        core::net::EventLoop* loop,
+        std::vector<std::byte> payload,
+        std::optional<core::net::ResolvedEndpoint> to)
+    {
+        ++counts->sendsInFlight;
+        counts->mostSendsInFlight = std::max(counts->mostSendsInFlight, counts->sendsInFlight);
+        co_await core::async::ResumeOn { *loop };
+        auto result = co_await inner->send(std::move(payload), to);
+        --counts->sendsInFlight;
+        co_return result;
+    }
+
+    std::shared_ptr<core::net::IAsyncDatagramSocket> _inner;
+    std::shared_ptr<DatagramSpyCounts> _counts;
+    core::net::EventLoop* _loop;
+};
+
 /// A socket factory over another, whose TCP sockets count what is asked of them.
 class SpySocketFactory final: public policy::ISocketFactory
 {
   public:
-    explicit SpySocketFactory(policy::ISocketFactory& inner) noexcept: _inner { &inner } {}
+    /// @param inner The factory it asks.
+    /// @param loop Where its datagram sockets' sends take a turn.
+    SpySocketFactory(policy::ISocketFactory& inner, core::net::EventLoop& loop) noexcept:
+        _inner { &inner }, _loop { &loop }
+    {
+    }
 
     [[nodiscard]] std::expected<std::shared_ptr<core::net::ITcpSocket>, core::net::NetError> openTcp(
         core::net::AddressFamily family) override
@@ -166,14 +265,21 @@ class SpySocketFactory final: public policy::ISocketFactory
     openUdp(core::net::AddressFamily family) override
     {
         ++opened;
-        return _inner->openUdp(family);
+        return _inner->openUdp(family).transform(
+            [this](std::shared_ptr<core::net::IAsyncDatagramSocket> socket) {
+                return std::shared_ptr<core::net::IAsyncDatagramSocket> { std::make_shared<SpyDatagramSocket>(
+                    std::move(socket), datagrams, *_loop) };
+            });
     }
 
     std::shared_ptr<SocketSpyCounts> counts = std::make_shared<SocketSpyCounts>(); ///< What its sockets saw.
-    std::size_t opened = 0;                                                        ///< Sockets opened.
+    std::shared_ptr<DatagramSpyCounts> datagrams =
+        std::make_shared<DatagramSpyCounts>(); ///< What its datagram sockets saw.
+    std::size_t opened = 0;                    ///< Sockets opened.
 
   private:
     policy::ISocketFactory* _inner;
+    core::net::EventLoop* _loop;
 };
 
 /// The policy of @p rules, each an operation and its rule's text; each must parse.
@@ -213,7 +319,7 @@ class SocketWorld
     /// @param limits The WASI limits.
     explicit SocketWorld(policy::NetworkPolicy network = loopbackPolicy(), WasiLimits limits = {}):
         _policed { policy::makePolicedSocketFactory(loop, std::move(network)) },
-        spy { *_policed },
+        spy { *_policed, loop },
         _limits { limits }
     {
         fixture.useLoop(loop);

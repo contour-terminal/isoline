@@ -26,6 +26,7 @@
 #include <isoline/wasi/WasiContext.hpp>
 #include <isoline/wasi/sockets/Addresses.hpp>
 #include <isoline/wasi/sockets/ErrorMapping.hpp>
+#include <isoline/wasi/sockets/HostUdpSocket.hpp>
 #include <isoline/wasi/sockets/SocketOptions.hpp>
 
 namespace isoline::wasi::sockets
@@ -712,12 +713,29 @@ typed::HostResult<std::expected<SocketOwn, types::ErrorCode>> HostSockets::tcpSo
 }
 
 typed::HostResult<std::expected<typed::Own<types::IUdpSocket>, types::ErrorCode>> HostSockets::
-    udpSocketCreate(typed::HostCall& /*call*/, types::IpAddressFamily /*addressFamily*/) noexcept
+    udpSocketCreate(typed::HostCall& call, types::IpAddressFamily addressFamily) noexcept
 {
-    // Task 9.
-    return std::expected<typed::Own<types::IUdpSocket>, types::ErrorCode> {
-        std::unexpect, codeOf(SocketError::NotSupported)
-    };
+    using Answer = std::expected<typed::Own<types::IUdpSocket>, types::ErrorCode>;
+    try
+    {
+        auto place =
+            enterQuota(_environment.sockets, &call.state<WasiContext>(), _environment.limits.maxSockets);
+        if (place == nullptr)
+            return Answer { std::unexpect, codeOf(SocketError::OutOfMemory) };
+        auto const family = familyOf(addressFamily);
+        auto socket = _environment.factory->openUdp(family);
+        if (!socket)
+            return Answer { std::unexpect, socketErrorCodeOf(socket.error()) };
+        return call
+            .adopt<types::IUdpSocket>(
+                _environment.types->socketsTypesUdpSocket,
+                std::make_unique<HostUdpSocket>(family, std::move(*socket), _environment, std::move(place)))
+            .transform([](typed::Own<types::IUdpSocket> own) { return Answer { std::move(own) }; });
+    }
+    catch (std::bad_alloc const&)
+    {
+        return std::unexpected { outOfMemory() };
+    }
 }
 
 } // namespace isoline::wasi::sockets

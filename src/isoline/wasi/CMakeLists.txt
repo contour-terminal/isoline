@@ -43,6 +43,7 @@ target_sources(isoline_wasi
         sockets/ErrorMapping.cpp
         sockets/HostNameLookup.cpp
         sockets/HostTcpSocket.cpp
+        sockets/HostUdpSocket.cpp
         ${isolineWasiGeneratedSources}
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
@@ -69,6 +70,7 @@ target_sources(isoline_wasi
             sockets/ErrorMapping.hpp
             sockets/HostNameLookup.hpp
             sockets/HostTcpSocket.hpp
+            sockets/HostUdpSocket.hpp
             sockets/SocketOptions.hpp
             sockets/TcpStates.hpp
             NativeWasiServices.hpp
