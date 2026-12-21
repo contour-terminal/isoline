@@ -55,7 +55,10 @@ class OwnedRoot
     /// The handle: a reference as the host holds it, which the store's accessors and calls take.
     [[nodiscard]] runtime::Ref ref() const noexcept { return _handle; }
 
+    /// Takes over @p other's root, leaving @p other holding none.
     OwnedRoot(OwnedRoot&& other) noexcept;
+    /// Releases this root, then takes over @p other's, leaving @p other holding none.
+    /// @return This root.
     OwnedRoot& operator=(OwnedRoot&& other) noexcept;
     OwnedRoot(OwnedRoot const&) = delete;
     OwnedRoot& operator=(OwnedRoot const&) = delete;

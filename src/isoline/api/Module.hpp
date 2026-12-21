@@ -102,8 +102,8 @@ struct HostMemoryExhausted
 /// Which of the interpreter's limits a module's lowering exceeded.
 enum class CompileLimit : uint8_t
 {
-    Budget =
-        0, ///< The bytes lowering holds at once, LoadLimits::maxCompileBytes: raising it lifts the refusal.
+    /// The bytes lowering holds at once, LoadLimits::maxCompileBytes: raising it lifts the refusal.
+    Budget = 0,
     FrameSlots, ///< The slots one frame may have, which the code's 32-bit slot operands address.
     CodeWords,  ///< The code words of one function, which the code's 32-bit branch targets reach.
 };
