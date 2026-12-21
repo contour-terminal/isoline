@@ -2415,8 +2415,6 @@ jobs:
     runs-on: ${{ fromJSON(needs.plan.outputs.runners || '{}')['docs'] || 'ubuntu-24.04' }}
     timeout-minutes: 75
     env:
-      CC: gcc-14
-      CXX: g++-14
       TOOLS_CACHE: .cache/isoline-tools
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2435,6 +2433,9 @@ jobs:
           lintClang="$(python3 -I scripts/fetch-tools.py --tool llvm-lint --cache "$GITHUB_WORKSPACE/$TOOLS_CACHE")"
           python3 -I scripts/fetch-tools.py --check-version "$lintClang" --tool llvm-lint
           echo "LINT_CLANG=$lintClang" >> "$GITHUB_ENV"
+          # GCC 14 where the image has it (a hosted Ubuntu, whose default GCC is too old for C++23); our own
+          # runner's image builds with its default compiler, which is newer.
+          if command -v g++-14 > /dev/null; then echo "CC=gcc-14" >> "$GITHUB_ENV"; echo "CXX=g++-14" >> "$GITHUB_ENV"; fi
       - name: Run the website's gate
         run: scripts/site-gate.sh --build-dir "$RUNNER_TEMP/site-gate" --lint-clang "$LINT_CLANG"
 
