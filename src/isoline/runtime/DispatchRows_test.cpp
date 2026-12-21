@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -23,6 +24,7 @@
 #include <isoline/platform/testing/RecordingVirtualMemory.hpp>
 #include <isoline/runtime/DispatchRows.hpp>
 #include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/testing/ContractViolation.hpp>
 
 namespace
 {
@@ -341,6 +343,137 @@ TEST_CASE("Store.dispatchRowPoolKeepsAtMostItsCap")
         }
         CHECK(recorded.callsOf(VirtualMemoryCall::Release).size() == 1);
     }
+}
+
+TEST_CASE("Store.dispatchRowPoolKeepsAtMostItsIdleBytes")
+{
+    // The tables a pool keeps reserve at most maxIdleBytes between them, counted whole as RLIMIT_AS counts
+    // them: past it, the least recently returned make room.
+    auto recorded = Recorded {};
+    auto const granularity = recorded.memory->allocationGranularity();
+    // A capacity whose reservation is exactly one granule.
+    auto const capacity = static_cast<uint32_t>(granularity / RowBytes);
+    auto const pool = std::make_shared<DispatchRowPool>(
+        recorded.memory, DispatchRowPoolLimits { .maxIdleTables = 16, .maxIdleBytes = 2 * granularity });
+    {
+        auto tables = std::vector<DispatchRowTable> {};
+        for ([[maybe_unused]] auto const index: std::views::iota(0, 3))
+        {
+            auto table = pool->take(capacity);
+            REQUIRE(table.has_value());
+            CHECK(table->reservedBytes() == granularity);
+            tables.push_back(std::move(*table));
+        }
+    }
+    CHECK(pool->idle() == 2);
+    CHECK(pool->idleBytes() == 2 * granularity);
+    CHECK(recorded.callsOf(VirtualMemoryCall::Release).size() == 1);
+}
+
+TEST_CASE("Store.dispatchRowPoolReleasesUnscrubbedWhatItCannotKeep")
+{
+    // A table larger than the pool keeps at all is released as it is: never scrubbed (its pages decommitted
+    // here, past maxZeroedBytes) for a pool that then drops it.
+    auto recorded = Recorded {};
+    auto const page = recorded.memory->pageSize();
+    auto const granularity = recorded.memory->allocationGranularity();
+    auto const pool = std::make_shared<DispatchRowPool>(
+        recorded.memory,
+        DispatchRowPoolLimits { .maxIdleTables = 16, .maxIdleBytes = granularity, .maxZeroedBytes = 0 });
+    {
+        auto table = pool->take(static_cast<uint32_t>(2 * granularity / RowBytes));
+        REQUIRE(table.has_value());
+        REQUIRE(table->commit(static_cast<uint32_t>(page / RowBytes)).has_value());
+    }
+    CHECK(pool->idle() == 0);
+    CHECK(std::ranges::none_of(recorded.callsOf(VirtualMemoryCall::Protect),
+                               [](RecordedCall const& call) { return call.protection == Protection::None; }));
+    CHECK(recorded.callsOf(VirtualMemoryCall::Release).size() == 1);
+}
+
+TEST_CASE("Store.dispatchRowPoolReusesTheMostRecentlyReturned")
+{
+    // A store of one capacity, then one of another, then the other again: the pool keeps the table returned
+    // last, so the third store takes the second's rows instead of reserving its own.
+    auto recorded = Recorded {};
+    auto const pool =
+        std::make_shared<DispatchRowPool>(recorded.memory, DispatchRowPoolLimits { .maxIdleTables = 1 });
+    std::ignore = pool->take(16);
+    auto* rows = static_cast<FunctionDispatch*>(nullptr);
+    {
+        auto second = pool->take(32);
+        REQUIRE(second.has_value());
+        rows = second->rows();
+    }
+    auto third = pool->take(32);
+    REQUIRE(third.has_value());
+    CHECK(third->rows() == rows);
+    CHECK(recorded.callsOf(VirtualMemoryCall::Reserve).size() == 2);
+}
+
+TEST_CASE("Store.dispatchRowPoolEvictsACapacityNoLongerAskedFor")
+{
+    // Once stores stop asking for a capacity, its table is the least recently returned: the tables of the
+    // capacity asked for now evict it, and every later store of that capacity finds one.
+    auto recorded = Recorded {};
+    auto const pool =
+        std::make_shared<DispatchRowPool>(recorded.memory, DispatchRowPoolLimits { .maxIdleTables = 2 });
+    auto stale = Region {};
+    {
+        auto table = pool->take(16);
+        REQUIRE(table.has_value());
+        stale =
+            Region { .base = reinterpret_cast<std::byte*>(table->rows()), .bytes = table->reservedBytes() };
+    }
+    for ([[maybe_unused]] auto const round: std::views::iota(0, 3))
+    {
+        auto first = pool->take(32);
+        auto second = pool->take(32);
+        REQUIRE((first.has_value() && second.has_value()));
+    }
+    CHECK(pool->idle() == 2);
+    auto const releases = recorded.callsOf(VirtualMemoryCall::Release);
+    REQUIRE(releases.size() == 1);
+    CHECK(releases.front().region == stale);
+    // The two stores of 32 reserved once, then took the pool's tables every round after.
+    CHECK(recorded.callsOf(VirtualMemoryCall::Reserve).size() == 3);
+}
+
+TEST_CASE("Store.dispatchRowTableFromThePoolAssignedAnother")
+{
+    // A table the pool handed out, assigned another's reservation, returns its own to the pool and takes the
+    // other's, which goes where the other's would have gone: released, for one reserved on its own.
+    auto recorded = Recorded {};
+    auto const pool = std::make_shared<DispatchRowPool>(recorded.memory, DispatchRowPoolLimits {});
+    {
+        auto pooled = pool->take(16);
+        REQUIRE(pooled.has_value());
+        auto* const pooledRows = pooled->rows();
+        auto own = DispatchRowTable::reserve(recorded.memory, 16);
+        REQUIRE(own.has_value());
+        auto* const ownRows = own->rows();
+        *pooled = std::move(*own);
+        CHECK(pooled->rows() == ownRows);
+        CHECK(pool->idle() == 1);
+        CHECK(recorded.callsOf(VirtualMemoryCall::Release).empty());
+        auto again = pool->take(16);
+        REQUIRE(again.has_value());
+        CHECK(again->rows() == pooledRows);
+    }
+    // The one reserved on its own was released; the pool's came back to it.
+    CHECK(recorded.callsOf(VirtualMemoryCall::Release).size() == 1);
+    CHECK(pool->idle() == 1);
+}
+
+TEST_CASE("Contract.DispatchRowPool.idleTablesBounded", "[.contract]")
+{
+    // A pool reserves its idle list whole as it is made, in the engine's noexcept constructor: a bound past
+    // MaxIdleDispatchRowTables is refused there, rather than ending the process in std::bad_alloc.
+    isoline::runtime::testing::endAtContractViolation();
+    std::ignore = std::make_shared<DispatchRowPool>(
+        std::make_shared<SystemVirtualMemory>(),
+        DispatchRowPoolLimits { .maxIdleTables = std::numeric_limits<uint32_t>::max() });
+    FAIL("SURVIVED: a pool of every 32-bit count of idle tables");
 }
 
 TEST_CASE("Store.dispatchRowPoolMatchesTheCapacity")

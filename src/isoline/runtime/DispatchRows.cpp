@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstring>
 #include <expected>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -152,7 +153,8 @@ DispatchRowPool::DispatchRowPool(std::shared_ptr<platform::IVirtualMemory> virtu
                                  DispatchRowPoolLimits limits):
     _virtualMemory { std::move(virtualMemory) }, _limits { limits }
 {
-    ISOLINE_PRECONDITION(_virtualMemory != nullptr);
+    Require(_virtualMemory != nullptr);
+    Require(_limits.maxIdleTables <= MaxIdleDispatchRowTables);
     // Room for every table it keeps, so that taking one back never allocates.
     _idle.reserve(_limits.maxIdleTables);
 }
@@ -165,13 +167,15 @@ std::expected<DispatchRowTable, Refusal> DispatchRowPool::take(uint32_t capacity
     ISOLINE_PRECONDITION(self != nullptr);
     auto table = [&]() -> std::optional<DispatchRowTable> {
         auto const lock = std::scoped_lock { _mutex };
-        auto const kept = std::ranges::find(_idle, capacity, &DispatchRowTable::capacity);
-        if (kept == _idle.end())
+        // The most recently returned of its capacity; the rest keep their order, the least recent first.
+        auto const kept =
+            std::ranges::find(_idle | std::views::reverse, capacity, &DispatchRowTable::capacity);
+        if (kept == _idle.rend())
             return std::nullopt;
-        auto taken = std::move(*kept);
-        if (kept != _idle.end() - 1)
-            *kept = std::move(_idle.back());
-        _idle.pop_back();
+        auto const at = std::prev(kept.base());
+        auto taken = std::move(*at);
+        _idle.erase(at);
+        _idleBytes -= taken.reservedBytes();
         return taken;
     }();
     if (!table)
@@ -191,15 +195,41 @@ std::size_t DispatchRowPool::idle() const noexcept
     return _idle.size();
 }
 
+uint64_t DispatchRowPool::idleBytes() const noexcept
+{
+    auto const lock = std::scoped_lock { _mutex };
+    return _idleBytes;
+}
+
 void DispatchRowPool::giveBack(DispatchRowTable table) noexcept
 {
+    // A table the pool could not keep even alone is released as it is, never scrubbed first. Every other is
+    // kept, evicting what it must, so that its scrub is never wasted.
+    auto const bytes = table.reservedBytes();
+    if (_limits.maxIdleTables == 0 || bytes > _limits.maxIdleBytes)
+        return; // released with it
     // Scrubbed outside the lock: another thread's store ending, or starting, waits for no memset.
     if (!table.scrub(_limits.maxZeroedBytes))
         return; // released with it
-    auto const lock = std::scoped_lock { _mutex };
-    if (_idle.size() < _limits.maxIdleTables)
-        _idle.push_back(std::move(table)); // within the capacity reserved: no allocation
-    // Else released with it: a parameter, which ends after the lock does.
+    while (true)
+    {
+        // One least recently returned table at a time makes room, released outside the lock (as it ends at
+        // the end of this iteration): another thread waits for no munmap.
+        auto evicted = std::optional<DispatchRowTable> {};
+        {
+            auto const lock = std::scoped_lock { _mutex };
+            if (_idle.size() < _limits.maxIdleTables && _idleBytes + bytes <= _limits.maxIdleBytes)
+            {
+                _idle.push_back(std::move(table)); // within the capacity reserved: no allocation
+                _idleBytes += bytes;
+                return;
+            }
+            // Not empty: the table fits alone, so a full pool holds another.
+            _idleBytes -= _idle.front().reservedBytes();
+            evicted.emplace(std::move(_idle.front()));
+            _idle.erase(_idle.begin());
+        }
+    }
 }
 
 } // namespace isoline::runtime

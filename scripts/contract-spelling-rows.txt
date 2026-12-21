@@ -598,6 +598,7 @@ runtime/ConstantExpression.cpp | popOperands | 1 | allocates (std::bad_alloc rea
 runtime/ConstantExpression.cpp | popI32 | 1 | a throwing interface
 runtime/ConstantExpression.cpp | applyGarbageCollection | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/ConstantExpression.cpp | evaluateConstantExpression | 2 | a throwing interface
+runtime/DispatchRows.cpp | DispatchRowPool::DispatchRowPool | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Instantiate.cpp | Instantiation::Instantiation | 1 | calls a function that may throw
 runtime/Instantiate.cpp | Instantiation::internTypes | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Instantiate.cpp | Instantiation::allocateTags | 1 | calls a function that may throw

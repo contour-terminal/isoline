@@ -692,6 +692,16 @@ void Store::bindDispatch(FuncAddr first,
     ISOLINE_PRECONDITION(functions[first].moduleInstance == moduleInstance
                          && functions[last].moduleInstance == moduleInstance);
     ISOLINE_PRECONDITION(functions[first].codeIndex == 0 && functions[last].codeIndex == entries.size() - 1);
+    // A debug build checks the run's interior too: a function between its ends that is not the instance's
+    // own, at its code index, would be bound to another function's code with this instance's context.
+    if constexpr (ThisBuildChecksDispatchRuns == DispatchRunCheck::Enforced)
+        for (auto const index: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(entries.size())))
+        {
+            auto const& function = functions[first + index];
+            auto const isModuleFunction = !function.isHost();
+            ISOLINE_INVARIANT(isModuleFunction && function.moduleInstance == moduleInstance
+                              && function.codeIndex == index);
+        }
     auto const rows = std::span { _dispatchRows->rows() + first, entries.size() };
     for (auto const& [row, entry]: std::views::zip(rows, entries))
     {

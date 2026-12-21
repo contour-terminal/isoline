@@ -2295,6 +2295,31 @@ TEST_CASE("Contract.Store.bindOnlyTheInstancesRun", "[.contract]")
     FAIL("SURVIVED: an instance's functions bound from past their first");
 }
 
+TEST_CASE("Contract.Store.bindOnlyAnUnbrokenRun", "[.contract]")
+{
+    // An instance's own functions are one run of addresses by code index (allocateFunctions()): a run whose
+    // ends are the instance's but whose interior is another's is no such run. Checked in debug builds only
+    // (DispatchRunCheck), which bind every row without it.
+    if constexpr (isoline::runtime::ThisBuildChecksDispatchRuns
+                  == isoline::runtime::DispatchRunCheck::Skipped)
+        SKIP("a release build checks only the run's ends");
+    isoline::runtime::testing::endAtContractViolation();
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {},
+                         StoreServices { .allocator = allocator, .dispatchRows = keptDispatchRows() } };
+    auto const typeId = store.internType(FuncType {});
+    REQUIRE(store.reserveFunctions(3).has_value());
+    auto const first = store.addModuleFunction(typeId, 0, 0);
+    std::ignore = store.addModuleFunction(typeId, 1, 0);
+    std::ignore = store.addModuleFunction(typeId, 0, 2);
+    auto const code = 1;
+    auto const entries = std::array { DispatchEntry { .code = &code },
+                                      DispatchEntry { .code = &code },
+                                      DispatchEntry { .code = &code } };
+    store.bindDispatch(first, 0, entries, nullptr);
+    FAIL("SURVIVED: a run bound across another instance's function");
+}
+
 TEST_CASE("Contract.Store.bindOnlyWhereRowsAreKept", "[.contract]")
 {
     // A store that omits the rows has none to bind.

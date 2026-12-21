@@ -209,6 +209,11 @@ struct EngineConfig
     /// are scrubbed for them (runtime::DispatchRowPool): what spares a per-request store the reservation and
     /// its release. Only an engine whose stores keep the rows (the compiled engine) uses it. No part of the
     /// identity: it decides where a store's rows come from, not what code runs.
+    ///
+    /// The cost: the reservations it keeps count against the process's address-space limit (RLIMIT_AS)
+    /// until a store takes them or the engine ends, up to maxIdleBytes (512 MiB by default, four tables of
+    /// the default StoreLimits::maxFunctionInstances). A host under a tight RLIMIT_AS lowers it, or sets
+    /// maxIdleTables to 0 to keep none. maxIdleTables is at most runtime::MaxIdleDispatchRowTables (checked).
     runtime::DispatchRowPoolLimits dispatchRowPool {};
 
     /// The longest a guest's memory.atomic.wait parks, in a store that parks in slices (its own

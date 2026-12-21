@@ -2375,6 +2375,38 @@ TEST_CASE("Store.compiledStoresKeepDispatchRows", "[api]")
           == (row.engine == ExecutionEngine::Compiled ? StoreLimits {}.maxFunctionInstances : 0));
 }
 
+TEST_CASE("Store.nextStoreOfTheEngineReadsZeroDispatchRows", "[api]")
+{
+    // An ended compiled store's dispatch rows go to its engine's next store (Engine::dispatchRowPool()): that
+    // store, made after the first one ran code through them, reads every row its predecessor bound as zero.
+    if (!isoline::api::hostFrameRule())
+        SKIP("no compiled backend on this host");
+    auto const engine = Engine { compiledStoreConfig() };
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType {}).function(0, {}, {}).function(0, {}, {}).exportFunction("f", 0);
+    auto const module = engine.load(builder.build());
+    REQUIRE(module.has_value());
+    auto allocator = HeapMemoryAllocator {};
+    auto const* rows = static_cast<isoline::runtime::FunctionDispatch const*>(nullptr);
+    auto bound = std::size_t { 0 };
+    {
+        auto first = Store { engine, allocator };
+        auto const instance = first.instantiate(*module, Imports {});
+        REQUIRE(instance.has_value());
+        REQUIRE(instance->call(exportedFunction(*instance, "f"), {}, {}).has_value());
+        auto const& runtime = runtimeOf(first);
+        rows = runtime.dispatchRows();
+        bound = runtime.functionCount();
+        REQUIRE(bound == 2);
+        REQUIRE(rows[0].code != nullptr);
+    }
+    auto second = Store { engine, allocator };
+    REQUIRE(runtimeOf(second).dispatchRows() == rows);
+    for (auto const& row: std::span { rows, bound })
+        CHECK((row.code == nullptr && row.context == nullptr && row.typeId == 0 && row.address == 0
+               && row.tailCode == nullptr));
+}
+
 TEST_CASE("Store.rootChangesCompleteAPausedCollection", "[api]")
 {
     // An interrupt pauses a collection (the copying collector's) inside the roots of a wide externref table

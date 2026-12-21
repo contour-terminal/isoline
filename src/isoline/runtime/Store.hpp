@@ -1130,7 +1130,8 @@ class Store
     /// which generated code takes for the host-call path; and @p moduleInstance defines them, the first its
     /// code index 0 and the last its code index @p entries.size() - 1, so that an instance's executor binds
     /// its own functions only, never those it imports with its own context. An instance's own functions are
-    /// added in one run of addresses, by code index (instantiation), so its first and its last bound it.
+    /// added in one run of addresses, by code index (instantiation's allocateFunctions()), so its first and
+    /// its last bound it; a debug build checks every function between them too (ThisBuildChecksDispatchRuns).
     /// @param first The address of the instance's function of code index 0.
     /// @param moduleInstance The instance being prepared, which must define the functions.
     /// @param entries Each function's entries, by code index, as its executor defines them.

@@ -1537,6 +1537,8 @@ set(isolineContractRows
     # ((unsigned int)((const uint32_t)moduleInstance))".
     "Contract.Store.bindOnlyTheInstancesOwnFunctions|.*functions.*moduleInstance\\)? == .*moduleInstance"
     "Contract.Store.bindOnlyTheInstancesRun|functions\\[first\\]\\.codeIndex == 0"
+    "Contract.Store.bindOnlyAnUnbrokenRun|.*function.*moduleInstance.*codeIndex.* == .*index"
+    "Contract.DispatchRowPool.idleTablesBounded|_limits\\.maxIdleTables <= MaxIdleDispatchRowTables"
     "Contract.Store.bindOnlyWhereRowsAreKept|_dispatchRows\\.has_value\\(\\)"
     "Contract.Store.refusedGrowLeavesTheMemory|_view\\.bytes == before\\.bytes && \\(before\\.bytes == 0 \\|\\| _view\\.base == before\\.base\\)"
     "Contract.Store.grantedGrowReachesItsSize|_view\\.bytes == newBytes"
