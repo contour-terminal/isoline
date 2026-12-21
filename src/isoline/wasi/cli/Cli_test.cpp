@@ -6,7 +6,6 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include <cerrno>
 #include <cstdint>
 #include <optional>
 #include <ranges>
@@ -202,13 +201,19 @@ TEST_CASE("Stdio.stdinRemainderKept")
 
 TEST_CASE("Stdio.brokenPipeIsPipe")
 {
-    auto fixture = WasiFixture {};
-    fixture.standardOutput().failWith(core::net::NetError {
-        .code = core::net::NetErrorCode::SystemError, .systemCode = EPIPE, .context = "write" });
-    auto rig = GuestRig { fixture, CliGuest };
-    run(rig, "stdout-open");
-    CHECK(statusOf(write(rig, "x")) == CopyStatus::Dropped);
-    CHECK(valueOf(rig.call("stdout-future")) == futureError(2));
+    // Each code this operating system fails a write to a pipe nobody reads with: EPIPE on POSIX,
+    // ERROR_BROKEN_PIPE and ERROR_NO_DATA on Windows (PipeRows<OS>.cpp).
+    for (auto const systemCode: cli::pipeSystemCodes())
+    {
+        INFO("system code " << systemCode);
+        auto fixture = WasiFixture {};
+        fixture.standardOutput().failWith(core::net::NetError {
+            .code = core::net::NetErrorCode::SystemError, .systemCode = systemCode, .context = "write" });
+        auto rig = GuestRig { fixture, CliGuest };
+        run(rig, "stdout-open");
+        CHECK(statusOf(write(rig, "x")) == CopyStatus::Dropped);
+        CHECK(valueOf(rig.call("stdout-future")) == futureError(2));
+    }
 }
 
 TEST_CASE("Stdio.secondStdinStreamEnds")
