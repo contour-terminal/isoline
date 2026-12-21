@@ -8,13 +8,15 @@ find_package(Threads REQUIRED)
 # Each program, built and run by the documentation examples' harness (examples/cmake/IsolineDocExamples.cmake): it
 # must print exactly <name>.expected.txt.
 foreach(name IN ITEMS hello_add taste first_call host_function dynamic_call errors limits fastest_engine
-                   engine_choice load_errors call_traps reentrant_host)
-    set(libraries isoline::text)
-    if(name STREQUAL "limits")
-        list(APPEND libraries Threads::Threads)
-    endif()
-    isoline_add_doc_example(NAME website-${name} SOURCES ${name}.cpp LIBRARIES ${libraries}
+                   engine_choice load_errors call_traps reentrant_host memory_cap declined_grow custom_allocator
+                   deterministic_nan)
+    isoline_add_doc_example(NAME website-${name} SOURCES ${name}.cpp LIBRARIES isoline::text
                             EXPECTED ${name}.expected.txt)
+endforeach()
+# The examples that start threads, which the threading label runs under ThreadSanitizer too.
+foreach(name IN ITEMS interrupt_loop store_per_thread)
+    isoline_add_doc_example(NAME website-${name} SOURCES ${name}.cpp LIBRARIES isoline::text Threads::Threads
+                            EXPECTED ${name}.expected.txt LABELS threading)
 endforeach()
 # The header the programs share is part of each, and a page links it.
 isoline_register_doc_file(PATH Guest.hpp TEST docs-example-website-first_call)

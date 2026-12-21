@@ -91,6 +91,11 @@ nav:
       - Engines: embedding/engines.md
       - Host functions: embedding/host-functions.md
       - Errors: embedding/errors.md
+      - Limits: embedding/limits.md
+      - Interrupts: embedding/interrupts.md
+      - Memory: embedding/memory.md
+      - Threads: embedding/threads.md
+      - Determinism: embedding/determinism.md
   - Reference:
       - The embedding contract: https://github.com/contour-terminal/isoline/blob/master/docs/embedding.md
       - The C API: https://github.com/contour-terminal/isoline/blob/master/docs/c-api.md

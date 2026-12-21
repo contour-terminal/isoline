@@ -1,2 +1,1 @@
-stopped by its limits
-stopped by another thread
+spin() stopped: step limit exceeded

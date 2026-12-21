@@ -15,6 +15,11 @@ signature you learn at run time, and for references.
 - [Engines](engines.md): which engine runs a guest, and how to pick the fastest.
 - [Host functions](host-functions.md): give the guest functions of your own, and let them call back.
 - [Errors](errors.md): what a guest that fails to load, or traps, hands back.
+- [Limits](limits.md): cap a guest's steps and memory.
+- [Interrupts](interrupts.md): stop a guest from another thread.
+- [Memory](memory.md): give guests memory from an allocator of your own.
+- [Threads](threads.md): run guests on several threads.
+- [Determinism](determinism.md): the same results on every engine and host.
 
 !!! note "The shorter examples"
 
@@ -22,29 +27,6 @@ signature you learn at run time, and for references.
     `website::makeStore`, `website::start` and `website::fail` for the steps it shows written out. They are a
     few lines each, in
     [`Guest.hpp`](https://github.com/contour-terminal/isoline/blob/master/examples/website/Guest.hpp).
-
-## Keep a guest within limits
-
-What if a guest never finishes, or wants all your memory? Set limits on its store:
-
-```cpp
---8<-- "examples/website/limits.cpp:limits"
-```
-
-You can also stop a guest from outside, for example when somebody presses *Cancel*. Ask the store for its
-interrupter, and use it from any thread:
-
-```cpp
---8<-- "examples/website/limits.cpp:interrupt"
-```
-
-Either way the call ends with an error, and you can tell the two apart:
-
-```cpp
---8<-- "examples/website/limits.cpp:ended"
-```
-
-An interrupt is final for its store. To run the guest again, make a new one.
 
 ## Go deeper
 

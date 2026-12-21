@@ -1,0 +1,1 @@
+the NaN's bits: 0x7fc00000
