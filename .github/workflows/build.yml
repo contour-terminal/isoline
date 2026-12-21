@@ -1769,7 +1769,9 @@ jobs:
   windows-msvc-build:
     name: Windows MSVC (build)${{ matrix.suffix }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    # 180: on #448 (2026-12-21) the build took 110 of 120 minutes on a cold compile cache, and the cap cancelled
+    # the build tree's save, so the shards ran with no build.
+    timeout-minutes: 180
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'windows')
     # The store's save deletes its earlier entries (.github/actions/pace).
