@@ -114,18 +114,14 @@ using Model = std::vector<ModelEntry>;
     return !name.empty() && std::ranges::all_of(name, isTchar);
 }
 
-/// Whether @p value is a field value: VCHAR, obs-text, SP and HTAB only, neither SP nor HTAB at either end.
+/// Whether @p value is a field value: VCHAR, obs-text, SP and HTAB only (RFC 9110 section 5.5), whitespace at
+/// either end included (a head carries the value without it, wireValueOf()).
 [[nodiscard]] bool isValidValue(std::string_view value) noexcept
 {
-    auto const allowed = [](char octet) {
+    return std::ranges::all_of(value, [](char octet) {
         auto const code = static_cast<unsigned char>(octet);
         return code == ' ' || code == '\t' || (code >= 0x21 && code <= 0x7e) || code >= 0x80;
-    };
-    auto const space = [](char octet) {
-        return octet == ' ' || octet == '\t';
-    };
-    return std::ranges::all_of(value, allowed)
-           && (value.empty() || (!space(value.front()) && !space(value.back())));
+    });
 }
 
 /// @p text in lower case (ASCII).
@@ -172,6 +168,15 @@ using Model = std::vector<ModelEntry>;
 [[nodiscard]] bool isNamed(ModelEntry const& entry, std::string_view name)
 {
     return lowerOf(entry.name) == lowerOf(name);
+}
+
+/// The spelling an entry named @p name takes in @p model when appended or set: the first entry's of that
+/// name, compared without regard to case; else @p name.
+[[nodiscard]] std::string spellingOf(Model const& model, std::string const& name)
+{
+    auto const first =
+        std::ranges::find_if(model, [&name](ModelEntry const& entry) { return isNamed(entry, name); });
+    return first == model.end() ? name : first->name;
 }
 
 /// The values of @p model's entries named @p name, in order.
@@ -627,7 +632,7 @@ class Program
         if (auto const compared = compare("append", result, expected, name); !compared)
             return compared;
         if (expected == "ok")
-            slot->model.push_back(ModelEntry { .name = name, .value = value });
+            slot->model.push_back(ModelEntry { .name = spellingOf(slot->model, name), .value = value });
         return {};
     }
 
@@ -641,8 +646,9 @@ class Program
         if (slot == nullptr)
             return {};
         auto added = Model {};
+        auto const spelling = spellingOf(slot->model, name);
         for (auto const& value: values)
-            added.push_back(ModelEntry { .name = name, .value = value });
+            added.push_back(ModelEntry { .name = spelling, .value = value });
         auto expected = refusalOfName(*slot, name).value_or("ok");
         if (expected == "ok" && !std::ranges::all_of(values, isValidValue))
             expected = "invalid-syntax";
