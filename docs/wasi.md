@@ -14,10 +14,11 @@ a guest is allowed, and what it is told when something fails.
 | `wasi:clocks` | `monotonic-clock`, `system-clock`, `types` | the monotonic clock is the event loop's; `timezone` is excluded (below) |
 | `wasi:random` | `random`, `insecure`, `insecure-seed` | both sources are the system's secure source; the seed is drawn once per store |
 | `wasi:filesystem` | `types`, `preopens` | every path beneath a granted directory (below) |
+| `wasi:sockets` | `types`, `ip-name-lookup` | every operation checked by the network policy (below) |
 
-`wasi:sockets` and `wasi:http` are not in this build (they follow with P14b): their bindings are generated, but the
-host defines none of their functions, so a component importing any of them is refused at instantiation, naming the
-import (`isoline run` exits 126). WASI 0.1 (preview 1) and WASI 0.2 are not supported, with one exception: the
+`wasi:http` is not in this build (it follows with P14b): its bindings are generated, but the host defines none of
+its functions, so a component importing it is refused at instantiation, naming the import (`isoline run` exits
+126). WASI 0.1 (preview 1) and WASI 0.2 are not supported, with one exception: the
 fourteen WASI 0.2.9 interfaces that `wasm32-wasip3` toolchains still link, served from the 0.3 host
 ([D13's exception](conformance.md#d13s-exception-the-wasi-02-interfaces-wasip3-toolchains-still-link): the list, how
 each is served, and why `wasi:cli/run@0.2.0` is never called). The exception is no general WASI 0.2 support: any
@@ -53,7 +54,7 @@ A guest reaches the system only through what it is granted (`wasi::Grants`, `Gra
 | no environment variable | `--env NAME[=VALUE]`, `Grants::environment` |
 | no directory | `--dir`, `--read-only-dir`, `Grants::directories` (`DirectoryGrant`, its `DirectoryAccess`) |
 | no initial working directory (`get-initial-cwd` answers none) | `--cwd`, `Grants::initialWorkingDirectory` |
-| no network | nothing: `wasi:sockets` and `wasi:http` are not in this build |
+| no network: every socket operation and lookup is `access-denied` | the WasiHost's network policy ([below](#the-network-policy)); `isoline run`'s `--allow-*` flags follow with P14b |
 
 Nothing in `isoline::wasi` reads the process's environment, clocks, randomness or files on its own: each is a
 member of the injected `WasiServices`, and the lint `wasi-no-ambient-io` holds the directory to that.
@@ -103,6 +104,44 @@ or a `..` on either path changes nothing):
 grant can cover a key that does not exist yet, and opens the key directory and the grants by one file system, as
 `relation()` across two is `cross-device`. A refused grant ends the run with exit 125, naming the grant, the key
 directory and the reason. An embedder whose application holds secrets of its own passes its own `IPreopenGuard`.
+
+### The network policy
+
+A guest reaches the network only as the WasiHost's allow-list admits (`policy::NetworkPolicy`, P14b D2): one policy
+per host, fixed when its socket factory and resolver are built (`NativeNetworkOptions::policy`), and **denying
+everything by default**. `Grants` has no network field, so no store reaches the network under another store's
+policy. Its rows:
+
+| Row | Admits |
+| --- | --- |
+| `Connect ADDRESS[/PREFIX]:PORT[-PORT]` | a TCP connect, a UDP connect, each UDP datagram sent to an explicit remote |
+| `Bind …` | a bind, the implicit one of an unbound listen included (below) |
+| `Listen …` | a listen, checked on the address the socket is bound to |
+| lookup `NAME`, `*.SUFFIX` or `*` | an `ip-name-lookup` of a name, compared as ASCII without regard to case |
+
+Every check is made where nothing can come between it and the operation: the policed socket factory and resolver
+(D3) are the only way `isoline::wasi` opens a socket or looks a name up (the lint `wasi-no-ambient-io` holds the
+directory to them), and a refused operation never reaches the operating system. What a guest is told and why:
+
+- **Addresses, never names.** A connect is checked on the address it is made to, at the moment it is made, so a
+  name the lookup rules admit that resolves to an address the connect rules do not is refused at the connect (DNS
+  rebinding stays closed). An IP literal given to `resolve-addresses` is answered as it is, without a lookup.
+- **IPv4-mapped addresses** (`::ffff:a.b.c.d`) at `bind`, `connect` and a UDP `send` are `invalid-argument`
+  whatever the policy, before it is asked (WIT); a lookup never answers one.
+- **Implicit binds are rows** (`policy::ImplicitBindRows`). An unbound `listen` is bound by the host and checked as
+  a `Bind` of the family's wildcard address at port 0, then as a `Listen` of the address bound: a `Listen` rule
+  alone refuses it. A TCP `connect`, a UDP `connect` and a UDP `send` on an unbound socket take the kernel's
+  ephemeral source and are governed by their `Connect` check alone.
+- **A listen needs a `Listen` rule**: a socket bound as a `Bind` rule allows is not listening until one admits it.
+- Wildcard and port-0 binds are checked as written. Accepted connections are not filtered by peer: the `Listen`
+  rule admitted the socket.
+- A refused operation is `access-denied`; a refused TCP connect leaves the socket closed.
+
+`src/isoline/wasi/sockets/NetworkEscape_test.cpp` holds each of these to the operating system with probes the test
+owns (a listener counting accepts, a datagram socket counting datagrams, a held port that a bind reaching the OS
+would find in use), and `NetworkEscape.defaultRunGrants` holds the native services' default to refusing every
+operation. One row needs a second loopback address, 127.0.0.2, which only Linux and Windows configure; macOS and
+FreeBSD skip it.
 
 ## Shared ownership below the handle
 
