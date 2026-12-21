@@ -175,6 +175,36 @@ class StandardInputState
     bool _isClaimed = false;
 };
 
+/// A claim of standard input (StandardInputState::claim()) held by its owner, released when it goes: a claim
+/// that nothing took over, as when making the stream that would hold it ran out of memory, is never left
+/// standing.
+class StandardInputClaim
+{
+  public:
+    /// Claims @p state's input.
+    /// @return The claim; or none while another stream holds the input.
+    [[nodiscard]] static std::optional<StandardInputClaim> take(std::shared_ptr<StandardInputState> state);
+
+    StandardInputClaim(StandardInputClaim const&) = delete;
+    StandardInputClaim& operator=(StandardInputClaim const&) = delete;
+    StandardInputClaim(StandardInputClaim&& other) noexcept: _state { std::move(other._state) } {}
+    StandardInputClaim& operator=(StandardInputClaim&&) = delete;
+
+    /// Releases the input, unless the claim moved on.
+    ~StandardInputClaim();
+
+    /// The state claimed.
+    [[nodiscard]] StandardInputState& state() const noexcept { return *_state; }
+
+  private:
+    explicit StandardInputClaim(std::shared_ptr<StandardInputState> state) noexcept:
+        _state { std::move(state) }
+    {
+    }
+
+    std::shared_ptr<StandardInputState> _state;
+};
+
 /// The WASI state of one component store (D8), its embedder state.
 class WasiContext final: public component::api::IEmbedderState
 {

@@ -100,6 +100,19 @@ void StandardInputState::release() noexcept
     _isClaimed = false;
 }
 
+std::optional<StandardInputClaim> StandardInputClaim::take(std::shared_ptr<StandardInputState> state)
+{
+    if (state->claim() == StdinClaim::Refused)
+        return std::nullopt;
+    return StandardInputClaim { std::move(state) };
+}
+
+StandardInputClaim::~StandardInputClaim()
+{
+    if (_state != nullptr)
+        _state->release();
+}
+
 std::vector<std::byte> StandardInputState::takeRemainder(std::size_t maxBytes)
 {
     auto const lock = std::scoped_lock { _mutex };

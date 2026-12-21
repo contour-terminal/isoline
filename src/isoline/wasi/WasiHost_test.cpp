@@ -194,3 +194,23 @@ TEST_CASE("WasiHost.definesOnALinker")
     auto linker = isoline::component::api::Linker { isoline::component::api::ComponentConfig {} };
     CHECK(host.define(linker).has_value());
 }
+
+TEST_CASE("WasiContext.standardInputClaimReleasesWhenItGoes")
+{
+    // A claim nothing took over is released with it: a stream made after it may claim the input again.
+    auto const state = std::make_shared<StandardInputState>(16);
+    {
+        auto const claim = StandardInputClaim::take(state);
+        REQUIRE(claim.has_value());
+        CHECK_FALSE(StandardInputClaim::take(state).has_value());
+    }
+    auto moved = StandardInputClaim::take(state);
+    REQUIRE(moved.has_value());
+    // A claim that moved on is released once, by whichever holds it last.
+    {
+        auto const holder = std::move(*moved);
+        moved.reset();
+        CHECK_FALSE(StandardInputClaim::take(state).has_value());
+    }
+    CHECK(StandardInputClaim::take(state).has_value());
+}

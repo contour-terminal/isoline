@@ -43,22 +43,17 @@ namespace
 
 } // namespace
 
-StandardInputSource::StandardInputSource(std::shared_ptr<StandardInputState> state,
-                                         core::net::IInputStream& input) noexcept:
-    _state { std::move(state) }, _input { &input }
+StandardInputSource::StandardInputSource(StandardInputClaim claim, core::net::IInputStream& input) noexcept:
+    _claim { std::move(claim) }, _input { &input }
 {
-}
-
-StandardInputSource::~StandardInputSource()
-{
-    _state->release();
 }
 
 core::async::Task<std::expected<ByteChunk, ErrorCode>> StandardInputSource::read(std::size_t maxBytes)
 {
     // The pump reads no further ahead than the remainder kept for the next stream may hold.
-    auto const limit = std::max<std::size_t>(std::min(maxBytes, _state->maxRemainder()), 1);
-    if (auto kept = _state->takeRemainder(limit); !kept.empty())
+    auto& state = _claim.state();
+    auto const limit = std::max<std::size_t>(std::min(maxBytes, state.maxRemainder()), 1);
+    if (auto kept = state.takeRemainder(limit); !kept.empty())
         co_return ByteChunk { .bytes = std::move(kept), .end = ChunkEnd::More };
     auto read = co_await _input->read(limit);
     if (!read)
@@ -72,7 +67,7 @@ void StandardInputSource::unread(std::vector<std::byte> bytes) noexcept
 {
     try
     {
-        _state->giveBack(std::move(bytes));
+        _claim.state().giveBack(std::move(bytes));
     }
     catch (std::bad_alloc const&)
     {
@@ -159,12 +154,14 @@ typed::HostResult<std::tuple<component::api::HostStream<uint8_t>, CliFuture>> Ho
     try
     {
         auto& store = call.context().store();
-        auto const& state = call.state<WasiContext>().standardInput();
+        // The claim is released here should making the source fail; the source holds it once made.
+        auto claim = StandardInputClaim::take(call.state<WasiContext>().standardInput());
         auto streams =
-            state->claim() == StdinClaim::Claimed
-                ? pumpToGuest<ErrorCode>(
-                      store, *_loop, std::make_shared<StandardInputSource>(state, *_input), _maxChunk)
-                : failedToGuest<ErrorCode>(store, *_loop, ErrorCode::Io);
+            claim ? pumpToGuest<ErrorCode>(store,
+                                           *_loop,
+                                           std::make_shared<StandardInputSource>(std::move(*claim), *_input),
+                                           _maxChunk)
+                  : failedToGuest<ErrorCode>(store, *_loop, ErrorCode::Io);
         if (!streams)
             return std::unexpected { endRefused() };
         return std::move(*streams);

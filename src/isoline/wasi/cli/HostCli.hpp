@@ -41,26 +41,23 @@ namespace isoline::wasi::cli
 using CliFuture = PumpFuture<ErrorCode>;
 
 /// Standard input as a pump's source: the bytes an earlier stream left first, then the input stream. It holds
-/// the input while it lives (StandardInputState::claim()), and gives back what the guest never took.
+/// the input's claim while it lives, and gives back what the guest never took.
 class StandardInputSource final: public IByteSource<ErrorCode>
 {
   public:
-    /// @param state Standard input's state, claimed for this source.
+    /// @param claim Standard input's claim, which the source holds and releases.
     /// @param input The input stream; outlives the source.
-    StandardInputSource(std::shared_ptr<StandardInputState> state, core::net::IInputStream& input) noexcept;
+    StandardInputSource(StandardInputClaim claim, core::net::IInputStream& input) noexcept;
     StandardInputSource(StandardInputSource const&) = delete;
     StandardInputSource& operator=(StandardInputSource const&) = delete;
     StandardInputSource(StandardInputSource&&) = delete;
     StandardInputSource& operator=(StandardInputSource&&) = delete;
 
-    /// Releases the input.
-    ~StandardInputSource() override;
-
     [[nodiscard]] core::async::Task<std::expected<ByteChunk, ErrorCode>> read(std::size_t maxBytes) override;
     void unread(std::vector<std::byte> bytes) noexcept override;
 
   private:
-    std::shared_ptr<StandardInputState> _state;
+    StandardInputClaim _claim;
     core::net::IInputStream* _input;
 };
 
