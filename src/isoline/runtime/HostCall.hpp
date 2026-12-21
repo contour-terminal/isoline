@@ -58,8 +58,9 @@ namespace isoline::runtime
 /// Runs one typed host function's frame, after the FunctionEntry poll its caller took: callHostFunction()'s
 /// order without the values, which the typed callable takes and returns itself (no escape, as it takes no
 /// reference; no check of its numbers, as their types are static, but an exception it throws is checked as a
-/// generic one's is: checkHostAbrupt()). In a store with object types, as callHostFunction(), in a root scope of
-/// its own, which releases what the host took during the call (P20 D9), and with a safepoint at its return (D5).
+/// generic one's is: checkHostAbrupt()). In a store with object types, as callHostFunction(), in a root scope
+/// of its own, which releases what the host took during the call (P20 D9), and with a safepoint at its return
+/// (D5).
 /// @param store The store it runs in.
 /// @param executor What executes the guest code the host may invoke through its HostContext.
 /// @param caller The instance whose code called it.
