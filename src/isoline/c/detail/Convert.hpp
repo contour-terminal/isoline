@@ -11,6 +11,7 @@
 #include <optional>
 #include <string_view>
 
+#include <isoline/api/Module.hpp>
 #include <isoline/api/Store.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/c/detail/Handles.hpp>
@@ -72,6 +73,12 @@ namespace isoline::c::detail
 
 /// The value type @p type is.
 [[nodiscard]] auto fromCType(wasm_valtype_t const& type) noexcept -> binary::ValueType;
+
+/// The C API's object of the extern type @p type: what a module's import or export requires or provides.
+/// @param type The type, pointing into its module.
+/// @return The object, owned by the caller; null when one of its value types has no C form. Throws
+///         std::bad_alloc when the host has no memory for it.
+[[nodiscard]] auto toCExternType(api::ExternType const& type) -> std::unique_ptr<wasm_externtype_t>;
 
 /// The C API's object of @p type.
 /// @param type Any function type.

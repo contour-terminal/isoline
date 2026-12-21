@@ -40,9 +40,11 @@ set(isolineCSources
     Engine.cpp
     Error.cpp
     Extern.cpp
+    Module.cpp
     Store.cpp
     WasmEngine.cpp
     WasmMemory.cpp
+    WasmModule.cpp
     WasmStore.cpp
     WasmTypes.cpp
     WasmVectors.cpp
@@ -55,6 +57,7 @@ set(isolineCHeaders
     export.h
     extern.h
     isoline.h
+    module.h
     store.h
     val.h)
 set(isolineWasmHeader "${PROJECT_SOURCE_DIR}/vendor/wasm-c-api/include/wasm.h")
@@ -281,6 +284,7 @@ if(ISOLINE_TESTING)
     # The cases out of host memory replace the global operator new, which is the whole program's: their
     # binary is isoline_c_memory_test, below.
     set(isolineCHostMemoryTestSources "${CMAKE_CURRENT_SOURCE_DIR}/ErrorHostMemory_test.cpp"
+                                       "${CMAKE_CURRENT_SOURCE_DIR}/ModuleHostMemory_test.cpp"
                                        "${CMAKE_CURRENT_SOURCE_DIR}/StoreHostMemory_test.cpp"
                                        "${CMAKE_CURRENT_SOURCE_DIR}/TypesHostMemory_test.cpp"
                                        "${CMAKE_CURRENT_SOURCE_DIR}/VectorHostMemory_test.cpp")

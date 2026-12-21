@@ -27,5 +27,6 @@
 
 #include <isoline/c/engine.h>
 #include <isoline/c/extern.h>
+#include <isoline/c/module.h>
 #include <isoline/c/store.h>
 #include <isoline/c/val.h>
