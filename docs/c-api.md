@@ -148,6 +148,26 @@ did not seal itself, under a key it holds, and verify again before any of it is 
   a module run, a trap, an error, keyed options, an interrupt from a Python thread, a finalizer, and a Python
   exception in a callback turned into a trap. It runs on every uninstrumented Linux and macOS build.
 
+## ABI stability
+
+- `ISOLINE_ABI_VERSION` (`abi.h`) is `(major << 16) | minor`; `isoline_abi_compatible(headerVersion)` holds a
+  library to a header: the same major, and before 1.0 the same minor. A release tag freezes the minor; the first
+  change after it that adds or changes a symbol or a layout bumps it.
+- **Library names** carry the ABI: `libisoline_c.so.0.<minor>`, `libisoline_c.0.<minor>.dylib`,
+  `isoline_c-0.<minor>.dll`; from 1.0 the major alone.
+- **Symbols.** `src/isoline/c/exported-symbols.txt` lists every function the headers declare (all 293 of
+  `wasm.h`'s and every `isoline_` one) and the shared library exports exactly those (`c-exported-symbols`, on ELF,
+  Mach-O and PE). On ELF each is versioned: the version script, generated from the list, names every symbol under
+  `ISOLINE_C_0.<minor>` (`c-api-version-script`, `abi.symbolVersionsPresent`). Mach-O and PE have no symbol
+  versions; there, and for a `dlopen()` or ctypes user everywhere, `isoline_abi_compatible()` is the defence.
+- **Layouts.** Every struct a caller allocates or reads has its rows in `src/isoline/c/abi/layout.def`, held to the
+  C and the C++ compiler (`layout.rowsMatch`); output structs are size first and only grow; an unknown option key
+  or a nonzero reserved byte is refused.
+- **The ABI diff** (`scripts/c-abi-diff.sh`, libabigail's `abidw` and `abidiff`) compares the library with a
+  baseline. Before 1.0 the layout rows and the export check are the gates and no baseline is checked in; from the
+  first 1.0 release candidate (`ISOLINE_C_ABI_GATE=ON`, and always from major 1) `c-abi-diff` holds the library to
+  `src/isoline/c/abi/isoline_c.abi`. Its selftest (`c-abi-diff_test.*`) runs wherever libabigail and ELF are.
+
 ## Where Isoline departs from wasm.h
 
 - **A wasm_ function takes its `own` arguments, also when it refuses.** `wasm.h` marks an argument the

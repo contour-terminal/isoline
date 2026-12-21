@@ -162,8 +162,9 @@ set_tests_properties(vendor-wasm-c-api-manifest vendor-wasm-c-api-manifest-selft
 
 # --- the symbols ---------------------------------------------------------------
 #
-# exported-symbols.txt lists, from what the headers declare, the functions implemented so far
-# (--implemented, until the list is total), and the shared library exports exactly those. The header
+# exported-symbols.txt lists every function the headers declare, all 293 of wasm.h and every isoline_ one, and
+# the shared library exports exactly those; the ELF version script (isoline_c.map) is generated from it, each
+# symbol by name under the ABI's version node (c-api-version-script holds it to the list). The header
 # scan needs a GCC-style preprocessor, which a clang-cl tree has not; the export check runs everywhere.
 # Python and the object tools are required: a lint that quietly goes unregistered checks nothing.
 set(isolineSymbolsScript "${PROJECT_SOURCE_DIR}/scripts/c-api-symbols.py")
@@ -175,7 +176,7 @@ if(CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "GNU")
     add_test(NAME c-api-symbols-list
              COMMAND "${Python3_EXECUTABLE}" -I "${isolineSymbolsScript}" check-list --compiler "${CMAKE_C_COMPILER}"
                      -I "${PROJECT_SOURCE_DIR}/src" -I "${PROJECT_SOURCE_DIR}/vendor/wasm-c-api/include"
-                     --list "${isolineSymbolList}" --implemented "${PROJECT_SOURCE_DIR}/src/isoline/c/isoline.h")
+                     --list "${isolineSymbolList}" "${PROJECT_SOURCE_DIR}/src/isoline/c/isoline.h")
     # Every struct the headers define, wasm.h's vectors included, has its layout rows (src/isoline/c/abi/layout.def),
     # which the layout tests hold to the compiler. Every C header is scanned, not only the umbrella, so a header
     # the umbrella does not include owes its rows all the same.
@@ -186,6 +187,14 @@ if(CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "GNU")
                      --layout "${PROJECT_SOURCE_DIR}/src/isoline/c/abi/layout.def" ${isolineLayoutHeaders})
     set_tests_properties(c-api-symbols-selftest c-api-symbols-list c-api-layout-rows PROPERTIES LABELS lint)
 endif()
+
+# The version script, generated from the symbol list (c-api-symbols.py map --write): the list's symbols by name
+# under the ABI's node, ISOLINE_C_0.<minor>, which the library's names carry too (src/isoline/c/CMakeLists.txt).
+get_target_property(isolineAbiName isoline_c_shared ISOLINE_C_ABI_NAME)
+add_test(NAME c-api-version-script
+         COMMAND "${Python3_EXECUTABLE}" -I "${isolineSymbolsScript}" map --list "${isolineSymbolList}"
+                 --node "ISOLINE_C_${isolineAbiName}" "${PROJECT_SOURCE_DIR}/src/isoline/c/isoline_c.map")
+set_tests_properties(c-api-version-script PROPERTIES LABELS lint)
 
 # --- the boundary --------------------------------------------------------------
 #
@@ -315,10 +324,22 @@ if(isolineFormatHasRules)
     target_include_directories(isoline_c_export_fixture PRIVATE "${PROJECT_SOURCE_DIR}/src")
     target_compile_definitions(isoline_c_export_fixture PRIVATE ISOLINE_C_BUILDING)
     isoline_apply_target_policy(isoline_c_export_fixture)
-    isoline_c_export_rules(isoline_c_export_fixture MAP "${PROJECT_SOURCE_DIR}/src/isoline/c/isoline_c.map"
+    isoline_c_export_rules(isoline_c_export_fixture MAP "${CMAKE_CURRENT_SOURCE_DIR}/fixture/isoline_c_fixture.map"
                            SYMBOLS "${CMAKE_CURRENT_SOURCE_DIR}/fixture/exported-symbols.txt")
     _isoline_c_exports_test(c-export-rules isoline_c_export_fixture "${CMAKE_CURRENT_SOURCE_DIR}/fixture/exported-symbols.txt")
 endif()
+
+# Every exported symbol of an ELF library carries the ABI's version node (abi.symbolVersionsPresent): the version
+# script names each, so none is left unversioned. Mach-O and PE have no symbol versions; isoline_abi_compatible()
+# is their defence, and a dlopen()/ctypes user's everywhere (D8).
+if(ISOLINE_C_OBJECT_FORMAT STREQUAL "elf")
+    add_test(NAME abi.symbolVersionsPresent
+             COMMAND "${CMAKE_COMMAND}" "-DTOOL=${ISOLINE_C_NAME_TOOL}" "-DLIBRARY=$<TARGET_FILE:isoline_c_shared>"
+                     "-DLIST=${isolineSymbolList}" "-DNODE=ISOLINE_C_${isolineAbiName}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckSymbolVersions.cmake")
+    set_tests_properties(abi.symbolVersionsPresent PROPERTIES LABELS "lint;c-api")
+endif()
+include("${CMAKE_CURRENT_SOURCE_DIR}/AbiCheck.cmake")
 
 # The name a loader resolves: the shared library's SONAME or install name, or, on Windows, the DLL a
 # program's import table names.

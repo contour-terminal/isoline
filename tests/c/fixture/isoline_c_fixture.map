@@ -1,0 +1,6 @@
+ISOLINE_C_0.1 {
+  global:
+    isoline_fixture;
+  local:
+    *;
+};

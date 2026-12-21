@@ -1688,12 +1688,13 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install LLVM ${{ env.LLVM_VERSION }}, Ninja and Valgrind
+      # libabigail's abidw and abidiff: the C API's ABI diff selftest (c-abi-diff_test.*, tests/c/AbiCheck.cmake).
+      - name: Install LLVM ${{ env.LLVM_VERSION }}, Ninja, Valgrind and libabigail
         uses: ./.github/actions/install-llvm
         timeout-minutes: 8
         with:
           version: ${{ env.LLVM_VERSION }}
-          packages: ninja-build valgrind
+          packages: ninja-build valgrind abigail-tools
       - name: Configure
         # clang-tidy runs in the ASan job already.
         run: >

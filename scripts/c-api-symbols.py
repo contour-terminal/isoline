@@ -9,8 +9,11 @@ declared     prints, sorted, every function the given header declares for export
              its siblings) are found as the compiler sees them, and a declaration is the marker's
              identifier before its `(`.
 check-list   checks the list file against the header: sorted, one name per line, no repeats, and equal
-             to what the header declares. With --implemented the list may be a subset, the functions
-             implemented so far; the C API's last task drops the flag and the list is total.
+             to what the header declares: the list is total.
+map          writes (--write) or checks the ELF version script (src/isoline/c/isoline_c.map) from the list
+             file: every listed function by name under the ABI's version node (--node ISOLINE_C_0.<minor>),
+             and nothing else exported. The script is generated; the check fails while it is not what the
+             list gives.
 exports      checks what a shared library exports against the list file, exactly: a symbol the list
              lacks is a leak through the export rules (version script, exported-symbols list,
              dllexport), and a listed symbol that is missing is an implementation lost.
@@ -28,7 +31,8 @@ layout       checks that every struct and union the header defines (a complete t
 
 Usage:
   c-api-symbols.py declared --compiler <cc> [-I <dir>]... <header>
-  c-api-symbols.py check-list --compiler <cc> [-I <dir>]... --list <file> [--implemented] <header>
+  c-api-symbols.py check-list --compiler <cc> [-I <dir>]... --list <file> <header>
+  c-api-symbols.py map --list <file> --node <ISOLINE_C_0.minor> [--write] <version script>
   c-api-symbols.py exports --format elf|pe|macho --tool <nm or llvm-readobj> --list <file> <library>
   c-api-symbols.py null-calls --compiler <cc> [-I <dir>]... --list <file> --output <file.inc> <header>
   c-api-symbols.py layout --compiler <cc> [-I <dir>]... --layout <layout.def> <header>
@@ -218,15 +222,21 @@ def readList(path):
     return names, problems
 
 
-def listProblems(listed, declared, implemented):
-    """What is wrong with a list of names, given what the header declares."""
+def listProblems(listed, declared):
+    """What is wrong with a list of names, given what the header declares: the list is total."""
     declaredSet = set(declared)
-    problems = [f"{name}: listed, but the header declares no such function" for name in listed
-                if name not in declaredSet]
-    if not implemented:
-        listedSet = set(listed)
-        problems += [f"{name}: declared, but not listed" for name in declared if name not in listedSet]
-    return problems
+    listedSet = set(listed)
+    return ([f"{name}: listed, but the header declares no such function" for name in listed
+             if name not in declaredSet]
+            + [f"{name}: declared, but not listed" for name in declared if name not in listedSet])
+
+
+def versionScript(listed, node):
+    """The ELF version script of the listed functions: each by name under @p node, every other symbol local."""
+    lines = [f"{node} {{", "  global:"]
+    lines += [f"    {name};" for name in listed]
+    lines += ["  local:", "    *;", "};"]
+    return "\n".join(lines) + "\n"
 
 
 def exportedNames(output, exportFormat):
@@ -274,7 +284,11 @@ def main(arguments):
         command.add_argument("header")
         if name == "check-list":
             command.add_argument("--list", required=True)
-            command.add_argument("--implemented", action="store_true")
+    versions = commands.add_parser("map")
+    versions.add_argument("--list", required=True)
+    versions.add_argument("--node", required=True)
+    versions.add_argument("--write", action="store_true")
+    versions.add_argument("script")
     layout = commands.add_parser("layout")
     layout.add_argument("--compiler", required=True)
     layout.add_argument("-I", dest="includes", action="append", default=[])
@@ -293,6 +307,20 @@ def main(arguments):
     exports.add_argument("--list", required=True)
     exports.add_argument("library")
     options = parser.parse_args(arguments)
+
+    if options.command == "map":
+        listed, problems = readList(options.list)
+        if problems:
+            return report(problems, "")
+        wanted = versionScript(listed, options.node)
+        path = pathlib.Path(options.script)
+        if options.write:
+            path.write_text(wanted, encoding="utf-8")
+            print(f"{path}: {len(listed)} symbol(s) under {options.node}")
+            return 0
+        current = path.read_text(encoding="utf-8") if path.exists() else ""
+        return report([] if current == wanted else [f"{path}: not what {options.list} gives (run `map --write`)"],
+                      f"{path}: {len(listed)} symbol(s) under {options.node}, as the list gives")
 
     if options.command == "exports":
         command = [options.tool, *EXPORT_FORMATS[options.format]["arguments"], options.library]
@@ -330,8 +358,8 @@ def main(arguments):
         print("\n".join(declared))
         return 0
     listed, problems = readList(options.list)
-    return report(problems + listProblems(listed, declared, options.implemented),
-                  f"{options.list}: {len(listed)} of {len(declared)} declared function(s) listed")
+    return report(problems + listProblems(listed, declared),
+                  f"{options.list}: every one of the {len(declared)} declared function(s) listed")
 
 
 if __name__ == "__main__":
