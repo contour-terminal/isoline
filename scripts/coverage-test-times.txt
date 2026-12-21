@@ -256,3 +256,9 @@
 # and is left out below a second.
 2.67 isoline_test.InterpreterThreads.everyRowMatchesReference
 4.35 isoline_test.threading
+# Estimated, not measured: the wasi-suite entries (2026-12-21), Linux clang-release's times on CI times five.
+34.00 wasi-suite-filesystem
+26.00 wasi-coverage-junit
+11.50 wasi-suite-cli
+5.00 wasi-suite-clocks
+1.90 wasi-suite-random
