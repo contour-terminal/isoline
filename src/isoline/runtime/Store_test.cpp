@@ -66,8 +66,8 @@ using isoline::binary::testing::ModuleBuilder;
 using isoline::runtime::AllocationError;
 using isoline::runtime::AllocationFailure;
 using isoline::runtime::BudgetState;
+using isoline::runtime::DispatchEntry;
 using isoline::runtime::DispatchRows;
-using isoline::runtime::DispatchTargets;
 using isoline::runtime::FuncAddr;
 using isoline::runtime::FunctionDispatch;
 using isoline::runtime::GrowthRecord;
@@ -1925,25 +1925,36 @@ TEST_CASE("Store.dispatchRowsAreStable")
 
 TEST_CASE("Store.bindDispatchWritesTheModuleFunctionsRow")
 {
-    // An executor binds a module function's code and context; no other row changes.
+    // An executor binds its instance's functions' code and context, in one run; no other row changes.
     auto allocator = HeapMemoryAllocator {};
     auto store = Store { StoreLimits {},
                          StoreServices { .allocator = allocator, .dispatchRows = keptDispatchRows() } };
     auto const typeId = store.internType(FuncType {});
-    REQUIRE(store.reserveFunctions(2).has_value());
-    auto const first = store.addModuleFunction(typeId, 0, 0);
-    auto const second = store.addModuleFunction(typeId, 0, 1);
-    auto const code = std::array<std::byte, 2> {};
+    REQUIRE(store.reserveFunctions(4).has_value());
+    auto const other = store.addModuleFunction(typeId, 0, 0);
+    auto const first = store.addModuleFunction(typeId, 1, 0);
+    auto const second = store.addModuleFunction(typeId, 1, 1);
+    auto const after = store.addModuleFunction(typeId, 2, 0);
+    auto const code = std::array<std::byte, 4> {};
     auto const context = 7;
-    store.bindDispatch(
-        second, 0, DispatchTargets { .code = &code, .tailCode = &code[1], .context = &context });
-    CHECK(dispatchRowOf(store, second).code == &code);
-    CHECK(dispatchRowOf(store, second).tailCode == &code[1]);
-    CHECK(dispatchRowOf(store, second).context == &context);
-    CHECK(dispatchRowOf(store, second).typeId == typeId);
-    CHECK(dispatchRowOf(store, second).address == second);
-    CHECK(dispatchRowOf(store, first).code == nullptr);
-    CHECK(dispatchRowOf(store, first).context == nullptr);
+    auto const entries = std::array { DispatchEntry { .code = code.data(), .tailCode = &code[1] },
+                                      DispatchEntry { .code = &code[2], .tailCode = nullptr } };
+    store.bindDispatch(first, 1, entries, &context);
+    CHECK(dispatchRowOf(store, first).code == code.data());
+    CHECK(dispatchRowOf(store, first).tailCode == &code[1]);
+    CHECK(dispatchRowOf(store, second).code == &code[2]);
+    CHECK(dispatchRowOf(store, second).tailCode == nullptr);
+    for (auto const address: { first, second })
+    {
+        CHECK(dispatchRowOf(store, address).context == &context);
+        CHECK(dispatchRowOf(store, address).typeId == typeId);
+        CHECK(dispatchRowOf(store, address).address == address);
+    }
+    for (auto const address: { other, after })
+    {
+        CHECK(dispatchRowOf(store, address).code == nullptr);
+        CHECK(dispatchRowOf(store, address).context == nullptr);
+    }
 }
 
 TEST_CASE("Store.dispatchRowsOnlyWhenKept")
@@ -2232,7 +2243,8 @@ TEST_CASE("Contract.Store.bindOnlyModuleFunctions", "[.contract]")
     auto const host = store.addHostFunction(FuncType {}, isoline::runtime::makeHostFunction(NoHost));
     REQUIRE(host.has_value());
     auto const code = 1;
-    store.bindDispatch(*host, 0, DispatchTargets { .code = &code, .context = nullptr });
+    auto const entries = std::array { DispatchEntry { .code = &code } };
+    store.bindDispatch(*host, 0, entries, nullptr);
     FAIL("SURVIVED: a host function's dispatch row bound to code");
 }
 
@@ -2243,7 +2255,8 @@ TEST_CASE("Contract.Store.bindOnlyExistingFunctions", "[.contract]")
     auto store = Store { StoreLimits {},
                          StoreServices { .allocator = allocator, .dispatchRows = keptDispatchRows() } };
     auto const code = 1;
-    store.bindDispatch(0, 0, DispatchTargets { .code = &code, .context = nullptr });
+    auto const entries = std::array { DispatchEntry { .code = &code } };
+    store.bindDispatch(0, 0, entries, nullptr);
     FAIL("SURVIVED: a dispatch row bound past the last function");
 }
 
@@ -2258,8 +2271,53 @@ TEST_CASE("Contract.Store.bindOnlyTheInstancesOwnFunctions", "[.contract]")
     REQUIRE(store.reserveFunctions(1).has_value());
     auto const imported = store.addModuleFunction(store.internType(FuncType {}), 0, 0);
     auto const code = 1;
-    store.bindDispatch(imported, 1, DispatchTargets { .code = &code, .context = nullptr });
+    auto const entries = std::array { DispatchEntry { .code = &code } };
+    store.bindDispatch(imported, 1, entries, nullptr);
     FAIL("SURVIVED: an instance bound a function another instance defines");
+}
+
+TEST_CASE("Contract.Store.bindOnlyTheInstancesRun", "[.contract]")
+{
+    // An executor binds the whole run of its instance's own functions, from code index 0: a run that starts
+    // elsewhere is not the one the entries are indexed for.
+    isoline::runtime::testing::endAtContractViolation();
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {},
+                         StoreServices { .allocator = allocator, .dispatchRows = keptDispatchRows() } };
+    auto const typeId = store.internType(FuncType {});
+    REQUIRE(store.reserveFunctions(3).has_value());
+    std::ignore = store.addModuleFunction(typeId, 0, 0);
+    auto const second = store.addModuleFunction(typeId, 0, 1);
+    std::ignore = store.addModuleFunction(typeId, 0, 2);
+    auto const code = 1;
+    auto const entries = std::array { DispatchEntry { .code = &code }, DispatchEntry { .code = &code } };
+    store.bindDispatch(second, 0, entries, nullptr);
+    FAIL("SURVIVED: an instance's functions bound from past their first");
+}
+
+TEST_CASE("Contract.Store.bindOnlyAnUnbrokenRun", "[.contract]")
+{
+    // An instance's own functions are one run of addresses by code index (allocateFunctions()): a run whose
+    // ends are the instance's but whose interior is another's is no such run. Checked in debug builds only
+    // (DispatchRunCheck), which bind every row without it.
+    if constexpr (isoline::runtime::ThisBuildChecksDispatchRuns
+                  == isoline::runtime::DispatchRunCheck::Skipped)
+        SKIP("a release build checks only the run's ends");
+    isoline::runtime::testing::endAtContractViolation();
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {},
+                         StoreServices { .allocator = allocator, .dispatchRows = keptDispatchRows() } };
+    auto const typeId = store.internType(FuncType {});
+    REQUIRE(store.reserveFunctions(3).has_value());
+    auto const first = store.addModuleFunction(typeId, 0, 0);
+    std::ignore = store.addModuleFunction(typeId, 1, 0);
+    std::ignore = store.addModuleFunction(typeId, 0, 2);
+    auto const code = 1;
+    auto const entries = std::array { DispatchEntry { .code = &code },
+                                      DispatchEntry { .code = &code },
+                                      DispatchEntry { .code = &code } };
+    store.bindDispatch(first, 0, entries, nullptr);
+    FAIL("SURVIVED: a run bound across another instance's function");
 }
 
 TEST_CASE("Contract.Store.bindOnlyWhereRowsAreKept", "[.contract]")
@@ -2270,7 +2328,8 @@ TEST_CASE("Contract.Store.bindOnlyWhereRowsAreKept", "[.contract]")
     auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
     auto const function = store.addModuleFunction(store.internType(FuncType {}), 0, 0);
     auto const code = 1;
-    store.bindDispatch(function, 0, DispatchTargets { .code = &code, .context = nullptr });
+    auto const entries = std::array { DispatchEntry { .code = &code } };
+    store.bindDispatch(function, 0, entries, nullptr);
     FAIL("SURVIVED: a dispatch row bound on a store that omits them");
 }
 

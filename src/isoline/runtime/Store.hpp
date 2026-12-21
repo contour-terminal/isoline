@@ -1121,18 +1121,25 @@ class Store
     ///         AllocationFailure of kind Func, HostMemory, when their rows could not be committed.
     [[nodiscard]] std::expected<void, AllocationError> reserveFunctions(uint64_t count) noexcept;
 
-    /// Binds a module function's dispatch row to its executor's code and context: what an executor
-    /// does for its instance's functions when it prepares the instance
-    /// (ICodeExecutor::prepareInstance()). The row's typeId stays as the store wrote it.
+    /// Binds the dispatch rows of a module instance's own functions to its executor's code and context, in
+    /// one pass: what an executor does when it prepares the instance (ICodeExecutor::prepareInstance()). The
+    /// rows' typeIds stay as the store wrote them.
     ///
-    /// Precondition (checked): the store keeps dispatch rows (StoreServices::dispatchRows); @p address
-    /// is a function of the store, and a module function: a host function's row keeps null code, which
-    /// generated code takes for the host-call path; and @p moduleInstance defines it, so that an
-    /// instance's executor binds its own functions only, never those it imports with its own context.
-    /// @param address The function's address.
-    /// @param moduleInstance The instance being prepared, which must define the function.
-    /// @param targets Its entry, its tail entry and its context, as its executor defines them.
-    void bindDispatch(FuncAddr address, uint32_t moduleInstance, DispatchTargets const& targets) noexcept;
+    /// Precondition (checked, once for the run): the store keeps dispatch rows (StoreServices::dispatchRows);
+    /// the run's functions are the store's, and module functions: a host function's row keeps null code,
+    /// which generated code takes for the host-call path; and @p moduleInstance defines them, the first its
+    /// code index 0 and the last its code index @p entries.size() - 1, so that an instance's executor binds
+    /// its own functions only, never those it imports with its own context. An instance's own functions are
+    /// added in one run of addresses, by code index (instantiation's allocateFunctions()), so its first and
+    /// its last bound it; a debug build checks every function between them too (ThisBuildChecksDispatchRuns).
+    /// @param first The address of the instance's function of code index 0.
+    /// @param moduleInstance The instance being prepared, which must define the functions.
+    /// @param entries Each function's entries, by code index, as its executor defines them.
+    /// @param context What all of their code runs against, as their executor defines it.
+    void bindDispatch(FuncAddr first,
+                      uint32_t moduleInstance,
+                      std::span<DispatchEntry const> entries,
+                      void const* context) noexcept;
 
     /// How many invocations are in progress on the current stack (InvocationScope, executionContext()): the
     /// outermost and those nested in it. Those of a suspended fiber are its own context's.

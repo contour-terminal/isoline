@@ -44,9 +44,13 @@ using isoline::api::testing::engineRowsWithGuardPages;
 using isoline::api::testing::contract::addModule;
 using isoline::api::testing::contract::configOf;
 using isoline::api::testing::contract::ContractLimits;
+using isoline::api::testing::contract::i32Add;
 using isoline::api::testing::contract::JoiningThread;
 using isoline::api::testing::contract::ThreadDeadline;
+using isoline::api::testing::contract::TypeI32;
 using isoline::binary::testing::br;
+using isoline::binary::testing::code;
+using isoline::binary::testing::localGet;
 using isoline::binary::testing::loop;
 using isoline::binary::testing::ModuleBuilder;
 
@@ -294,4 +298,67 @@ TEST_CASE("Latency.callRoundTrip", "[.perf]")
     report("Store::call", viaStore);
     CHECK(viaInstance.failures == 0);
     CHECK(viaStore.failures == 0);
+}
+
+namespace
+{
+
+/// The functions of the store-setup benchmark's module: a few dozen, as a request handler's module has.
+constexpr auto SetupFunctions = uint32_t { 48 };
+
+/// The stores one batch of the store-setup benchmark makes, instantiates into and ends.
+constexpr auto StoresPerBatch = std::size_t { 200 };
+
+/// The batches the store-setup benchmark times, of which it reports the median and the fastest.
+constexpr auto SetupBatches = std::size_t { 31 };
+
+/// A module of SetupFunctions functions, each adding its two i32 parameters, every one exported.
+[[nodiscard]] ModuleBuilder setupModule()
+{
+    auto builder = ModuleBuilder {};
+    builder.type(isoline::binary::FuncType { .params = { TypeI32, TypeI32 }, .results = { TypeI32 } });
+    for (auto const index: std::views::iota(uint32_t { 0 }, SetupFunctions))
+        builder.function(0, {}, code({ localGet(0), localGet(1), i32Add() }))
+            .exportFunction(std::format("f{}", index), index);
+    return builder;
+}
+
+} // namespace
+
+TEST_CASE("Latency.storeSetup", "[.perf]")
+{
+    // What a per-request store costs: a store made, one instance of a module of a few dozen functions
+    // instantiated into it, and the store ended (#450). The batches' median and fastest, per store.
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
+    CAPTURE(row);
+    auto const engine = Engine { configOf(ContractLimits {}, row) };
+    auto const module = engine.load(setupModule().build());
+    REQUIRE(module.has_value());
+    auto const allocator = engine.defaultMemoryAllocator();
+    auto failures = std::size_t { 0 };
+    auto batches = std::vector<Clock::duration> {};
+    batches.reserve(SetupBatches);
+    for ([[maybe_unused]] auto const batch: std::views::iota(std::size_t { 0 }, SetupBatches))
+    {
+        auto const startedAt = Clock::now();
+        for ([[maybe_unused]] auto const store: std::views::iota(std::size_t { 0 }, StoresPerBatch))
+        {
+            auto perRequest = Store { engine, *allocator };
+            if (!perRequest.instantiate(*module, Imports {}).has_value())
+                ++failures;
+        }
+        batches.push_back(Clock::now() - startedAt);
+    }
+    auto const perStore = [](Clock::duration batch) {
+        return std::chrono::duration<double, std::micro> { batch }.count() / double { StoresPerBatch };
+    };
+    std::cout << std::format("engine {}: store setup of {} functions over {} batches of {} stores: median "
+                             "{:.2f} us, fastest {:.2f} us\n",
+                             row.name,
+                             SetupFunctions,
+                             SetupBatches,
+                             StoresPerBatch,
+                             perStore(percentile(batches, 50)),
+                             perStore(percentile(batches, 1)));
+    CHECK(failures == 0);
 }

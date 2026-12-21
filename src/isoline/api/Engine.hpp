@@ -32,6 +32,7 @@
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/platform/AlternateStack.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
+#include <isoline/runtime/DispatchRows.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
@@ -203,6 +204,17 @@ struct EngineConfig
     /// The threads' alternate signal stacks prepareThread() reads and installs; when null, the system's
     /// (platform::makeSystemAlternateStack()).
     std::shared_ptr<platform::IAlternateStack> alternateStack = nullptr;
+
+    /// How many of its stores' dispatch-row reservations the engine keeps for its next stores, and how they
+    /// are scrubbed for them (runtime::DispatchRowPool): what spares a per-request store the reservation and
+    /// its release. Only an engine whose stores keep the rows (the compiled engine) uses it. No part of the
+    /// identity: it decides where a store's rows come from, not what code runs.
+    ///
+    /// The cost: the reservations it keeps count against the process's address-space limit (RLIMIT_AS)
+    /// until a store takes them or the engine ends, up to maxIdleBytes (512 MiB by default, four tables of
+    /// the default StoreLimits::maxFunctionInstances). A host under a tight RLIMIT_AS lowers it, or sets
+    /// maxIdleTables to 0 to keep none. maxIdleTables is at most runtime::MaxIdleDispatchRowTables (checked).
+    runtime::DispatchRowPoolLimits dispatchRowPool {};
 
     /// The longest a guest's memory.atomic.wait parks, in a store that parks in slices (its own
     /// SystemWaitEnvironment, StoreOptions::waitEnvironment null, on a host without the futex row, which a
@@ -608,6 +620,12 @@ class Engine
         return _virtualMemory;
     }
 
+    /// Where its stores take their dispatch rows from, and return them to as they end: in virtualMemory(),
+    /// bounded by EngineConfig::dispatchRowPool. Shared by every copy of the engine, and safe to use from
+    /// any thread.
+    /// @return It; never null.
+    [[nodiscard]] runtime::DispatchRowPool& dispatchRowPool() const noexcept { return *_dispatchRowPool; }
+
   private:
     /// The module of @p bytes: its size checked, then decoded and validated with the engine's features and
     /// decode limits. What load(), precompile() and loadPrecompiled() share.
@@ -640,6 +658,8 @@ class Engine
     std::shared_ptr<platform::IAlternateStack> _alternateStack; ///< The config's, or the system's.
     /// Reserves shared memories in _virtualMemory.
     std::shared_ptr<runtime::ISharedMemoryAllocator> _sharedMemoryAllocator;
+    /// Keeps its stores' dispatch rows in _virtualMemory between stores.
+    std::shared_ptr<runtime::DispatchRowPool> _dispatchRowPool;
 };
 
 } // namespace isoline::api

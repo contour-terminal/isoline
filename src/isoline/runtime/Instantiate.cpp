@@ -405,6 +405,9 @@ namespace
                 });
         }
 
+        /// Adds the module's own functions, by code index, as one run of consecutive addresses: nothing else
+        /// is added to the store between them. Store::bindDispatch() relies on it, checking only the run's
+        /// ends in a release build, so that an executor binds the whole run in one pass.
         void allocateFunctions()
         {
             for (auto const index:

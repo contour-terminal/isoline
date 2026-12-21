@@ -1866,8 +1866,9 @@ class ExhaustibleVirtualMemory final: public isoline::platform::IVirtualMemory
 
 TEST_CASE("Store.createRefusesDispatchRowsItCannotReserve", "[api]")
 {
-    // A compiled store reserves its dispatch rows in its engine's address space: where that refuses them, so
-    // does Store::create(), with HostMemory.
+    // A compiled store reserves its dispatch rows in its engine's address space unless its engine keeps an
+    // ended store's (Engine::dispatchRowPool()): where that refuses them, so does Store::create(), with
+    // HostMemory.
     if (!isoline::api::hostFrameRule())
         SKIP("no compiled backend on this host");
     auto memory = std::make_shared<ExhaustibleVirtualMemory>();
@@ -1875,9 +1876,13 @@ TEST_CASE("Store.createRefusesDispatchRowsItCannotReserve", "[api]")
     config.virtualMemory = memory;
     auto const engine = Engine { config };
     auto allocator = HeapMemoryAllocator {};
-    REQUIRE(Store::create(engine, allocator).has_value());
+    auto first = Store::create(engine, allocator);
+    REQUIRE(first.has_value());
     memory->exhaust();
     CHECK(refusalOf(Store::create(engine, allocator)) == StoreError::HostMemory);
+    // Ended, the first store's rows go back to the engine, and the next store takes them: no reservation.
+    first->reset();
+    CHECK(Store::create(engine, allocator).has_value());
 }
 
 TEST_CASE("Store.createChecksTheNativeStack", "[api]")
@@ -2368,6 +2373,38 @@ TEST_CASE("Store.compiledStoresKeepDispatchRows", "[api]")
     CHECK((runtime.dispatchRows() != nullptr) == (row.engine == ExecutionEngine::Compiled));
     CHECK(runtime.dispatchCapacity()
           == (row.engine == ExecutionEngine::Compiled ? StoreLimits {}.maxFunctionInstances : 0));
+}
+
+TEST_CASE("Store.nextStoreOfTheEngineReadsZeroDispatchRows", "[api]")
+{
+    // An ended compiled store's dispatch rows go to its engine's next store (Engine::dispatchRowPool()): that
+    // store, made after the first one ran code through them, reads every row its predecessor bound as zero.
+    if (!isoline::api::hostFrameRule())
+        SKIP("no compiled backend on this host");
+    auto const engine = Engine { compiledStoreConfig() };
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType {}).function(0, {}, {}).function(0, {}, {}).exportFunction("f", 0);
+    auto const module = engine.load(builder.build());
+    REQUIRE(module.has_value());
+    auto allocator = HeapMemoryAllocator {};
+    auto const* rows = static_cast<isoline::runtime::FunctionDispatch const*>(nullptr);
+    auto bound = std::size_t { 0 };
+    {
+        auto first = Store { engine, allocator };
+        auto const instance = first.instantiate(*module, Imports {});
+        REQUIRE(instance.has_value());
+        REQUIRE(instance->call(exportedFunction(*instance, "f"), {}, {}).has_value());
+        auto const& runtime = runtimeOf(first);
+        rows = runtime.dispatchRows();
+        bound = runtime.functionCount();
+        REQUIRE(bound == 2);
+        REQUIRE(rows[0].code != nullptr);
+    }
+    auto second = Store { engine, allocator };
+    REQUIRE(runtimeOf(second).dispatchRows() == rows);
+    for (auto const& row: std::span { rows, bound })
+        CHECK((row.code == nullptr && row.context == nullptr && row.typeId == 0 && row.address == 0
+               && row.tailCode == nullptr));
 }
 
 TEST_CASE("Store.rootChangesCompleteAPausedCollection", "[api]")

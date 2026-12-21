@@ -675,18 +675,40 @@ FuncAddr Store::addFunction(FunctionInstance function)
     return address;
 }
 
-void Store::bindDispatch(FuncAddr address, uint32_t moduleInstance, DispatchTargets const& targets) noexcept
+void Store::bindDispatch(FuncAddr first,
+                         uint32_t moduleInstance,
+                         std::span<DispatchEntry const> entries,
+                         void const* context) noexcept
 {
     requireUnobserved();
     ISOLINE_PRECONDITION(_dispatchRows.has_value());
-    ISOLINE_PRECONDITION(address < _functions.size());
+    if (entries.empty())
+        return;
+    ISOLINE_PRECONDITION(entries.size() <= _functions.size() && first <= _functions.size() - entries.size());
+    // The instance's own functions are one run of addresses by code index: its ends bound it.
     auto const& functions = _functions;
-    ISOLINE_PRECONDITION(!functions[address].isHost());
-    ISOLINE_PRECONDITION(functions[address].moduleInstance == moduleInstance);
-    auto& row = _dispatchRows->rows()[address];
-    row.code = targets.code;
-    row.tailCode = targets.tailCode;
-    row.context = targets.context;
+    auto const last = static_cast<FuncAddr>(first + entries.size() - 1);
+    ISOLINE_PRECONDITION(!functions[first].isHost() && !functions[last].isHost());
+    ISOLINE_PRECONDITION(functions[first].moduleInstance == moduleInstance
+                         && functions[last].moduleInstance == moduleInstance);
+    ISOLINE_PRECONDITION(functions[first].codeIndex == 0 && functions[last].codeIndex == entries.size() - 1);
+    // A debug build checks the run's interior too: a function between its ends that is not the instance's
+    // own, at its code index, would be bound to another function's code with this instance's context.
+    if constexpr (ThisBuildChecksDispatchRuns == DispatchRunCheck::Enforced)
+        for (auto const index: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(entries.size())))
+        {
+            auto const& function = functions[first + index];
+            auto const isModuleFunction = !function.isHost();
+            ISOLINE_INVARIANT(isModuleFunction && function.moduleInstance == moduleInstance
+                              && function.codeIndex == index);
+        }
+    auto const rows = std::span { _dispatchRows->rows() + first, entries.size() };
+    for (auto const& [row, entry]: std::views::zip(rows, entries))
+    {
+        row.code = entry.code;
+        row.tailCode = entry.tailCode;
+        row.context = context;
+    }
 }
 
 std::expected<TableAddr, AllocationError> Store::addTable(binary::TableType type, Ref init)

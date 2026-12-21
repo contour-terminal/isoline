@@ -9,8 +9,10 @@
 #include <expected>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <utility>
+#include <vector>
 
 #include <isoline/HostTarget.hpp>
 #include <isoline/compiler/BoundsMode.hpp>
@@ -61,6 +63,32 @@ SealRequest sealRequestOf(compiler::CompiledCode const& compiled, std::span<std:
                          .unwindTable = registeredUnwindTableOf(compiled, code, HostArchitecture),
                          .branchTargets = compiled.branchTargets };
 }
+
+namespace
+{
+    /// Each function's entries in @p sealed, the code of @p code, by code index (Require: neither null, and
+    /// every offset within the code): one bounds-checked lookup of the code's base for all of them.
+    [[nodiscard]] std::vector<runtime::DispatchEntry> dispatchEntriesOf(compiler::CompiledCode const* code,
+                                                                        ISealedCode const* sealed)
+    {
+        Require(code != nullptr && sealed != nullptr);
+        auto const bytes = sealed->code();
+        auto const& offsets = code->functionOffsets;
+        auto const& tailOffsets = code->tailCodeOffsets;
+        Require(tailOffsets.empty() || tailOffsets.size() == offsets.size());
+        auto const entryAt = [&](uint32_t offset) -> void const* {
+            Require(offset < bytes.size());
+            return bytes.subspan(offset).data();
+        };
+        auto entries = std::vector<runtime::DispatchEntry> {};
+        entries.reserve(offsets.size());
+        for (auto const codeIndex: std::views::iota(std::size_t { 0 }, offsets.size()))
+            entries.push_back(runtime::DispatchEntry {
+                .code = entryAt(offsets[codeIndex]),
+                .tailCode = tailOffsets.empty() ? nullptr : entryAt(tailOffsets[codeIndex]) });
+        return entries;
+    }
+} // namespace
 
 std::expected<std::shared_ptr<CompiledModuleCode const>, CodeMemoryError> CompiledModuleCode::create(
     std::shared_ptr<compiler::CompiledCode const> code,
@@ -121,7 +149,8 @@ CompiledModuleCode::CompiledModuleCode(std::shared_ptr<compiler::CompiledCode co
     _code { std::move(code) },
     _sealed { std::move(sealed) },
     _memorySharing { std::move(memorySharing) },
-    _registration { std::move(registration) }
+    _registration { std::move(registration) },
+    _entries { dispatchEntriesOf(_code.get(), _sealed.get()) }
 {
     Require(_code != nullptr && _sealed != nullptr);
     Require(_registration.has_value() == needsRegistration(*_code));

@@ -68,16 +68,17 @@ namespace
         return std::make_shared<execution::ThreadStackBounds const>();
     }
 
-    /// The dispatch rows of a store of @p engine under its effective @p limits: reserved in the engine's
-    /// virtual memory for maxFunctionInstances functions where its engine's code calls through them
-    /// (engines::EngineRow::dispatchRows), none otherwise.
+    /// The dispatch rows of a store of @p engine under its effective @p limits: taken from the engine's pool
+    /// (Engine::dispatchRowPool()), for maxFunctionInstances functions, where its engine's code calls through
+    /// them (engines::EngineRow::dispatchRows), none otherwise.
     /// @return Them, or none; HostMemory when the virtual memory refuses the reservation.
     [[nodiscard]] std::expected<std::optional<runtime::DispatchRowTable>, StoreError> dispatchRowsOf(
         Engine const& engine, StoreLimits const& limits) noexcept
     {
         if (engines::rowOf(engine.config().engine)->dispatchRows == runtime::DispatchRows::Omitted)
             return std::optional<runtime::DispatchRowTable> {};
-        return runtime::DispatchRowTable::reserve(engine.virtualMemory(), limits.maxFunctionInstances)
+        return engine.dispatchRowPool()
+            .take(limits.maxFunctionInstances)
             .transform([](runtime::DispatchRowTable table) { return std::optional { std::move(table) }; })
             .transform_error([](runtime::Refusal /*reason*/) { return StoreError::HostMemory; });
     }
