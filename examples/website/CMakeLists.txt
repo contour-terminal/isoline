@@ -43,6 +43,16 @@ if(TARGET isoline::cache AND TARGET core::net AND hostRunsCompiledCode)
     isoline_add_doc_example(NAME website-precompiled_cache SOURCES precompiled_cache.cpp
                             LIBRARIES isoline::cache isoline::text core::net EXPECTED precompiled_cache.expected.txt)
 endif()
+# The objects' examples (website/cache/embedding.md): seal, verify, a tampered object and a rotated key, each in
+# memory and on the compiled engine.
+if(TARGET isoline::cache AND hostRunsCompiledCode)
+    foreach(name IN ITEMS seal_and_verify refused_tamper key_rotation)
+        isoline_add_doc_example(NAME website-${name} SOURCES ${name}.cpp LIBRARIES isoline::cache isoline::text
+                                EXPECTED ${name}.expected.txt)
+    endforeach()
+    # The header they share is part of each, and the page shows its sealing and loading.
+    isoline_register_doc_file(PATH Objects.hpp TEST docs-example-website-seal_and_verify)
+endif()
 # The header the programs share is part of each, and a page links it.
 isoline_register_doc_file(PATH Guest.hpp TEST docs-example-website-first_call)
 
@@ -58,13 +68,17 @@ if(TARGET isoline AND hostRunsCompiledCode AND NOT CMAKE_CROSSCOMPILING AND NOT 
             list(APPEND checkTranscript --env-printer "$<TARGET_FILE:docs_env_printer>")
         endif()
         file(GLOB transcripts CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cli/*.console")
-        file(GLOB guests CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cli/*.wat")
+        # The fixtures every transcript finds beside it (check-transcript.py, FIXTURES): the guests, and an object
+        # sealed under a key no run has (foreign.isoline; remade with `isoline aot gcd.wat -o foreign.isoline` under
+        # a throwaway key when the object format changes).
+        file(GLOB guests CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cli/*.wat"
+             "${CMAKE_CURRENT_SOURCE_DIR}/cli/*.isoline")
         foreach(transcript IN LISTS transcripts)
             cmake_path(GET transcript STEM name)
             add_test(NAME docs-transcript-${name} COMMAND ${checkTranscript} "${transcript}")
             set_tests_properties(docs-transcript-${name} PROPERTIES LABELS "unit;example;docs-examples")
             isoline_register_doc_file(PATH "${transcript}" TEST docs-transcript-${name})
-            # Each transcript runs beside a copy of every guest of cli/ (check-transcript.py).
+            # Each transcript runs beside a copy of every fixture of cli/ (check-transcript.py).
             foreach(guest IN LISTS guests)
                 isoline_register_doc_file(PATH "${guest}" TEST docs-transcript-${name})
             endforeach()

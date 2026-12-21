@@ -129,8 +129,8 @@ class Documents(unittest.TestCase):
         self.assertEqual(self.target("embedding.md", page="guides/limits.md"), "../reference/embedding.md")
 
     def test_link_to_other_file_leads_to_github(self):
-        self.assertEqual(self.target("cache.md#what-a-load-re-checks"),
-                         hook.REPOSITORY_FILES + "docs/cache.md#what-a-load-re-checks")
+        self.assertEqual(self.target("platform.md#fault-handling"),
+                         hook.REPOSITORY_FILES + "docs/platform.md#fault-handling")
         self.assertEqual(self.target("../src/isoline/api/Store.hpp"), hook.REPOSITORY_FILES + "src/isoline/api/Store.hpp")
 
     def test_urls_and_fragments_kept(self):
@@ -142,9 +142,9 @@ class Documents(unittest.TestCase):
             self.target("../../elsewhere.md")
 
     def test_code_left_alone(self):
-        text = ("See [the cache](cache.md) and `[x](y.md)`.\n```cpp\nauto f = [x](int y) { return y; };\n```\n"
+        text = ("See [the platform](platform.md) and `[x](y.md)`.\n```cpp\nauto f = [x](int y) { return y; };\n```\n"
                 "~~~~\n[a](b.md)\n~~~\n~~~~\n[c](d.md)\n")
-        expected = (f"See [the cache]({hook.REPOSITORY_FILES}docs/cache.md) and `[x](y.md)`.\n```cpp\n"
+        expected = (f"See [the platform]({hook.REPOSITORY_FILES}docs/platform.md) and `[x](y.md)`.\n```cpp\n"
                     "auto f = [x](int y) { return y; };\n```\n~~~~\n[a](b.md)\n~~~\n~~~~\n"
                     f"[c]({hook.REPOSITORY_FILES}docs/d.md)\n")
         self.assertEqual(hook.siteLinks(text, "docs/embedding.md", "reference/embedding.md"), expected)

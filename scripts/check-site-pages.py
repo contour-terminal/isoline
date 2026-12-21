@@ -88,6 +88,10 @@ EXAMPLES = "examples/website"
 ## The module interface whose global module fragment lists Isoline's public headers (P18's surface).
 MODULE_INTERFACE = "src/isoline/isoline.cppm"
 
+## Why an example may include a header of the cache.
+CACHE_REASON = ("the cache is an installed library of its own (isoline::cache), engine-free so that a key holder links "
+                "it without a compiler, and so outside module isoline (website/cache/embedding.md)")
+
 ## Headers an example may include beyond the module's, and why. isoline::text is internal (the P16 ruling of
 ## 2026-11-27) and has no module row, but the website's guests are text, compiled where the reader sees them (#403).
 EXTRA_PUBLIC_INCLUDES = {
@@ -98,9 +102,12 @@ EXTRA_PUBLIC_INCLUDES = {
     "isoline/component/api/Linker.hpp": "the component API has no module row yet (P16b Task 13); docs/embedding.md shows it",
     "isoline/component/api/Typed.hpp": "the component API has no module row yet (P16b Task 13); docs/embedding.md shows it",
     "isoline/component/text/Forms.hpp": "the component API has no module row yet (P16b Task 13); docs/embedding.md shows it",
-    "isoline/cache/Cache.hpp": "the cache has no module row yet (P16b Task 12); docs/embedding.md shows it",
-    "isoline/cache/InMemoryCacheStorage.hpp": "the cache has no module row yet (P16b Task 12); docs/embedding.md shows it",
-    "isoline/cache/MacKey.hpp": "the cache has no module row yet (P16b Task 12); docs/embedding.md shows it",
+    "isoline/cache/Cache.hpp": CACHE_REASON,
+    "isoline/cache/CacheKey.hpp": CACHE_REASON,
+    "isoline/cache/Envelope.hpp": CACHE_REASON,
+    "isoline/cache/InMemoryCacheStorage.hpp": CACHE_REASON,
+    "isoline/cache/MacKey.hpp": CACHE_REASON,
+    "isoline/cache/ObjectError.hpp": CACHE_REASON,
 }
 
 ## The cache options a command may set without Isoline defining them: CMake's own.
@@ -384,7 +391,9 @@ def shownBy(root):
         name = path.relative_to(root).as_posix()
         if path.suffix == ".console":
             names.add(name)
-        names |= {f"{name}:{section}" for section in SECTION_START.findall(path.read_text(encoding="utf-8"))}
+        # A binary fixture (an object) marks no section, and is read as what text it holds.
+        text = path.read_text(encoding="utf-8", errors="replace")
+        names |= {f"{name}:{section}" for section in SECTION_START.findall(text)}
     return names
 
 

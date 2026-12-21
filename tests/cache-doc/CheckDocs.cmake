@@ -1,15 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # cache-doc-current: the tables docs/cache.md and docs/cli.md print are the ones the code reads. Each
-# generated table sits between two marker lines,
-#     <!-- generated:NAME -->
-#     <!-- /generated:NAME -->
+# generated table sits between two marker lines, as every generated block of the documentation does
+# (scripts/generated-blocks.txt, whose rows name this lint as the owner of these),
+#     <!-- NAME:begin -->
+#     <!-- NAME:end -->
 # and this script regenerates the same text and compares it with what lies between them:
 #   envelope                   isoline_doc_tables envelope        (cache::EnvelopeFields)         docs/cache.md
 #   payload-sections           isoline_doc_tables payload-sections (object::PayloadSections)      docs/cache.md
 #   build-identity-exclusions  ISOLINE_BUILD_IDENTITY_EXCLUSIONS  (cmake/BuildIdentityExclusions.cmake)  docs/cache.md
 #   build-identity-headers     ISOLINE_BUILD_IDENTITY_SYSTEM_HEADERS (the same file)                 docs/cache.md
-#   exit-codes                 isoline_doc_tables exit-codes      (cli::Refusals)                 docs/cli.md
+#   cli-exit-codes             isoline_doc_tables exit-codes      (cli::Refusals)                 docs/cli.md
 # A row added to a table is therefore a failure of this lint until the document says it. A marker that is
 # missing, or a block with no table, fails too.
 #
@@ -61,7 +62,7 @@ set(ISOLINE_GENERATED_TABLES
     "payload-sections,docs/cache.md,tool,payload-sections"
     "build-identity-exclusions,docs/cache.md,rows,ISOLINE_BUILD_IDENTITY_EXCLUSIONS"
     "build-identity-headers,docs/cache.md,rows,ISOLINE_BUILD_IDENTITY_SYSTEM_HEADERS"
-    "exit-codes,docs/cli.md,tool,exit-codes")
+    "cli-exit-codes,docs/cli.md,tool,exit-codes")
 
 set(failures "")
 foreach(table IN LISTS ISOLINE_GENERATED_TABLES)
@@ -76,8 +77,8 @@ foreach(table IN LISTS ISOLINE_GENERATED_TABLES)
         isoline_table_from_rows("${${source}}" expected)
     endif()
     file(READ "${SOURCE_ROOT}/${document}" text)
-    set(begin "<!-- generated:${name} -->\n")
-    set(end "<!-- /generated:${name} -->\n")
+    set(begin "<!-- ${name}:begin -->\n")
+    set(end "<!-- ${name}:end -->\n")
     string(FIND "${text}" "${begin}" beginAt)
     string(FIND "${text}" "${end}" endAt)
     if(beginAt EQUAL -1 OR endAt EQUAL -1 OR endAt LESS beginAt)

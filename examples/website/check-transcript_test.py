@@ -17,11 +17,15 @@ checkTranscript = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(checkTranscript)
 
 ## A stand-in for the tool: `add A B` prints the sum on stdout, `warn` a line on each stream, `fail` exits 3, `hang`
-## sleeps past any deadline a case sets.
+## sleeps past any deadline a case sets, `touch PATH` writes a file and `mkdir PATH` makes a directory.
 TOOL = """
-import sys, time
+import pathlib, sys, time
 verb, *rest = sys.argv[1:]
-if verb == "add":
+if verb == "touch":
+    pathlib.Path(rest[0]).write_text("x")
+elif verb == "mkdir":
+    pathlib.Path(rest[0]).mkdir(parents=True)
+elif verb == "add":
     print(int(rest[0]) + int(rest[1]))
 elif verb == "warn":
     print("out", flush=True)
@@ -37,7 +41,7 @@ elif verb == "hang":
 ISOLATED_PRINTER = """
 import os
 print("key " + os.path.join(os.environ["HOME"], ".config", "isoline"))
-print("cache " + os.path.join(os.environ["XDG_CACHE_HOME"], "isoline"))
+print("cache " + os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.join(os.environ["HOME"], ".cache")), "isoline"))
 """
 
 ## A printer whose cache is the user's own, as when a row leaves a variable at its inherited value.
@@ -125,6 +129,39 @@ class Transcripts(unittest.TestCase):
         status, errors = self.scratch.run("$ isoline add 1 1\n2\n", printer=LEAKING_PRINTER)
         self.assertEqual(status, 1)
         self.assertIn("outside the scratch directory", errors)
+
+    def test_users_own_directories_untouched(self):
+        home = self.ownHome()
+        shown = self.runIn(home, ["isoline add 1 1", "echo $?"])
+        self.assertEqual(shown[1], "2")
+
+    def test_users_own_directory_changed_refused(self):
+        home = self.ownHome()
+        with self.assertRaises(checkTranscript.Refused) as refused:
+            self.runIn(home, [f"isoline touch {home / '.cache' / 'isoline' / 'entry'}"])
+        self.assertIn("changed the user's own cache directory", str(refused.exception))
+
+    def test_users_own_directory_created_refused(self):
+        home = self.ownHome(cache=False)
+        with self.assertRaises(checkTranscript.Refused):
+            self.runIn(home, [f"isoline mkdir {home / '.cache' / 'isoline'}"])
+
+    def ownHome(self, cache=True):
+        """A stand-in for the user's own home, with a key and, if @p cache, a cache entry."""
+        home = self.scratch.root / "own"
+        (home / ".config" / "isoline").mkdir(parents=True)
+        (home / ".config" / "isoline" / "cache.key").write_text("k")
+        if cache:
+            (home / ".cache" / "isoline").mkdir(parents=True)
+            (home / ".cache" / "isoline" / "old").write_text("o")
+        return home
+
+    def runIn(self, home, commands):
+        """What transcriptOf() shows of @p commands, run over an inherited environment whose home is @p home."""
+        inherited = {"HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"),
+                     "XDG_CACHE_HOME": str(home / ".cache"), "PATH": "/usr/bin:/bin"}
+        return checkTranscript.transcriptOf(commands, self.scratch.program("isoline", TOOL), [], "linux",
+                                            self.scratch.program("printer", ISOLATED_PRINTER), (), 10, inherited)
 
     def test_system_without_row_refused(self):
         self.assertEqual(self.scratch.run("$ isoline add 1 1\n2\n", "--target-system", "plan9")[0], 2)

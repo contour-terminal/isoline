@@ -286,7 +286,7 @@ and the run goes on uncached.
 The table is generated from the tool's own refusal rows (`cli::Refusals`) and checked against them by the
 lint `cache-doc-current`:
 
-<!-- generated:exit-codes -->
+<!-- cli-exit-codes:begin -->
 | Status | Refusal |
 | --- | --- |
 | 0 | none: the verb did what was asked |
@@ -317,7 +317,7 @@ lint `cache-doc-current`:
 | 125 | the WASI host failed |
 | 126 | the component is not a wasi:http/service component, which serve runs |
 | 125 | serve cannot listen on the address given |
-<!-- /generated:exit-codes -->
+<!-- cli-exit-codes:end -->
 
 The tool used to exit with 1 for a rejected input and 2 for a usage or I/O error; those are 126 and 125 now,
 and a missing input file is 127.

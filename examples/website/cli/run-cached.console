@@ -1,0 +1,6 @@
+$ isoline run gcd.wat --invoke gcd 48 36
+12
+$ isoline run gcd.wat --invoke gcd 48 36
+12
+$ isoline run --no-cache gcd.wat --invoke gcd 48 36
+12
