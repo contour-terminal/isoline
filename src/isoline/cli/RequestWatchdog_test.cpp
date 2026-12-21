@@ -72,3 +72,47 @@ TEST_CASE("RequestWatchdog.joinsOnDestruction", "[threading]")
     CHECK(pending->state() == InterruptState::Running);
     CHECK(pending.use_count() == 1);
 }
+
+// A store whose turn holds the loop's thread (a guest spinning in it) stops every other store's deadline for
+// as long as the turn lasts: those stores could not run, so the time is not theirs. The holder's own deadline
+// runs on, and the others' run again from the turn's end.
+TEST_CASE("RequestWatchdog.turnStopsTheOthersDeadlines", "[threading]")
+{
+    auto clock = core::platform::ManualClock {};
+    auto watchdog = RequestWatchdog { clock };
+    auto const starved = std::make_shared<Interrupter>();
+    auto const spinner = std::make_shared<Interrupter>();
+    std::ignore = watchdog.arm(clock.now() + 1s, starved);
+    auto const spinnerTicket = watchdog.arm(clock.now() + 1010ms, spinner);
+    watchdog.turnStarted(spinnerTicket);
+    clock.advance(1020ms);
+    CHECK(eventually([&] { return spinner->state() == InterruptState::Interrupted; }));
+    std::this_thread::sleep_for(20ms);
+    CHECK(starved->state() == InterruptState::Running);
+    // The turn took 1020 ms: the starved store's deadline moves from 1 s to 2020 ms.
+    watchdog.turnEnded(spinnerTicket);
+    clock.advance(990ms);
+    std::this_thread::sleep_for(20ms);
+    CHECK(starved->state() == InterruptState::Running);
+    clock.advance(20ms);
+    CHECK(eventually([&] { return starved->state() == InterruptState::Interrupted; }));
+    CHECK(watchdog.fired() == 2);
+}
+
+// A turn shorter than RequestWatchdog::MinimumStall is a store's ordinary share of the loop: it moves no
+// deadline, and one that passed during it fires once it ended.
+TEST_CASE("RequestWatchdog.shortTurnMovesNoDeadline", "[threading]")
+{
+    auto clock = core::platform::ManualClock {};
+    auto watchdog = RequestWatchdog { clock };
+    auto const other = std::make_shared<Interrupter>();
+    std::ignore = watchdog.arm(clock.now() + 1s, other);
+    auto const turnTicket = watchdog.arm(clock.now() + 10s, std::make_shared<Interrupter>());
+    clock.advance(999ms);
+    watchdog.turnStarted(turnTicket);
+    clock.advance(RequestWatchdog::MinimumStall - 1ms);
+    std::this_thread::sleep_for(20ms);
+    CHECK(other->state() == InterruptState::Running);
+    watchdog.turnEnded(turnTicket);
+    CHECK(eventually([&] { return other->state() == InterruptState::Interrupted; }));
+}

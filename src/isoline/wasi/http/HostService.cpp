@@ -100,6 +100,41 @@ namespace
         Stuck,    ///< The call runs, and nothing can move it on.
     };
 
+    /// One turn of a request's store (IRequestLease::turnStarted()): its lease hears the turn begin when made
+    /// and end when destroyed.
+    class StoreTurn
+    {
+      public:
+        /// Begins the turn. @param lease The store's lease; none: nothing hears it.
+        explicit StoreTurn(IRequestLease* lease) noexcept: _lease { lease }
+        {
+            if (_lease != nullptr)
+                _lease->turnStarted();
+        }
+
+        /// Ends the turn.
+        ~StoreTurn()
+        {
+            if (_lease != nullptr)
+                _lease->turnEnded();
+        }
+
+        StoreTurn(StoreTurn const&) = delete;
+        StoreTurn& operator=(StoreTurn const&) = delete;
+        StoreTurn(StoreTurn&&) = delete;
+        StoreTurn& operator=(StoreTurn&&) = delete;
+
+      private:
+        IRequestLease* _lease;
+    };
+
+    /// One tick of @p run's store, as one turn of it.
+    [[nodiscard]] std::expected<api::TickResult, api::ComponentCallError> tickOnce(RequestRun& run)
+    {
+        auto const turn = StoreTurn { run.store.lease.get() };
+        return run.store.store->tick();
+    }
+
     /// Whether @p run's store was interrupted (its lease's deadline, or the drain's end). The guest's code
     /// polls the interrupt, and a completion's drain reads it, but a guest that only waits on the host (a
     /// sleep) runs no code and gets no completion: the loops that turn the store ask it themselves.
@@ -119,7 +154,7 @@ namespace
         {
             if (isInterrupted(*run))
                 co_return TurnsEnd::Failed;
-            auto const ticked = run->store.store->tick();
+            auto const ticked = tickOnce(*run);
             if (!ticked)
                 co_return TurnsEnd::Failed;
             switch (*ticked)
@@ -155,7 +190,7 @@ namespace
             auto run = weak.lock();
             if (!run)
                 co_return;
-            auto const ticked = run->store.store->tick();
+            auto const ticked = tickOnce(*run);
             if (!ticked || isInterrupted(*run))
             {
                 run->state = RunState::Failed;
@@ -334,7 +369,10 @@ namespace
         if (!built)
             return HandleStart::Refused;
         recordHandleExport(http.host().services().recorder);
-        auto pending = run.store.store->callAsync(**function, *built);
+        auto pending = [&] {
+            auto const turn = StoreTurn { run.store.lease.get() };
+            return run.store.store->callAsync(**function, *built);
+        }();
         if (!pending)
             return HandleStart::Refused;
         run.call.emplace(std::move(*pending));

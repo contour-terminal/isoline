@@ -229,7 +229,17 @@ class CountingLease final: public IRequestLease
         lastGrace = grace;
     }
 
+    void turnStarted() noexcept override
+    {
+        ++turns;
+        ++open;
+    }
+
+    void turnEnded() noexcept override { --open; }
+
     std::size_t ended = 0;                      ///< responseEnded()'s calls.
+    std::size_t turns = 0;                      ///< turnStarted()'s calls.
+    int open = 0;                               ///< The turns begun and not yet ended.
     std::chrono::milliseconds lastGrace { -1 }; ///< The grace it was last told.
 };
 
@@ -270,6 +280,24 @@ TEST_CASE("Service.leaseOutlivesStore")
     CHECK(eventually(world, [&lease] { return lease.use_count() == 1; }));
     CHECK(lease->ended == 1);
     CHECK(lease->lastGrace == std::chrono::milliseconds { 5000 });
+}
+
+// Every call into the store that runs its guest (`handle`'s start, each tick, before the head and after it)
+// is one turn the lease hears begin and end: `serve`'s watchdog stops the other stores' deadlines while it
+// lasts.
+TEST_CASE("Service.leaseHearsEveryTurn")
+{
+    auto lease = std::make_shared<CountingLease>();
+    auto world = ServiceWorld { componentBytes(HttpServiceGuest) };
+    world.stores().lease = lease;
+    auto const served = world.ask(Asked { .target = "/ok" });
+    CHECK(served.status == 200);
+    CHECK(served.body == "ok\n");
+    world.stores().lease.reset();
+    CHECK(eventually(world, [&lease] { return lease.use_count() == 1; }));
+    // The start, at least one tick to the head, and the body's.
+    CHECK(lease->turns >= 3);
+    CHECK(lease->open == 0);
 }
 
 // A guest task that never ends after the response keeps its store for the grace, and no longer (D9).

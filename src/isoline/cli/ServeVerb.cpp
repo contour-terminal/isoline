@@ -166,6 +166,14 @@ namespace
             }
         }
 
+        void turnStarted() noexcept override
+        {
+            _turnTicket = _ticket;
+            _parts.watchdog->turnStarted(_turnTicket);
+        }
+
+        void turnEnded() noexcept override { _parts.watchdog->turnEnded(_turnTicket); }
+
         /// Interrupts the store now (the drain ran out).
         void interrupt() const noexcept { _interrupter->interrupt(); }
 
@@ -173,6 +181,7 @@ namespace
         LeaseParts _parts;
         std::shared_ptr<api::Interrupter> _interrupter;
         uint64_t _ticket;
+        uint64_t _turnTicket = 0; ///< The ticket the turn in progress began with.
     };
 
     /// A store per request (D9), each admitted first (503 when there is no room) and leased (Task 16).

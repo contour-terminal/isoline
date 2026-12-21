@@ -618,6 +618,34 @@ def case_serve_cpu_spinner_interrupted(context):
     require(code == 0, f"exit {code}; stderr {stderr!r}")
 
 
+def case_serve_starved_request_served(context):
+    # /ok and /spin reach the loop in one turn: /ok's store is made and its deadline armed before /spin's guest
+    # takes the loop's one thread until its own deadline, a little later. /ok could not run meanwhile, so that
+    # time is not charged to it: it is answered whole once the spinner was interrupted.
+    server = served(context, "--request-timeout", "1s", service_guest(context))
+    try:
+        connections = [socket.create_connection(("127.0.0.1", server.port), timeout=TIMEOUT_SECONDS)
+                       for _ in range(2)]
+        time.sleep(0.1)  # Both accepted: their heads now arrive in one turn of the loop.
+        for connection, path in zip(connections, ("/ok", "/spin")):
+            connection.sendall(f"GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".encode())
+        answers = []
+        for connection in connections:
+            with connection:
+                answer = b""
+                while chunk := connection.recv(65536):
+                    answer += chunk
+                answers.append(answer)
+    finally:
+        code, stderr = server.interrupt()
+    ok, spin = answers
+    require(spin.startswith(b"HTTP/1.1 500 "), f"/spin answered {spin!r}")
+    # The chunked body whole: its one chunk, then the last chunk and the end of the (empty) trailers.
+    require(ok.startswith(b"HTTP/1.1 200 ") and b"\r\n\r\n3\r\nok\n\r\n0\r\n" in ok and ok.endswith(b"\r\n\r\n"),
+            f"/ok answered {ok!r}")
+    require(code == 0, f"exit {code}; stderr {stderr!r}")
+
+
 def case_serve_sleeper_interrupted(context):
     # A handler asleep in monotonic-clock.wait-for runs no guest code: the host's loop sees the deadline itself,
     # answers 500 and releases the one slot, so the next request is served.
@@ -745,6 +773,7 @@ SERVE_CASES = {
     "callLogWritten": case_serve_call_log_written,
     "notAServiceIs126": case_serve_not_a_service_is_126,
     "cpuSpinnerInterrupted": case_serve_cpu_spinner_interrupted,
+    "starvedRequestServed": case_serve_starved_request_served,
     "sleeperInterrupted": case_serve_sleeper_interrupted,
     "lingeringTaskEnded": case_serve_lingering_task_ended,
     "storesFreedAfterResponse": case_serve_stores_freed_after_response,

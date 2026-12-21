@@ -53,6 +53,25 @@ void RequestWatchdog::disarm(uint64_t ticket) noexcept
     }
 }
 
+void RequestWatchdog::turnStarted(uint64_t ticket) noexcept
+{
+    auto const lock = std::scoped_lock { _mutex };
+    _turn = Turn { .ticket = ticket, .since = _clock->now() };
+}
+
+void RequestWatchdog::turnEnded(uint64_t ticket) noexcept
+{
+    auto const lock = std::scoped_lock { _mutex };
+    if (!_turn || _turn->ticket != ticket)
+        return;
+    auto const stalled = _clock->now() - std::exchange(_turn, std::nullopt)->since;
+    if (stalled < MinimumStall)
+        return;
+    for (auto& [armedTicket, armed]: _armed)
+        if (armedTicket != ticket)
+            armed.deadline += stalled;
+}
+
 std::size_t RequestWatchdog::armed() const
 {
     auto const lock = std::scoped_lock { _mutex };
@@ -72,8 +91,11 @@ void RequestWatchdog::watch()
     {
         auto due = std::vector<std::shared_ptr<api::Interrupter>> {};
         auto const now = _clock->now();
-        std::erase_if(_armed, [&due, now](auto& entry) {
-            if (entry.second.deadline > now)
+        // While a turn holds the loop, the other stores' clocks stand at its start.
+        auto const othersNow = _turn ? std::min(now, _turn->since) : now;
+        auto const holder = _turn ? std::optional { _turn->ticket } : std::nullopt;
+        std::erase_if(_armed, [&due, now, othersNow, holder](auto& entry) {
+            if (entry.second.deadline > (entry.first == holder ? now : othersNow))
                 return false;
             due.push_back(std::move(entry.second.interrupter));
             return true;

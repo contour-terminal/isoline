@@ -47,6 +47,14 @@ class IRequestLease
     /// goes. Called on the loop's thread, once at most.
     /// @param grace How long the store may still run (ServiceOptions::postResponseGrace).
     virtual void responseEnded(std::chrono::milliseconds grace) noexcept = 0;
+
+    /// A turn of the store begins: a call into it that runs its guest (`handle`'s start, a tick), holding the
+    /// loop's thread until turnEnded(). No other store runs meanwhile, so `serve` stops their deadlines (a
+    /// guest spinning in its turn holds the thread until its own deadline). Called on the loop's thread.
+    virtual void turnStarted() noexcept = 0;
+
+    /// The turn turnStarted() began ended. Called on the loop's thread, once per turnStarted().
+    virtual void turnEnded() noexcept = 0;
 };
 
 /// One request's store and the service component's instance in it (D9).

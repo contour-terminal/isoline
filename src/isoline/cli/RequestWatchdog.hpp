@@ -3,11 +3,13 @@
 
 #include <core/platform/Clock.hpp>
 
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 
 #include <isoline/api/Types.hpp>
@@ -20,9 +22,19 @@ namespace isoline::cli
 
 /// Interrupts each armed store at its deadline, from a std::thread of its own, stopped and joined on
 /// destruction. Arming and disarming are thread-safe.
+///
+/// A deadline counts the time its store could run. While one store's turn holds the loop's thread (a guest
+/// spinning in it), no other store runs: their deadlines stop, and a turn of at least MinimumStall moves them
+/// on by its length once it ended. Without that, a request whose store was made just before a spinner took
+/// the loop would reach its deadline while it waited for the spinner's, and be cut off for the spinner's
+/// fault.
 class RequestWatchdog
 {
   public:
+    /// The shortest turn that moves the other stores' deadlines: a shorter one is a store's ordinary share of
+    /// the loop, which the deadlines include.
+    static constexpr auto MinimumStall = std::chrono::milliseconds { 10 };
+
     /// Starts the thread.
     /// @param clock What deadlines are read against; thread-safe, outlives the watchdog.
     explicit RequestWatchdog(core::platform::IClock const& clock);
@@ -46,6 +58,17 @@ class RequestWatchdog
     /// disarmed is ignored.
     void disarm(uint64_t ticket) noexcept;
 
+    /// A turn of @p ticket's store begins: it holds the loop's thread until turnEnded(), and every other
+    /// store's deadline stops meanwhile. Turns do not overlap (the stores share one thread); a later one
+    /// replaces an earlier one that did not end.
+    /// @param ticket The holder's ticket, as arm() returned it.
+    void turnStarted(uint64_t ticket) noexcept;
+
+    /// The turn of @p ticket's store ended: when it took at least MinimumStall, every other armed deadline
+    /// moves on by its length. A ticket whose turn is not the one in progress is ignored.
+    /// @param ticket As turnStarted() was given.
+    void turnEnded(uint64_t ticket) noexcept;
+
     /// The tickets armed and not yet fired or disarmed.
     [[nodiscard]] std::size_t armed() const;
 
@@ -63,10 +86,18 @@ class RequestWatchdog
         std::shared_ptr<api::Interrupter> interrupter; ///< What.
     };
 
+    /// The turn in progress: whose, and since when.
+    struct Turn
+    {
+        uint64_t ticket;                       ///< The holder's.
+        core::platform::SteadyTimePoint since; ///< When it began.
+    };
+
     core::platform::IClock const* _clock;
     mutable std::mutex _mutex;
     std::condition_variable _changed;
     std::map<uint64_t, Armed> _armed;
+    std::optional<Turn> _turn;
     uint64_t _lastTicket = 0;
     std::size_t _fired = 0;
     bool _isStopping = false;

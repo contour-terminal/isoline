@@ -176,7 +176,8 @@ those 64 MiB of memory plus its fibers' stacks and the 4 MiB its wasi:http field
 hold a store and the worst cases fit `--memory-budget`, and holds its slot until its store is destroyed. The
 second line on standard error says what a store may take and how many fit. The request deadline and the grace are
 kept by a thread of the tool's own, because a guest spinning on the serve's one loop thread stops everything else
-that runs there: past either, the store is interrupted.
+that runs there: past either, the store is interrupted. A deadline counts only the time its store could run:
+while one store holds the loop's thread for 10 ms or more, the other stores' deadlines stand still.
 
 SIGINT or SIGTERM (Ctrl-C, Ctrl-Break or a closed console on Windows) stops the serve: it stops accepting, closes
 idle keep-alive connections at once, lets the requests in flight finish within `--drain-timeout`, each connection
