@@ -66,35 +66,63 @@ typedef uint8_t isoline_trap_code_t;
 /** Why a trap trapped. */
 enum isoline_trap_code_enum
 {
+    /** An unreachable instruction ran. */
     ISOLINE_TRAP_UNREACHABLE,
+    /** An integer division or remainder by zero. */
     ISOLINE_TRAP_INTEGER_DIVIDE_BY_ZERO,
+    /** A signed division whose quotient does not fit (INT_MIN / -1). */
     ISOLINE_TRAP_INTEGER_OVERFLOW,
+    /** A trapping float-to-int conversion of NaN or of a value out of range. */
     ISOLINE_TRAP_INVALID_CONVERSION_TO_INTEGER,
+    /** A memory access outside the memory. */
     ISOLINE_TRAP_OUT_OF_BOUNDS_MEMORY_ACCESS,
+    /** A table access outside the table. */
     ISOLINE_TRAP_OUT_OF_BOUNDS_TABLE_ACCESS,
+    /** A call_indirect through an index past the table's end. */
     ISOLINE_TRAP_UNDEFINED_ELEMENT,
+    /** A call_indirect through a null element. */
     ISOLINE_TRAP_UNINITIALIZED_ELEMENT,
+    /** A call_indirect to a function of another type. */
     ISOLINE_TRAP_INDIRECT_CALL_TYPE_MISMATCH,
+    /** A call_ref or ref.as_non_null of a null reference. */
     ISOLINE_TRAP_NULL_FUNCTION_REFERENCE,
+    /** A null reference where the instruction needs one that is not. */
     ISOLINE_TRAP_NULL_REFERENCE,
+    /** Past ISOLINE_LIMIT_CALL_DEPTH, _STACK_VALUES or _NESTED_INVOCATIONS, or the native stack's limit. */
     ISOLINE_TRAP_CALL_STACK_EXHAUSTED,
     /** A host trap: what isoline_trap_new_host_trap() makes, its subject the embedder's own. */
     ISOLINE_TRAP_HOST_TRAP,
+    /** A throw_ref of a null exception reference. */
     ISOLINE_TRAP_NULL_EXCEPTION_REFERENCE,
+    /** A throw past ISOLINE_LIMIT_EXCEPTIONS or ISOLINE_LIMIT_EXCEPTION_VALUES. */
     ISOLINE_TRAP_EXCEPTION_LIMIT_EXCEEDED,
+    /** The store's interrupt was raised (isoline_interrupt_handle_interrupt()). */
     ISOLINE_TRAP_INTERRUPTED,
+    /** The outermost invocation spent ISOLINE_LIMIT_STEPS. */
     ISOLINE_TRAP_STEP_LIMIT_EXCEEDED,
+    /** A compiled entry refused: the system did not report the thread's stack bounds. */
     ISOLINE_TRAP_STACK_BOUNDS_UNAVAILABLE,
+    /** An atomic access at an address not a multiple of its width. */
     ISOLINE_TRAP_UNALIGNED_ATOMIC,
+    /** memory.atomic.wait32 or wait64 on a memory that is not shared. */
     ISOLINE_TRAP_EXPECTED_SHARED_MEMORY,
+    /** A wait past the most agents a shared memory lets wait at once. */
     ISOLINE_TRAP_WAITER_LIMIT_EXCEEDED,
+    /** A wait in a store that traps rather than park its thread. */
     ISOLINE_TRAP_WAIT_NOT_ALLOWED,
+    /** A ref.cast to a type the reference is not of. */
     ISOLINE_TRAP_CAST_FAILURE,
+    /** An array access, fill, copy or init past the array's length. */
     ISOLINE_TRAP_ARRAY_OUT_OF_BOUNDS,
+    /** A struct.get or struct.set of a null reference. */
     ISOLINE_TRAP_NULL_STRUCT_REFERENCE,
+    /** An array instruction on a null reference. */
     ISOLINE_TRAP_NULL_ARRAY_REFERENCE,
+    /** i31.get_s or i31.get_u of a null reference. */
     ISOLINE_TRAP_NULL_I31_REFERENCE,
+    /** A GC allocation past ISOLINE_LIMIT_GC_HEAP_BYTES, or host handles past ISOLINE_LIMIT_HOST_ROOTS. */
     ISOLINE_TRAP_ALLOCATION_LIMIT_EXCEEDED,
+    /** A heap check found an object header no layout names; no guest can cause it. */
     ISOLINE_TRAP_HEAP_CORRUPTED,
 };
 
