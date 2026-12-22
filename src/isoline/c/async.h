@@ -10,9 +10,12 @@
  * which a completion from any thread calls: it then ticks the store, or runs it until, on the store's thread,
  * and reads isoline_call_state(). Isoline makes no thread for it.
  *
- * Every callback the loop runs (a host function, a resource's destroy callback) runs on the thread driving
- * the store, inside tick, run_until, a synchronous call, or a host call one of them made. The wake callback
- * is the exception: any thread, and never from the interrupt.
+ * An asynchronous host function (isoline_component_interface_bind_async_func()) receives a counted completion
+ * (isoline_host_completion_t) that any thread may settle; what it returns is built on the store's thread.
+ *
+ * Every callback the loop runs (a host function, a result producer, a cancel callback, a resource's destroy
+ * callback) runs on the thread driving the store, inside tick, run_until, a synchronous call, or a host call
+ * one of them made. The wake callback is the exception: any thread, and never from the interrupt.
  */
 #pragma once
 
@@ -79,6 +82,42 @@ enum isoline_call_state_enum
  * its state.
  */
 typedef struct isoline_call_t isoline_call_t;
+
+/**
+ * The host's end of one call of an asynchronous host function
+ * (isoline_component_interface_bind_async_func()), reference-counted: the start callback receives one
+ * reference, isoline_host_completion_copy() adds one, and isoline_host_completion_release() lets one go, each
+ * on any thread. Exactly one of _resolve(), _fail() and _cancelled() settles the call, once, from any thread,
+ * during the start callback or later. The last release with the call unsettled abandons it: it never
+ * resolves, and no longer counts as outstanding, so a guest only it could wake deadlocks rather than waits
+ * for ever. Once the call's store is gone, every settlement does nothing.
+ */
+typedef struct isoline_host_completion_t isoline_host_completion_t;
+
+/**
+ * An asynchronous host function's start: reads @p arguments (one root per parameter, lent for the callback)
+ * and settles @p completion now or later, from any thread. It runs on the thread driving the store, and may
+ * call into the store as a host function may, and start calls of its own, but not run the store's loop.
+ * @param completion One reference, the callee's to release.
+ */
+typedef void(ISOLINE_CALL* isoline_component_async_func_callback_t)(
+    void* context,
+    isoline_component_caller_t* caller,
+    isoline_component_values_t const* arguments,
+    isoline_host_completion_t* completion);
+
+/**
+ * Builds an asynchronous host call's results into @p results (one root per result, lent: never finished by
+ * the producer). It runs on the thread driving the store, once; or never, when the call ended first.
+ * @return NULL for success; else an error, which the library takes: the call ends with a HOST_FAILURE trap
+ * carrying its message, and the store locks down.
+ */
+typedef isoline_error_t*(ISOLINE_CALL* isoline_result_producer_t)(void* context,
+                                                                  isoline_component_value_builder_t* results);
+
+/** What a host completion's cancel callback (isoline_host_completion_on_cancel()) is called with. */
+typedef void(ISOLINE_CALL* isoline_host_cancel_callback_t)(void* context,
+                                                           isoline_host_completion_t* completion);
 
 #if defined(__cplusplus)
 extern "C"
@@ -175,6 +214,83 @@ extern "C"
      * nothing to do.
      */
     ISOLINE_API void ISOLINE_CALL isoline_call_delete(isoline_call_t* call) ISOLINE_NOEXCEPT;
+
+    /**
+     * Binds the function @p name of the interface to the asynchronous @p start, called with @p context: the
+     * call resolves when the host settles the completion @p start receives.
+     * @param finalizer Called once with @p context when nothing can call @p start any more: the interface,
+     * and every linker and store that defined it, gone. NULL for none. Called also when the binding is
+     *        refused.
+     * @return NULL; WIT for no such function; INVALID_ARGUMENT for one bound already, or a NULL argument.
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL
+    isoline_component_interface_bind_async_func(isoline_component_interface_t* interfaceHandle,
+                                                char const* name,
+                                                size_t nameLength,
+                                                isoline_component_async_func_callback_t start,
+                                                void* context,
+                                                void(ISOLINE_CALL* finalizer)(void*)) ISOLINE_NOEXCEPT;
+
+    /** Adds a reference to @p completion, from any thread. @return @p completion; NULL for NULL. */
+    ISOLINE_API isoline_host_completion_t* ISOLINE_CALL
+    isoline_host_completion_copy(isoline_host_completion_t* completion) ISOLINE_NOEXCEPT;
+
+    /**
+     * Lets go of one reference to @p completion, from any thread; the last abandons the call if it is
+     * unsettled. NULL is nothing to do.
+     */
+    ISOLINE_API void ISOLINE_CALL isoline_host_completion_release(isoline_host_completion_t* completion)
+        ISOLINE_NOEXCEPT;
+
+    /**
+     * Settles the call as returned, with the results @p produce builds on the store's thread, once; from any
+     * thread. Settled during the start callback, the results are delivered before the call returns to its
+     * caller.
+     * @param finalizer Called once with @p context when @p produce ran, or never will: the call ended first,
+     *        the store is gone, or the settlement was refused. NULL for none.
+     * @return NULL, also once the store is gone (nothing then happens); INVALID_ARGUMENT when the call was
+     * settled before (unless its cancellation was requested: then the first settlement wins and the rest do
+     * nothing), or for a NULL argument.
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL
+    isoline_host_completion_resolve(isoline_host_completion_t* completion,
+                                    isoline_result_producer_t produce,
+                                    void* context,
+                                    void(ISOLINE_CALL* finalizer)(void*)) ISOLINE_NOEXCEPT;
+
+    /**
+     * Settles the call as failed with @p embedderCode, from any thread: it ends with a HOST_FAILURE trap and
+     * the store locks down, as for a host function's error.
+     * @return NULL, also once the store is gone; INVALID_ARGUMENT as for isoline_host_completion_resolve().
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL isoline_host_completion_fail(
+        isoline_host_completion_t* completion, uint32_t embedderCode) ISOLINE_NOEXCEPT;
+
+    /**
+     * Settles the call as cancelled, as its caller asked, from any thread: only once the cancel callback
+     * (isoline_host_completion_on_cancel()) was called, which is how the host learns of the request.
+     * @return NULL, also once the store is gone; INVALID_ARGUMENT before the cancel callback was called, as
+     * for isoline_host_completion_resolve(), or for NULL.
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL
+    isoline_host_completion_cancelled(isoline_host_completion_t* completion) ISOLINE_NOEXCEPT;
+
+    /**
+     * Has @p callback called on the store's thread, once, when the caller asks for the call's cancellation
+     * (isoline_call_cancel(), or a guest's subtask.cancel); if it asked already, in the store's next turn.
+     * The host answers with isoline_host_completion_cancelled(), or settles anyway. Any thread. While the
+     * callback is registered and has not run, the call cannot be abandoned: the callback holds a reference,
+     * the one it is called with, let go of after it ran or once the call ended.
+     * @param finalizer Called once with @p context when the callback ran or never will. NULL for none. Called
+     *        also when the registration is refused.
+     * @return NULL, also once the store is gone; INVALID_ARGUMENT for a second registration, or a NULL
+     * argument.
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL
+    isoline_host_completion_on_cancel(isoline_host_completion_t* completion,
+                                      isoline_host_cancel_callback_t callback,
+                                      void* context,
+                                      void(ISOLINE_CALL* finalizer)(void*)) ISOLINE_NOEXCEPT;
 
 #if defined(__cplusplus)
 }

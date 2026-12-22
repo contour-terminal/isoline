@@ -32,8 +32,9 @@ namespace isoline::c::detail
 /// A component store of the C API: its engine, the allocator of its memories and the C++ store.
 ///
 /// Made with std::shared_ptr's own constructor, never std::make_shared, so that a weak handle into a deleted
-/// store holds no more than the control block.
-class ComponentStoreContext
+/// store holds no more than the control block. A host function's callee reaches its weak handle through
+/// weak_from_this(): an asynchronous host call's completion is weak to its store.
+class ComponentStoreContext: public std::enable_shared_from_this<ComponentStoreContext>
 {
   public:
     /// A store of @p engine keeping to @p limits, telling @p waker when its loop has work.

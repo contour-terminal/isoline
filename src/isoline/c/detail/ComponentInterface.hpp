@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // What component.h's host interfaces are (plan P17b, Task 4, D9): one interface of a host's resolved WIT, its
-// functions bound to C callbacks (over IHostComponentFunction) and its resources to C resource types (over
-// HostResourceType and an IHostResourceDestructor that calls the C destroy callback). A callback's context is
-// finalized when its C++ object ends: once the interface, and every linker and store that defined it, let go.
+// functions bound to C callbacks (over IHostComponentFunction, or IAsyncHostComponentFunction for async.h's)
+// and its resources to C resource types (over HostResourceType and an IHostResourceDestructor that calls the
+// C destroy callback). A callback's context is finalized when its C++ object ends: once the interface, and
+// every linker and store that defined it, let go.
 #pragma once
 
 #include <cstdint>
@@ -11,7 +12,9 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <variant>
 
+#include <isoline/c/async.h>
 #include <isoline/c/component.h>
 #include <isoline/c/detail/Callback.hpp>
 #include <isoline/c/detail/ComponentStoreContext.hpp>
@@ -80,11 +83,45 @@ class CallbackComponentFunction final: public component::api::IHostComponentFunc
     Finalizer _finalizer; ///< Finalizes its context last.
 };
 
+/// An asynchronous host function whose start is a C callback (isoline_component_async_func_callback_t): its
+/// arguments are lent to the callback as C values, and its completion handed over as a counted
+/// isoline_host_completion_t, which any thread settles (async.h).
+class CallbackAsyncComponentFunction final: public component::api::IAsyncHostComponentFunction
+{
+  public:
+    /// @param start The C callback; not null.
+    /// @param context What it is called with.
+    /// @param finalizer Finalizes @p context.
+    CallbackAsyncComponentFunction(isoline_component_async_func_callback_t start,
+                                   void* context,
+                                   Finalizer finalizer) noexcept:
+        _start { start, context }, _finalizer { std::move(finalizer) }
+    {
+    }
+
+    /// @copydoc component::api::IAsyncHostComponentFunction::start
+    [[nodiscard]] auto start(component::api::HostComponentContext& host,
+                             component::canonical::Values args,
+                             std::shared_ptr<component::api::IHostCompletion> completion) noexcept
+        -> std::expected<void, isoline::api::HostFailure> override;
+
+  private:
+    Callback<void, isoline_component_caller_t*, isoline_component_values_t const*, isoline_host_completion_t*>
+        _start;           ///< The C callback.
+    Finalizer _finalizer; ///< Finalizes its context last.
+};
+
+/// What a function of an interface is bound to: nothing yet, a synchronous C callback, or an asynchronous
+/// one.
+using InterfaceFunctionBody = std::variant<std::monostate,
+                                           std::shared_ptr<CallbackComponentFunction>,
+                                           std::shared_ptr<CallbackAsyncComponentFunction>>;
+
 /// A function of an interface: its WIT function, and the body bound to it.
 struct InterfaceFunction
 {
-    wit::FunctionId function;                           ///< Its WIT function.
-    std::shared_ptr<CallbackComponentFunction> body {}; ///< Its body; null while unbound.
+    wit::FunctionId function;      ///< Its WIT function.
+    InterfaceFunctionBody body {}; ///< Its body; std::monostate while unbound.
 };
 
 /// Where an interface's resource is defined.

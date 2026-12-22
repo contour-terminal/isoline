@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <format>
 #include <map>
 #include <memory>
@@ -13,6 +14,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 
 #include <isoline/c/detail/Boundary.hpp>
 #include <isoline/c/detail/ComponentStoreContext.hpp>
@@ -146,6 +148,65 @@ auto witErrorOf(wit::WitError const& error) noexcept -> isoline_error_t*
     return detail::boundary([&] { return witError(wit::describe(error), error.position); }, outOfMemory);
 }
 
+/// Defines @p body at @p path of @p linker, with @p type: as a synchronous host function or an asynchronous
+/// one, by what it is. Throws std::bad_alloc.
+auto defineBody(componentApi::Linker& linker,
+                std::string const& path,
+                componentApi::FunctionTypeSpec const& type,
+                detail::InterfaceFunctionBody const& body) -> std::expected<void, componentApi::LinkerError>
+{
+    struct Define
+    {
+        componentApi::Linker& linker;
+        std::string const& path;
+        componentApi::FunctionTypeSpec const& type;
+
+        auto operator()(std::monostate /*unbound*/) const -> std::expected<void, componentApi::LinkerError>
+        {
+            return {}; // checked bound before anything is defined
+        }
+        auto operator()(std::shared_ptr<detail::CallbackComponentFunction> const& function) const
+            -> std::expected<void, componentApi::LinkerError>
+        {
+            return linker.defineFunction(path, type, function);
+        }
+        auto operator()(std::shared_ptr<detail::CallbackAsyncComponentFunction> const& function) const
+            -> std::expected<void, componentApi::LinkerError>
+        {
+            return linker.defineAsyncFunction(path, type, function);
+        }
+    };
+    return std::visit(Define { .linker = linker, .path = path, .type = type }, body);
+}
+
+/// Binds the function @p name of @p interfaceHandle to a @p Body over @p callback, for the C entry @p entry:
+/// its context finalized unless the binding takes it.
+template <typename Body, typename Function>
+auto bindFunction(std::string_view entry,
+                  isoline_component_interface_t* interfaceHandle,
+                  char const* name,
+                  std::size_t nameLength,
+                  Function callback,
+                  void* context,
+                  void(ISOLINE_CALL* finalizer)(void*)) noexcept -> isoline_error_t*
+{
+    auto finalize = detail::Finalizer { finalizer, context };
+    return detail::boundary(
+        [&]() -> isoline_error_t* {
+            if (interfaceHandle == nullptr || callback == nullptr || (name == nullptr && nameLength != 0))
+                return invalid(std::format("{}: an argument is NULL", entry));
+            auto const found = interfaceHandle->functions.find(textOf(name, nameLength));
+            if (found == interfaceHandle->functions.end())
+                return witError(std::format(
+                    "the interface {} has no function {}", interfaceHandle->name, textOf(name, nameLength)));
+            if (!std::holds_alternative<std::monostate>(found->second.body))
+                return invalid(std::format("the function {} is bound already", found->first));
+            found->second.body = std::make_shared<Body>(callback, context, std::move(finalize));
+            return nullptr;
+        },
+        outOfMemory);
+}
+
 } // namespace
 
 // --- interfaces ----------------------------------------------------------------
@@ -201,23 +262,30 @@ isoline_component_interface_bind_func(isoline_component_interface_t* interfaceHa
                                       void* context,
                                       void(ISOLINE_CALL* finalizer)(void*)) noexcept
 {
-    // Finalizes the context unless the binding takes it.
-    auto finalize = detail::Finalizer { finalizer, context };
-    return detail::boundary(
-        [&]() -> isoline_error_t* {
-            if (interfaceHandle == nullptr || callback == nullptr || (name == nullptr && nameLength != 0))
-                return invalid("isoline_component_interface_bind_func: an argument is NULL");
-            auto const found = interfaceHandle->functions.find(textOf(name, nameLength));
-            if (found == interfaceHandle->functions.end())
-                return witError(std::format(
-                    "the interface {} has no function {}", interfaceHandle->name, textOf(name, nameLength)));
-            if (found->second.body != nullptr)
-                return invalid(std::format("the function {} is bound already", found->first));
-            found->second.body =
-                std::make_shared<detail::CallbackComponentFunction>(callback, context, std::move(finalize));
-            return nullptr;
-        },
-        outOfMemory);
+    return bindFunction<detail::CallbackComponentFunction>("isoline_component_interface_bind_func",
+                                                           interfaceHandle,
+                                                           name,
+                                                           nameLength,
+                                                           callback,
+                                                           context,
+                                                           finalizer);
+}
+
+isoline_error_t* ISOLINE_CALL
+isoline_component_interface_bind_async_func(isoline_component_interface_t* interfaceHandle,
+                                            char const* name,
+                                            size_t nameLength,
+                                            isoline_component_async_func_callback_t start,
+                                            void* context,
+                                            void(ISOLINE_CALL* finalizer)(void*)) noexcept
+{
+    return bindFunction<detail::CallbackAsyncComponentFunction>("isoline_component_interface_bind_async_func",
+                                                                interfaceHandle,
+                                                                name,
+                                                                nameLength,
+                                                                start,
+                                                                context,
+                                                                finalizer);
 }
 
 isoline_error_t* ISOLINE_CALL
@@ -264,7 +332,7 @@ isoline_error_t* ISOLINE_CALL isoline_component_linker_define_interface(
                 bound.emplace(resource.definition, *resource.type);
             }
             for (auto const& [name, function]: interfaceHandle->functions)
-                if (function.body == nullptr)
+                if (std::holds_alternative<std::monostate>(function.body))
                     return witError(
                         std::format("the function {} of {} is not bound", name, interfaceHandle->name));
             auto binding = wit::component::LinkerResourceBinding { linker->linker, std::move(bound) };
@@ -289,7 +357,7 @@ isoline_error_t* ISOLINE_CALL isoline_component_linker_define_interface(
             auto spec = specs.begin();
             for (auto const& [name, function]: interfaceHandle->functions)
             {
-                if (auto defined = linker->linker.defineFunction(spec->first, spec->second, function.body);
+                if (auto defined = defineBody(linker->linker, spec->first, spec->second, function.body);
                     !defined)
                     return invalid(defined.error().message());
                 ++spec;

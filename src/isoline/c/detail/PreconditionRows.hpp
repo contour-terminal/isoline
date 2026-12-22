@@ -192,7 +192,14 @@ inline constexpr auto PreconditionRows = std::to_array<PreconditionRow>({
     { .site = "isoline::wit::component::ComponentTypeBuilder::function", .guard = "isoline_component_linker_define_interface::$_0::operator()", .code = 0 },
     { .site = "isoline::component::api::Linker::defineResource", .guard = "isoline_component_linker_define_interface::$_0::operator()", .code = 0 },
     { .site = "isoline::component::api::Linker::defineFunction", .guard = "isoline_component_linker_define_interface::$_0::operator()", .code = 0 },
+    { .site = "isoline::component::api::Linker::defineAsyncFunction", .guard = "isoline_component_linker_define_interface::$_0::operator()", .code = 0 },
     { .site = "isoline::component::api::HostComponentContext::newOwn", .guard = "isoline_component_new_own::$_0::operator()", .code = 0 },
+    // Asynchronous host functions (P17b): the C completion's flags refuse a second settlement before any cancel
+    // request, a cancelled() before its cancel callback ran, and a second cancel callback, which the C++ completion
+    // checks as its preconditions.
+    { .site = "isoline::component::runtime::HostSettlement::settle", .guard = "isoline_host_completion_resolve::$_0::operator()|isoline_host_completion_fail", .code = ISOLINE_ERROR_INVALID_ARGUMENT },
+    { .site = "isoline::component::runtime::HostSettlement::settleCancelled", .guard = "isoline_host_completion_cancelled", .code = ISOLINE_ERROR_INVALID_ARGUMENT },
+    { .site = "isoline::component::runtime::HostSettlement::onCancel", .guard = "isoline_host_completion_on_cancel::$_0::operator()", .code = ISOLINE_ERROR_INVALID_ARGUMENT },
     { .site = "isoline::component::canonical::Values::~Values", .guard = "*", .code = 0 },
     { .site = "isoline::component::canonical::ValueBuilder::~ValueBuilder", .guard = "*", .code = 0 },
 });

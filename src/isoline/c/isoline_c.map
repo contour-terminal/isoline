@@ -29,6 +29,7 @@ ISOLINE_C_0.1 {
     isoline_component_instance_delete;
     isoline_component_instance_func;
     isoline_component_instantiate;
+    isoline_component_interface_bind_async_func;
     isoline_component_interface_bind_func;
     isoline_component_interface_bind_resource;
     isoline_component_interface_delete;
@@ -116,6 +117,12 @@ ISOLINE_C_0.1 {
     isoline_global_get;
     isoline_global_new;
     isoline_global_set;
+    isoline_host_completion_cancelled;
+    isoline_host_completion_copy;
+    isoline_host_completion_fail;
+    isoline_host_completion_on_cancel;
+    isoline_host_completion_release;
+    isoline_host_completion_resolve;
     isoline_instance_new;
     isoline_interrupt_handle_delete;
     isoline_interrupt_handle_interrupt;

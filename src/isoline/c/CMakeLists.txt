@@ -48,6 +48,7 @@ set(isolineCSources
     Error.cpp
     Extern.cpp
     Func.cpp
+    HostCompletion.cpp
     Instance.cpp
     Module.cpp
     Store.cpp

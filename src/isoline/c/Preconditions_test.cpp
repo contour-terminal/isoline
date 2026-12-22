@@ -26,6 +26,7 @@
 #include <isoline/c/detail/ComponentValues.hpp>
 #include <isoline/c/detail/PreconditionRows.hpp>
 #include <isoline/c/isoline.h>
+#include <isoline/component/runtime/testing/StoreFixtures.hpp>
 
 namespace
 {
@@ -657,6 +658,90 @@ auto componentStoreLimits() -> isoline_error_code_t
     return code;
 }
 
+/// The host's WIT and a component that re-exports its asynchronous `slow`.
+constexpr auto AsyncHostWit =
+    std::string_view { "package local:host;\ninterface api {\n  slow: async func();\n}\n" };
+constexpr auto UsesAsyncHost = std::string_view { R"((component
+  (import "local:host/api" (instance $api (export "slow" (func async))))
+  (alias export $api "slow" (func $slow))
+  (export "slow" (func $slow))
+))" };
+
+/// What the misuses of one host completion answered, inside its start.
+struct CompletionMisuses
+{
+    std::array<isoline_error_code_t, 4> codes {}; ///< Each misuse's code.
+};
+
+void ISOLINE_CALL misuseCompletion(void* context,
+                                   isoline_component_caller_t* /*caller*/,
+                                   isoline_component_values_t const* /*arguments*/,
+                                   isoline_host_completion_t* completion)
+{
+    auto& misuses = *static_cast<CompletionMisuses*>(context);
+    auto const noCancel = [](void*, isoline_host_completion_t*) {
+    };
+    misuses.codes[0] = codeOf(isoline_host_completion_cancelled(completion));
+    isoline_error_delete(isoline_host_completion_on_cancel(completion, noCancel, nullptr, nullptr));
+    misuses.codes[1] = codeOf(isoline_host_completion_on_cancel(completion, noCancel, nullptr, nullptr));
+    isoline_error_delete(isoline_host_completion_fail(completion, 1));
+    misuses.codes[2] = codeOf(isoline_host_completion_fail(completion, 2));
+    misuses.codes[3] = codeOf(isoline_host_completion_resolve(
+        completion,
+        [](void*, isoline_component_value_builder_t*) { return static_cast<isoline_error_t*>(nullptr); },
+        nullptr,
+        nullptr));
+    isoline_host_completion_release(completion);
+}
+
+/// A host completion settled twice, cancelled unasked, and given a second cancel callback: INVALID_ARGUMENT,
+/// each, never the C++ completion's precondition.
+auto hostCompletionMisused() -> isoline_error_code_t
+{
+    auto misuses = CompletionMisuses {};
+    auto* const engine = wasm_engine_new();
+    auto const bytes = isoline::component::runtime::testing::componentOfText(UsesAsyncHost);
+    auto* component = static_cast<isoline_component_t*>(nullptr);
+    isoline_error_delete(isoline_component_new(
+        engine, nullptr, reinterpret_cast<uint8_t const*>(bytes.data()), bytes.size(), &component));
+    auto* host = static_cast<isoline_component_interface_t*>(nullptr);
+    isoline_error_delete(isoline_component_interface_new(
+        AsyncHostWit.data(), AsyncHostWit.size(), "local:host/api", 14, &host));
+    isoline_error_delete(
+        isoline_component_interface_bind_async_func(host, "slow", 4, misuseCompletion, &misuses, nullptr));
+    auto* linker = static_cast<isoline_component_linker_t*>(nullptr);
+    isoline_error_delete(isoline_component_linker_new(nullptr, &linker));
+    isoline_error_delete(isoline_component_linker_define_interface(linker, host));
+    auto* store = static_cast<isoline_component_store_t*>(nullptr);
+    isoline_error_delete(isoline_component_store_new(engine, nullptr, &store));
+    auto* instance = static_cast<isoline_component_instance_t*>(nullptr);
+    isoline_error_delete(isoline_component_instantiate(store, component, linker, &instance));
+    auto* slow = static_cast<isoline_component_func_t*>(nullptr);
+    isoline_error_delete(isoline_component_instance_func(instance, "slow", 4, &slow));
+    auto* builder = static_cast<isoline_component_value_builder_t*>(nullptr);
+    isoline_error_delete(isoline_component_func_arguments(slow, &builder));
+    auto* arguments = static_cast<isoline_component_values_t*>(nullptr);
+    isoline_error_delete(isoline_component_value_builder_finish(builder, &arguments));
+    auto* call = static_cast<isoline_call_t*>(nullptr);
+    auto* trap = static_cast<wasm_trap_t*>(nullptr);
+    isoline_error_delete(isoline_component_func_call_async(slow, arguments, &call, &trap));
+    wasm_trap_delete(trap);
+    isoline_call_delete(call);
+    isoline_component_values_delete(arguments);
+    isoline_component_value_builder_delete(builder);
+    isoline_component_func_delete(slow);
+    isoline_component_instance_delete(instance);
+    isoline_component_store_delete(store);
+    isoline_component_linker_delete(linker);
+    isoline_component_interface_delete(host);
+    isoline_component_delete(component);
+    wasm_engine_delete(engine);
+    return std::ranges::all_of(misuses.codes,
+                               [](auto code) { return code == ISOLINE_ERROR_INVALID_ARGUMENT; })
+               ? ISOLINE_ERROR_INVALID_ARGUMENT
+               : 0;
+}
+
 using Scenario = isoline_error_code_t (*)();
 
 /// Each row's scenario, by site: what the C API answers the input that would violate the site's
@@ -702,6 +787,9 @@ auto scenarios() -> std::map<std::string_view, Scenario>
         { "isoline::component::canonical::ValueView::string", &componentValueOfAnotherKind },
         { "isoline::component::canonical::ValueView::resource", &componentValueOfAnotherKind },
         { "isoline::component::api::ComponentStore::ComponentStore", &componentStoreLimits },
+        { "isoline::component::runtime::HostSettlement::settle", &hostCompletionMisused },
+        { "isoline::component::runtime::HostSettlement::settleCancelled", &hostCompletionMisused },
+        { "isoline::component::runtime::HostSettlement::onCancel", &hostCompletionMisused },
     };
     for (auto const& row: PreconditionRows)
     {
