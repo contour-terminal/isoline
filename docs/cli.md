@@ -109,7 +109,7 @@ the lower limit rather than being refused.
 `isoline run app.wasm [grants] [-- arguments]` instantiates a component over the WASI 0.3.2 host (wasi:cli,
 wasi:clocks, wasi:random, wasi:filesystem, wasi:sockets and wasi:http, every network operation denied unless
 granted, see [Network grants](#network-grants)) and calls its
-`wasi:cli/run@0.3.2#run` (the WASI 0.2.9 interfaces `wasm32-wasip3` toolchains still link are served too, and
+`wasi:cli/run@0.3.2#run`, or that of any semver-compatible 0.3 release the component was built against (the WASI 0.2.9 interfaces `wasm32-wasip3` toolchains still link are served too, and
 `wasi:cli/run@0.2.0` is never called: [wasi.md](wasi.md) has what is implemented and the permission model). A
 component gets its arguments (the first is the component file's name, without its directory), the standard
 streams, the clocks and randomness, and **nothing else unless granted**:
@@ -166,7 +166,7 @@ with exit 125, naming the file: trust never falls back to nothing.
 
 `isoline serve app.wasm --listen 127.0.0.1:8080` serves a `wasi:http/service` component: it loads the component
 once, listens, and answers each request with a store of its own (a fresh instance, its grants opened anew), calling
-its `wasi:http/handler@0.3.2#handle` and streaming the response as the component writes it. The first line on
+its `wasi:http/handler@0.3.2#handle` (or a semver-compatible release's) and streaming the response as the component writes it. The first line on
 standard error is `isoline: serving http://ADDRESS:PORT/`, with the port the system picked for `:0`. The guest side
 takes `run`'s grants (`--dir`, `--read-only-dir`, `--env`, `--cwd`), its network grants and `--wasi-call-log`, and
 its standard input is at its end. A component without a `wasi:http/handler` export is refused (126, "not a

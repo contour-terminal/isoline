@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <expected>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -227,6 +228,18 @@ struct ExternName
 ///         validator reports it at the stage wasm-tools does, after the name's attributes.
 [[nodiscard]] std::expected<ExternName, NameError> parseExternName(std::string_view text,
                                                                    ComponentFeatureSet features);
+
+/// The name a versioned interface name stands for where that exact name is not among @p candidates (D8): the
+/// same interface at the highest compatible version (isSemverCompatible()). An import is matched with its
+/// definition so, and an export with the path a host asks for, so that a guest built against another
+/// release of an interface links both ways.
+/// @param name The name asked for.
+/// @param candidates The names there are, in any order.
+/// @param features The gated features the names are parsed with (parseExternName()).
+/// @return One of @p candidates (of two that differ in build metadata only, the lesser as text); none when
+///         no candidate is compatible, or @p name is no interface name with a version.
+[[nodiscard]] std::optional<std::string_view> highestCompatibleName(
+    std::string_view name, std::span<std::string_view const> candidates, ComponentFeatureSet features);
 
 /// The key under which strong uniqueness compares a name (Explainer, "strongly-unique"; wasmparser's
 /// Ord for ComponentName, names.rs:384-470): two names conflict exactly when their keys are equal.
