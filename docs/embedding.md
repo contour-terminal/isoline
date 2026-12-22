@@ -1021,6 +1021,11 @@ the linker as it was: a path that is not extern names (`InvalidPath`), one defin
 function, a type not of the linker's arena, a parameter label that is not kebab-case or repeats, a
 resource name not in UTF-8. Once built, a linker is read by any number of stores and threads.
 
+An export is asked for by the same paths (`ComponentInstance::function`, `module`, `resource`, and the typed
+bindings over them) and found by the same rule as an import's definition: the exact name, else the highest
+semver-compatible version of the interface. A host that asks for `wasi:cli/run@0.3.2#run` so runs a guest built
+against 0.3.0.
+
 An import matches the definition of its exact name; else, for an interface name, the highest
 semver-compatible version (from 1.0.0 the major, `0.M.x` the major and minor, `0.0.N` only itself); else,
 for an instance import that `implements` an interface, that interface. An import Wasmtime would check

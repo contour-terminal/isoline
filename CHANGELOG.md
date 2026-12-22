@@ -25,6 +25,10 @@ The changes an embedder notices, newest first. Isoline has not made a release ye
 
 ### Changed
 
+- **A component's exports are found by semver-compatible version**, as its imports already were: `isoline run`,
+  `isoline serve`, `ComponentInstance::function`, `module` and `resource`, and the typed bindings take the exact
+  name, else the highest compatible version of the interface. A guest built against another WASI 0.3 release than
+  the host's (wasi-sdk 34 targets 0.3.0) is no longer refused as "not a wasi:cli/command component".
 - **A component store's lockdown destroys the host resources it holds, and a store's end destroys the guests' owns
   before the host's.** A host type's destructor (`HostResourceType`) now runs when the store locks down, as it
   did at the store's end, and `drop` of a host type's own that an unwinding thread runs destroys it too. At the

@@ -57,6 +57,7 @@ using isoline::component::api::StoreEffect;
 using isoline::component::api::StoreEffectTexts;
 using isoline::component::api::testing::ApiHarness;
 using isoline::component::api::testing::callWith;
+using isoline::component::api::testing::constantFunction;
 using isoline::component::api::testing::functionSpec;
 using isoline::component::api::testing::hostFunction;
 using isoline::component::api::testing::instanceOf;
@@ -1843,6 +1844,52 @@ TEST_CASE("HostResources.hostBorrowOfAGuestResourceMustBeAlive")
     REQUIRE_FALSE(after.has_value());
     CHECK(after.error().failure == ComponentCallFailure::ArgumentMismatch);
     CHECK_FALSE(typedStore.isLockedDown());
+}
+
+TEST_CASE("ComponentInstance.exportOfACompatibleVersion")
+{
+    // An export is found as the linker finds an import's definition: the exact name first, else the
+    // highest semver-compatible version of the interface.
+    auto harness = ApiHarness {};
+    auto linker = Linker { ComponentConfig {} };
+    require(linker.defineFunction(
+        "f", functionSpec({}, primitive(linker, ValueKind::U32)), constantFunction(uint32_t { 7 })));
+    auto store = harness.store();
+    auto instance = instanceOf(store.instantiate(harness.load(componentText(R"((component
+        (import "f" (func $f (result u32)))
+        (core module $m
+            (func (export "a") (result i32) (i32.const 30))
+            (func (export "b") (result i32) (i32.const 31)))
+        (core instance $i (instantiate $m))
+        (func $a (result u32) (canon lift (core func $i "a")))
+        (func $b (result u32) (canon lift (core func $i "b")))
+        (instance $ia (export "run" (func $a)))
+        (instance $ib (export "run" (func $b)))
+        (instance $host (export "run" (func $f)))
+        (export "ns:p/i@0.3.0" (instance $ia))
+        (export "ns:p/i@0.3.1" (instance $ib))
+        (export "ns:p/host@0.3.0" (instance $host))
+        (export "plain" (func $a))))")),
+                                                 linker));
+
+    CHECK(u32Of(callWith(instance, "ns:p/i@0.3.0#run")) == 30); // the exact name, over a higher version
+    CHECK(u32Of(callWith(instance, "ns:p/i@0.3.2#run")) == 31); // the highest compatible one
+    // A host function re-exported is typed by the export that was found.
+    CHECK(u32Of(callWith(instance, "ns:p/host@0.3.2#run")) == 7);
+
+    for (auto const path: { "ns:p/i@0.4.0#run",
+                            "ns:p/i@0.2.0#run",
+                            "ns:p/i#run",
+                            "ns:p/other@0.3.0#run",
+                            "ns:q/i@0.3.0#run",
+                            "ns:p/i@0.3.2#other",
+                            "plan" })
+    {
+        CAPTURE(path);
+        auto const found = instance.function(path);
+        REQUIRE(found.has_value());
+        CHECK_FALSE(found->has_value());
+    }
 }
 
 TEST_CASE("ComponentInstance.exportedModulesAndResources")
