@@ -10,12 +10,14 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include <isoline/api/Engine.hpp>
 #include <isoline/c/component.h>
 #include <isoline/c/detail/ComponentValues.hpp>
 #include <isoline/c/detail/Engine.hpp>
+#include <isoline/c/detail/Error.hpp>
 #include <isoline/component/Limits.hpp>
 #include <isoline/component/api/ComponentStore.hpp>
 #include <isoline/component/api/Linker.hpp>
@@ -58,6 +60,19 @@ class ComponentStoreContext
     /// Whether a call into the store from C is in progress: a host function runs inside one.
     [[nodiscard]] auto isRunning() const noexcept -> bool { return _entries != 0; }
 
+    /// The context of the store a host function runs in: what its callee finds the C store by.
+    /// @return It; null for a store the C API did not make.
+    [[nodiscard]] static auto of(component::api::ComponentStore& store) noexcept -> ComponentStoreContext*;
+
+    /// Keeps @p error, a C host function's, until the call it ended takes it (takeHostError()): the host
+    /// failure carries the returned token as its code. Throws std::bad_alloc.
+    /// @return Its token; never 0.
+    [[nodiscard]] auto parkHostError(ErrorPtr error) -> uint32_t;
+
+    /// The error parked under @p token, which is consumed.
+    /// @return It; null when none is parked under @p token.
+    [[nodiscard]] auto takeHostError(uint32_t token) noexcept -> ErrorPtr;
+
     /// What argument values built for @p function are stamped with: equal for every handle of one function of
     /// the store, so a builder made through one handle is accepted by another.
     /// @return Its owner, never NoValuesOwner. Throws std::bad_alloc.
@@ -72,7 +87,12 @@ class ComponentStoreContext
         {
             ++context._entries;
         }
-        ~EntryScope() { --_context->_entries; }
+        /// Leaves the store; the outermost entry drops the host errors no call took.
+        ~EntryScope()
+        {
+            if (--_context->_entries == 0)
+                _context->_parkedErrors.clear();
+        }
         EntryScope(EntryScope const&) = delete;
         EntryScope(EntryScope&&) = delete;
         EntryScope& operator=(EntryScope const&) = delete;
@@ -93,6 +113,8 @@ class ComponentStoreContext
     std::unique_ptr<api::IMemoryAllocator> _allocator;            ///< Allocates the store's memories.
     std::unique_ptr<component::api::ComponentStore> _store {};    ///< The C++ store; destroyed first.
     std::vector<component::api::ComponentFunction> _functions {}; ///< The functions handed out, by owner - 1.
+    std::vector<std::pair<uint32_t, ErrorPtr>> _parkedErrors {};  ///< Host errors no call took yet, by token.
+    uint32_t _nextErrorToken = 1;                                 ///< The next parked error's token; never 0.
     uint32_t _entries = 0;                                        ///< The calls into the store in progress.
     bool _isDeleted = false; ///< Whether isoline_component_store_delete() ended it.
 };

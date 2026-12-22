@@ -22,6 +22,7 @@
  */
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -132,8 +133,17 @@ enum isoline_error_code_enum
     ISOLINE_ERROR_VALUE_TYPE_MISMATCH = 43,
     /** A component value past its store's live-bytes budget, refused before it was allocated. */
     ISOLINE_ERROR_VALUE_BUDGET_EXCEEDED = 44,
+    /** A WASI host, store or grant that could not be set up: the message names what and why. */
+    ISOLINE_ERROR_WASI_SETUP = 45,
+    /** A component run as a WASI command that exports no wasi:cli/run. */
+    ISOLINE_ERROR_NOT_A_COMMAND = 46,
+    /** A network rule that does not parse, or names no operation: the message names it. */
+    ISOLINE_ERROR_NETWORK_RULE = 47,
+    /** WIT a host interface is read from that does not resolve, or an interface item bound wrongly or left
+     * unbound: the message names it, and isoline_error_source_position() gives where in the host's text. */
+    ISOLINE_ERROR_WIT = 48,
     /** The highest code. */
-    ISOLINE_ERROR_LAST = ISOLINE_ERROR_VALUE_BUDGET_EXCEEDED
+    ISOLINE_ERROR_LAST = ISOLINE_ERROR_WIT
 };
 
 /**
@@ -224,6 +234,17 @@ extern "C"
      */
     ISOLINE_API const isoline_error_t* ISOLINE_CALL isoline_error_cause(isoline_error_t const* error)
         ISOLINE_NOEXCEPT;
+
+    /**
+     * Where in a text the library read @p error was found: a WIT error's line and column in the host's own
+     * text (isoline_component_interface_new()), both counted from 1, the column in bytes.
+     * @param outLine Receives the line; untouched when there is no position.
+     * @param outColumn Receives the column; untouched when there is no position.
+     * @return Whether @p error has a position: false for NULL arguments and for every error of no text.
+     */
+    ISOLINE_API bool ISOLINE_CALL isoline_error_source_position(isoline_error_t const* error,
+                                                                uint32_t* outLine,
+                                                                uint32_t* outColumn) ISOLINE_NOEXCEPT;
 
 #if defined(__cplusplus)
 }

@@ -377,6 +377,138 @@ extern "C"
                                 isoline_component_values_t** outResults,
                                 wasm_trap_t** outTrap) ISOLINE_NOEXCEPT;
 
+    /*
+     * Host interfaces from WIT. The unit a C host defines is one interface of a WIT package document the host
+     * supplies, read alone (`package local:host; interface api { resource counter; add: func(a: u32, b: u32)
+     * -> u32; }`): its records, variants, enums, flags and resources are named in that text, so WIT errors
+     * are positioned in it (isoline_error_source_position()). Each function is bound by its name in the
+     * interface (`add`, `[constructor]counter`, `[method]counter.get`, `[static]counter.make`) to a callback,
+     * and each resource by its name to a resource type; a linker then defines the interface whole, under the
+     * interface's qualified name (`local:host/api`).
+     */
+
+    /** One interface of a host's WIT and what its items are bound to. Read by linkers, which keep what they
+     * defined of it: it may be deleted once defined. */
+    typedef struct isoline_component_interface_t isoline_component_interface_t;
+
+    /** The store a host function runs in, borrowed for the length of one callback. */
+    typedef struct isoline_component_caller_t isoline_component_caller_t;
+
+    /** A resource type the host defines: a name and what destroys one. Copies share its identity. */
+    typedef struct isoline_component_resource_type_t isoline_component_resource_type_t;
+
+    /**
+     * A host function's body: reads @p arguments (one root per parameter, lent for the call) and builds its
+     * results into @p results (one root per result, lent for the call: it is never finished by the callback).
+     * It runs on the thread calling into the store, and may call back into the store's instances.
+     * @return NULL for success; else an error, which the library takes: the call ends with a HOST_FAILURE
+     * trap carrying its message, and the store locks down. Results not of the function's type end it so too.
+     */
+    typedef isoline_error_t*(ISOLINE_CALL* isoline_component_func_callback_t)(
+        void* context,
+        isoline_component_caller_t* caller,
+        isoline_component_values_t const* arguments,
+        isoline_component_value_builder_t* results);
+
+    /** Destroys the host resource @p representation stands for: once per own dropped, or left in a guest's
+     * table when its store ends or locks down. It runs no guest code, and must not call into the store. */
+    typedef void(ISOLINE_CALL* isoline_resource_destroy_callback_t)(void* context, uint32_t representation);
+
+    /**
+     * The interface @p interfaceName (`local:host/api`, with `@version` for a versioned package) of the WIT
+     * package document @p wit (UTF-8, @p witLength bytes), resolved alone: a `use` of another package is
+     * refused. Its functions and resources are bound next, by name.
+     * @param outInterface Receives it, owned by the caller.
+     * @return NULL; WIT for text that does not resolve (positioned), past the WIT reader's caps, or that
+     * holds no such interface; INVALID_ARGUMENT for a NULL argument.
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL
+    isoline_component_interface_new(char const* wit,
+                                    size_t witLength,
+                                    char const* interfaceName,
+                                    size_t interfaceNameLength,
+                                    isoline_component_interface_t** outInterface) ISOLINE_NOEXCEPT;
+
+    /**
+     * Binds the function @p name of the interface to @p callback, called with @p context.
+     * @param finalizer Called once with @p context when nothing can call @p callback any more: the interface,
+     *        and every linker and store that defined it, gone. NULL for none. Called also when the binding is
+     *        refused.
+     * @return NULL; WIT for no such function; INVALID_ARGUMENT for one bound already, or a NULL argument.
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL
+    isoline_component_interface_bind_func(isoline_component_interface_t* interface_,
+                                          char const* name,
+                                          size_t nameLength,
+                                          isoline_component_func_callback_t callback,
+                                          void* context,
+                                          void(ISOLINE_CALL* finalizer)(void*)) ISOLINE_NOEXCEPT;
+
+    /**
+     * Binds the resource @p name of the interface to @p type: the guest's handles of it are @p type's.
+     * @return NULL; WIT for no such resource; INVALID_ARGUMENT for one bound already, or a NULL argument.
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL
+    isoline_component_interface_bind_resource(isoline_component_interface_t* interface_,
+                                              char const* name,
+                                              size_t nameLength,
+                                              isoline_component_resource_type_t const* type) ISOLINE_NOEXCEPT;
+
+    /** Deletes @p interface_; NULL is nothing to do. Linkers keep what they defined of it. */
+    ISOLINE_API void ISOLINE_CALL
+    isoline_component_interface_delete(isoline_component_interface_t* interface_) ISOLINE_NOEXCEPT;
+
+    /**
+     * Defines every function and resource of @p interface_ in @p linker, under the interface's name, each
+     * function's type built from the WIT with the bound resources' types. Every item is checked first: an
+     * unbound one defines nothing.
+     * @return NULL; WIT for an unbound function or resource (naming it) or a type past the linker's caps;
+     *         INVALID_ARGUMENT for a path @p linker defines already (the definitions before it stay), or a
+     * NULL argument.
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL isoline_component_linker_define_interface(
+        isoline_component_linker_t* linker, isoline_component_interface_t const* interface_) ISOLINE_NOEXCEPT;
+
+    /**
+     * A resource type named @p name (UTF-8, for messages), distinct from every other made.
+     * @param destroy Destroys one; NULL for a type with nothing to destroy.
+     * @param finalizer Called once with @p context when no store, linker or handle holds the type any more;
+     *        NULL for none. Called also when the type is refused.
+     * @param outType Receives it, owned by the caller.
+     * @return NULL; or INVALID_ARGUMENT for a NULL argument. A name that is not UTF-8 is refused where an
+     *         interface binding it is defined (INVALID_ARGUMENT).
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL
+    isoline_component_resource_type_new(char const* name,
+                                        size_t nameLength,
+                                        isoline_resource_destroy_callback_t destroy,
+                                        void* context,
+                                        void(ISOLINE_CALL* finalizer)(void*),
+                                        isoline_component_resource_type_t** outType) ISOLINE_NOEXCEPT;
+
+    /** A copy of @p type: the same resource type, owned by the caller. NULL for NULL, or out of host memory.
+     */
+    ISOLINE_API isoline_component_resource_type_t* ISOLINE_CALL
+    isoline_component_resource_type_copy(isoline_component_resource_type_t const* type) ISOLINE_NOEXCEPT;
+
+    /** Deletes @p type; NULL is nothing to do. Stores and linkers keep the type. */
+    ISOLINE_API void ISOLINE_CALL
+    isoline_component_resource_type_delete(isoline_component_resource_type_t* type) ISOLINE_NOEXCEPT;
+
+    /**
+     * An own of the host resource @p representation of @p type, for a host function to return: the guest's
+     * table takes it when the results are lowered. Inside a host function only, through its caller.
+     * @param outResourceType Receives the resource type the store knows @p type by: what
+     *        isoline_component_value_builder_resource() takes, with @p representation.
+     * @return NULL; or INVALID_ARGUMENT when no instantiation of the store imported @p type, or for a NULL
+     *         argument.
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL
+    isoline_component_new_own(isoline_component_caller_t* caller,
+                              isoline_component_resource_type_t const* type,
+                              uint32_t representation,
+                              uint32_t* outResourceType) ISOLINE_NOEXCEPT;
+
 #if defined(__cplusplus)
 }
 #endif

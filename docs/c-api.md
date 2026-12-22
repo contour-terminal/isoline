@@ -518,6 +518,10 @@ argument, which `wasm_val_t` cannot hold, says to use `isoline_func_call()`, whe
 - **A host function's trap comes back by identity.** The trap a callback returns is handed to whoever called
   into the guest as the same object, its message intact, however deeply the callback ran. A nested call's
   trap stays with the nested caller (the callback that made the call) unless that callback returns it.
+- **A component host function's error comes back by its message.** A callback bound to a WIT interface
+  (`isoline_component_interface_bind_func()`) returns an `isoline_error_t`; the library takes it, the call ends
+  with an `ISOLINE_CALL_FAILURE_HOST_FAILURE` trap whose message ends with the error's, and the store locks down.
+  Its arguments and its results builder are lent for the callback; the call finishes the results.
 - **`isoline_trap_refused_growth()`** names the first `memory.grow` and `table.grow` the call was refused, which
   may be why the guest gave up.
 - **Results.** A callback's results start of their kinds and zero (a null reference) until it writes them; one
@@ -684,6 +688,10 @@ give every value.
 | `ISOLINE_ERROR_INSTANTIATION_FAILURE` | 42 | An instantiation that failed once it ran, or that its store refused to begin. | always 0 |
 | `ISOLINE_ERROR_VALUE_TYPE_MISMATCH` | 43 | A component value that is not of the type its position expects, or outside it: the message names the path. | always 0 |
 | `ISOLINE_ERROR_VALUE_BUDGET_EXCEEDED` | 44 | A component value past its store's live-bytes budget, refused before it was allocated. | always 0 |
+| `ISOLINE_ERROR_WASI_SETUP` | 45 | A WASI host, store or grant that could not be set up: the message names what and why. | always 0 |
+| `ISOLINE_ERROR_NOT_A_COMMAND` | 46 | A component run as a WASI command that exports no wasi:cli/run. | always 0 |
+| `ISOLINE_ERROR_NETWORK_RULE` | 47 | A network rule that does not parse, or names no operation: the message names it. | always 0 |
+| `ISOLINE_ERROR_WIT` | 48 | WIT a host interface is read from that does not resolve, or an interface item bound wrongly or left unbound: the message names it, and isoline_error_source_position() gives where in the host's text. | always 0 |
 
 <a id="details-invalidtypereason"></a>
 ### Details: InvalidTypeReason

@@ -195,6 +195,10 @@ inline constexpr auto ErrorCodeRows = std::to_array<ErrorCodeRow>({
     { .code = ISOLINE_ERROR_VALUE_BUDGET_EXCEEDED,
       .name = "value_budget_exceeded",
       .family = DetailFamily::None },
+    { .code = ISOLINE_ERROR_WASI_SETUP, .name = "wasi_setup", .family = DetailFamily::None },
+    { .code = ISOLINE_ERROR_NOT_A_COMMAND, .name = "not_a_command", .family = DetailFamily::None },
+    { .code = ISOLINE_ERROR_NETWORK_RULE, .name = "network_rule", .family = DetailFamily::None },
+    { .code = ISOLINE_ERROR_WIT, .name = "wit", .family = DetailFamily::None },
 });
 
 static_assert(

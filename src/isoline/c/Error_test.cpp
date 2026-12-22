@@ -359,6 +359,10 @@ TEST_CASE("ErrorRows.codesAreUniqueAndStable", "[c-api]")
         { 42, "instantiation_failure" },
         { 43, "value_type_mismatch" },
         { 44, "value_budget_exceeded" },
+        { 45, "wasi_setup" },
+        { 46, "not_a_command" },
+        { 47, "network_rule" },
+        { 48, "wit" },
     });
     STATIC_CHECK(Published.size() == ISOLINE_ERROR_LAST);
     STATIC_CHECK(ISOLINE_ERROR_DECODE == 7);

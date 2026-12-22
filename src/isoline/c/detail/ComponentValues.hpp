@@ -147,7 +147,21 @@ enum class ValueBuilderState : uint8_t
 {
     Building, ///< Steps are taken; finish() has not been called.
     Spent,    ///< finish() was called: every later step is refused.
+    Lent,     ///< Steps are taken; its owner finishes it, so finish() is refused (a host function's results).
 };
+
+/// A builder of a host function's results, lent to its callback: the C++ call's own builder, which the call
+/// finishes after the callback returned.
+/// @param builder The call's builder; outlives the handle.
+/// @return The handle. Throws std::bad_alloc.
+[[nodiscard]] auto lendValueBuilder(component::canonical::ValueBuilder& builder)
+    -> std::unique_ptr<isoline_component_value_builder_t>;
+
+/// A host function's arguments, lent to its callback.
+/// @param values The call's arguments; outlive the handle.
+/// @return The handle. Throws std::bad_alloc.
+[[nodiscard]] auto lendValues(component::canonical::Values const& values)
+    -> std::unique_ptr<isoline_component_values_t>;
 
 } // namespace isoline::c::detail
 
@@ -156,15 +170,25 @@ enum class ValueBuilderState : uint8_t
 struct isoline_component_value_builder_t
 {
     std::shared_ptr<void const> keepAlive; ///< Keeps the arena alive; destroyed last.
-    std::unique_ptr<isoline::component::canonical::ValueBuilder> builder;      ///< The builder; never null.
+    std::unique_ptr<isoline::component::canonical::ValueBuilder>
+        owned;                                                      ///< The builder it owns; null when lent.
+    isoline::component::canonical::ValueBuilder* builder = nullptr; ///< The builder; never null.
     isoline::c::detail::ValuesOwner owner = isoline::c::detail::NoValuesOwner; ///< What it is made for.
     isoline::c::detail::ValueBuilderState state =
         isoline::c::detail::ValueBuilderState::Building; ///< Whether it takes steps.
 };
 
-/// Component values (component_value.h): the flat arena, charged to its budget until deleted.
+/// Component values (component_value.h): the flat arena, charged to its budget until deleted; or a host
+/// function's arguments, lent for its callback.
 struct isoline_component_values_t
 {
-    isoline::component::canonical::Values values;                              ///< The values.
+    std::optional<isoline::component::canonical::Values> owned;  ///< The values it owns; or none.
+    isoline::component::canonical::Values const* lent = nullptr; ///< The values lent; or null.
     isoline::c::detail::ValuesOwner owner = isoline::c::detail::NoValuesOwner; ///< What they were built for.
+
+    /// The values: its own, or those lent.
+    [[nodiscard]] auto values() const noexcept -> isoline::component::canonical::Values const&
+    {
+        return lent != nullptr ? *lent : *owned;
+    }
 };

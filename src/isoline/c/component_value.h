@@ -232,7 +232,8 @@ extern "C"
      * The values, once every root is built; the builder is spent afterwards, every later step refused.
      * @param outValues Receives them, owned by the caller.
      * @return NULL; VALUE_TYPE_MISMATCH when a compound is open, a root is missing, or a step was refused
-     * (its error again); VALUE_BUDGET_EXCEEDED; INVALID_ARGUMENT for a NULL argument or a spent builder.
+     * (its error again); VALUE_BUDGET_EXCEEDED; INVALID_ARGUMENT for a NULL argument, a spent builder, or a
+     * host function's results (its call finishes them).
      */
     ISOLINE_API isoline_error_t* ISOLINE_CALL isoline_component_value_builder_finish(
         isoline_component_value_builder_t* builder, isoline_component_values_t** outValues) ISOLINE_NOEXCEPT;

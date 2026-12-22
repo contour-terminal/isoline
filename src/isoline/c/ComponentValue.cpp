@@ -18,7 +18,6 @@
 #include <isoline/c/isoline.h>
 
 namespace canonical = isoline::component::canonical;
-namespace types = isoline::component::types;
 namespace detail = isoline::c::detail;
 
 namespace isoline::c::detail
@@ -30,18 +29,34 @@ auto newValueBuilder(std::shared_ptr<void const> keepAlive,
                      std::shared_ptr<component::canonical::LiveBytesBudget> budget,
                      ValuesOwner owner) -> std::unique_ptr<isoline_component_value_builder_t>
 {
+    auto owned = std::make_unique<component::canonical::ValueBuilder>(arena, roots, std::move(budget));
+    auto* const builder = owned.get();
+    return std::make_unique<isoline_component_value_builder_t>(
+        isoline_component_value_builder_t { .keepAlive = std::move(keepAlive),
+                                            .owned = std::move(owned),
+                                            .builder = builder,
+                                            .owner = owner,
+                                            .state = ValueBuilderState::Building });
+}
+
+auto lendValueBuilder(component::canonical::ValueBuilder& builder)
+    -> std::unique_ptr<isoline_component_value_builder_t>
+{
     return std::make_unique<isoline_component_value_builder_t>(isoline_component_value_builder_t {
-        .keepAlive = std::move(keepAlive),
-        .builder = std::make_unique<component::canonical::ValueBuilder>(arena, roots, std::move(budget)),
-        .owner = owner,
-        .state = ValueBuilderState::Building });
+        .keepAlive = nullptr, .owned = nullptr, .builder = &builder, .state = ValueBuilderState::Lent });
 }
 
 auto newValues(component::canonical::Values values, ValuesOwner owner)
     -> std::unique_ptr<isoline_component_values_t>
 {
     return std::make_unique<isoline_component_values_t>(
-        isoline_component_values_t { .values = std::move(values), .owner = owner });
+        isoline_component_values_t { .owned = std::move(values), .lent = nullptr, .owner = owner });
+}
+
+auto lendValues(component::canonical::Values const& values) -> std::unique_ptr<isoline_component_values_t>
+{
+    return std::make_unique<isoline_component_values_t>(
+        isoline_component_values_t { .owned = std::nullopt, .lent = &values, .owner = NoValuesOwner });
 }
 
 } // namespace isoline::c::detail
@@ -67,7 +82,7 @@ auto viewOf(isoline_component_values_t const* values, isoline_component_value_t 
 {
     if (values == nullptr)
         return std::nullopt;
-    return values->values.at(canonical::ValuePosition { .node = value.node, .element = value.element });
+    return values->values().at(canonical::ValuePosition { .node = value.node, .element = value.element });
 }
 
 /// The C position of @p view.
@@ -113,7 +128,7 @@ void ISOLINE_CALL isoline_component_values_delete(isoline_component_values_t* va
 
 size_t ISOLINE_CALL isoline_component_values_count(isoline_component_values_t const* values) noexcept
 {
-    return values == nullptr ? 0 : values->values.rootCount();
+    return values == nullptr ? 0 : values->values().rootCount();
 }
 
 isoline_error_t* ISOLINE_CALL isoline_component_values_root(isoline_component_values_t const* values,
@@ -122,9 +137,9 @@ isoline_error_t* ISOLINE_CALL isoline_component_values_root(isoline_component_va
 {
     if (values == nullptr || outValue == nullptr)
         return invalid("isoline_component_values_root: an argument is NULL");
-    if (index >= values->values.rootCount())
+    if (index >= values->values().rootCount())
         return detail::newError(ISOLINE_ERROR_OUT_OF_BOUNDS, 0, "the index is past the values' roots");
-    *outValue = positionOf(values->values.root(index));
+    *outValue = positionOf(values->values().root(index));
     return nullptr;
 }
 
@@ -194,7 +209,7 @@ bool ISOLINE_CALL isoline_component_value_next_sibling(isoline_component_values_
     auto const childView = viewOf(values, value);
     if (!parentView || !childView || outSibling == nullptr)
         return false;
-    auto const next = values->values.nextChild(*parentView, *childView);
+    auto const next = values->values().nextChild(*parentView, *childView);
     if (!next)
         return false;
     *outSibling = positionOf(*next);
@@ -298,6 +313,8 @@ isoline_error_t* ISOLINE_CALL isoline_component_value_builder_finish(
                 return invalid("isoline_component_value_builder_finish: an argument is NULL");
             if (builder->state == detail::ValueBuilderState::Spent)
                 return invalid("the value builder is spent: finish() was called");
+            if (builder->state == detail::ValueBuilderState::Lent)
+                return invalid("the value builder is a host function's results: its call finishes it");
             builder->state = detail::ValueBuilderState::Spent;
             auto values = builder->builder->finish();
             if (!values)

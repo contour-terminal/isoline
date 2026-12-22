@@ -63,7 +63,7 @@ endforeach()
 #
 # The programs that ask the host for memory no vector or buffer can have, so that a lost bound asks for
 # exabytes, run under the build's memory cap and carry the label memory (cmake/IsolineCappedTest.cmake).
-set(isolineCappedCTestPrograms component hostile module serialize types values vectors)
+set(isolineCappedCTestPrograms component hostile interface module serialize types values vectors)
 # The programs whose host-input bounds a hardened libc++ holds to as well (the hardened-stdlib label, which the
 # clang-libcxx-hardened preset runs): a size check that is lost reads past an array there even where it asks
 # for no memory.

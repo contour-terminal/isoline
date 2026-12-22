@@ -174,7 +174,16 @@ inline constexpr auto PreconditionRows = std::to_array<PreconditionRow>({
     { .site = "isoline::component::api::ComponentFunction::type", .guard = "isoline_component_func_arguments::$_0::operator()", .code = ISOLINE_ERROR_STORE_DELETED },
     { .site = "isoline::component::api::Linker::defineModule", .guard = "isoline_component_linker_define_module::$_0::operator()", .code = 0 },
     { .site = "isoline::component::canonical::ValueBuilder::ValueBuilder", .guard = "isoline::c::detail::newValueBuilder", .code = 0 },
-    { .site = "isoline::component::canonical::Trap::message", .guard = "(anonymous namespace)::endOf|isoline::c::detail::ErrorRow::report", .code = 0 },
+    { .site = "isoline::component::canonical::Trap::message", .guard = "(anonymous namespace)::endOf|isoline::c::detail::ErrorRow::report|isoline_component_new_own::$_0::operator()", .code = 0 },
+    // Host interfaces (P17b): defined whole by define_interface(), which checks every item is bound before a type is
+    // built, builds them over a binding of the linker's own arena, and defines them under the interface's resolved
+    // name and its items' WIT names, each a valid extern name; an own is made only through a caller, which exists
+    // for one host callback, outside any caller code.
+    { .site = "isoline::wit::component::ComponentTypeBuilder::ComponentTypeBuilder", .guard = "isoline_component_linker_define_interface::$_0::operator()", .code = 0 },
+    { .site = "isoline::wit::component::ComponentTypeBuilder::function", .guard = "isoline_component_linker_define_interface::$_0::operator()", .code = 0 },
+    { .site = "isoline::component::api::Linker::defineResource", .guard = "isoline_component_linker_define_interface::$_0::operator()", .code = 0 },
+    { .site = "isoline::component::api::Linker::defineFunction", .guard = "isoline_component_linker_define_interface::$_0::operator()", .code = 0 },
+    { .site = "isoline::component::api::HostComponentContext::newOwn", .guard = "isoline_component_new_own::$_0::operator()", .code = 0 },
     { .site = "isoline::component::canonical::Values::~Values", .guard = "*", .code = 0 },
     { .site = "isoline::component::canonical::ValueBuilder::~ValueBuilder", .guard = "*", .code = 0 },
 });

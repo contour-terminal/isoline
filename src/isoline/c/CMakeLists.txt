@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # isoline_c: Isoline's C API, the standard wasm.h and Isoline's isoline.h, over the C++ API (isoline_core) and the
-# component model's (isoline_component, which links isoline_core).
+# component model's (isoline_component, which links isoline_core) and WIT's (isoline_wit_component).
 # Two libraries are built from the same sources:
 #
 #   isoline_c_shared (isoline::c)         exports wasm_* and isoline_* and nothing else; its file names
@@ -40,6 +40,7 @@ set(isolineCSources
     Abi.cpp
     Cache.cpp
     Component.cpp
+    ComponentInterface.cpp
     ComponentStore.cpp
     ComponentValue.cpp
     Engine.cpp
@@ -154,7 +155,7 @@ function(_isoline_c_static_closure target outVar)
 endfunction()
 
 # --- isoline_c_static ----------------------------------------------------------
-_isoline_c_library(isoline_c_static STATIC isoline::component)
+_isoline_c_library(isoline_c_static STATIC isoline::wit_component)
 add_library(isoline::c_static ALIAS isoline_c_static)
 target_compile_definitions(isoline_c_static PUBLIC ISOLINE_C_STATIC INTERFACE LIBWASM_STATIC)
 # On Windows the shared library's import library is isoline_c.lib, so the static one is named apart.
@@ -178,7 +179,7 @@ endif()
 # API alone, so nothing of isoline_core can be interposed. Clang already compiles PIC that way.
 include(IsolinePicTwins)
 set(isolineCoreClosure "")
-_isoline_c_static_closure(isoline_component isolineCoreClosure)
+_isoline_c_static_closure(isoline_wit_component isolineCoreClosure)
 isoline_pic_twins_wanted(isolinePicTwinsWanted)
 # The twins, as original=twin pairs, for the check that holds them to their originals (tests/c).
 set(isolinePicTwinPairs "")
@@ -190,12 +191,12 @@ if(isolinePicTwinsWanted)
         set(isolinePicTwinOptions -fno-semantic-interposition)
     endif()
     isoline_pic_twins(${isolineCoreClosure} EXTRA_OPTIONS ${isolinePicTwinOptions})
-    set(isolineSharedCore isoline_component_pic)
+    set(isolineSharedCore isoline_wit_component_pic)
     foreach(original IN LISTS isolineCoreClosure)
         list(APPEND isolinePicTwinPairs "${original}=${original}_pic")
     endforeach()
 else()
-    set(isolineSharedCore isoline::component)
+    set(isolineSharedCore isoline::wit_component)
 endif()
 set_property(GLOBAL PROPERTY ISOLINE_PIC_TWIN_PAIRS "${isolinePicTwinPairs}")
 set_property(GLOBAL PROPERTY ISOLINE_PIC_TWIN_OPTIONS "${isolinePicTwinOptions}")

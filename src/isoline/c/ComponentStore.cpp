@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -29,6 +30,47 @@ namespace detail = isoline::c::detail;
 namespace isoline::c::detail
 {
 
+namespace
+{
+    /// What a C store gives its C++ store as the embedder's state: the way back from a host function's
+    /// context to the C store.
+    class CStoreState final: public component::api::IEmbedderState
+    {
+      public:
+        explicit CStoreState(ComponentStoreContext& context) noexcept: _context { &context } {}
+
+        /// The C store.
+        [[nodiscard]] auto context() const noexcept -> ComponentStoreContext* { return _context; }
+
+      private:
+        ComponentStoreContext* _context; ///< Owns the store, so it outlives this state.
+    };
+} // namespace
+
+auto ComponentStoreContext::of(component::api::ComponentStore& store) noexcept -> ComponentStoreContext*
+{
+    auto const* const state = dynamic_cast<CStoreState const*>(store.embedderState());
+    return state == nullptr ? nullptr : state->context();
+}
+
+auto ComponentStoreContext::parkHostError(ErrorPtr error) -> uint32_t
+{
+    auto const token = _nextErrorToken;
+    _parkedErrors.emplace_back(token, std::move(error));
+    _nextErrorToken = token == UINT32_MAX ? 1 : token + 1;
+    return token;
+}
+
+auto ComponentStoreContext::takeHostError(uint32_t token) noexcept -> ErrorPtr
+{
+    auto const found = std::ranges::find(_parkedErrors, token, &std::pair<uint32_t, ErrorPtr>::first);
+    if (found == _parkedErrors.end())
+        return nullptr;
+    auto error = std::move(found->second);
+    _parkedErrors.erase(found);
+    return error;
+}
+
 auto ComponentStoreContext::create(std::shared_ptr<EngineState const> engine,
                                    component::ComponentLimits const& limits)
     -> std::expected<std::shared_ptr<ComponentStoreContext>, isoline_error_t*>
@@ -40,7 +82,10 @@ auto ComponentStoreContext::create(std::shared_ptr<EngineState const> engine,
     auto context = std::shared_ptr<ComponentStoreContext> { new ComponentStoreContext {
         std::move(engine), std::move(allocator) } };
     context->_store = std::make_unique<component::api::ComponentStore>(
-        context->_engine->engine, *context->_allocator, component::api::ComponentConfig { .limits = limits });
+        context->_engine->engine,
+        *context->_allocator,
+        component::api::ComponentConfig { .limits = limits },
+        component::api::StoreEmbedding { .embedderState = std::make_unique<CStoreState>(*context) });
     return context;
 }
 
@@ -172,15 +217,30 @@ static_assert(
     }(),
     "ComponentCallFailureRows: one row per ComponentCallFailure, in enumerator order");
 
-/// The C end of @p error: an error, or a trap written to @p outTrap (an error of code CALL holding it when
-/// @p outTrap is null). Throws std::bad_alloc.
-auto endOf(componentApi::ComponentCallError const& error, wasm_trap_t** outTrap) -> isoline_error_t*
+/// The message of a failed call: a C host function's own error's, which @p context parked under the host
+/// failure's code; else the call error's.
+auto messageOf(detail::ComponentStoreContext& context, componentApi::ComponentCallError const& error)
+    -> std::string
+{
+    auto const* const failure = std::get_if<isoline::api::HostFailure>(&error.detail);
+    if (error.failure == componentApi::ComponentCallFailure::HostFailure && failure != nullptr
+        && failure->kind == isoline::runtime::HostFailureKind::Embedder)
+        if (auto const parked = context.takeHostError(failure->code))
+            return std::format("{}: {}", error.message(), parked->message);
+    return error.message();
+}
+
+/// The C end of @p error, a call's in @p context's store: an error, or a trap written to @p outTrap (an error
+/// of code CALL holding it when @p outTrap is null). Throws std::bad_alloc.
+auto endOf(detail::ComponentStoreContext& context,
+           componentApi::ComponentCallError const& error,
+           wasm_trap_t** outTrap) -> isoline_error_t*
 {
     auto const& row = ComponentCallFailureRows[static_cast<std::size_t>(error.failure)];
     if (row.end == CallEnd::Error)
         return detail::newError(row.code, 0, error.message());
     auto const state = std::make_shared<detail::TrapState const>(
-        detail::TrapState { .message = detail::terminated(error.message()),
+        detail::TrapState { .message = detail::terminated(messageOf(context, error)),
                             .callFailure = row.callFailure,
                             .failure = row.cFailure });
     auto trap = detail::TrapPtr { std::make_unique<wasm_trap_t>(state).release() };
@@ -447,9 +507,9 @@ isoline_error_t* ISOLINE_CALL isoline_component_func_call(isoline_component_func
                 return detail::makeError(thread.error());
             auto const scope = detail::ComponentStoreContext::EntryScope { *context };
             auto instance = func->instance;
-            auto results = instance.call(func->function, arguments->values);
+            auto results = instance.call(func->function, arguments->values());
             if (!results)
-                return endOf(results.error(), outTrap);
+                return endOf(*context, results.error(), outTrap);
             *outResults = detail::newValues(*std::move(results), detail::NoValuesOwner).release();
             return nullptr;
         },
