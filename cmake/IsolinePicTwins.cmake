@@ -48,6 +48,13 @@ set(_isolinePicTwinProperties
     SYSTEM
     VISIBILITY_INLINES_HIDDEN)
 
+# What a twin copies from each of its original's sources (set in the original's directory).
+set(_isolinePicTwinSourceProperties
+    COMPILE_DEFINITIONS
+    COMPILE_FLAGS
+    COMPILE_OPTIONS
+    INCLUDE_DIRECTORIES)
+
 ## @brief Sets @p outVar to whether this build makes PIC twins at all (the rows above, and no
 ## CMAKE_POSITION_INDEPENDENT_CODE).
 function(isoline_pic_twins_wanted outVar)
@@ -138,12 +145,14 @@ function(isoline_pic_twins)
         endforeach()
         add_library(${twin} STATIC EXCLUDE_FROM_ALL ${absoluteSources})
         # A source's own options are properties of its target's directory, which the twin's is not: each is
-        # copied there, so that the twin compiles every source as its original does.
+        # copied there, so that the twin compiles every source as its original does. COMPILE_FLAGS is the
+        # older, string-valued spelling of COMPILE_OPTIONS, still used by dependencies: libunicode gives
+        # convert.cpp its -msse4.1 so.
         foreach(source IN LISTS absoluteSources)
             if(source MATCHES "^[$]<")
                 continue()
             endif()
-            foreach(sourceProperty IN ITEMS COMPILE_OPTIONS COMPILE_DEFINITIONS)
+            foreach(sourceProperty IN LISTS _isolinePicTwinSourceProperties)
                 get_property(value SOURCE "${source}" TARGET_DIRECTORY ${target} PROPERTY ${sourceProperty})
                 if(value)
                     set_property(SOURCE "${source}" TARGET_DIRECTORY ${twin} PROPERTY ${sourceProperty} "${value}")
