@@ -170,6 +170,8 @@ endforeach()
 # The upstream wasm-c-api examples, run against goldens derived from their source (label c-api), and the bindings
 # of the C API in other languages (label bindings).
 add_subdirectory(examples)
+# Isoline's own examples of components, async and WASI, likewise against hand-written goldens (label c-api).
+add_subdirectory(examples-isoline)
 add_subdirectory(bindings)
 
 # --- the vendored wasm.h -------------------------------------------------------
