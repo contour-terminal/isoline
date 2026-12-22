@@ -9,14 +9,15 @@
 // The table is derived, not reviewed: scripts/c-api-require-reach.py (CTest c-api-require-reach) walks the
 // call graph of the LLVM IR of isoline_c_static and every static library it links from every exported
 // function, and fails unless every path to core::detail::fail passes through a row's site, every path to a
-// site through its guard, and every site is reachable. A teardown row (guard "*") is a destructor reached
-// through std::shared_ptr's control block, one virtual call for every type it manages; its test ends every
-// owner in every order. src/isoline/c/Preconditions_test.cpp (Preconditions.everyRowRefusesWithoutAbort)
-// drives each row's violating input through the C API, with a fail handler that names any precondition
-// reached.
+// site through its guard, and every site is reachable (a row of RowReach::SomeLibraries only where it is
+// reached at all). A teardown row (guard "*") is a destructor reached through std::shared_ptr's control
+// block, one virtual call for every type it manages; its test ends every owner in every order.
+// src/isoline/c/Preconditions_test.cpp (Preconditions.everyRowRefusesWithoutAbort) drives each row's
+// violating input through the C API, with a fail handler that names any precondition reached.
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <string_view>
 
 #include <isoline/c/error.h>
@@ -24,12 +25,20 @@
 namespace isoline::c::detail
 {
 
+/// Which builds the scan reaches a row's site in.
+enum class RowReach : uint8_t
+{
+    Always,        ///< Every standard library's: unreached, the row is stale.
+    SomeLibraries, ///< Through a std function the scan follows under one library only: unreached is fine.
+};
+
 /// One precondition reachable from C, and the C check that refuses it first.
 struct PreconditionRow
 {
     std::string_view site;     ///< The C++ function, demangled without parameters or template arguments.
     std::string_view guard;    ///< The C-layer function(s) every call of the site passes through, or "*".
     isoline_error_code_t code; ///< What the guard refuses a violating input with; 0 for an ordering it keeps.
+    RowReach reach = RowReach::Always; ///< Which builds the scan reaches the site in.
 };
 
 // clang-format off
@@ -99,7 +108,8 @@ inline constexpr auto PreconditionRows = std::to_array<PreconditionRow>({
     { .site = "isoline::cache::MacKey::generate", .guard = "isoline::c::detail::makeEngineState", .code = 0 },
     // Scopes and teardowns the C layer orders: a root scope inside each entry, the store's end deferred past the
     // outermost call, a root released before its store, finalizers run once.
-    { .site = "core::async::detail::sharedStateOf(std::coroutine_handle)::'lambda'()::operator()", .guard = "isoline::c::detail::Finalizer::run", .code = 0 },
+    // Reached through std::call_once, whose callable libstdc++ runs from inside its shared library.
+    { .site = "core::async::detail::sharedStateOf(std::coroutine_handle)::'lambda'()::operator()", .guard = "isoline::c::detail::Finalizer::run", .code = 0, .reach = RowReach::SomeLibraries },
     { .site = "isoline::api::Engine::~Engine", .guard = "isoline::c::detail::EngineState::~EngineState|isoline::c::detail::makeEngineState", .code = 0 },
     { .site = "isoline::api::OwnedRoot::~OwnedRoot", .guard = "isoline::c::detail::HeldReference::make|isoline::c::detail::HeldReferenceState::~HeldReferenceState|isoline::c::detail::(anonymous namespace)::rootPayload|isoline::c::detail::TrapState::~TrapState", .code = 0 },
     { .site = "isoline::api::RootScope::~RootScope", .guard = "isoline::c::detail::callFunction|isoline::c::detail::getGlobal|wasm_table_get::$_0::operator()", .code = 0 },

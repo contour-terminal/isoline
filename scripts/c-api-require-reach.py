@@ -86,7 +86,15 @@ TYPE_ATTACHMENT = re.compile(r"!type !(\d+)")
 TYPE_NODE = re.compile(r"^!(\d+) = !\{i64 (\d+), !(?:\"([^\"]+)\"|(\d+))\}")
 GLOBAL = re.compile(r"^@(?P<name>" + NAME + r") = (?P<rest>.*)$")
 VTABLE_ELEMENT = re.compile(r"\bptr\s+(?P<element>null|@" + NAME + r"|inttoptr\s*\([^)]*\)|getelementptr[^)]*\))")
-ROW = re.compile(r"\.site\s*=\s*\"(?P<site>[^\"]+)\"\s*,\s*\.guard\s*=\s*\"(?P<guard>[^\"]+)\"")
+ROW = re.compile(r"\.site\s*=\s*\"(?P<site>[^\"]+)\"\s*,\s*\.guard\s*=\s*\"(?P<guard>[^\"]+)\""
+                 r"[^}\n]*?(?:\.reach\s*=\s*RowReach::(?P<reach>\w+))?\s*\}")
+
+# A row's reach (RowReach in PreconditionRows.hpp): Always, a site every standard library's build reaches; or
+# SomeLibraries, one reached through a standard library function the scan follows under one library and not the
+# other (libstdc++'s std::call_once runs its callable from inside the shared library), which is no stale row where
+# it is unreached and is held to its guard wherever it is reached.
+REACH_ALWAYS = "Always"
+REACH_SOME_LIBRARIES = "SomeLibraries"
 
 
 # The guard of a teardown row: a destructor reached from every release of a shared owner (std::shared_ptr's control
@@ -352,7 +360,11 @@ def withoutTemplateArguments(name):
 
 
 def readRows(path):
-    rows = [(match.group("site"), match.group("guard")) for match in ROW.finditer(pathlib.Path(path).read_text())]
+    rows = [(match.group("site"), match.group("guard"), match.group("reach") or REACH_ALWAYS)
+            for match in ROW.finditer(pathlib.Path(path).read_text())]
+    for site, _, reach in rows:
+        if reach not in (REACH_ALWAYS, REACH_SOME_LIBRARIES):
+            raise SystemExit(f"{path}: row {site}: no RowReach::{reach}")
     if not rows:
         raise SystemExit(f"{path}: no PreconditionRow (`.site = \"...\", .guard = \"...\"`)")
     return rows
@@ -399,8 +411,8 @@ def analyze(graph, roots, rows, demangle):
     sitesByName = collections.defaultdict(set)
     for node in nodes:
         sitesByName[withoutTemplateArguments(nameOf[node])].add(node)
-    rows = [(withoutTemplateArguments(site), guard) for site, guard in rows]
-    siteNodes = {site: sitesByName.get(site, set()) for site, _ in rows}
+    rows = [(withoutTemplateArguments(row[0]), row[1], row[2] if len(row) > 2 else REACH_ALWAYS) for row in rows]
+    siteNodes = {site: sitesByName.get(site, set()) for site, _, _ in rows}
     allSites = set().union(*siteNodes.values()) if siteNodes else set()
     fails = {node for node in nodes if symbolOf(node).startswith(FAIL_PREFIX)}
     controlBlockFrees = set().union(*(sitesByName.get(name, set()) for name in CONTROL_BLOCK_FREES))
@@ -427,9 +439,11 @@ def analyze(graph, roots, rows, demangle):
         if graph.unresolved.get(node) and node not in allSites:
             findings.append(f"indirect call of no known type in {nameOf[node]}, reached by\n      "
                             + show(pathTo(parents, node)))
-    for site, guard in rows:
+    for site, guard, reach in rows:
         nodesOfSite = siteNodes[site]
         if not nodesOfSite or not any(node in parents for node in nodesOfSite):
+            if reach == REACH_SOME_LIBRARIES:
+                continue
             findings.append(f"stale row: site {site} is not reachable from an exported function")
             continue
         if guard == TEARDOWN:

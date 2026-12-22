@@ -242,6 +242,25 @@ define linkonce_odr void @_ZNKSt3__116coroutine_handleIvE6resumeEv(ptr %0) #0 {{
                                           lambda symbols: {symbol: names.get(symbol, symbol) for symbol in symbols})
             self.assertEqual(result, [], "\n".join(result))
 
+    def test_rowReachedThroughOneLibraryOnlyMayBeUnreached(self):
+        # libstdc++'s std::call_once runs its callable from inside the shared library, where the scan cannot follow
+        # it; libc++'s inline call_once is followed. A row marked SomeLibraries is no stale row where unreached,
+        # and is checked like any other where reached.
+        rows = [("api::Store::call", "c::callFunction"), ("api::Unseen::run", "c::callFunction", "SomeLibraries")]
+        self.assertEqual(findings(graphOf(C_LAYER, API), rows), [])
+        result = findings(graphOf(C_LAYER, API), [("api::Store::call", "api::check", "SomeLibraries")])
+        self.assertEqual(len(result), 1, result)
+        self.assertIn("row api::Store::call: reached without its guard api::check", result[0])
+
+    def test_rowsReadWithTheirReach(self):
+        text = ('{ .site = "a::b", .guard = "c::d", .code = X },\n'
+                '{ .site = "e::f", .guard = "g::h", .code = 0, .reach = RowReach::SomeLibraries },')
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "PreconditionRows.hpp"
+            path.write_text(text)
+            self.assertEqual(requireReach.readRows(path),
+                             [("a::b", "c::d", "Always"), ("e::f", "g::h", "SomeLibraries")])
+
     def test_internalSymbolsAreTheirModulesOwn(self):
         # Another module's internal c::callFunction calls fail; it is not the C layer's guard.
         other = f"""
@@ -259,7 +278,7 @@ define internal void @_ZN1c12callFunctionEv() #0 {{
             path = pathlib.Path(directory) / "PreconditionRows.hpp"
             path.write_text(text)
             self.assertEqual(requireReach.readRows(path),
-                             [("isoline::api::Store::call", "isoline::c::detail::callFunction")])
+                             [("isoline::api::Store::call", "isoline::c::detail::callFunction", "Always")])
 
 
 if __name__ == "__main__":
