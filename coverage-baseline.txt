@@ -1242,6 +1242,17 @@
 #   (speculative-empty-granule).
 # - runtime/HostCall.cpp, lines 99.36 to 98.89, branches 88.46 to 85.71: callTypedHost()'s return safepoint
 #   stopped (typed-return-collection-stopped) and the GC branches of the typed call with object types.
+#
+# Issue 17 (debug code in the interpreter), measured with clang 22 on x86-64 over the interpreter label and isoline_test's areas
+# but the compiler's; every line of these files is covered. Entered: debug/Debugger.cpp and .hpp, runtime/DebugHook.hpp,
+# interpreter/SwitchDebugDispatch.cpp, TailCallDebug.cpp, ThreadedDebugDispatch.cpp and ThreadedFunction.inc.
+# - interpreter/SwitchDebugDispatch.cpp's branches enter at 84.58 (1070 of 1265): the untaken ones are the 194 cases of
+#   operations debug code never holds (the fused ones and the immediate twins, as nothing is merged across a stop, the
+#   AtomicPoll of observed bodies, and Nop, which no lowering emits) and the side of no case at all.
+# - interpreter/ThreadedFunction.inc's one untaken branch, and debug/Debugger.cpp's, are the failing sides of a contract.
+# - interpreter/ThreadedDispatch.cpp, branches 77.77 to 66.66 (6 of 9): the threaded function moved into
+#   ThreadedFunction.inc with its covered branches and its contract; the untaken ones are the failing sides of
+#   publishThreaded()'s three Requires, as before.
 exclude src/isoline/api/Aggregates.cpp no-engine-without-gc objectTypeRefusal()'s InvalidType{ObjectsUnrooted} and defineStructType()'s and defineArrayType()'s return of it: every engine row runs GC since P20b (engines::runsObjects(); the compiled engine's unrunnable set is empty), so no store refuses an object type; the refusal stays for an engine row that runs none
 exclude src/isoline/api/Engine.cpp prepare-out-of-memory std::bad_alloc while prepareThread() allocates the token or the registry's entry: no test makes the heap refuse those few bytes
 exclude src/isoline/c/Error.cpp immortal-error-lifetime the immortal error's holder: constinit, so its constructor runs at compile time, and its destructor, which destroys nothing, runs at exit after the profile is written
@@ -2015,6 +2026,8 @@ src/isoline/component/validate/Subtyping.cpp              99.54 95.51
 src/isoline/component/validate/Subtyping.hpp              100.00 100.00
 src/isoline/component/validate/Validator.cpp              98.81 92.31
 src/isoline/component/validate/Validator.hpp              100.00 -
+src/isoline/debug/Debugger.cpp                            100.00 85.71
+src/isoline/debug/Debugger.hpp                            100.00 -
 src/isoline/execution/CompiledExecutor.cpp                99.50 78.43
 src/isoline/execution/AlternateSignalStack.cpp            100.00 81.69
 src/isoline/execution/AlternateSignalStack.hpp            100.00 -
@@ -2129,18 +2142,22 @@ src/isoline/interpreter/Operations.hpp                    100.00 92.50
 src/isoline/interpreter/PlacedOperation.hpp               100.00 -
 src/isoline/interpreter/SlotCodec.cpp                     100.00 66.66
 src/isoline/interpreter/SlotCodec.hpp                     100.00 93.75
+src/isoline/interpreter/SwitchDebugDispatch.cpp           100.00 84.58
 src/isoline/interpreter/SwitchDispatch.cpp                100.00 99.92
 src/isoline/interpreter/SwitchDispatchCold.cpp            100.00 -
 src/isoline/interpreter/TailCall.hpp                      96.29 75.00
 src/isoline/interpreter/TailCallAggregates.cpp            100.00 -
 src/isoline/interpreter/TailCallAtomics.cpp               100.00 -
 src/isoline/interpreter/TailCallControl.cpp               100.00 83.33
+src/isoline/interpreter/TailCallDebug.cpp                 100.00 100.00
 src/isoline/interpreter/TailCallExceptions.cpp            100.00 -
 src/isoline/interpreter/TailCallMemory.cpp                100.00 -
 src/isoline/interpreter/TailCallNumeric.cpp               100.00 -
 src/isoline/interpreter/TailCallSimd.cpp                  100.00 -
 src/isoline/interpreter/Threaded.hpp                      100.00 -
-src/isoline/interpreter/ThreadedDispatch.cpp              100.00 77.77
+src/isoline/interpreter/ThreadedDebugDispatch.cpp         100.00 -
+src/isoline/interpreter/ThreadedDispatch.cpp              100.00 66.66
+src/isoline/interpreter/ThreadedFunction.inc              100.00 88.88
 src/isoline/meta/FixedText.hpp                            66.66 -
 src/isoline/meta/fallback/contracts/Check.hpp             100.00 -
 src/isoline/numerics/Float.hpp                            100.00 97.82
@@ -2206,6 +2223,7 @@ src/isoline/runtime/AtomicKernels.hpp                     97.77 90.00
 src/isoline/runtime/AtomicTrapOrder.hpp                   100.00 100.00
 src/isoline/runtime/CountingArena.cpp                     100.00 88.88
 src/isoline/runtime/CountingArena.hpp                     100.00 -
+src/isoline/runtime/DebugHook.hpp                         100.00 -
 src/isoline/runtime/DispatchRows.cpp                      100.00 92.00
 src/isoline/runtime/DispatchRows.hpp                      100.00 -
 # runtime/ExecutionContext.cpp entered at 100.00/63.63 (P12 Task 4): its untaken branches are the failing sides of its
