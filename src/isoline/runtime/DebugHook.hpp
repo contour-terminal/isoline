@@ -45,7 +45,9 @@ class IDebuggedInvocation
     [[nodiscard]] virtual uint32_t frameCount() const noexcept = 0;
 
     /// Where frame @p frame stands: the newest at the instruction it stopped before, any other at its call.
-    /// Valid only while IDebugHook::onStop() runs for this invocation.
+    /// Valid only while IDebugHook::onStop() runs, for the invocation that stopped or for one still in
+    /// progress below it, which waits at its newest frame's call of the host function that invoked the guest
+    /// again.
     /// @param frame The frame, below frameCount() (checked).
     /// @return Its position.
     [[nodiscard]] virtual DebugPosition position(uint32_t frame) const = 0;
