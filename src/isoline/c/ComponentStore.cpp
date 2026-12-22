@@ -18,9 +18,9 @@
 #include <isoline/c/detail/ComponentStoreContext.hpp>
 #include <isoline/c/detail/ComponentValues.hpp>
 #include <isoline/c/detail/Error.hpp>
-#include <isoline/c/detail/ReentrancyRows.hpp>
 #include <isoline/c/detail/ErrorRows.hpp>
 #include <isoline/c/detail/Module.hpp>
+#include <isoline/c/detail/ReentrancyRows.hpp>
 #include <isoline/c/detail/StoreContext.hpp>
 #include <isoline/c/detail/Trap.hpp>
 #include <isoline/c/isoline.h>
@@ -38,13 +38,25 @@ namespace
     class CStoreState final: public component::api::IEmbedderState
     {
       public:
-        explicit CStoreState(ComponentStoreContext& context) noexcept: _context { &context } {}
+        /// @param wrapped The state of WASI's host functions (wasi.h); null for a plain store.
+        CStoreState(ComponentStoreContext& context,
+                    std::unique_ptr<component::api::IEmbedderState> wrapped) noexcept:
+            _context { &context }, _wrapped { std::move(wrapped) }
+        {
+        }
 
         /// The C store.
         [[nodiscard]] auto context() const noexcept -> ComponentStoreContext* { return _context; }
 
+        /// The WASI context a WASI store's host functions ask for; null for a plain store.
+        [[nodiscard]] auto wrapped() noexcept -> component::api::IEmbedderState* override
+        {
+            return _wrapped.get();
+        }
+
       private:
         ComponentStoreContext* _context; ///< Owns the store, so it outlives this state.
+        std::unique_ptr<component::api::IEmbedderState> _wrapped; ///< WASI's state; null for a plain store.
     };
 } // namespace
 
@@ -77,17 +89,29 @@ auto ComponentStoreContext::create(std::shared_ptr<EngineState const> engine,
                                    std::shared_ptr<component::api::IStoreWaker> waker)
     -> std::expected<std::shared_ptr<ComponentStoreContext>, isoline_error_t*>
 {
+    return create(std::move(engine), limits, std::move(waker), nullptr, nullptr);
+}
+
+auto ComponentStoreContext::create(std::shared_ptr<EngineState const> engine,
+                                   component::ComponentLimits const& limits,
+                                   std::shared_ptr<component::api::IStoreWaker> waker,
+                                   std::shared_ptr<WasiHostState> host,
+                                   std::unique_ptr<component::api::IEmbedderState> wasiContext)
+    -> std::expected<std::shared_ptr<ComponentStoreContext>, isoline_error_t*>
+{
     // The store's constructor requires limits that let it make a thread: refused here with their text.
     if (auto const accepted = component::checkStoreLimits(limits); !accepted)
         return std::unexpected { newError(ISOLINE_ERROR_INVALID_ARGUMENT, 0, accepted.error()) };
     auto allocator = engine->engine.defaultMemoryAllocator();
     auto context = std::shared_ptr<ComponentStoreContext> { new ComponentStoreContext {
         std::move(engine), std::move(allocator) } };
+    context->_wasiHost = std::move(host);
     context->_store = std::make_unique<component::api::ComponentStore>(
         context->_engine->engine,
         *context->_allocator,
         component::api::ComponentConfig { .limits = limits },
-        component::api::StoreEmbedding { .embedderState = std::make_unique<CStoreState>(*context),
+        component::api::StoreEmbedding { .embedderState =
+                                             std::make_unique<CStoreState>(*context, std::move(wasiContext)),
                                          .waker = std::move(waker),
                                          .observer = nullptr });
     return context;
@@ -408,13 +432,16 @@ isoline_component_instantiate(isoline_component_store_t* store,
             auto const context = detail::lockContext(store->context);
             if (!context)
                 return storeDeleted();
-            if (detail::reentryOutcome(detail::Reentry::ComponentInstantiate) == detail::ReentryOutcome::Refused
+            if (detail::reentryOutcome(detail::Reentry::ComponentInstantiate)
+                    == detail::ReentryOutcome::Refused
                 && context->isRunning())
                 return detail::newError(
                     ISOLINE_ERROR_REENTRANT_CALL,
                     0,
                     "a component store instantiates nothing from inside one of its calls");
             // A start function runs guest code: the thread is prepared as for a call.
+            if (context->isDrivenElsewhere())
+                return detail::drivenElsewhereError();
             auto const thread = context->engine().engine.prepareThread();
             if (!thread)
                 return detail::makeError(thread.error());
@@ -520,6 +547,8 @@ isoline_error_t* ISOLINE_CALL isoline_component_func_call(isoline_component_func
             if (arguments->owner != func->owner)
                 return detail::newError(
                     ISOLINE_ERROR_VALUE_TYPE_MISMATCH, 0, "the arguments were built for another function");
+            if (context->isDrivenElsewhere())
+                return detail::drivenElsewhereError();
             auto const thread = context->engine().engine.prepareThread();
             if (!thread)
                 return detail::makeError(thread.error());

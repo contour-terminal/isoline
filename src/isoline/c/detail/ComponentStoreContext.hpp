@@ -29,6 +29,8 @@
 namespace isoline::c::detail
 {
 
+class WasiHostState;
+
 /// A component store of the C API: its engine, the allocator of its memories and the C++ store.
 ///
 /// Made with std::shared_ptr's own constructor, never std::make_shared, so that a weak handle into a deleted
@@ -44,6 +46,17 @@ class ComponentStoreContext: public std::enable_shared_from_this<ComponentStoreC
     [[nodiscard]] static auto create(std::shared_ptr<EngineState const> engine,
                                      component::ComponentLimits const& limits,
                                      std::shared_ptr<component::api::IStoreWaker> waker)
+        -> std::expected<std::shared_ptr<ComponentStoreContext>, isoline_error_t*>;
+
+    /// A store of @p engine served by the WASI host @p host (wasi.h), as create() above.
+    /// @param host The host; the store holds it.
+    /// @param wasiContext The store's WasiContext, which the store's own state wraps for WASI's host
+    /// functions.
+    [[nodiscard]] static auto create(std::shared_ptr<EngineState const> engine,
+                                     component::ComponentLimits const& limits,
+                                     std::shared_ptr<component::api::IStoreWaker> waker,
+                                     std::shared_ptr<WasiHostState> host,
+                                     std::unique_ptr<component::api::IEmbedderState> wasiContext)
         -> std::expected<std::shared_ptr<ComponentStoreContext>, isoline_error_t*>;
 
     ComponentStoreContext(ComponentStoreContext const&) = delete;
@@ -66,6 +79,16 @@ class ComponentStoreContext: public std::enable_shared_from_this<ComponentStoreC
 
     /// Whether a call into the store from C is in progress: a host function runs inside one.
     [[nodiscard]] auto isRunning() const noexcept -> bool { return _entries != 0; }
+
+    /// The WASI host serving the store; null for a plain store.
+    [[nodiscard]] auto wasiHost() const noexcept -> std::shared_ptr<WasiHostState> const&
+    {
+        return _wasiHost;
+    }
+
+    /// Whether the store's WASI host is driven by another thread now, which every entry into the store
+    /// refuses (wasi.h: a WASI store is driven on its host's loop thread only). Never for a plain store.
+    [[nodiscard]] auto isDrivenElsewhere() const noexcept -> bool;
 
     /// The context of the store a host function runs in: what its callee finds the C store by.
     /// @return It; null for a store the C API did not make.
@@ -116,8 +139,9 @@ class ComponentStoreContext: public std::enable_shared_from_this<ComponentStoreC
     {
     }
 
-    std::shared_ptr<EngineState const> _engine;                   ///< The engine; destroyed last.
-    std::unique_ptr<api::IMemoryAllocator> _allocator;            ///< Allocates the store's memories.
+    std::shared_ptr<EngineState const> _engine;        ///< The engine; destroyed last.
+    std::unique_ptr<api::IMemoryAllocator> _allocator; ///< Allocates the store's memories.
+    std::shared_ptr<WasiHostState> _wasiHost {}; ///< The WASI host serving the store; outlives the store.
     std::unique_ptr<component::api::ComponentStore> _store {};    ///< The C++ store; destroyed first.
     std::vector<component::api::ComponentFunction> _functions {}; ///< The functions handed out, by owner - 1.
     std::vector<std::pair<uint32_t, ErrorPtr>> _parkedErrors {};  ///< Host errors no call took yet, by token.
@@ -154,6 +178,9 @@ class CallbackStoreWaker final: public component::api::IStoreWaker
 [[nodiscard]] auto endOfCall(ComponentStoreContext& context,
                              component::api::ComponentCallError const& error,
                              wasm_trap_t** outTrap) -> isoline_error_t*;
+
+/// The REENTRANT_CALL error of entering a WASI store while another thread drives its host.
+[[nodiscard]] auto drivenElsewhereError() noexcept -> isoline_error_t*;
 
 /// The context @p context refers to, when its store is alive and not deleted; null otherwise.
 [[nodiscard]] inline auto lockContext(std::weak_ptr<ComponentStoreContext> const& context) noexcept

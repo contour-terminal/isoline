@@ -558,6 +558,7 @@ What a host function, or a finalizer, may call on the store it runs in, on the s
 | `isoline_host_completion_resolve`, `_fail`, `_cancelled`, `_on_cancel`, `_copy`, `_release` | allowed: a settlement is delivered in a later turn, or before the call returns when made during its start |
 | value builders and readers, `isoline_stream_destination_*`, `isoline_stream_source_*`, `isoline_stream_waker_*` | allowed |
 | any call on a component store from a callback its teardown runs | refused: `STORE_DELETED`: the store is gone for every handle into it |
+| `isoline_wasi_host_run_until`, `isoline_component_store_new_wasi`, from a callback the WASI host's loop runs | refused: `REENTRANT_CALL`; from another thread while one drives the host, every call into its stores too |
 
 <!-- c-api-reentrancy-docs: end -->
 

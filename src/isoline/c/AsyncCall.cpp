@@ -128,6 +128,8 @@ auto enterLoop(detail::ComponentStoreContext& context, Body const& body) -> isol
     if (detail::reentryOutcome(detail::Reentry::ComponentLoop) == detail::ReentryOutcome::Refused
         && context.isRunning())
         return loopReentered();
+    if (context.isDrivenElsewhere())
+        return detail::drivenElsewhereError();
     auto const thread = context.engine().engine.prepareThread();
     if (!thread)
         return detail::makeError(thread.error());
@@ -194,6 +196,11 @@ isoline_error_t* ISOLINE_CALL isoline_component_store_run_until(isoline_componen
             auto const context = detail::lockContext(store->context);
             if (!context)
                 return storeDeleted();
+            if (context->wasiHost() != nullptr)
+                return detail::newError(
+                    ISOLINE_ERROR_WASI_SETUP,
+                    0,
+                    "a WASI store runs on its host's loop: isoline_wasi_host_run_until()");
             return enterLoop(*context, [&]() -> isoline_error_t* {
                 auto const outcome = context->store().runUntil(call->pending, durationOf(timeoutNanoseconds));
                 if (!outcome)
@@ -226,6 +233,8 @@ isoline_error_t* ISOLINE_CALL isoline_component_func_call_async(isoline_componen
                 return detail::newError(
                     ISOLINE_ERROR_VALUE_TYPE_MISMATCH, 0, "the arguments were built for another function");
             // The callee runs as far as it can at once: as a call does, it may run guest code.
+            if (context->isDrivenElsewhere())
+                return detail::drivenElsewhereError();
             auto const thread = context->engine().engine.prepareThread();
             if (!thread)
                 return detail::makeError(thread.error());
@@ -283,6 +292,8 @@ isoline_error_t* ISOLINE_CALL isoline_call_cancel(isoline_call_t* call) noexcept
             if (!context)
                 return storeDeleted();
             // The request runs the callee's cancellation now: a host's on-cancel callback, or guest code.
+            if (context->isDrivenElsewhere())
+                return detail::drivenElsewhereError();
             auto const thread = context->engine().engine.prepareThread();
             if (!thread)
                 return detail::makeError(thread.error());

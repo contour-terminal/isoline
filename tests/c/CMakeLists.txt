@@ -107,7 +107,7 @@ set(isolineThreadingCTestPrograms async component threads signal)
 # The components the component programs load: tests/c/data/components/<name>.wat, compiled at build time by the
 # isoline tool into one directory, which each program is given as ISOLINE_C_COMPONENT_DIR. Compiled rather than
 # checked in, so a fixture's binary can never drift from its text.
-set(isolineComponentCTestPrograms async component component_call streams)
+set(isolineComponentCTestPrograms async component component_call streams wasi)
 set(isolineCTestComponentDir "${CMAKE_CURRENT_BINARY_DIR}/components")
 file(GLOB isolineCTestComponentSources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/data/components/*.wat")
 set(isolineCTestComponents "")
@@ -263,7 +263,7 @@ if(NOT isolineRequireReachClang AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
     endif()
 endif()
 if(isolineRequireReachClang AND CMAKE_EXPORT_COMPILE_COMMANDS)
-    _isoline_c_static_closure(isoline_c_static isolineRequireReachTargets)
+    _isoline_c_static_closure(isolineRequireReachTargets isoline_c_static)
     add_test(NAME c-api-require-reach
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/c-api-require-reach.py" check
                      --build-dir "${PROJECT_BINARY_DIR}" --clang "${isolineRequireReachClang}"

@@ -1,0 +1,622 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// wasi.h (plan P17b Task 10): grants, options and the WASI host, its stores driven on its own loop.
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iterator>
+#include <mutex>
+#include <ranges>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include <isoline/c/detail/Wasi.hpp>
+#include <isoline/c/isoline.h>
+#include <isoline/component/runtime/testing/StoreFixtures.hpp>
+#include <isoline/testing/JoiningThread.hpp>
+#include <isoline/wasi/testing/CliGuest.hpp>
+
+#ifdef __APPLE__
+    #include <mach/mach.h>
+#endif
+
+using isoline::testing::JoiningThread;
+
+namespace
+{
+
+constexpr auto Second = uint64_t { 1'000'000'000 };
+
+/// The text of the test component @p name (tests/c/data/components/).
+auto componentText(std::string_view name) -> std::string
+{
+    auto file = std::ifstream { std::filesystem::path { ISOLINE_C_TEST_COMPONENTS } / name };
+    REQUIRE(file.good());
+    return std::string { std::istreambuf_iterator<char> { file }, std::istreambuf_iterator<char> {} };
+}
+
+/// The process's threads; 0 where the platform cannot tell.
+auto threadCount() -> std::size_t
+{
+#ifdef __APPLE__
+    auto* threads = thread_act_array_t {};
+    auto count = mach_msg_type_number_t {};
+    if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS)
+        return 0;
+    for (auto const index: std::views::iota(mach_msg_type_number_t { 0 }, count))
+        mach_port_deallocate(mach_task_self(), threads[index]);
+    vm_deallocate(mach_task_self(), reinterpret_cast<vm_address_t>(threads), sizeof(thread_t) * count);
+    return count;
+#elifdef __linux__
+    return static_cast<std::size_t>(std::ranges::distance(
+        std::filesystem::directory_iterator { "/proc/self/task" }, std::filesystem::directory_iterator {}));
+#else
+    return 0;
+#endif
+}
+
+/// The process's threads once no thread a test before ended is still going: two looks 20 ms apart agree.
+auto settledThreadCount() -> std::size_t
+{
+    auto count = threadCount();
+    for (auto const attempt: std::views::iota(0, 100))
+    {
+        static_cast<void>(attempt);
+        std::this_thread::sleep_for(std::chrono::milliseconds { 20 });
+        auto const again = threadCount();
+        if (again == count)
+            break;
+        count = again;
+    }
+    return count;
+}
+
+/// What the test's standard stream callbacks see and answer.
+struct Stdio
+{
+    std::mutex mutex;
+    std::string output;
+    std::string error;
+    std::vector<isoline_stdio_read_t> answers; ///< What the next reads answer, in order; END after.
+    std::string data;                          ///< What a DATA answer gives.
+    std::function<void()> onWrite;             ///< Runs inside each write; none when empty.
+    std::thread::id readerThread;
+    bool isFinalized = false;
+};
+
+auto ISOLINE_CALL readInput(void* context, uint8_t* buffer, size_t capacity, size_t* outLength)
+    -> isoline_stdio_read_t
+{
+    auto& stdio = *static_cast<Stdio*>(context);
+    stdio.readerThread = std::this_thread::get_id();
+    if (stdio.answers.empty())
+        return ISOLINE_STDIO_READ_END;
+    auto const answer = stdio.answers.front();
+    stdio.answers.erase(stdio.answers.begin());
+    if (answer == ISOLINE_STDIO_READ_DATA)
+    {
+        auto const length = std::min(capacity, stdio.data.size());
+        std::ranges::copy(stdio.data.substr(0, length), reinterpret_cast<char*>(buffer));
+        *outLength = length;
+    }
+    return answer;
+}
+
+void ISOLINE_CALL writeOutput(void* context,
+                              isoline_stdio_stream_t stream,
+                              uint8_t const* bytes,
+                              size_t length)
+{
+    auto& stdio = *static_cast<Stdio*>(context);
+    {
+        auto const lock = std::scoped_lock { stdio.mutex };
+        (stream == ISOLINE_STDIO_OUTPUT ? stdio.output : stdio.error)
+            .append(reinterpret_cast<char const*>(bytes), length);
+    }
+    if (stdio.onWrite)
+        stdio.onWrite();
+}
+
+void ISOLINE_CALL finalizeStdio(void* context)
+{
+    static_cast<Stdio*>(context)->isFinalized = true;
+}
+
+/// Options whose standard streams are the test's callbacks.
+auto callbackOptions(Stdio& stdio) -> isoline_wasi_options_t*
+{
+    auto* options = static_cast<isoline_wasi_options_t*>(nullptr);
+    REQUIRE(isoline_wasi_options_new(&options) == nullptr);
+    for (auto const stream: { ISOLINE_STDIO_INPUT, ISOLINE_STDIO_OUTPUT, ISOLINE_STDIO_ERROR })
+        REQUIRE(isoline_wasi_options_set_stdio_mode(options, stream, ISOLINE_STDIO_CALLBACK) == nullptr);
+    REQUIRE(isoline_wasi_options_set_stdio_callbacks(options, readInput, writeOutput, &stdio, finalizeStdio)
+            == nullptr);
+    return options;
+}
+
+/// The code of @p error, which is freed; 0 for none.
+auto codeOf(isoline_error_t* error) -> isoline_error_code_t
+{
+    auto const code = error == nullptr ? isoline_error_code_t { 0 } : isoline_error_code(error);
+    isoline_error_delete(error);
+    return code;
+}
+
+/// The message of @p error, which is freed.
+auto messageOf(isoline_error_t* error) -> std::string
+{
+    REQUIRE(error != nullptr);
+    auto text = std::string { isoline_error_message(error), isoline_error_message_length(error) };
+    isoline_error_delete(error);
+    return text;
+}
+
+/// A component of @p text instantiated in a WASI store of a host of @p options.
+struct WasiRig
+{
+    explicit WasiRig(std::string const& text,
+                     isoline_wasi_options_t* options = nullptr,
+                     isoline_wasi_grants_t* grants = nullptr):
+        engine { wasm_engine_new() }
+    {
+        auto const bytes = isoline::component::runtime::testing::componentOfText(text);
+        REQUIRE(isoline_component_options_new(&componentOptions) == nullptr);
+        for (auto const feature: { ISOLINE_COMPONENT_FEATURE_ASYNC,
+                                   ISOLINE_COMPONENT_FEATURE_MAP,
+                                   ISOLINE_COMPONENT_FEATURE_IMPLEMENTS,
+                                   ISOLINE_COMPONENT_FEATURE_MORE_ASYNC_BUILTINS,
+                                   ISOLINE_COMPONENT_FEATURE_STACKFUL_ASYNC,
+                                   ISOLINE_COMPONENT_FEATURE_ERROR_CONTEXT })
+            REQUIRE(isoline_component_options_set_feature(componentOptions, feature, ISOLINE_FEATURE_ENABLED)
+                    == nullptr);
+        auto* const loaded = isoline_component_new(engine,
+                                                   componentOptions,
+                                                   reinterpret_cast<uint8_t const*>(bytes.data()),
+                                                   bytes.size(),
+                                                   &component);
+        INFO((loaded == nullptr ? std::string {} : std::string { isoline_error_message(loaded) }));
+        REQUIRE(loaded == nullptr);
+        REQUIRE(isoline_wasi_host_new(options, &host) == nullptr);
+        REQUIRE(isoline_component_linker_new(componentOptions, &linker) == nullptr);
+        REQUIRE(isoline_wasi_host_define(host, linker) == nullptr);
+        REQUIRE(isoline_component_store_new_wasi(engine, nullptr, host, grants, &store) == nullptr);
+        REQUIRE(isoline_component_instantiate(store, component, linker, &instance) == nullptr);
+    }
+    WasiRig(WasiRig const&) = delete;
+    WasiRig(WasiRig&&) = delete;
+    WasiRig& operator=(WasiRig const&) = delete;
+    WasiRig& operator=(WasiRig&&) = delete;
+    ~WasiRig()
+    {
+        for (auto* func: funcs)
+            isoline_component_func_delete(func);
+        isoline_component_instance_delete(instance);
+        isoline_component_store_delete(store);
+        isoline_component_linker_delete(linker);
+        isoline_wasi_host_delete(host);
+        isoline_component_delete(component);
+        isoline_component_options_delete(componentOptions);
+        wasm_engine_delete(engine);
+    }
+
+    /// Starts the export at @p path with the u32 @p arguments.
+    auto start(std::string_view path, std::vector<uint32_t> const& arguments = {}) -> isoline_call_t*
+    {
+        auto* func = static_cast<isoline_component_func_t*>(nullptr);
+        REQUIRE(isoline_component_instance_func(instance, path.data(), path.size(), &func) == nullptr);
+        funcs.push_back(func);
+        auto* builder = static_cast<isoline_component_value_builder_t*>(nullptr);
+        REQUIRE(isoline_component_func_arguments(func, &builder) == nullptr);
+        for (auto const argument: arguments)
+            REQUIRE(isoline_component_value_builder_scalar(builder, argument) == nullptr);
+        auto* values = static_cast<isoline_component_values_t*>(nullptr);
+        REQUIRE(isoline_component_value_builder_finish(builder, &values) == nullptr);
+        isoline_component_value_builder_delete(builder);
+        auto* call = static_cast<isoline_call_t*>(nullptr);
+        auto* trap = static_cast<wasm_trap_t*>(nullptr);
+        REQUIRE(isoline_component_func_call_async(func, values, &call, &trap) == nullptr);
+        REQUIRE(trap == nullptr);
+        isoline_component_values_delete(values);
+        return call;
+    }
+
+    /// Runs @p call to its end on the host's loop.
+    auto run(isoline_call_t const* call, uint64_t timeout = 10 * Second) const -> isoline_run_outcome_t
+    {
+        auto outcome = isoline_run_outcome_t { ISOLINE_RUN_IDLE };
+        REQUIRE(isoline_wasi_host_run_until(host, store, call, timeout, &outcome) == nullptr);
+        return outcome;
+    }
+
+    /// The u32 @p call returned; it is deleted.
+    static auto u32Of(isoline_call_t* call) -> uint32_t
+    {
+        REQUIRE(isoline_call_state(call) == ISOLINE_CALL_RETURNED);
+        auto* results = static_cast<isoline_component_values_t*>(nullptr);
+        auto* trap = static_cast<wasm_trap_t*>(nullptr);
+        REQUIRE(isoline_call_take_results(call, &results, &trap) == nullptr);
+        auto root = isoline_component_value_t {};
+        REQUIRE(isoline_component_values_root(results, 0, &root) == nullptr);
+        auto const value = static_cast<uint32_t>(isoline_component_value_scalar_bits(results, root));
+        isoline_component_values_delete(results);
+        isoline_call_delete(call);
+        return value;
+    }
+
+    wasm_engine_t* engine;
+    isoline_component_options_t* componentOptions = nullptr;
+    isoline_component_t* component = nullptr;
+    isoline_wasi_host_t* host = nullptr;
+    isoline_component_linker_t* linker = nullptr;
+    isoline_component_store_t* store = nullptr;
+    isoline_component_instance_t* instance = nullptr;
+    std::vector<isoline_component_func_t*> funcs;
+};
+
+constexpr auto RunExport = std::string_view { "wasi:cli/run@0.3.2#run" };
+
+} // namespace
+
+TEST_CASE("wasi.defaultGrantsAreSpec13", "[c-api][wasi]")
+{
+    auto* grants = static_cast<isoline_wasi_grants_t*>(nullptr);
+    REQUIRE(isoline_wasi_grants_new(&grants) == nullptr);
+    CHECK(grants->grants.arguments.empty());
+    CHECK(grants->grants.environment.empty());
+    CHECK(grants->grants.directories.empty());
+    CHECK_FALSE(grants->grants.initialWorkingDirectory.has_value());
+    isoline_wasi_grants_delete(grants);
+
+    auto* options = static_cast<isoline_wasi_options_t*>(nullptr);
+    REQUIRE(isoline_wasi_options_new(&options) == nullptr);
+    CHECK(options->limits.maxArgumentBytes == isoline::wasi::WasiLimits {}.maxArgumentBytes);
+    CHECK(options->blockingThreads == isoline::wasi::DefaultBlockingThreads);
+    CHECK(std::ranges::all_of(options->stdio, [](auto mode) { return mode == ISOLINE_STDIO_NULL; }));
+    isoline_wasi_options_delete(options);
+
+    // A host of the defaults runs a command, its standard output going nowhere.
+    auto rig = WasiRig { componentText("command-hello.wat") };
+    auto* call = rig.start(RunExport);
+    CHECK(rig.run(call) == ISOLINE_RUN_DONE);
+    CHECK(isoline_call_state(call) == ISOLINE_CALL_RETURNED);
+    isoline_call_delete(call);
+}
+
+TEST_CASE("wasi.stdoutCallbackReceivesBytes", "[c-api][wasi]")
+{
+    auto stdio = Stdio {};
+    auto* options = callbackOptions(stdio);
+    {
+        auto rig = WasiRig { componentText("command-hello.wat"), options };
+        auto* call = rig.start(RunExport);
+        CHECK(rig.run(call) == ISOLINE_RUN_DONE);
+        CHECK(isoline_call_state(call) == ISOLINE_CALL_RETURNED);
+        isoline_call_delete(call);
+        CHECK(stdio.output == "hello\n");
+        CHECK(stdio.error.empty());
+    }
+    CHECK_FALSE(stdio.isFinalized); // the options still hold the callbacks
+    isoline_wasi_options_delete(options);
+    CHECK(stdio.isFinalized);
+}
+
+TEST_CASE("wasi.stdinWouldBlockThenReady", "[c-api][wasi][threading]")
+{
+    auto stdio = Stdio {};
+    stdio.answers = { ISOLINE_STDIO_READ_WOULD_BLOCK, ISOLINE_STDIO_READ_DATA, ISOLINE_STDIO_READ_END };
+    stdio.data = "abc";
+    auto* options = callbackOptions(stdio);
+    auto rig = WasiRig { std::string { isoline::wasi::testing::CliGuest }, options };
+    isoline_wasi_options_delete(options);
+    REQUIRE(rig.run(rig.start("stdin-open")) == ISOLINE_RUN_DONE);
+    auto* drain = rig.start("stdin-drain", { 64 });
+    // The read waits: nothing makes the input ready.
+    CHECK(rig.run(drain, 50'000'000) == ISOLINE_RUN_TIMED_OUT);
+    CHECK(isoline_call_state(drain) == ISOLINE_CALL_RUNNING);
+    {
+        auto const ready = JoiningThread { [&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds { 20 });
+            isoline_wasi_host_input_ready(rig.host);
+        } };
+        CHECK(rig.run(drain) == ISOLINE_RUN_DONE);
+    }
+    CHECK(WasiRig::u32Of(drain) == 3);
+    CHECK(stdio.readerThread == std::this_thread::get_id());
+}
+
+TEST_CASE("wasi.stdinErrorIsStreamError", "[c-api][wasi]")
+{
+    auto stdio = Stdio {};
+    stdio.answers = { ISOLINE_STDIO_READ_ERROR };
+    auto* options = callbackOptions(stdio);
+    auto rig = WasiRig { std::string { isoline::wasi::testing::CliGuest }, options };
+    isoline_wasi_options_delete(options);
+    REQUIRE(rig.run(rig.start("stdin-open")) == ISOLINE_RUN_DONE);
+    auto* drain = rig.start("stdin-drain", { 64 });
+    REQUIRE(rig.run(drain) == ISOLINE_RUN_DONE);
+    CHECK(WasiRig::u32Of(drain) == 0);
+    auto* future = rig.start("stdin-future");
+    REQUIRE(rig.run(future) == ISOLINE_RUN_DONE);
+    CHECK(WasiRig::u32Of(future) == isoline::wasi::testing::futureError(0)); // error-code.io
+}
+
+TEST_CASE("wasi.preopenMissingIsSetupError", "[c-api][wasi]")
+{
+    auto* grants = static_cast<isoline_wasi_grants_t*>(nullptr);
+    REQUIRE(isoline_wasi_grants_new(&grants) == nullptr);
+    auto const missing = (std::filesystem::temp_directory_path() / "isoline-c-wasi-missing-preopen").string();
+    REQUIRE(isoline_wasi_grants_add_directory(
+                grants, missing.data(), missing.size(), "/data", 5, ISOLINE_DIRECTORY_READ_ONLY)
+            == nullptr);
+    auto* engine = wasm_engine_new();
+    auto* host = static_cast<isoline_wasi_host_t*>(nullptr);
+    REQUIRE(isoline_wasi_host_new(nullptr, &host) == nullptr);
+    auto* store = static_cast<isoline_component_store_t*>(nullptr);
+    auto* const error = isoline_component_store_new_wasi(engine, nullptr, host, grants, &store);
+    REQUIRE(error != nullptr);
+    CHECK(isoline_error_code(error) == ISOLINE_ERROR_WASI_SETUP);
+    auto const message = messageOf(error);
+    CHECK(message.find("cannot open the granted directory") != std::string::npos);
+    CHECK(message.find("isoline-c-wasi-missing-preopen") != std::string::npos);
+    CHECK(store == nullptr);
+    isoline_wasi_host_delete(host);
+    wasm_engine_delete(engine);
+    isoline_wasi_grants_delete(grants);
+}
+
+TEST_CASE("wasi.argumentsTooLargeRefused", "[c-api][wasi]")
+{
+    auto* options = static_cast<isoline_wasi_options_t*>(nullptr);
+    REQUIRE(isoline_wasi_options_new(&options) == nullptr);
+    REQUIRE(isoline_wasi_options_set_limit(options, ISOLINE_WASI_LIMIT_ARGUMENT_BYTES, 1024) == nullptr);
+    auto* grants = static_cast<isoline_wasi_grants_t*>(nullptr);
+    REQUIRE(isoline_wasi_grants_new(&grants) == nullptr);
+    auto const argument = std::string(2048, 'a');
+    REQUIRE(isoline_wasi_grants_add_argument(grants, argument.data(), argument.size()) == nullptr);
+    auto* engine = wasm_engine_new();
+    auto* host = static_cast<isoline_wasi_host_t*>(nullptr);
+    REQUIRE(isoline_wasi_host_new(options, &host) == nullptr);
+    auto* store = static_cast<isoline_component_store_t*>(nullptr);
+    CHECK(codeOf(isoline_component_store_new_wasi(engine, nullptr, host, grants, &store))
+          == ISOLINE_ERROR_WASI_SETUP);
+    isoline_wasi_host_delete(host);
+    wasm_engine_delete(engine);
+    isoline_wasi_grants_delete(grants);
+    isoline_wasi_options_delete(options);
+}
+
+TEST_CASE("wasi.everyLimitRowSettable", "[c-api][wasi]")
+{
+    auto* options = static_cast<isoline_wasi_options_t*>(nullptr);
+    REQUIRE(isoline_wasi_options_new(&options) == nullptr);
+    for (auto const& row: isoline::c::detail::CWasiLimitRows)
+    {
+        CAPTURE(row.key);
+        CHECK(isoline_wasi_options_set_limit(options, row.key, row.minimum + 1) == nullptr);
+        CHECK(row.get(*options) == row.minimum + 1);
+        CHECK(codeOf(isoline_wasi_options_set_limit(options, row.key, row.maximum)) == 0);
+        if (row.maximum < UINT64_MAX)
+            CHECK(codeOf(isoline_wasi_options_set_limit(options, row.key, row.maximum + 1))
+                  == ISOLINE_ERROR_INVALID_ARGUMENT);
+    }
+    CHECK(codeOf(isoline_wasi_options_set_limit(options, 0, 1)) == ISOLINE_ERROR_UNKNOWN_OPTION);
+    CHECK(codeOf(isoline_wasi_options_set_limit(options, isoline::c::detail::CWasiLimitRows.size() + 1, 1))
+          == ISOLINE_ERROR_UNKNOWN_OPTION);
+    isoline_wasi_options_delete(options);
+}
+
+TEST_CASE("wasi.blockingPoolSized", "[c-api][wasi]")
+{
+    auto* options = static_cast<isoline_wasi_options_t*>(nullptr);
+    REQUIRE(isoline_wasi_options_new(&options) == nullptr);
+    CHECK(codeOf(isoline_wasi_options_set_limit(options, ISOLINE_WASI_LIMIT_BLOCKING_THREADS, 1))
+          == ISOLINE_ERROR_INVALID_ARGUMENT);
+    REQUIRE(isoline_wasi_options_set_limit(options, ISOLINE_WASI_LIMIT_BLOCKING_THREADS, 3) == nullptr);
+    auto const before = settledThreadCount();
+    auto* host = static_cast<isoline_wasi_host_t*>(nullptr);
+    REQUIRE(isoline_wasi_host_new(options, &host) == nullptr);
+    if (before != 0)
+        CHECK(settledThreadCount() == before + 3);
+    isoline_wasi_host_delete(host);
+    if (before != 0)
+        CHECK(settledThreadCount() == before);
+    isoline_wasi_options_delete(options);
+}
+
+namespace
+{
+
+/// The embedder's executor: one thread running what is submitted, in order.
+struct Executor
+{
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::vector<isoline_blocking_work_t*> queue;
+    std::atomic<int> submits { 0 };
+    std::atomic<int> runs { 0 };
+    bool isStopping = false;
+    bool isFinalized = false;
+    JoiningThread thread { [this] {
+        auto lock = std::unique_lock { mutex };
+        while (true)
+        {
+            changed.wait(lock, [this] { return isStopping || !queue.empty(); });
+            if (queue.empty())
+                return;
+            auto* work = queue.front();
+            queue.erase(queue.begin());
+            lock.unlock();
+            isoline_blocking_work_run(work);
+            ++runs;
+            lock.lock();
+        }
+    } };
+
+    Executor() = default;
+    Executor(Executor const&) = delete;
+    Executor(Executor&&) = delete;
+    Executor& operator=(Executor const&) = delete;
+    Executor& operator=(Executor&&) = delete;
+    ~Executor()
+    {
+        {
+            auto const lock = std::scoped_lock { mutex };
+            isStopping = true;
+        }
+        changed.notify_all();
+    }
+
+    static void ISOLINE_CALL submit(void* context, isoline_blocking_work_t* work)
+    {
+        auto& executor = *static_cast<Executor*>(context);
+        ++executor.submits;
+        {
+            auto const lock = std::scoped_lock { executor.mutex };
+            executor.queue.push_back(work);
+        }
+        executor.changed.notify_all();
+    }
+
+    static void ISOLINE_CALL finalize(void* context) { static_cast<Executor*>(context)->isFinalized = true; }
+};
+
+} // namespace
+
+TEST_CASE("wasi.embedderExecutorReplacesPool", "[c-api][wasi][threading]")
+{
+    auto executor = Executor {};
+    auto* options = static_cast<isoline_wasi_options_t*>(nullptr);
+    REQUIRE(isoline_wasi_options_new(&options) == nullptr);
+    REQUIRE(
+        isoline_wasi_options_set_blocking_executor(options, Executor::submit, &executor, Executor::finalize)
+        == nullptr);
+    auto const directory = std::filesystem::temp_directory_path();
+    auto* grants = static_cast<isoline_wasi_grants_t*>(nullptr);
+    REQUIRE(isoline_wasi_grants_new(&grants) == nullptr);
+    REQUIRE(isoline_wasi_grants_add_directory(grants,
+                                              directory.string().data(),
+                                              directory.string().size(),
+                                              "/tmp",
+                                              4,
+                                              ISOLINE_DIRECTORY_READ_ONLY)
+            == nullptr);
+    auto const before = settledThreadCount();
+    {
+        auto rig = WasiRig { componentText("command-hello.wat"), options, grants };
+        if (before != 0)
+            CHECK(settledThreadCount() == before); // no pool
+        CHECK(executor.submits.load() > 0);        // the preopen opened on the embedder's executor
+        auto* call = rig.start(RunExport);
+        CHECK(rig.run(call) == ISOLINE_RUN_DONE);
+        CHECK(isoline_call_state(call) == ISOLINE_CALL_RETURNED);
+        isoline_call_delete(call);
+    }
+    CHECK(executor.runs.load() == executor.submits.load());
+    isoline_wasi_grants_delete(grants);
+    CHECK_FALSE(executor.isFinalized);
+    isoline_wasi_options_delete(options);
+    CHECK(executor.isFinalized);
+}
+
+TEST_CASE("wasi.storeRunUntilRefused", "[c-api][wasi]")
+{
+    auto rig = WasiRig { componentText("command-hello.wat") };
+    auto* call = rig.start(RunExport);
+    auto outcome = isoline_run_outcome_t {};
+    CHECK(codeOf(isoline_component_store_run_until(rig.store, call, 0, &outcome))
+          == ISOLINE_ERROR_WASI_SETUP);
+    CHECK(rig.run(call) == ISOLINE_RUN_DONE);
+    isoline_call_delete(call);
+
+    // A store of another host, or of none.
+    auto* other = static_cast<isoline_wasi_host_t*>(nullptr);
+    REQUIRE(isoline_wasi_host_new(nullptr, &other) == nullptr);
+    CHECK(codeOf(isoline_wasi_host_run_until(other, rig.store, call, 0, &outcome))
+          == ISOLINE_ERROR_FOREIGN_STORE);
+    isoline_wasi_host_delete(other);
+}
+
+TEST_CASE("wasi.callbackReentrancy", "[c-api][wasi]")
+{
+    auto stdio = Stdio {};
+    auto* options = callbackOptions(stdio);
+    auto rig = WasiRig { componentText("command-hello.wat"), options };
+    isoline_wasi_options_delete(options);
+    auto codes = std::vector<isoline_error_code_t> {};
+    auto offThread = isoline_error_code_t { 0 };
+    auto* call = rig.start(RunExport);
+    stdio.onWrite = [&] {
+        auto tick = isoline_tick_result_t {};
+        codes.push_back(codeOf(isoline_component_store_tick(rig.store, &tick)));
+        auto outcome = isoline_run_outcome_t {};
+        codes.push_back(codeOf(isoline_wasi_host_run_until(rig.host, rig.store, call, 0, &outcome)));
+        auto* store = static_cast<isoline_component_store_t*>(nullptr);
+        codes.push_back(
+            codeOf(isoline_component_store_new_wasi(rig.engine, nullptr, rig.host, nullptr, &store)));
+        // Another thread, while this one runs the host's loop.
+        auto const other = JoiningThread { [&] {
+            auto otherTick = isoline_tick_result_t {};
+            offThread = codeOf(isoline_component_store_tick(rig.store, &otherTick));
+        } };
+    };
+    CHECK(rig.run(call) == ISOLINE_RUN_DONE);
+    isoline_call_delete(call);
+    CHECK(codes
+          == std::vector<isoline_error_code_t> {
+              ISOLINE_ERROR_REENTRANT_CALL, ISOLINE_ERROR_REENTRANT_CALL, ISOLINE_ERROR_REENTRANT_CALL });
+    CHECK(offThread == ISOLINE_ERROR_REENTRANT_CALL);
+}
+
+TEST_CASE("wasi.storeDeleteInsideCallbackDeferred", "[c-api][wasi]")
+{
+    auto stdio = Stdio {};
+    auto* options = callbackOptions(stdio);
+    auto rig = WasiRig { componentText("command-hello.wat"), options };
+    isoline_wasi_options_delete(options);
+    auto* call = rig.start(RunExport);
+    auto* const store = rig.store;
+    stdio.onWrite = [&] {
+        isoline_component_store_delete(rig.store);
+        rig.store = nullptr;
+    };
+    auto outcome = isoline_run_outcome_t {};
+    CHECK(codeOf(isoline_wasi_host_run_until(rig.host, store, call, 10 * Second, &outcome))
+          == ISOLINE_ERROR_STORE_DELETED);
+    CHECK(stdio.output == "hello\n");
+    CHECK(isoline_call_state(call) == ISOLINE_CALL_FAILED);
+    isoline_call_delete(call);
+}
+
+TEST_CASE("wasi.nullArgumentsRefused", "[c-api][wasi]")
+{
+    CHECK(codeOf(isoline_wasi_grants_new(nullptr)) == ISOLINE_ERROR_INVALID_ARGUMENT);
+    CHECK(codeOf(isoline_wasi_grants_add_argument(nullptr, "a", 1)) == ISOLINE_ERROR_INVALID_ARGUMENT);
+    CHECK(codeOf(isoline_wasi_options_new(nullptr)) == ISOLINE_ERROR_INVALID_ARGUMENT);
+    CHECK(codeOf(isoline_wasi_options_set_limit(nullptr, 1, 1)) == ISOLINE_ERROR_INVALID_ARGUMENT);
+    CHECK(codeOf(isoline_wasi_host_new(nullptr, nullptr)) == ISOLINE_ERROR_INVALID_ARGUMENT);
+    CHECK(codeOf(isoline_wasi_host_define(nullptr, nullptr)) == ISOLINE_ERROR_INVALID_ARGUMENT);
+    auto* grants = static_cast<isoline_wasi_grants_t*>(nullptr);
+    REQUIRE(isoline_wasi_grants_new(&grants) == nullptr);
+    CHECK(codeOf(isoline_wasi_grants_add_environment(grants, "A=B", 3, "c", 1))
+          == ISOLINE_ERROR_INVALID_ARGUMENT);
+    CHECK(codeOf(isoline_wasi_grants_add_argument(grants, "\xff", 1)) == ISOLINE_ERROR_INVALID_ARGUMENT);
+    CHECK(codeOf(isoline_wasi_grants_add_directory(grants, "/", 1, "/", 1, 7))
+          == ISOLINE_ERROR_INVALID_ARGUMENT);
+    isoline_wasi_grants_delete(grants);
+    isoline_wasi_host_input_ready(nullptr);
+    isoline_blocking_work_run(nullptr);
+    isoline_blocking_work_delete(nullptr);
+}

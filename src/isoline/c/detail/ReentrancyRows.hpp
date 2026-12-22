@@ -2,11 +2,11 @@
 //
 // What a host function, or a finalizer, may call on the store it runs in (plan P17a, D7, and the P17b
 // amendment's Task 8 for component stores): one row per family of C entry, and its outcome while a call into
-// the store is in progress. A component store's callbacks are its host functions' (sync and async start), result
-// producers, cancel callbacks, resource destroy callbacks, and stream producers and consumers; the wake callback
-// runs on any thread and must not call in at all. docs/c-api.md publishes the table,
-// and tests/c/reentrancy_test.c walks it, row by row, from inside a host function; the component rows are
-// walked by src/isoline/c/ComponentReentrancy_test.cpp from inside each kind of component callback.
+// the store is in progress. A component store's callbacks are its host functions' (sync and async start),
+// result producers, cancel callbacks, resource destroy callbacks, and stream producers and consumers; the
+// wake callback runs on any thread and must not call in at all. docs/c-api.md publishes the table, and
+// tests/c/reentrancy_test.c walks it, row by row, from inside a host function; the component rows are walked
+// by src/isoline/c/ComponentReentrancy_test.cpp from inside each kind of component callback.
 //
 // The C layer refuses what a row refuses and nothing else: an entry that defines or instantiates asks
 // refusalWhileRunning() of its family, and every other entry is allowed by its row. A store deleted inside a
@@ -47,6 +47,8 @@ enum class Reentry : uint8_t
     ComponentValues,
     /// Any call on a component store from a callback its teardown runs (a resource's destroy, a finalizer).
     ComponentTeardown,
+    /// isoline_wasi_host_run_until(), isoline_component_store_new_wasi(): the WASI host's loop.
+    WasiHost,
 };
 
 /// What happens to a call of a family while a call into its store is in progress.
@@ -135,6 +137,11 @@ inline constexpr auto ReentrancyRows = std::to_array<ReentrancyRow>({
       "any call on a component store from a callback its teardown runs",
       ReentryOutcome::Refused,
       "STORE_DELETED: the store is gone for every handle into it" },
+    { Reentry::WasiHost,
+      "isoline_wasi_host_run_until, isoline_component_store_new_wasi, from a callback the WASI host's loop "
+      "runs",
+      ReentryOutcome::Refused,
+      "REENTRANT_CALL; from another thread while one drives the host, every call into its stores too" },
 });
 
 static_assert(
@@ -142,7 +149,7 @@ static_assert(
         for (auto index = std::size_t { 0 }; auto const& row: ReentrancyRows)
             if (static_cast<std::size_t>(row.entry) != index++)
                 return false;
-        return ReentrancyRows.size() == static_cast<std::size_t>(Reentry::ComponentTeardown) + 1;
+        return ReentrancyRows.size() == static_cast<std::size_t>(Reentry::WasiHost) + 1;
     }(),
     "ReentrancyRows: one row per Reentry, in order");
 

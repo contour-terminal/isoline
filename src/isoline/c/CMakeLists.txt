@@ -68,6 +68,7 @@ set(isolineCSources
     WasmTypes.cpp
     WasmValues.cpp
     WasmVectors.cpp
+    Wasi.cpp
     detail/Call.cpp
     detail/CallbackHostFunction.cpp
     detail/Convert.cpp
@@ -91,17 +92,19 @@ set(isolineCHeaders
     isoline.h
     module.h
     store.h
-    val.h)
+    val.h
+    wasi.h)
 set(isolineWasmHeader "${PROJECT_SOURCE_DIR}/vendor/wasm-c-api/include/wasm.h")
 
 # The queue the AOT cache's coroutines run on resumes them (detail/SynchronousDrive.cpp): its resumptions are switch
 # sites (scripts/check-thread-local.py's SWITCH_SITES), never inlined.
-set_property(SOURCE detail/SynchronousDrive.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+# Likewise the WASI host's blocking work an embedder's executor runs (Wasi.cpp, runParked).
+set_property(SOURCE detail/SynchronousDrive.cpp Wasi.cpp APPEND PROPERTY COMPILE_DEFINITIONS
              "${ISOLINE_FIBER_SWITCH_SITE_DEFINITION}")
 
 ## @brief Creates the C API library @p target of @p type (SHARED or STATIC) from the C API's sources, over
 ## the C++ API library @p core.
-function(_isoline_c_library target type core)
+function(_isoline_c_library target type)
     add_library(${target} ${type} ${isolineCSources})
     target_sources(${target}
         PUBLIC FILE_SET HEADERS
@@ -111,7 +114,7 @@ function(_isoline_c_library target type core)
     # The headers are C11 (_Static_assert in abi.h): a consumer's C compiles as C11 at least, which MSVC's C
     # compiler, defaulting to an older mode, does not without being told.
     target_compile_features(${target} INTERFACE c_std_11)
-    target_link_libraries(${target} PRIVATE ${core})
+    target_link_libraries(${target} PRIVATE ${ARGN})
     isoline_apply_target_policy(${target})
     # After the policy, as isoline_core's: the native features' flags follow the warning set. The boundary's
     # noexcept functions would be natural contract sites, but host misuse a C caller can reach stays an error
@@ -150,16 +153,21 @@ endfunction()
 ## where it is first met is not enough: one that two others link (core-cpp-base, which isoline_core links
 ## directly and isoline_cache does too) would come before the later one, whose references to it then stay
 ## unresolved.
-function(_isoline_c_static_closure target outVar)
+function(_isoline_c_static_closure outVar)
     set(visited "")
     set(order "")
-    _isoline_c_static_postorder(${target} visited order)
+    foreach(target IN LISTS ARGN)
+        _isoline_c_static_postorder(${target} visited order)
+    endforeach()
     list(REVERSE order)
     set(${outVar} ${order} PARENT_SCOPE)
 endfunction()
 
 # --- isoline_c_static ----------------------------------------------------------
-_isoline_c_library(isoline_c_static STATIC isoline::wit_component)
+# The C++ libraries the C API wraps: the component model's and WIT's (isoline_wit_component, which links
+# isoline_component and isoline_core), and the WASI host's (isoline_wasi).
+set(isolineCCores isoline::wit_component isoline::wasi)
+_isoline_c_library(isoline_c_static STATIC ${isolineCCores})
 add_library(isoline::c_static ALIAS isoline_c_static)
 target_compile_definitions(isoline_c_static PUBLIC ISOLINE_C_STATIC INTERFACE LIBWASM_STATIC)
 # On Windows the shared library's import library is isoline_c.lib, so the static one is named apart.
@@ -183,7 +191,7 @@ endif()
 # API alone, so nothing of isoline_core can be interposed. Clang already compiles PIC that way.
 include(IsolinePicTwins)
 set(isolineCoreClosure "")
-_isoline_c_static_closure(isoline_wit_component isolineCoreClosure)
+_isoline_c_static_closure(isolineCoreClosure isoline_wit_component isoline_wasi)
 isoline_pic_twins_wanted(isolinePicTwinsWanted)
 # The twins, as original=twin pairs, for the check that holds them to their originals (tests/c).
 set(isolinePicTwinPairs "")
@@ -195,12 +203,12 @@ if(isolinePicTwinsWanted)
         set(isolinePicTwinOptions -fno-semantic-interposition)
     endif()
     isoline_pic_twins(${isolineCoreClosure} EXTRA_OPTIONS ${isolinePicTwinOptions})
-    set(isolineSharedCore isoline_wit_component_pic)
+    set(isolineSharedCore isoline_wit_component_pic isoline_wasi_pic)
     foreach(original IN LISTS isolineCoreClosure)
         list(APPEND isolinePicTwinPairs "${original}=${original}_pic")
     endforeach()
 else()
-    set(isolineSharedCore isoline::wit_component)
+    set(isolineSharedCore ${isolineCCores})
 endif()
 set_property(GLOBAL PROPERTY ISOLINE_PIC_TWIN_PAIRS "${isolinePicTwinPairs}")
 set_property(GLOBAL PROPERTY ISOLINE_PIC_TWIN_OPTIONS "${isolinePicTwinOptions}")
@@ -332,6 +340,8 @@ if(ISOLINE_TESTING)
     # its interface: its generated headers, and what a native-contracts build asks of their consumers.
     target_link_libraries(isoline_c_test PRIVATE isoline::c_static isoline::core isoline::component_text Catch2::Catch2WithMain)
     target_include_directories(isoline_c_test PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    # The WASI tests read the C tests' component texts (tests/c/data/components/).
+    target_compile_definitions(isoline_c_test PRIVATE "ISOLINE_C_TEST_COMPONENTS=\"${PROJECT_SOURCE_DIR}/tests/c/data/components\"")
     isoline_apply_target_policy(isoline_c_test TEST)
     # hardened-stdlib: the tests the clang-libcxx-hardened preset runs, where libc++ traps on a broken
     # precondition of its own (a string_view longer than PTRDIFF_MAX, an index past the end), so a bound on

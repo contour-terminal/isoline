@@ -4,6 +4,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstddef>
+#include <expected>
 #include <memory>
 #include <string>
 #include <utility>
@@ -22,6 +23,28 @@ using isoline::wasi::testing::WasiFixture;
 
 namespace
 {
+
+/// An input that ends at once.
+class NullInput final: public core::net::IInputStream
+{
+  public:
+    [[nodiscard]] core::async::Task<std::expected<core::net::StreamRead, core::net::NetError>> read(
+        std::size_t /*maxBytes*/) override
+    {
+        co_return core::net::StreamRead { .bytes = {}, .end = core::net::InputEnd::Reached };
+    }
+};
+
+/// An output that drops what it is given.
+class NullOutput final: public core::net::IOutputStream
+{
+  public:
+    [[nodiscard]] core::async::Task<std::expected<std::size_t, core::net::NetError>> write(
+        std::vector<std::byte> bytes) override
+    {
+        co_return bytes.size();
+    }
+};
 
 /// A guard that remembers what it was shown and answers as told.
 class SpyGuard final: public IPreopenGuard
@@ -172,6 +195,25 @@ TEST_CASE("NativeWasiServices.builds")
     CHECK(&services.loop == &loop);
     CHECK(&services.blocking == &blocking);
     CHECK(services.recorder == nullptr);
+}
+
+TEST_CASE("NativeWasiServices.buildsOverGivenStreams")
+{
+    auto clock = core::platform::ManualClock {};
+    auto loop = core::net::testing::TestLoop { clock };
+    auto blocking = core::async::testing::ManualExecutor {};
+    auto streams = core::net::StandardStreams {};
+    streams.input = std::make_unique<NullInput>();
+    streams.output = std::make_unique<NullOutput>();
+    streams.error = std::make_unique<NullOutput>();
+    auto const* const output = streams.output.get();
+    auto native = makeNativeWasiServices(
+        loop, blocking, std::move(streams), TerminalPresence { .output = Terminal::Present });
+    REQUIRE(native.has_value());
+    auto const services = (*native)->services();
+    CHECK(&services.standardOutput == output);
+    CHECK(services.terminals.output == Terminal::Present);
+    CHECK(services.terminals.input == Terminal::Absent);
 }
 
 TEST_CASE("CallRecorder.recordsReachedFunctions")
