@@ -185,21 +185,6 @@ core::async::Task<std::expected<core::net::StreamRead, core::net::NetError>> Clo
     co_return core::net::StreamRead { .bytes = {}, .end = core::net::InputEnd::Reached };
 }
 
-ComponentNetwork::ComponentNetwork(core::net::EventLoop& loop,
-                                   core::net::IAsyncAddressResolver& resolver,
-                                   wasi::policy::NetworkPolicy policy,
-                                   std::shared_ptr<core::net::ITlsContext> tls):
-    _system { core::net::makeConnector(loop, _literals) },
-    _policed { wasi::policy::makePolicedConnector(*_system, resolver, loop, std::move(policy)) },
-    _tls { std::move(tls) }
-{
-}
-
-wasi::http::WasiHttpServices ComponentNetwork::services() noexcept
-{
-    return wasi::http::WasiHttpServices { .connector = *_policed, .tls = _tls.get() };
-}
-
 core::async::Task<std::expected<std::shared_ptr<core::net::ITlsContext>, Failure>> clientTlsFor(
     VerbContext context, VerbArguments arguments, core::async::IExecutor* blocking)
 {

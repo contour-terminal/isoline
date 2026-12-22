@@ -20,6 +20,7 @@ add_library(isoline::wasi ALIAS isoline_wasi)
 target_sources(isoline_wasi
     PRIVATE
         CallRecorder.cpp
+        CommandRun.cpp
         NativeWasiServices.cpp
         StandardStreams.cpp
         StoreThread.cpp
@@ -51,6 +52,7 @@ target_sources(isoline_wasi
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
             CallRecorder.hpp
+            CommandRun.hpp
             Grants.hpp
             HostBytes.hpp
             HostFailures.hpp

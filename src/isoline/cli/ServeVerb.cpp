@@ -42,6 +42,7 @@
 #include <isoline/wasi/WasiContext.hpp>
 #include <isoline/wasi/WasiHost.hpp>
 #include <isoline/wasi/WasiLimits.hpp>
+#include <isoline/wasi/http/ComponentNetwork.hpp>
 #include <isoline/wasi/http/HostService.hpp>
 #include <isoline/wasi/http/WasiHttp.hpp>
 #include <isoline/wasi/policy/KeyDirectoryGuard.hpp>
@@ -400,7 +401,8 @@ namespace
             log.emplace(context.files, std::string { *logPath });
         auto closedInput = ClosedStandardInput {};
         auto const services = serviceServices(native->services(log ? &*log : nullptr), closedInput);
-        auto network = ComponentNetwork { *loop, services.resolver, std::move(*policy), std::move(*tls) };
+        auto network =
+            wasi::http::ComponentNetwork { *loop, services.resolver, std::move(*policy), std::move(*tls) };
         auto const host = wasi::WasiHost { services, limits };
         auto const http = wasi::http::WasiHttp { host, network.services() };
         auto linker = componentApi::Linker { config };
