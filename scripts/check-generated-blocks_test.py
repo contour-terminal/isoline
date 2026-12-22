@@ -5,6 +5,7 @@
 import dataclasses
 import importlib.util
 import pathlib
+import shlex
 import sys
 import tempfile
 import unittest
@@ -34,8 +35,9 @@ class Blocks(unittest.TestCase):
                 for item in checker.checkRow(row, self.root, update=update)]
 
     def printer(self, text):
-        """A generator row's command that prints @p text."""
-        return f'{sys.executable} -I -c "print({text!r})"'
+        """A generator row's command that prints @p text. The interpreter's path is quoted: the registry splits a
+        command as a POSIX shell would, which drops the backslashes of a Windows path (C:\\...\\python.exe)."""
+        return f'{shlex.quote(sys.executable)} -I -c "print({text!r})"'
 
     def test_clean(self):
         self.assertEqual(self.findings("table page.md owner -\n"), [])
