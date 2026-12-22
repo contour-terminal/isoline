@@ -118,6 +118,11 @@ threads-t2                    isoline_threads_fuzzer            ThreadsFuzzer.cp
 threads-t2s                   isoline_threads_fuzzer            ThreadsFuzzer.cpp         entry     isoline_fuzz           threads          -           differential -         -           -                           t2s           x86-64|arm64 asan             run   4096    30        2048   -                -          -             -                      -                            -          -
 threads-t2-tsan               isoline_threads_fuzzer            ThreadsFuzzer.cpp         entry     isoline_fuzz           threads          -           differential -         -           -                           t2            x86-64|arm64 tsan             run   4096    30        2048   -                -          -             -                      -                            -          -
 
+# The C API (P17a Task 18): each input a script of C API calls with hostile arguments (CApiSequenceFuzzer.cpp),
+# linked against isoline_c_static, so that a precondition reached from C is a finding. Its inputs are scripts
+# that reach the refusals: a deleted store's function called, another store's values, sizes that lie.
+c-api-sequence                isoline_c_api_sequence_fuzzer     CApiSequenceFuzzer.cpp    entry     isoline_fuzz|isoline_c_static c_api_sequence - host - - - - x86-64|arm64 asan run 4096 10 4096 - - - allocator_may_return_null=1 - - -
+
 # The canary (P15a Task 2): it crashes on its marker seed, printing the marker, so that the campaign workflow's
 # custody check always has a finding to look for. Never campaigned, and never a smoke run.
 canary                        isoline_canary_crash_fuzzer       CanaryCrashFuzzer.cpp     component -                      canary           -           canary       -         -           -                           -             x86-64|arm64 asan             skip  64      10        2048   -                -          -             -                      -                            -          tests/fuzz/seeds/canary

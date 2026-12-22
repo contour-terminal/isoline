@@ -84,11 +84,11 @@ enum isoline_error_code_enum
     ISOLINE_ERROR_GROWTH_REFUSED = 23,
     /** A const global that was to be set. */
     ISOLINE_ERROR_IMMUTABLE_GLOBAL = 24,
-    /** Precompiled code that was refused. */
+    /** Precompiled code that was refused; the detail names why. */
     ISOLINE_ERROR_PRECOMPILED_REFUSED = 25,
-    /** A cache key that could not be made. */
+    /** A cache key that could not be opened, created or trusted; the detail names why. */
     ISOLINE_ERROR_CACHE_KEY = 26,
-    /** The cache's storage failed. */
+    /** The cache's storage failed; the detail names why. */
     ISOLINE_ERROR_CACHE_STORAGE = 27,
     /** A value the function cannot pass. */
     ISOLINE_ERROR_UNSUPPORTED_VALUE = 28,
@@ -104,8 +104,14 @@ enum isoline_error_code_enum
     /** A Deterministic engine's native stack grant below what a module's code needs: a module that involves
      * a v128 takes the wide frame rate. Nothing was added to the store. */
     ISOLINE_ERROR_NATIVE_GRANT_BELOW_REQUIRED = 33,
+    /** Bytes that are no object sealed under the engine's key, refused before any of them is decoded: too
+     * large, truncated, another key's, tampered with; the detail names why. */
+    ISOLINE_ERROR_OBJECT_REFUSED = 34,
+    /** The call ran to its end, and a result could not be handed to the caller: its cause says why (a
+     * reference past ISOLINE_LIMIT_HOST_ROOTS). Whatever the guest did, it did; the results are untouched. */
+    ISOLINE_ERROR_RESULT_UNAVAILABLE = 35,
     /** The highest code. */
-    ISOLINE_ERROR_LAST = ISOLINE_ERROR_NATIVE_GRANT_BELOW_REQUIRED
+    ISOLINE_ERROR_LAST = ISOLINE_ERROR_RESULT_UNAVAILABLE
 };
 
 /**

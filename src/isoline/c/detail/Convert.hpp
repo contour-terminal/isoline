@@ -11,6 +11,7 @@
 #include <optional>
 #include <string_view>
 
+#include <isoline/api/Module.hpp>
 #include <isoline/api/Store.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/c/detail/Handles.hpp>
@@ -73,6 +74,12 @@ namespace isoline::c::detail
 /// The value type @p type is.
 [[nodiscard]] auto fromCType(wasm_valtype_t const& type) noexcept -> binary::ValueType;
 
+/// The C API's object of the extern type @p type: what a module's import or export requires or provides.
+/// @param type The type, pointing into its module.
+/// @return The object, owned by the caller; null when one of its value types has no C form. Throws
+///         std::bad_alloc when the host has no memory for it.
+[[nodiscard]] auto toCExternType(api::ExternType const& type) -> std::unique_ptr<wasm_externtype_t>;
+
 /// The C API's object of @p type.
 /// @param type Any function type.
 /// @return The object, owned by the caller; null when one of its value types has no C form. Throws
@@ -99,15 +106,7 @@ enum class TypeRefusal : uint8_t
     MinimumAboveMaximum, ///< The minimum exceeds the maximum.
     SizePastAddressType, ///< A size past the most its address type reaches.
     NonReferenceElement, ///< A table's element type is not a reference type.
-    /// A value type of a heap of GC's any hierarchy, whose values do not cross C until P17b.
-    GarbageCollectionHeap,
 };
-
-/// Whether @p type is a reference to a heap of GC's any hierarchy, whose values do not cross the C API until
-/// P17b: the type constructors refuse it (TypeRefusal::GarbageCollectionHeap).
-/// @param type A value type.
-/// @return Whether it is.
-[[nodiscard]] auto isGarbageCollectionType(binary::ValueType const& type) noexcept -> bool;
 
 /// The C API's error for @p refusal, of code ISOLINE_ERROR_INVALID_ARGUMENT, and of the detail of the
 /// api::InvalidTypeReason that names it, if one does.

@@ -63,7 +63,7 @@ endforeach()
 #
 # The programs that ask the host for memory no vector or buffer can have, so that a lost bound asks for
 # exabytes, run under the build's memory cap and carry the label memory (cmake/IsolineCappedTest.cmake).
-set(isolineCappedCTestPrograms types vectors)
+set(isolineCappedCTestPrograms hostile module serialize types values vectors)
 # The programs whose host-input bounds a hardened libc++ holds to as well (the hardened-stdlib label, which the
 # clang-libcxx-hardened preset runs): a size check that is lost reads past an array there even where it asks
 # for no memory.
@@ -72,7 +72,45 @@ set(isolineHardenedCTestPrograms types vectors)
 # program given the label is built there too (isoline_c_test is src/isoline/c/'s).
 add_custom_target(isoline_hardened_stdlib_tests)
 add_dependencies(isoline_hardened_stdlib_tests isoline_c_test)
+# hostile.nullEverywhere calls every listed function that takes a pointer with NULLs, from a table that
+# scripts/c-api-symbols.py generates from the headers (null-calls), so a function added is a function checked. The
+# scan preprocesses as GNU C does; a clang-cl tree runs the table its generator wrote (the source tree's copy is
+# not kept: it is generated in the build tree, and the clang-cl lanes cross-compile from a GNU host).
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+## @brief Generates hostile_null_calls.inc for @p target, from the C API's headers and the symbol list.
+function(_isoline_c_null_calls target)
+    set(output "${CMAKE_CURRENT_BINARY_DIR}/hostile/hostile_null_calls.inc")
+    file(GLOB headers CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/src/isoline/c/*.h")
+    if(CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "GNU")
+        set(preprocessor "${CMAKE_C_COMPILER}")
+    else()
+        find_program(ISOLINE_C_NULL_CALLS_PREPROCESSOR NAMES clang cc gcc REQUIRED)
+        set(preprocessor "${ISOLINE_C_NULL_CALLS_PREPROCESSOR}")
+    endif()
+    add_custom_command(
+        OUTPUT "${output}"
+        COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/c-api-symbols.py" null-calls
+                --compiler "${preprocessor}" -I "${PROJECT_SOURCE_DIR}/src" -I "${PROJECT_SOURCE_DIR}/vendor/wasm-c-api/include"
+                --list "${PROJECT_SOURCE_DIR}/src/isoline/c/exported-symbols.txt" --output "${output}"
+                "${PROJECT_SOURCE_DIR}/src/isoline/c/isoline.h"
+        DEPENDS "${PROJECT_SOURCE_DIR}/scripts/c-api-symbols.py" "${PROJECT_SOURCE_DIR}/src/isoline/c/exported-symbols.txt"
+                "${PROJECT_SOURCE_DIR}/vendor/wasm-c-api/include/wasm.h" ${headers}
+        COMMENT "Generating the C API's NULL calls"
+        VERBATIM)
+    target_sources(${target} PRIVATE "${output}")
+    target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/hostile")
+endfunction()
 file(GLOB isolineCTestPrograms CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*_test.c")
+# The threading tests (label threading) start threads through ThreadShim.h, over POSIX threads or Windows' own;
+# the signal test needs SIGALRM, which Windows has not.
+set(isolineThreadingCTestPrograms threads signal)
+find_package(Threads REQUIRED)
+if(WIN32)
+    list(FILTER isolineCTestPrograms EXCLUDE REGEX "/signal_test[.]c$")
+    set(isolineThreadShim "${CMAKE_CURRENT_SOURCE_DIR}/ThreadShimWindows.c")
+else()
+    set(isolineThreadShim "${CMAKE_CURRENT_SOURCE_DIR}/ThreadShimPosix.c")
+endif()
 foreach(program IN LISTS isolineCTestPrograms)
     get_filename_component(name "${program}" NAME_WE)
     string(REGEX REPLACE "_test$" "" name "${name}")
@@ -84,6 +122,15 @@ foreach(program IN LISTS isolineCTestPrograms)
         RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin")
     isoline_apply_target_policy(c_api_${name} TEST)
     set(labels c-api)
+    if(name STREQUAL "hostile")
+        _isoline_c_null_calls(c_api_${name})
+    endif()
+    if(name IN_LIST isolineThreadingCTestPrograms)
+        target_sources(c_api_${name} PRIVATE "${isolineThreadShim}")
+        target_link_libraries(c_api_${name} PRIVATE Threads::Threads)
+        # unit too, which the TSan lane runs (linux-clang-tsan: -L unit), so that the races they would show are seen.
+        list(APPEND labels threading unit)
+    endif()
     if(name IN_LIST isolineHardenedCTestPrograms)
         list(APPEND labels hardened-stdlib)
         add_dependencies(isoline_hardened_stdlib_tests c_api_${name})
@@ -95,6 +142,11 @@ foreach(program IN LISTS isolineCTestPrograms)
         set_tests_properties(c_api.${name} PROPERTIES LABELS "${labels}" TIMEOUT 120)
     endif()
 endforeach()
+
+# The upstream wasm-c-api examples, run against goldens derived from their source (label c-api), and the bindings
+# of the C API in other languages (label bindings).
+add_subdirectory(examples)
+add_subdirectory(bindings)
 
 # --- the vendored wasm.h -------------------------------------------------------
 #
@@ -110,8 +162,9 @@ set_tests_properties(vendor-wasm-c-api-manifest vendor-wasm-c-api-manifest-selft
 
 # --- the symbols ---------------------------------------------------------------
 #
-# exported-symbols.txt lists, from what the headers declare, the functions implemented so far
-# (--implemented, until the list is total), and the shared library exports exactly those. The header
+# exported-symbols.txt lists every function the headers declare, all 293 of wasm.h and every isoline_ one, and
+# the shared library exports exactly those; the ELF version script (isoline_c.map) is generated from it, each
+# symbol by name under the ABI's version node (c-api-version-script holds it to the list). The header
 # scan needs a GCC-style preprocessor, which a clang-cl tree has not; the export check runs everywhere.
 # Python and the object tools are required: a lint that quietly goes unregistered checks nothing.
 set(isolineSymbolsScript "${PROJECT_SOURCE_DIR}/scripts/c-api-symbols.py")
@@ -123,7 +176,7 @@ if(CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "GNU")
     add_test(NAME c-api-symbols-list
              COMMAND "${Python3_EXECUTABLE}" -I "${isolineSymbolsScript}" check-list --compiler "${CMAKE_C_COMPILER}"
                      -I "${PROJECT_SOURCE_DIR}/src" -I "${PROJECT_SOURCE_DIR}/vendor/wasm-c-api/include"
-                     --list "${isolineSymbolList}" --implemented "${PROJECT_SOURCE_DIR}/src/isoline/c/isoline.h")
+                     --list "${isolineSymbolList}" "${PROJECT_SOURCE_DIR}/src/isoline/c/isoline.h")
     # Every struct the headers define, wasm.h's vectors included, has its layout rows (src/isoline/c/abi/layout.def),
     # which the layout tests hold to the compiler. Every C header is scanned, not only the umbrella, so a header
     # the umbrella does not include owes its rows all the same.
@@ -134,6 +187,14 @@ if(CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "GNU")
                      --layout "${PROJECT_SOURCE_DIR}/src/isoline/c/abi/layout.def" ${isolineLayoutHeaders})
     set_tests_properties(c-api-symbols-selftest c-api-symbols-list c-api-layout-rows PROPERTIES LABELS lint)
 endif()
+
+# The version script, generated from the symbol list (c-api-symbols.py map --write): the list's symbols by name
+# under the ABI's node, ISOLINE_C_0.<minor>, which the library's names carry too (src/isoline/c/CMakeLists.txt).
+get_target_property(isolineAbiName isoline_c_shared ISOLINE_C_ABI_NAME)
+add_test(NAME c-api-version-script
+         COMMAND "${Python3_EXECUTABLE}" -I "${isolineSymbolsScript}" map --list "${isolineSymbolList}"
+                 --node "ISOLINE_C_${isolineAbiName}" "${PROJECT_SOURCE_DIR}/src/isoline/c/isoline_c.map")
+set_tests_properties(c-api-version-script PROPERTIES LABELS lint)
 
 # --- the boundary --------------------------------------------------------------
 #
@@ -153,12 +214,58 @@ add_test(NAME c-api-noexcept
                  ${isolineBoundaryHeaders} ${isolineBoundarySources})
 set_tests_properties(c-api-noexcept-selftest c-api-noexcept PROPERTIES LABELS lint)
 
+# --- the preconditions ---------------------------------------------------------
+#
+# No precondition of the C++ code is reachable from C input: scripts/c-api-require-reach.py compiles every
+# translation unit of isoline_c_static and of the static libraries it links once more, to LLVM IR, walks the call
+# graph from every exported function, and holds every path to core::detail::fail to a row of
+# src/isoline/c/detail/PreconditionRows.hpp (its selftest breaks each rule once). The IR's spelling is no stable
+# interface, so the scan takes an LLVM Clang of the majors the script pins: the build's own compiler where it is
+# one, else ISOLINE_C_REQUIRE_REACH_CLANG (a Homebrew llvm@23's clang++ beside Apple Clang, say). Without one the
+# lint is not registered, and says so: CI's Linux Clang lanes run it.
+add_test(NAME c-api-require-reach-selftest
+         COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/c-api-require-reach_test.py")
+set_tests_properties(c-api-require-reach-selftest PROPERTIES LABELS lint)
+set(isolineRequireReachMajors 22 23)
+set(ISOLINE_C_REQUIRE_REACH_CLANG "" CACHE FILEPATH
+    "The LLVM clang++ the C API's precondition scan compiles with (c-api-require-reach), where the build's is none")
+set(ISOLINE_C_REQUIRE_REACH_JOBS 4 CACHE STRING "The compiles c-api-require-reach runs at once")
+set(isolineRequireReachClang "${ISOLINE_C_REQUIRE_REACH_CLANG}")
+if(NOT isolineRequireReachClang AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
+   AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU")
+    string(REGEX MATCH "^[0-9]+" isolineCompilerMajor "${CMAKE_CXX_COMPILER_VERSION}")
+    if(isolineCompilerMajor IN_LIST isolineRequireReachMajors)
+        set(isolineRequireReachClang "${CMAKE_CXX_COMPILER}")
+    endif()
+endif()
+if(isolineRequireReachClang AND CMAKE_EXPORT_COMPILE_COMMANDS)
+    _isoline_c_static_closure(isoline_c_static isolineRequireReachTargets)
+    add_test(NAME c-api-require-reach
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/c-api-require-reach.py" check
+                     --build-dir "${PROJECT_BINARY_DIR}" --clang "${isolineRequireReachClang}"
+                     --work "${CMAKE_CURRENT_BINARY_DIR}/require-reach" --jobs "${ISOLINE_C_REQUIRE_REACH_JOBS}"
+                     --symbols "${PROJECT_SOURCE_DIR}/src/isoline/c/exported-symbols.txt"
+                     --rows "${PROJECT_SOURCE_DIR}/src/isoline/c/detail/PreconditionRows.hpp"
+                     ${isolineRequireReachTargets})
+    set_tests_properties(c-api-require-reach PROPERTIES LABELS lint TIMEOUT 3600)
+else()
+    message(STATUS "[isoline] c-api-require-reach: no LLVM Clang ${isolineRequireReachMajors} to scan with "
+                   "(set ISOLINE_C_REQUIRE_REACH_CLANG); not registered")
+endif()
+
 # docs/c-api.md's Errors section is written by scripts/c-api-error-docs.py from error.h, ErrorCodeRows and the
 # pinned detail lists; the lint fails while the checked-in section differs from what they give.
 add_test(NAME c-api-error-docs
          COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/c-api-error-docs.py" check
                  --source "${PROJECT_SOURCE_DIR}")
 set_tests_properties(c-api-error-docs PROPERTIES LABELS lint)
+
+# Its re-entrancy table is written by scripts/c-api-reentrancy-docs.py from ReentrancyRows; the lint fails while the
+# checked-in table differs from what the rows give.
+add_test(NAME c-api-reentrancy-docs
+         COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/c-api-reentrancy-docs.py" check
+                 --source "${PROJECT_SOURCE_DIR}")
+set_tests_properties(c-api-reentrancy-docs PROPERTIES LABELS lint)
 
 # --- the vectors ---------------------------------------------------------------
 #
@@ -224,10 +331,22 @@ if(isolineFormatHasRules)
     target_include_directories(isoline_c_export_fixture PRIVATE "${PROJECT_SOURCE_DIR}/src")
     target_compile_definitions(isoline_c_export_fixture PRIVATE ISOLINE_C_BUILDING)
     isoline_apply_target_policy(isoline_c_export_fixture)
-    isoline_c_export_rules(isoline_c_export_fixture MAP "${PROJECT_SOURCE_DIR}/src/isoline/c/isoline_c.map"
+    isoline_c_export_rules(isoline_c_export_fixture MAP "${CMAKE_CURRENT_SOURCE_DIR}/fixture/isoline_c_fixture.map"
                            SYMBOLS "${CMAKE_CURRENT_SOURCE_DIR}/fixture/exported-symbols.txt")
     _isoline_c_exports_test(c-export-rules isoline_c_export_fixture "${CMAKE_CURRENT_SOURCE_DIR}/fixture/exported-symbols.txt")
 endif()
+
+# Every exported symbol of an ELF library carries the ABI's version node (abi.symbolVersionsPresent): the version
+# script names each, so none is left unversioned. Mach-O and PE have no symbol versions; isoline_abi_compatible()
+# is their defence, and a dlopen()/ctypes user's everywhere (D8).
+if(ISOLINE_C_OBJECT_FORMAT STREQUAL "elf")
+    add_test(NAME abi.symbolVersionsPresent
+             COMMAND "${CMAKE_COMMAND}" "-DTOOL=${ISOLINE_C_NAME_TOOL}" "-DLIBRARY=$<TARGET_FILE:isoline_c_shared>"
+                     "-DLIST=${isolineSymbolList}" "-DNODE=ISOLINE_C_${isolineAbiName}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckSymbolVersions.cmake")
+    set_tests_properties(abi.symbolVersionsPresent PROPERTIES LABELS "lint;c-api")
+endif()
+include("${CMAKE_CURRENT_SOURCE_DIR}/AbiCheck.cmake")
 
 # The name a loader resolves: the shared library's SONAME or install name, or, on Windows, the DLL a
 # program's import table names.

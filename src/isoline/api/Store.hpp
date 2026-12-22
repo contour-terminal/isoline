@@ -135,8 +135,8 @@ enum class InvalidTypeReason : uint8_t
     BottomHeap,          ///< It names the bot heap: the validator's own type, which no module may declare.
     NonReferenceElement, ///< A table's element type is not a reference type.
     Shared, ///< A memory is shared: SharedMemory::create() makes one, as a store holds no span of it.
-    /// It names a heap of GC's any hierarchy, whose values do not cross the C API until P17b: the C type
-    /// constructors refuse it. The C++ api defines such entities, its objects held as handles (D9).
+    /// Retired, no longer given: it named a heap of GC's any hierarchy, which the C type constructors refused
+    /// until GC values crossed the C API (P17a Task 14). Kept, so that the C API's detail numbers stay.
     GarbageCollectionHeap,
     /// It is a struct or an array type, and the store's engine runs no GC (engines::runsObjects()): the
     /// compiled engine's before P20b, whose frames rooted no object; no engine's since, every row running GC.
@@ -235,6 +235,10 @@ enum class StoreError : uint8_t
     /// store of the compiled engine reserves for StoreLimits::maxFunctionInstances functions at its creation.
     HostMemory,
 };
+
+/// The last StoreError enumerator; it must name whichever enumerator is listed last above. The C API's error
+/// rows (c/detail/ErrorRows.hpp) hold one row per enumerator up to it.
+inline constexpr auto LastStoreError = StoreError::HostMemory;
 
 /// How Store::create() takes a store's maxNestedInvocations against the creating thread's stack.
 enum class StackFit : uint8_t
@@ -1094,6 +1098,14 @@ class Store
     /// @param type A reference type in store form: a concrete heap names a TypeId (StructTypeHandle::id()).
     /// @return Whether it is; Released or WrongStore for a handle that does not resolve.
     [[nodiscard]] std::expected<bool, RefError> matches(Ref const& reference, ValueType const& type) noexcept;
+
+    /// Whether @p first and @p second are ref.eq: both null, equal i31 values, or the same object, however
+    /// many handles were taken to it and whatever their views (runtime::referencesEqual() of what each
+    /// resolves to now). What a host holding two handles asks, which compare unequal as values.
+    /// @param first A reference as the host holds it.
+    /// @param second Another.
+    /// @return Whether they are; Released or WrongStore for a handle that does not resolve.
+    [[nodiscard]] std::expected<bool, RefError> sameReference(Ref const& first, Ref const& second) noexcept;
 
     /// Collects the GC heap and the exception arena now (CollectionCause::HostRequest), completing a paused
     /// collection first; from a host function too, whose handles and the guest frames below it are roots.

@@ -507,7 +507,7 @@ DOCS_READ_BY_TESTS = (
     "docs/conformance.md", "docs/cross-compiling.md", "docs/design/component-model.md", "docs/embedding.md",
     "docs/fuzzing.md", "docs/interpreter.md", "docs/language-features.md", "docs/modules.md", "docs/performance.md",
     "docs/platform.md", "docs/project-board.md", "docs/wasi.md",
-    "scripts/testdata/mkdocs-snippets/pages/index.md", "website/reference/api-names.md",
+    "scripts/testdata/mkdocs-snippets/pages/index.md", "website/news/index.md", "website/reference/api-names.md",
 )
 # Documents the sources name without reading them, each with where and why.
 DOCS_NAMED_NOT_READ = {
@@ -539,6 +539,7 @@ DOC_CHECKS = (
     ("scripts/check-conformance.py",),  # docs/conformance.md lists the suites' exclusions
     ("scripts/derive-spec-tests.py", "--check"),  # docs/conformance.md pins the compiled engine's totals
     ("scripts/c-api-error-docs.py", "check", "--source", "."),  # docs/c-api.md's Errors section
+    ("scripts/c-api-reentrancy-docs.py", "check", "--source", "."),  # docs/c-api.md's re-entrancy table
     ("scripts/check-site-pages_test.py",),  # website/'s pages include their code from examples/website/
 )
 

@@ -13,7 +13,7 @@
 include_guard(GLOBAL)
 
 set(ISOLINE_C_EXPORT_RULE_ROWS
-    "elf|always|-Wl,--version-script=<map>|exports wasm_* and isoline_* under the ABI's version node and makes every other symbol local"
+    "elf|always|-Wl,--version-script=<map>|exports the listed symbols, each by name, under the ABI's version node and makes every other symbol local"
     "elf|always|-Wl,--exclude-libs,ALL|keeps the symbols of the static libraries linked in (isoline_core, core-cpp) local"
     "elf|uninstrumented|-Wl,--no-undefined|refuses a library with an unresolved symbol; a sanitizer's or coverage's runtime is the executable's, so an instrumented build leaves it out"
     "macho|always|-Wl,-exported_symbols_list,<list>|exports the listed symbols and hides every other")

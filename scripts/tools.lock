@@ -224,7 +224,8 @@ sde.sha256.x86_64-linux = 94e97d623fec54385686e1e7ba65ebc9941748c05ee45142394833
 
 # The C API of the same Wasmtime release, for the threads oracle and benchmarks (benchmarks/WasmtimeThreadsRunner.cpp):
 # several stores, each on its own thread, import one shared memory, which the CLI cannot do without wasi-threads.
-# Only a Release runner process without sanitizers links it, never an Isoline test binary. A library, not a tool:
+# Only a Release runner process without sanitizers links it, never an Isoline test binary; it also cross-checks five
+# wasm-c-api example goldens (scripts/cross-check-wasm-c-api-goldens.py, P17a D11). A library, not a tool:
 # `executable` names the static library the runner links. Each SHA-256 equals the digest GitHub reports for the
 # release asset.
 wasmtime-c-api.version = 50.0.3

@@ -381,4 +381,14 @@ std::expected<bool, RefError> Store::matches(Ref const& reference, ValueType con
         [&](Ref const& resolved) { return checkValue(Value { resolved }, type).has_value(); });
 }
 
+std::expected<bool, RefError> Store::sameReference(Ref const& first, Ref const& second) noexcept
+{
+    completePausedCollection();
+    auto const& roots = _runtime.hostRoots();
+    return roots.resolve(first).and_then([&](Ref const& one) {
+        return roots.resolve(second).transform(
+            [&](Ref const& other) { return runtime::referencesEqual(one, other); });
+    });
+}
+
 } // namespace isoline::api

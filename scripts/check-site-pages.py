@@ -16,6 +16,10 @@ line above it, `<!-- example: <path>#<a>,<b>
 line. Every section a page or the README shows exists, ends and holds something; every section and transcript of the
 examples is shown somewhere; and an example includes only Isoline's public headers.
 
+An announcement (docs/announcements/<slug>.md) is judged as a page, since a news page includes it whole, and must be on
+the site: website/news/<slug>.md includes it, and is a row of mkdocs.yml's nav, whose news pages the hook lists on the
+news index. Every document of docs/ is on the site (DOCUMENTS) or says why not (OFF_SITE of the same hook).
+
 Which CTest checks each file is the build tree's docs-examples-manifest.txt (examples/cmake/IsolineDocExamples.cmake),
 given by --manifest. Without it, whether a file is tested is not judged.
 
@@ -52,6 +56,9 @@ RULES = {
     "command-unknown-label": "a command file selecting a CTest label no test has",
     "gated-file-unchecked": "a GATED_FILES row whose file scripts/site-gate.sh does not name",
     "doc-source-lane-missing": "a doc source tested only where a condition holds, whose LANE is no job of WORKFLOW",
+    "news-unlisted": "an announcement that no news page of the nav includes, so the news index does not link it",
+    "document-unplaced": "a document of docs/ neither on the site (DOCUMENTS) nor kept off it with a reason (OFF_SITE)",
+    "document-row-stale": "an OFF_SITE row for a document that does not exist, is on the site, or gives no reason",
 }
 
 ## What a block in each language may include: the kinds of file (kindOf()) that language shows.
@@ -69,6 +76,20 @@ FENCE_CLASSES = {
 
 ## The MkDocs hook whose DOCUMENTS names the repository's documents the site shows as they stand.
 SITE_HOOK = "website/hooks/isoline.py"
+
+## The repository's documents, each a row of the hook's DOCUMENTS (on the site) or OFF_SITE (not, and why).
+DOCUMENTS_GLOB = "docs/*.md"
+
+## Where announcements are written: docs/announcements/<slug>.md, published as news/<slug> (P15b's D20).
+ANNOUNCEMENTS = "docs/announcements"
+
+## The site's pages (mkdocs.yml, docs_dir), and its news pages among them: news/<slug>.md includes the announcement
+## <slug>, and the hook lists every news page of the nav on news/index.md.
+SITE_PAGES = "website"
+NEWS = "news"
+
+## The site's configuration, whose nav rows (NAV_ROW) are its pages.
+MKDOCS = "mkdocs.yml"
 
 ## The workflow whose jobs a conditional doc source's LANE names (isoline_register_doc_source()).
 WORKFLOW = ".github/workflows/build.yml"
@@ -122,6 +143,8 @@ EXTRA_PUBLIC_INCLUDES = {
     "isoline/cache/InMemoryCacheStorage.hpp": CACHE_REASON,
     "isoline/cache/MacKey.hpp": CACHE_REASON,
     "isoline/cache/ObjectError.hpp": CACHE_REASON,
+    "isoline/c/isoline.h": "the C API (isoline::c) is a library of its own, C headers outside module isoline "
+                           "(docs/c-api.md)",
 }
 
 ## The vendored projects whose cache options a command may set: core-cpp, which a reader configures on its own to
@@ -140,6 +163,7 @@ README_PAIR = re.compile(r"^<!-- (?P<what>example|command): (?P<path>[^#\s]+)#(?
 SECTION_START = re.compile(r"--8<-- \[start:([\w-]+)\]")
 SECTION_END = re.compile(r"--8<-- \[end:([\w-]+)\]")
 BLOCK_MARKER = re.compile(r"^\s*<!-- (?P<block>[\w-]+):(?P<edge>begin|end) -->\s*$")
+NAV_ROW = re.compile(r"^\s*-\s+(?:.*?:\s+)?(?P<page>[^\s:]+\.md)\s*$", re.MULTILINE)
 PUBLIC_INCLUDE = re.compile(r"^\s*#\s*include\s*<(isoline/[^>]+)>", re.MULTILINE)
 
 
@@ -458,18 +482,67 @@ def laneFindings(repository):
             for path, ctest, lane in sorted(set(repository.lanes)) if lane not in jobs]
 
 
-def siteDocuments(repository):
-    """The documents the site shows as they stand: the values of DOCUMENTS in @p repository's SITE_HOOK, if it has one.
+def siteHook(repository):
+    """@p repository's SITE_HOOK, loaded, or None when it has none.
 
     The hook imports only the standard library (its own contract), so loading it here needs nothing the lint lacks.
     """
     path = repository.root / SITE_HOOK
     if not path.is_file():
-        return []
+        return None
     spec = importlib.util.spec_from_file_location("isolineSiteHook", path)
     hook = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(hook)
-    return sorted(getattr(hook, "DOCUMENTS", {}).values())
+    return hook
+
+
+def siteDocuments(repository):
+    """The documents the site shows as they stand: the values of DOCUMENTS in @p repository's SITE_HOOK, if it has
+    one."""
+    hook = siteHook(repository)
+    return sorted(getattr(hook, "DOCUMENTS", {}).values()) if hook else []
+
+
+def documentFindings(repository):
+    """The findings of the documents of docs/: each is on the site or kept off it with a reason (the hook's tables)."""
+    hook = siteHook(repository)
+    if hook is None:
+        return []
+    onSite, offSite = set(getattr(hook, "DOCUMENTS", {}).values()), getattr(hook, "OFF_SITE", {})
+    findings = [finding(name, 1, "document-unplaced",
+                        f"put it on the site (a row of DOCUMENTS in {SITE_HOOK}), or say why not (a row of OFF_SITE)")
+                for name in sorted(path.relative_to(repository.root).as_posix()
+                                   for path in repository.root.glob(DOCUMENTS_GLOB))
+                if name not in onSite and name not in offSite]
+    for name, reason in sorted(offSite.items()):
+        why = ("it does not exist" if repository.text(name) is None else
+               "DOCUMENTS puts it on the site" if name in onSite else
+               "it gives no reason" if not reason.strip() else None)
+        if why:
+            findings.append(finding(SITE_HOOK, 1, "document-row-stale", f"OFF_SITE's row {name}: {why}"))
+    return findings
+
+
+def announcements(repository):
+    """The announcements, as paths relative to @p repository."""
+    return sorted(path.relative_to(repository.root).as_posix()
+                  for path in (repository.root / ANNOUNCEMENTS).glob("*.md"))
+
+
+def newsFindings(repository):
+    """The findings of the announcements: each is included by its news page, which is a row of the nav."""
+    findings, nav = [], {match.group("page") for match in NAV_ROW.finditer(repository.text(MKDOCS) or "")}
+    for name in announcements(repository):
+        page = f"{NEWS}/{pathlib.PurePosixPath(name).name}"
+        include = f'--8<-- "{name}"'
+        missing = []
+        if include not in (line.rstrip() for line in (repository.text(f"{SITE_PAGES}/{page}") or "").splitlines()):
+            missing.append(f"{SITE_PAGES}/{page}, holding {include} on a line of its own")
+        if page not in nav:
+            missing.append(f"its row under News in {MKDOCS}'s nav, - <title>: {page}")
+        if missing:
+            findings.append(finding(name, 1, "news-unlisted", "no news page shows it; add " + ", and ".join(missing)))
+    return findings
 
 
 def readGeneratedBlocks(repository):
@@ -506,10 +579,12 @@ def readTables(repository):
 def check(repository):
     """Every finding of the repository's pages, README, command files and examples."""
     findings, shown = [], set()
-    pages = sorted((repository.root / "website").rglob("*.md"))
+    pages = sorted((repository.root / SITE_PAGES).rglob("*.md"))
     for page in pages:
         name = page.relative_to(repository.root).as_posix()
         findings += pageFindings(repository, name, page.read_text(encoding="utf-8"), shown)
+    for name in announcements(repository):
+        findings += pageFindings(repository, name, repository.text(name), shown)
     for name in ["README.md"] + siteDocuments(repository):
         text = repository.text(name)
         if text is not None:
@@ -520,6 +595,8 @@ def check(repository):
     findings += exampleFindings(repository)
     findings += gatedFindings(repository)
     findings += laneFindings(repository)
+    findings += newsFindings(repository)
+    findings += documentFindings(repository)
     findings += [finding(name.partition(":")[0], 1, "orphan-example", f"no page shows {name}")
                  for name in sorted(shownBy(repository.root) - shown)]
     if not pages:
