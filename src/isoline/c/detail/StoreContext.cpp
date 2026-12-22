@@ -2,6 +2,7 @@
 #include <isoline/c/detail/StoreContext.hpp>
 
 #include <algorithm>
+#include <tuple>
 #include <utility>
 #include <variant>
 
@@ -40,9 +41,10 @@ StoreContext::~StoreContext()
     // destroyed.
     for (auto& entry: _hostInfo)
         entry.finalizer = Finalizer { nullptr, nullptr };
-    // What the C layer holds of the store goes with it, before it.
-    _resolving.clear();
-    _parkedTraps.clear();
+    // What the C layer holds of the store goes with it, before it: taken out of the store first, so that a
+    // finalizer they run finds the store's own containers whole.
+    std::ignore = std::exchange(_resolving, {});
+    std::ignore = std::exchange(_parkedTraps, {});
     _store.reset();
 }
 
@@ -56,10 +58,11 @@ void StoreContext::setHostInfo(HostInfoKey key, void* info, Finalizer finalizer)
 {
     if (auto const found = _hostInfoIndex.find(key); found != _hostInfoIndex.end())
     {
-        // Assigning the finalizer runs the one it replaces.
         auto& entry = _hostInfo[found->second];
         entry.info = info;
-        entry.finalizer = std::move(finalizer);
+        // The finalizer it replaces runs once the table is whole again, as `replaced` ends: it may set host
+        // info itself, this key's (which it then replaces in turn) or another's (which may move the table).
+        auto const replaced = std::exchange(entry.finalizer, std::move(finalizer));
         return;
     }
     _hostInfo.push_back(HostInfo { .key = key, .info = info, .finalizer = std::move(finalizer) });
@@ -70,7 +73,8 @@ void StoreContext::setHostInfo(HostInfoKey key, void* info, Finalizer finalizer)
     catch (...)
     {
         // Out of memory for its index: the host info is not kept, and its finalizer runs now, as host info's
-        // does where nothing can keep it.
+        // does where nothing can keep it, once its row is gone from the table.
+        auto const dropped = std::move(_hostInfo.back().finalizer);
         _hostInfo.pop_back();
         throw;
     }
@@ -81,8 +85,10 @@ StoreContext::EntryScope::~EntryScope()
     if (--_context->_entries != 0)
         return;
     // A trap no call claimed (its failure absorbed on the way) and a result the guest resolved are done with.
-    _context->_parkedTraps.clear();
-    _context->_resolving.clear();
+    // Each is taken out of the store before it ends: a trap's or a reference's finalizer may call into the
+    // store, parking or holding anew, and must find the store's containers whole.
+    std::ignore = std::exchange(_context->_parkedTraps, {});
+    std::ignore = std::exchange(_context->_resolving, {});
 }
 
 auto StoreContext::parkTrap(TrapPtr trap) -> uint32_t
@@ -106,7 +112,8 @@ auto StoreContext::claimTrap(uint32_t token) noexcept -> TrapPtr
 
 void StoreContext::releaseResolved() noexcept
 {
-    _resolving.clear();
+    // Taken out first: a reference's finalizer may call into the store, which holds results anew.
+    std::ignore = std::exchange(_resolving, {});
 }
 
 void StoreContext::holdUntilResolved(std::unique_ptr<wasm_ref_t> reference)
