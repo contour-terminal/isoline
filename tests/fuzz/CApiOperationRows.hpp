@@ -419,8 +419,11 @@ inline auto componentArguments(World& world, isoline_component_func_t const* fun
     {
         for (auto const count: { 0, 1 })
         {
-            if (isoline_component_func_arguments(func, &builder) != nullptr)
+            if (auto* const error = isoline_component_func_arguments(func, &builder); error != nullptr)
+            {
+                isoline_error_delete(error);
                 return nullptr;
+            }
             if (count == 1)
                 isoline_error_delete(isoline_component_value_builder_scalar(builder, reader.byte()));
             auto* const refused = isoline_component_value_builder_finish(builder, &values);
@@ -431,8 +434,11 @@ inline auto componentArguments(World& world, isoline_component_func_t const* fun
         }
         return nullptr;
     }
-    if (isoline_component_func_arguments(func, &builder) != nullptr)
+    if (auto* const error = isoline_component_func_arguments(func, &builder); error != nullptr)
+    {
+        isoline_error_delete(error);
         return nullptr;
+    }
     for ([[maybe_unused]] auto const index: std::views::iota(0, static_cast<int>(reader.byte() % 4)))
         switch (reader.byte() % 4)
         {
@@ -459,12 +465,17 @@ inline auto componentArguments(World& world, isoline_component_func_t const* fun
 inline void readValues(isoline_component_values_t const* values)
 {
     auto root = isoline_component_value_t {};
-    if (isoline_component_values_root(values, 0, &root) != nullptr)
+    if (auto* const error = isoline_component_values_root(values, 0, &root); error != nullptr)
+    {
+        isoline_error_delete(error);
         return;
+    }
     static_cast<void>(isoline_component_value_kind(values, root));
     static_cast<void>(isoline_component_value_scalar_bits(values, root));
     auto text = wasm_byte_vec_t {};
-    if (isoline_component_value_string_utf8(values, root, &text) == nullptr)
+    if (auto* const error = isoline_component_value_string_utf8(values, root, &text); error != nullptr)
+        isoline_error_delete(error);
+    else
         wasm_byte_vec_delete(&text);
 }
 
@@ -474,8 +485,11 @@ inline constexpr auto CApiOperationRows = std::to_array<Operation>({
     { "engine", [](World& world) {
         auto& reader = *world.reader;
         auto* options = static_cast<isoline_engine_options_t*>(nullptr);
-        if (isoline_engine_options_new(&options) != nullptr)
+        if (auto* const error = isoline_engine_options_new(&options); error != nullptr)
+        {
+            isoline_error_delete(error);
             return;
+        }
         // Keys known or not, values in range or not: an unknown key is UNKNOWN_OPTION, never a precondition.
         // A known key's value stays below 16 Mi, so that no store the script makes may hold gigabytes.
         auto const limit = isoline_limit_t { reader.byte() };
@@ -492,8 +506,11 @@ inline constexpr auto CApiOperationRows = std::to_array<Operation>({
     { "store", [](World& world) {
         auto& reader = *world.reader;
         auto* options = static_cast<isoline_store_options_t*>(nullptr);
-        if (isoline_store_options_new(&options) != nullptr)
+        if (auto* const error = isoline_store_options_new(&options); error != nullptr)
+        {
+            isoline_error_delete(error);
             return;
+        }
         isoline_error_delete(isoline_store_options_set_limit(options, reader.byte(), reader.u64() % 100000U));
         auto* store = static_cast<wasm_store_t*>(nullptr);
         isoline_error_delete(isoline_store_new(pick(reader, world.engines), options, &store));
@@ -520,8 +537,11 @@ inline constexpr auto CApiOperationRows = std::to_array<Operation>({
         {
             // A lying size is refused before a byte past the data is read: by the module byte limit.
             auto* options = static_cast<isoline_engine_options_t*>(nullptr);
-            if (isoline_engine_options_new(&options) != nullptr)
+            if (auto* const error = isoline_engine_options_new(&options); error != nullptr)
+            {
+                isoline_error_delete(error);
                 return;
+            }
             isoline_error_delete(isoline_engine_options_set_module_byte_limit(options, data.size()));
             auto* engine = static_cast<wasm_engine_t*>(nullptr);
             isoline_error_delete(isoline_engine_new(options, &engine));
@@ -700,8 +720,11 @@ inline constexpr auto CApiOperationRows = std::to_array<Operation>({
     { "component_linker", [](World& world) {
         auto& reader = *world.reader;
         auto* linker = static_cast<isoline_component_linker_t*>(nullptr);
-        if (isoline_component_linker_new(nullptr, &linker) != nullptr)
+        if (auto* const error = isoline_component_linker_new(nullptr, &linker); error != nullptr)
+        {
+            isoline_error_delete(error);
             return;
+        }
         // slow's interface, or text the input writes; a name of it or not; bound or not.
         auto text = std::array<char, 32> {};
         for (auto& value: text)
