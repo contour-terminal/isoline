@@ -87,6 +87,18 @@ isoline_error_t* ISOLINE_CALL isoline_store_options_set_limit(isoline_store_opti
     return nullptr;
 }
 
+isoline_error_t* ISOLINE_CALL isoline_store_options_set_stack_fit(isoline_store_options_t* options,
+                                                                  isoline_stack_fit_t fit) noexcept
+{
+    if (options == nullptr)
+        return invalid("isoline_store_options_set_stack_fit: the options are NULL");
+    auto const* const row = detail::findRow(detail::StackFitRows, &detail::StackFitRow::cFit, fit);
+    if (row == nullptr)
+        return invalid("no stack fit has that number");
+    options->stackFit = row->fit;
+    return nullptr;
+}
+
 isoline_error_t* ISOLINE_CALL isoline_store_new(wasm_engine_t* engine,
                                                 isoline_store_options_t const* options,
                                                 wasm_store_t** outStore) noexcept
@@ -95,7 +107,10 @@ isoline_error_t* ISOLINE_CALL isoline_store_new(wasm_engine_t* engine,
         [&]() -> isoline_error_t* {
             if (engine == nullptr || outStore == nullptr)
                 return invalid("isoline_store_new: an argument is NULL");
-            auto context = detail::StoreContext::create(engine->state, limitsOf(*engine->state, options));
+            auto context = detail::StoreContext::create(
+                engine->state,
+                limitsOf(*engine->state, options),
+                options == nullptr ? isoline::api::StackFit::FitToThisThread : options->stackFit);
             if (!context)
                 return context.error();
             *outStore = std::make_unique<wasm_store_t>(std::move(*context)).release();

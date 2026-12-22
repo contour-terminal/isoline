@@ -20,6 +20,7 @@
 #include <isoline/c/detail/Callback.hpp>
 #include <isoline/c/detail/Engine.hpp>
 #include <isoline/c/detail/EngineRows.hpp>
+#include <isoline/c/detail/EnumRows.hpp>
 #include <isoline/c/detail/Object.hpp>
 #include <isoline/c/isoline.h>
 
@@ -73,6 +74,20 @@ struct HostInfo
     Finalizer finalizer { nullptr, nullptr }; ///< Runs once, with @c info.
 };
 
+/// One way a store's nestings meet the creating thread's stack (store.h's isoline_stack_fit_t).
+struct StackFitRow
+{
+    isoline_stack_fit_t cFit; ///< The C constant; equal to the row's index.
+    api::StackFit fit;        ///< How api::Store::create() takes it.
+};
+
+/// The fits, one row per C constant, in constant order.
+inline constexpr auto StackFitRows = std::to_array<StackFitRow>({
+    { ISOLINE_STACK_FIT_THREAD, api::StackFit::FitToThisThread },
+    { ISOLINE_STACK_FIT_AS_GIVEN, api::StackFit::AsGiven },
+});
+static_assert(rowsAtTheirIndex(StackFitRows, &StackFitRow::cFit));
+
 /// A C store: its engine, the allocator of its memories, the C++ store, and what the C layer keeps per store.
 ///
 /// It is made with std::shared_ptr's own constructor, never std::make_shared, so that a weak handle into a
@@ -86,10 +101,12 @@ class StoreContext: public std::enable_shared_from_this<StoreContext>
     /// A store of @p engine keeping to @p limits.
     /// @param engine The engine, which the store keeps alive.
     /// @param limits The limits: the engine's, with the store's own overrides.
+    /// @param stackFit How its nestings meet the creating thread's stack.
     /// @return The context; or the error api::Store::create() refused it with, owned by the caller. Throws
     ///         std::bad_alloc when the host has no memory for it.
     [[nodiscard]] static auto create(std::shared_ptr<EngineState const> const& engine,
-                                     LimitValues const& limits)
+                                     LimitValues const& limits,
+                                     api::StackFit stackFit)
         -> std::expected<std::shared_ptr<StoreContext>, isoline_error_t*>;
 
     StoreContext(StoreContext const&) = delete;
@@ -240,11 +257,14 @@ struct wasm_store_t
     std::shared_ptr<isoline::c::detail::StoreContext> context; ///< The store; never null.
 };
 
-/// A store's options (store.h): the limits it overrides, each key at most once.
+/// A store's options (store.h): the limits it overrides, each key at most once, and how its nestings meet
+/// the creating thread's stack.
 struct isoline_store_options_t
 {
     /// The overrides, one per limit key, in key order; none where the engine's limit holds.
     std::array<std::optional<uint64_t>, isoline::c::detail::CLimitRows.size()> limits {};
+    /// How the store's nestings meet the creating thread's stack: fitted to it unless set.
+    isoline::api::StackFit stackFit = isoline::api::StackFit::FitToThisThread;
 };
 
 /// A handle to a store's interrupter (store.h): a share of it, and the raw pointer an interrupt goes through,

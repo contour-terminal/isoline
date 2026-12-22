@@ -6,6 +6,7 @@
 #ifndef ISOLINE_TESTS_C_THREAD_SHIM_H
 #define ISOLINE_TESTS_C_THREAD_SHIM_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 /** A thread's body. */
@@ -19,6 +20,12 @@ typedef struct c_test_thread_t
 
 /** Starts a thread running @p body with @p context; returns 0 on success. */
 int c_test_thread_start(c_test_thread_t* thread, c_test_thread_body_t body, void* context);
+
+/** Starts a thread running @p body with @p context on a stack of @p stackBytes; returns 0 on success. */
+int c_test_thread_start_with_stack(c_test_thread_t* thread,
+                                   c_test_thread_body_t body,
+                                   void* context,
+                                   size_t stackBytes);
 
 /** Waits for @p thread to end. */
 void c_test_thread_join(c_test_thread_t* thread);

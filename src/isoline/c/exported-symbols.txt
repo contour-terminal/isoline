@@ -73,6 +73,7 @@ isoline_store_new
 isoline_store_options_delete
 isoline_store_options_new
 isoline_store_options_set_limit
+isoline_store_options_set_stack_fit
 isoline_store_used
 isoline_table_grow
 isoline_table_size

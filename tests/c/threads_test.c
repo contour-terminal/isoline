@@ -16,7 +16,7 @@
 #define C_TEST_SUITE "threads"
 #define C_TEST_SHARE_CASES(X) X(sharedModuleEightStores) X(storeMovesBetweenThreads)
 #define C_TEST_INTERRUPT_CASES(X) X(interruptFromOtherThread) X(handleOutlivesStore)
-#define C_TEST_OTHER_CASES(X) X(errorsCrossThreads) X(preparationPassedThrough)
+#define C_TEST_OTHER_CASES(X) X(errorsCrossThreads) X(preparationPassedThrough) X(storeOnASmallStack)
 #define C_TEST_CASES(X) C_TEST_SHARE_CASES(X) C_TEST_INTERRUPT_CASES(X) C_TEST_OTHER_CASES(X)
 #include "IsolineCTest.h"
 
@@ -331,6 +331,94 @@ ISOLINE_TEST_CASE(preparationPassedThrough)
     c_test_world_delete(&world);
     wasm_module_delete(module);
     wasm_engine_delete(engine);
+}
+
+/* The stack macOS gives a thread that pthread_create() makes with default attributes. */
+#define C_TEST_SMALL_STACK ((size_t) 512 * 1024)
+
+/* What a thread of the small stack made, and how its store fitted. */
+typedef struct c_test_small_stack_t
+{
+    wasm_engine_t* engine;
+    wasm_module_t const* module;
+    int made;
+    int good;
+    uint64_t nestings;
+    isoline_error_code_t asGiven;
+} c_test_small_stack_t;
+
+static void c_test_small_stack(void* context)
+{
+    c_test_small_stack_t* const small = context;
+    c_test_world_t world;
+    small->made = c_test_world_new(&world, small->engine, small->module);
+    if (small->made)
+    {
+        small->good = c_test_add_calls(&world, 10);
+        isoline_error_delete(isoline_store_limit(world.store, ISOLINE_LIMIT_NESTED_INVOCATIONS, &small->nestings));
+    }
+    if (world.store != NULL)
+        c_test_world_delete(&world);
+    /* The engine's limits as given: refused where the thread's stack holds fewer nestings. */
+    {
+        isoline_store_options_t* options = NULL;
+        wasm_store_t* store = NULL;
+        isoline_error_t* error = isoline_store_options_new(&options);
+        if (error == NULL)
+            error = isoline_store_options_set_stack_fit(options, ISOLINE_STACK_FIT_AS_GIVEN);
+        if (error == NULL)
+            error = isoline_store_new(small->engine, options, &store);
+        small->asGiven = isoline_error_code(error);
+        isoline_error_delete(error);
+        wasm_store_delete(store);
+        isoline_store_options_delete(options);
+    }
+}
+
+ISOLINE_TEST_CASE(storeOnASmallStack)
+{
+    static isoline_execution_engine_t const engines[] = { ISOLINE_EXECUTION_ENGINE_REFERENCE,
+                                                          ISOLINE_EXECUTION_ENGINE_INTERPRETER,
+                                                          ISOLINE_EXECUTION_ENGINE_COMPILED };
+    size_t index = 0;
+    c_test_watchdog_start(30, "storeOnASmallStack");
+    for (index = 0; index < sizeof engines / sizeof engines[0]; ++index)
+    {
+        isoline_error_t* const availability = isoline_engine_availability(engines[index]);
+        isoline_engine_options_t* options = NULL;
+        wasm_engine_t* engine = NULL;
+        wasm_module_t* module = NULL;
+        c_test_small_stack_t small = { NULL, NULL, 0, 0, 0, 0 };
+        c_test_thread_t thread;
+        uint64_t engineNestings = 0;
+        if (availability != NULL)
+        {
+            isoline_error_delete(availability);
+            continue;
+        }
+        REQUIRE(isoline_engine_options_new(&options) == NULL);
+        REQUIRE(isoline_engine_options_set_engine(options, engines[index]) == NULL);
+        REQUIRE(isoline_engine_new(options, &engine) == NULL);
+        isoline_engine_options_delete(options);
+        module = c_test_module_new(engine);
+        REQUIRE(module != NULL);
+        small.engine = engine;
+        small.module = module;
+        /* wasm_store_new() of the engine's limits fits the thread it is made on: fewer nestings where its stack
+         * holds fewer, never NULL. */
+        REQUIRE(c_test_thread_start_with_stack(&thread, &c_test_small_stack, &small, C_TEST_SMALL_STACK) == 0);
+        c_test_thread_join(&thread);
+        CHECK(small.made);
+        CHECK(small.good == 10);
+        REQUIRE(isoline_engine_limit(engine, ISOLINE_LIMIT_NESTED_INVOCATIONS, &engineNestings) == NULL);
+        CHECK(small.nestings > 0);
+        CHECK(small.nestings <= engineNestings);
+        /* ISOLINE_STACK_FIT_AS_GIVEN keeps the engine's nestings: refused exactly where the fit lowered them. */
+        CHECK(small.asGiven == (small.nestings < engineNestings ? ISOLINE_ERROR_INVALID_ARGUMENT : 0));
+        wasm_module_delete(module);
+        wasm_engine_delete(engine);
+    }
+    c_test_watchdog_stop();
 }
 
 int main(int argc, char** argv)

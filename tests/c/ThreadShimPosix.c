@@ -2,13 +2,13 @@
 /* ThreadShim.h over POSIX threads. */
 #define _POSIX_C_SOURCE 200809L
 
-#include "ThreadShim.h"
-
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
 #include <unistd.h>
+
+#include "ThreadShim.h"
 
 typedef struct c_test_start_t
 {
@@ -24,7 +24,11 @@ static void* c_test_thread_main(void* argument)
     return NULL;
 }
 
-int c_test_thread_start(c_test_thread_t* thread, c_test_thread_body_t body, void* context)
+/* Starts @p thread with @p attributes, NULL for the defaults. */
+static int c_test_thread_start_with(c_test_thread_t* thread,
+                                    c_test_thread_body_t body,
+                                    void* context,
+                                    pthread_attr_t const* attributes)
 {
     pthread_t* const handle = malloc(sizeof(pthread_t));
     c_test_start_t* const start = malloc(sizeof(c_test_start_t));
@@ -36,7 +40,7 @@ int c_test_thread_start(c_test_thread_t* thread, c_test_thread_body_t body, void
     }
     start->body = body;
     start->context = context;
-    if (pthread_create(handle, NULL, &c_test_thread_main, start) != 0)
+    if (pthread_create(handle, attributes, &c_test_thread_main, start) != 0)
     {
         free(handle);
         free(start);
@@ -44,6 +48,26 @@ int c_test_thread_start(c_test_thread_t* thread, c_test_thread_body_t body, void
     }
     thread->handle = handle;
     return 0;
+}
+
+int c_test_thread_start(c_test_thread_t* thread, c_test_thread_body_t body, void* context)
+{
+    return c_test_thread_start_with(thread, body, context, NULL);
+}
+
+int c_test_thread_start_with_stack(c_test_thread_t* thread,
+                                   c_test_thread_body_t body,
+                                   void* context,
+                                   size_t stackBytes)
+{
+    pthread_attr_t attributes;
+    int result = -1;
+    if (pthread_attr_init(&attributes) != 0)
+        return -1;
+    if (pthread_attr_setstacksize(&attributes, stackBytes) == 0)
+        result = c_test_thread_start_with(thread, body, context, &attributes);
+    pthread_attr_destroy(&attributes);
+    return result;
 }
 
 void c_test_thread_join(c_test_thread_t* thread)
@@ -82,7 +106,10 @@ static void* c_test_watchdog_main(void* argument)
         if (pthread_cond_timedwait(&c_test_watchdog_condition, &c_test_watchdog_mutex, &deadline) != 0
             && c_test_watchdog_armed)
         {
-            fprintf(stderr, "watchdog: %s did not end within %u s\n", c_test_watchdog_what, c_test_watchdog_seconds);
+            fprintf(stderr,
+                    "watchdog: %s did not end within %u s\n",
+                    c_test_watchdog_what,
+                    c_test_watchdog_seconds);
             fflush(stderr);
             _exit(3);
         }

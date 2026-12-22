@@ -125,6 +125,10 @@ ISOLINE_TEST_CASE(unknownLimitKeyRefused)
     CHECK(c_test_code_of(
               isoline_store_options_set_limit(options, ISOLINE_LIMIT_TABLES, (uint64_t) UINT32_MAX + 1))
           == ISOLINE_ERROR_INVALID_ARGUMENT);
+    /* A stack fit is one of the constants. */
+    CHECK(c_test_code_of(isoline_store_options_set_stack_fit(options, 99)) == ISOLINE_ERROR_INVALID_ARGUMENT);
+    CHECK(isoline_store_options_set_stack_fit(options, ISOLINE_STACK_FIT_AS_GIVEN) == NULL);
+    CHECK(isoline_store_options_set_stack_fit(options, ISOLINE_STACK_FIT_THREAD) == NULL);
     REQUIRE(isoline_store_new(engine, options, &store) == NULL);
     CHECK(c_test_code_of(isoline_store_used(store, 9999, &value)) == ISOLINE_ERROR_UNKNOWN_OPTION);
     CHECK(c_test_code_of(isoline_store_limit(store, 0, &value)) == ISOLINE_ERROR_UNKNOWN_OPTION);
@@ -209,6 +213,8 @@ ISOLINE_TEST_CASE(nullArgumentsRefused)
     REQUIRE(engine != NULL);
     CHECK(c_test_code_of(isoline_store_options_new(NULL)) == ISOLINE_ERROR_INVALID_ARGUMENT);
     CHECK(c_test_code_of(isoline_store_options_set_limit(NULL, ISOLINE_LIMIT_MEMORIES, 1))
+          == ISOLINE_ERROR_INVALID_ARGUMENT);
+    CHECK(c_test_code_of(isoline_store_options_set_stack_fit(NULL, ISOLINE_STACK_FIT_AS_GIVEN))
           == ISOLINE_ERROR_INVALID_ARGUMENT);
     CHECK(c_test_code_of(isoline_store_new(NULL, NULL, &store)) == ISOLINE_ERROR_INVALID_ARGUMENT);
     CHECK(c_test_code_of(isoline_store_new(engine, NULL, NULL)) == ISOLINE_ERROR_INVALID_ARGUMENT);

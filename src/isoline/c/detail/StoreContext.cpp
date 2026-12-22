@@ -12,15 +12,18 @@
 namespace isoline::c::detail
 {
 
-auto StoreContext::create(std::shared_ptr<EngineState const> const& engine, LimitValues const& limits)
+auto StoreContext::create(std::shared_ptr<EngineState const> const& engine,
+                          LimitValues const& limits,
+                          api::StackFit stackFit)
     -> std::expected<std::shared_ptr<StoreContext>, isoline_error_t*>
 {
     auto allocator = engine->engine.defaultMemoryAllocator();
     // Never std::make_shared: a weak handle must not keep the context's storage (D3).
     auto context =
         std::shared_ptr<StoreContext> { new StoreContext { engine, std::move(allocator), limits } };
-    auto store = api::Store::create(
-        engine->engine, *context->_allocator, api::StoreOptions { .limits = limits.store });
+    auto store = api::Store::create(engine->engine,
+                                    *context->_allocator,
+                                    api::StoreOptions { .limits = limits.store, .stackFit = stackFit });
     if (!store)
         return std::unexpected { makeError(store.error()) };
     context->_store = std::move(*store);

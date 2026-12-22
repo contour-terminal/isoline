@@ -4,7 +4,8 @@
  *
  * A store keeps to its engine's limits (isoline_engine_options_set_limit()) unless its own options override
  * them, key by key: a key an isoline_store_options_t leaves unset is the engine's. wasm_store_new() is a
- * store of the engine's limits.
+ * store of the engine's limits, its nestings fitted to the creating thread's stack
+ * (ISOLINE_STACK_FIT_THREAD).
  *
  * A store ends at wasm_store_delete(), whatever still refers into it: a function, memory or instance of a
  * deleted store refuses every later use (NULL, false, 0, or ISOLINE_ERROR_STORE_DELETED), and is deleted
@@ -35,6 +36,26 @@ extern "C"
     /** A store's options: opaque, set key by key; a key left unset is the engine's. */
     typedef struct isoline_store_options_t isoline_store_options_t;
 
+    /** How a store takes ISOLINE_LIMIT_NESTED_INVOCATIONS against its creating thread's stack: an
+     * ISOLINE_STACK_FIT_ constant. */
+    typedef uint8_t isoline_stack_fit_t;
+
+    /** How a store's nestings meet the creating thread's stack. */
+    enum isoline_stack_fit_enum
+    {
+        /**
+         * The default, and wasm_store_new()'s: the nestings are lowered to as many as the creating thread's
+         * stack holds, 64 KiB of it set aside for the embedder's own frames, so a store is made on a thread
+         * of any stack that holds one (a macOS thread's 512 KiB, Windows' 1 MiB main thread). Fewer nestings
+         * only make a deep Wasm -> host -> Wasm recursion trap sooner; isoline_store_limit() reads how many
+         * the store took. Where the thread's bounds are unknown, the limit is kept as given.
+         */
+        ISOLINE_STACK_FIT_THREAD,
+        /** As given: a store whose nestings the creating thread's stack cannot hold is refused
+         * (INVALID_ARGUMENT), never lowered. */
+        ISOLINE_STACK_FIT_AS_GIVEN,
+    };
+
     /** What interrupts a store's calls, from any thread: it shares the store's interrupter, and may outlive
      * the store. */
     typedef struct isoline_interrupt_handle_t isoline_interrupt_handle_t;
@@ -60,13 +81,22 @@ extern "C"
         isoline_store_options_t* options, isoline_limit_t limit, uint64_t value) ISOLINE_NOEXCEPT;
 
     /**
+     * Chooses how the stores made of @p options take their nestings against the creating thread's stack.
+     * @param fit An ISOLINE_STACK_FIT_ constant; ISOLINE_STACK_FIT_THREAD unless set.
+     * @return NULL; INVALID_ARGUMENT for NULL options or a value no constant has.
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL isoline_store_options_set_stack_fit(
+        isoline_store_options_t* options, isoline_stack_fit_t fit) ISOLINE_NOEXCEPT;
+
+    /**
      * Makes a store for modules of @p engine, under @p options.
      * @param engine The engine; the store keeps it alive.
-     * @param options The options, read and not kept; NULL keeps every limit of the engine.
+     * @param options The options, read and not kept; NULL keeps every limit of the engine, fitted to the
+     *        calling thread's stack (ISOLINE_STACK_FIT_THREAD), as wasm_store_new() does.
      * @param outStore Receives the store, owned by the caller (wasm_store_delete()).
      * @return NULL; INVALID_ARGUMENT for a NULL engine or out parameter, or for limits that need more native
-     *         stack than the calling thread has; ENGINE_UNAVAILABLE when the engine cannot run on this
-     * thread.
+     *         stack than the calling thread has (ISOLINE_STACK_FIT_AS_GIVEN, or a stack that holds not one
+     *         nesting); ENGINE_UNAVAILABLE when the engine cannot run on this thread.
      */
     ISOLINE_API isoline_error_t* ISOLINE_CALL isoline_store_new(wasm_engine_t* engine,
                                                                 isoline_store_options_t const* options,

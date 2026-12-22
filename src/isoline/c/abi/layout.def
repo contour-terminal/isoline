@@ -159,6 +159,9 @@ ISOLINE_LAYOUT_SCALAR(isoline_heap_t, 1)
 ISOLINE_LAYOUT_SCALAR(isoline_nullability_t, 1)
 ISOLINE_LAYOUT_SCALAR(isoline_maximum_kind_t, 1)
 
+// store.h: how a store's nestings meet the creating thread's stack.
+ISOLINE_LAYOUT_SCALAR(isoline_stack_fit_t, 1)
+
 // val.h: the 64-bit limits of a memory or table, size first; reserved pads it to its alignment.
 ISOLINE_LAYOUT_STRUCT(isoline_limits64_t, 32, 8)
 ISOLINE_LAYOUT_FIELD(isoline_limits64_t, struct_size, 0, 8)

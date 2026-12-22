@@ -25,5 +25,5 @@ set(ISOLINE_C_EXAMPLE_ROWS
     "serialize|compiled|-|exact|-|only the compiled engine has code to serialize"
     "start|reference,interpreter,compiled|-|exact|-|"
     "table|reference,interpreter,compiled|-|exact|-|"
-    "threads|reference,interpreter,compiled|nested_invocations=8|sorted-lines|threading|POSIX only (pthread.h, usleep), gnu11: its threads print in an order no run repeats. Its stores are made on threads of the default 512 KiB stack, which the reference and interpreter engines' default nesting needs more of (NativeStackTooSmall), so its row allows 8 nested invocations, and the example nests one"
+    "threads|reference,interpreter,compiled|-|sorted-lines|threading|POSIX only (pthread.h, usleep), gnu11: its threads print in an order no run repeats. Its stores are made on threads of the default 512 KiB stack, which wasm_store_new() fits them to (ISOLINE_STACK_FIT_THREAD): the default limits, fewer nestings"
     "trap|reference,interpreter,compiled|-|exact|-|trap.c calls its i32 exports with an empty results vector (an upstream bug): the golden records Isoline's result-count trap, until the pin moves past the fix")

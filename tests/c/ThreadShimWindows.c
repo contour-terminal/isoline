@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* ThreadShim.h over Windows threads. */
-#include "ThreadShim.h"
-
 #include <stdio.h>
 #include <stdlib.h>
 #include <windows.h>
+
+#include "ThreadShim.h"
 
 typedef struct c_test_start_t
 {
@@ -20,7 +20,10 @@ static DWORD WINAPI c_test_thread_main(LPVOID argument)
     return 0;
 }
 
-int c_test_thread_start(c_test_thread_t* thread, c_test_thread_body_t body, void* context)
+int c_test_thread_start_with_stack(c_test_thread_t* thread,
+                                   c_test_thread_body_t body,
+                                   void* context,
+                                   size_t stackBytes)
 {
     c_test_start_t* const start = malloc(sizeof(c_test_start_t));
     HANDLE handle = NULL;
@@ -28,7 +31,13 @@ int c_test_thread_start(c_test_thread_t* thread, c_test_thread_body_t body, void
         return -1;
     start->body = body;
     start->context = context;
-    handle = CreateThread(NULL, 0, &c_test_thread_main, start, 0, NULL);
+    /* A stack size of 0 is the executable's default; any other is the stack's reservation. */
+    handle = CreateThread(NULL,
+                          stackBytes,
+                          &c_test_thread_main,
+                          start,
+                          stackBytes == 0 ? 0 : STACK_SIZE_PARAM_IS_A_RESERVATION,
+                          NULL);
     if (handle == NULL)
     {
         free(start);
@@ -36,6 +45,11 @@ int c_test_thread_start(c_test_thread_t* thread, c_test_thread_body_t body, void
     }
     thread->handle = handle;
     return 0;
+}
+
+int c_test_thread_start(c_test_thread_t* thread, c_test_thread_body_t body, void* context)
+{
+    return c_test_thread_start_with_stack(thread, body, context, 0);
 }
 
 void c_test_thread_join(c_test_thread_t* thread)
@@ -60,7 +74,8 @@ static DWORD WINAPI c_test_watchdog_main(LPVOID argument)
     (void) argument;
     if (WaitForSingleObject(c_test_watchdog_event, c_test_watchdog_seconds * 1000U) != WAIT_OBJECT_0)
     {
-        fprintf(stderr, "watchdog: %s did not end within %u s\n", c_test_watchdog_what, c_test_watchdog_seconds);
+        fprintf(
+            stderr, "watchdog: %s did not end within %u s\n", c_test_watchdog_what, c_test_watchdog_seconds);
         fflush(stderr);
         ExitProcess(3);
     }

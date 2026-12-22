@@ -562,6 +562,17 @@ caller's thread. What may be shared (`tests/c/threads_test.c` and `tests/c/signa
   `wasm_module_obtain()` into each store; a store of another engine identity gets NULL
   (`isoline_module_obtain()`: `ENGINE_MISMATCH`).
 - **Thread preparation.** `isoline_engine_prepare_thread()` gives the engine's preparation of a thread, which the
+- **A store fits the thread that makes it.** Each Wasm -> host -> Wasm nesting takes the creating thread's
+  stack, and threads differ: macOS gives a thread `pthread_create()` makes 512 KiB, Windows a main thread 1 MiB,
+  which the default 100 nestings of the reference and interpreter engines do not fit. `wasm_store_new()`, and
+  `isoline_store_new()` unless told otherwise, lower `ISOLINE_LIMIT_NESTED_INVOCATIONS` to as many as the
+  creating thread's stack holds once 64 KiB is set aside for the embedder's own frames
+  (`ISOLINE_STACK_FIT_THREAD`), so a store is made on any thread whose stack holds one nesting;
+  `isoline_store_limit()` reads how many it took, and fewer only make a deep recursion trap sooner
+  (`ISOLINE_TRAP_CALL_STACK_EXHAUSTED`). `isoline_store_options_set_stack_fit(options,
+  ISOLINE_STACK_FIT_AS_GIVEN)` keeps the limit as given and refuses a thread that cannot hold it
+  (`ISOLINE_ERROR_INVALID_ARGUMENT`). The fit is the creating thread's (`tests/c/threads_test.c`,
+  `storeOnASmallStack`).
   caller keeps while the thread runs the engine's code. The C API's engines check bounds explicitly and need none:
   their preparation is empty, and nothing checks it. Guard-page engines, which would, are a later option key.
 - **The AOT cache** (`isoline_cache_t`) serialises its operations internally and drives each on the calling
