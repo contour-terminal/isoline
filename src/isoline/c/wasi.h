@@ -137,6 +137,37 @@ typedef struct isoline_blocking_work_t isoline_blocking_work_t;
  */
 typedef void(ISOLINE_CALL* isoline_blocking_submit_callback_t)(void* context, isoline_blocking_work_t* work);
 
+/** How a command's run ended: one of the ISOLINE_COMMAND_ constants. */
+typedef uint8_t isoline_command_end_t;
+
+/** The ends of isoline_wasi_run_command(). */
+enum isoline_command_end_enum
+{
+    ISOLINE_COMMAND_RETURNED,       /**< `run` returned: exit_code is 0 for `ok`, 1 for `err`. */
+    ISOLINE_COMMAND_EXIT_REQUESTED, /**< The guest asked to exit (wasi:cli/exit): exit_code is its status. */
+    ISOLINE_COMMAND_TRAPPED, /**< The guest trapped or was interrupted: exit_code is 134, the trap given. */
+    ISOLINE_COMMAND_HOST_FAILURE, /**< A host function failed: the trap is given; exit_code is 0. */
+    ISOLINE_COMMAND_NO_RESULT,    /**< `run` resolved without a result and without asking to exit. */
+    ISOLINE_COMMAND_STUCK,        /**< `run` waits for nothing that can happen. */
+    ISOLINE_COMMAND_TIMED_OUT,    /**< The timeout passed first; the run is let go. */
+};
+
+/**
+ * What a command's run ended in, written by isoline_wasi_run_command().
+ *
+ * Size first: a caller sets struct_size to sizeof(isoline_command_outcome_t) of the header it was built with.
+ * The library accepts any struct_size from 9 (struct_size and end) up to 4096; any other is INVALID_ARGUMENT.
+ * It writes only the fields that fit whole in struct_size, so a caller built against an older header gets the
+ * prefix it knows; bytes past the library's fields, up to struct_size, are zeroed.
+ */
+typedef struct isoline_command_outcome_t
+{
+    size_t struct_size;        /**< sizeof(isoline_command_outcome_t), as the caller was built with it. */
+    isoline_command_end_t end; /**< How the run ended. */
+    uint8_t exit_code;         /**< The exit status: the guest's (any u8), or 134 for a trap. */
+    uint8_t reserved[6];       /**< Zero. */
+} isoline_command_outcome_t;
+
 #if defined(__cplusplus)
 extern "C"
 {
@@ -327,6 +358,26 @@ extern "C"
                                                                           uint64_t timeoutNanoseconds,
                                                                           isoline_run_outcome_t* outOutcome)
         ISOLINE_NOEXCEPT;
+
+    /**
+     * Runs the wasi:cli/command @p instance exports (its `wasi:cli/run@0.3.2#run`) to its end on @p host's
+     * loop, as isoline_wasi_host_run_until() drives it, for at most @p timeoutNanoseconds.
+     * @param store The store of @p instance, which @p host serves.
+     * @param outOutcome Receives how it ended; its struct_size set by the caller.
+     * @param outTrap Receives the trap of a TRAPPED or HOST_FAILURE end, owned by the caller, else NULL; may
+     * be NULL.
+     * @return NULL, however the guest ended; NOT_A_COMMAND for an instance that exports no `run`, or one that
+     * takes arguments; REENTRANT_CALL from inside the store or one of the host's callbacks, or while another
+     * thread drives the host; FOREIGN_STORE for a store of another host or an instance of another store;
+     * STORE_DELETED; INVALID_ARGUMENT for a struct_size outside 9 to 4096, or a NULL argument.
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL
+    isoline_wasi_run_command(isoline_wasi_host_t* host,
+                             isoline_component_store_t* store,
+                             isoline_component_instance_t const* instance,
+                             uint64_t timeoutNanoseconds,
+                             isoline_command_outcome_t* outOutcome,
+                             wasm_trap_t** outTrap) ISOLINE_NOEXCEPT;
 
 #if defined(__cplusplus)
 }

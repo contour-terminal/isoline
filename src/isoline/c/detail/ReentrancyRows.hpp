@@ -47,7 +47,8 @@ enum class Reentry : uint8_t
     ComponentValues,
     /// Any call on a component store from a callback its teardown runs (a resource's destroy, a finalizer).
     ComponentTeardown,
-    /// isoline_wasi_host_run_until(), isoline_component_store_new_wasi(): the WASI host's loop.
+    /// isoline_wasi_host_run_until(), isoline_wasi_run_command(), isoline_component_store_new_wasi(): the
+    /// WASI host's loop.
     WasiHost,
 };
 

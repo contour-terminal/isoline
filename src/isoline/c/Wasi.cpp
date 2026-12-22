@@ -8,12 +8,16 @@
 #include <core/net/StandardStreams.hpp>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <expected>
 #include <format>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -28,6 +32,8 @@
 #include <isoline/c/detail/Error.hpp>
 #include <isoline/c/detail/ReentrancyRows.hpp>
 #include <isoline/c/isoline.h>
+#include <isoline/meta/EnumRows.hpp>
+#include <isoline/wasi/CommandRun.hpp>
 #include <isoline/wasi/StoreThread.hpp>
 #include <isoline/wasi/WasiContext.hpp>
 
@@ -681,6 +687,175 @@ isoline_component_store_new_wasi(wasm_engine_t* engine,
         outOfMemory);
 }
 
+namespace isoline::c::detail
+{
+namespace
+{
+
+    /// A command end's C constant and exit status.
+    struct CommandEndRow
+    {
+        wasi::CommandEnd end;       ///< The end; equal to the row's index.
+        isoline_command_end_t cEnd; ///< Its C constant.
+        uint8_t exitCode;           ///< Its exit status, where the guest did not choose one.
+    };
+
+    /// The exit status of a trapped command (wasmtime's Unix value, on every OS).
+    constexpr auto TrappedExitCode = uint8_t { 134 };
+
+    /// Every CommandEnd, in enumerator order.
+    constexpr auto CommandEndRows = std::to_array<CommandEndRow>({
+        { wasi::CommandEnd::Returned, ISOLINE_COMMAND_RETURNED, 0 },
+        { wasi::CommandEnd::ExitRequested, ISOLINE_COMMAND_EXIT_REQUESTED, 0 },
+        { wasi::CommandEnd::Trapped, ISOLINE_COMMAND_TRAPPED, TrappedExitCode },
+        { wasi::CommandEnd::HostFailure, ISOLINE_COMMAND_HOST_FAILURE, 0 },
+        { wasi::CommandEnd::NoResult, ISOLINE_COMMAND_NO_RESULT, 0 },
+        { wasi::CommandEnd::Stuck, ISOLINE_COMMAND_STUCK, 0 },
+    });
+    static_assert(isoline::meta::rowsAtEnumeratorIndex<wasi::CommandEnd::Stuck>(CommandEndRows,
+                                                                                &CommandEndRow::end),
+                  "CommandEndRows: one row per CommandEnd, at its enumerator's index");
+
+} // namespace
+} // namespace isoline::c::detail
+
+namespace
+{
+
+/// How a drive of a call on a WASI host ended.
+enum class HostDriveEnd : uint8_t
+{
+    Done,         ///< The call resolved.
+    TimedOut,     ///< The timeout passed while the store awaited the host.
+    Idle,         ///< Nothing could move the call on: the store and the loop were idle.
+    Failed,       ///< A turn of the store failed (HostDrive::failure).
+    StoreDeleted, ///< A callback deleted the store.
+};
+
+/// How a drive ended, and a failed turn's failure.
+struct HostDrive
+{
+    HostDriveEnd end = HostDriveEnd::Done;                      ///< How.
+    std::optional<componentApi::ComponentCallError> failure {}; ///< For Failed.
+};
+
+/// Turns @p context's store and @p state's loop in turn until @p call resolved or @p deadline passed: a store
+/// awaiting the host parks in the loop until a completion wakes it (the store's waker), a host task's
+/// readiness or deadline comes, or InterruptSlice passed.
+auto driveOnHost(detail::WasiHostState& state,
+                 detail::ComponentStoreContext& context,
+                 componentApi::PendingCall const& call,
+                 std::chrono::steady_clock::time_point deadline) -> HostDrive
+{
+    auto& loop = state.loop();
+    auto runs = 0;
+    while (call.state() == componentApi::PendingState::Running)
+    {
+        if (context.isDeleted())
+            return HostDrive { .end = HostDriveEnd::StoreDeleted };
+        auto const ticked = context.store().tick();
+        if (!ticked)
+            return HostDrive { .end = HostDriveEnd::Failed, .failure = ticked.error() };
+        auto const now = std::chrono::steady_clock::now();
+        switch (*ticked)
+        {
+            case componentApi::TickResult::Ran:
+                if (++runs % RunsPerLoopTurn == 0)
+                    std::ignore = loop.runOnce(std::chrono::nanoseconds { 0 });
+                continue;
+            case componentApi::TickResult::AwaitingHost:
+                if (now >= deadline)
+                    return HostDrive { .end = HostDriveEnd::TimedOut };
+                std::ignore =
+                    loop.runOnce(std::min<std::chrono::nanoseconds>(deadline - now, InterruptSlice));
+                continue;
+            case componentApi::TickResult::Idle:
+                if (loop.runOnce(std::chrono::nanoseconds { 0 }).idle)
+                    return HostDrive { .end = HostDriveEnd::Idle };
+                continue;
+        }
+    }
+    return HostDrive {};
+}
+
+/// What CommandRun calls the end @p end of a drive: a failed turn, a stuck call, or a resolved one.
+constexpr auto driveStateOf(HostDriveEnd end) noexcept -> isoline::wasi::DriveState
+{
+    switch (end)
+    {
+        case HostDriveEnd::Failed: return isoline::wasi::DriveState::Failed;
+        case HostDriveEnd::Idle: return isoline::wasi::DriveState::Stuck;
+        case HostDriveEnd::Done:
+        case HostDriveEnd::TimedOut:
+        case HostDriveEnd::StoreDeleted: break;
+    }
+    return isoline::wasi::DriveState::Resolved;
+}
+
+/// Runs @p body as the thread driving @p state, entered into @p context's store, the thread prepared for its
+/// engine: refused from inside the store or a callback of the host's loop, and while another thread drives
+/// the host.
+template <typename Body>
+auto enterHost(detail::WasiHostState& state, detail::ComponentStoreContext& context, Body const& body)
+    -> isoline_error_t*
+{
+    if (detail::reentryOutcome(detail::Reentry::WasiHost) == detail::ReentryOutcome::Refused
+        && (context.isRunning() || state.isDrivenHere()))
+        return hostReentered();
+    switch (state.claim())
+    {
+        case detail::WasiHostState::DriveClaim::Here: return hostReentered();
+        case detail::WasiHostState::DriveClaim::Elsewhere: return detail::drivenElsewhereError();
+        case detail::WasiHostState::DriveClaim::Claimed: break;
+    }
+    auto const drive = detail::WasiHostState::DriveScope { state };
+    auto const thread = context.engine().engine.prepareThread();
+    if (!thread)
+        return detail::makeError(thread.error());
+    auto const scope = detail::ComponentStoreContext::EntryScope { context };
+    return body();
+}
+
+/// The context of @p store when @p state serves it.
+/// @return It; or STORE_DELETED, or FOREIGN_STORE for a store of another host or none.
+auto servedContext(detail::WasiHostState const& state, isoline_component_store_t const& store)
+    -> std::expected<std::shared_ptr<detail::ComponentStoreContext>, isoline_error_t*>
+{
+    auto context = detail::lockContext(store.context);
+    if (!context)
+        return std::unexpected { detail::newError(
+            ISOLINE_ERROR_STORE_DELETED, 0, "the component store is deleted") };
+    if (context->wasiHost().get() != &state)
+        return std::unexpected { detail::newError(
+            ISOLINE_ERROR_FOREIGN_STORE, 0, "the component store is not one this WASI host serves") };
+    return context;
+}
+
+/// The least struct_size of an isoline_command_outcome_t: struct_size and end.
+constexpr auto MinimumOutcomeSize = offsetof(isoline_command_outcome_t, end) + sizeof(isoline_command_end_t);
+
+/// The largest struct_size of an isoline_command_outcome_t the library accepts.
+constexpr auto MaximumOutcomeSize = std::size_t { 4096 };
+
+/// Writes @p end and @p exitCode to @p out, each only where its struct_size holds it whole, and zeroes the
+/// bytes past the library's fields.
+void writeOutcome(isoline_command_outcome_t* out, isoline_command_end_t end, uint8_t exitCode) noexcept
+{
+    auto const size = out->struct_size;
+    auto* const bytes = reinterpret_cast<std::byte*>(out);
+    std::memcpy(bytes + offsetof(isoline_command_outcome_t, end), &end, sizeof end);
+    if (size >= offsetof(isoline_command_outcome_t, exit_code) + sizeof exitCode)
+        std::memcpy(bytes + offsetof(isoline_command_outcome_t, exit_code), &exitCode, sizeof exitCode);
+    auto const known = std::min(size, sizeof(isoline_command_outcome_t));
+    auto const written = offsetof(isoline_command_outcome_t, reserved);
+    if (known > written)
+        std::memset(bytes + written, 0, known - written);
+    if (size > sizeof(isoline_command_outcome_t))
+        std::memset(bytes + sizeof(isoline_command_outcome_t), 0, size - sizeof(isoline_command_outcome_t));
+}
+
+} // namespace
+
 isoline_error_t* ISOLINE_CALL isoline_wasi_host_run_until(isoline_wasi_host_t* host,
                                                           isoline_component_store_t* store,
                                                           isoline_call_t const* call,
@@ -693,69 +868,105 @@ isoline_error_t* ISOLINE_CALL isoline_wasi_host_run_until(isoline_wasi_host_t* h
                 return invalid("isoline_wasi_host_run_until: an argument is NULL");
             // Held for the whole drive: a callback that deletes the store or the host defers its end.
             auto const state = host->state;
-            auto const context = detail::lockContext(store->context);
+            auto const context = servedContext(*state, *store);
             if (!context)
-                return detail::newError(ISOLINE_ERROR_STORE_DELETED, 0, "the component store is deleted");
-            if (context->wasiHost() != state)
-                return detail::newError(
-                    ISOLINE_ERROR_FOREIGN_STORE, 0, "the component store is not one this WASI host serves");
-            if (call->context.lock() != context)
+                return context.error();
+            if (call->context.lock() != *context)
                 return detail::newError(ISOLINE_ERROR_FOREIGN_STORE, 0, "the call is not one of this store");
-            if (detail::reentryOutcome(detail::Reentry::WasiHost) == detail::ReentryOutcome::Refused
-                && (context->isRunning() || state->isDrivenHere()))
-                return hostReentered();
-            switch (state->claim())
-            {
-                case detail::WasiHostState::DriveClaim::Here: return hostReentered();
-                case detail::WasiHostState::DriveClaim::Elsewhere: return detail::drivenElsewhereError();
-                case detail::WasiHostState::DriveClaim::Claimed: break;
-            }
-            auto const drive = detail::WasiHostState::DriveScope { *state };
-            auto const thread = context->engine().engine.prepareThread();
-            if (!thread)
-                return detail::makeError(thread.error());
-            auto const scope = detail::ComponentStoreContext::EntryScope { *context };
-            auto& loop = state->loop();
-            auto const deadline = std::chrono::steady_clock::now() + durationOf(timeoutNanoseconds);
-            auto runs = 0;
-            while (call->pending.state() == componentApi::PendingState::Running)
-            {
-                if (context->isDeleted())
-                    return detail::newError(ISOLINE_ERROR_STORE_DELETED, 0, "the component store is deleted");
-                auto const ticked = context->store().tick();
-                if (!ticked)
-                    return detail::endOfCall(*context, ticked.error(), nullptr);
-                auto const now = std::chrono::steady_clock::now();
-                switch (*ticked)
+            return enterHost(*state, **context, [&]() -> isoline_error_t* {
+                auto const deadline = std::chrono::steady_clock::now() + durationOf(timeoutNanoseconds);
+                auto const drive = driveOnHost(*state, **context, call->pending, deadline);
+                switch (drive.end)
                 {
-                    case componentApi::TickResult::Ran:
-                        if (++runs % RunsPerLoopTurn == 0)
-                            std::ignore = loop.runOnce(std::chrono::nanoseconds { 0 });
-                        continue;
-                    case componentApi::TickResult::AwaitingHost:
-                        if (now >= deadline)
-                        {
-                            *outOutcome = ISOLINE_RUN_TIMED_OUT;
-                            return nullptr;
-                        }
-                        // Ends early when a completion wakes the loop (the store's waker), or a host task's
-                        // readiness or deadline comes; an interrupt is seen within the slice.
-                        std::ignore =
-                            loop.runOnce(std::min<std::chrono::nanoseconds>(deadline - now, InterruptSlice));
-                        continue;
-                    case componentApi::TickResult::Idle: {
-                        auto const turned = loop.runOnce(std::chrono::nanoseconds { 0 });
-                        if (turned.idle)
-                        {
-                            *outOutcome = ISOLINE_RUN_IDLE;
-                            return nullptr;
-                        }
-                        continue;
-                    }
+                    case HostDriveEnd::Done: *outOutcome = ISOLINE_RUN_DONE; return nullptr;
+                    case HostDriveEnd::TimedOut: *outOutcome = ISOLINE_RUN_TIMED_OUT; return nullptr;
+                    case HostDriveEnd::Idle: *outOutcome = ISOLINE_RUN_IDLE; return nullptr;
+                    case HostDriveEnd::Failed: return detail::endOfCall(**context, *drive.failure, nullptr);
+                    case HostDriveEnd::StoreDeleted: break;
                 }
-            }
-            *outOutcome = ISOLINE_RUN_DONE;
-            return nullptr;
+                return detail::newError(ISOLINE_ERROR_STORE_DELETED, 0, "the component store is deleted");
+            });
+        },
+        outOfMemory);
+}
+
+isoline_error_t* ISOLINE_CALL isoline_wasi_run_command(isoline_wasi_host_t* host,
+                                                       isoline_component_store_t* store,
+                                                       isoline_component_instance_t const* instance,
+                                                       uint64_t timeoutNanoseconds,
+                                                       isoline_command_outcome_t* outOutcome,
+                                                       wasm_trap_t** outTrap) noexcept
+{
+    if (outTrap != nullptr)
+        *outTrap = nullptr;
+    return detail::boundary(
+        [&]() -> isoline_error_t* {
+            if (host == nullptr || store == nullptr || instance == nullptr || outOutcome == nullptr)
+                return invalid("isoline_wasi_run_command: an argument is NULL");
+            if (outOutcome->struct_size < MinimumOutcomeSize || outOutcome->struct_size > MaximumOutcomeSize)
+                return invalid("the isoline_command_outcome_t's struct_size is below 9 or above 4096");
+            auto const state = host->state;
+            auto const context = servedContext(*state, *store);
+            if (!context)
+                return context.error();
+            if (instance->context.lock() != *context)
+                return detail::newError(
+                    ISOLINE_ERROR_FOREIGN_STORE, 0, "the instance is not one of this store");
+            return enterHost(*state, **context, [&]() -> isoline_error_t* {
+                auto const notACommand = [](std::string_view why) {
+                    return detail::newError(ISOLINE_ERROR_NOT_A_COMMAND,
+                                            0,
+                                            std::format("not a wasi:cli/command component: {} {}",
+                                                        isoline::wasi::CommandRunExport,
+                                                        why));
+                };
+                auto const function = instance->instance.function(isoline::wasi::CommandRunExport);
+                if (!function || !*function)
+                    return notACommand("is not exported");
+                auto arguments = instance->instance.argumentsFor(**function);
+                if (!arguments)
+                    return notACommand("cannot be called");
+                auto const built = arguments->finish();
+                if (!built)
+                    return notACommand("takes arguments");
+                auto const* const wasi = dynamic_cast<isoline::wasi::WasiContext const*>(
+                    (*context)->store().embedderState()->wrapped());
+                auto const exitRequest = [wasi] {
+                    return wasi == nullptr ? std::nullopt : wasi->exitRequest();
+                };
+                auto outcome = isoline::wasi::CommandOutcome {};
+                auto pending = (*context)->store().callAsync(**function, *built);
+                if (!pending)
+                    outcome = isoline::wasi::failedCommandOutcome(pending.error(), exitRequest());
+                else
+                {
+                    auto const deadline = std::chrono::steady_clock::now() + durationOf(timeoutNanoseconds);
+                    auto const drive = driveOnHost(*state, **context, *pending, deadline);
+                    switch (drive.end)
+                    {
+                        case HostDriveEnd::TimedOut:
+                            writeOutcome(outOutcome, ISOLINE_COMMAND_TIMED_OUT, 0);
+                            return nullptr;
+                        case HostDriveEnd::StoreDeleted:
+                            return detail::newError(
+                                ISOLINE_ERROR_STORE_DELETED, 0, "the component store is deleted");
+                        case HostDriveEnd::Done:
+                        case HostDriveEnd::Idle:
+                        case HostDriveEnd::Failed: break;
+                    }
+                    auto const end = isoline::wasi::DriveEnd { .state = driveStateOf(drive.end),
+                                                               .failure = drive.failure };
+                    outcome = isoline::wasi::commandOutcomeOf(end, *pending, exitRequest());
+                }
+                auto const& row = detail::CommandEndRows[static_cast<std::size_t>(outcome.end)];
+                auto const guestChose = outcome.end == isoline::wasi::CommandEnd::Returned
+                                        || outcome.end == isoline::wasi::CommandEnd::ExitRequested;
+                writeOutcome(outOutcome, row.cEnd, guestChose ? outcome.exitCode : row.exitCode);
+                if (outcome.failure && outTrap != nullptr)
+                    // The call's trap, or the error a refusal of it is (no trap to take).
+                    return detail::endOfCall(**context, *outcome.failure, outTrap);
+                return nullptr;
+            });
         },
         outOfMemory);
 }

@@ -765,6 +765,7 @@ and one that deletes a registered table's row, which must fail.
 - `c/ComponentStore.cpp`: `ComponentCallFailureRows`, indexed by component::api::ComponentCallFailure; how each failed component call reaches C (a trap or an error, and its code), read by the file's endOfCall() alone
 - `c/AsyncCall.cpp`: `TickRows`, indexed by component::api::TickResult; the C constant of each turn's result, read by the file's isoline_component_store_tick() alone
 - `c/AsyncCall.cpp`: `RunOutcomeRows`, indexed by component::api::RunOutcome; the C constant of each outcome, read by the file's isoline_component_store_run_until() alone
+- `c/Wasi.cpp`: `CommandEndRows`, indexed by wasi::CommandEnd; the C constant and exit status of each end, read by the file's isoline_wasi_run_command() alone
 - `c/AsyncCall.cpp`: `CallStateRows`, indexed by component::api::PendingState; the C constant of each call state, read by the file's isoline_call_state() alone
 - `c/ComponentStreams.cpp`: `StreamProgressRows`, indexed by component::api::Progress; the C constant of each answer of a stream callback, read by the file's callbacks alone
 - `c/ComponentStreams.cpp`: `StreamFinishRows`, indexed by component::api::Finish; the C constant a stream callback is asked with, read by the file's callbacks alone
