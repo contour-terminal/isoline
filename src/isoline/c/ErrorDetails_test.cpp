@@ -22,6 +22,7 @@
 
 namespace api = isoline::api;
 namespace binary = isoline::binary;
+namespace cache = isoline::cache;
 namespace runtime = isoline::runtime;
 namespace validate = isoline::validate;
 
@@ -300,6 +301,81 @@ TEST_CASE("ErrorDetails.EngineUnavailableReasonIsPinned", "[c-api]")
                 }));
 }
 
+TEST_CASE("ErrorDetails.PrecompiledRefusalIsPinned", "[c-api]")
+{
+    checkPinned(ISOLINE_ERROR_PRECOMPILED_REFUSED,
+                api::LastPrecompiledRefusal,
+                std::to_array<Pinned<api::PrecompiledRefusal>>({
+                    { 1, api::PrecompiledRefusal::NotCompiledEngine },
+                    { 2, api::PrecompiledRefusal::WrongFormat },
+                    { 3, api::PrecompiledRefusal::WrongBuild },
+                    { 4, api::PrecompiledRefusal::IdentityMismatch },
+                    { 5, api::PrecompiledRefusal::PayloadMalformed },
+                    { 6, api::PrecompiledRefusal::StructureInvalid },
+                    { 7, api::PrecompiledRefusal::ModuleBytesMismatch },
+                    { 8, api::PrecompiledRefusal::UnexpectedModuleBytes },
+                    { 9, api::PrecompiledRefusal::WrongTarget },
+                    { 10, api::PrecompiledRefusal::UnsupportedFeatures },
+                    { 11, api::PrecompiledRefusal::UnalignedGuard },
+                    { 12, api::PrecompiledRefusal::MissingCpuFeatures },
+                    { 13, api::PrecompiledRefusal::FaultHandlerMissing },
+                    { 14, api::PrecompiledRefusal::ValidationProofMismatch },
+                }));
+}
+
+TEST_CASE("ErrorDetails.KeyErrorIsPinned", "[c-api]")
+{
+    checkPinned(ISOLINE_ERROR_CACHE_KEY,
+                cache::LastKeyError,
+                std::to_array<Pinned<cache::KeyError>>({
+                    { 1, cache::KeyError::WrongSize },
+                    { 2, cache::KeyError::NotARegularFile },
+                    { 3, cache::KeyError::Exposed },
+                    { 4, cache::KeyError::ForeignOwner },
+                    { 5, cache::KeyError::AccessUnknown },
+                    { 6, cache::KeyError::Unreadable },
+                    { 7, cache::KeyError::Unwritable },
+                    { 8, cache::KeyError::NotADirectory },
+                    { 9, cache::KeyError::NotAName },
+                    { 10, cache::KeyError::NotAbsolute },
+                }));
+}
+
+TEST_CASE("ErrorDetails.StorageErrorCodeIsPinned", "[c-api]")
+{
+    checkPinned(ISOLINE_ERROR_CACHE_STORAGE,
+                cache::LastStorageErrorCode,
+                std::to_array<Pinned<cache::StorageErrorCode>>({
+                    { 1, cache::StorageErrorCode::Unavailable },
+                    { 2, cache::StorageErrorCode::TooLarge },
+                    { 3, cache::StorageErrorCode::Io },
+                    { 4, cache::StorageErrorCode::Exposed },
+                    { 5, cache::StorageErrorCode::ForeignOwner },
+                    { 6, cache::StorageErrorCode::AccessUnknown },
+                    { 7, cache::StorageErrorCode::NotADirectory },
+                    { 8, cache::StorageErrorCode::Contended },
+                }));
+}
+
+TEST_CASE("ErrorDetails.ObjectErrorIsPinned", "[c-api]")
+{
+    checkPinned(ISOLINE_ERROR_OBJECT_REFUSED,
+                cache::LastObjectError,
+                std::to_array<Pinned<cache::ObjectError>>({
+                    { 1, cache::ObjectError::TooLarge },
+                    { 2, cache::ObjectError::Truncated },
+                    { 3, cache::ObjectError::BadMagic },
+                    { 4, cache::ObjectError::UnsupportedFormatVersion },
+                    { 5, cache::ObjectError::ForeignKey },
+                    { 6, cache::ObjectError::MacMismatch },
+                    { 7, cache::ObjectError::NonZeroReserved },
+                    { 8, cache::ObjectError::LengthMismatch },
+                    { 9, cache::ObjectError::BadSource },
+                    { 10, cache::ObjectError::BadIdentity },
+                    { 11, cache::ObjectError::ModuleHashMismatch },
+                }));
+}
+
 TEST_CASE("ErrorDetails.oneFamilyPerCode", "[c-api]")
 {
     // A family is the details of the codes that name it, and no code names two: a code's row holds one.
@@ -308,7 +384,7 @@ TEST_CASE("ErrorDetails.oneFamilyPerCode", "[c-api]")
     for (auto const& row: ErrorCodeRows)
         if (row.family != DetailFamily::None)
             named.insert(row.family);
-    CHECK(named.size() == 9);
+    CHECK(named.size() == 13);
 
     // Outside its family, an enumerator gives detail 0.
     CHECK(detailOf(ISOLINE_ERROR_CALL, runtime::Refusal::Limit) == 0);

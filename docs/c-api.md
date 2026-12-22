@@ -2,16 +2,169 @@
 
 Isoline's C API is the standard WebAssembly C API, `wasm.h` at wasm-c-api revision `9d6b937` (the
 revision Wasmtime v48 LTS through v51 vendor), and `isoline.h`, the `isoline_` functions for what
-`wasm.h` cannot say. A C program includes `<isoline/c/isoline.h>`, which includes `wasm.h` after giving
-its functions the library's export annotation, and links `isoline_c` (the shared library) or
-`isoline_c_static`.
+`wasm.h` cannot say: the engine's choice, limits and deterministic budgets, the interrupt, thread
+preparation, 64-bit limits and v128 values, error values with codes, and the AOT cache. A C program includes
+`<isoline/c/isoline.h>`, which includes `wasm.h` after giving its functions the library's export annotation,
+and links `isoline_c` (the shared library) or `isoline_c_static`.
 
-This page grows with the C API; it describes what is implemented so far.
+The C API is a library of its own, `isoline_c`, over the C++ API (`docs/embedding.md`): every `wasm.h` object is a
+thin owner of a C++ one, and every refusal of the C++ API arrives as a value, never as an abort or an exception.
+It covers core modules: all 293 functions `wasm.h` declares, none of which aborts, and the `isoline_` functions
+below. Components, async and WASI 0.3 come with its second part (P17b).
+
+## Quick start
+
+An engine of chosen options, a store, a module, an instance and a call; every fallible `isoline_` function
+returns NULL or an error the caller deletes (`examples/website/c_quickstart.c`, run as the test
+`docs-example-website-c_quickstart`, which prints `add(6, 7) = 13` and `a truncated module: decode`):
+
+<!-- example: examples/website/c_quickstart.c#program -->
+```c
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#include <isoline/c/isoline.h>
+
+/* (module (func (export "add") (param i32 i32) (result i32) (i32.add (local.get 0) (local.get 1)))) */
+static uint8_t const Guest[] = {
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,                   /* magic and version */
+    0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f,             /* type: (i32 i32) -> i32 */
+    0x03, 0x02, 0x01, 0x00,                                           /* function 0 of type 0 */
+    0x07, 0x07, 0x01, 0x03, 'a',  'd',  'd',  0x00, 0x00,             /* export "add" */
+    0x0a, 0x09, 0x01, 0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x6a, 0x0b, /* its code */
+};
+
+/* Prints an error and deletes it; a fallible isoline_ function returns NULL on success. */
+static int failed(char const* what, isoline_error_t* error)
+{
+    if (error == NULL)
+        return 0;
+    fprintf(stderr,
+            "%s: %s (%s)\n",
+            what,
+            isoline_error_message(error),
+            isoline_error_code_name(isoline_error_code(error)));
+    isoline_error_delete(error);
+    return 1;
+}
+
+int main(void)
+{
+    /* The engine: options set key by key, then made into an engine. */
+    isoline_engine_options_t* options = NULL;
+    if (failed("options", isoline_engine_options_new(&options)))
+        return EXIT_FAILURE;
+    isoline_error_t* error = isoline_engine_options_set_limit(options, ISOLINE_LIMIT_MEMORY_BYTES, 1u << 20);
+    wasm_engine_t* engine = NULL;
+    if (error == NULL)
+        error = isoline_engine_new(options, &engine);
+    isoline_engine_options_delete(options);
+    if (failed("engine", error))
+        return EXIT_FAILURE;
+
+    wasm_store_t* store = wasm_store_new(engine);
+    wasm_module_t* module = NULL;
+    wasm_instance_t* instance = NULL;
+    if (failed("module", isoline_module_new(engine, Guest, sizeof Guest, &module))
+        || failed("instance", isoline_instance_new(store, module, NULL, 0, &instance, NULL)))
+    {
+        wasm_module_delete(module);
+        wasm_store_delete(store);
+        wasm_engine_delete(engine);
+        return EXIT_FAILURE;
+    }
+
+    /* The call, through wasm.h: the export is the instance's first. */
+    wasm_extern_vec_t exports;
+    wasm_instance_exports(instance, &exports);
+    wasm_func_t const* add = wasm_extern_as_func_const(exports.data[0]);
+    wasm_val_t arguments[2] = { WASM_I32_VAL(6), WASM_I32_VAL(7) };
+    wasm_val_t results[1] = { WASM_INIT_VAL };
+    wasm_val_vec_t argumentVector = WASM_ARRAY_VEC(arguments);
+    wasm_val_vec_t resultVector = WASM_ARRAY_VEC(results);
+    wasm_trap_t* trap = wasm_func_call(add, &argumentVector, &resultVector);
+    int const status = trap == NULL ? EXIT_SUCCESS : EXIT_FAILURE;
+    if (trap == NULL)
+        printf("add(6, 7) = %" PRId32 "\n", results[0].of.i32);
+    wasm_trap_delete(trap);
+
+    /* A module that is not WebAssembly is an error value, never an abort. */
+    wasm_module_t* broken = NULL;
+    error = isoline_module_new(engine, Guest, 4, &broken);
+    printf("a truncated module: %s\n", isoline_error_code_name(isoline_error_code(error)));
+    isoline_error_delete(error);
+
+    wasm_extern_vec_delete(&exports);
+    wasm_instance_delete(instance);
+    wasm_module_delete(module);
+    wasm_store_delete(store);
+    wasm_engine_delete(engine);
+    return status;
+}
+```
+
+The guest is binary: the C API reads no text format. `wasm_engine_new()` alone makes an engine of the defaults,
+and a program written for `wasm.h` alone runs unchanged (*The upstream examples*, below).
+
+## Building and linking
+
+Build the C API (`ISOLINE_C_API`, on wherever Isoline is the top-level project) and install its component,
+`isoline-c`: the shared and the static library, every header beneath `<prefix>/include/isoline/`, a pkg-config
+file and the component `c` of the CMake package.
+
+<!-- command: examples/website/commands/c-api.sh#install -->
+```sh
+cmake -S . -B build/isoline -G Ninja -DCMAKE_BUILD_TYPE=Release -DISOLINE_C_API=ON
+cmake --build build/isoline
+cmake --install build/isoline --prefix <prefix> --component isoline-c
+```
+
+Then compile through pkg-config (`isoline-c`):
+
+<!-- command: examples/website/commands/c-api.sh#pkg-config -->
+```sh
+export PKG_CONFIG_PATH=<prefix>/lib/pkgconfig
+cc -std=c11 quickstart.c $(pkg-config --cflags --libs isoline-c) -o quickstart
+```
+
+or, from CMake, `find_package(isoline REQUIRED COMPONENTS c)` and link `isoline::c`. Both give the include directory
+`<prefix>/include/isoline`, so that `#include <wasm.h>` and `#include <isoline/c/isoline.h>` both work, and an
+Isoline `wasm.h` never collides with another runtime's `include/wasm.h` (Wasmtime's and Wasmer's packages install
+one). The CTest `c-install-layout` installs the component into a scratch prefix and builds and runs a consumer each
+way.
+
+- **Shared or static.** The shared library (`libisoline_c.so.0.<minor>`, `libisoline_c.0.<minor>.dylib`,
+  `isoline_c-0.<minor>.dll`) exports the `wasm_` and `isoline_` functions and nothing else. The static archive
+  carries every internal C++ symbol of Isoline and core-cpp too, so a program that links it links the C++ runtime:
+  `pkg-config --static` names that closure (`Libs.private`: Isoline's archives, which install beneath
+  `<libdir>/isoline/`, core-cpp's, and `-lstdc++` or `-lc++` with `-lm`) and defines `ISOLINE_C_STATIC` and
+  `LIBWASM_STATIC` (`Cflags.private`), which a static consumer must define in every translation unit that
+  includes the headers, so that Windows declarations are not `dllimport`. A static link finds the archive only
+  where no shared library of the same name stands beside it:
+
+  <!-- command: examples/website/commands/c-api.sh#static -->
+  ```sh
+  cc -std=c11 quickstart.c $(pkg-config --static --cflags --libs isoline-c) -o quickstart
+  ```
+
+- **One `wasm.h` per process.** Every `wasm.h` runtime exports the same `wasm_` names. Two of them in one process
+  (Isoline and Wasmtime, say) collide: link one, or load each shared library with `RTLD_LOCAL` and resolve its
+  functions by `dlsym()`.
+- **Calling convention.** Every `isoline_` function and callback is `ISOLINE_CALL`, `__cdecl` on Windows and the
+  platform's default elsewhere. A consumer compiled with `/Gv` (vectorcall by default) is unsupported.
+- **64-bit only.** `abi.h` asserts a pointer of 8 bytes and a `bool` of one.
+- **Callbacks must not unwind.** A host function, a finalizer or any other callback must return: no C++ throw,
+  `longjmp`, Lua `lua_error` or Rust panic through Isoline's frames. See *Calls and traps*, below.
+- **Bindings.** A binding over a foreign-function interface declares the structs by hand; the Python ctypes binding
+  of the tests (`tests/c/bindings/python/smoke.py`) is a worked example, which holds its struct sizes and the ABI
+  version to the headers' and turns a Python exception in a callback into a trap.
 
 ## What this release provides
 
-The C API arrives in two steps. This release is its foundation; the next adds engines, stores, modules,
-instances and calls.
+For core modules the C API is complete: engines, stores, modules, instances, values, references, functions,
+traps, globals, tables and memories, module serialization and the AOT cache, every function `wasm.h` declares. Its
+second part (P17b) adds components, async and WASI 0.3.
 
 - **The library.** `isoline_c` (shared) and `isoline_c_static`, installed by the install component
   `isoline-c`: the headers beneath `include/isoline/`, the static library and the archives it links beneath
@@ -23,14 +176,151 @@ instances and calls.
 - **Types.** Every `wasm.h` type function: value, function, global, table, memory, tag, extern, import and
   export types, with v128, exnref and 64-bit limits through `val.h`.
 - **Errors.** `isoline_error_t`, its codes and its stable detail numbers (below).
-- **Twenty `isoline_` functions:** `isoline_abi_version`, `isoline_abi_compatible`; `isoline_error_new`,
+- **The foundation's `isoline_` functions:** `isoline_abi_version`, `isoline_abi_compatible`; `isoline_error_new`,
   `_delete`, `_code`, `_code_name`, `_detail`, `_message`, `_message_length`, `_cause`;
   `isoline_valtype_nullability`, `_heap`, `_concrete_index`; `isoline_memorytype_new`, `_limits64`,
   `_page_size_log2`, `_address_bits`; `isoline_tabletype_new`, `_limits64`, `_address_bits`.
 
-The rest of `wasm.h` (configs, engines, stores, modules, instances, functions, globals, tables, memories,
-values, references, traps and frames) is declared by the header and not yet defined by this release: a
-program that calls one of those functions does not link against it.
+- **Engines** (`engine.h`): options set key by key (`isoline_engine_options_set_limit(options,
+  ISOLINE_LIMIT_..., value)`; an unknown key is `UNKNOWN_OPTION`, a value past the key's width
+  `INVALID_ARGUMENT`), engines built through the same engine choice as `isoline run`, with explicit bounds
+  checks and no signal handler; `wasm_config_t` holds a copy of options, `wasm_engine_new()` is the
+  defaults. `ISOLINE_EXECUTION_ENGINE_DEFAULT` resolves to the host's fastest engine.
+- **Stores** (`store.h`): limits overridden per store, key by key over the engine's; what a store holds
+  (`isoline_store_used()`); an interrupt handle that is wait-free, signal-safe and outlives the store.
+- **Modules** (`module.h`): loaded and validated by an engine, described (`wasm_module_imports()`,
+  `_exports()`), shared between stores of one engine identity (another identity is `ENGINE_MISMATCH`).
+- **Instances** (`instance.h`): imports bound by position, refusals that name the import
+  (`isoline_error_import_index()`), an initialization's trap reported as a trap, every export in order, a
+  tag among them (`isoline_extern_as_tag()`); `wasm_extern_t` and its casts.
+- **Values and references** (`val.h`): `wasm_val_delete()`, `_copy()` and `isoline_val_t`, which holds a
+  v128 too (`isoline_val_delete()`); every `wasm_ref_*` function and every cast between a reference type and
+  `wasm_ref_t`, which gives the same object or NULL; foreign objects (`wasm_foreign_*`,
+  `isoline_foreign_new()`), capped per store by `ISOLINE_LIMIT_FOREIGN_OBJECTS`; GC references (anyref,
+  eqref, i31ref, structref, arrayref, of kind `ISOLINE_VALKIND_ANYREF`), each rooted while a C reference to
+  it lives (*References*, below); `isoline_ref_heap()`, `isoline_ref_i31_new()`, `_i31_value()`.
+- **Functions and traps** (`func.h`): `wasm_func_new()`, `_new_with_env()`, `_type()`, `_param_arity()`,
+  `_result_arity()`, `_call()`; `isoline_func_new()` over `isoline_val_t` with its caller
+  (`isoline_caller_invoke()`, `isoline_caller_memory()`), `isoline_func_call()`, which calls with any value and
+  says why a call was refused; every `wasm_trap_*` and `wasm_frame_*` function (no origin, an empty trace),
+  `isoline_trap_new_host_trap()`, `_failure()`, `_code()`, `_refused_growth()`, `_exception()`,
+  `isoline_error_trap()` and `isoline_error_refusal()` (*Calls and traps*, below).
+- **Globals, tables and memories** (`extern.h`): every `wasm_global_*`, `wasm_table_*` and `wasm_memory_*`
+  function, with no instance (a host's own or an instance's export alike), refusing quietly as `wasm.h` does
+  (`wasm_global_set()` of a const global has no effect, `wasm_table_set()` past the end is false,
+  `wasm_memory_new()` past the store's limit is NULL); `isoline_global_new()`, `_get()` and `_set()` of any
+  value, v128 included, `isoline_table_grow()`, `_size()`, `isoline_memory_grow()` and `_size_pages()`, at 64 bits
+  and with the reason of every refusal (`isoline_error_refusal()` for a growth). `wasm_memory_data()` is valid
+  until the memory next grows or the store is next called into.
+- **Threads** (D6, held by `c_api.threads` and `c_api.signal`, label `threading`): an engine and a shared module
+  are used from any thread (eight stores on eight threads obtain one); a store moves between threads, used by one
+  at a time; `isoline_interrupt_handle_interrupt()` ends a running call from another thread and from a `SIGALRM`
+  handler, and its handle outlives its store; errors are read and deleted on any thread; a thread's preparation
+  is passed through, and explicit bounds need none.
+- **Preconditions** (`detail/PreconditionRows.hpp`): no precondition of the C++ code is reachable from C
+  input. Every C++ function the C layer calls with preconditions it must establish is a row, with the C check
+  that refuses the input first and its code; `c-api-require-reach` derives the call graph of the library and
+  everything it links from LLVM IR and fails while a path from an exported function reaches
+  `core::detail::fail` past no row, a row's site is reached past its check, or a row is stale (*Preconditions*,
+  below). NULL for every pointer of every function is refused, never followed (`hostile.nullEverywhere`, a
+  table generated from the headers).
+
+- **Serialization and the AOT cache** (`cache.h`, *Serialized modules and the AOT cache*, below):
+  `wasm_module_serialize()`, `_deserialize()`, `isoline_module_serialize()` and `_deserialize()`, which say why;
+  an engine's key (`isoline_engine_options_set_cache_key()`); a per-directory cache (`isoline_cache_open()`,
+  `isoline_module_new_cached()`, `isoline_cache_statistics()`), usable from any thread and creating none.
+
+## Preconditions
+
+A C caller's input never reaches a precondition (`Require`) of the C++ code: the C layer refuses it first, as
+an error value, a NULL, `false` or a trap. That is not left to review. `scripts/c-api-require-reach.py` compiles
+every translation unit of `isoline_c_static` and of the static libraries it links once more, to LLVM IR at
+`-O0` with Clang's control-flow-integrity type tests, and walks the call graph from every exported function:
+
+- a direct call is an edge; an indirect call reaches every function whose address is taken and whose type is
+  the one the call is tested against; a virtual call reaches that slot of every vtable compatible with its
+  class; an indirect call of no known type is itself a finding;
+- every path to `core::detail::fail` must reach a row's *site* first, the C++ function whose preconditions the
+  row's *guard*, the C-layer function every call of it passes through, establishes;
+- every path to a site must pass through its guard, and every site must be reachable.
+
+`detail/PreconditionRows.hpp` has 73 rows: 58 with a guard, and 15 teardown rows. A teardown row (guard `*`) is a
+destructor reached through `std::shared_ptr`'s control block, one virtual call for every type it manages, which
+the call graph cannot tell apart; its test ends every owner in every order instead.
+`Preconditions.everyRowRefusesWithoutAbort` drives each row's violating input through the C API and checks the
+row's code. The scan needs an LLVM Clang of a major the script pins (22 or 23): the build's own, or
+`ISOLINE_C_REQUIRE_REACH_CLANG`. What it cannot see: calls the C++ runtime library makes, which reach Isoline only
+through function pointers it already counts as taken, and inline assembly. Where a row's check lies inside its
+guard is the test's to prove, not the call graph's.
+
+## Serialized modules and the AOT cache
+
+Compiled code is native code, so the C API follows `docs/cache.md`'s trust model: nothing runs that the library
+did not seal itself, under a key it holds, and verify again before any of it is decoded.
+
+- **Serialization.** `wasm_module_serialize()` seals the module's compiled code, its bytes and its engine's
+  identity under the engine's key with HMAC-SHA256, as an `.isoline` object is sealed. The key is the engine
+  options' cache key (`isoline_engine_options_set_cache_key()`, 32 bytes), else one the engine draws at random
+  when it is made, so serialization round-trips within one engine, as the upstream `serialize` example does: a
+  second engine of the same process draws a key of its own, and refuses the first one's objects.
+  Engines of one key and one identity read each other's modules; keep the key where only the key holder reads it.
+- **Deserialization verifies first.** `wasm_module_deserialize()` refuses a size past every object (256 MiB)
+  before it copies a byte, verifies the MAC before it decodes anything (`verifyObject()`), and loads with no proof
+  of validation, so the module is validated again (`docs/cache.md`, check 8). A tampered, truncated, random or
+  foreign-key object is `ISOLINE_ERROR_OBJECT_REFUSED` (its detail the `ObjectError`), one of another identity
+  or build `ISOLINE_ERROR_PRECOMPILED_REFUSED`; `wasm.h`'s functions give NULL.
+- **Only the compiled engine serializes.** Its modules keep a copy of their bytes, which `wasm.h`'s
+  `wasm_module_serialize()` needs and `api::Module` does not keep (a cost of the module's size per load, on that
+  engine only). Elsewhere `wasm_module_serialize()` gives an empty vector and `isoline_module_serialize()`
+  `PRECOMPILED_REFUSED` (`NotCompiledEngine`).
+- **The cache** (`isoline_cache_open()`) keeps its key in `<directory>/key/cache.key` and its entries in
+  `<directory>/entries/`, siblings, so a sandbox can be granted `entries` without the key. The key is created
+  owner-only and refused, never repaired, when others may read it (`CACHE_KEY`, detail `Exposed`, the path as
+  its cause). `isoline_module_new_cached()` takes P8's single path: a verified entry loads; a miss compiles once,
+  seals, loads what it sealed and stores it. A store the storage refuses is a statistic (`store_failures`),
+  never an error; an engine other than the compiled one loads without the cache.
+- **No thread, no event loop.** Each operation of the cache is a coroutine driven to its end on the calling
+  thread: its file system resumes and blocks on a queue of the cache's own, which the caller drains while it
+  holds the cache's lock. One cache serves any number of threads; the lock is held around each lookup and each
+  store, not around a compile, so threads that miss at once each compile, and each stores the same entry.
+- **Statistics are size first.** `isoline_cache_statistics_t`'s `struct_size` is the caller's: 16 to 4096
+  bytes; only whole fields within it are written, and a later minor's fields past this library's are zeroed.
+
+## The upstream examples and a Python binding
+
+- **The wasm-c-api examples** run verbatim from `vendor/wasm-c-api/example/` as `c_api.example.<name>.<engine>`, on
+  every engine that runs here (`tests/c/examples/ExampleRows.cmake`). Each is held to a golden written by hand from
+  its own source (`tests/c/examples/golden/`): its fixed strings and the values it checks itself. A force-included
+  prelude gives the example's `wasm_engine_new()` the row's engine and limits, through the public
+  `isoline_engine_new()`; nothing of it is in `isoline_c`. Where Isoline's answer is its own, the golden says so:
+  `finalize`'s finalizers run at `wasm_store_delete()`, and its store holds 200002 instances (its row's limit);
+  `trap` records the result-count trap its empty results vector earns (an upstream bug, whose fix is not sent
+  upstream yet: that waits for the owner's OK). Wasmtime v50 (the pin it shares with the threads oracle) is a second
+  reader of five goldens (`scripts/cross-check-wasm-c-api-goldens.py`, run on re-pinning).
+- **A Python ctypes binding** (`tests/c/bindings/python/smoke.py`, `c_api.bindings.python`, label `bindings`) is
+  what a binding author writes first: the structs by hand, their sizes and the ABI version held to the headers',
+  a module run, a trap, an error, keyed options, an interrupt from a Python thread, a finalizer, and a Python
+  exception in a callback turned into a trap. It runs on every uninstrumented Linux and macOS build.
+
+## ABI stability
+
+- `ISOLINE_ABI_VERSION` (`abi.h`) is `(major << 16) | minor`; `isoline_abi_compatible(headerVersion)` holds a
+  library to a header: the same major, and before 1.0 the same minor. A release tag freezes the minor; the first
+  change after it that adds or changes a symbol or a layout bumps it.
+- **Library names** carry the ABI: `libisoline_c.so.0.<minor>`, `libisoline_c.0.<minor>.dylib`,
+  `isoline_c-0.<minor>.dll`; from 1.0 the major alone.
+- **Symbols.** `src/isoline/c/exported-symbols.txt` lists every function the headers declare (all 293 of
+  `wasm.h`'s and every `isoline_` one) and the shared library exports exactly those (`c-exported-symbols`, on ELF,
+  Mach-O and PE). On ELF each is versioned: the version script, generated from the list, names every symbol under
+  `ISOLINE_C_0.<minor>` (`c-api-version-script`, `abi.symbolVersionsPresent`). Mach-O and PE have no symbol
+  versions; there, and for a `dlopen()` or ctypes user everywhere, `isoline_abi_compatible()` is the defence.
+- **Layouts.** Every struct a caller allocates or reads has its rows in `src/isoline/c/abi/layout.def`, held to the
+  C and the C++ compiler (`layout.rowsMatch`); output structs are size first and only grow; an unknown option key
+  or a nonzero reserved byte is refused.
+- **The ABI diff** (`scripts/c-abi-diff.sh`, libabigail's `abidw` and `abidiff`) compares the library with a
+  baseline. Before 1.0 the layout rows and the export check are the gates and no baseline is checked in; from the
+  first 1.0 release candidate (`ISOLINE_C_ABI_GATE=ON`, and always from major 1) `c-abi-diff` holds the library to
+  `src/isoline/c/abi/isoline_c.abi`. Its selftest (`c-abi-diff_test.*`) runs wherever libabigail and ELF are.
 
 ## Where Isoline departs from wasm.h
 
@@ -48,6 +338,18 @@ program that calls one of those functions does not link against it.
 - **NULL is an argument like any other.** A type function given NULL where a type is due returns NULL,
   or a value `val.h` names for the case (`ISOLINE_VALKIND_INVALID`, `ISOLINE_EXTERNKIND_INVALID`,
   `ISOLINE_MUTABILITY_INVALID`), never aborts; deleting or copying NULL does nothing.
+- **A store ends at `wasm_store_delete()`.** Every handle into it (a memory, a function, an instance, an
+  export) is refused afterwards (NULL, 0, false or `ISOLINE_ERROR_STORE_DELETED`), and is deleted as usual;
+  the finalizers given with host info run then, once each, in the order they were given. Wasmtime instead
+  keeps a store alive while any handle refers into it, and runs its finalizers with the last owner. A handle
+  used after its own `_delete`, and a borrowed pointer used past its window, remain undefined.
+- **Host info is per object, kept by its store.** Copies of a store's handle share it; a module's host info
+  belongs to each `wasm_module_t` (a copy has its own). A finalizer given where nothing can keep it (a NULL
+  handle, a deleted store) runs at once.
+- **`wasm_instance_new()` reports a refusal as a trap.** `wasm.h` has no other channel: an import of the
+  wrong type, a limit or a foreign store gives NULL and a trap whose message names it;
+  `isoline_instance_new()` gives the error itself. A NULL extern in the imports is an import with nothing
+  given for it (`UNKNOWN_IMPORT`).
 - **A type no module could declare is refused.** `wasm.h` leaves validation open; Isoline's constructors
   return NULL for an unknown kind (`wasm_valtype_new()`) or mutability (`wasm_globaltype_new()`), a table
   whose elements are no reference type (`wasm_tabletype_new()`), limits whose minimum is above their maximum
@@ -56,6 +358,53 @@ program that calls one of those functions does not link against it.
   (`wasm_functype_new()`), and an import or export of a NULL or unwalkable name or a NULL type
   (`wasm_importtype_new()`, `wasm_exporttype_new()`). A C value without a row in the library's tables is
   refused, never cast to an enumeration it may not name.
+
+## Divergences from Wasmtime
+
+Wasmtime is the reference user of `wasm.h` at this revision, and a program moving between the two meets these
+differences; the departures from `wasm.h`'s own text are in the section above.
+
+- **No `wasm.h` function aborts.** Wasmtime v48 aborts on every `wasm_*_same()`, `wasm_*_set_host_info*()` and
+  `wasm_*_as_ref()` of its externs, and has no `wasm_foreign_new()`,
+  `wasm_instance_set_host_info_with_finalizer()` or `wasm_frame_instance()`; a v128 argument to
+  `wasm_func_call()` aborts it. Isoline implements all 293 functions, and refuses what it cannot do as a value:
+  NULL, `false`, a trap, or an `isoline_error_t`.
+- **A store ends when it is deleted.** Every Wasmtime `wasm.h` object holds a reference to its store, so
+  `wasm_store_delete()` with live handles keeps the store alive, and its finalizers run with the last owner. An
+  Isoline store ends at `wasm_store_delete()`: later use of its handles is refused, and its finalizers run then.
+- **Foreign objects live as long as their store**, capped by `ISOLINE_LIMIT_FOREIGN_OBJECTS`; Wasmtime collects
+  externrefs no one holds.
+- **No backtraces.** `wasm_trap_origin()` gives NULL and `wasm_trap_trace()` an empty vector; a trap's code, failure
+  and message (`isoline_trap_code()`, `isoline_trap_failure()`) say what happened.
+- **Value kinds of Isoline's own** for v128, exnref and GC's any hierarchy (*Value kinds*, below); Wasmtime's
+  `wasm.h` has none, and its own values are `wasmtime_val_t`.
+- **Limits by default.** `wasm_engine_new()` gives the published limits (10,000 instances a store, among others),
+  where Wasmtime's stores are unlimited until a limiter is set; `isoline_engine_options_set_limit()` raises them.
+- **Serialized modules are sealed.** `wasm_module_serialize()` seals under the engine's key and
+  `wasm_module_deserialize()` verifies before it decodes, so untrusted bytes are refused, not run; Wasmtime's
+  serialized modules are trusted input. Neither runtime reads the other's.
+
+### Bindings written for Wasmtime
+
+Wasmtime's own bindings use `wasm.h` for its types, the engine and its configuration, and traps, and Wasmtime's
+`wasmtime_` API for everything that runs: stores and their contexts, modules, instances, functions, values, memories,
+globals, tables, linkers and WASI. Counted from their sources (`ffi.`, `C.` and `extern` call sites of each
+repository's default branch, December 2026):
+
+| Binding | `wasm_` functions | of them in Isoline | `wasmtime_` core functions (configuration) | `wasmtime_` component | `wasi_` |
+|---|---|---|---|---|---|
+| wasmtime-py (`3cb3f15`) | 54 | 54 | 141 (43) | 106 | 15 |
+| wasmtime-go (`e52a490`) | 52 | 52 | 105 (34) | 22 | 13 |
+| wasmtime-dotnet (`9312949`) | 40 | 40 | 147 (60) | 33 | 14 |
+
+So none of the three runs on `wasm.h` alone. Their type layer, every `wasm_` function they call, ports unchanged.
+Their runtime layer does not: each builds on `wasmtime_store_t` and `wasmtime_context_t`, by-value handles
+(`wasmtime_func_t`, `wasmtime_extern_t`) and `wasmtime_val_t`, which have no `wasm.h` counterpart with the same
+shape, so a port rewrites it over `wasm.h`'s owned handles and `isoline_val_t`. That is most of each binding; it
+is mechanical (Wasmtime's own `wasm.h` implementation maps one onto the other), but it is a port, not a relink.
+Their configuration (`wasmtime_config_*`, `wasmtime_pooling_*`) maps onto `isoline_engine_options_*` where Isoline
+has the knob; fuel and epochs onto `ISOLINE_LIMIT_STEPS` and the interrupt handle; their linker has no Isoline
+counterpart, and their component and WASI functions wait for the C API's second part (P17b).
 
 ## Names
 
@@ -69,8 +418,13 @@ the `wasm_` functions it extends. The spellings so taken from `wasm.h`:
 | `memorytype` | `wasm_memorytype_*` | `isoline_memorytype_new`, `_limits64`, `_page_size_log2`, `_address_bits` |
 | `tabletype` | `wasm_tabletype_*` | `isoline_tabletype_new`, `_limits64`, `_address_bits` |
 | `externtype` | `wasm_externtype_*` | none yet |
-| `func` | `wasm_func_*` | none yet |
-| `val` | `wasm_val_*` | none yet |
+| `global` | `wasm_global_*` | `isoline_global_new`, `_get`, `_set` |
+| `table` | `wasm_table_*` | `isoline_table_grow`, `_size` |
+| `memory` | `wasm_memory_*` | `isoline_memory_grow`, `_size_pages` |
+| `func` | `wasm_func_*` | `isoline_func_new`, `_call` |
+| `val` | `wasm_val_*` | `isoline_val_t`, `isoline_val_delete` |
+| `ref` | `wasm_ref_*` | `isoline_ref_heap`, `_i31_new`, `_i31_value` |
+| `foreign` | `wasm_foreign_*` | `isoline_foreign_new` |
 
 ## Value kinds
 
@@ -85,19 +439,20 @@ right, until upstream numbers them:
 | `WASM_EXTERNREF`, `WASM_FUNCREF` | 128, 129 | wasm.h |
 | `ISOLINE_VALKIND_V128` | `0x7B` | Isoline: v128's byte in the binary format, a number to `wasm_valkind_is_num()` |
 | `ISOLINE_VALKIND_EXNREF` | `0xF1` | Isoline: from the range `0xF0`–`0xFF` it keeps for itself, a reference |
+| `ISOLINE_VALKIND_ANYREF` | `0xF2` | Isoline: from the same range, a reference: every heap of GC's any hierarchy |
 | `ISOLINE_VALKIND_INVALID` | `0xFF` | Isoline: what `wasm_valtype_kind(NULL)` gives; no type has it |
 
 `ISOLINE_VALKIND_INVALID` is `0xFF`, which `wasm_valkind_is_ref()` reports as a reference: test a kind for
 it before asking `wasm.h`. `isoline_valtype_heap()` is the reliable test of a type
 (`ISOLINE_HEAP_NOT_REFERENCE` for numbers and vectors).
 
-GC's heaps have rows (`ISOLINE_HEAP_ANY`, `_EQ`, `_I31`, `_STRUCT`, `_ARRAY`, `_NONE`), so that a type naming
-one reads in C, but no GC value crosses the C API until its GC values land (P17b): such a type's kind is
-`ISOLINE_VALKIND_INVALID`, and `isoline_tabletype_new()` refuses it with `ISOLINE_ERROR_INVALID_ARGUMENT` and
-`ISOLINE_INVALID_TYPE_GARBAGE_COLLECTION_HEAP`, `wasm_globaltype_new()` and `wasm_functype_new()` with `NULL`.
+GC's heaps (`ISOLINE_HEAP_ANY`, `_EQ`, `_I31`, `_STRUCT`, `_ARRAY`, `_NONE`) are of the any hierarchy, whose
+kind is `ISOLINE_VALKIND_ANYREF`; every type constructor takes them. (`ISOLINE_INVALID_TYPE_GARBAGE_COLLECTION_HEAP`,
+which refused them before their values crossed the C API, is no longer given; its number stays.)
 
 No `wasm_` function makes a `wasm_val_t` of kind `ISOLINE_VALKIND_V128`: `wasm_val_t` has no 16-byte member
-to hold one.
+to hold one. `isoline_val_t` has (`of.v128`, the vector's bytes lowest lane byte first, as memory holds them),
+and its seven `reserved` bytes must be zero.
 
 The numbering is to be coordinated upstream (an issue on WebAssembly/wasm-c-api proposing kinds for v128
 and exnref, drafted and not yet filed); until a number is agreed there, Isoline's stay where they are.
@@ -106,6 +461,146 @@ A reference type's kind names its hierarchy: `(ref func)`, `nullfuncref` and a m
 report `WASM_FUNCREF`. `isoline_valtype_heap()`, `isoline_valtype_nullability()` and
 `isoline_valtype_concrete_index()` tell them apart. `wasm_valtype_new()` makes the nullable abstract
 references only.
+
+## References
+
+A value of a reference kind owns the `wasm_ref_t` it holds (NULL is the null of its type's hierarchy):
+`wasm_val_delete()` deletes it, `wasm_val_copy()` copies it, a new handle to the same object. What a reference
+may be, and what it is to the store:
+
+| Reference | Made by | Kind | Same (`wasm_ref_same()`) | Host info |
+|---|---|---|---|---|
+| a function (`wasm_func_t`) | `wasm_func_new()`, an export, a funcref the guest gives | `WASM_FUNCREF` | the same function of the same store | the store's, shared by copies |
+| a foreign object (`wasm_foreign_t`) | `wasm_foreign_new()`, `isoline_foreign_new()`, an externref the guest gives back | `WASM_EXTERNREF` | the same slot of the same store | the store's, shared by copies |
+| an exception | the guest | `ISOLINE_VALKIND_EXNREF` | the same exception | the reference's, shared by copies |
+| an i31 | `isoline_ref_i31_new()`, the guest | `ISOLINE_VALKIND_ANYREF` | the same value, in any store | the reference's, shared by copies |
+| a struct or an array | the guest | `ISOLINE_VALKIND_ANYREF` (`WASM_EXTERNREF` once externalized) | the same object, as `ref.eq` finds it | the reference's, shared by copies |
+
+- **Foreign objects** live as long as their store, whatever handles to them are deleted: an externref's
+  address is the object's slot, never reused. A store holds at most `ISOLINE_LIMIT_FOREIGN_OBJECTS` of them
+  (1,000,000 by default), checked before anything is allocated; `isoline_store_used()` counts them. Their
+  finalizers run at `wasm_store_delete()`, with every other host info, in the order it was given, so foreign
+  objects made with `isoline_foreign_new()` are finalized in slot order.
+- **GC objects** move when the store collects, so a C reference to one holds what the C++ API calls an owned
+  root (`docs/embedding.md`, *Garbage collection*): the object lives while the reference or a copy of it does,
+  and each reference taken to an object (not each copy) is charged against `ISOLINE_LIMIT_HOST_ROOTS`; a value
+  that would need one more is refused with `ISOLINE_ERROR_LIMIT_EXCEEDED`. The C layer opens a root scope
+  around each entry that reads values, so nothing it reads stays rooted past the entry but what a C
+  reference holds. Making and reading structs and arrays from C is not in this release.
+- **Another store's reference is refused** wherever a store takes a value (`ISOLINE_ERROR_VALUE_MISMATCH`,
+  or NULL, false or a trap from a `wasm_` function), never taken for an object of the store at the same
+  address; a reference of a deleted store is another store's. A reference no value may hold (a trap, a
+  module, an instance, a global, table or memory) is refused the same way.
+
+## Calls and traps
+
+A call is refused before the guest runs, or it runs and returns or ends abruptly. `isoline_func_call()`
+reports a refusal as an error (`VALUE_MISMATCH` for an argument not of its type or of another store,
+`INVALID_ARGUMENT` for a count not the type's, `UNSUPPORTED_VALUE`, `FOREIGN_STORE`, `STORE_DELETED`) and an
+abrupt end as a trap; with no trap to take, as an error of code `CALL` holding it (`isoline_error_trap()`). A
+call that returned and could not hand a result over is `RESULT_UNAVAILABLE`, its cause saying why (a GC result
+past `ISOLINE_LIMIT_HOST_ROOTS` is `LIMIT_EXCEEDED`): the guest ran, and the results are untouched.
+`wasm_func_call()` has only traps: a refusal, and a result it cannot hand over, is a trap of failure
+`ISOLINE_CALL_FAILURE_ARGUMENT_MISMATCH` whose message says why (`"store deleted"` for a deleted store; a v128
+argument, which `wasm_val_t` cannot hold, says to use `isoline_func_call()`, where Wasmtime aborts).
+
+| Failure (`isoline_trap_failure()`) | How the call ended | `isoline_trap_code()` |
+|---|---|---|
+| `ISOLINE_CALL_FAILURE_TRAP` | the guest trapped, or a host function returned a host trap | its code; a host trap's subject is the embedder's own |
+| `ISOLINE_CALL_FAILURE_INTERRUPTED` | the store's interrupt stopped it | `ISOLINE_TRAP_INTERRUPTED` |
+| `ISOLINE_CALL_FAILURE_HOST_FAILURE` | a host function returned a trap of `wasm_trap_new()`, or results not of its type | none |
+| `ISOLINE_CALL_FAILURE_UNCAUGHT_EXCEPTION` | the guest threw an exception nothing caught (`isoline_trap_exception()`) | none |
+| `ISOLINE_CALL_FAILURE_ARGUMENT_MISMATCH` | refused before the guest ran, or a result it returned not handed over (`wasm_` functions only) | none |
+
+- **A host function's trap comes back by identity.** The trap a callback returns is handed to whoever called
+  into the guest as the same object, its message intact, however deeply the callback ran. A nested call's
+  trap stays with the nested caller (the callback that made the call) unless that callback returns it.
+- **`isoline_trap_refused_growth()`** names the first `memory.grow` and `table.grow` the call was refused, which
+  may be why the guest gave up.
+- **Results.** A callback's results start of their kinds and zero (a null reference) until it writes them; one
+  of another kind ends the call as a host failure. Its arguments are borrowed for the call; a reference it
+  writes as a result passes to the library.
+- **Finalizers.** The environment of `wasm_func_new_with_env()` and the context of `isoline_func_new()` are
+  finalized once: when the store is deleted, or at once when no function is made.
+- **Binding authors.** A callback must return: it must not unwind or `longjmp` through Isoline (a C++ throw,
+  Lua's `lua_error`, a Rust panic). Python's ctypes turns an exception in a callback into a NULL return, which
+  reads as success: wrap callbacks so they return a trap.
+
+### Re-entrancy
+
+What a host function, or a finalizer, may call on the store it runs in, on the store's thread
+(`src/isoline/c/detail/ReentrancyRows.hpp`, walked row by row by `tests/c/reentrancy_test.c`):
+
+<!-- c-api-reentrancy-docs: begin (generated by scripts/c-api-reentrancy-docs.py; do not edit) -->
+
+| Call, on the store being driven | Outcome |
+|---|---|
+| `wasm_func_call`, `isoline_func_call`, `isoline_caller_invoke` | allowed: a nested invocation, charged against `ISOLINE_LIMIT_NESTED_INVOCATIONS` |
+| global, table and memory accessors, `*_type`, host info, `wasm_ref_*`, `wasm_foreign_new` | allowed |
+| `wasm_memory_grow`, `wasm_table_grow`, `isoline_*_grow` | allowed: every engine sees the grown memory when the callback returns |
+| `wasm_store_delete` | deferred: to the end of the outermost call into the store; every later call on the store is refused (`STORE_DELETED`) |
+| `*_delete` of a handle, `wasm_engine_delete`, `wasm_module_delete` | allowed |
+| `wasm_instance_new`, `wasm_func_new*`, `wasm_{memory,table,global}_new`, `isoline_instance_new`, `isoline_func_new` | refused: `REENTRANT_CALL`, or NULL (and a trap from `wasm_instance_new()`), so that no store grows under an activation |
+| `isoline_interrupt_handle_*` | allowed |
+| calls on another store | allowed: an independent unit |
+
+<!-- c-api-reentrancy-docs: end -->
+
+A finalizer that a store's deletion runs finds the store gone: any call on it is refused (`STORE_DELETED`).
+
+## Threads
+
+Isoline creates no thread, installs no signal handler and keeps no thread-local state: every call runs on the
+caller's thread. What may be shared (`tests/c/threads_test.c` and `tests/c/signal_test.c`, label `threading`):
+
+| Object | Used from |
+|---|---|
+| `wasm_engine_t`, `wasm_shared_module_t`, `isoline_error_t`, `isoline_cache_t` | any thread, at once |
+| `wasm_module_t` | read from any thread; its host info is its holder's, not synchronised |
+| a store and every handle into it (`wasm_func_t`, `wasm_memory_t`, an instance, a trap, a reference) | one thread at a time: a unit, which may move between threads |
+| `isoline_interrupt_handle_t` | any thread, and a signal handler: `isoline_interrupt_handle_interrupt()` is wait-free, lock-free and async-signal-safe, the one call allowed while the store runs on another thread; the handle outlives its store |
+
+- **Callbacks** run on the thread that called into the store; the finalizers a store holds run on the thread that
+  deletes it (or, when a callback deleted it, on the thread whose outermost call into it returns).
+- **A store fits the thread that makes it.** Each Wasm -> host -> Wasm nesting takes the creating thread's
+  stack, and threads differ: macOS gives a thread `pthread_create()` makes 512 KiB, Windows a main thread 1 MiB,
+  which the default 100 nestings of the reference and interpreter engines do not fit. `wasm_store_new()`, and
+  `isoline_store_new()` unless told otherwise, lower `ISOLINE_LIMIT_NESTED_INVOCATIONS` to as many as the
+  creating thread's stack holds once 64 KiB is set aside for the embedder's own frames
+  (`ISOLINE_STACK_FIT_THREAD`), so a store is made on any thread whose stack holds one nesting;
+  `isoline_store_limit()` reads how many it took, and fewer only make a deep recursion trap sooner
+  (`ISOLINE_TRAP_CALL_STACK_EXHAUSTED`). `isoline_store_options_set_stack_fit(options,
+  ISOLINE_STACK_FIT_AS_GIVEN)` keeps the limit as given and refuses a thread that cannot hold it
+  (`ISOLINE_ERROR_INVALID_ARGUMENT`). The fit is the creating thread's (`tests/c/threads_test.c`,
+  `storeOnASmallStack`).
+- **Sharing a module** across stores of other threads: `wasm_module_share()` on the loading thread, and
+  `wasm_module_obtain()` into each store; a store of another engine identity gets NULL
+  (`isoline_module_obtain()`: `ENGINE_MISMATCH`).
+- **Thread preparation.** `isoline_engine_prepare_thread()` gives the engine's preparation of a thread, which the
+  caller keeps while the thread runs the engine's code. The C API's engines check bounds explicitly and need none:
+  their preparation is empty, and nothing checks it. Guard-page engines, which would, are a later option key.
+- **The AOT cache** (`isoline_cache_t`) serialises its operations internally and drives each on the calling
+  thread, so any number of threads share one cache (*Serialized modules and the AOT cache*, above).
+
+## What the C layer costs
+
+Each entry into a store takes its context (a `weak_ptr` lock, held for the whole call), an entry guard, a root scope
+where values are read, and converts every value both ways. `isoline-benchmark-c-calls` (`benchmarks/CApiCalls.cpp`,
+built with `ISOLINE_BENCHMARKS`) times it against the C++ API on one guest, `(func (result i32) i32.const 1)` and a
+mutable i32 global, on the interpreter: the median of five runs of 10⁶ operations each, after a warm-up.
+
+| Operation | ns each | over the C++ API |
+|---|---|---|
+| `Instance::call()` (C++, value spans) | 32 | |
+| `wasm_func_call()` | 86 | +54 |
+| `isoline_func_call()` | 91 | +59 |
+| `Store::globalValue()` (C++) | 5.2 | |
+| `wasm_global_get()` | 26.5 | +21 |
+
+Measured on an Apple M1 Max (macOS, Apple Clang, Release, the load below 4) on 2026-12-22, three runs within 3%. The
+numbers are recorded, not a target: a call that does any work in the guest dwarfs them, and a C++ embedder that
+needs the last nanoseconds has the C++ API's typed calls. Run one row alone (`--row c-wasm-func-call`) under a
+counter tool, such as callgrind on Linux, for instruction counts.
 
 ## Limits
 
@@ -166,15 +661,17 @@ give every value.
 | `ISOLINE_ERROR_OUT_OF_BOUNDS` | 22 | An index or range outside its entity. | always 0 |
 | `ISOLINE_ERROR_GROWTH_REFUSED` | 23 | A memory or table was not grown. | [Refusal](#details-refusal) |
 | `ISOLINE_ERROR_IMMUTABLE_GLOBAL` | 24 | A const global that was to be set. | always 0 |
-| `ISOLINE_ERROR_PRECOMPILED_REFUSED` | 25 | Precompiled code that was refused. | always 0 |
-| `ISOLINE_ERROR_CACHE_KEY` | 26 | A cache key that could not be made. | always 0 |
-| `ISOLINE_ERROR_CACHE_STORAGE` | 27 | The cache's storage failed. | always 0 |
+| `ISOLINE_ERROR_PRECOMPILED_REFUSED` | 25 | Precompiled code that was refused. | [PrecompiledRefusal](#details-precompiledrefusal) |
+| `ISOLINE_ERROR_CACHE_KEY` | 26 | A cache key that could not be opened, created or trusted. | [KeyError](#details-keyerror) |
+| `ISOLINE_ERROR_CACHE_STORAGE` | 27 | The cache's storage failed. | [StorageErrorCode](#details-storageerrorcode) |
 | `ISOLINE_ERROR_UNSUPPORTED_VALUE` | 28 | A value the function cannot pass. | always 0 |
 | `ISOLINE_ERROR_EMBEDDER` | 29 | The embedder's own error (isoline_error_new). | always 0 |
 | `ISOLINE_ERROR_REENTRANT_CALL` | 30 | A call not allowed from inside a callback. | always 0 |
 | `ISOLINE_ERROR_COMPILE_REFUSED` | 31 | A module the compiled engine's compiler refused: a feature it defers, or past one of its caps. | always 0 |
 | `ISOLINE_ERROR_OBSERVER_POLLS_MISSING` | 32 | A module whose code lacks the observer-only poll sites it has, instantiated in a store with a poll observer. | always 0 |
 | `ISOLINE_ERROR_NATIVE_GRANT_BELOW_REQUIRED` | 33 | A Deterministic engine's native stack grant below what a module's code needs: a module that involves a v128 takes the wide frame rate. Nothing was added to the store. | always 0 |
+| `ISOLINE_ERROR_OBJECT_REFUSED` | 34 | Bytes that are no object sealed under the engine's key, refused before any of them is decoded: too large, truncated, another key's, tampered with. | [ObjectError](#details-objecterror) |
+| `ISOLINE_ERROR_RESULT_UNAVAILABLE` | 35 | The call ran to its end, and a result could not be handed to the caller: its cause says why (a reference past ISOLINE_LIMIT_HOST_ROOTS). Whatever the guest did, it did. | always 0 |
 
 <a id="details-invalidtypereason"></a>
 ### Details: InvalidTypeReason
@@ -389,5 +886,80 @@ Reported with `ISOLINE_ERROR_VALUE_MISMATCH`.
 | 3 | `Heap` |
 | 4 | `NotNullable` |
 | 5 | `ForeignReference` |
+
+<a id="details-precompiledrefusal"></a>
+### Details: PrecompiledRefusal
+
+Reported with `ISOLINE_ERROR_PRECOMPILED_REFUSED`.
+
+| Detail | Cause |
+|---|---|
+| 1 | `NotCompiledEngine` |
+| 2 | `WrongFormat` |
+| 3 | `WrongBuild` |
+| 4 | `IdentityMismatch` |
+| 5 | `PayloadMalformed` |
+| 6 | `StructureInvalid` |
+| 7 | `ModuleBytesMismatch` |
+| 8 | `UnexpectedModuleBytes` |
+| 9 | `WrongTarget` |
+| 10 | `UnsupportedFeatures` |
+| 11 | `UnalignedGuard` |
+| 12 | `MissingCpuFeatures` |
+| 13 | `FaultHandlerMissing` |
+| 14 | `ValidationProofMismatch` |
+
+<a id="details-keyerror"></a>
+### Details: KeyError
+
+Reported with `ISOLINE_ERROR_CACHE_KEY`.
+
+| Detail | Cause |
+|---|---|
+| 1 | `WrongSize` |
+| 2 | `NotARegularFile` |
+| 3 | `Exposed` |
+| 4 | `ForeignOwner` |
+| 5 | `AccessUnknown` |
+| 6 | `Unreadable` |
+| 7 | `Unwritable` |
+| 8 | `NotADirectory` |
+| 9 | `NotAName` |
+| 10 | `NotAbsolute` |
+
+<a id="details-storageerrorcode"></a>
+### Details: StorageErrorCode
+
+Reported with `ISOLINE_ERROR_CACHE_STORAGE`.
+
+| Detail | Cause |
+|---|---|
+| 1 | `Unavailable` |
+| 2 | `TooLarge` |
+| 3 | `Io` |
+| 4 | `Exposed` |
+| 5 | `ForeignOwner` |
+| 6 | `AccessUnknown` |
+| 7 | `NotADirectory` |
+| 8 | `Contended` |
+
+<a id="details-objecterror"></a>
+### Details: ObjectError
+
+Reported with `ISOLINE_ERROR_OBJECT_REFUSED`.
+
+| Detail | Cause |
+|---|---|
+| 1 | `TooLarge` |
+| 2 | `Truncated` |
+| 3 | `BadMagic` |
+| 4 | `UnsupportedFormatVersion` |
+| 5 | `ForeignKey` |
+| 6 | `MacMismatch` |
+| 7 | `NonZeroReserved` |
+| 8 | `LengthMismatch` |
+| 9 | `BadSource` |
+| 10 | `BadIdentity` |
+| 11 | `ModuleHashMismatch` |
 
 <!-- c-api-error-docs: end -->

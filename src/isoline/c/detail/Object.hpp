@@ -3,6 +3,8 @@
 
 #include <memory>
 
+struct wasm_trap_t;
+
 namespace isoline::c::detail
 {
 
@@ -41,5 +43,34 @@ template <typename T>
     // clone() gives an object of the dynamic type of @p object (Object's contract), which is a T.
     return std::unique_ptr<T> { static_cast<T*>(object.clone().release()) };
 }
+
+/// Whether @p object is one the C layer never deletes: the immortal out-of-memory trap
+/// (hostMemoryExhaustedTrap()), which is the process's and handed out again by every call that runs out of
+/// memory.
+/// @param object The object; null is none.
+[[nodiscard]] auto isImmortal(Object const* object) noexcept -> bool;
+
+/// Deletes @p object, unless it is immortal (isImmortal()): what every delete of an object a caller may have
+/// been handed goes through.
+/// @param object The object; null is nothing to do.
+inline void deleteObject(Object const* object) noexcept
+{
+    if (!isImmortal(object))
+        delete object;
+}
+
+/// The deleter of the C layer's own owning pointers to objects a caller may have handed it: deleteObject().
+struct ObjectDeleter
+{
+    /// Deletes @p object unless it is immortal.
+    template <typename T>
+    void operator()(T const* object) const noexcept
+    {
+        deleteObject(object);
+    }
+};
+
+/// A trap owned by the C layer: never the immortal one's delete, whichever trap a callback returned.
+using TrapPtr = std::unique_ptr<wasm_trap_t, ObjectDeleter>;
 
 } // namespace isoline::c::detail

@@ -539,6 +539,7 @@ DOC_CHECKS = (
     ("scripts/check-conformance.py",),  # docs/conformance.md lists the suites' exclusions
     ("scripts/derive-spec-tests.py", "--check"),  # docs/conformance.md pins the compiled engine's totals
     ("scripts/c-api-error-docs.py", "check", "--source", "."),  # docs/c-api.md's Errors section
+    ("scripts/c-api-reentrancy-docs.py", "check", "--source", "."),  # docs/c-api.md's re-entrancy table
     ("scripts/check-site-pages_test.py",),  # website/'s pages include their code from examples/website/
 )
 

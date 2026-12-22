@@ -143,6 +143,8 @@ EXTRA_PUBLIC_INCLUDES = {
     "isoline/cache/InMemoryCacheStorage.hpp": CACHE_REASON,
     "isoline/cache/MacKey.hpp": CACHE_REASON,
     "isoline/cache/ObjectError.hpp": CACHE_REASON,
+    "isoline/c/isoline.h": "the C API (isoline::c) is a library of its own, C headers outside module isoline "
+                           "(docs/c-api.md)",
 }
 
 ## The vendored projects whose cache options a command may set: core-cpp, which a reader configures on its own to

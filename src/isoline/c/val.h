@@ -25,6 +25,7 @@
  */
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -41,6 +42,12 @@ enum isoline_valkind_enum
     ISOLINE_VALKIND_V128 = 0x7B,
     /** exnref, a nullable reference to any exception. */
     ISOLINE_VALKIND_EXNREF = 0xF1,
+    /**
+     * anyref, a nullable reference to any GC object, i31 or host object viewed by the any hierarchy: the kind
+     * of every value of a heap of that hierarchy (eqref, i31ref, structref, arrayref, a module's struct or
+     * array type, nullref).
+     */
+    ISOLINE_VALKIND_ANYREF = 0xF2,
     /**
      * What wasm_valtype_kind() gives for NULL: no value type has it, and wasm_valtype_new() refuses it. Being
      * 0xFF, wasm_valkind_is_ref() reports it as a reference.
@@ -77,11 +84,7 @@ enum isoline_heap_enum
     ISOLINE_HEAP_NOEXN,
     /** No heap: the type is a number or vector type, not a reference type (and what NULL gives). */
     ISOLINE_HEAP_NOT_REFERENCE,
-    /**
-     * Any GC object, i31 or internalized host object: anyref's heap. The GC heaps describe a module's types;
-     * no value of them crosses the C API until its GC values land (isoline_tabletype_new(),
-     * wasm_globaltype_new() and wasm_functype_new() refuse them).
-     */
+    /** Any GC object, i31 or internalized host object: anyref's heap, of kind ISOLINE_VALKIND_ANYREF. */
     ISOLINE_HEAP_ANY,
     /** Any value ref.eq compares: eqref's heap. */
     ISOLINE_HEAP_EQ,
@@ -140,10 +143,85 @@ typedef struct isoline_limits64_t
     uint8_t reserved[7];                 /**< Zero. */
 } isoline_limits64_t;
 
+/**
+ * A value of any kind, a v128 included, which wasm_val_t cannot hold: what isoline_func_call() takes and
+ * gives.
+ *
+ * As a wasm_val_t, a value of a reference kind owns the reference of.ref holds (NULL for a null), which
+ * isoline_val_delete() deletes. Read as input, a nonzero reserved byte is ISOLINE_ERROR_INVALID_ARGUMENT.
+ */
+typedef struct isoline_val_t
+{
+    wasm_valkind_t kind; /**< The kind: a wasm_valkind_t, ISOLINE_VALKIND_V128, _EXNREF or _ANYREF. */
+    uint8_t reserved[7]; /**< Zero. */
+    /** The value, in the member its kind names. */
+    union {
+        int32_t i32;            /**< A WASM_I32 value. */
+        int64_t i64;            /**< A WASM_I64 value. */
+        float32_t f32;          /**< A WASM_F32 value. */
+        float64_t f64;          /**< A WASM_F64 value. */
+        uint8_t v128[16];       /**< The vector's bytes, lowest lane byte first, as memory holds it. */
+        struct wasm_ref_t* ref; /**< A reference of any reference kind, owned; NULL for a null. */
+    } of;
+} isoline_val_t;
+
 #if defined(__cplusplus)
 extern "C"
 {
 #endif
+
+    /**
+     * Deletes the reference @p value holds, if it is of a reference kind, and leaves of.ref NULL; a number or
+     * vector is nothing to delete. Does nothing for NULL.
+     */
+    ISOLINE_API void ISOLINE_CALL isoline_val_delete(isoline_val_t* value) ISOLINE_NOEXCEPT;
+
+    /**
+     * Makes a foreign object (wasm.h's host object, which an externref refers to) of @p store, with its host
+     * info, as wasm_foreign_new() followed by wasm_foreign_set_host_info_with_finalizer() would, but
+     * reporting why it was refused. The object lives until the store is deleted, whatever handles to it are
+     * deleted before: its finalizer runs then, the foreign objects' in the order they were made.
+     * @param hostInfo Its host info.
+     * @param finalizer Finalizes @p hostInfo once: when it is replaced, when the store is deleted, or at
+     * once, when no object is made; NULL for none.
+     * @param outForeign Receives a handle to it, owned by the caller; untouched on an error.
+     * @return NULL; ISOLINE_ERROR_LIMIT_EXCEEDED once the store holds ISOLINE_LIMIT_FOREIGN_OBJECTS of them
+     *         (checked before anything is allocated); STORE_DELETED; INVALID_ARGUMENT for NULL.
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL isoline_foreign_new(wasm_store_t* store,
+                                                                  void* hostInfo,
+                                                                  void(ISOLINE_CALL* finalizer)(void*),
+                                                                  wasm_foreign_t** outForeign)
+        ISOLINE_NOEXCEPT;
+
+    /**
+     * The heap of what @p ref refers to: ISOLINE_HEAP_FUNC, _EXTERN (a foreign object), _EXN, _I31, _STRUCT
+     * or _ARRAY. ISOLINE_HEAP_NOT_REFERENCE for what no value holds (a trap, a module, an instance, an extern
+     * that is no function) and for NULL.
+     *
+     * A GC object (a struct or an array) a C reference holds is rooted for as long as the reference or a copy
+     * of it lives, and each is charged against ISOLINE_LIMIT_HOST_ROOTS, which a value that would need one
+     * more refuses. wasm_ref_same() compares two references as ref.eq does.
+     */
+    ISOLINE_API isoline_heap_t ISOLINE_CALL isoline_ref_heap(wasm_ref_t const* ref) ISOLINE_NOEXCEPT;
+
+    /**
+     * Makes an i31 reference of @p store, of the low 31 bits of @p value, as ref.i31 does: a value of kind
+     * ISOLINE_VALKIND_ANYREF.
+     * @param outRef Receives it, owned by the caller; untouched on an error.
+     * @return NULL; STORE_DELETED; INVALID_ARGUMENT for NULL.
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL isoline_ref_i31_new(wasm_store_t* store,
+                                                                  int32_t value,
+                                                                  wasm_ref_t** outRef) ISOLINE_NOEXCEPT;
+
+    /**
+     * The value of the i31 reference @p ref, sign-extended from 31 bits, as i31.get_s reads it.
+     * @return Whether @p ref is an i31, its value then written to @p outValue; false for anything else and
+     *         for NULL.
+     */
+    ISOLINE_API bool ISOLINE_CALL isoline_ref_i31_value(wasm_ref_t const* ref,
+                                                        int32_t* outValue) ISOLINE_NOEXCEPT;
 
     /**
      * Whether the reference type @p type admits null.

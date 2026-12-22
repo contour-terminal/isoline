@@ -35,7 +35,7 @@
     C_TEST_LIMIT_CASES(X) C_TEST_TABLE_CASES(X) C_TEST_LEAK_CASES(X) C_TEST_OTHER_CASES(X)
 #include "IsolineCTest.h"
 
-/* The kinds wasm_valtype_new() makes: upstream's six, then Isoline's two. */
+/* The kinds wasm_valtype_new() makes: upstream's six, then Isoline's three. */
 static wasm_valkind_t const c_test_kinds[] = {
     WASM_I32,
     WASM_I64,
@@ -45,6 +45,7 @@ static wasm_valkind_t const c_test_kinds[] = {
     WASM_FUNCREF,
     ISOLINE_VALKIND_V128,
     ISOLINE_VALKIND_EXNREF,
+    ISOLINE_VALKIND_ANYREF,
 };
 #define C_TEST_KIND_COUNT (sizeof c_test_kinds / sizeof c_test_kinds[0])
 
@@ -109,13 +110,16 @@ ISOLINE_TEST_CASE(privateKindsOutsideUpstreamSpace)
     CHECK(wasm_valkind_is_num(ISOLINE_VALKIND_V128) && !wasm_valkind_is_ref(ISOLINE_VALKIND_V128));
     CHECK(ISOLINE_VALKIND_EXNREF >= 0xF0 && ISOLINE_VALKIND_EXNREF <= 0xFF);
     CHECK(wasm_valkind_is_ref(ISOLINE_VALKIND_EXNREF) && !wasm_valkind_is_num(ISOLINE_VALKIND_EXNREF));
+    CHECK(ISOLINE_VALKIND_ANYREF >= 0xF0 && ISOLINE_VALKIND_ANYREF < 0xFF);
+    CHECK(wasm_valkind_is_ref(ISOLINE_VALKIND_ANYREF) && !wasm_valkind_is_num(ISOLINE_VALKIND_ANYREF));
     /* What NULL gives is 0xFF, which wasm.h calls a reference (val.h says so). */
     CHECK(ISOLINE_VALKIND_INVALID == 0xFF && wasm_valkind_is_ref(ISOLINE_VALKIND_INVALID));
     for (index = 0; index < C_TEST_KIND_COUNT; ++index)
     {
         wasm_valkind_t const kind = c_test_kinds[index];
         int const upstream = kind <= WASM_F64 || kind == WASM_EXTERNREF || kind == WASM_FUNCREF;
-        int const isolines = kind == ISOLINE_VALKIND_V128 || kind == ISOLINE_VALKIND_EXNREF;
+        int const isolines =
+            kind == ISOLINE_VALKIND_V128 || kind == ISOLINE_VALKIND_EXNREF || kind == ISOLINE_VALKIND_ANYREF;
         CHECK(upstream != isolines);
     }
     CHECK(ISOLINE_EXTERNKIND_INVALID > WASM_EXTERN_TAG);

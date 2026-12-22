@@ -9,11 +9,19 @@ declared     prints, sorted, every function the given header declares for export
              its siblings) are found as the compiler sees them, and a declaration is the marker's
              identifier before its `(`.
 check-list   checks the list file against the header: sorted, one name per line, no repeats, and equal
-             to what the header declares. With --implemented the list may be a subset, the functions
-             implemented so far; the C API's last task drops the flag and the list is total.
+             to what the header declares: the list is total.
+map          writes (--write) or checks the ELF version script (src/isoline/c/isoline_c.map) from the list
+             file: every listed function by name under the ABI's version node (--node ISOLINE_C_0.<minor>),
+             and nothing else exported. The script is generated; the check fails while it is not what the
+             list gives.
 exports      checks what a shared library exports against the list file, exactly: a symbol the list
              lacks is a leak through the export rules (version script, exported-symbols list,
              dllexport), and a listed symbol that is missing is an implementation lost.
+null-calls   writes a C file that calls every listed function taking a pointer with NULL for every pointer and
+             0 for every other argument (hostile.nullEverywhere, tests/c/hostile_test.c): a function returning
+             an error must return one, and the caller deletes it; a trap, which a call refuses with, is
+             deleted; one returning another pointer must return NULL, a string excepted; the rest must merely
+             return.
 layout       checks that every struct and union the header defines (a complete type, of a wasm_ or
              isoline_ name: wasm.h's and Isoline's, not the system headers' they include) has its
              ISOLINE_LAYOUT_STRUCT row in the layout file (src/isoline/c/abi/layout.def), and that every
@@ -23,8 +31,10 @@ layout       checks that every struct and union the header defines (a complete t
 
 Usage:
   c-api-symbols.py declared --compiler <cc> [-I <dir>]... <header>
-  c-api-symbols.py check-list --compiler <cc> [-I <dir>]... --list <file> [--implemented] <header>
+  c-api-symbols.py check-list --compiler <cc> [-I <dir>]... --list <file> <header>
+  c-api-symbols.py map --list <file> --node <ISOLINE_C_0.minor> [--write] <version script>
   c-api-symbols.py exports --format elf|pe|macho --tool <nm or llvm-readobj> --list <file> <library>
+  c-api-symbols.py null-calls --compiler <cc> [-I <dir>]... --list <file> --output <file.inc> <header>
   c-api-symbols.py layout --compiler <cc> [-I <dir>]... --layout <layout.def> <header>
 """
 
@@ -39,6 +49,7 @@ MARKER = "__isoline_export"
 # The macros a declaration for export starts with; each is defined to MARKER while scanning.
 EXPORT_MACROS = ("WASM_API_EXTERN", "ISOLINE_API")
 
+DECLARATOR = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(")
 DECLARATION = re.compile(MARKER + r"\b[^;{}()]*?\b([A-Za-z_][A-Za-z0-9_]*)\s*\(")
 
 
@@ -83,6 +94,63 @@ def preprocess(compiler, includes, header):
 def declaredNames(preprocessed):
     """The names of the functions the preprocessed text declares for export, sorted."""
     return sorted(set(DECLARATION.findall(preprocessed)))
+
+
+def declarations(preprocessed):
+    """Every function the preprocessed text declares for export: (result type, name, [parameter]), in order."""
+    found = []
+    for match in re.finditer(re.escape(MARKER) + r"\b", preprocessed):
+        start, depth, index = match.end(), 0, match.end()
+        while index < len(preprocessed) and not (preprocessed[index] == ";" and depth == 0):
+            depth += {"(": 1, ")": -1}.get(preprocessed[index], 0)
+            index += 1
+        text = " ".join(preprocessed[start:index].split())
+        head = DECLARATOR.search(text)
+        if head is None:
+            continue
+        open_ = head.end() - 1
+        depth, parameters, current = 0, [], ""
+        for character in text[open_ + 1:text.rindex(")")]:
+            if character == "," and depth == 0:
+                parameters.append(current.strip())
+                current = ""
+                continue
+            depth += {"(": 1, ")": -1}.get(character, 0)
+            current += character
+        if current.strip() and current.strip() != "void":
+            parameters.append(current.strip())
+        found.append((text[:head.start()].strip(), head.group(1), parameters))
+    return found
+
+
+# The functions NULL is an input of, not a refusal: wasm_engine_new_with_config(NULL) is wasm_engine_new(), as in
+# Wasmtime. Each maps to what deletes its result.
+NULL_ACCEPTED = {"wasm_engine_new_with_config": "wasm_engine_delete"}
+
+
+def nullCalls(found, listed):
+    """The C statements of hostile.nullEverywhere: each listed function that takes a pointer, called with NULL for
+    every pointer and 0 for every other argument, its result checked by its type."""
+    lines = []
+    for result, name, parameters in found:
+        isPointer = [("*" in parameter or parameter.split()[0].endswith("_callback_t")) for parameter in parameters]
+        if name not in listed or not any(isPointer):
+            continue
+        call = f"{name}({', '.join('NULL' if pointer else '0' for pointer in isPointer)})"
+        if name in NULL_ACCEPTED:
+            lines.append(f"    {NULL_ACCEPTED[name]}({call});")
+        elif result.split() == ["isoline_error_t*"]:
+            lines.append(f"    {{ isoline_error_t* const error = {call}; CHECK(error != NULL); isoline_error_delete(error); }}")
+        elif result.split() == ["wasm_trap_t*"]:
+            # A call refuses with a trap, wasm.h's only channel; a constructor with NULL: either is deleted.
+            lines.append(f"    wasm_trap_delete({call});")
+        elif result.endswith("*") and "char" not in result:
+            lines.append(f"    CHECK({call} == NULL);")
+        elif result == "void":
+            lines.append(f"    {call};")
+        else:
+            lines.append(f"    (void){call};")
+    return lines
 
 
 # A struct or union head: its keyword and its tag, if any, before the opening brace.
@@ -154,15 +222,21 @@ def readList(path):
     return names, problems
 
 
-def listProblems(listed, declared, implemented):
-    """What is wrong with a list of names, given what the header declares."""
+def listProblems(listed, declared):
+    """What is wrong with a list of names, given what the header declares: the list is total."""
     declaredSet = set(declared)
-    problems = [f"{name}: listed, but the header declares no such function" for name in listed
-                if name not in declaredSet]
-    if not implemented:
-        listedSet = set(listed)
-        problems += [f"{name}: declared, but not listed" for name in declared if name not in listedSet]
-    return problems
+    listedSet = set(listed)
+    return ([f"{name}: listed, but the header declares no such function" for name in listed
+             if name not in declaredSet]
+            + [f"{name}: declared, but not listed" for name in declared if name not in listedSet])
+
+
+def versionScript(listed, node):
+    """The ELF version script of the listed functions: each by name under @p node, every other symbol local."""
+    lines = [f"{node} {{", "  global:"]
+    lines += [f"    {name};" for name in listed]
+    lines += ["  local:", "    *;", "};"]
+    return "\n".join(lines) + "\n"
 
 
 def exportedNames(output, exportFormat):
@@ -210,19 +284,43 @@ def main(arguments):
         command.add_argument("header")
         if name == "check-list":
             command.add_argument("--list", required=True)
-            command.add_argument("--implemented", action="store_true")
+    versions = commands.add_parser("map")
+    versions.add_argument("--list", required=True)
+    versions.add_argument("--node", required=True)
+    versions.add_argument("--write", action="store_true")
+    versions.add_argument("script")
     layout = commands.add_parser("layout")
     layout.add_argument("--compiler", required=True)
     layout.add_argument("-I", dest="includes", action="append", default=[])
     layout.add_argument("--layout", required=True)
     # Every C header, not only the umbrella: a header the umbrella forgets to include still owes its rows.
     layout.add_argument("headers", nargs="+")
+    nulls = commands.add_parser("null-calls")
+    nulls.add_argument("--compiler", required=True)
+    nulls.add_argument("-I", dest="includes", action="append", default=[])
+    nulls.add_argument("--list", required=True)
+    nulls.add_argument("--output", required=True)
+    nulls.add_argument("header")
     exports = commands.add_parser("exports")
     exports.add_argument("--format", required=True, choices=sorted(EXPORT_FORMATS))
     exports.add_argument("--tool", required=True)
     exports.add_argument("--list", required=True)
     exports.add_argument("library")
     options = parser.parse_args(arguments)
+
+    if options.command == "map":
+        listed, problems = readList(options.list)
+        if problems:
+            return report(problems, "")
+        wanted = versionScript(listed, options.node)
+        path = pathlib.Path(options.script)
+        if options.write:
+            path.write_text(wanted, encoding="utf-8")
+            print(f"{path}: {len(listed)} symbol(s) under {options.node}")
+            return 0
+        current = path.read_text(encoding="utf-8") if path.exists() else ""
+        return report([] if current == wanted else [f"{path}: not what {options.list} gives (run `map --write`)"],
+                      f"{path}: {len(listed)} symbol(s) under {options.node}, as the list gives")
 
     if options.command == "exports":
         command = [options.tool, *EXPORT_FORMATS[options.format]["arguments"], options.library]
@@ -233,6 +331,18 @@ def main(arguments):
         exported, unreadable = exportedNames(result.stdout, options.format)
         return report(problems + unreadable + exportProblems(exported, listed),
                       f"{options.library} exports exactly the {len(listed)} listed symbol(s)")
+
+    if options.command == "null-calls":
+        listed, problems = readList(options.list)
+        if problems:
+            return report(problems, "")
+        lines = nullCalls(declarations(preprocess(options.compiler, options.includes, options.header)), set(listed))
+        text = ("/* Generated by scripts/c-api-symbols.py null-calls from the C API's headers: do not edit. */\n"
+                + "\n".join(lines) + "\n")
+        output = pathlib.Path(options.output)
+        if not output.exists() or output.read_text(encoding="utf-8") != text:
+            output.write_text(text, encoding="utf-8")
+        return 0
 
     if options.command == "layout":
         defined = sorted({name for header in options.headers
@@ -248,8 +358,8 @@ def main(arguments):
         print("\n".join(declared))
         return 0
     listed, problems = readList(options.list)
-    return report(problems + listProblems(listed, declared, options.implemented),
-                  f"{options.list}: {len(listed)} of {len(declared)} declared function(s) listed")
+    return report(problems + listProblems(listed, declared),
+                  f"{options.list}: every one of the {len(declared)} declared function(s) listed")
 
 
 if __name__ == "__main__":

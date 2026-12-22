@@ -13,8 +13,11 @@
 #include <ranges>
 #include <span>
 #include <string_view>
+#include <tuple>
 #include <utility>
+#include <variant>
 
+#include <isoline/api/Module.hpp>
 #include <isoline/api/Store.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/c/detail/EnumRows.hpp>
@@ -87,11 +90,8 @@ namespace
         { TypeRefusal::NonReferenceElement,
           api::InvalidTypeReason::NonReferenceElement,
           "the table's element type is not a reference type" },
-        { TypeRefusal::GarbageCollectionHeap,
-          api::InvalidTypeReason::GarbageCollectionHeap,
-          "the type names a heap of GC's any hierarchy, whose values do not cross the C API" },
     });
-    static_assert(TypeRefusalRows.back().refusal == TypeRefusal::GarbageCollectionHeap,
+    static_assert(TypeRefusalRows.back().refusal == TypeRefusal::NonReferenceElement,
                   "one row per TypeRefusal, the last enumerator last");
     static_assert(
         [] {
@@ -255,6 +255,49 @@ auto toCType(binary::FuncType const& type) -> std::unique_ptr<wasm_functype_t>
     return std::make_unique<wasm_functype_t>(std::move(*params), std::move(*results));
 }
 
+auto toCExternType(api::ExternType const& type) -> std::unique_ptr<wasm_externtype_t>
+{
+    struct Visitor
+    {
+        auto operator()(binary::FuncType const* function) const -> std::unique_ptr<wasm_externtype_t>
+        {
+            return toCType(*function);
+        }
+        auto operator()(binary::TableType const* table) const -> std::unique_ptr<wasm_externtype_t>
+        {
+            auto element = toCType(table->element);
+            if (element == nullptr)
+                return nullptr;
+            auto made = std::make_unique<wasm_tabletype_t>(element.get(), table->limits);
+            std::ignore = element.release(); // The table type owns it now.
+            return made;
+        }
+        auto operator()(binary::MemoryType const* memory) const -> std::unique_ptr<wasm_externtype_t>
+        {
+            return std::make_unique<wasm_memorytype_t>(*memory);
+        }
+        auto operator()(binary::GlobalType const* global) const -> std::unique_ptr<wasm_externtype_t>
+        {
+            auto content = toCType(global->type);
+            if (content == nullptr)
+                return nullptr;
+            auto made = std::make_unique<wasm_globaltype_t>(content.get(), global->mutability);
+            std::ignore = content.release(); // The global type owns it now.
+            return made;
+        }
+        auto operator()(api::TagType const& tag) const -> std::unique_ptr<wasm_externtype_t>
+        {
+            auto function = toCType(*tag.type);
+            if (function == nullptr)
+                return nullptr;
+            auto made = std::make_unique<wasm_tagtype_t>(function.get());
+            std::ignore = function.release(); // The tag type owns it now.
+            return made;
+        }
+    };
+    return std::visit(Visitor {}, type);
+}
+
 auto fromCType(wasm_functype_t const& type) -> binary::FuncType
 {
     auto result = binary::FuncType {};
@@ -265,12 +308,6 @@ auto fromCType(wasm_functype_t const& type) -> binary::FuncType
     for (auto const* const resultType: std::span { type.results().data, type.results().size })
         result.results.push_back(resultType->type());
     return result;
-}
-
-auto isGarbageCollectionType(binary::ValueType const& type) noexcept -> bool
-{
-    auto const* const row = heapRowOf(type);
-    return row != nullptr && row->top == binary::AbstractHeapType::Any;
 }
 
 auto typeRefusalError(TypeRefusal refusal) noexcept -> isoline_error_t*

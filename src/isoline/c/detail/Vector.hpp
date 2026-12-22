@@ -104,7 +104,8 @@ void destroyElement(Element& element) noexcept
     {
         if (holdsReference(element.kind))
         {
-            delete element.of.ref;
+            // A reference may be the immortal trap, cast: deleteObject() leaves it be.
+            deleteObject(element.of.ref);
             element.of.ref = nullptr;
         }
     }
