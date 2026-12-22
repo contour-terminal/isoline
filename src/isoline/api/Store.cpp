@@ -568,14 +568,16 @@ std::expected<Instance, InstantiateError> Store::link(Module const& module,
         }
         externs[index].address = *address;
     }
-    // runtime::instantiate() throws only from its first step, which changes nothing in the store: out of
-    // memory there is a refusal, and the shared memories imported above are dropped again, as they are on
-    // every refusal that leaves no instance (a link error, a limit, an allocation failure). A trap from
-    // initializing it leaves the instance, which keeps them. The host functions committed above stay, as
-    // define()d ones do.
+    // The debugger's own records come first, and runtime::instantiate() throws only from its first step; both
+    // change nothing in the store: out of memory there is a refusal, and the shared memories imported above
+    // are dropped again, as they are on every refusal that leaves no instance (a link error, a limit, an
+    // allocation failure). A trap from initializing it leaves the instance, which keeps them. The host
+    // functions committed above stay, as define()d ones do.
     auto instantiated = std::optional<runtime::InstantiationOutcome> {};
     try
     {
+        if (_debugger != nullptr)
+            _debugger->prepare(module);
         instantiated.emplace(
             runtime::instantiateReporting(_runtime, *_executor, module.validated(), module.code(), externs));
     }

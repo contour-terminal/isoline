@@ -25,6 +25,7 @@
 #include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/debug/Debugger.hpp>
+#include <isoline/debug/PausedGuest.hpp>
 #include <isoline/runtime/Trap.hpp>
 
 namespace isoline::benchmarks
@@ -122,6 +123,8 @@ namespace
     /// The client of the debugger a run of debug code has (DebugCode::Emitted): it asks for no stop.
     class IdleDebugHandler final: public debug::IDebugHandler
     {
+      public:
+        [[nodiscard]] debug::Resume onStop(debug::PausedGuest& /*guest*/) override { return {}; }
     };
 
     /// Splits @p text into its lines, without their line ends.

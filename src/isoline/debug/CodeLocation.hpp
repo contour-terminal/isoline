@@ -27,6 +27,16 @@ struct OffsetRange
     bool operator==(OffsetRange const&) const = default;
 };
 
+/// A breakpoint a debugger set. No other breakpoint of that debugger ever has its value, a cleared one's
+/// included.
+struct BreakpointId
+{
+    uint32_t value = 0; ///< Its number; 0 names no breakpoint.
+
+    /// Equal when the numbers are.
+    bool operator==(BreakpointId const&) const = default;
+};
+
 /// Why a breakpoint was refused.
 enum class BreakpointErrorCode : uint8_t
 {
