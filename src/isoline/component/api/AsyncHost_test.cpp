@@ -5,6 +5,7 @@
 // the store; work deferred to the next turn.
 #include <catch2/catch_test_macros.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -51,10 +52,12 @@ using isoline::component::api::HostResourceType;
 using isoline::component::api::IAsyncHostComponentFunction;
 using isoline::component::api::IHostCompletion;
 using isoline::component::api::IHostResourceDestructor;
+using isoline::component::api::IStoreWaker;
 using isoline::component::api::Linker;
 using isoline::component::api::PendingCall;
 using isoline::component::api::PendingState;
 using isoline::component::api::RunOutcome;
+using isoline::component::api::StoreEmbedding;
 using isoline::component::api::TickResult;
 using isoline::component::api::testing::ApiHarness;
 using isoline::component::api::testing::hostFunction;
@@ -300,8 +303,13 @@ constexpr auto ReturnedState = 2U;
 struct Rig
 {
     /// @param limits The store's limits.
-    explicit Rig(isoline::component::ComponentLimits const& limits = {}):
-        store { std::make_unique<ComponentStore>(harness.store(limits)) }
+    /// @param waker The store's waker; none when null.
+    explicit Rig(isoline::component::ComponentLimits const& limits = {},
+                 std::shared_ptr<IStoreWaker> waker = nullptr):
+        store { std::make_unique<ComponentStore>(harness.engine,
+                                                 harness.allocator,
+                                                 ComponentConfig { .limits = limits },
+                                                 StoreEmbedding { .waker = std::move(waker) }) }
     {
         auto& types = linker.types();
         auto const u32 = types.primitive(isoline::component::types::ValueKind::U32);
@@ -1132,6 +1140,61 @@ TEST_CASE("AsyncHost.pendingCallMoves")
     rig.host = [&](HostComponentContext&, Values, Completion completion) -> HostResult {
         kept.push_back(std::move(completion));
         return {};
+/// A store waker counting its wakes, from any thread.
+class CountingStoreWaker final: public IStoreWaker
+{
+  public:
+    void wake() noexcept override { wakes.fetch_add(1, std::memory_order_relaxed); }
+
+    std::atomic<uint32_t> wakes { 0 }; ///< How often it was woken.
+};
+
+TEST_CASE("AsyncHost.storeWakerHearsACompletionFromAnotherThread", "[threading]")
+{
+    isoline::fiber::testing::requireFiberBackends();
+    auto const waker = std::make_shared<CountingStoreWaker>();
+    auto rig = Rig { {}, waker };
+    auto kept = Completion {};
+    rig.host = [&](HostComponentContext&, Values, Completion completion) -> HostResult {
+        kept = std::move(completion);
+        return {};
+    };
+    auto pending = rig.callAsync("async");
+    CHECK(rig.store->tick() == TickResult::AwaitingHost);
+    auto const before = waker->wakes.load();
+    {
+        auto const resolver = JoiningThread { [&kept] {
+            kept->resolve(returning(9));
+            kept.reset();
+        } };
+    }
+    // The completion arrived: an embedder's event loop, woken, ticks the store on.
+    CHECK(waker->wakes.load() > before);
+    CHECK(rig.store->runUntil(pending) == RunOutcome::Done);
+    CHECK(u32Of(pending.takeResults()) == packed(StartedAtOne, ReturnedState, 9));
+}
+
+TEST_CASE("AsyncHost.storeWakerSilentOnceTheStoreIsGone")
+{
+    isoline::fiber::testing::requireFiberBackends();
+    auto const waker = std::make_shared<CountingStoreWaker>();
+    auto rig = Rig { {}, waker };
+    auto kept = Completion {};
+    rig.host = [&](HostComponentContext&, Values, Completion completion) -> HostResult {
+        kept = std::move(completion);
+        return {};
+    };
+    auto pending = rig.callAsync("async");
+    rig.instance.reset();
+    rig.store.reset();
+    auto const before = waker->wakes.load();
+    kept->resolve(returning(1));
+    kept.reset();
+    CHECK(waker->wakes.load() == before);
+    // The store let go of its waker: the embedder's is the last reference.
+    CHECK(waker.use_count() == 1);
+}
+
     };
     auto first = rig.callAsync("async");
     auto second = rig.callAsync("cancellable");

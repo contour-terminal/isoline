@@ -515,6 +515,9 @@ struct ComponentStoreConfig
 };
 
 /// A component store (D2): one api::Store holding every core instance of every component instance,
+    /// Told whenever its loop has something new to look at (IStoreWaker), from any thread; held by its
+    /// completion queue until that is destroyed. None when null.
+    std::shared_ptr<IStoreWaker> waker {};
 /// the canonical ABI's per-instance state, the resource types and tasks, the store-wide budgets, and
 /// whether it is locked down (D6).
 ///

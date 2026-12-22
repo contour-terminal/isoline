@@ -42,6 +42,10 @@ using runtime::HostResourceIdentity;
 using runtime::IHostResourceDestructor;
 
 /// A resource type the host defines (Linker::defineResource()): a name for messages and what destroys
+/// What tells an embedder that a store's loop has something new to look at (runtime::IStoreWaker): a host
+/// completion arrived, a stream's Waker woke, a call's record was released. Any thread; a hint.
+using runtime::IStoreWaker;
+
 /// one.
 ///
 /// Its identity is one shared token: copies of one HostResourceType are the same resource type, so two
@@ -119,6 +123,19 @@ class IEmbedderState
 };
 
 /// The permit to make a HostComponentContext from a store's state: only ComponentStore and
+/// What an embedder gives one store beside its configuration: its own state, its waker and its poll
+/// observer. Each may be absent.
+struct StoreEmbedding
+{
+    /// What the embedder keeps per store (ComponentStore::embedderState()); destroyed last, with the store.
+    std::unique_ptr<IEmbedderState> embedderState {};
+    /// Told whenever the store's loop has something new to look at, from any thread (IStoreWaker): what lets
+    /// an event loop tick the store without polling. Held until the store's completion queue is destroyed.
+    std::shared_ptr<IStoreWaker> waker {};
+    /// Observes every poll; none when null; outlives the store.
+    isoline::api::IPollObserver* observer = nullptr;
+};
+
 /// HostComponentContext make one, and hands it to the host callees it creates, so no other code builds a
 /// context that bypasses the store's checks.
 class HostContextPermit
@@ -525,7 +542,8 @@ struct StoreState final: runtime::IHostOwnSink
     StoreState(isoline::api::Engine const& engine,
                isoline::api::IMemoryAllocator& allocator,
                ComponentConfig const& config,
-               isoline::api::IPollObserver* observer);
+               isoline::api::IPollObserver* observer,
+               std::shared_ptr<IStoreWaker> waker);
 
     StoreState(StoreState const&) = delete;
     StoreState& operator=(StoreState const&) = delete;
@@ -613,6 +631,14 @@ class ComponentStore
                    isoline::api::IPollObserver* observer = nullptr);
 
     ComponentStore(ComponentStore const&) = delete;
+    /// An empty, live store with what the embedder gives it beside its configuration, as the constructors
+    /// above.
+    /// @param embedding Its embedder state, its waker (IStoreWaker) and its poll observer.
+    ComponentStore(isoline::api::Engine const& engine,
+                   isoline::api::IMemoryAllocator& allocator,
+                   ComponentConfig const& config,
+                   StoreEmbedding embedding);
+
     ComponentStore& operator=(ComponentStore const&) = delete;
     /// Takes @p other's state; @p other is left empty, for destruction or assignment only. Precondition
     /// (checked): no call of it runs.
