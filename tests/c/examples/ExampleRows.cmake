@@ -13,6 +13,8 @@
 #
 # Each row and engine is the program and the test c_api.example.<name>.<engine>. Adding an example is a row,
 # a golden written by hand from its source, and its files in vendor/wasm-c-api (cmake/WasmCApiVendor.cmake).
+# A row whose <name>.c lies beside this file runs that source instead, in the upstream example directory: a
+# wrapper that includes an upstream example to correct a call of it, and names the correction.
 set(ISOLINE_C_EXAMPLE_ROWS
     "callback|reference,interpreter,compiled|-|exact|-|"
     "finalize|reference,interpreter,compiled|instances=250000|exact|memory|it makes 200002 instances in one store, past the default 10000, so its row raises the store's limit, and its finalizers run at wasm_store_delete(), where Isoline ends a store"
@@ -26,4 +28,5 @@ set(ISOLINE_C_EXAMPLE_ROWS
     "start|reference,interpreter,compiled|-|exact|-|"
     "table|reference,interpreter,compiled|-|exact|-|"
     "threads|reference,interpreter,compiled|-|sorted-lines|threading|POSIX only (pthread.h, usleep), gnu11: its threads print in an order no run repeats. Its stores are made on threads of the default 512 KiB stack, which wasm_store_new() fits them to (ISOLINE_STACK_FIT_THREAD): the default limits, fewer nestings"
-    "trap|reference,interpreter,compiled|-|exact|-|trap.c calls its i32 exports with an empty results vector (an upstream bug): the golden records Isoline's result-count trap, until the pin moves past the fix")
+    "trap|reference,interpreter,compiled|-|exact|-|trap.c calls its i32 exports with an empty results vector (an upstream bug): the golden records Isoline's result-count trap, until the pin moves past the fix"
+    "trap_called|reference,interpreter,compiled|-|exact|-|trap.c with room for each export's result (trap_called.c, beside this file): the callback's own trap and unreachable's, which trap's row never reaches")
