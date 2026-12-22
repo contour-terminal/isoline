@@ -45,7 +45,7 @@ MissingAdaptors = (
     ("as_const", "Apple libc++ (Xcode 26)", "std::as_const on the range, or a const reference to it"),
 )
 
-SourceSuffixes = (".cpp", ".hpp", ".h", ".cppm", ".ixx", ".inl")
+SourceSuffixes = (".cpp", ".hpp", ".h", ".cppm", ".ixx", ".inl", ".inc")
 DefaultRoots = ("src", "tests", "examples", "benchmarks")
 Exemption = re.compile(r"//\s*portable-ranges:\s*(\w+)\s+\S")
 
