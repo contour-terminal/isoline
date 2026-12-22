@@ -626,9 +626,15 @@ class Invocation final: public garbagecollection::IRootSource
             auto const scope = runtime::HostCallScope { store, runtime::HostOrigin::Embedder };
             return store.debugHook()->onStop(*_context.debugged, _interpreter->_depth);
         }();
+        // An interrupt may have paused a collection during the stop: completed before the guest reads the
+        // heap again, since it goes on without a poll. For either verdict, as at a host function's return
+        // (runtime::callHostFunction()), whose call ends too.
+        auto const completed = store.completePausedCollection(garbagecollection::PollMode::Polls);
         state.stepsLeft = _context.gate.reload();
         reloadHeap(_context);
         refreshMemory0(state);
+        if (!completed)
+            return leaveTrapped(_context, state.stepsLeft, completed.error());
         if (verdict == runtime::DebugVerdict::Terminate)
             return leaveTrapped(_context, state.stepsLeft, Trap { TrapCode::Interrupted });
         return Flow::Continue;

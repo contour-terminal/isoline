@@ -319,11 +319,12 @@ struct AtomicWaitRequest
 
 /// Hands a debug stop to the store's debugger, out of line: the frame stands at the stop's site meanwhile,
 /// the countdown is the store's, and the floating-point defaults are established again after, as across a
-/// host call. Memory 0 and the heap window are read again, as the debugger may have changed either. The pc
-/// stays at the operation. Precondition: the store has a debugger, and the invocation is one it was told of
-/// (Context::debugged).
+/// host call. A collection paused meanwhile is completed, polling, and memory 0 and the heap window are read
+/// again, as the debugger may have changed either. The pc stays at the operation. Precondition: the store has
+/// a debugger, and the invocation is one it was told of (Context::debugged).
 /// @param state The registers.
-/// @return Flow::Continue, or how execution stops: Trap{Interrupted} where the debugger ends the invocation.
+/// @return Flow::Continue, or how execution stops: Trap{Interrupted} where the debugger ends the invocation,
+///         or where a paused collection paused again.
 [[nodiscard]] Flow debugStop(State& state) noexcept;
 
 /// Drops data segment @p segment of the current frame's instance, as data.drop does, out of line: the
