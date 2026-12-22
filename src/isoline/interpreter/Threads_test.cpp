@@ -234,9 +234,11 @@ class ThreadsAgreement
                 CHECK(harness.store().used(Limit::Steps) == reference.store().used(Limit::Steps));
                 CHECK(bytesOf(harness) == bytesOf(reference));
             }
-            // Debug code has no observed body, so no Atomic poll.
-            if (_engine.debugCode == DebugCode::Omitted)
-                CHECK(polls.sites() == referencePolls.sites());
+            // Debug code has no observed body, so no Atomic poll; it polls everywhere else.
+            auto expectedPolls = referencePolls.sites();
+            if (_engine.debugCode == DebugCode::Emitted)
+                std::erase(expectedPolls, PollSite::Atomic);
+            CHECK(polls.sites() == expectedPolls);
         }
     }
 
