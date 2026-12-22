@@ -530,16 +530,10 @@ namespace
                                                   .typeIndex = _source.typeIndex },
                                    .baseSlot = _function.localSlots,
                                    .deadEnd = static_cast<uint32_t>(body.size() - 1) });
-            while (!_controls.empty())
-            {
-                lowerInstruction(body[_position]);
-                if (_controls.empty())
-                    break;
-                if (continuationAfter(body[_position].opcode) == Continuation::Dead)
-                    skipDeadCode();
-                else
-                    ++_position;
-            }
+            if (_form == BodyForm::Debug)
+                lowerBody(body, [this](auto const& instruction) { lowerDebugInstruction(instruction); });
+            else
+                lowerBody(body, [this](auto const& instruction) { lowerInstruction(instruction); });
             // Room for its results too: a frame that never pushes them (its body ends in a return_call, or
             // its end is dead code) still receives them in its slots, from a host function it tail-calls or
             // as the invocation's own, from its first slot on.
@@ -559,6 +553,24 @@ namespace
         }
 
       private:
+        /// Lowers the instructions of @p body, dead code skipped.
+        /// @param lower Lowers one of them: lowerInstruction() or lowerDebugInstruction(), chosen once per
+        /// body, so that production lowering tests for a debug body at no instruction.
+        template <typename Lower>
+        void lowerBody(std::span<binary::Instruction const> body, Lower const& lower)
+        {
+            while (!_controls.empty())
+            {
+                lower(body[_position]);
+                if (_controls.empty())
+                    break;
+                if (continuationAfter(body[_position].opcode) == Continuation::Dead)
+                    skipDeadCode();
+                else
+                    ++_position;
+            }
+        }
+
         /// Replaces @p records by a copy of exactly their size, from the same arena.
         template <typename Record>
         static void shrinkToFit(LoweringVector<Record>& records)
@@ -636,10 +648,6 @@ namespace
         /// Lowers one reachable instruction, or the else or end dead code ran to.
         void lowerInstruction(binary::Instruction const& instruction)
         {
-            // An end decides for itself: what jumps to it executes it too.
-            if (_form == BodyForm::Debug && _reachability == Reachability::Reachable
-                && instruction.opcode != Opcode::End)
-                stopHere();
             auto const& row = loweringRow(instruction.opcode);
             switch (row.form)
             {
@@ -657,6 +665,54 @@ namespace
                 case OperationForm::Store: lowerStore(row, instruction); return;
                 default: lowerSpecial(instruction); return;
             }
+        }
+
+        /// Lowers one instruction of a debug body: its stop where it is executed, then the instruction.
+        void lowerDebugInstruction(binary::Instruction const& instruction)
+        {
+            if (instruction.opcode == Opcode::End)
+                stopAtEnd();
+            else if (_reachability == Reachability::Reachable)
+                stopHere();
+            if (instruction.opcode == Opcode::Else)
+                lowerDebugElse();
+            else
+                lowerInstruction(instruction);
+        }
+
+        /// Emits the stop of an end that something executes: the code before it, where that falls through, an
+        /// if without an else whose condition was zero, and the then branch's jump at the else
+        /// (Control::ifTarget). The branches to its block do not execute it: lowerEnd() resolves them, past
+        /// the stop.
+        void stopAtEnd()
+        {
+            auto& control = _controls.back();
+            if (_reachability == Reachability::Reachable)
+                materializeAll();
+            else if (control.ifTarget == NoPending)
+                return;
+            else
+            {
+                replaceByResults(control);
+                _reachability = Reachability::Reachable;
+            }
+            resolve(control.ifTarget);
+            stopHere();
+        }
+
+        /// Lowers else in a debug body: the then branch executes the end after it, so its jump goes to the
+        /// end's stop (stopAtEnd()), not past it as lowerElse()'s would.
+        void lowerDebugElse()
+        {
+            auto jump = NoPending;
+            if (_reachability == Reachability::Reachable)
+            {
+                emit(OperationId::Jump, {}, { NoPending });
+                jump = static_cast<uint32_t>(_code.size() - 1);
+                _reachability = Reachability::Unreachable;
+            }
+            lowerElse();
+            _controls.back().ifTarget = jump;
         }
 
         /// Emits the DebugStop of the instruction being lowered, every operand in its home slot, and records
@@ -949,14 +1005,15 @@ namespace
         /// @return Whether it did; the load is then lowered too.
         [[nodiscard]] bool lowerAddedLoad(binary::Instruction const& instruction)
         {
-            if (instruction.opcode != Opcode::I32Add || !mergesInstructions())
+            if (instruction.opcode != Opcode::I32Add)
                 return false;
             // An add is never the body's last instruction, its end (run() requires it), so the next one
             // exists.
             auto const& load = _source.body[_position + 1];
             auto const& row = loweringRow(load.opcode);
             if (row.form != OperationForm::Load || row.added == row.operation
-                || !registersHoldI32Memory(load.b) || _stack.back().kind == EntryKind::Constant)
+                || !registersHoldI32Memory(load.b) || _stack.back().kind == EntryKind::Constant
+                || !mergesInstructions())
                 return false;
             auto right = pop();
             auto left = pop();
@@ -998,7 +1055,7 @@ namespace
                 return row.multiply == instruction.opcode && row.add == add.opcode;
             });
             // Validation typed the add: its other operand is on the stack, below the factors.
-            if (fusion == MultiplyAddTable.end() || !mergesInstructions() || topValuesHoldAConstant())
+            if (fusion == MultiplyAddTable.end() || topValuesHoldAConstant() || !mergesInstructions())
                 return false;
             auto right = pop();
             auto left = pop();
@@ -1962,24 +2019,18 @@ namespace
         }
 
         /// Lowers else: the then branch jumps over it to the end, and the else branch starts from the if's
-        /// params again, in their slots. In a debug body the then branch executes the end, so its jump goes
-        /// to the end's stop, not past it.
+        /// params again, in their slots.
         void lowerElse()
         {
             auto& control = _controls.back();
             Require(control.kind == ControlKind::If);
-            auto jumpToEnd = NoPending;
             if (_reachability == Reachability::Reachable)
             {
                 materializeAll();
                 emit(OperationId::Jump, {}, { NoPending });
-                if (_form == BodyForm::Debug)
-                    jumpToEnd = static_cast<uint32_t>(_code.size() - 1);
-                else
-                    bindTarget(control, _code.size() - 1);
+                bindTarget(control, _code.size() - 1);
             }
             resolve(control.ifTarget);
-            control.ifTarget = jumpToEnd;
             truncate(control.baseHeight, control.baseSlot);
             pushRun(control.signature.params,
                     control.signature.paramSlots,
@@ -1989,9 +2040,18 @@ namespace
             _reachability = Reachability::Reachable;
         }
 
+        /// Leaves the stack as it is at the end of @p control after dead code: its results, in their slots.
+        void replaceByResults(Control const& control)
+        {
+            truncate(control.baseHeight, control.baseSlot);
+            pushRun(control.signature.results,
+                    control.signature.resultSlots,
+                    OperandNodeKind::Results,
+                    control.signature.typeIndex);
+        }
+
         /// Lowers end: the branches to a block resolve here, with its results in its slots. The function's
-        /// end returns them. In a debug body the branches resolve after the end's stop, as a branch to a
-        /// block does not execute its end.
+        /// end returns them.
         void lowerEnd()
         {
             auto& control = _controls.back();
@@ -2002,8 +2062,6 @@ namespace
                     materializeAll();
                     // The validator left exactly the results on the stack.
                     Require(_top - control.signature.resultSlots == control.baseSlot);
-                    if (_form == BodyForm::Debug)
-                        stopHere();
                 }
                 if (_reachability == Reachability::Reachable || control.pending != NoPending)
                 {
@@ -2016,19 +2074,9 @@ namespace
             if (_reachability == Reachability::Reachable)
                 materializeAll();
             else
-            {
-                truncate(control.baseHeight, control.baseSlot);
-                pushRun(control.signature.results,
-                        control.signature.resultSlots,
-                        OperandNodeKind::Results,
-                        control.signature.typeIndex);
-            }
-            // Whatever runs into the end executes it: the code before it, an if whose condition was zero and,
-            // in a debug body, the then branch's jump at the else.
-            auto const executed = _reachability == Reachability::Reachable || control.ifTarget != NoPending;
-            resolve(control.ifTarget);
-            if (executed && _form == BodyForm::Debug)
-                stopHere();
+                replaceByResults(control);
+            if (control.kind == ControlKind::If)
+                resolve(control.ifTarget);
             if (control.kind == ControlKind::TryTable)
                 _handler = control.outerHandler;
             resolve(control.pending);
