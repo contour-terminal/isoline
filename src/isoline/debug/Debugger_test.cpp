@@ -3,6 +3,7 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -14,6 +15,7 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <string>
 #include <string_view>
 #include <tuple>
 #include <utility>
@@ -27,7 +29,10 @@
 #include <isoline/api/Module.hpp>
 #include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
+#include <isoline/api/testing/RuntimeAccess.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
+#include <isoline/binary/Module.hpp>
+#include <isoline/binary/Types.hpp>
 #include <isoline/cache/IdentityEncoding.hpp>
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
@@ -40,6 +45,7 @@
 #include <isoline/interpreter/testing/Lowering.hpp>
 #include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/DebugHook.hpp>
+#include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/Store.hpp>
@@ -221,14 +227,41 @@ class RecordingHook final: public runtime::IDebugHook
     Answer _answer;
 };
 
-/// A module of debug code in a store whose hook is given: api::Store makes only the debugger's own.
+/// Modules of debug code in a store whose hook is given: api::Store makes only the debugger's own.
 class HookedGuest
 {
   public:
-    /// Instantiates @p wat under @p dispatch, its start function run (REQUIRE).
-    HookedGuest(std::string_view wat, Dispatch dispatch, runtime::IDebugHook& hook):
-        _store { StoreLimits {}, runtime::StoreServices { .allocator = _allocator, .debugHook = &hook } },
-        _executor { dispatch, DebugCode::Emitted }
+    /// Instantiates @p wat, which imports nothing, under @p dispatch, its start function run (REQUIRE), in a
+    /// store of @p limits.
+    HookedGuest(std::string_view wat,
+                Dispatch dispatch,
+                runtime::IDebugHook& hook,
+                StoreLimits const& limits = {}):
+        HookedGuest { dispatch, hook, limits }
+    {
+        _address = instantiate(wat);
+    }
+
+    /// Instantiates @p wat, whose one import is the function @p host of type (i32) -> (i32), likewise.
+    HookedGuest(std::string_view wat,
+                Dispatch dispatch,
+                runtime::IDebugHook& hook,
+                std::shared_ptr<runtime::IHostFunction> host):
+        HookedGuest { dispatch, hook, StoreLimits {} }
+    {
+        auto const function =
+            _store.addHostFunction(isoline::binary::FuncType { .params = { isoline::binary::I32 },
+                                                               .results = { isoline::binary::I32 } },
+                                   std::move(host));
+        REQUIRE(function.has_value());
+        _address = instantiate(wat, *function);
+    }
+
+    /// Instantiates another module @p wat, its one import the function at @p imported where it has one
+    /// (REQUIRE).
+    /// @return The instance's address.
+    [[nodiscard]] uint32_t instantiate(std::string_view wat,
+                                       std::optional<runtime::FuncAddr> imported = std::nullopt)
     {
         auto const bytes = wasmOf(wat);
         auto const module =
@@ -240,19 +273,30 @@ class HookedGuest
         REQUIRE(module.has_value());
         auto const code = isoline::interpreter::testing::lowered(
             *module,
-            isoline::interpreter::LoweringConfig { .dispatch = dispatch, .debugCode = DebugCode::Emitted });
-        auto const address = runtime::instantiate(_store, _executor, *module, code, {});
+            isoline::interpreter::LoweringConfig { .dispatch = _dispatch, .debugCode = DebugCode::Emitted });
+        auto imports = std::vector<runtime::ExternValue> {};
+        if (imported)
+            imports.push_back({ .kind = isoline::binary::ExternKind::Func, .address = *imported });
+        auto const address = runtime::instantiate(_store, _executor, *module, code, imports);
         REQUIRE(address.has_value());
-        _address = *address;
+        return *address;
     }
 
     /// Calls the module's function @p index of one i32 parameter and one i32 result.
     [[nodiscard]] std::expected<Value, runtime::Abrupt> call(uint32_t index, uint32_t argument)
     {
+        return callIn(_address, index, argument);
+    }
+
+    /// Calls the function @p index, of one i32 parameter and one i32 result, of the instance at @p instance.
+    [[nodiscard]] std::expected<Value, runtime::Abrupt> callIn(uint32_t instance,
+                                                               uint32_t index,
+                                                               uint32_t argument)
+    {
         auto const arguments = std::array { Value { I32 { argument } } };
         auto results = std::array<Value, 1> {};
         return runtime::invokeChecked(
-                   _store, _executor, _store.moduleInstance(_address).functions.at(index), arguments, results)
+                   _store, _executor, _store.moduleInstance(instance).functions.at(index), arguments, results)
             .outcome.transform([&] { return results[0]; });
     }
 
@@ -263,6 +307,15 @@ class HookedGuest
     [[nodiscard]] uint32_t address() const noexcept { return _address; }
 
   private:
+    /// The store and its executor, no module instantiated.
+    HookedGuest(Dispatch dispatch, runtime::IDebugHook& hook, StoreLimits const& limits):
+        _dispatch { dispatch },
+        _store { limits, runtime::StoreServices { .allocator = _allocator, .debugHook = &hook } },
+        _executor { dispatch, DebugCode::Emitted }
+    {
+    }
+
+    Dispatch _dispatch;
     HeapMemoryAllocator _allocator;
     runtime::Store _store;
     isoline::interpreter::Interpreter _executor;
@@ -273,6 +326,27 @@ class HookedGuest
 constexpr auto CallingGuest = std::string_view { R"((module
     (func $increment (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
     (func (param i32) (result i32) (call $increment (local.get 0)))))" };
+
+/// Ordinals 0 to 2 are the outer function's, which calls the host function (the import), 3 to 6 the nested
+/// one's, which adds one and which reenterGuest() calls, and 7 to 9 a throwing one's.
+constexpr auto ReenteringGuest = std::string_view { R"((module
+    (import "host" "reenter" (func $reenter (param i32) (result i32)))
+    (tag $oops)
+    (func (param i32) (result i32) (call $reenter (local.get 0)))
+    (func (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
+    (func (param i32) (result i32) nop (throw $oops))))" };
+
+/// A host function that invokes function @p index of the instance that called it with its own argument.
+[[nodiscard]] std::shared_ptr<runtime::IHostFunction> reenterGuest(uint32_t index)
+{
+    return runtime::makeHostFunction(
+        [index](runtime::HostContext& context,
+                std::span<Value const> args,
+                std::span<Value> results) noexcept -> std::expected<void, runtime::Abrupt> {
+            auto const& caller = context.store().moduleInstance(context.callerInstance().value());
+            return context.invoke(caller.functions.at(index), args, results);
+        });
+}
 
 /// The dispatches this build compiled, one per run of the calling test case.
 [[nodiscard]] Dispatch eachDispatch()
@@ -456,6 +530,46 @@ TEST_CASE("Contract.Debugger.outlivesItsStore", "[.contract]")
     FAIL("SURVIVED: a debugger destroyed before its store");
 }
 
+TEST_CASE("Debugger.instancesOfOneModuleShareItsBreakpoints")
+{
+    auto handler = SilentHandler {};
+    auto debugger = Debugger { handler };
+    auto allocator = HeapMemoryAllocator {};
+    auto const engine = Engine { interpreterConfig(DebugCode::Emitted) };
+    auto store = Store { engine, allocator, StoreOptions { .limits = std::nullopt, .debugger = &debugger } };
+    auto const stateOf = [&](Module const& module) {
+        auto const instance = store.instantiate(module, Imports {});
+        REQUIRE(instance.has_value());
+        auto const address = isoline::api::testing::RuntimeAccess::addressOf(*instance);
+        auto const* const state = isoline::api::testing::runtimeOf(store).moduleInstance(address).debug;
+        REQUIRE(state != nullptr);
+        return state;
+    };
+    auto const module = loadText(engine, LoopGuest);
+    // 70 nops and the end: a second word of breakpoints.
+    auto wat = std::string { "(module (func" };
+    for ([[maybe_unused]] auto const each: std::views::iota(0, 70))
+        wat += " nop";
+    auto const other = loadText(engine, wat + "))");
+
+    auto const* const first = stateOf(module);
+    auto const* const breakpoints = first->breakpoints;
+    auto const* const others = stateOf(other);
+    auto const* const second = stateOf(module);
+    CHECK(second->breakpoints == breakpoints);
+    CHECK(others->breakpoints != breakpoints);
+    // What the first instance was given still stands.
+    CHECK(first->breakpoints == breakpoints);
+    // One word of attention for the whole store.
+    CHECK(first->attention != nullptr);
+    CHECK(others->attention == first->attention);
+    CHECK(second->attention == first->attention);
+    // No stop is asked for, in every word of either.
+    CHECK(first->attention->load() == 0);
+    CHECK(first->breakpoints[0] == 0);
+    CHECK(std::ranges::all_of(std::span { others->breakpoints, 2 }, [](uint64_t word) { return word == 0; }));
+}
+
 TEST_CASE("Debugger.observedDebugStoreRefusesAtomicsCode")
 {
     // Debug code has no observed bodies, so its atomics poll nothing an observer could see.
@@ -554,6 +668,139 @@ TEST_CASE("Debugger.hookSeesOnlyTheInstructionsAskedFor")
     REQUIRE(hook.stops.size() == 1);
     CHECK(hook.stops[0][0].codeIndex == 0);
     CHECK(hook.stops[0][0].instruction == 2);
+}
+
+TEST_CASE("Debugger.aStopCostsNoStep")
+{
+    auto const dispatch = eachDispatch();
+    /// How "sum" (LoopGuest's function 0) of 100 ended, and the steps it took.
+    struct Run
+    {
+        std::expected<Value, runtime::Abrupt> outcome;
+        uint64_t steps = 0;
+        std::size_t stops = 0;
+    };
+    auto const run = [&](uint32_t attention, StoreLimits const& limits) {
+        auto hook = RecordingHook { attention, 0 };
+        auto guest = HookedGuest { LoopGuest, dispatch, hook, limits };
+        auto const outcome = guest.call(0, 100);
+        return Run { .outcome = outcome,
+                     .steps = guest.store().used(Limit::Steps),
+                     .stops = hook.stops.size() };
+    };
+    auto const checkAlike = [&](StoreLimits const& limits) {
+        auto const idle = run(0, limits);
+        auto const stopped = run(1, limits);
+        CHECK(idle.stops == 0);
+        CHECK(stopped.stops > 100);
+        CHECK(stopped.outcome == idle.outcome);
+        CHECK(stopped.steps == idle.steps);
+        return stopped;
+    };
+    auto const whole = checkAlike(StoreLimits {});
+    CHECK(whole.outcome == Value { I32 { 5050 } });
+    CHECK(whole.steps == 100);
+    // A budget that runs out does so at the same step.
+    auto limits = StoreLimits {};
+    limits.maxSteps = 50;
+    auto const cut = checkAlike(limits);
+    REQUIRE_FALSE(cut.outcome.has_value());
+    CHECK(std::get<Trap>(cut.outcome.error()).code == TrapCode::StepLimitExceeded);
+}
+
+TEST_CASE("Debugger.hookSeesAnInvocationWithinAnother")
+{
+    // guest -> host -> guest: an invocation of its own, whose stops count the frames of both.
+    auto hook = RecordingHook { 1, 0 };
+    auto guest = HookedGuest { ReenteringGuest, eachDispatch(), hook, reenterGuest(2) };
+    CHECK(guest.call(1, 41) == Value { I32 { 42 } });
+    auto const at = [&](uint32_t codeIndex, uint32_t instruction) {
+        return DebugPosition { .instance = guest.address(),
+                               .codeIndex = codeIndex,
+                               .instruction = instruction };
+    };
+    CHECK(hook.stops
+          == std::vector<std::vector<DebugPosition>> { { at(0, 0) },
+                                                       { at(0, 1) },
+                                                       { at(1, 0) },
+                                                       { at(1, 1) },
+                                                       { at(1, 2) },
+                                                       { at(1, 3) },
+                                                       { at(0, 2) } });
+    CHECK(hook.depths == std::vector<uint32_t> { 1, 1, 2, 2, 2, 2, 1 });
+    CHECK(hook.leftCount == 2);
+    CHECK(hook.running.empty());
+    CHECK(hook.balanced);
+}
+
+TEST_CASE("Debugger.hookIsToldOfInvocationsAnExceptionLeaves")
+{
+    // Nothing catches it: it ends the invocation that throws, and through the host function the one that
+    // called it.
+    auto hook = RecordingHook { 1, 0 };
+    auto guest = HookedGuest { ReenteringGuest, eachDispatch(), hook, reenterGuest(3) };
+    auto const isThrown = [](std::expected<Value, runtime::Abrupt> const& outcome) {
+        return !outcome.has_value() && std::holds_alternative<runtime::Thrown>(outcome.error());
+    };
+    CHECK(isThrown(guest.call(3, 0)));
+    CHECK(hook.depths == std::vector<uint32_t> { 1, 1 });
+    CHECK(hook.leftCount == 1);
+    CHECK(hook.running.empty());
+    CHECK(isThrown(guest.call(1, 0)));
+    CHECK(hook.depths == std::vector<uint32_t> { 1, 1, 1, 1, 2, 2 });
+    CHECK(hook.leftCount == 3);
+    CHECK(hook.running.empty());
+    CHECK(hook.balanced);
+}
+
+TEST_CASE("Debugger.positionNamesEachFramesInstance")
+{
+    // A function of one instance calls an imported one of another, of another module, in one invocation.
+    auto hook = RecordingHook { 1, 0 };
+    auto guest = HookedGuest { CallingGuest, eachDispatch(), hook };
+    auto const imported = guest.store().moduleInstance(guest.address()).functions.at(0);
+    auto const importer = guest.instantiate(R"((module
+        (import "other" "increment" (func $increment (param i32) (result i32)))
+        (func (param i32) (result i32) (call $increment (local.get 0)))))",
+                                            imported);
+    REQUIRE(importer != guest.address());
+    CHECK(guest.callIn(importer, 1, 41) == Value { I32 { 42 } });
+    auto const caller = [&](uint32_t instruction) {
+        return DebugPosition { .instance = importer, .codeIndex = 0, .instruction = instruction };
+    };
+    auto const callee = [&](uint32_t instruction) {
+        return DebugPosition { .instance = guest.address(), .codeIndex = 0, .instruction = instruction };
+    };
+    CHECK(hook.stops
+          == std::vector<std::vector<DebugPosition>> { { caller(0) },
+                                                       { caller(1) },
+                                                       { callee(0), caller(1) },
+                                                       { callee(1), caller(1) },
+                                                       { callee(2), caller(1) },
+                                                       { callee(3), caller(1) },
+                                                       { caller(2) } });
+    CHECK(hook.balanced);
+}
+
+TEST_CASE("Debugger.anOuterInvocationStandsAtItsCall")
+{
+    // Only the nested invocation has a breakpoint (ordinal 4, its i32.const), so that nothing but the idle
+    // stops the outer one ran past says where it stands.
+    auto outer = std::vector<DebugPosition> {};
+    auto* recorded = static_cast<RecordingHook*>(nullptr);
+    auto hook = RecordingHook { 0, 0b1'0000, [&](IDebuggedInvocation&) {
+                                   if (recorded->running.size() == 2)
+                                       outer.push_back(recorded->running.front()->position(0));
+                                   return DebugVerdict::Continue;
+                               } };
+    recorded = &hook;
+    auto guest = HookedGuest { ReenteringGuest, eachDispatch(), hook, reenterGuest(2) };
+    CHECK(guest.call(1, 41) == Value { I32 { 42 } });
+    REQUIRE(hook.stops.size() == 1);
+    CHECK(hook.stops[0]
+          == std::vector { DebugPosition { .instance = guest.address(), .codeIndex = 1, .instruction = 1 } });
+    CHECK(outer
+          == std::vector { DebugPosition { .instance = guest.address(), .codeIndex = 0, .instruction = 1 } });
 }
 
 TEST_CASE("Debugger.hookIsToldOfAnInvocationThatTraps")
@@ -686,6 +933,9 @@ class PausedAtAStop
         auto outcome = _guest->call(index, 42);
         REQUIRE(_hook.stops.size() == 1);
         REQUIRE(_wasPaused);
+        CHECK(_hook.leftCount == 1);
+        CHECK(_hook.running.empty());
+        CHECK(_hook.balanced);
         return outcome;
     }
 
@@ -719,9 +969,8 @@ TEST_CASE("Debugger.aStopCompletesACollectionPausedInIt")
 TEST_CASE("Debugger.anAllocationAfterAStopFindsNoCollectionPaused")
 {
     auto guest = PausedAtAStop { FinishedByOneSlice, DebugVerdict::Continue };
-    auto const outcome = guest.call(1);
-    // The interrupt stays raised: whether the allocation polls it is the store's to decide.
-    CHECK((isInterrupted(outcome) || outcome == Value { I32 { 42 } }));
+    // The interrupt stays raised, and an allocation polls (PollSite::Allocation).
+    CHECK(isInterrupted(guest.call(1)));
     CHECK_FALSE(guest.store().isCollectionPaused());
 }
 
