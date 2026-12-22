@@ -367,8 +367,8 @@ interface api {
 Resolve resolveHost()
 {
     auto const sources = std::to_array<isoline::wit::PackageSource>(
-        { isoline::wit::PackageSource { .files = { isoline::wit::SourceFile { .path = "host.wit",
-                                                                              .text = std::string { HostPackage } } } } });
+        { isoline::wit::PackageSource { .files = { isoline::wit::SourceFile {
+                                            .path = "host.wit", .text = std::string { HostPackage } } } } });
     auto resolved = isoline::wit::resolve(sources, {}, isoline::wit::WitLimits {});
     if (!resolved)
         FAIL(isoline::wit::describe(resolved.error()));
@@ -376,9 +376,12 @@ Resolve resolveHost()
 }
 
 /// The named type @p name of @p interface.
-isoline::wit::TypeId typeNamed(Resolve const& graph, isoline::wit::Interface const& interface, std::string_view name)
+isoline::wit::TypeId typeNamed(Resolve const& graph,
+                               isoline::wit::Interface const& interface,
+                               std::string_view name)
 {
-    auto const found = std::ranges::find_if(interface.types, [&](auto id) { return graph.typeAt(id).name == name; });
+    auto const found =
+        std::ranges::find_if(interface.types, [&](auto id) { return graph.typeAt(id).name == name; });
     REQUIRE(found != interface.types.end());
     return *found;
 }

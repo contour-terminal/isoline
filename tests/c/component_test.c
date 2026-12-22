@@ -19,12 +19,12 @@
 #include <isoline/c/isoline.h>
 
 #define C_TEST_SUITE "component"
-#define C_TEST_CASES(X)                                                                            \
-    X(loadDescribesExports)                                                                        \
-    X(importsDescribed)                                                                            \
-    X(decodeErrorIsComponentDecode)                                                                \
-    X(indexPastEndRefused) X(unknownOptionKeyRefused) X(hostileSizeRefused) X(sharedAcrossThreads) \
-        X(nullArgumentsRefused)
+#define C_TEST_CASES(X)             \
+    X(loadDescribesExports)         \
+    X(importsDescribed)             \
+    X(decodeErrorIsComponentDecode) \
+    X(indexPastEndRefused)          \
+    X(unknownOptionKeyRefused) X(hostileSizeRefused) X(sharedAcrossThreads) X(nullArgumentsRefused)
 #include "IsolineCTest.h"
 
 #if !defined(ISOLINE_C_COMPONENT_DIR)
