@@ -20,7 +20,9 @@ throwing `define()` leaves the definitions as they were. Every other function of
 see *Out of memory* below for what it does when the host runs out of memory.
 
 A C program, or a binding to another language, embeds Isoline through its C API instead, the standard `wasm.h` and
-`isoline.h` over this contract: [c-api.md](c-api.md).
+`isoline.h` over this contract: [c-api.md](c-api.md). It reaches components, their stores' loops, asynchronous host
+functions, streams and WASI 0.3 too, each store driven by the embedder's thread through `tick` and `run_until`, and
+an event loop woken by the store's wake callback rather than polling.
 
 ## Life cycle
 
