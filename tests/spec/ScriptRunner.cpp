@@ -1280,10 +1280,10 @@ namespace
                     std::format("the engine refused the module: {}", describeRefusal(loadError))) };
             }
             // The refusal Store::instantiate() makes (P21 D10): an interleaved run's scheduler, the store's
-            // poll observer, would never see the atomics of compiled code made without its poll sites.
+            // poll observer, would never see the atomics of code made without their poll sites.
             if (_store.isObserved()
                 && isoline::api::engines::lacksObserverPolls(_config.identity(), module->module()))
-                return std::unexpected { harnessFailure("the store's poll observer needs the compiled code's "
+                return std::unexpected { harnessFailure("the store's poll observer needs the code's "
                                                         "poll sites (ObserverPollsMissing)") };
             auto const instance =
                 runtime::instantiate(_store, *_executor, std::move(module), std::move(*code), *imports);
@@ -2241,6 +2241,7 @@ isoline::api::EngineConfig engineConfigOf(FeatureSet const& features,
     config.features = features;
     config.engine = engine.row->engine;
     config.dispatch = engine.dispatch;
+    config.debugCode = engine.debugCode;
     config.mode = engine.mode;
     config.cpuFeatures = execution::HostCpuFeatureProbe {}.features();
     // The runner makes code through the engine's row itself (instantiateModule()), not through an

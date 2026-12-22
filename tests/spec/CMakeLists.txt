@@ -106,7 +106,8 @@ set(specGuardWithheldStatus 4)
 
 ## @brief Registers the test of one imported .wast file on one engine: the reference interpreter as
 ## spec.<source>.<path with / as .> (label spec), the interpreter under a dispatch as
-## spec.interpreter.<dispatch>.<source>.<path> (labels spec and interpreter), the compiled one in an execution mode
+## spec.interpreter.<dispatch>.<source>.<path> (labels spec and interpreter) and, on debug code, as
+## spec.interpreter-debug.<dispatch>.<source>.<path> (labels spec and interpreter), the compiled one in an execution mode
 ## as spec.compiled.<mode>.<source>.<path> (labels spec and compiled), and the compiled one on guard pages of a
 ## layout in a mode as spec.compiled-guard.<layout>.<mode>.<source>.<path> (labels spec, compiled and
 ## guardpages). The compiled engine's code also goes through sealed objects (SpecRunner --via-object: precompile,
@@ -120,7 +121,7 @@ set(specGuardWithheldStatus 4)
 ## (label spec), the interpreter on every dispatch, as spec.interpreter-stress.<dispatch>.<source>.<path> (labels
 ## spec and interpreter), and the compiled engine in each mode, as spec.compiled-stress.<mode>.<source>.<path>
 ## (labels spec and compiled).
-## @param engine reference, reference-stress, interpreter, interpreter-stress, compiled, compiled-stress,
+## @param engine reference, reference-stress, interpreter, interpreter-debug, interpreter-stress, compiled, compiled-stress,
 ##               compiled-guard, compiled-object or compiled-object-guard.
 ## @param variant The interpreter's dispatch (switch, threaded or tailcall), the compiled engine's mode
 ##                (production or deterministic), the guard-page run's <layout>.<mode> (specGuardLayouts);
@@ -151,6 +152,14 @@ function(isoline_add_spec_test engine variant source path skips pending)
         set(testName "spec.${engine}.${variant}.${testName}")
         set(engineArguments --engine ${engine} --dispatch ${variant})
         set(labels spec ${engine})
+    elseif(engine STREQUAL "interpreter-debug")
+        # The whole suite on debug code (issue #17), whose bodies are lowered apart and run by loops of their own.
+        # Not under seeds: the scheduler of an interleaved run observes the store's polls, and debug code has no
+        # observer-only poll sites, so such a store refuses a module with atomics (ObserverPollsMissing).
+        set(testName "spec.${engine}.${variant}.${testName}")
+        set(engineArguments --engine interpreter --dispatch ${variant} --debug-code emitted)
+        set(seedArguments)
+        set(labels spec interpreter)
     elseif(engine STREQUAL "interpreter-stress")
         # The whole suite under the stress collector on every dispatch (P20 Task 17), as the reference's: a root
         # the interpreter fails to report, or a heap window or display index it fails to read again after a
@@ -285,6 +294,7 @@ foreach(entry IN LISTS specFiles)
     isoline_add_spec_test(reference-stress "" "${source}" "${path}" "${skips}" "${referencePending}")
     foreach(dispatch IN LISTS specDispatches)
         isoline_add_spec_test(interpreter "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
+        isoline_add_spec_test(interpreter-debug "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
         isoline_add_spec_test(interpreter-stress "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
     endforeach()
     list(REMOVE_ITEM specCompiledSkipFiles "${source}/${path}")

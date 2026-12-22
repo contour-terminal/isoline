@@ -35,6 +35,7 @@
 #include <isoline/meta/Check.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/CountingArena.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/NestedInvocationBytes.hpp>
 #include <isoline/validate/ValidationError.hpp>
 
@@ -266,7 +267,8 @@ namespace
           // The oracle runs every proposal it validates: shared memories and atomics too, which the API hosts
           // through SharedMemory (P21 Task 10).
           .unrunnable = FeatureSet::none(),
-          .admits = [](EngineConfig const& /*config*/) { return true; },
+          .admits =
+              [](EngineConfig const& config) { return admitsDebugCode(config.engine, config.debugCode); },
           .code = [](validate::ValidatedModule const& /*module*/,
                      EngineConfig const& /*config*/,
                      EngineIdentity const& /*identity*/,
@@ -288,18 +290,20 @@ namespace
                      EngineConfig const& config,
                      EngineIdentity const& /*identity*/,
                      compiler::CompileCancellation const& /*cancellation*/) -> CodeOutcome {
-              return interpreter::lower(
-                         module,
-                         interpreter::LoweringConfig { .mode = config.mode, .dispatch = config.dispatch },
-                         std::make_shared<runtime::CountingArena>(config.load.maxCompileBytes,
-                                                                  config.loweringMemory))
+              return interpreter::lower(module,
+                                        interpreter::LoweringConfig { .mode = config.mode,
+                                                                      .dispatch = config.dispatch,
+                                                                      .debugCode = config.debugCode },
+                                        std::make_shared<runtime::CountingArena>(config.load.maxCompileBytes,
+                                                                                 config.loweringMemory))
                   .transform([](std::shared_ptr<interpreter::LoweredModule const> lowered) {
                       return std::shared_ptr<runtime::ModuleCode const> { std::move(lowered) };
                   })
                   .transform_error(&loweringErrorOf);
           },
           .executor = [](ExecutorRequest const& request) -> ExecutorOutcome {
-              return std::make_unique<interpreter::Interpreter>(request.config.dispatch);
+              return std::make_unique<interpreter::Interpreter>(request.config.dispatch,
+                                                                request.config.debugCode);
           },
           .threadStack = &interpreterStack<runtime::ExecutionEngine::Interpreter> },
         { .engine = runtime::ExecutionEngine::Compiled,
@@ -320,7 +324,8 @@ namespace
                       return config.nativeStackBytes >= execution::requiredNativeStack(
                                  rule, config.store, compiler::machine::WideValues::No);
                   };
-                  return compiler::admittedFeatures().includes(config.features)
+                  return admitsDebugCode(config.engine, config.debugCode)
+                         && compiler::admittedFeatures().includes(config.features)
                          && (config.mode != runtime::ExecutionMode::Deterministic
                              || execution::hostFrameRule().transform(fitsGrant).value_or(true));
               },
@@ -503,8 +508,9 @@ ExecutionEngineChoice bestExecutionEngineFor(std::optional<compiler::machine::Ar
 
 bool lacksObserverPolls(EngineIdentity const& identity, binary::Module const& module) noexcept
 {
-    if (engineUseOf(identity.engine).compile != CompileUse::Compiled
-        || identity.observerPolls == compiler::ObserverPolls::Emitted)
+    auto const compiledWithout = engineUseOf(identity.engine).compile == CompileUse::Compiled
+                                 && identity.observerPolls == compiler::ObserverPolls::Omitted;
+    if (!compiledWithout && identity.debugCode == runtime::DebugCode::Omitted)
         return false;
     return std::ranges::any_of(module.code, [](binary::Function const& function) {
         return std::ranges::any_of(function.body, [](binary::Instruction const& instruction) {

@@ -143,7 +143,9 @@ interpreter (`spec.threads.<path>`) and on the fast interpreter under each dispa
 other suite is (`spec.compiled.<production|deterministic>.threads.<path>`, on guard pages of each layout and
 through sealed objects besides), 153 more; every one of them passes `--seeds 64`, so a script that starts
 threads runs on real threads and then under the scheduler (above), whose seeded runs compile the observer's
-poll sites in (P21 D10). A thread runs compiled code on a stack that holds its executor's native grant too:
+poll sites in (P21 D10). The fast interpreter runs the whole suite once more on debug code
+(`spec.interpreter-debug.<switch|threaded|tailcall>.*`), the threads files among it on real threads alone: the
+scheduler observes polls, and debug code has no observer-only poll sites. A thread runs compiled code on a stack that holds its executor's native grant too:
 in the deterministic mode, what the default limits' deepest call needs. [threads.md](threads.md) says what the
 suite holds the engines to.
 

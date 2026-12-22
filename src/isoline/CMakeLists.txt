@@ -632,6 +632,7 @@ target_sources(isoline_core
             runtime/HostFunction.hpp
             runtime/Instantiate.hpp
             runtime/Interrupt.hpp
+            runtime/DebugHook.hpp
             runtime/DispatchRows.hpp
             runtime/InterruptWake.hpp
             runtime/Limits.hpp
@@ -699,6 +700,8 @@ add_subdirectory(fiber)
 set_property(SOURCE api/Store.cpp TARGET_DIRECTORY isoline_core APPEND PROPERTY COMPILE_DEFINITIONS
              "${ISOLINE_FIBER_SWITCH_SITE_DEFINITION}")
 add_subdirectory(interpreter)
+# Guest debugging (isoline::debug), which engines reach through runtime/DebugHook.hpp alone.
+add_subdirectory(debug)
 add_subdirectory(text)
 # The WIT reader (isoline::wit), on the text format's positions.
 add_subdirectory(wit)
@@ -720,7 +723,7 @@ isoline_add_module(
     SOURCE isoline.cppm
     # isoline_identity: the engine identity's closure, split out of isoline_core for the cache's tools.
     HEADER_LIBRARIES isoline_identity
-    NAMESPACES isoline isoline::api isoline::api::engines isoline::config
+    NAMESPACES isoline isoline::api isoline::api::engines isoline::config isoline::debug
     INTERNAL_NAMESPACES isoline::binary isoline::runtime isoline::validate isoline::interpreter isoline::reference
                         isoline::compiler isoline::execution isoline::fiber isoline::numerics isoline::garbagecollection isoline::meta isoline::platform isoline::cache isoline::object
     # isoline/Contracts.hpp's: the declarations of the set spell their contracts through them. And
@@ -1009,6 +1012,7 @@ if(ISOLINE_TESTING)
         "DecodeError"
         "Decoder"
         "Disassembler"
+        "Debugger|interpreter"
         "DebugLowering|interpreter"
         "Dispatch|interpreter"
         "Dominators|300"

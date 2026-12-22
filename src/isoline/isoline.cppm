@@ -28,6 +28,7 @@ module;
 #include <isoline/api/Store.hpp>
 #include <isoline/api/TypedCall.hpp>
 #include <isoline/api/Types.hpp>
+#include <isoline/debug/Debugger.hpp>
 
 export module isoline;
 
@@ -94,6 +95,7 @@ using isoline::api::ComponentRuntimeAccess;
 using isoline::api::CpuFeature;
 using isoline::api::CpuFeatureChoice;
 using isoline::api::CpuFeatures;
+using isoline::api::DebugCode;
 using isoline::api::DecodeError;
 using isoline::api::DecodeLimits;
 using isoline::api::DefaultParkSpin;
@@ -323,11 +325,13 @@ using isoline::api::WideValues;
 
 export namespace isoline::api::engines
 {
+using isoline::api::engines::admitsDebugCode;
 using isoline::api::engines::bestExecutionEngineFor;
 using isoline::api::engines::checkCompiledHere;
 using isoline::api::engines::checkCompiledHost;
 using isoline::api::engines::CodeOutcome;
 using isoline::api::engines::CompileUse;
+using isoline::api::engines::DebugCodeUse;
 using isoline::api::engines::DispatchUse;
 using isoline::api::engines::EngineRow;
 using isoline::api::engines::engineUseOf;
@@ -351,3 +355,10 @@ using isoline::config::versionMajor;
 using isoline::config::versionMinor;
 using isoline::config::versionPatch;
 } // namespace isoline::config
+
+export namespace isoline::debug
+{
+using isoline::debug::Debugger;
+using isoline::debug::DebuggerOptions;
+using isoline::debug::IDebugHandler;
+} // namespace isoline::debug

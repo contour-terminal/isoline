@@ -13,9 +13,11 @@
 #include <string_view>
 
 #include "SpecFeatures.hpp"
+#include <isoline/api/EngineUse.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
 #include <isoline/garbagecollection/Collector.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 
 namespace isoline::spectest
 {
@@ -53,6 +55,18 @@ namespace
         { .mode = runtime::ExecutionMode::Production, .name = "production" },
         { .mode = runtime::ExecutionMode::Deterministic, .name = "deterministic" },
     });
+
+    /// Whether the interpreter runs debug code, as a command line names it.
+    struct DebugCodeName
+    {
+        runtime::DebugCode debugCode; ///< Whether it does.
+        std::string_view name;        ///< Its name.
+    };
+
+    constexpr auto DebugCodeNames = std::to_array<DebugCodeName>({
+        { .debugCode = runtime::DebugCode::Omitted, .name = "omitted" },
+        { .debugCode = runtime::DebugCode::Emitted, .name = "emitted" },
+    });
 } // namespace
 
 std::optional<runtime::ExecutionMode> modeNamed(std::string_view name) noexcept
@@ -82,6 +96,7 @@ namespace
         api::engines::EngineRow const* row = nullptr;
         std::optional<interpreter::Dispatch> dispatch;
         std::optional<runtime::ExecutionMode> mode;
+        std::optional<runtime::DebugCode> debugCode;
         BoundsName const* bounds = nullptr;
         CollectorName const* collector = nullptr;
     };
@@ -128,6 +143,15 @@ namespace
             if (!named.mode)
                 return std::unexpected { std::format("no execution mode is named '{}'", value) };
         }
+        else if (name == "--debug-code")
+        {
+            if (named.debugCode)
+                return std::unexpected { repeated };
+            auto const found = std::ranges::find(DebugCodeNames, value, &DebugCodeName::name);
+            if (found == DebugCodeNames.end())
+                return std::unexpected { std::format("--debug-code is omitted or emitted, not '{}'", value) };
+            named.debugCode = found->debugCode;
+        }
         else if (name == "--bounds")
         {
             if (named.bounds != nullptr)
@@ -166,6 +190,9 @@ std::expected<RunOptions, std::string> parseOptions(std::span<char const* const>
         named.row != nullptr ? named.row : api::engines::rowOf(runtime::ExecutionEngine::Reference);
     if (api::engines::engineUseOf(row->engine).dispatch == api::engines::DispatchUse::None && named.dispatch)
         return std::unexpected { std::string { "--dispatch names the interpreter's dispatch" } };
+    auto const debugCode = named.debugCode.value_or(runtime::DebugCode::Omitted);
+    if (!api::engines::admitsDebugCode(row->engine, debugCode))
+        return std::unexpected { std::string { "--debug-code names the interpreter's debug code" } };
     auto const guardPages = named.bounds != nullptr ? named.bounds->guardPages : std::nullopt;
     if (api::engines::engineUseOf(row->engine).compile != api::engines::CompileUse::Compiled && guardPages)
         return std::unexpected { std::string {
@@ -175,6 +202,7 @@ std::expected<RunOptions, std::string> parseOptions(std::span<char const* const>
                             .row = row,
                             .dispatch = named.dispatch.value_or(interpreter::bestDispatch()),
                             .mode = named.mode.value_or(runtime::ExecutionMode::Production),
+                            .debugCode = debugCode,
                             .guardPages = guardPages,
                             .collector = named.collector != nullptr ? named.collector->factory
                                                                     : CollectorNames.front().factory } };

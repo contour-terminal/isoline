@@ -15,6 +15,7 @@
 #include <isoline/execution/PageSizeProbe.hpp>
 #include <isoline/execution/Profiler.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/MemoryLayoutTable.hpp>
 
 namespace isoline::api
@@ -47,6 +48,8 @@ struct EngineChoiceRequest
     /// The dispatch the interpreter lowers code for (EngineConfig::dispatch): one of availableDispatches()
     /// (the engine's constructor checks it). Part of the identity of the interpreter alone.
     interpreter::Dispatch dispatch = interpreter::bestDispatch();
+    /// Whether the interpreter lowers debug code (EngineConfig::debugCode).
+    runtime::DebugCode debugCode = runtime::DebugCode::Omitted;
     /// What the compiled engine tells a profiler (EngineConfig::profilerOutput); never part of the identity.
     execution::ProfilerOutput profilerOutput = execution::ProfilerOutput::None;
     /// Where that output goes (EngineConfig::profilerSink); never part of the identity.
@@ -71,6 +74,7 @@ enum class EngineChoiceError : uint8_t
     IdentityFeaturesNotCompiled,  ///< The identity's proposals are not a closed set within what this build
                                   ///< compiles.
     IdentityLayoutNotThisHost,    ///< The identity's guard layout is not one this host's pages can honour.
+    DebugCodeNeedsInterpreter,    ///< Debug code was asked for an engine other than the interpreter.
 };
 
 /// A refused choice: why, and for a fault handler that could not be had, what the handler said.
@@ -102,7 +106,7 @@ struct EngineChoice
 /// deterministic mode raises the native stack to what its store limits need.
 /// @param request The knobs.
 /// @param environment The CPU and page-size probes and the fault handler it reads.
-/// @return The choice; or GuardPagesNeedCompiledEngine, FaultHandlerUnavailable.
+/// @return The choice; or GuardPagesNeedCompiledEngine, DebugCodeNeedsInterpreter, FaultHandlerUnavailable.
 [[nodiscard]] std::expected<EngineChoice, EngineChoiceFailure> chooseEngine(
     EngineChoiceRequest const& request, EngineChoiceEnvironment const& environment);
 

@@ -24,6 +24,11 @@
 #include <isoline/api/SharedMemory.hpp>
 #include <isoline/api/Types.hpp>
 
+namespace isoline::debug
+{
+class Debugger;
+} // namespace isoline::debug
+
 namespace isoline::fiber
 {
 class Fiber;
@@ -40,6 +45,7 @@ struct TypedTarget;
 
 namespace isoline::runtime
 {
+class IDebugHook;
 struct InvocationResult;
 } // namespace isoline::runtime
 
@@ -234,6 +240,13 @@ enum class StoreError : uint8_t
     /// The host refused the address space of the store's dispatch rows (runtime::DispatchRowTable), which a
     /// store of the compiled engine reserves for StoreLimits::maxFunctionInstances functions at its creation.
     HostMemory,
+    /// The store has a debugger (StoreOptions::debugger), but its engine makes no debug code
+    /// (EngineConfig::debugCode), which alone can stop.
+    DebugCodeMissing,
+    /// The store has a debugger and a poll observer (StoreOptions::observer): it may have one of them.
+    DebuggerWithObserver,
+    /// The debugger is attached to another store that lives.
+    DebuggerInUse,
 };
 
 /// How Store::create() takes a store's maxNestedInvocations against the creating thread's stack.
@@ -256,7 +269,7 @@ enum class StackFit : uint8_t
 inline constexpr auto DefaultReservedStackBytes = std::size_t { 64 } << 10U;
 
 /// What one store changes about the engine it is made for, fixed at its construction: its limits, how they
-/// fit the creating thread's stack, and who observes its polls.
+/// fit the creating thread's stack, who observes its polls, and who debugs its guests.
 ///
 /// None of it is part of EngineIdentity, so a store of any options instantiates every module its
 /// engine loads, and a module of an engine of other limits but the same identity.
@@ -302,6 +315,11 @@ struct StoreOptions
 
     /// Observes every poll of the store's executions; none when null. Must outlive the store.
     IPollObserver* observer = nullptr;
+
+    /// Debugs the store's guests; none when null. Attached to the store from its creation to its end, and to
+    /// no other store meanwhile. It needs an engine of debug code (EngineConfig::debugCode) and goes with no
+    /// observer. Must outlive the store.
+    debug::Debugger* debugger = nullptr;
 
     /// What a guest's memory.atomic.wait32 or wait64 does when it would park (D8): Block parks the thread,
     /// the default of a store such as this one, which runs on the thread that calls it; Trap traps
@@ -526,7 +544,7 @@ class Store
     ///               be destroyed before the store.
     /// @param allocator Allocates every linear memory of the store; must outlive it.
     /// @param options The store's own limits, if it overrides its engine's, how they fit the thread
-    ///                (StoreOptions::stackFit), and its poll observer.
+    ///                (StoreOptions::stackFit), its poll observer, and its debugger.
     /// @return The store, with maxNestedInvocations lowered to what the thread holds after the reserve under
     ///         StackFit::FitToThisThread (Store::limits()); NativeStackTooSmall when the creating thread's
     ///         stack cannot hold maxNestedInvocations nestings of the engine (fitted: not one after the
@@ -534,7 +552,8 @@ class Store
     ///         set aside), when the grant does not cover execution::requiredNativeStack() of the limits or
     ///         exceeds the stack the thread has left; StackBoundsUnavailable when the compiled engine cannot
     ///         learn where the thread's stack ends (an interpreter's store is not checked then);
-    ///         NoBackendForHost for the compiled engine on a host without a backend.
+    ///         NoBackendForHost for the compiled engine on a host without a backend; DebugCodeMissing,
+    ///         DebuggerWithObserver or DebuggerInUse for a debugger the store cannot have.
     /// @throws std::bad_alloc When the host has no memory for the empty store.
     [[nodiscard]] static std::expected<std::unique_ptr<Store>, StoreError> create(
         Engine const& engine, IMemoryAllocator& allocator, StoreOptions const& options = {});
@@ -546,11 +565,13 @@ class Store
     /// refuse: Store::create() refuses every such store with a value, so an embedder whose limits or
     /// threads it does not control calls that instead. Precondition (checked): @p options asks for no fit
     /// (StackFit::AsGiven), as only Store::create() fits a store to its thread; and the host reserves the
-    /// store's dispatch rows (Store::create() refuses HostMemory where it does not).
+    /// store's dispatch rows (Store::create() refuses HostMemory where it does not). Precondition (checked):
+    /// the store can have the debugger @p options names, if any (StoreOptions::debugger).
     /// @param engine The engine: its configuration (limits, identity, guard size) is copied, so it may
     ///               be destroyed before the store.
     /// @param allocator Allocates every linear memory of the store; must outlive it.
-    /// @param options The store's own limits, if it overrides its engine's, and its poll observer.
+    /// @param options The store's own limits, if it overrides its engine's, its poll observer, and its
+    ///                debugger.
     /// @throws std::bad_alloc When the host has no memory for the empty store.
     Store(Engine const& engine, IMemoryAllocator& allocator, StoreOptions const& options = {});
 
@@ -1254,15 +1275,43 @@ class Store
           StoreOptions const& options,
           CollectorFactory collector);
 
+    /// Detaches a store's debugger (DebuggerLease).
+    struct DebuggerDetacher
+    {
+        /// @param debugger The debugger, attached to the store; not null.
+        void operator()(debug::Debugger* debugger) const noexcept;
+    };
+
+    /// A store's debugger, attached for as long as this lives; null for none.
+    using DebuggerLease = std::unique_ptr<debug::Debugger, DebuggerDetacher>;
+
+    /// What a store has of its debugger.
+    struct AttachedDebugger
+    {
+        DebuggerLease lease;                 ///< The debugger; null for none.
+        runtime::IDebugHook* hook = nullptr; ///< What its engine tells it; null for none.
+    };
+
+    /// Attaches the debugger @p options names, if any, for a store of @p engine.
+    /// @return It; or DebugCodeMissing, DebuggerWithObserver or DebuggerInUse.
+    [[nodiscard]] static std::expected<AttachedDebugger, StoreError> attachDebugger(
+        Engine const& engine, StoreOptions const& options) noexcept;
+
+    /// attachDebugger(), which must succeed (checked): the constructor's, which has no refusal to return.
+    [[nodiscard]] static AttachedDebugger requiredDebugger(Engine const& engine,
+                                                           StoreOptions const& options) noexcept;
+
     /// A store whose executor @p executor is, and whose dispatch rows @p dispatchRows are (none where its
-    /// engine keeps none, runtime::DispatchRows): what create() and the constructors make.
+    /// engine keeps none, runtime::DispatchRows), with @p debugger attached: what create() and the
+    /// constructors make.
     Store(Engine const& engine,
           IMemoryAllocator& allocator,
           StoreOptions const& options,
           std::shared_ptr<execution::IStackBounds const> stackBounds,
           std::unique_ptr<runtime::ICodeExecutor> executor,
           std::optional<runtime::DispatchRowTable> dispatchRows,
-          CollectorFactory collector);
+          CollectorFactory collector,
+          AttachedDebugger debugger);
 
     EngineIdentity _identity;           ///< The identity of the engine it was made for.
     std::shared_ptr<StoreId const> _id; ///< Its identity; shared with the Imports that name it.
@@ -1279,6 +1328,8 @@ class Store
     std::shared_ptr<runtime::ISharedMemoryAllocator> _sharedAllocator;
     /// Its tag in its handles (D9), leased for its life. Declared before _runtime, which is made with it.
     detail::StoreTagLease _tag;
+    /// Its debugger. Declared before _runtime, whose instances read the debugger's state.
+    DebuggerLease _debugger;
     runtime::Store _runtime; ///< The store proper.
     /// Where its threads' stacks end, which its executor refers to: its engine's, else the system's.
     std::shared_ptr<execution::IStackBounds const> _stackBounds;

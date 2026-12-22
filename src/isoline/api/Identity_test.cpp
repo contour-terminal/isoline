@@ -33,6 +33,7 @@
 #include <isoline/garbagecollection/CollectorTraits.hpp>
 #include <isoline/interpreter/DispatchKind.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/MemoryLayoutTable.hpp>
 
 using isoline::api::BoundsChoice;
@@ -514,7 +515,7 @@ TEST_CASE("Identity.interpretersAreCanonical")
 {
     // An interpreting engine's code depends on no target, layout, guard or compile caps: whatever its inputs
     // name, its identity names InterpretedTarget, no layout and the defaults; only the interpreter keeps its
-    // dispatch.
+    // dispatch and whether it lowers debug code.
     auto const foreign = IdentityInputs {
         .engine = ExecutionEngine::Reference,
         .mode = ExecutionMode::Deterministic,
@@ -527,6 +528,7 @@ TEST_CASE("Identity.interpretersAreCanonical")
         .guardLayout = isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 1 } << 20,
                                                         .guardBytes = uint64_t { 1 } << 16 },
         .dispatch = isoline::interpreter::Dispatch::Threaded,
+        .debugCode = isoline::runtime::DebugCode::Emitted,
     };
     auto const canonical = EngineIdentity {};
     for (auto const engine: { ExecutionEngine::Reference, ExecutionEngine::Interpreter })
@@ -541,12 +543,15 @@ TEST_CASE("Identity.interpretersAreCanonical")
         CHECK(identity.mode == ExecutionMode::Deterministic);
         auto plain = IdentityInputs { .engine = engine, .mode = ExecutionMode::Deterministic };
         plain.dispatch = foreign.dispatch;
+        plain.debugCode = foreign.debugCode;
         CHECK(identityOf(plain) == identity);
     }
     auto interpreter = foreign;
     interpreter.engine = ExecutionEngine::Interpreter;
     CHECK(identityOf(interpreter).dispatch == isoline::interpreter::Dispatch::Threaded);
     CHECK_FALSE(identityOf(foreign).dispatch.has_value());
+    CHECK(identityOf(interpreter).debugCode == isoline::runtime::DebugCode::Emitted);
+    CHECK(identityOf(foreign).debugCode == isoline::runtime::DebugCode::Omitted);
     // The compiled engine keeps each of them.
     auto compiled = foreign;
     compiled.engine = ExecutionEngine::Compiled;
@@ -556,6 +561,7 @@ TEST_CASE("Identity.interpretersAreCanonical")
     CHECK(kept.spectre == foreign.spectre);
     CHECK(kept.compileLimits == foreign.compileLimits);
     CHECK_FALSE(kept.dispatch.has_value());
+    CHECK(kept.debugCode == isoline::runtime::DebugCode::Omitted);
 }
 
 TEST_CASE("PageSizeProbe.hostAgreesWithTheVirtualMemory")
