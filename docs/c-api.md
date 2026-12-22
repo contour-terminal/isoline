@@ -511,6 +511,9 @@ argument, which `wasm_val_t` cannot hold, says to use `isoline_func_call()`, whe
 | `ISOLINE_CALL_FAILURE_HOST_FAILURE` | a host function returned a trap of `wasm_trap_new()`, or results not of its type | none |
 | `ISOLINE_CALL_FAILURE_UNCAUGHT_EXCEPTION` | the guest threw an exception nothing caught (`isoline_trap_exception()`) | none |
 | `ISOLINE_CALL_FAILURE_ARGUMENT_MISMATCH` | refused before the guest ran, or a result it returned not handed over (`wasm_` functions only) | none |
+| `ISOLINE_CALL_FAILURE_LOCKED_DOWN` | a component call refused before its guest ran: an earlier failure locked its store down | none |
+| `ISOLINE_CALL_FAILURE_CANCELLED` | a component call that resolved cancelled, as its caller asked | none |
+| `ISOLINE_CALL_FAILURE_STORE_DELETED` | a component call whose store was deleted before it resolved | none |
 
 - **A host function's trap comes back by identity.** The trap a callback returns is handed to whoever called
   into the guest as the same object, its message intact, however deeply the callback ran. A nested call's

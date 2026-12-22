@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// What component.h's stores, instances and functions are (plan P17b, Task 3): a ComponentStoreContext, owned
+// by the isoline_component_store_t and reached by every handle into the store through a weak pointer, as
+// P17a's StoreContext is (D3): a handle outliving its store is refused, and every entry holds the context for
+// the whole call, so a store deleted inside one of its calls ends when the outermost call returns, never
+// while it is busy.
+#pragma once
+
+#include <cstdint>
+#include <expected>
+#include <memory>
+#include <vector>
+
+#include <isoline/api/Engine.hpp>
+#include <isoline/c/component.h>
+#include <isoline/c/detail/ComponentValues.hpp>
+#include <isoline/c/detail/Engine.hpp>
+#include <isoline/component/Limits.hpp>
+#include <isoline/component/api/ComponentStore.hpp>
+#include <isoline/component/api/Linker.hpp>
+
+namespace isoline::c::detail
+{
+
+/// A component store of the C API: its engine, the allocator of its memories and the C++ store.
+///
+/// Made with std::shared_ptr's own constructor, never std::make_shared, so that a weak handle into a deleted
+/// store holds no more than the control block.
+class ComponentStoreContext
+{
+  public:
+    /// A store of @p engine keeping to @p limits.
+    /// @return The context; or INVALID_ARGUMENT for limits that would refuse every thread the store makes.
+    ///         Throws std::bad_alloc.
+    [[nodiscard]] static auto create(std::shared_ptr<EngineState const> engine,
+                                     component::ComponentLimits const& limits)
+        -> std::expected<std::shared_ptr<ComponentStoreContext>, isoline_error_t*>;
+
+    ComponentStoreContext(ComponentStoreContext const&) = delete;
+    ComponentStoreContext(ComponentStoreContext&&) = delete;
+    ComponentStoreContext& operator=(ComponentStoreContext const&) = delete;
+    ComponentStoreContext& operator=(ComponentStoreContext&&) = delete;
+    ~ComponentStoreContext() = default;
+
+    /// The C++ store.
+    [[nodiscard]] auto store() noexcept -> component::api::ComponentStore& { return *_store; }
+
+    /// The engine.
+    [[nodiscard]] auto engine() const noexcept -> EngineState const& { return *_engine; }
+
+    /// Whether isoline_component_store_delete() ended the store for every later entry.
+    [[nodiscard]] auto isDeleted() const noexcept -> bool { return _isDeleted; }
+
+    /// Ends the store for every later entry.
+    void markDeleted() noexcept { _isDeleted = true; }
+
+    /// Whether a call into the store from C is in progress: a host function runs inside one.
+    [[nodiscard]] auto isRunning() const noexcept -> bool { return _entries != 0; }
+
+    /// What argument values built for @p function are stamped with: equal for every handle of one function of
+    /// the store, so a builder made through one handle is accepted by another.
+    /// @return Its owner, never NoValuesOwner. Throws std::bad_alloc.
+    [[nodiscard]] auto ownerOf(component::api::ComponentFunction const& function) -> ValuesOwner;
+
+    /// A call into the store from C, for as long as it lives.
+    class EntryScope
+    {
+      public:
+        /// Enters @p context's store.
+        explicit EntryScope(ComponentStoreContext& context) noexcept: _context { &context }
+        {
+            ++context._entries;
+        }
+        ~EntryScope() { --_context->_entries; }
+        EntryScope(EntryScope const&) = delete;
+        EntryScope(EntryScope&&) = delete;
+        EntryScope& operator=(EntryScope const&) = delete;
+        EntryScope& operator=(EntryScope&&) = delete;
+
+      private:
+        ComponentStoreContext* _context; ///< The store entered.
+    };
+
+  private:
+    ComponentStoreContext(std::shared_ptr<EngineState const> engine,
+                          std::unique_ptr<api::IMemoryAllocator> allocator) noexcept:
+        _engine { std::move(engine) }, _allocator { std::move(allocator) }
+    {
+    }
+
+    std::shared_ptr<EngineState const> _engine;                   ///< The engine; destroyed last.
+    std::unique_ptr<api::IMemoryAllocator> _allocator;            ///< Allocates the store's memories.
+    std::unique_ptr<component::api::ComponentStore> _store {};    ///< The C++ store; destroyed first.
+    std::vector<component::api::ComponentFunction> _functions {}; ///< The functions handed out, by owner - 1.
+    uint32_t _entries = 0;                                        ///< The calls into the store in progress.
+    bool _isDeleted = false; ///< Whether isoline_component_store_delete() ended it.
+};
+
+/// The context @p context refers to, when its store is alive and not deleted; null otherwise.
+[[nodiscard]] inline auto lockContext(std::weak_ptr<ComponentStoreContext> const& context) noexcept
+    -> std::shared_ptr<ComponentStoreContext>
+{
+    auto locked = context.lock();
+    return locked && !locked->isDeleted() ? locked : nullptr;
+}
+
+} // namespace isoline::c::detail
+
+/// A linker (component.h).
+struct isoline_component_linker_t
+{
+    isoline::component::api::Linker linker; ///< The definitions.
+};
+
+/// A component store's options (component.h): its caps.
+struct isoline_component_store_options_t
+{
+    isoline::component::ComponentLimits limits {}; ///< The caps.
+};
+
+/// A component store (component.h): the one strong owner of its context.
+struct isoline_component_store_t
+{
+    std::shared_ptr<isoline::c::detail::ComponentStoreContext> context; ///< The store; never null.
+};
+
+/// An instance (component.h): weak to its store.
+struct isoline_component_instance_t
+{
+    std::weak_ptr<isoline::c::detail::ComponentStoreContext> context; ///< Its store.
+    isoline::component::api::ComponentInstance instance;              ///< The instance.
+};
+
+/// A function an instance exports (component.h): weak to its store.
+struct isoline_component_func_t
+{
+    std::weak_ptr<isoline::c::detail::ComponentStoreContext> context; ///< Its store.
+    isoline::component::api::ComponentInstance instance;              ///< The instance it is called through.
+    isoline::component::api::ComponentFunction function;              ///< The function.
+    isoline::c::detail::ValuesOwner owner; ///< What its arguments are stamped with.
+};

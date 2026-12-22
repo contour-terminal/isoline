@@ -14,9 +14,11 @@
 #include <stdint.h>
 
 #include <isoline/c/cache.h>
+#include <isoline/c/component_value.h>
 #include <isoline/c/engine.h>
 #include <isoline/c/error.h>
 #include <isoline/c/export.h>
+#include <isoline/c/store.h>
 
 /* After export.h, which gives wasm.h's WASM_API_EXTERN the C API's annotation. */
 #include <wasm.h>
@@ -89,6 +91,17 @@ enum isoline_component_limit_enum
     ISOLINE_COMPONENT_LIMIT_THREADS = 29,             /**< Live component threads of one store. */
     ISOLINE_COMPONENT_LIMIT_FIBER_HOST_RESERVE = 30,  /**< Host stack bytes each fiber reserves. */
     ISOLINE_COMPONENT_LIMIT_FIBER_STACK_BYTES = 31,   /**< Host reserves of one store's fiber stacks. */
+};
+
+/** Whether a component store runs guest code: one of the ISOLINE_STORE_ lockdown constants. */
+typedef uint8_t isoline_lockdown_state_t;
+
+/** A component store's lockdown states. */
+enum isoline_lockdown_state_enum
+{
+    ISOLINE_STORE_LIVE,        /**< Its guests run. */
+    ISOLINE_STORE_LOCKED_DOWN, /**< A trap, an interrupt or a failure locked it down: no guest code of it
+                                  runs. */
 };
 
 #if defined(__cplusplus)
@@ -207,6 +220,162 @@ extern "C"
     /** The name of @p limit, a static string; NULL for a key the library does not know. */
     ISOLINE_API char const* ISOLINE_CALL isoline_component_limit_name(isoline_component_limit_t limit)
         ISOLINE_NOEXCEPT;
+
+    /** Definitions a component's imports are satisfied with. */
+    typedef struct isoline_component_linker_t isoline_component_linker_t;
+
+    /** How a component store is made: its caps, set key by key. */
+    typedef struct isoline_component_store_options_t isoline_component_store_options_t;
+
+    /**
+     * A store of component instances, owned by its receiver: one thread at a time, its interrupt from any.
+     * Its instances and functions refer to it weakly: once it is deleted they are refused (STORE_DELETED).
+     * Deleted while one of its calls runs (from a host function), it ends when the outermost call returns.
+     */
+    typedef struct isoline_component_store_t isoline_component_store_t;
+
+    /** An instance of a component in a store, owned by its receiver. */
+    typedef struct isoline_component_instance_t isoline_component_instance_t;
+
+    /** A function an instance exports, owned by its receiver. */
+    typedef struct isoline_component_func_t isoline_component_func_t;
+
+    /**
+     * A linker with no definitions, of @p options' features and caps (NULL: the defaults).
+     * @param outLinker Receives it, owned by the caller.
+     * @return NULL; or INVALID_ARGUMENT for a NULL out pointer.
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL isoline_component_linker_new(
+        isoline_component_options_t const* options, isoline_component_linker_t** outLinker) ISOLINE_NOEXCEPT;
+
+    /**
+     * Defines the core module @p module at the import name @p name (UTF-8, @p nameLength bytes).
+     * @return NULL; or INVALID_ARGUMENT for a name defined already, one that is no import name, or a NULL
+     *         argument.
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL
+    isoline_component_linker_define_module(isoline_component_linker_t* linker,
+                                           char const* name,
+                                           size_t nameLength,
+                                           wasm_module_t const* module) ISOLINE_NOEXCEPT;
+
+    /** Deletes @p linker; NULL is nothing to do. Stores keep what they bound of it. */
+    ISOLINE_API void ISOLINE_CALL isoline_component_linker_delete(isoline_component_linker_t* linker)
+        ISOLINE_NOEXCEPT;
+
+    /**
+     * New store options: the default caps.
+     * @param outOptions Receives them, owned by the caller.
+     * @return NULL; or INVALID_ARGUMENT for a NULL out pointer.
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL
+    isoline_component_store_options_new(isoline_component_store_options_t** outOptions) ISOLINE_NOEXCEPT;
+
+    /** Deletes @p options; NULL is nothing to do. */
+    ISOLINE_API void ISOLINE_CALL
+    isoline_component_store_options_delete(isoline_component_store_options_t* options) ISOLINE_NOEXCEPT;
+
+    /**
+     * Sets a cap of the store: its values' live bytes, handles, threads, nested calls and the rest.
+     * @return NULL; UNKNOWN_OPTION for a cap key the library does not know; INVALID_ARGUMENT for a value past
+     *         the cap's width, or a NULL argument.
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL
+    isoline_component_store_options_set_limit(isoline_component_store_options_t* options,
+                                              isoline_component_limit_t limit,
+                                              uint64_t value) ISOLINE_NOEXCEPT;
+
+    /**
+     * An empty, live store of @p engine; every store runs its own loop, which a synchronous call of an async
+     * export drives inside the call.
+     * @param options Its caps; NULL is the defaults.
+     * @param outStore Receives it, owned by the caller.
+     * @return NULL; INVALID_ARGUMENT for caps that would refuse every thread the store makes (its message
+     * says which), or a NULL argument.
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL
+    isoline_component_store_new(wasm_engine_t* engine,
+                                isoline_component_store_options_t const* options,
+                                isoline_component_store_t** outStore) ISOLINE_NOEXCEPT;
+
+    /**
+     * Deletes @p store: its instances, functions and argument builders are refused from now on. Called from
+     * inside one of its calls, the store ends once the outermost call returned. NULL is nothing to do.
+     */
+    ISOLINE_API void ISOLINE_CALL isoline_component_store_delete(isoline_component_store_t* store)
+        ISOLINE_NOEXCEPT;
+
+    /**
+     * A handle to the store's interrupt (store.h's isoline_interrupt_handle_t): interrupting stops the call
+     * running in the store, which then traps INTERRUPTED and locks the store down. It outlives the store.
+     * @return It, owned by the caller; NULL for a NULL or deleted store.
+     */
+    ISOLINE_API isoline_interrupt_handle_t* ISOLINE_CALL
+    isoline_component_store_interrupt_handle(isoline_component_store_t const* store) ISOLINE_NOEXCEPT;
+
+    /** Whether @p store is locked down; ISOLINE_STORE_LOCKED_DOWN for a NULL or deleted store. */
+    ISOLINE_API isoline_lockdown_state_t ISOLINE_CALL
+    isoline_component_store_lockdown_state(isoline_component_store_t const* store) ISOLINE_NOEXCEPT;
+
+    /**
+     * Instantiates @p component in @p store with @p linker's definitions; a start function runs.
+     * @param outInstance Receives the instance, owned by the caller.
+     * @return NULL; or UNSATISFIED_IMPORT, IMPORT_TYPE_MISMATCH, FOREIGN_INSTANCE (each naming the import),
+     *         ENGINE_MISMATCH, INSTANTIATION_FAILURE (the store may be locked down), REENTRANT_CALL from
+     * inside one of the store's calls, STORE_DELETED, INVALID_ARGUMENT.
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL
+    isoline_component_instantiate(isoline_component_store_t* store,
+                                  isoline_component_t const* component,
+                                  isoline_component_linker_t const* linker,
+                                  isoline_component_instance_t** outInstance) ISOLINE_NOEXCEPT;
+
+    /** Deletes @p instance; NULL is nothing to do. Its functions stay callable while the store lives. */
+    ISOLINE_API void ISOLINE_CALL isoline_component_instance_delete(isoline_component_instance_t* instance)
+        ISOLINE_NOEXCEPT;
+
+    /**
+     * The function @p instance exports at @p path (export names joined by `#`: `api#run`).
+     * @param outFunc Receives it, owned by the caller.
+     * @return NULL; INVALID_ARGUMENT for no function at @p path, or a NULL argument; STORE_DELETED.
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL
+    isoline_component_instance_func(isoline_component_instance_t const* instance,
+                                    char const* path,
+                                    size_t pathLength,
+                                    isoline_component_func_t** outFunc) ISOLINE_NOEXCEPT;
+
+    /** Deletes @p func; NULL is nothing to do. */
+    ISOLINE_API void ISOLINE_CALL isoline_component_func_delete(isoline_component_func_t* func)
+        ISOLINE_NOEXCEPT;
+
+    /**
+     * A builder of @p func's arguments, one root per parameter, charged to its store's live-bytes budget. It
+     * keeps the store's state alive while it lives.
+     * @param outBuilder Receives it, owned by the caller (isoline_component_value_builder_delete()).
+     * @return NULL; STORE_DELETED; INVALID_ARGUMENT for a NULL argument.
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL
+    isoline_component_func_arguments(isoline_component_func_t const* func,
+                                     isoline_component_value_builder_t** outBuilder) ISOLINE_NOEXCEPT;
+
+    /**
+     * Calls @p func synchronously with @p arguments, which it lends. An async export runs its store's loop
+     * inside the call; one that cannot progress traps (deadlock detected). The thread is prepared for the
+     * engine for the call's length, as isoline_engine_prepare_thread() prepares it.
+     * @param arguments Built by isoline_component_func_arguments() of this function.
+     * @param outResults Receives the results, one root per result, owned by the caller; NULL when it trapped.
+     * @param outTrap Receives how the call ended abruptly, owned by the caller (isoline_trap_failure():
+     *        TRAP, INTERRUPTED, HOST_FAILURE, LOCKED_DOWN with no guest entry, STORE_DELETED), else NULL;
+     * when NULL, an abrupt end is an error of code CALL holding the trap (isoline_error_trap()).
+     * @return NULL; VALUE_TYPE_MISMATCH for arguments built for another function or not of its types;
+     *         STORE_DELETED; THREAD_PREPARATION_UNAVAILABLE; INVALID_ARGUMENT for a NULL argument; CALL.
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL
+    isoline_component_func_call(isoline_component_func_t const* func,
+                                isoline_component_values_t const* arguments,
+                                isoline_component_values_t** outResults,
+                                wasm_trap_t** outTrap) ISOLINE_NOEXCEPT;
 
 #if defined(__cplusplus)
 }

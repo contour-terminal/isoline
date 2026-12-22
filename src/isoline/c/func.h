@@ -56,6 +56,12 @@ enum isoline_call_failure_enum
      * has no other channel, reports it as a trap.
      */
     ISOLINE_CALL_FAILURE_ARGUMENT_MISMATCH,
+    /** A component call refused before its guest ran, its store locked down by an earlier failure. */
+    ISOLINE_CALL_FAILURE_LOCKED_DOWN,
+    /** A component call that resolved cancelled, as its caller asked: it has no results. */
+    ISOLINE_CALL_FAILURE_CANCELLED,
+    /** A component call whose store was deleted before it resolved. */
+    ISOLINE_CALL_FAILURE_STORE_DELETED,
     /** What isoline_trap_failure() gives for NULL. */
     ISOLINE_CALL_FAILURE_INVALID = 0xFF,
 };

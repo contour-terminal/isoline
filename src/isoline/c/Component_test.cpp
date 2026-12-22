@@ -162,7 +162,8 @@ TEST_CASE("Component.throughCacheHitsSecondTime", "[c-api][component][cache]")
                 == nullptr);
         CHECK(isoline_component_export_count(component) == 2);
         isoline_component_delete(component);
-        auto statistics = isoline_cache_statistics_t { .struct_size = sizeof(isoline_cache_statistics_t) };
+        auto statistics = isoline_cache_statistics_t {};
+        statistics.struct_size = sizeof(isoline_cache_statistics_t);
         isoline_cache_statistics(cache, &statistics);
         // Two core modules: missed and stored by the first load, both hits of the second.
         CHECK(statistics.misses == 2);

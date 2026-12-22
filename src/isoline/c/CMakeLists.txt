@@ -40,6 +40,7 @@ set(isolineCSources
     Abi.cpp
     Cache.cpp
     Component.cpp
+    ComponentStore.cpp
     ComponentValue.cpp
     Engine.cpp
     Error.cpp

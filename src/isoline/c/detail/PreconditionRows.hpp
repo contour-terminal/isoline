@@ -46,7 +46,7 @@ struct PreconditionRow
 inline constexpr auto PreconditionRows = std::to_array<PreconditionRow>({
     // Engines: options are checked before an engine is chosen or made (UNMET_FEATURE_PREREQUISITE).
     { .site = "isoline::api::Engine::Engine", .guard = "isoline::c::detail::makeEngineState", .code = ISOLINE_ERROR_UNMET_FEATURE_PREREQUISITE },
-    { .site = "isoline::api::Engine::prepareThread", .guard = "isoline_engine_prepare_thread::$_0::operator()", .code = 0 },
+    { .site = "isoline::api::Engine::prepareThread", .guard = "isoline_engine_prepare_thread::$_0::operator()|isoline_component_func_call::$_0::operator()|isoline_component_instantiate::$_0::operator()", .code = 0 },
     { .site = "isoline::api::EngineChoice::~EngineChoice", .guard = "isoline::c::detail::(anonymous namespace)::chooseConfig", .code = 0 },
     { .site = "isoline::api::EngineChoiceRequest::~EngineChoiceRequest", .guard = "isoline::c::detail::(anonymous namespace)::chooseConfig", .code = 0 },
     { .site = "isoline::api::EngineConfig::~EngineConfig", .guard = "isoline::c::detail::(anonymous namespace)::ChosenConfig::~ChosenConfig|isoline::c::detail::(anonymous namespace)::chooseConfig|isoline::c::detail::makeEngineState", .code = 0 },
@@ -56,7 +56,7 @@ inline constexpr auto PreconditionRows = std::to_array<PreconditionRow>({
     { .site = "isoline::api::Engine::load", .guard = "isoline::c::detail::loadModule", .code = ISOLINE_ERROR_MODULE_TOO_LARGE },
     { .site = "isoline::validate::specMessage", .guard = "isoline::api::describe(std::variant const&)::$_3::operator()|isoline::c::detail::ErrorRow::report", .code = ISOLINE_ERROR_VALIDATION },
     // Stores: made through api::Store::create(), which refuses as a value what the constructor would Require.
-    { .site = "isoline::api::Engine::defaultMemoryAllocator", .guard = "isoline::c::detail::StoreContext::create", .code = 0 },
+    { .site = "isoline::api::Engine::defaultMemoryAllocator", .guard = "isoline::c::detail::StoreContext::create|isoline::c::detail::ComponentStoreContext::create", .code = 0 },
     { .site = "isoline::api::Store::create", .guard = "isoline::c::detail::StoreContext::create", .code = 0 },
     // Definitions: refused while a call into the store runs (D7), so no store vector grows under an activation.
     { .site = "isoline::api::Store::define", .guard = "isoline::c::detail::defineCallback", .code = ISOLINE_ERROR_REENTRANT_CALL },
@@ -114,12 +114,12 @@ inline constexpr auto PreconditionRows = std::to_array<PreconditionRow>({
     { .site = "isoline::api::OwnedRoot::~OwnedRoot", .guard = "isoline::c::detail::HeldReference::make|isoline::c::detail::HeldReferenceState::~HeldReferenceState|isoline::c::detail::(anonymous namespace)::rootPayload|isoline::c::detail::TrapState::~TrapState", .code = 0 },
     { .site = "isoline::api::RootScope::~RootScope", .guard = "isoline::c::detail::callFunction|isoline::c::detail::getGlobal|wasm_table_get::$_0::operator()", .code = 0 },
     { .site = "isoline::api::Store::~Store", .guard = "isoline::c::detail::StoreContext::create|isoline::c::detail::StoreContext::~StoreContext", .code = 0 },
-    { .site = "isoline::api::ThreadPreparation::~ThreadPreparation", .guard = "isoline_engine_prepare_thread::$_0::operator()|isoline_thread_preparation_t::~isoline_thread_preparation_t", .code = 0 },
+    { .site = "isoline::api::ThreadPreparation::~ThreadPreparation", .guard = "isoline_engine_prepare_thread::$_0::operator()|isoline_thread_preparation_t::~isoline_thread_preparation_t|isoline_component_func_call::$_0::operator()|isoline_component_instantiate::$_0::operator()", .code = 0 },
     { .site = "core::fs::detail::DirectoryReader::~DirectoryReader", .guard = "*", .code = 0 },
     { .site = "core::fs::detail::NativeContext::~NativeContext", .guard = "*", .code = 0 },
     { .site = "core::fs::detail::OwnedHandle::~OwnedHandle", .guard = "*", .code = 0 },
     { .site = "core::platform::detail::PowerHandlerRegistryState::~PowerHandlerRegistryState", .guard = "*", .code = 0 },
-    { .site = "isoline::api::(anonymous namespace)::ReservedMemories::~ReservedMemories", .guard = "isoline::c::detail::StoreContext::create|isoline::c::detail::StoreContext::~StoreContext", .code = 0 },
+    { .site = "isoline::api::(anonymous namespace)::ReservedMemories::~ReservedMemories", .guard = "isoline::c::detail::StoreContext::create|isoline::c::detail::StoreContext::~StoreContext|isoline::c::detail::ComponentStoreContext::create|isoline::c::detail::ComponentStoreContext::~ComponentStoreContext", .code = 0 },
     { .site = "isoline::api::Module::Contents::~Contents", .guard = "*", .code = 0 },
     { .site = "isoline::api::Module::~Module", .guard = "*", .code = 0 },
     { .site = "isoline::execution::(anonymous namespace)::SystemCodeMemory::~SystemCodeMemory", .guard = "*", .code = 0 },
@@ -162,6 +162,19 @@ inline constexpr auto PreconditionRows = std::to_array<PreconditionRow>({
     { .site = "isoline::component::canonical::ValueView::childCount", .guard = "isoline_component_value_child_count|isoline_component_value_first_child", .code = 0 },
     { .site = "isoline::component::canonical::ValueView::children", .guard = "isoline_component_value_first_child", .code = 0 },
     { .site = "isoline::component::canonical::ValueView::kind", .guard = "isoline_component_value_kind|(anonymous namespace)::shapeOf", .code = 0 },
+    // Component stores (P17b): made through ComponentStoreContext::create(), which refuses limits that would refuse
+    // every thread; ended by the context, which every entry holds, so never while busy; entered with the thread
+    // prepared and the context held; their handles refused once the store is deleted.
+    { .site = "isoline::component::api::ComponentStore::ComponentStore", .guard = "isoline::c::detail::ComponentStoreContext::create", .code = ISOLINE_ERROR_INVALID_ARGUMENT },
+    { .site = "isoline::component::api::ComponentStore::~ComponentStore", .guard = "isoline::c::detail::ComponentStoreContext::create|isoline::c::detail::ComponentStoreContext::~ComponentStoreContext", .code = 0 },
+    { .site = "isoline::component::api::ComponentStore::instantiate", .guard = "isoline_component_instantiate::$_0::operator()", .code = 0 },
+    { .site = "isoline::component::api::ComponentStore::runtime", .guard = "isoline_component_func_arguments::$_0::operator()", .code = ISOLINE_ERROR_STORE_DELETED },
+    { .site = "isoline::component::api::ComponentInstance::call", .guard = "isoline_component_func_call::$_0::operator()", .code = 0 },
+    { .site = "isoline::component::api::ComponentInstance::function", .guard = "isoline_component_instance_func::$_0::operator()", .code = ISOLINE_ERROR_STORE_DELETED },
+    { .site = "isoline::component::api::ComponentFunction::type", .guard = "isoline_component_func_arguments::$_0::operator()", .code = ISOLINE_ERROR_STORE_DELETED },
+    { .site = "isoline::component::api::Linker::defineModule", .guard = "isoline_component_linker_define_module::$_0::operator()", .code = 0 },
+    { .site = "isoline::component::canonical::ValueBuilder::ValueBuilder", .guard = "isoline::c::detail::newValueBuilder", .code = 0 },
+    { .site = "isoline::component::canonical::Trap::message", .guard = "(anonymous namespace)::endOf|isoline::c::detail::ErrorRow::report", .code = 0 },
     { .site = "isoline::component::canonical::Values::~Values", .guard = "*", .code = 0 },
     { .site = "isoline::component::canonical::ValueBuilder::~ValueBuilder", .guard = "*", .code = 0 },
 });

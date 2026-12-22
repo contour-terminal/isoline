@@ -641,6 +641,22 @@ auto componentValueOfAnotherKind() -> isoline_error_code_t
     return string == ISOLINE_ERROR_INVALID_ARGUMENT && handle == string && zeros ? string : 0;
 }
 
+/// A component store whose caps refuse every thread it would make: refused before the store is made.
+auto componentStoreLimits() -> isoline_error_code_t
+{
+    auto* const engine = wasm_engine_new();
+    auto* options = static_cast<isoline_component_store_options_t*>(nullptr);
+    isoline_error_delete(isoline_component_store_options_new(&options));
+    isoline_error_delete(
+        isoline_component_store_options_set_limit(options, ISOLINE_COMPONENT_LIMIT_THREADS, 0));
+    auto* store = static_cast<isoline_component_store_t*>(nullptr);
+    auto const code = codeOf(isoline_component_store_new(engine, options, &store));
+    isoline_component_store_delete(store);
+    isoline_component_store_options_delete(options);
+    wasm_engine_delete(engine);
+    return code;
+}
+
 using Scenario = isoline_error_code_t (*)();
 
 /// Each row's scenario, by site: what the C API answers the input that would violate the site's
@@ -685,6 +701,7 @@ auto scenarios() -> std::map<std::string_view, Scenario>
         { "isoline::component::canonical::Values::root", &valueRootPastEnd },
         { "isoline::component::canonical::ValueView::string", &componentValueOfAnotherKind },
         { "isoline::component::canonical::ValueView::resource", &componentValueOfAnotherKind },
+        { "isoline::component::api::ComponentStore::ComponentStore", &componentStoreLimits },
     };
     for (auto const& row: PreconditionRows)
     {

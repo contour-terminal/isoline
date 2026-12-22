@@ -107,7 +107,7 @@ set(isolineThreadingCTestPrograms component threads signal)
 # The components the component programs load: tests/c/data/components/<name>.wat, compiled at build time by the
 # isoline tool into one directory, which each program is given as ISOLINE_C_COMPONENT_DIR. Compiled rather than
 # checked in, so a fixture's binary can never drift from its text.
-set(isolineComponentCTestPrograms component)
+set(isolineComponentCTestPrograms component component_call)
 set(isolineCTestComponentDir "${CMAKE_CURRENT_BINARY_DIR}/components")
 file(GLOB isolineCTestComponentSources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/data/components/*.wat")
 set(isolineCTestComponents "")
