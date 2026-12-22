@@ -9,29 +9,28 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "ThreadShim.h"
 #include <isoline/c/isoline.h>
 
-#include "ThreadShim.h"
-
-#define C_TEST_SUITE "threads"
-#define C_TEST_SHARE_CASES(X) X(sharedModuleEightStores) X(storeMovesBetweenThreads)
+#define C_TEST_SUITE              "threads"
+#define C_TEST_SHARE_CASES(X)     X(sharedModuleEightStores) X(storeMovesBetweenThreads)
 #define C_TEST_INTERRUPT_CASES(X) X(interruptFromOtherThread) X(handleOutlivesStore)
-#define C_TEST_OTHER_CASES(X) X(errorsCrossThreads) X(preparationPassedThrough) X(storeOnASmallStack)
-#define C_TEST_CASES(X) C_TEST_SHARE_CASES(X) C_TEST_INTERRUPT_CASES(X) C_TEST_OTHER_CASES(X)
+#define C_TEST_OTHER_CASES(X)     X(errorsCrossThreads) X(preparationPassedThrough) X(storeOnASmallStack)
+#define C_TEST_CASES(X)           C_TEST_SHARE_CASES(X) C_TEST_INTERRUPT_CASES(X) C_TEST_OTHER_CASES(X)
 #include "IsolineCTest.h"
 
 /* (module (func (export "loop") (loop (br 0))) (func (export "add") (param i32 i32) (result i32)
  *         local.get 0 local.get 1 i32.add)) */
 static uint8_t const c_test_module[] = {
-    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0a, 0x02, 0x60, 0x00, 0x00, 0x60, 0x02, 0x7f,
-    0x7f, 0x01, 0x7f, 0x03, 0x03, 0x02, 0x00, 0x01, 0x07, 0x0e, 0x02, 0x04, 0x6c, 0x6f, 0x6f, 0x70, 0x00,
-    0x00, 0x03, 0x61, 0x64, 0x64, 0x00, 0x01, 0x0a, 0x11, 0x02, 0x07, 0x00, 0x03, 0x40, 0x0c, 0x00, 0x0b,
-    0x0b, 0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x6a, 0x0b,
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0a, 0x02, 0x60, 0x00, 0x00, 0x60,
+    0x02, 0x7f, 0x7f, 0x01, 0x7f, 0x03, 0x03, 0x02, 0x00, 0x01, 0x07, 0x0e, 0x02, 0x04, 0x6c,
+    0x6f, 0x6f, 0x70, 0x00, 0x00, 0x03, 0x61, 0x64, 0x64, 0x00, 0x01, 0x0a, 0x11, 0x02, 0x07,
+    0x00, 0x03, 0x40, 0x0c, 0x00, 0x0b, 0x0b, 0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x6a, 0x0b,
 };
 
 /* How many threads share the module, and how many calls each makes. */
 #define C_TEST_THREADS 8
-#define C_TEST_CALLS 1000
+#define C_TEST_CALLS   1000
 
 /* A store and the module's two exports in it. */
 typedef struct c_test_world_t
@@ -355,7 +354,8 @@ static void c_test_small_stack(void* context)
     if (small->made)
     {
         small->good = c_test_add_calls(&world, 10);
-        isoline_error_delete(isoline_store_limit(world.store, ISOLINE_LIMIT_NESTED_INVOCATIONS, &small->nestings));
+        isoline_error_delete(
+            isoline_store_limit(world.store, ISOLINE_LIMIT_NESTED_INVOCATIONS, &small->nestings));
     }
     if (world.store != NULL)
         c_test_world_delete(&world);
@@ -404,17 +404,21 @@ ISOLINE_TEST_CASE(storeOnASmallStack)
         REQUIRE(module != NULL);
         small.engine = engine;
         small.module = module;
-        /* wasm_store_new() of the engine's limits fits the thread it is made on: fewer nestings where its stack
-         * holds fewer, never NULL. */
-        REQUIRE(c_test_thread_start_with_stack(&thread, &c_test_small_stack, &small, C_TEST_SMALL_STACK) == 0);
+        /* wasm_store_new() of the engine's limits fits the thread it is made on: fewer nestings where its
+         * stack holds fewer, never NULL. */
+        REQUIRE(c_test_thread_start_with_stack(&thread, &c_test_small_stack, &small, C_TEST_SMALL_STACK)
+                == 0);
         c_test_thread_join(&thread);
         CHECK(small.made);
         CHECK(small.good == 10);
         REQUIRE(isoline_engine_limit(engine, ISOLINE_LIMIT_NESTED_INVOCATIONS, &engineNestings) == NULL);
         CHECK(small.nestings > 0);
         CHECK(small.nestings <= engineNestings);
-        /* ISOLINE_STACK_FIT_AS_GIVEN keeps the engine's nestings: refused exactly where the fit lowered them. */
-        CHECK(small.asGiven == (small.nestings < engineNestings ? ISOLINE_ERROR_INVALID_ARGUMENT : 0));
+        /* ISOLINE_STACK_FIT_AS_GIVEN keeps the engine's nestings: refused exactly where the fit lowered them.
+         */
+        CHECK(small.asGiven
+              == (small.nestings < engineNestings ? (isoline_error_code_t) ISOLINE_ERROR_INVALID_ARGUMENT
+                                                  : (isoline_error_code_t) 0));
         wasm_module_delete(module);
         wasm_engine_delete(engine);
     }

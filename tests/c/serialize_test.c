@@ -18,12 +18,12 @@
 
 #define C_TEST_SUITE               "serialize"
 #define C_TEST_ROUND_TRIP_CASES(X) X(roundTripInProcess) X(sameKeyAcrossEngines) X(interpreterEngineEmpty)
-#define C_TEST_HOSTILE_CASES(X)                                                              \
-    X(foreignKeyRefused)                                                                     \
-    X(randomKeysDiffer)                                                                      \
-    X(tamperedRefused)                                                                       \
-    X(truncatedRefused) X(randomBytesRefused) X(lyingSizeRefused) X(identityMismatchRefused) \
-        X(cacheKeyOfWrongSizeRefused)
+#define C_TEST_HOSTILE_CASES(X) \
+    X(foreignKeyRefused)        \
+    X(randomKeysDiffer)         \
+    X(tamperedRefused)          \
+    X(truncatedRefused)         \
+    X(randomBytesRefused) X(lyingSizeRefused) X(identityMismatchRefused) X(cacheKeyOfWrongSizeRefused)
 #define C_TEST_CASES(X) C_TEST_ROUND_TRIP_CASES(X) C_TEST_HOSTILE_CASES(X)
 #include "IsolineCTest.h"
 
@@ -325,11 +325,11 @@ ISOLINE_TEST_CASE(truncatedRefused)
 
 ISOLINE_TEST_CASE(randomBytesRefused)
 {
-    wasm_engine_t* const engine =
-        c_test_engine(c_test_compiled_available() ? ISOLINE_EXECUTION_ENGINE_COMPILED
-                                                  : ISOLINE_EXECUTION_ENGINE_INTERPRETER,
-                      NULL,
-                      0);
+    wasm_engine_t* const engine = c_test_engine(
+        (isoline_execution_engine_t) (c_test_compiled_available() ? ISOLINE_EXECUTION_ENGINE_COMPILED
+                                                                  : ISOLINE_EXECUTION_ENGINE_INTERPRETER),
+        NULL,
+        0);
     REQUIRE(engine != NULL);
     size_t const size = (size_t) 1 << 20;
     uint8_t* const bytes = (uint8_t*) malloc(size);
