@@ -287,10 +287,11 @@ inline constexpr auto FuzzTools = std::to_array<FuzzToolRow>({
     { .tool = FuzzTool::CApiSequenceFuzzer,
       .kind = FuzzToolKind::Fuzzer,
       .name = "isoline_c_api_sequence_fuzzer",
-      .summary = "Runs each input as a script of at most 256 calls of the C API, its arguments hostile: NULLs, "
-                 "handles of another store or a deleted one, sizes that lie, nonzero reserved bytes, unknown "
-                 "option keys, calls from inside a host function. A precondition of the C++ code reached from C, "
-                 "a crash or a leak is a finding; a refusal is not.",
+      .summary =
+          "Runs each input as a script of at most 256 calls of the C API, its arguments hostile: NULLs, "
+          "handles of another store or a deleted one, sizes that lie, nonzero reserved bytes, unknown "
+          "option keys, calls from inside a host function. A precondition of the C++ code reached from C, "
+          "a crash or a leak is a finding; a refusal is not.",
       .operands = ReplayOperands,
       .operandCount = OperandCount::AtLeast,
       .inputs = "c_api_sequence",

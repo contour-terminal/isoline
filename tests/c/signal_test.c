@@ -1,28 +1,29 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* isoline_interrupt_handle_interrupt() from a signal handler (plan P17a, D6: it is async-signal-safe): a SIGALRM
- * 50 ms into `loop (br 0)` ends the call with ISOLINE_CALL_FAILURE_INTERRUPTED. POSIX only (CMake builds it where
- * there is SIGALRM); a 10 s watchdog ends a call the interrupt never reached. Label threading. */
+/* isoline_interrupt_handle_interrupt() from a signal handler (plan P17a, D6: it is async-signal-safe): a
+ * SIGALRM 50 ms into `loop (br 0)` ends the call with ISOLINE_CALL_FAILURE_INTERRUPTED. POSIX only (CMake
+ * builds it where there is SIGALRM); a 10 s watchdog ends a call the interrupt never reached. Label
+ * threading. */
 #define _XOPEN_SOURCE 700
+
+#include <sys/time.h>
 
 #include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
-#include <sys/time.h>
-
-#include <isoline/c/isoline.h>
 
 #include "ThreadShim.h"
+#include <isoline/c/isoline.h>
 
-#define C_TEST_SUITE "signal"
+#define C_TEST_SUITE    "signal"
 #define C_TEST_CASES(X) X(interruptFromSignal)
 #include "IsolineCTest.h"
 
 /* (module (func (export "loop") (loop (br 0)))) */
 static uint8_t const c_test_loop[] = {
-    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01,
-    0x00, 0x07, 0x08, 0x01, 0x04, 0x6c, 0x6f, 0x6f, 0x70, 0x00, 0x00, 0x0a, 0x09, 0x01, 0x07, 0x00, 0x03,
-    0x40, 0x0c, 0x00, 0x0b, 0x0b,
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60, 0x00,
+    0x00, 0x03, 0x02, 0x01, 0x00, 0x07, 0x08, 0x01, 0x04, 0x6c, 0x6f, 0x6f, 0x70,
+    0x00, 0x00, 0x0a, 0x09, 0x01, 0x07, 0x00, 0x03, 0x40, 0x0c, 0x00, 0x0b, 0x0b,
 };
 
 /* What the handler interrupts: written before the timer is armed, read only by the handler. */
