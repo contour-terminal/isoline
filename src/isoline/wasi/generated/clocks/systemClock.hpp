@@ -35,6 +35,8 @@ struct Instant
     int64_t seconds {}; ///< `seconds`
     uint32_t nanoseconds {}; ///< `nanoseconds`
 };
+/// `instant`'s fields, in WIT order: what reflection checks Instant against.
+inline constexpr auto InstantFields = std::array<std::string_view, 2> { "seconds", "nanoseconds" };
 
 } // namespace isoline::wasi::generated::clocks::systemClock
 

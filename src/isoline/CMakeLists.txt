@@ -1493,7 +1493,8 @@ if(ISOLINE_TESTING)
     isoline_add_reflection_check(isoline_meta_reflection_test TEST LABELS unit
         SOURCES meta/reflection/EnumReflection_test.cpp meta/reflection/ModuleSurface_test.cpp
                 meta/reflection/CApiReflection_test.cpp meta/reflection/RowReflection_test.cpp
-        LINK_LIBRARIES isoline::core)
+                meta/reflection/BindingsReflection_test.cpp
+        LINK_LIBRARIES isoline::core isoline::component)
     # The annotations rehearsal (P19 Task 7): rows derived from enumerator annotations, only where
     # annotations are native.
     isoline_add_reflection_check(isoline_meta_annotations_test TEST LABELS unit FEATURE annotations

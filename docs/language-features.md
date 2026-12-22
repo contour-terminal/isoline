@@ -334,6 +334,9 @@ The component model's sources were swept the same way (P19 Task 12): of the 245 
 lambda, none is in a `noexcept` function. The native lane named 229; the other 16 are in the member functions of
 `canonical/LiftLower.cpp`'s class templates (`Lifter`, `Lowerer`), which the failing translation unit never
 instantiated, and which are not `noexcept` either (read).
+The WIT tools' and the WASI host's (P19 Task 14): their three checks outside a lambda, in
+`Generator::declarationOrder()`, `HostHttpTypes::consumed()` and `parseAddressPattern()`, are in functions that may
+throw, as their rows say.
 
 A condition only reads: no check interns, allocates or advances anything, so that evaluating it once,
 again, or not at all changes nothing but whether the program ends. The compiler does not hold this. A
@@ -575,6 +578,8 @@ same on both paths. Where reflection is native, two targets exist that the fallb
   `meta-module-surface.reflection` compares with the export lint's ("The reflected module surface").
 - `isoline_c_api_check`, where the C API is built, is compile-only too: the C API's enum mirrors and struct
   members ("The C API's mirrors and layouts").
+- `isoline_wasi_bindings_reflection_check` is compile-only too: the generated WASI bindings against their
+  descriptors ("The generated bindings").
 
 ### Opcode names
 
@@ -1003,6 +1008,30 @@ the rows: the heaps' by the `Expected` table of `Types_test.cpp` (`Types.referen
 heap, its kind and its C heap), the error details' by `ErrorDetails_test.cpp`. The extern kinds', the
 mutabilities' and the value kinds' tests read the rows they check, so a swap there is a review question
 (below).
+
+### The generated bindings
+
+`isoline-wit-generator` writes, beside each record, enum, flags and variant it generates, its descriptor:
+`inline constexpr auto <Type>Fields = std::array<std::string_view, N> { … };`, the C++ names of its members,
+enumerators or flags, or its cases' labels, in WIT order (`DescriptorStatFields` beside `DescriptorStat`). The name
+is claimed in the interface's scope as the type's is, so a WIT type named as another's descriptor
+(`point-fields` beside `point`) is a name collision. `isoline_wasi_bindings_reflection_check`
+(`meta/reflection/WitBindingsCheck.cpp`) reads every header of `src/isoline/wasi/generated/` and asserts
+`generatedBindingsProblem<^^wasi::generated>()` (`meta/reflection/BindingsReflection.hpp`): in each namespace
+under it, every descriptor describes the type beside it, a record by its non-static data members, an enum by its
+enumerators, flags by their constants (constant i bit i, and `bits` the one member) and a variant by its
+alternatives, each a `typed::Case` whose label is the entry; and every enum and every class `typed::Record` or
+`typed::Flags` is specialized for has its descriptor. A variant is an alias, which an alias of one cannot be told
+from, so it is checked from its descriptor alone.
+
+The checked-in bindings are the generator's output, held by `wasi-bindings-up-to-date`, which regenerates them
+and fails on any difference: that test is the fallback, on every compiler, but it runs as a lint, after the build.
+Reflection fails the build itself where it is native. With `DescriptorStat`'s `linkCount` and `size` members
+swapped by hand, everything builds on `gcc-fallback`, and `gcc-cxx26` fails:
+
+```text
+error: static assertion failed: isoline::wasi::generated::filesystem::types::DescriptorStat's member 1 is size, where its descriptor names linkCount
+```
 
 ### What stays a review question
 
