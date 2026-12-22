@@ -20,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/c/detail/Wasi.hpp>
 #include <isoline/c/isoline.h>
 #include <isoline/component/runtime/testing/StoreFixtures.hpp>
 #include <isoline/testing/JoiningThread.hpp>
@@ -365,4 +366,18 @@ TEST_CASE("wasiCommand.testsuiteSubset", "[.][c-api][wasi][wasi-suite]")
         auto error = std::error_code {};
         std::filesystem::remove_all(root, error);
     }
+}
+
+// Review finding 3: a command that ended without a status of its own exits 1, as `isoline run` does; a trap
+// 134.
+TEST_CASE("wasiCommand.endsWithoutStatusExitOne", "[c-api][wasi]")
+{
+    using isoline::wasi::CommandEnd;
+    for (auto const end: { CommandEnd::HostFailure, CommandEnd::NoResult, CommandEnd::Stuck })
+    {
+        INFO(static_cast<int>(end));
+        CHECK(isoline::c::detail::commandEndOutcome(end).exitCode == 1);
+    }
+    CHECK(isoline::c::detail::commandEndOutcome(CommandEnd::Trapped).exitCode == 134);
+    CHECK(isoline::c::detail::commandEndOutcome(CommandEnd::Stuck).end == ISOLINE_COMMAND_STUCK);
 }

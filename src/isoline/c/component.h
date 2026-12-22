@@ -351,7 +351,9 @@ extern "C"
 
     /**
      * A builder of @p func's arguments, one root per parameter, charged to its store's live-bytes budget. It
-     * keeps the store's state alive while it lives.
+     * keeps the store's state alive while it lives, as its values live in the store's arena: a store deleted
+     * meanwhile refuses every call (STORE_DELETED), but its memory is released only once the builder is
+     * deleted too.
      * @param outBuilder Receives it, owned by the caller (isoline_component_value_builder_delete()).
      * @return NULL; STORE_DELETED; INVALID_ARGUMENT for a NULL argument.
      */

@@ -134,6 +134,8 @@ class CallbackInput final: public core::net::IInputStream
     {
         if (maxBytes == 0)
             co_return core::net::StreamRead { .bytes = {}, .end = core::net::InputEnd::More };
+        // maxBytes is never the guest's to choose past a cap: the standard input pump asks at most the
+        // embedder's ISOLINE_WASI_LIMIT_STDIN_REMAINDER (wasi::StandardInputSource, StandardStreams).
         while (true)
         {
             auto buffer = std::vector<std::byte>(maxBytes);
@@ -289,17 +291,26 @@ void CallbackBlockingExecutor::submit(std::coroutine_handle<> handle)
 
 void CallbackBlockingExecutor::submit(core::async::ParkedWork work)
 {
+    submit(std::move(work), nullptr);
+}
+
+void CallbackBlockingExecutor::submit(core::async::ParkedWork work, std::shared_ptr<BlockingGate> gate)
+{
     _submit(_context,
-            std::make_unique<isoline_blocking_work_t>(isoline_blocking_work_t { std::move(work) }).release());
+            std::make_unique<isoline_blocking_work_t>(
+                isoline_blocking_work_t { .work = std::move(work), .gate = std::move(gate) })
+                .release());
 }
 
 auto WasiHostState::create(isoline_wasi_options_t const& options)
     -> std::expected<std::shared_ptr<WasiHostState>, isoline_error_t*>
 {
     auto loop = std::make_unique<core::net::PlatformLoop>();
+    auto gated =
+        options.executor != nullptr ? std::make_shared<GatedBlockingExecutor>(options.executor) : nullptr;
     auto blocking =
-        options.executor != nullptr
-            ? wasi::BlockingExecutor::create(std::ref<core::async::IExecutor>(*options.executor))
+        gated != nullptr
+            ? wasi::BlockingExecutor::create(std::ref<core::async::IExecutor>(*gated))
             : wasi::BlockingExecutor::create(wasi::BlockingPool { .threads = options.blockingThreads });
     if (!blocking)
         return std::unexpected { newError(
@@ -308,7 +319,8 @@ auto WasiHostState::create(isoline_wasi_options_t const& options)
             std::format("a blocking pool of {} threads is too small: at least {}",
                         blocking.error().given,
                         blocking.error().minimum)) };
-    auto host = std::make_shared<WasiHostState>(Key {}, options, std::move(loop), std::move(*blocking));
+    auto host = std::make_shared<WasiHostState>(
+        Key {}, options, std::move(loop), std::move(gated), std::move(*blocking));
     auto [streams, terminals] =
         standardStreamsOf(options, *host->_loop, host->_blocking->executor(), host->_inputReady);
     auto native = wasi::makeNativeWasiServices(
@@ -358,13 +370,15 @@ auto networkPolicyOf(isoline_wasi_options_t const& options) -> wasi::policy::Net
 WasiHostState::WasiHostState(Key /*key*/,
                              isoline_wasi_options_t const& options,
                              std::unique_ptr<core::net::PlatformLoop> loop,
+                             std::shared_ptr<GatedBlockingExecutor> gatedExecutor,
                              std::unique_ptr<wasi::BlockingExecutor> blocking):
     _callbacks { options.callbacks },
     _embedderExecutor { options.executor },
+    _gatedExecutor { std::move(gatedExecutor) },
     _loop { std::move(loop) },
     _loopWake { std::make_shared<LoopWake>(_loop->backend()) },
-    _blocking { std::move(blocking) },
-    _inputReady { std::make_shared<wasi::ProgressSignal>(*_loop) }
+    _inputReady { std::make_shared<wasi::ProgressSignal>(*_loop) },
+    _blocking { std::move(blocking) }
 {
 }
 
@@ -375,6 +389,9 @@ WasiHostState::~WasiHostState()
     auto const deadline = std::chrono::steady_clock::now() + HostDrainDeadline;
     while (_loop->spawnedCount() > 0 && std::chrono::steady_clock::now() < deadline)
         std::ignore = _loop->runOnce(std::chrono::milliseconds { 1 });
+    // Work the embedder still holds does nothing from now on; work it runs now ends first.
+    if (_gatedExecutor != nullptr)
+        _gatedExecutor->gate().close();
 }
 
 void WasiHostState::inputReady()
@@ -696,8 +713,14 @@ void ISOLINE_CALL isoline_blocking_work_run(isoline_blocking_work_t* work) noexc
         return;
     // Resumed, the chain goes back to its owner: the claim is disarmed first, so nothing frees what runs.
     auto parked = core::async::detail::Parked { std::move(work->work) };
+    auto const gate = std::move(work->gate);
     std::unique_ptr<isoline_blocking_work_t> { work }.reset();
+    // Its host gone, the work is let go: its chain is freed where the executor owns it, never resumed.
+    if (gate != nullptr && !gate->enter())
+        return;
     detail::runParked(std::move(parked));
+    if (gate != nullptr)
+        gate->leave();
 }
 
 void ISOLINE_CALL isoline_blocking_work_delete(isoline_blocking_work_t* work) noexcept
@@ -737,8 +760,11 @@ isoline_error_t* ISOLINE_CALL isoline_wasi_host_define(isoline_wasi_host_t const
         [&]() -> isoline_error_t* {
             if (host == nullptr || linker == nullptr)
                 return invalid("isoline_wasi_host_define: an argument is NULL");
+            if (linker->wasiHost != nullptr && linker->wasiHost != host->state)
+                return invalid("the linker defines the WASI of another host");
             if (auto const defined = host->state->host().define(linker->linker); !defined)
                 return invalid(defined.error().message());
+            linker->wasiHost = host->state;
             return nullptr;
         },
         outOfMemory);
@@ -751,8 +777,11 @@ isoline_error_t* ISOLINE_CALL isoline_wasi_host_define_http(isoline_wasi_host_t 
         [&]() -> isoline_error_t* {
             if (host == nullptr || linker == nullptr)
                 return invalid("isoline_wasi_host_define_http: an argument is NULL");
+            if (linker->wasiHost != nullptr && linker->wasiHost != host->state)
+                return invalid("the linker defines the WASI of another host");
             if (auto const defined = host->state->http().define(linker->linker); !defined)
                 return invalid(defined.error().message());
+            linker->wasiHost = host->state;
             return nullptr;
         },
         outOfMemory);
@@ -831,20 +860,29 @@ namespace
     /// The exit status of a trapped command (wasmtime's Unix value, on every OS).
     constexpr auto TrappedExitCode = uint8_t { 134 };
 
+    /// The exit status of a command that ended without one of its own, as `isoline run` exits.
+    constexpr auto FailedExitCode = uint8_t { 1 };
+
     /// Every CommandEnd, in enumerator order.
     constexpr auto CommandEndRows = std::to_array<CommandEndRow>({
         { wasi::CommandEnd::Returned, ISOLINE_COMMAND_RETURNED, 0 },
         { wasi::CommandEnd::ExitRequested, ISOLINE_COMMAND_EXIT_REQUESTED, 0 },
         { wasi::CommandEnd::Trapped, ISOLINE_COMMAND_TRAPPED, TrappedExitCode },
-        { wasi::CommandEnd::HostFailure, ISOLINE_COMMAND_HOST_FAILURE, 0 },
-        { wasi::CommandEnd::NoResult, ISOLINE_COMMAND_NO_RESULT, 0 },
-        { wasi::CommandEnd::Stuck, ISOLINE_COMMAND_STUCK, 0 },
+        { wasi::CommandEnd::HostFailure, ISOLINE_COMMAND_HOST_FAILURE, FailedExitCode },
+        { wasi::CommandEnd::NoResult, ISOLINE_COMMAND_NO_RESULT, FailedExitCode },
+        { wasi::CommandEnd::Stuck, ISOLINE_COMMAND_STUCK, FailedExitCode },
     });
     static_assert(isoline::meta::rowsAtEnumeratorIndex<wasi::CommandEnd::Stuck>(CommandEndRows,
                                                                                 &CommandEndRow::end),
                   "CommandEndRows: one row per CommandEnd, at its enumerator's index");
 
 } // namespace
+
+auto commandEndOutcome(wasi::CommandEnd end) noexcept -> CommandEndOutcome
+{
+    auto const& row = CommandEndRows[static_cast<std::size_t>(end)];
+    return CommandEndOutcome { .end = row.cEnd, .exitCode = row.exitCode };
+}
 } // namespace isoline::c::detail
 
 namespace

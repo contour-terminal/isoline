@@ -7,6 +7,7 @@
 // while it is busy.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <expected>
 #include <memory>
@@ -72,10 +73,13 @@ class ComponentStoreContext: public std::enable_shared_from_this<ComponentStoreC
     [[nodiscard]] auto engine() const noexcept -> EngineState const& { return *_engine; }
 
     /// Whether isoline_component_store_delete() ended the store for every later entry.
-    [[nodiscard]] auto isDeleted() const noexcept -> bool { return _isDeleted; }
+    [[nodiscard]] auto isDeleted() const noexcept -> bool
+    {
+        return _isDeleted.load(std::memory_order_acquire);
+    }
 
     /// Ends the store for every later entry.
-    void markDeleted() noexcept { _isDeleted = true; }
+    void markDeleted() noexcept { _isDeleted.store(true, std::memory_order_release); }
 
     /// Whether a call into the store from C is in progress: a host function runs inside one.
     [[nodiscard]] auto isRunning() const noexcept -> bool { return _entries != 0; }
@@ -147,7 +151,9 @@ class ComponentStoreContext: public std::enable_shared_from_this<ComponentStoreC
     std::vector<std::pair<uint32_t, ErrorPtr>> _parkedErrors {};  ///< Host errors no call took yet, by token.
     uint32_t _nextErrorToken = 1;                                 ///< The next parked error's token; never 0.
     uint32_t _entries = 0;                                        ///< The calls into the store in progress.
-    bool _isDeleted = false; ///< Whether isoline_component_store_delete() ended it.
+    /// Whether isoline_component_store_delete() ended it. Atomic: a handle's state (isoline_call_state()) may
+    /// be asked on another thread than the one deleting the store.
+    std::atomic<bool> _isDeleted { false };
 };
 
 /// A store's wake callback (async.h): the embedder's C callback, its context finalized when the last store
@@ -196,6 +202,9 @@ class CallbackStoreWaker final: public component::api::IStoreWaker
 struct isoline_component_linker_t
 {
     isoline::component::api::Linker linker; ///< The definitions.
+    /// The WASI host whose interfaces the linker defines (isoline_wasi_host_define()); null for none. Only
+    /// that host's stores instantiate with it: their WasiContext is what the definitions serve.
+    std::shared_ptr<isoline::c::detail::WasiHostState> wasiHost {};
 };
 
 /// A component store's options (component.h): its caps and its wake callback.

@@ -439,6 +439,13 @@ isoline_component_instantiate(isoline_component_store_t* store,
                     ISOLINE_ERROR_REENTRANT_CALL,
                     0,
                     "a component store instantiates nothing from inside one of its calls");
+            // WASI's definitions serve the WasiContext of a store of their host alone.
+            if (linker->wasiHost != nullptr && linker->wasiHost != context->wasiHost())
+                return detail::newError(
+                    ISOLINE_ERROR_WASI_SETUP,
+                    0,
+                    "the linker defines the WASI of a host that does not serve this store: "
+                    "make the store with isoline_component_store_new_wasi() of that host");
             // A start function runs guest code: the thread is prepared as for a call.
             if (context->isDrivenElsewhere())
                 return detail::drivenElsewhereError();

@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <condition_variable>
+#include <coroutine>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -30,6 +32,7 @@
 #include <isoline/c/wasi.h>
 #include <isoline/component/api/ComponentStore.hpp>
 #include <isoline/wasi/BlockingExecutor.hpp>
+#include <isoline/wasi/CommandRun.hpp>
 #include <isoline/wasi/Grants.hpp>
 #include <isoline/wasi/NativeWasiServices.hpp>
 #include <isoline/wasi/StandardStreams.hpp>
@@ -41,6 +44,17 @@
 
 namespace isoline::c::detail
 {
+
+/// How a command's end reaches C: its constant, and the exit status where the guest chose none.
+struct CommandEndOutcome
+{
+    isoline_command_end_t end; ///< The ISOLINE_COMMAND_ constant.
+    uint8_t exitCode;          ///< The exit status where the guest did not choose one.
+};
+
+/// The C outcome of @p end (CommandEndRows).
+/// @return Its constant and exit status.
+[[nodiscard]] auto commandEndOutcome(wasi::CommandEnd end) noexcept -> CommandEndOutcome;
 
 /// Resumes the blocking work @p parked, which an embedder's executor runs (isoline_blocking_work_run()): a
 /// fiber switch site (scripts/check-thread-local.py), as the coroutine may go on on another thread.
@@ -59,6 +73,54 @@ struct StdioCallbacks
 
 /// The embedder's executor of the blocking calls (isoline_wasi_options_set_blocking_executor()), shared by
 /// the options and every host made with them.
+/// Whether blocking work an embedder holds may still run: open while its WASI host lives. The host closes it
+/// as it ends, waiting for the work running then; work run later does nothing (wasi.h).
+class BlockingGate
+{
+  public:
+    /// Lets one piece of work in.
+    /// @return Whether it may run; when so, leave() follows once it ran.
+    [[nodiscard]] auto enter() -> bool
+    {
+        auto const lock = std::scoped_lock { _mutex };
+        if (_state == State::Closed)
+            return false;
+        ++_running;
+        return true;
+    }
+
+    /// Lets out the work enter() let in.
+    void leave()
+    {
+        {
+            auto const lock = std::scoped_lock { _mutex };
+            --_running;
+        }
+        _left.notify_all();
+    }
+
+    /// Lets no more work in, and waits for the work running.
+    void close()
+    {
+        auto lock = std::unique_lock { _mutex };
+        _state = State::Closed;
+        _left.wait(lock, [this] { return _running == 0; });
+    }
+
+  private:
+    /// Whether work may enter.
+    enum class State : uint8_t
+    {
+        Open,
+        Closed,
+    };
+
+    std::mutex _mutex;
+    std::condition_variable _left;
+    State _state = State::Open;
+    std::size_t _running = 0; ///< The work entered and not yet left.
+};
+
 class CallbackBlockingExecutor final: public core::async::IExecutor
 {
   public:
@@ -78,10 +140,40 @@ class CallbackBlockingExecutor final: public core::async::IExecutor
     /// Hands @p work to the embedder. Throws std::bad_alloc.
     void submit(core::async::ParkedWork work) override;
 
+    /// Hands @p work to the embedder, to run while @p gate lets it. Throws std::bad_alloc.
+    void submit(core::async::ParkedWork work, std::shared_ptr<BlockingGate> gate);
+
   private:
     isoline_blocking_submit_callback_t _submit; ///< The C callback.
     void* _context;                             ///< What it is called with.
     Finalizer _finalizer;                       ///< Finalizes the context last.
+};
+
+/// The embedder's executor as one WASI host submits to it: each piece of work goes through the host's gate.
+class GatedBlockingExecutor final: public core::async::IExecutor
+{
+  public:
+    /// @param target The embedder's executor; not null.
+    explicit GatedBlockingExecutor(std::shared_ptr<CallbackBlockingExecutor> target):
+        _target { std::move(target) }, _gate { std::make_shared<BlockingGate>() }
+    {
+    }
+
+    /// Hands @p handle to the embedder. Throws std::bad_alloc.
+    void submit(std::coroutine_handle<> handle) override
+    {
+        submit(core::async::ParkedWork { .resume = handle, .abandon = {} });
+    }
+
+    /// Hands @p work to the embedder. Throws std::bad_alloc.
+    void submit(core::async::ParkedWork work) override { _target->submit(std::move(work), _gate); }
+
+    /// @return The gate the host closes as it ends.
+    [[nodiscard]] auto gate() const noexcept -> BlockingGate& { return *_gate; }
+
+  private:
+    std::shared_ptr<CallbackBlockingExecutor> _target; ///< The embedder's executor.
+    std::shared_ptr<BlockingGate> _gate;               ///< Open while the host lives.
 };
 
 /// What a WASI host keeps of the store wakers made for its stores: the loop's backend to wake, until the host
@@ -132,6 +224,7 @@ class WasiHostState
     WasiHostState(Key /*key*/,
                   isoline_wasi_options_t const& options,
                   std::unique_ptr<core::net::PlatformLoop> loop,
+                  std::shared_ptr<GatedBlockingExecutor> gatedExecutor,
                   std::unique_ptr<wasi::BlockingExecutor> blocking);
 
     WasiHostState(WasiHostState const&) = delete;
@@ -198,15 +291,18 @@ class WasiHostState
   private:
     std::shared_ptr<StdioCallbacks> _callbacks;                  ///< Kept for the streams over them.
     std::shared_ptr<CallbackBlockingExecutor> _embedderExecutor; ///< The embedder's executor, or null.
+    std::shared_ptr<GatedBlockingExecutor> _gatedExecutor;       ///< It, through the host's gate; or null.
     std::unique_ptr<core::net::PlatformLoop> _loop;              ///< The loop; ends last but one.
     std::shared_ptr<LoopWake> _loopWake;                         ///< Wakes the loop, until the host ends.
-    std::unique_ptr<wasi::BlockingExecutor> _blocking;           ///< The pool, or the embedder's executor.
     std::shared_ptr<wasi::ProgressSignal> _inputReady;    ///< What a waiting standard input read waits on.
     std::unique_ptr<wasi::NativeWasiServices> _native {}; ///< The native services.
     std::optional<wasi::WasiHost> _host {};               ///< The WASI host over them.
     std::shared_ptr<core::net::ITlsContext> _tls {};      ///< Outgoing https's trust; null for none.
     std::unique_ptr<wasi::http::ComponentNetwork> _network {}; ///< wasi:http's network over the host's.
-    std::optional<wasi::http::WasiHttp> _http {};              ///< wasi:http's client; ends first.
+    std::optional<wasi::http::WasiHttp> _http {};              ///< wasi:http's client.
+    /// The pool, or the embedder's executor; ends first, so that the pool joins while the services its work
+    /// uses still live.
+    std::unique_ptr<wasi::BlockingExecutor> _blocking;
     std::atomic<std::thread::id> _driver {}; ///< The thread driving the host; none when idle.
 };
 
@@ -254,7 +350,8 @@ struct isoline_wasi_options_t
 /// A blocking call handed to the embedder (wasi.h).
 struct isoline_blocking_work_t
 {
-    core::async::ParkedWork work; ///< What runs.
+    core::async::ParkedWork work;                              ///< What runs.
+    std::shared_ptr<isoline::c::detail::BlockingGate> gate {}; ///< Open while its host lives; none: always.
 };
 
 /// A WASI host (wasi.h): one owner of its state; every store it serves holds another.

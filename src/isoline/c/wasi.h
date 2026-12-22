@@ -170,9 +170,9 @@ enum isoline_command_end_enum
     ISOLINE_COMMAND_RETURNED,       /**< `run` returned: exit_code is 0 for `ok`, 1 for `err`. */
     ISOLINE_COMMAND_EXIT_REQUESTED, /**< The guest asked to exit (wasi:cli/exit): exit_code is its status. */
     ISOLINE_COMMAND_TRAPPED, /**< The guest trapped or was interrupted: exit_code is 134, the trap given. */
-    ISOLINE_COMMAND_HOST_FAILURE, /**< A host function failed: the trap is given; exit_code is 0. */
-    ISOLINE_COMMAND_NO_RESULT,    /**< `run` resolved without a result and without asking to exit. */
-    ISOLINE_COMMAND_STUCK,        /**< `run` waits for nothing that can happen. */
+    ISOLINE_COMMAND_HOST_FAILURE, /**< A host function failed: the trap is given; exit_code is 1. */
+    ISOLINE_COMMAND_NO_RESULT,    /**< `run` resolved without a result and without asking to exit: 1. */
+    ISOLINE_COMMAND_STUCK,        /**< `run` waits for nothing that can happen: exit_code is 1. */
     ISOLINE_COMMAND_TIMED_OUT,    /**< The timeout passed first; the run is let go. */
 };
 
@@ -346,7 +346,11 @@ extern "C"
                                        char const* path,
                                        size_t length) ISOLINE_NOEXCEPT;
 
-    /** Runs @p work, once, and deletes it; on a thread of the embedder's executor. NULL is nothing to do. */
+    /**
+     * Runs @p work, once, and deletes it; on a thread of the embedder's executor. NULL is nothing to do. Work
+     * run after its host is gone (isoline_wasi_host_delete() and the host's last store) does nothing but end:
+     * the host, as it ends, waits for the work running then and lets go of the rest.
+     */
     ISOLINE_API void ISOLINE_CALL isoline_blocking_work_run(isoline_blocking_work_t* work) ISOLINE_NOEXCEPT;
 
     /** Deletes @p work without running it: what waits for it is abandoned. NULL is nothing to do. */

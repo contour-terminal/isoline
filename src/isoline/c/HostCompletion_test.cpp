@@ -17,6 +17,7 @@
 #include <deque>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <ranges>
 #include <string_view>
 #include <thread>
@@ -542,4 +543,33 @@ TEST_CASE("hostCompletion.nullArgumentsRefused", "[c-api][component]")
           == ISOLINE_ERROR_INVALID_ARGUMENT);
     CHECK(codeOf(isoline_component_interface_bind_async_func(nullptr, "slow", 4, slowStart, nullptr, nullptr))
           == ISOLINE_ERROR_INVALID_ARGUMENT);
+}
+
+TEST_CASE("hostCompletion.settleRacesStoreTeardown", "[c-api][component][threading]")
+{
+    // A completion settled on another thread while its store is deleted: the settlement lands, or does
+    // nothing, and the producer runs at most once and is finalized once; never a use of the store after its
+    // end.
+    constexpr auto Rounds = 200;
+    for (auto const round: std::views::iota(0, Rounds))
+    {
+        auto producer = Producer { .value = static_cast<uint32_t>(round) };
+        auto* kept = static_cast<isoline_host_completion_t*>(nullptr);
+        auto rig = std::optional<Rig> { std::in_place };
+        rig->start = [&](uint32_t /*x*/, isoline_host_completion_t* completion) {
+            kept = completion;
+        };
+        auto* call = rig->callSlow(1);
+        REQUIRE(kept != nullptr);
+        {
+            auto const settler = isoline::testing::JoiningThread { [&] {
+                isoline_error_delete(resolveWith(kept, producer));
+                isoline_host_completion_release(kept);
+            } };
+            isoline_call_delete(call);
+            rig.reset(); // the store's end, racing the settlement
+        }
+        CHECK(producer.runs <= 1);
+        CHECK(producer.finalized == 1);
+    }
 }

@@ -728,7 +728,9 @@ submit run on any thread, and they must not call in. What a callback may call on
 blocking calls run on, and the native services (file system, clocks, random sources, standard streams, network). It
 defines WASI's interfaces on a linker (`isoline_wasi_host_define()`; `wasi:http`'s types and client with
 `isoline_wasi_host_define_http()`) and serves stores made for it, each with its own grants
-(`isoline_component_store_new_wasi()`).
+(`isoline_component_store_new_wasi()`). A linker that holds a host's WASI instantiates only in that host's stores:
+a plain store, or one of another host, is refused (`WASI_SETUP`), as its guest's WASI calls would find no context
+of that host.
 
 - **Grants are capabilities** (`isoline_wasi_grants_*`). A guest gets its arguments, standard streams, clocks and
   randomness, and nothing else it is not given: environment variables, directories (`_add_directory(grants,
@@ -745,7 +747,7 @@ defines WASI's interfaces on a linker (`isoline_wasi_host_define()`; `wasi:http`
   threads. `isoline_wasi_options_set_blocking_executor(options, submit, context, finalizer)` replaces the pool with
   the embedder's: `submit` is handed each `isoline_blocking_work_t` on any thread, and the embedder runs it once with
   `isoline_blocking_work_run()` on a thread of its own, never on the store's while the store is driven. The library
-  then makes no thread.
+  then makes no thread. As a host ends it waits for the work running then; work run after it is gone does nothing.
 - **Driving.** A WASI store is driven on its host's loop: `isoline_wasi_host_run_until(host, store, call, timeout,
   &outcome)` turns the host's loop and the store's in turn, waking when either has work, and
   `isoline_component_store_run_until()` refuses a WASI store (`WASI_SETUP`). An interrupt ends the drive within
@@ -753,7 +755,7 @@ defines WASI's interfaces on a linker (`isoline_wasi_host_define()`; `wasi:http`
 - **Commands.** `isoline_wasi_run_command(host, store, instance, timeout, &outcome, &trap)` runs an instance's
   `wasi:cli/run@0.3.2#run` (`NOT_A_COMMAND` when it exports none) and writes a size-first
   `isoline_command_outcome_t`: `RETURNED` (`ok` 0, `err` 1), `EXIT_REQUESTED` (the guest's code), `TRAPPED` (134,
-  the trap in `out_trap`), `HOST_FAILURE`, `NO_RESULT`, `STUCK` or `TIMED_OUT`. Ten of the pinned wasi-testsuite's
+  the trap in `out_trap`), `HOST_FAILURE`, `NO_RESULT` and `STUCK` (1, as `isoline run` exits), or `TIMED_OUT`. Ten of the pinned wasi-testsuite's
   commands run through it alone (`isoline_c_test.testsuiteSubset`, label `wasi-suite`).
 - **The network** denies everything by default. `isoline_wasi_options_add_network_rule(options,
   ISOLINE_NETWORK_CONNECT, "10.0.0.0/8:80-443", ...)` admits one operation (`CONNECT`, `BIND`, `LISTEN`: a rule for

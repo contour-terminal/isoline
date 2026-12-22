@@ -15,6 +15,7 @@
 #include <functional>
 #include <iterator>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <ranges>
 #include <sstream>
@@ -806,4 +807,161 @@ TEST_CASE("wasi.preopenEscapeRefused", "[c-api][wasi][security]")
         CHECK(tryOpen(rig, row) == 0);
     }
     CHECK(std::filesystem::exists(tree.inside() / "created.txt"));
+}
+
+namespace
+{
+
+/// Component options enabling what a wasi:cli/command uses.
+auto commandFeatures() -> isoline_component_options_t*
+{
+    auto* options = static_cast<isoline_component_options_t*>(nullptr);
+    REQUIRE(isoline_component_options_new(&options) == nullptr);
+    for (auto const feature: { ISOLINE_COMPONENT_FEATURE_ASYNC,
+                               ISOLINE_COMPONENT_FEATURE_MAP,
+                               ISOLINE_COMPONENT_FEATURE_IMPLEMENTS,
+                               ISOLINE_COMPONENT_FEATURE_MORE_ASYNC_BUILTINS,
+                               ISOLINE_COMPONENT_FEATURE_STACKFUL_ASYNC,
+                               ISOLINE_COMPONENT_FEATURE_ERROR_CONTEXT })
+        REQUIRE(isoline_component_options_set_feature(options, feature, ISOLINE_FEATURE_ENABLED) == nullptr);
+    return options;
+}
+
+/// An embedder's executor that runs work on its own thread, or keeps it unrun while told to.
+struct StashingExecutor
+{
+    Executor runner;
+    std::mutex mutex;
+    std::vector<isoline_blocking_work_t*> stashed;
+    std::atomic<int> isStashing { 0 };
+
+    static void ISOLINE_CALL submit(void* context, isoline_blocking_work_t* work)
+    {
+        auto& executor = *static_cast<StashingExecutor*>(context);
+        if (executor.isStashing.load() == 0)
+        {
+            Executor::submit(&executor.runner, work);
+            return;
+        }
+        auto const lock = std::scoped_lock { executor.mutex };
+        executor.stashed.push_back(work);
+    }
+
+    auto stashedCount() -> std::size_t
+    {
+        auto const lock = std::scoped_lock { mutex };
+        return stashed.size();
+    }
+};
+
+} // namespace
+
+// Review finding 1: a linker WASI was defined on is refused on a store its host does not serve, rather than
+// letting a guest's WASI call find no WasiContext.
+TEST_CASE("wasi.linkerOfPlainStoreRefused", "[c-api][wasi]")
+{
+    auto* engine = wasm_engine_new();
+    auto* features = commandFeatures();
+    auto const bytes =
+        isoline::component::runtime::testing::componentOfText(componentText("command-hello.wat"));
+    auto* component = static_cast<isoline_component_t*>(nullptr);
+    REQUIRE(isoline_component_new(
+                engine, features, reinterpret_cast<uint8_t const*>(bytes.data()), bytes.size(), &component)
+            == nullptr);
+    auto* host = static_cast<isoline_wasi_host_t*>(nullptr);
+    auto* other = static_cast<isoline_wasi_host_t*>(nullptr);
+    REQUIRE(isoline_wasi_host_new(nullptr, &host) == nullptr);
+    REQUIRE(isoline_wasi_host_new(nullptr, &other) == nullptr);
+    auto* linker = static_cast<isoline_component_linker_t*>(nullptr);
+    REQUIRE(isoline_component_linker_new(features, &linker) == nullptr);
+    REQUIRE(isoline_wasi_host_define(host, linker) == nullptr);
+    auto* instance = static_cast<isoline_component_instance_t*>(nullptr);
+
+    // A plain store.
+    auto* plain = static_cast<isoline_component_store_t*>(nullptr);
+    REQUIRE(isoline_component_store_new(engine, nullptr, &plain) == nullptr);
+    CHECK(codeOf(isoline_component_instantiate(plain, component, linker, &instance))
+          == ISOLINE_ERROR_WASI_SETUP);
+    CHECK(instance == nullptr);
+
+    // A WASI store of another host.
+    auto* foreign = static_cast<isoline_component_store_t*>(nullptr);
+    REQUIRE(isoline_component_store_new_wasi(engine, nullptr, other, nullptr, &foreign) == nullptr);
+    CHECK(codeOf(isoline_component_instantiate(foreign, component, linker, &instance))
+          == ISOLINE_ERROR_WASI_SETUP);
+    CHECK(instance == nullptr);
+
+    // The defining host's own store.
+    auto* own = static_cast<isoline_component_store_t*>(nullptr);
+    REQUIRE(isoline_component_store_new_wasi(engine, nullptr, host, nullptr, &own) == nullptr);
+    CHECK(isoline_component_instantiate(own, component, linker, &instance) == nullptr);
+    isoline_component_instance_delete(instance);
+
+    for (auto* store: { plain, foreign, own })
+        isoline_component_store_delete(store);
+    isoline_component_linker_delete(linker);
+    isoline_wasi_host_delete(other);
+    isoline_wasi_host_delete(host);
+    isoline_component_delete(component);
+    isoline_component_options_delete(features);
+    wasm_engine_delete(engine);
+}
+
+// Review finding 2: blocking work an embedder still holds when its host is gone does nothing when run, and
+// the host's end does not wait for it for ever.
+TEST_CASE("wasi.blockingWorkAfterHostIsNoOp", "[c-api][wasi][threading]")
+{
+    auto const tree = EscapeTree {};
+    auto executor = StashingExecutor {};
+    auto* options = static_cast<isoline_wasi_options_t*>(nullptr);
+    REQUIRE(isoline_wasi_options_new(&options) == nullptr);
+    REQUIRE(isoline_wasi_options_set_blocking_executor(options, StashingExecutor::submit, &executor, nullptr)
+            == nullptr);
+    auto* grants = tree.grants();
+    {
+        auto rig =
+            std::optional<WasiRig> { std::in_place, componentText("preopen-open.wat"), options, grants };
+        executor.isStashing = 1;
+        auto* call = rig->start("try-open", [](isoline_component_value_builder_t* builder) {
+            REQUIRE(isoline_component_value_builder_string(builder, "inside.txt", 10) == nullptr);
+            for (auto const value: { SymlinkFollow, uint32_t { 0 }, DescriptorRead })
+                REQUIRE(isoline_component_value_builder_scalar(builder, value) == nullptr);
+        });
+        for (auto const attempt: std::views::iota(0, 100))
+        {
+            static_cast<void>(attempt);
+            if (executor.stashedCount() > 0)
+                break;
+            static_cast<void>(rig->run(call, 10'000'000));
+        }
+        REQUIRE(executor.stashedCount() > 0);
+        isoline_call_delete(call);
+        rig.reset(); // the host ends with the work unrun
+    }
+    for (auto* work: executor.stashed)
+        isoline_blocking_work_run(work); // does nothing: its host is gone
+    isoline_wasi_grants_delete(grants);
+    isoline_wasi_options_delete(options);
+}
+
+// Review finding 2, the library's pool: a host ended while its pool may still run a guest's blocking work.
+TEST_CASE("wasi.hostEndsWithPoolWorkInFlight", "[c-api][wasi][threading]")
+{
+    auto const tree = EscapeTree {};
+    auto* grants = tree.grants();
+    for (auto const round: std::views::iota(0, 20))
+    {
+        static_cast<void>(round);
+        auto rig =
+            std::optional<WasiRig> { std::in_place, componentText("preopen-open.wat"), nullptr, grants };
+        auto* call = rig->start("try-open", [](isoline_component_value_builder_t* builder) {
+            REQUIRE(isoline_component_value_builder_string(builder, "inside.txt", 10) == nullptr);
+            for (auto const value: { SymlinkFollow, uint32_t { 0 }, DescriptorRead })
+                REQUIRE(isoline_component_value_builder_scalar(builder, value) == nullptr);
+        });
+        static_cast<void>(rig->run(call, 0));
+        isoline_call_delete(call);
+        rig.reset();
+    }
+    isoline_wasi_grants_delete(grants);
 }
