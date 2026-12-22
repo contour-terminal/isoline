@@ -260,6 +260,13 @@ add_test(NAME c-api-error-docs
                  --source "${PROJECT_SOURCE_DIR}")
 set_tests_properties(c-api-error-docs PROPERTIES LABELS lint)
 
+# Its re-entrancy table is written by scripts/c-api-reentrancy-docs.py from ReentrancyRows; the lint fails while the
+# checked-in table differs from what the rows give.
+add_test(NAME c-api-reentrancy-docs
+         COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/c-api-reentrancy-docs.py" check
+                 --source "${PROJECT_SOURCE_DIR}")
+set_tests_properties(c-api-reentrancy-docs PROPERTIES LABELS lint)
+
 # --- the vectors ---------------------------------------------------------------
 #
 # WasmVectors.cpp is written by scripts/c-api-vectors.py from detail/VectorRows.def, five definitions per family,

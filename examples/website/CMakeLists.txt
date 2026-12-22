@@ -29,6 +29,15 @@ if(hostRunsCompiledCode AND ISOLINE_TEST_RUNS_GUARD_PAGES)
                              PROPERTIES ENVIRONMENT_MODIFICATION "${ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT}")
     endif()
 endif()
+# The C API's quick start (docs/c-api.md), a C program over the shared library, as the C tests are (tests/c/):
+# linked by the C++ driver for a sanitizer's C++ half, and beside the library so that a Windows program finds the
+# DLL in its own directory. Only Isoline's own tree builds the C API.
+if(TARGET isoline::c)
+    isoline_add_doc_example(NAME website-c_quickstart SOURCES c_quickstart.c LIBRARIES isoline::c
+                            EXPECTED c_quickstart.expected.txt)
+    set_target_properties(docs_example_website-c_quickstart PROPERTIES
+        LINKER_LANGUAGE CXX RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin")
+endif()
 # The component model's and the cache's examples, which only Isoline's own tree builds: an installed package
 # exports the core and text components alone (examples/CMakeLists.txt). The cache's compiles, so it needs a host
 # that runs compiled code.

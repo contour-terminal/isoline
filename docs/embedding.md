@@ -19,6 +19,9 @@ throws what moving the callable throws), and `Imports::define()` and `Imports::r
 throwing `define()` leaves the definitions as they were. Every other function of the API is `noexcept`;
 see *Out of memory* below for what it does when the host runs out of memory.
 
+A C program, or a binding to another language, embeds Isoline through its C API instead, the standard `wasm.h` and
+`isoline.h` over this contract: [c-api.md](c-api.md).
+
 ## Life cycle
 
 <!-- example: examples/website/life_cycle.cpp#life-cycle -->
@@ -2253,8 +2256,9 @@ each sample needs a fresh 512 MiB store).
 **Nulls** are stored as their hierarchy's bottom: a null of the any hierarchy, a struct's or an array's included,
 reads back with heap `None` (*Globals, tables, memories and exports*).
 
-**The C API** carries no GC value until P17b: its heap rows (`ISOLINE_HEAP_ANY` and the rest) read, but its type
-constructors refuse them ([c-api.md](c-api.md)).
+**The C API** carries GC references as values of kind `ISOLINE_VALKIND_ANYREF`, each holding an owned root while a C
+reference to it lives; making and reading structs and arrays from C is not in this release ([c-api.md](c-api.md),
+*References*).
 
 ## Floating point
 

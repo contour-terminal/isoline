@@ -2,17 +2,169 @@
 
 Isoline's C API is the standard WebAssembly C API, `wasm.h` at wasm-c-api revision `9d6b937` (the
 revision Wasmtime v48 LTS through v51 vendor), and `isoline.h`, the `isoline_` functions for what
-`wasm.h` cannot say. A C program includes `<isoline/c/isoline.h>`, which includes `wasm.h` after giving
-its functions the library's export annotation, and links `isoline_c` (the shared library) or
-`isoline_c_static`.
+`wasm.h` cannot say: the engine's choice, limits and deterministic budgets, the interrupt, thread
+preparation, 64-bit limits and v128 values, error values with codes, and the AOT cache. A C program includes
+`<isoline/c/isoline.h>`, which includes `wasm.h` after giving its functions the library's export annotation,
+and links `isoline_c` (the shared library) or `isoline_c_static`.
 
-This page grows with the C API; it describes what is implemented so far.
+The C API is a library of its own, `isoline_c`, over the C++ API (`docs/embedding.md`): every `wasm.h` object is a
+thin owner of a C++ one, and every refusal of the C++ API arrives as a value, never as an abort or an exception.
+It covers core modules: all 293 functions `wasm.h` declares, none of which aborts, and the `isoline_` functions
+below. Components, async and WASI 0.3 come with its second part (P17b).
+
+## Quick start
+
+An engine of chosen options, a store, a module, an instance and a call; every fallible `isoline_` function
+returns NULL or an error the caller deletes (`examples/website/c_quickstart.c`, run as the test
+`docs-example-website-c_quickstart`, which prints `add(6, 7) = 13` and `a truncated module: decode`):
+
+<!-- example: examples/website/c_quickstart.c#program -->
+```c
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#include <isoline/c/isoline.h>
+
+/* (module (func (export "add") (param i32 i32) (result i32) (i32.add (local.get 0) (local.get 1)))) */
+static uint8_t const Guest[] = {
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,                   /* magic and version */
+    0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f,             /* type: (i32 i32) -> i32 */
+    0x03, 0x02, 0x01, 0x00,                                           /* function 0 of type 0 */
+    0x07, 0x07, 0x01, 0x03, 'a',  'd',  'd',  0x00, 0x00,             /* export "add" */
+    0x0a, 0x09, 0x01, 0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x6a, 0x0b, /* its code */
+};
+
+/* Prints an error and deletes it; a fallible isoline_ function returns NULL on success. */
+static int failed(char const* what, isoline_error_t* error)
+{
+    if (error == NULL)
+        return 0;
+    fprintf(stderr,
+            "%s: %s (%s)\n",
+            what,
+            isoline_error_message(error),
+            isoline_error_code_name(isoline_error_code(error)));
+    isoline_error_delete(error);
+    return 1;
+}
+
+int main(void)
+{
+    /* The engine: options set key by key, then made into an engine. */
+    isoline_engine_options_t* options = NULL;
+    if (failed("options", isoline_engine_options_new(&options)))
+        return EXIT_FAILURE;
+    isoline_error_t* error = isoline_engine_options_set_limit(options, ISOLINE_LIMIT_MEMORY_BYTES, 1u << 20);
+    wasm_engine_t* engine = NULL;
+    if (error == NULL)
+        error = isoline_engine_new(options, &engine);
+    isoline_engine_options_delete(options);
+    if (failed("engine", error))
+        return EXIT_FAILURE;
+
+    wasm_store_t* store = wasm_store_new(engine);
+    wasm_module_t* module = NULL;
+    wasm_instance_t* instance = NULL;
+    if (failed("module", isoline_module_new(engine, Guest, sizeof Guest, &module))
+        || failed("instance", isoline_instance_new(store, module, NULL, 0, &instance, NULL)))
+    {
+        wasm_module_delete(module);
+        wasm_store_delete(store);
+        wasm_engine_delete(engine);
+        return EXIT_FAILURE;
+    }
+
+    /* The call, through wasm.h: the export is the instance's first. */
+    wasm_extern_vec_t exports;
+    wasm_instance_exports(instance, &exports);
+    wasm_func_t const* add = wasm_extern_as_func_const(exports.data[0]);
+    wasm_val_t arguments[2] = { WASM_I32_VAL(6), WASM_I32_VAL(7) };
+    wasm_val_t results[1] = { WASM_INIT_VAL };
+    wasm_val_vec_t argumentVector = WASM_ARRAY_VEC(arguments);
+    wasm_val_vec_t resultVector = WASM_ARRAY_VEC(results);
+    wasm_trap_t* trap = wasm_func_call(add, &argumentVector, &resultVector);
+    int const status = trap == NULL ? EXIT_SUCCESS : EXIT_FAILURE;
+    if (trap == NULL)
+        printf("add(6, 7) = %" PRId32 "\n", results[0].of.i32);
+    wasm_trap_delete(trap);
+
+    /* A module that is not WebAssembly is an error value, never an abort. */
+    wasm_module_t* broken = NULL;
+    error = isoline_module_new(engine, Guest, 4, &broken);
+    printf("a truncated module: %s\n", isoline_error_code_name(isoline_error_code(error)));
+    isoline_error_delete(error);
+
+    wasm_extern_vec_delete(&exports);
+    wasm_instance_delete(instance);
+    wasm_module_delete(module);
+    wasm_store_delete(store);
+    wasm_engine_delete(engine);
+    return status;
+}
+```
+
+The guest is binary: the C API reads no text format. `wasm_engine_new()` alone makes an engine of the defaults,
+and a program written for `wasm.h` alone runs unchanged (*The upstream examples*, below).
+
+## Building and linking
+
+Build the C API (`ISOLINE_C_API`, on wherever Isoline is the top-level project) and install its component,
+`isoline-c`: the shared and the static library, every header beneath `<prefix>/include/isoline/`, a pkg-config
+file and the component `c` of the CMake package.
+
+<!-- command: examples/website/commands/c-api.sh#install -->
+```sh
+cmake -S . -B build/isoline -G Ninja -DCMAKE_BUILD_TYPE=Release -DISOLINE_C_API=ON
+cmake --build build/isoline
+cmake --install build/isoline --prefix <prefix> --component isoline-c
+```
+
+Then compile through pkg-config (`isoline-c`):
+
+<!-- command: examples/website/commands/c-api.sh#pkg-config -->
+```sh
+export PKG_CONFIG_PATH=<prefix>/lib/pkgconfig
+cc -std=c11 quickstart.c $(pkg-config --cflags --libs isoline-c) -o quickstart
+```
+
+or, from CMake, `find_package(isoline REQUIRED COMPONENTS c)` and link `isoline::c`. Both give the include directory
+`<prefix>/include/isoline`, so that `#include <wasm.h>` and `#include <isoline/c/isoline.h>` both work, and an
+Isoline `wasm.h` never collides with another runtime's `include/wasm.h` (Wasmtime's and Wasmer's packages install
+one). The CTest `c-install-layout` installs the component into a scratch prefix and builds and runs a consumer each
+way.
+
+- **Shared or static.** The shared library (`libisoline_c.so.0.<minor>`, `libisoline_c.0.<minor>.dylib`,
+  `isoline_c-0.<minor>.dll`) exports the `wasm_` and `isoline_` functions and nothing else. The static archive
+  carries every internal C++ symbol of Isoline and core-cpp too, so a program that links it links the C++ runtime:
+  `pkg-config --static` names that closure (`Libs.private`: Isoline's archives, which install beneath
+  `<libdir>/isoline/`, core-cpp's, and `-lstdc++` or `-lc++` with `-lm`) and defines `ISOLINE_C_STATIC` and
+  `LIBWASM_STATIC` (`Cflags.private`), which a static consumer must define in every translation unit that
+  includes the headers, so that Windows declarations are not `dllimport`. A static link finds the archive only
+  where no shared library of the same name stands beside it:
+
+  <!-- command: examples/website/commands/c-api.sh#static -->
+  ```sh
+  cc -std=c11 quickstart.c $(pkg-config --static --cflags --libs isoline-c) -o quickstart
+  ```
+
+- **One `wasm.h` per process.** Every `wasm.h` runtime exports the same `wasm_` names. Two of them in one process
+  (Isoline and Wasmtime, say) collide: link one, or load each shared library with `RTLD_LOCAL` and resolve its
+  functions by `dlsym()`.
+- **Calling convention.** Every `isoline_` function and callback is `ISOLINE_CALL`, `__cdecl` on Windows and the
+  platform's default elsewhere. A consumer compiled with `/Gv` (vectorcall by default) is unsupported.
+- **64-bit only.** `abi.h` asserts a pointer of 8 bytes and a `bool` of one.
+- **Callbacks must not unwind.** A host function, a finalizer or any other callback must return: no C++ throw,
+  `longjmp`, Lua `lua_error` or Rust panic through Isoline's frames. See *Calls and traps*, below.
+- **Bindings.** A binding over a foreign-function interface declares the structs by hand; the Python ctypes binding
+  of the tests (`tests/c/bindings/python/smoke.py`) is a worked example, which holds its struct sizes and the ABI
+  version to the headers' and turns a Python exception in a callback into a trap.
 
 ## What this release provides
 
-The C API arrives in steps. This release has its foundation, engines, stores, modules, instances, values,
-references, functions, traps, globals, tables and memories, module serialization and the AOT cache: every
-function `wasm.h` declares.
+For core modules the C API is complete: engines, stores, modules, instances, values, references, functions,
+traps, globals, tables and memories, module serialization and the AOT cache, every function `wasm.h` declares. Its
+second part (P17b) adds components, async and WASI 0.3.
 
 - **The library.** `isoline_c` (shared) and `isoline_c_static`, installed by the install component
   `isoline-c`: the headers beneath `include/isoline/`, the static library and the archives it links beneath
@@ -205,6 +357,53 @@ did not seal itself, under a key it holds, and verify again before any of it is 
   (`wasm_importtype_new()`, `wasm_exporttype_new()`). A C value without a row in the library's tables is
   refused, never cast to an enumeration it may not name.
 
+## Divergences from Wasmtime
+
+Wasmtime is the reference user of `wasm.h` at this revision, and a program moving between the two meets these
+differences; the departures from `wasm.h`'s own text are in the section above.
+
+- **No `wasm.h` function aborts.** Wasmtime v48 aborts on every `wasm_*_same()`, `wasm_*_set_host_info*()` and
+  `wasm_*_as_ref()` of its externs, and has no `wasm_foreign_new()`,
+  `wasm_instance_set_host_info_with_finalizer()` or `wasm_frame_instance()`; a v128 argument to
+  `wasm_func_call()` aborts it. Isoline implements all 293 functions, and refuses what it cannot do as a value:
+  NULL, `false`, a trap, or an `isoline_error_t`.
+- **A store ends when it is deleted.** Every Wasmtime `wasm.h` object holds a reference to its store, so
+  `wasm_store_delete()` with live handles keeps the store alive, and its finalizers run with the last owner. An
+  Isoline store ends at `wasm_store_delete()`: later use of its handles is refused, and its finalizers run then.
+- **Foreign objects live as long as their store**, capped by `ISOLINE_LIMIT_FOREIGN_OBJECTS`; Wasmtime collects
+  externrefs no one holds.
+- **No backtraces.** `wasm_trap_origin()` gives NULL and `wasm_trap_trace()` an empty vector; a trap's code, failure
+  and message (`isoline_trap_code()`, `isoline_trap_failure()`) say what happened.
+- **Value kinds of Isoline's own** for v128, exnref and GC's any hierarchy (*Value kinds*, below); Wasmtime's
+  `wasm.h` has none, and its own values are `wasmtime_val_t`.
+- **Limits by default.** `wasm_engine_new()` gives the published limits (10,000 instances a store, among others),
+  where Wasmtime's stores are unlimited until a limiter is set; `isoline_engine_options_set_limit()` raises them.
+- **Serialized modules are sealed.** `wasm_module_serialize()` seals under the engine's key and
+  `wasm_module_deserialize()` verifies before it decodes, so untrusted bytes are refused, not run; Wasmtime's
+  serialized modules are trusted input. Neither runtime reads the other's.
+
+### Bindings written for Wasmtime
+
+Wasmtime's own bindings use `wasm.h` for its types, the engine and its configuration, and traps, and Wasmtime's
+`wasmtime_` API for everything that runs: stores and their contexts, modules, instances, functions, values, memories,
+globals, tables, linkers and WASI. Counted from their sources (`ffi.`, `C.` and `extern` call sites of each
+repository's default branch, December 2026):
+
+| Binding | `wasm_` functions | of them in Isoline | `wasmtime_` core functions (configuration) | `wasmtime_` component | `wasi_` |
+|---|---|---|---|---|---|
+| wasmtime-py (`3cb3f15`) | 54 | 54 | 141 (43) | 106 | 15 |
+| wasmtime-go (`e52a490`) | 52 | 52 | 105 (34) | 22 | 13 |
+| wasmtime-dotnet (`9312949`) | 40 | 40 | 147 (60) | 33 | 14 |
+
+So none of the three runs on `wasm.h` alone. Their type layer, every `wasm_` function they call, ports unchanged.
+Their runtime layer does not: each builds on `wasmtime_store_t` and `wasmtime_context_t`, by-value handles
+(`wasmtime_func_t`, `wasmtime_extern_t`) and `wasmtime_val_t`, which have no `wasm.h` counterpart with the same
+shape, so a port rewrites it over `wasm.h`'s owned handles and `isoline_val_t`. That is most of each binding; it
+is mechanical (Wasmtime's own `wasm.h` implementation maps one onto the other), but it is a port, not a relink.
+Their configuration (`wasmtime_config_*`, `wasmtime_pooling_*`) maps onto `isoline_engine_options_*` where Isoline
+has the knob; fuel and epochs onto `ISOLINE_LIMIT_STEPS` and the interrupt handle; their linker has no Isoline
+counterpart, and their component and WASI functions wait for the C API's second part (P17b).
+
 ## Names
 
 `isoline_` names are spelled out (`isoline_interrupt_handle_t`, never `isoline_intr_t`), with one exception:
@@ -328,17 +527,65 @@ to use `isoline_func_call()`, where Wasmtime aborts).
 What a host function, or a finalizer, may call on the store it runs in, on the store's thread
 (`src/isoline/c/detail/ReentrancyRows.hpp`, walked row by row by `tests/c/reentrancy_test.c`):
 
+<!-- c-api-reentrancy-docs: begin (generated by scripts/c-api-reentrancy-docs.py; do not edit) -->
+
 | Call, on the store being driven | Outcome |
 |---|---|
 | `wasm_func_call`, `isoline_func_call`, `isoline_caller_invoke` | allowed: a nested invocation, charged against `ISOLINE_LIMIT_NESTED_INVOCATIONS` |
 | global, table and memory accessors, `*_type`, host info, `wasm_ref_*`, `wasm_foreign_new` | allowed |
 | `wasm_memory_grow`, `wasm_table_grow`, `isoline_*_grow` | allowed: every engine sees the grown memory when the callback returns |
-| `wasm_store_delete` | deferred to the end of the outermost call into the store; every later call on the store is refused (`STORE_DELETED`) |
+| `wasm_store_delete` | deferred: to the end of the outermost call into the store; every later call on the store is refused (`STORE_DELETED`) |
 | `*_delete` of a handle, `wasm_engine_delete`, `wasm_module_delete` | allowed |
 | `wasm_instance_new`, `wasm_func_new*`, `wasm_{memory,table,global}_new`, `isoline_instance_new`, `isoline_func_new` | refused: `REENTRANT_CALL`, or NULL (and a trap from `wasm_instance_new()`), so that no store grows under an activation |
 | `isoline_interrupt_handle_*` | allowed |
-| any call on the store from a finalizer its deletion runs | refused: `STORE_DELETED` |
 | calls on another store | allowed: an independent unit |
+
+<!-- c-api-reentrancy-docs: end -->
+
+A finalizer that a store's deletion runs finds the store gone: any call on it is refused (`STORE_DELETED`).
+
+## Threads
+
+Isoline creates no thread, installs no signal handler and keeps no thread-local state: every call runs on the
+caller's thread. What may be shared (`tests/c/threads_test.c` and `tests/c/signal_test.c`, label `threading`):
+
+| Object | Used from |
+|---|---|
+| `wasm_engine_t`, `wasm_shared_module_t`, `isoline_error_t`, `isoline_cache_t` | any thread, at once |
+| `wasm_module_t` | read from any thread; its host info is its holder's, not synchronised |
+| a store and every handle into it (`wasm_func_t`, `wasm_memory_t`, an instance, a trap, a reference) | one thread at a time: a unit, which may move between threads |
+| `isoline_interrupt_handle_t` | any thread, and a signal handler: `isoline_interrupt_handle_interrupt()` is wait-free, lock-free and async-signal-safe, the one call allowed while the store runs on another thread; the handle outlives its store |
+
+- **Callbacks** run on the thread that called into the store; the finalizers a store holds run on the thread that
+  deletes it (or, when a callback deleted it, on the thread whose outermost call into it returns).
+- **Sharing a module** across stores of other threads: `wasm_module_share()` on the loading thread, and
+  `wasm_module_obtain()` into each store; a store of another engine identity gets NULL
+  (`isoline_module_obtain()`: `ENGINE_MISMATCH`).
+- **Thread preparation.** `isoline_engine_prepare_thread()` gives the engine's preparation of a thread, which the
+  caller keeps while the thread runs the engine's code. The C API's engines check bounds explicitly and need none:
+  their preparation is empty, and nothing checks it. Guard-page engines, which would, are a later option key.
+- **The AOT cache** (`isoline_cache_t`) serialises its operations internally and drives each on the calling
+  thread, so any number of threads share one cache (*Serialized modules and the AOT cache*, above).
+
+## What the C layer costs
+
+Each entry into a store takes its context (a `weak_ptr` lock, held for the whole call), an entry guard, a root scope
+where values are read, and converts every value both ways. `isoline-benchmark-c-calls` (`benchmarks/CApiCalls.cpp`,
+built with `ISOLINE_BENCHMARKS`) times it against the C++ API on one guest, `(func (result i32) i32.const 1)` and a
+mutable i32 global, on the interpreter: the median of five runs of 10⁶ operations each, after a warm-up.
+
+| Operation | ns each | over the C++ API |
+|---|---|---|
+| `Instance::call()` (C++, value spans) | 32 | |
+| `wasm_func_call()` | 86 | +54 |
+| `isoline_func_call()` | 91 | +59 |
+| `Store::globalValue()` (C++) | 5.2 | |
+| `wasm_global_get()` | 26.5 | +21 |
+
+Measured on an Apple M1 Max (macOS, Apple Clang, Release, the load below 4) on 2026-12-22, three runs within 3%. The
+numbers are recorded, not a target: a call that does any work in the guest dwarfs them, and a C++ embedder that
+needs the last nanoseconds has the C++ API's typed calls. Run one row alone (`--row c-wasm-func-call`) under a
+counter tool, such as callgrind on Linux, for instruction counts.
 
 ## Limits
 

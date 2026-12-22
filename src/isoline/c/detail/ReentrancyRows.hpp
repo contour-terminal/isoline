@@ -41,31 +41,47 @@ enum class ReentryOutcome : uint8_t
     Refused,  ///< It is refused: REENTRANT_CALL, or NULL from a wasm_ function.
 };
 
-/// One row of the table: a family, what it covers, and its outcome.
+/// One row of the table: a family, what it covers, and its outcome. docs/c-api.md's table is written from
+/// these rows (scripts/c-api-reentrancy-docs.py), and its lint fails while the two differ.
 struct ReentrancyRow
 {
     Reentry entry;          ///< The family.
     std::string_view calls; ///< The calls it covers, as docs/c-api.md lists them.
     ReentryOutcome outcome; ///< What happens to them while the store runs.
+    std::string_view note;  ///< What the table says beside the outcome; empty for nothing.
 };
 
 /// The table, one row per Reentry, in enumerator order.
 inline constexpr auto ReentrancyRows = std::to_array<ReentrancyRow>({
-    { Reentry::Call, "wasm_func_call, isoline_func_call, isoline_caller_invoke", ReentryOutcome::Allowed },
+    { Reentry::Call,
+      "wasm_func_call, isoline_func_call, isoline_caller_invoke",
+      ReentryOutcome::Allowed,
+      "a nested invocation, charged against ISOLINE_LIMIT_NESTED_INVOCATIONS" },
     { Reentry::Access,
       "global, table and memory accessors, *_type, host info, wasm_ref_*, wasm_foreign_new",
-      ReentryOutcome::Allowed },
-    { Reentry::Grow, "wasm_memory_grow, wasm_table_grow, isoline_*_grow", ReentryOutcome::Allowed },
-    { Reentry::StoreDelete, "wasm_store_delete", ReentryOutcome::Deferred },
+      ReentryOutcome::Allowed,
+      "" },
+    { Reentry::Grow,
+      "wasm_memory_grow, wasm_table_grow, isoline_*_grow",
+      ReentryOutcome::Allowed,
+      "every engine sees the grown memory when the callback returns" },
+    { Reentry::StoreDelete,
+      "wasm_store_delete",
+      ReentryOutcome::Deferred,
+      "to the end of the outermost call into the store; every later call on the store is refused "
+      "(STORE_DELETED)" },
     { Reentry::HandleDelete,
       "*_delete of a handle, wasm_engine_delete, wasm_module_delete",
-      ReentryOutcome::Allowed },
+      ReentryOutcome::Allowed,
+      "" },
     { Reentry::Define,
       "wasm_instance_new, wasm_func_new*, wasm_{memory,table,global}_new, isoline_instance_new, "
       "isoline_func_new",
-      ReentryOutcome::Refused },
-    { Reentry::Interrupt, "isoline_interrupt_handle_*", ReentryOutcome::Allowed },
-    { Reentry::OtherStore, "calls on another store", ReentryOutcome::Allowed },
+      ReentryOutcome::Refused,
+      "REENTRANT_CALL, or NULL (and a trap from wasm_instance_new()), so that no store grows under an "
+      "activation" },
+    { Reentry::Interrupt, "isoline_interrupt_handle_*", ReentryOutcome::Allowed, "" },
+    { Reentry::OtherStore, "calls on another store", ReentryOutcome::Allowed, "an independent unit" },
 });
 
 static_assert(

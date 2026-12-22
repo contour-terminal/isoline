@@ -149,7 +149,8 @@ WebAssembly: Isoline is to replace the two runtimes Contour carries today.
 
 Next up:
 
-- **A complete C API**: [its foundation](docs/c-api.md) is in place
+- **The C API's second part**: components, async and WASI 0.3 from C; [the C API](docs/c-api.md) for core
+  modules, `wasm.h` and `isoline.h`, is complete
 - **The first stable release**
 
 ## Learn more
@@ -158,6 +159,7 @@ Next up:
 |---|---|
 | build, install or link Isoline, or use it as a C++ module | [Building and installing](docs/building.md) |
 | run guests in your application | [Embedding Isoline](docs/embedding.md) |
+| run guests from C, or bind Isoline to another language | [The C API](docs/c-api.md) |
 | use the `isoline` tool | [Command-line reference](docs/cli.md) |
 | know which standards and proposals are covered | [Conformance](docs/conformance.md) |
 | know what a WASI guest may do, and what it is told | [WASI](docs/wasi.md) |

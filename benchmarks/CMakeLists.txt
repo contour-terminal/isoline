@@ -52,6 +52,18 @@ if(ISOLINE_BENCHMARKS)
                                                                             SKIP_RETURN_CODE 77)
     endif()
 
+    # The C API's cost over the C++ API (docs/c-api.md, "What the C layer costs"): CApiCalls.cpp says how. Linked
+    # against the static library, beside the C++ API it compares with, as the C API's own C++ tests are.
+    if(TARGET isoline_c_static)
+        add_executable(isoline-benchmark-c-calls CApiCalls.cpp)
+        target_link_libraries(isoline-benchmark-c-calls PRIVATE isoline::c_static isoline::core isoline_text)
+        isoline_apply_target_policy(isoline-benchmark-c-calls)
+        if(ISOLINE_TESTING)
+            add_test(NAME isoline-benchmark-c-calls-runs COMMAND isoline-benchmark-c-calls --iterations 1000)
+            set_tests_properties(isoline-benchmark-c-calls-runs PROPERTIES LABELS benchmark TIMEOUT 120)
+        endif()
+    endif()
+
     add_subdirectory(wamr)
 endif()
 
