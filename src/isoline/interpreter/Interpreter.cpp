@@ -907,8 +907,8 @@ class Invocation final: public garbagecollection::IRootSource
             auto& frames = _invocation._storage->frames;
             auto const index = frames.size() - 1 - frame;
             auto const& record = frames.at(index);
-            auto const* const stop = frame == 0 ? _invocation._context.lastStop
-                                                : stopBeforeCall(record, frames.at(index + 1).returnPc);
+            auto const* const stop =
+                frame == 0 ? newestStop(record) : stopBeforeCall(record, frames.at(index + 1).returnPc);
             // The stop's one immediate, after its header word: it has no slots.
             static_assert(operationRow(OperationId::DebugStop).slots == 0);
             return { .instance = record.instanceAddress,
@@ -917,6 +917,18 @@ class Invocation final: public garbagecollection::IRootSource
         }
 
       private:
+        /// The debug stop the newest frame, @p frame, stands at: the last one the invocation came past, but
+        /// where a host function's tail call left the frame (tailCall()), as that stop is then the function's
+        /// that is gone. Read while the invocation is stopped or in a host function, each of which says where
+        /// the frame is as it begins (_newestSite), so an earlier tail call's is never read here.
+        [[nodiscard]] Word const* newestStop(Frame const& frame) const
+        {
+            auto const& site = _invocation._newestSite;
+            return site.at == NewestFrameAt::CallBefore
+                       ? stopBeforeCall(frame, frame.function->code.data() + site.offset)
+                       : _invocation._context.lastStop;
+        }
+
         /// The debug stop before the call @p frame is in, whose callee returns to @p returnPc: the last site
         /// before the call's own, as a stop comes before every instruction and is a site.
         [[nodiscard]] static Word const* stopBeforeCall(Frame const& frame, Word const* returnPc)

@@ -40,14 +40,17 @@ class IDebuggedInvocation
   public:
     virtual ~IDebuggedInvocation() = default;
 
-    /// How many frames of the guest it has.
-    /// @return The count.
+    /// How many frames of the guest it has. None is left of an invocation whose last one tail-called a host
+    /// function that is still running: it has no position, and a debugger that lists the invocations in
+    /// progress passes over it.
+    /// @return The count; 0 only for an invocation in progress below the one that stopped.
     [[nodiscard]] virtual uint32_t frameCount() const noexcept = 0;
 
     /// Where frame @p frame stands: the newest at the instruction it stopped before, any other at its call.
     /// Valid only while IDebugHook::onStop() runs, for the invocation that stopped or for one still in
-    /// progress below it, which waits at its newest frame's call of the host function that invoked the guest
-    /// again.
+    /// progress below it, which waits for the host function that invoked the guest again: its newest frame
+    /// stands at its call of that function, or of the function whose frame a tail call of the host function
+    /// replaced.
     /// @param frame The frame, below frameCount() (checked).
     /// @return Its position.
     [[nodiscard]] virtual DebugPosition position(uint32_t frame) const = 0;
