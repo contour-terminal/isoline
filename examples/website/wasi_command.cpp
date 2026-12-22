@@ -14,7 +14,6 @@
 #include <cstdlib>
 #include <expected>
 #include <fstream>
-#include <iterator>
 #include <memory>
 #include <print>
 #include <sstream>
@@ -176,8 +175,9 @@ int fail(std::string_view message)
 int runProgram()
 {
     auto file = std::ifstream { "peek.wat" };
-    auto const text =
-        std::string { std::istreambuf_iterator<char> { file }, std::istreambuf_iterator<char> {} };
+    auto contents = std::ostringstream {};
+    contents << file.rdbuf();
+    auto const text = std::move(contents).str();
     auto const bytes =
         isoline::text::compileText(text, isoline::text::TextLimits {}, isoline::component::text::Forms);
     if (!bytes)
