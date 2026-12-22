@@ -408,9 +408,10 @@ auto cacheEngine() -> wasm_engine_t*
     auto* options = static_cast<isoline_engine_options_t*>(nullptr);
     REQUIRE(isoline_engine_options_new(&options) == nullptr);
     auto const compiled = codeOf(isoline_engine_availability(ISOLINE_EXECUTION_ENGINE_COMPILED)) == 0;
-    REQUIRE(isoline_engine_options_set_engine(
-                options, compiled ? ISOLINE_EXECUTION_ENGINE_COMPILED : ISOLINE_EXECUTION_ENGINE_INTERPRETER)
-            == nullptr);
+    // The C enumerators have the enum's type; the API takes its uint8_t typedef.
+    auto const engineKind = compiled ? isoline_execution_engine_t { ISOLINE_EXECUTION_ENGINE_COMPILED }
+                                     : isoline_execution_engine_t { ISOLINE_EXECUTION_ENGINE_INTERPRETER };
+    REQUIRE(isoline_engine_options_set_engine(options, engineKind) == nullptr);
     auto* engine = static_cast<wasm_engine_t*>(nullptr);
     REQUIRE(isoline_engine_new(options, &engine) == nullptr);
     isoline_engine_options_delete(options);
