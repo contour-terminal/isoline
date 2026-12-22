@@ -31,7 +31,7 @@ import re
 import sys
 
 SOURCES = pathlib.PurePosixPath("src/isoline")
-SUFFIXES = (".cpp", ".hpp", ".h", ".ipp", ".cppm", ".in")
+SUFFIXES = (".cpp", ".hpp", ".h", ".ipp", ".inc", ".cppm", ".in")
 EXEMPT = (re.compile(r"_test\.cpp$"), re.compile(r"(^|/)testing/"))
 
 # The calls that switch a fiber: the assembly's entries, the C library's and the OS's switches the UContext and

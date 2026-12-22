@@ -9,8 +9,8 @@ Four kinds of rule:
   forbids, and the message that names the fix. A finding prints as `<path>:<line>: <rule>: <message>`.
 - The throwing-site rows of scripts/contract-spelling-rows.txt, one per function that keeps Require():
   `file | function | count | reason`, the file under src/isoline/, the reason one of REASONS. Every
-  `Require(`/`Guarantee(` of a source file (src/isoline/**/*.cpp, tests and `testing/` directories left
-  out) is a row's: a file whose sites outnumber its rows' counts fails, naming its rows, and so does one
+  `Require(`/`Guarantee(` of a source file (src/isoline/**/*.{cpp,inc}, tests and `testing/` directories
+  left out) is a row's: a file whose sites outnumber its rows' counts fails, naming its rows, and so does one
   whose rows count more than it has. A row whose file is gone, or whose function the file no longer
   defines, is stale. A function is defined where its last name, a whole identifier not reached through
   `.` or `->`, stands before a parameter list (template arguments between allowed) followed by what
@@ -23,8 +23,8 @@ Four kinds of rule:
   evaluates the contract under Isoline's pinned semantic, never under a consumer's.
 
 - The lambda rule (contract-in-lambda): no ISOLINE_PRECONDITION or ISOLINE_INVARIANT lexically inside a
-  lambda's body in src/isoline/**/*.cpp, at any depth, a plain block of it included. GCC 16.2 miscompiles a
-  native contract there, checking the closure object instead of the captured `this`. A lambda is an
+  lambda's body in src/isoline/**/*.{cpp,inc}, at any depth, a plain block of it included. GCC 16.2
+  miscompiles a native contract there, checking the closure object instead of the captured `this`. A lambda is an
   introducer `[…]` that follows no operand (a subscript's `[` does), then optional template parameters and
   their requires clause, a parameter list, specifiers, `noexcept(…)`, attributes, a requires clause and a
   trailing return type, then `{`.
@@ -79,7 +79,7 @@ SEAM_HEADERS = ("src/isoline/meta/contracts/Check.hpp", "src/isoline/meta/fallba
 
 RULES = (
     Rule(name="raw-contract-assert",
-         globs=("src/isoline/**/*.cpp",),
+         globs=("src/isoline/**/*.cpp", "src/isoline/**/*.inc"),
          exempt=(),
          scope=Scope.EVERY_FILE,
          text=Text.CODE,
@@ -91,9 +91,10 @@ RULES = (
     # but its own seam's (meta/reflection/, meta/contracts/, meta/fallback/); so every other file is
     # refused, the header's own fixtures excepted, which test the proof, its expansion and the refusal.
     Rule(name="declaration-contract-unproven",
-         globs=("src/**/*.cpp", "src/**/*.def", "src/**/*.h", "src/isoline/meta/reflection/**/*.hpp",
-                "src/isoline/meta/contracts/**/*.hpp", "src/isoline/meta/fallback/**/*.hpp", "tests/**/*.cpp",
-                "tests/**/*.hpp", "tests/**/*.h", "tests/**/*.def"),
+         globs=("src/**/*.cpp", "src/**/*.inc", "src/**/*.def", "src/**/*.h",
+                "src/isoline/meta/reflection/**/*.hpp", "src/isoline/meta/contracts/**/*.hpp",
+                "src/isoline/meta/fallback/**/*.hpp", "tests/**/*.cpp", "tests/**/*.inc", "tests/**/*.hpp",
+                "tests/**/*.h", "tests/**/*.def"),
          exempt=("tests/compile-fail/DeclarationContractMayThrow.cpp", "tests/contracts-consumer/Expansion.cpp",
                  "tests/compile-fail/DeclarationContractOnClassTemplate.cpp",
                  "tests/compile-fail/DeclarationContractOnFreeFunction.cpp",
@@ -126,7 +127,7 @@ RULES = (
     # which would end the process. Its noexcept functions look like natural contract sites, so the rule
     # refuses every spelling of one there, the body macros and the declaration contracts alike.
     Rule(name="contract-in-c-api",
-         globs=("src/isoline/c/**/*.cpp", "src/isoline/c/**/*.hpp"),
+         globs=("src/isoline/c/**/*.cpp", "src/isoline/c/**/*.inc", "src/isoline/c/**/*.hpp"),
          exempt=(),
          scope=Scope.EVERY_FILE,
          text=Text.CODE,
@@ -301,7 +302,7 @@ def inlineContractFindings(root):
 # evaluating it against the closure object instead of the `this` the lambda captured, so a check of a
 # member reads a stack word. The rule refuses ISOLINE_PRECONDITION and ISOLINE_INVARIANT lexically inside a
 # lambda's body, at any depth, in the implementation files (the canaries under tests/ keep theirs on purpose).
-LAMBDA_GLOBS = ("src/isoline/**/*.cpp",)
+LAMBDA_GLOBS = ("src/isoline/**/*.cpp", "src/isoline/**/*.inc")
 LAMBDA_CHECK = re.compile(r"\bISOLINE_(?:PRECONDITION|INVARIANT)\b")
 LAMBDA_MESSAGE = ("a contract inside a lambda, which GCC 16.2 miscompiles: it checks the closure object instead "
                   "of the captured `this`. Check before or after the lambda, or in a plain block")
@@ -558,7 +559,7 @@ def rowFindings(root, rows):
         byFile.setdefault(row.file, []).append(row)
     sources = root / SOURCES
     codes = {}
-    for path in sorted(sources.rglob("*.cpp")):
+    for path in sorted(path for glob in ("*.cpp", "*.inc") for path in sources.rglob(glob)):
         relative = path.relative_to(sources).as_posix()
         if not any(pattern.search(relative) for pattern in NOT_COUNTED):
             codes[relative] = codeOnly(path.read_text(encoding="utf-8"))
