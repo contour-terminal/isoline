@@ -256,6 +256,58 @@ class Rules(unittest.TestCase):
         files = self.page("<!-- table:begin -->\n```text\nmade by a program\n```\n<!-- table:end -->\n")
         self.assertEqual(self.rules(files), ["fence-not-included"])
 
+    def news(self, page=True, nav=True, announcement="# Isoline 1.0\n\nReleased.\n"):
+        """The rules of a repository holding the announcement docs/announcements/1.0.md, with or without its news page
+        and its nav row."""
+        row = "      - Isoline 1.0: news/1.0.md\n" if nav else ""
+        files = {"docs/announcements/1.0.md": announcement,
+                 "mkdocs.yml": "nav:\n  - News:\n      - news/index.md\n" + row}
+        if page:
+            files["website/news/1.0.md"] = '--8<-- "docs/announcements/1.0.md"\n'
+        return self.rules(files)
+
+    def test_news_unlisted(self):
+        self.assertEqual(self.news(page=False, nav=False), ["news-unlisted"])
+        self.assertEqual(self.news(page=False), ["news-unlisted"])
+        self.assertEqual(self.news(nav=False), ["news-unlisted"])
+        self.assertEqual(self.news(), [])
+
+    def test_news_unlisted_names_the_page_and_the_nav_row(self):
+        scratch = Scratch({"docs/announcements/1.0.md": "# Isoline 1.0\n", "mkdocs.yml": "nav:\n  - Home: index.md\n"})
+        try:
+            repository = checkSitePages.Repository(scratch.root)
+            checkSitePages.readTables(repository)
+            repository.tested, repository.lanes = checkSitePages.readManifest(scratch.manifest)
+            [item] = checkSitePages.check(repository)
+        finally:
+            scratch.close()
+        self.assertIn('website/news/1.0.md, holding --8<-- "docs/announcements/1.0.md"', item)
+        self.assertIn("news/1.0.md", item.split("mkdocs.yml")[1])
+
+    def test_news_page_including_another_announcement(self):
+        files = {"docs/announcements/1.0.md": "# 1.0\n", "docs/announcements/0.9.md": "# 0.9\n",
+                 "mkdocs.yml": "nav:\n  - News:\n      - news/1.0.md\n",
+                 "website/news/1.0.md": '--8<-- "docs/announcements/0.9.md"\n'}
+        self.assertEqual(self.rules(files), ["news-unlisted", "news-unlisted"])
+
+    def test_announcement_judged_as_page(self):
+        self.assertEqual(self.news(announcement="# 1.0\n\n```cpp\nint typed;\n```\n"), ["fence-not-included"])
+
+    def documents(self, offSite, documents='{"reference/guide.md": "docs/guide.md"}'):
+        """The rules of a repository whose hook has DOCUMENTS @p documents and OFF_SITE @p offSite, beside docs/guide.md
+        and docs/notes.md."""
+        hook = f"DOCUMENTS = {documents}\nOFF_SITE = {offSite}\n"
+        return self.rules({"website/hooks/isoline.py": hook, "docs/guide.md": "# G\n", "docs/notes.md": "# N\n"})
+
+    def test_document_unplaced(self):
+        self.assertEqual(self.documents("{}"), ["document-unplaced"])
+        self.assertEqual(self.documents('{"docs/notes.md": "for contributors"}'), [])
+
+    def test_document_row_stale(self):
+        self.assertEqual(self.documents('{"docs/notes.md": "x", "docs/gone.md": "x"}'), ["document-row-stale"])
+        self.assertEqual(self.documents('{"docs/notes.md": "x", "docs/guide.md": "x"}'), ["document-row-stale"])
+        self.assertEqual(self.documents('{"docs/notes.md": ""}'), ["document-row-stale"])
+
 
 class Repository(unittest.TestCase):
     """main() on this repository, without a build tree."""
