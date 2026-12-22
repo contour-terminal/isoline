@@ -675,6 +675,12 @@ give every value.
 | `ISOLINE_ERROR_COMPONENT_DECODE` | 36 | A component that is malformed: its message names what and where. | always 0 |
 | `ISOLINE_ERROR_COMPONENT_VALIDATION` | 37 | A component that is invalid, or of a gated feature its options do not admit. | always 0 |
 | `ISOLINE_ERROR_CORE_MODULE_LOAD` | 38 | An embedded core module of a valid component that could not be loaded: its message names the module's ordinal, its cause what refused it. | always 0 |
+| `ISOLINE_ERROR_UNSATISFIED_IMPORT` | 39 | A component's import its linker defines nothing for: the message names it. | always 0 |
+| `ISOLINE_ERROR_IMPORT_TYPE_MISMATCH` | 40 | A component's import its linker defines with something of another type: the message names it and why. | always 0 |
+| `ISOLINE_ERROR_FOREIGN_INSTANCE` | 41 | A component's import its linker defines with an instance of another store: the message names it. | always 0 |
+| `ISOLINE_ERROR_INSTANTIATION_FAILURE` | 42 | An instantiation that failed once it ran, or that its store refused to begin. | always 0 |
+| `ISOLINE_ERROR_VALUE_TYPE_MISMATCH` | 43 | A component value that is not of the type its position expects, or outside it: the message names the path. | always 0 |
+| `ISOLINE_ERROR_VALUE_BUDGET_EXCEEDED` | 44 | A component value past its store's live-bytes budget, refused before it was allocated. | always 0 |
 
 <a id="details-invalidtypereason"></a>
 ### Details: InvalidTypeReason

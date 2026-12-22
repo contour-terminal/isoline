@@ -825,10 +825,28 @@ enum class ViewForm : uint8_t
     Element, ///< An element of a list whose elements are packed (ElementStorage::Pool).
 };
 
+/// A value's place in its Values, by number: what a reader that keeps no view between calls holds (the C
+/// API's value positions), and Values::at() turns back into a view.
+struct ValuePosition
+{
+    uint32_t node = 0;    ///< The value's node, or the list holding the element.
+    uint32_t element = 0; ///< 0 for the node itself; i + 1 for element i of a list whose elements are packed.
+
+    /// Two positions are equal when both members are.
+    bool operator==(ValuePosition const&) const = default;
+};
+
 /// One value of a Values, by position: cheap to copy, valid while its Values lives and is not moved.
 class ValueView
 {
   public:
+    /// Where the value lies in its Values.
+    /// @return Its position, which Values::at() turns back into this view.
+    [[nodiscard]] ValuePosition position() const noexcept
+    {
+        return ValuePosition { .node = _node, .element = _form == ViewForm::Element ? _element + 1 : 0 };
+    }
+
     /// The value's kind.
     /// @return Its type's kind.
     [[nodiscard]] types::ValueKind kind() const noexcept;
@@ -1002,6 +1020,17 @@ class Values
     /// @return Its view.
     [[nodiscard]] ValueView root(std::size_t index) const;
 
+    /// The value at @p position, checked against these values: a reader holding positions, not views.
+    /// @return Its view; none for a node past the values, or an element of no list of packed elements or past
+    ///         its list's end.
+    [[nodiscard]] std::optional<ValueView> at(ValuePosition position) const noexcept;
+
+    /// The child after @p child among @p parent's, in O(1): what a walk holding positions steps with.
+    /// @param parent A value of these values.
+    /// @param child One of its children.
+    /// @return The next child; none past the last, or for views of other values or not within @p parent.
+    [[nodiscard]] std::optional<ValueView> nextChild(ValueView parent, ValueView child) const noexcept;
+
     /// The host bytes the values hold, all of them charged to the budget.
     /// @return Their storage's charged bytes.
     [[nodiscard]] uint64_t hostBytes() const noexcept
@@ -1153,6 +1182,12 @@ class ValueBuilder
     /// @return The builder.
     /// @throws std::bad_alloc When the host cannot allocate what the budget allowed.
     ValueBuilder& endValue(EndValue value);
+
+    /// The ownership a handle built next must have: its position's, an own or a borrow. What a caller that
+    /// names no types (the C API's handle step) builds a handle with.
+    /// @return It; none when the next position expects no handle, or no value at all.
+    /// @throws std::bad_alloc When the refusal it finds cannot be worded.
+    [[nodiscard]] std::optional<Ownership> nextHandleOwnership() const;
 
     /// The first step refused.
     /// @return It, or empty while every step succeeded.

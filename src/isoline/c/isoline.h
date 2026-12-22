@@ -27,6 +27,7 @@
 
 #include <isoline/c/cache.h>
 #include <isoline/c/component.h>
+#include <isoline/c/component_value.h>
 #include <isoline/c/engine.h>
 #include <isoline/c/extern.h>
 #include <isoline/c/func.h>

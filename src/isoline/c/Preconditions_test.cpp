@@ -8,11 +8,13 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <print>
 #include <random>
 #include <span>
@@ -21,6 +23,7 @@
 #include <system_error>
 #include <thread>
 
+#include <isoline/c/detail/ComponentValues.hpp>
 #include <isoline/c/detail/PreconditionRows.hpp>
 #include <isoline/c/isoline.h>
 
@@ -571,6 +574,73 @@ auto invalidComponent() -> isoline_error_code_t
     return code;
 }
 
+/// A u32's component values, and a builder of one spent by its finish.
+struct ComponentValueRig
+{
+    isoline::component::types::TypeArena arena { isoline::component::ComponentLimits {} };
+    std::unique_ptr<isoline_component_value_builder_t> builder;
+    isoline_component_values_t* values = nullptr;
+
+    ComponentValueRig()
+    {
+        auto const roots = std::to_array({ arena.primitive(isoline::component::types::ValueKind::U32) });
+        builder = isoline::c::detail::newValueBuilder(
+            nullptr,
+            arena,
+            roots,
+            std::make_shared<isoline::component::canonical::LiveBytesBudget>(1U << 20U),
+            0);
+        isoline_error_delete(isoline_component_value_builder_scalar(builder.get(), 7));
+        isoline_error_delete(isoline_component_value_builder_finish(builder.get(), &values));
+    }
+    ComponentValueRig(ComponentValueRig const&) = delete;
+    ComponentValueRig(ComponentValueRig&&) = delete;
+    ComponentValueRig& operator=(ComponentValueRig const&) = delete;
+    ComponentValueRig& operator=(ComponentValueRig&&) = delete;
+    ~ComponentValueRig() { isoline_component_values_delete(values); }
+};
+
+/// Every step of a spent builder: INVALID_ARGUMENT, each, never the builder's precondition.
+auto spentValueBuilder() -> isoline_error_code_t
+{
+    auto const rig = ComponentValueRig {};
+    auto* const builder = rig.builder.get();
+    auto* again = static_cast<isoline_component_values_t*>(nullptr);
+    auto const codes = std::to_array({ codeOf(isoline_component_value_builder_scalar(builder, 1)),
+                                       codeOf(isoline_component_value_builder_string(builder, "x", 1)),
+                                       codeOf(isoline_component_value_builder_begin(builder, 1)),
+                                       codeOf(isoline_component_value_builder_end(builder)),
+                                       codeOf(isoline_component_value_builder_resource(builder, 0, 0)),
+                                       codeOf(isoline_component_value_builder_finish(builder, &again)) });
+    return std::ranges::all_of(codes, [](auto code) { return code == ISOLINE_ERROR_INVALID_ARGUMENT; })
+               ? ISOLINE_ERROR_INVALID_ARGUMENT
+               : 0;
+}
+
+/// A root past the values.
+auto valueRootPastEnd() -> isoline_error_code_t
+{
+    auto const rig = ComponentValueRig {};
+    auto root = isoline_component_value_t {};
+    return codeOf(isoline_component_values_root(rig.values, 1, &root));
+}
+
+/// A u32 read as a string and as a handle: INVALID_ARGUMENT, each; every other reader of another kind reads
+/// 0.
+auto componentValueOfAnotherKind() -> isoline_error_code_t
+{
+    auto const rig = ComponentValueRig {};
+    auto const root = isoline_component_value_t {};
+    auto text = wasm_byte_vec_t {};
+    auto type = uint32_t { 0 };
+    auto representation = uint64_t { 0 };
+    auto const string = codeOf(isoline_component_value_string_utf8(rig.values, root, &text));
+    auto const handle = codeOf(isoline_component_value_resource(rig.values, root, &type, &representation));
+    auto const zeros = isoline_component_value_case_index(rig.values, root) == 0
+                       && isoline_component_value_flag_bits(rig.values, root) == 0;
+    return string == ISOLINE_ERROR_INVALID_ARGUMENT && handle == string && zeros ? string : 0;
+}
+
 using Scenario = isoline_error_code_t (*)();
 
 /// Each row's scenario, by site: what the C API answers the input that would violate the site's
@@ -606,6 +676,15 @@ auto scenarios() -> std::map<std::string_view, Scenario>
         { "isoline::cache::Cache::store", &cacheOrderings },
         { "isoline::component::api::Component::load", &componentTooLarge },
         { "isoline::component::validate::specMessage", &invalidComponent },
+        { "isoline::component::canonical::ValueBuilder::scalar", &spentValueBuilder },
+        { "isoline::component::canonical::ValueBuilder::string", &spentValueBuilder },
+        { "isoline::component::canonical::ValueBuilder::begin", &spentValueBuilder },
+        { "isoline::component::canonical::ValueBuilder::end", &spentValueBuilder },
+        { "isoline::component::canonical::ValueBuilder::resource", &spentValueBuilder },
+        { "isoline::component::canonical::ValueBuilder::finish", &spentValueBuilder },
+        { "isoline::component::canonical::Values::root", &valueRootPastEnd },
+        { "isoline::component::canonical::ValueView::string", &componentValueOfAnotherKind },
+        { "isoline::component::canonical::ValueView::resource", &componentValueOfAnotherKind },
     };
     for (auto const& row: PreconditionRows)
     {

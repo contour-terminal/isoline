@@ -40,6 +40,7 @@ set(isolineCSources
     Abi.cpp
     Cache.cpp
     Component.cpp
+    ComponentValue.cpp
     Engine.cpp
     Error.cpp
     Extern.cpp
@@ -74,6 +75,7 @@ set(isolineCHeaders
     abi.h
     cache.h
     component.h
+    component_value.h
     engine.h
     error.h
     export.h

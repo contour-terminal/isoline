@@ -117,8 +117,23 @@ enum isoline_error_code_enum
     /** An embedded core module of a valid component that could not be loaded: its message names the module's
      * ordinal, its cause what refused it. */
     ISOLINE_ERROR_CORE_MODULE_LOAD = 38,
+    /** A component's import its linker defines nothing for: the message names it. */
+    ISOLINE_ERROR_UNSATISFIED_IMPORT = 39,
+    /** A component's import its linker defines with something of another type: the message names it and why.
+     */
+    ISOLINE_ERROR_IMPORT_TYPE_MISMATCH = 40,
+    /** A component's import its linker defines with an instance of another store: the message names it. */
+    ISOLINE_ERROR_FOREIGN_INSTANCE = 41,
+    /** An instantiation that failed once it ran, or that its store refused to begin; the store may be locked
+     * down. */
+    ISOLINE_ERROR_INSTANTIATION_FAILURE = 42,
+    /** A component value that is not of the type its position expects, or outside it: the message names the
+     * path. */
+    ISOLINE_ERROR_VALUE_TYPE_MISMATCH = 43,
+    /** A component value past its store's live-bytes budget, refused before it was allocated. */
+    ISOLINE_ERROR_VALUE_BUDGET_EXCEEDED = 44,
     /** The highest code. */
-    ISOLINE_ERROR_LAST = ISOLINE_ERROR_CORE_MODULE_LOAD
+    ISOLINE_ERROR_LAST = ISOLINE_ERROR_VALUE_BUDGET_EXCEEDED
 };
 
 /**

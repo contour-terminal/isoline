@@ -181,6 +181,20 @@ inline constexpr auto ErrorCodeRows = std::to_array<ErrorCodeRow>({
       .name = "component_validation",
       .family = DetailFamily::None },
     { .code = ISOLINE_ERROR_CORE_MODULE_LOAD, .name = "core_module_load", .family = DetailFamily::None },
+    { .code = ISOLINE_ERROR_UNSATISFIED_IMPORT, .name = "unsatisfied_import", .family = DetailFamily::None },
+    { .code = ISOLINE_ERROR_IMPORT_TYPE_MISMATCH,
+      .name = "import_type_mismatch",
+      .family = DetailFamily::None },
+    { .code = ISOLINE_ERROR_FOREIGN_INSTANCE, .name = "foreign_instance", .family = DetailFamily::None },
+    { .code = ISOLINE_ERROR_INSTANTIATION_FAILURE,
+      .name = "instantiation_failure",
+      .family = DetailFamily::None },
+    { .code = ISOLINE_ERROR_VALUE_TYPE_MISMATCH,
+      .name = "value_type_mismatch",
+      .family = DetailFamily::None },
+    { .code = ISOLINE_ERROR_VALUE_BUDGET_EXCEEDED,
+      .name = "value_budget_exceeded",
+      .family = DetailFamily::None },
 });
 
 static_assert(

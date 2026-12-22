@@ -353,6 +353,12 @@ TEST_CASE("ErrorRows.codesAreUniqueAndStable", "[c-api]")
         { 36, "component_decode" },
         { 37, "component_validation" },
         { 38, "core_module_load" },
+        { 39, "unsatisfied_import" },
+        { 40, "import_type_mismatch" },
+        { 41, "foreign_instance" },
+        { 42, "instantiation_failure" },
+        { 43, "value_type_mismatch" },
+        { 44, "value_budget_exceeded" },
     });
     STATIC_CHECK(Published.size() == ISOLINE_ERROR_LAST);
     STATIC_CHECK(ISOLINE_ERROR_DECODE == 7);

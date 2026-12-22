@@ -142,6 +142,28 @@ inline constexpr auto PreconditionRows = std::to_array<PreconditionRow>({
     { .site = "isoline::component::runtime::CompletionQueue::~CompletionQueue", .guard = "*", .code = 0 },
     { .site = "isoline::component::runtime::(anonymous namespace)::ThreadRegistration::~ThreadRegistration", .guard = "*", .code = 0 },
     { .site = "isoline::component::runtime::(anonymous namespace)::ImplicitThreadScope::~ImplicitThreadScope", .guard = "*", .code = 0 },
+    // Component values (P17b): a builder's steps pass through the C step, which refuses a spent builder; a reader's
+    // position is checked against its values (Values::at()) and its kind against the read before a view is read.
+    { .site = "isoline::component::canonical::ValueBuilder::scalar", .guard = "(anonymous namespace)::step", .code = ISOLINE_ERROR_INVALID_ARGUMENT },
+    { .site = "isoline::component::canonical::ValueBuilder::string", .guard = "(anonymous namespace)::step", .code = ISOLINE_ERROR_INVALID_ARGUMENT },
+    { .site = "isoline::component::canonical::ValueBuilder::begin", .guard = "(anonymous namespace)::step", .code = ISOLINE_ERROR_INVALID_ARGUMENT },
+    { .site = "isoline::component::canonical::ValueBuilder::end", .guard = "(anonymous namespace)::step", .code = ISOLINE_ERROR_INVALID_ARGUMENT },
+    { .site = "isoline::component::canonical::ValueBuilder::resource", .guard = "(anonymous namespace)::step", .code = ISOLINE_ERROR_INVALID_ARGUMENT },
+    { .site = "isoline::component::canonical::ValueBuilder::finish", .guard = "isoline_component_value_builder_finish::$_0::operator()", .code = ISOLINE_ERROR_INVALID_ARGUMENT },
+    { .site = "isoline::component::canonical::ValueBuilder::nextHandleOwnership", .guard = "isoline_component_value_builder_resource::$_0::operator()", .code = 0 },
+    { .site = "isoline::component::canonical::Values::root", .guard = "isoline_component_values_root", .code = ISOLINE_ERROR_OUT_OF_BOUNDS },
+    { .site = "isoline::component::canonical::Values::at", .guard = "(anonymous namespace)::viewOf", .code = 0 },
+    { .site = "isoline::component::canonical::Values::nextChild", .guard = "isoline_component_value_next_sibling", .code = 0 },
+    { .site = "isoline::component::canonical::ValueView::scalarBits", .guard = "isoline_component_value_scalar_bits", .code = 0 },
+    { .site = "isoline::component::canonical::ValueView::caseIndex", .guard = "isoline_component_value_case_index", .code = 0 },
+    { .site = "isoline::component::canonical::ValueView::flagBits", .guard = "isoline_component_value_flag_bits", .code = 0 },
+    { .site = "isoline::component::canonical::ValueView::string", .guard = "isoline_component_value_string_utf8::$_0::operator()", .code = ISOLINE_ERROR_INVALID_ARGUMENT },
+    { .site = "isoline::component::canonical::ValueView::resource", .guard = "isoline_component_value_resource", .code = ISOLINE_ERROR_INVALID_ARGUMENT },
+    { .site = "isoline::component::canonical::ValueView::childCount", .guard = "isoline_component_value_child_count|isoline_component_value_first_child", .code = 0 },
+    { .site = "isoline::component::canonical::ValueView::children", .guard = "isoline_component_value_first_child", .code = 0 },
+    { .site = "isoline::component::canonical::ValueView::kind", .guard = "isoline_component_value_kind|(anonymous namespace)::shapeOf", .code = 0 },
+    { .site = "isoline::component::canonical::Values::~Values", .guard = "*", .code = 0 },
+    { .site = "isoline::component::canonical::ValueBuilder::~ValueBuilder", .guard = "*", .code = 0 },
 });
 // clang-format on
 
