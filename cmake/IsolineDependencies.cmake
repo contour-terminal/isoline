@@ -55,10 +55,17 @@ if(NOT TARGET core::base)
     if(CORE_CPP_FETCH_DEPS)
         isoline_seed_cpm_bootstrap("${PROJECT_SOURCE_DIR}/vendor/core-cpp/cmake/CPM.cmake")
     endif()
+    # The imported targets core-cpp's dependency rows find (Threads, OpenSSL in a TLS build) are made
+    # global: the shared C library's PIC twins (cmake/IsolinePicTwins.cmake), declared in src/isoline/c,
+    # link what core-cpp's libraries link, and an imported target is otherwise visible in the directory
+    # that found it alone. Isoline then finds none of core-cpp's dependencies a second time.
+    set(_isolineFindPackageTargetsGlobal "${CMAKE_FIND_PACKAGE_TARGETS_GLOBAL}")
+    set(CMAKE_FIND_PACKAGE_TARGETS_GLOBAL ON)
     # EXCLUDE_FROM_ALL builds only the core-cpp targets Isoline links; SYSTEM keeps its headers out
     # of Isoline's warning set.
     add_subdirectory("${PROJECT_SOURCE_DIR}/vendor/core-cpp" "${PROJECT_BINARY_DIR}/vendor/core-cpp"
                      SYSTEM EXCLUDE_FROM_ALL)
+    set(CMAKE_FIND_PACKAGE_TARGETS_GLOBAL "${_isolineFindPackageTargetsGlobal}")
     file(STRINGS "${PROJECT_SOURCE_DIR}/vendor/core-cpp/MANIFEST" _isolineCoreCppRef REGEX "^# ref ")
     string(REPLACE "# ref " "" _isolineCoreCppRef "${_isolineCoreCppRef}")
     message(STATUS "[isoline] core-cpp: vendored ${_isolineCoreCppRef} (vendor/core-cpp)")
