@@ -1008,7 +1008,8 @@ class Store
     /// A new array of @p type whose elements are @p bytes, as array.new_data makes one of a data segment's:
     /// little-endian on every host, a float as its bits. It is allocated and filled in one step. In an
     /// invocation it polls once, at its allocation, as newArray() does; the copy itself polls nothing, and
-    /// neither does an array that maxGcHeapBytes can never hold, which is refused before the allocation.
+    /// neither does an array whose header and elements exceed maxGcHeapBytes, which is refused before the
+    /// allocation. One that exceeds the half of it that can be live is refused by the allocation, after its poll.
     /// @param type An array type of this store, its element type a number or packed.
     /// @param bytes The elements' bytes, a whole number of elements; read, never kept.
     /// @return A handle to it in the innermost RootScope; WrongStore for another store's type; TypeMismatch

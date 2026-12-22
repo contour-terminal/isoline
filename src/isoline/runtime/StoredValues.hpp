@@ -96,8 +96,9 @@ inline void writeStored(std::byte* at, garbagecollection::StorageKind kind, Valu
     return value != binary::ValueKind::Ref && value != binary::ValueKind::V128;
 }
 
-/// The length of an array of @p byteCount bytes of elements, if the GC heap could ever hold it: its header
-/// and elements within @p maxHeapBytes, at most garbagecollection::MaxHeapBytes, so that it fits its u32.
+/// The length of an array of @p byteCount bytes of elements, if its header and elements are within
+/// @p maxHeapBytes, at most garbagecollection::MaxHeapBytes, so that it fits its u32. The heap holds only half
+/// of its limit live, so an array with a length may still be refused by the allocation.
 /// @param byteCount The elements' size, a whole number of elements.
 /// @param elementBytes One element's size.
 /// @param maxHeapBytes The heap's limit (StoreLimits::maxGcHeapBytes).

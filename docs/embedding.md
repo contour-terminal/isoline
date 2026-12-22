@@ -2250,8 +2250,9 @@ array of numbers or of a packed type in one call, where `arrayGet()` and `arrayS
   nothing, so a host function that makes many polls for itself (`Store::poll()`).
 - `newArrayFromBytes()` polls and charges as `newArray()` does: once, at its allocation, a step per 64 bytes, and
   an interrupt or a spent step budget there is `LimitExceeded`, nothing allocated. Its copy is not interruptible
-  midway; `maxGcHeapBytes` bounds it. A buffer too large for `maxGcHeapBytes` is refused before the allocation, so
-  it polls nothing and charges nothing.
+  midway; `maxGcHeapBytes` bounds it. A buffer larger than the whole of `maxGcHeapBytes` is refused before the
+  allocation, so it polls nothing and charges nothing. One that only exceeds the half that can be live is refused
+  by the allocation, after its poll and its charge.
 - A poll observer calls none of the three (checked): it may run while a collection moves the array.
 
 **Host functions.** Every object argument a host function receives is a handle rooted for the call, in a scope of
