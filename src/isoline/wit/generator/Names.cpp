@@ -7,6 +7,7 @@
 #include <ranges>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace isoline::wit::generator
 {
@@ -84,6 +85,22 @@ WitResult<std::string> NameScope::claim(std::string_view witName,
             .subject = std::format("{} and {} as {}", found->second, witName, name) } };
     }
     _claimed.emplace(name, std::string { witName });
+    return name;
+}
+
+WitResult<std::string> NameScope::claimDescriptor(std::string_view typeName,
+                                                  std::string_view witName,
+                                                  text::SourcePosition where)
+{
+    auto name = std::format("{}Fields", typeName);
+    auto owner = std::format("{}'s descriptor", witName);
+    if (auto const found = _claimed.find(name); found != _claimed.end())
+        return std::unexpected { WitError {
+            .code = WitErrorCode::NameCollision,
+            .file = {},
+            .position = where,
+            .subject = std::format("{} and {} as {}", found->second, owner, name) } };
+    _claimed.emplace(name, std::move(owner));
     return name;
 }
 

@@ -187,6 +187,17 @@ class NameScope
                                                NamePosition position,
                                                text::SourcePosition where);
 
+    /// The C++ name of the descriptor of the type @p typeName (`<Type>Fields`, the names of its members in
+    /// WIT order, which reflection checks the type against), claimed in the scope. A name another claim holds
+    /// is a collision, whichever WIT name holds it.
+    /// @param typeName The type's C++ name, claimed in the scope.
+    /// @param witName The type's WIT name, for the error.
+    /// @param where Where the type is declared, for the error.
+    /// @return It; or NameCollision naming both.
+    [[nodiscard]] WitResult<std::string> claimDescriptor(std::string_view typeName,
+                                                         std::string_view witName,
+                                                         text::SourcePosition where);
+
   private:
     std::map<std::string, std::string, std::less<>>
         _claimed {}; ///< C++ name -> the WIT name that claimed it.

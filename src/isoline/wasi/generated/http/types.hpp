@@ -31,9 +31,13 @@ using Duration = ::isoline::wasi::generated::clocks::types::Duration;
 
 /// `method`
 using Method = std::variant<typed::Case<"get", typed::Unit>, typed::Case<"head", typed::Unit>, typed::Case<"post", typed::Unit>, typed::Case<"put", typed::Unit>, typed::Case<"delete", typed::Unit>, typed::Case<"connect", typed::Unit>, typed::Case<"options", typed::Unit>, typed::Case<"trace", typed::Unit>, typed::Case<"patch", typed::Unit>, typed::Case<"other", std::string>>;
+/// `method`'s cases, in WIT order: what reflection checks Method against.
+inline constexpr auto MethodFields = std::array<std::string_view, 10> { "get", "head", "post", "put", "delete", "connect", "options", "trace", "patch", "other" };
 
 /// `scheme`
 using Scheme = std::variant<typed::Case<"HTTP", typed::Unit>, typed::Case<"HTTPS", typed::Unit>, typed::Case<"other", std::string>>;
+/// `scheme`'s cases, in WIT order: what reflection checks Scheme against.
+inline constexpr auto SchemeFields = std::array<std::string_view, 3> { "HTTP", "HTTPS", "other" };
 
 /// `DNS-error-payload`
 struct DnsErrorPayload
@@ -41,6 +45,8 @@ struct DnsErrorPayload
     std::optional<std::string> rcode {}; ///< `rcode`
     std::optional<uint16_t> infoCode {}; ///< `info-code`
 };
+/// `DNS-error-payload`'s fields, in WIT order: what reflection checks DnsErrorPayload against.
+inline constexpr auto DnsErrorPayloadFields = std::array<std::string_view, 2> { "rcode", "infoCode" };
 
 /// `TLS-alert-received-payload`
 struct TlsAlertReceivedPayload
@@ -48,6 +54,8 @@ struct TlsAlertReceivedPayload
     std::optional<uint8_t> alertId {}; ///< `alert-id`
     std::optional<std::string> alertMessage {}; ///< `alert-message`
 };
+/// `TLS-alert-received-payload`'s fields, in WIT order: what reflection checks TlsAlertReceivedPayload against.
+inline constexpr auto TlsAlertReceivedPayloadFields = std::array<std::string_view, 2> { "alertId", "alertMessage" };
 
 /// `field-size-payload`
 struct FieldSizePayload
@@ -55,15 +63,23 @@ struct FieldSizePayload
     std::optional<std::string> fieldName {}; ///< `field-name`
     std::optional<uint32_t> fieldSize {}; ///< `field-size`
 };
+/// `field-size-payload`'s fields, in WIT order: what reflection checks FieldSizePayload against.
+inline constexpr auto FieldSizePayloadFields = std::array<std::string_view, 2> { "fieldName", "fieldSize" };
 
 /// `error-code`
 using ErrorCode = std::variant<typed::Case<"DNS-timeout", typed::Unit>, typed::Case<"DNS-error", DnsErrorPayload>, typed::Case<"destination-not-found", typed::Unit>, typed::Case<"destination-unavailable", typed::Unit>, typed::Case<"destination-IP-prohibited", typed::Unit>, typed::Case<"destination-IP-unroutable", typed::Unit>, typed::Case<"connection-refused", typed::Unit>, typed::Case<"connection-terminated", typed::Unit>, typed::Case<"connection-timeout", typed::Unit>, typed::Case<"connection-read-timeout", typed::Unit>, typed::Case<"connection-write-timeout", typed::Unit>, typed::Case<"connection-limit-reached", typed::Unit>, typed::Case<"TLS-protocol-error", typed::Unit>, typed::Case<"TLS-certificate-error", typed::Unit>, typed::Case<"TLS-alert-received", TlsAlertReceivedPayload>, typed::Case<"HTTP-request-denied", typed::Unit>, typed::Case<"HTTP-request-length-required", typed::Unit>, typed::Case<"HTTP-request-body-size", std::optional<uint64_t>>, typed::Case<"HTTP-request-method-invalid", typed::Unit>, typed::Case<"HTTP-request-URI-invalid", typed::Unit>, typed::Case<"HTTP-request-URI-too-long", typed::Unit>, typed::Case<"HTTP-request-header-section-size", std::optional<uint32_t>>, typed::Case<"HTTP-request-header-size", std::optional<FieldSizePayload>>, typed::Case<"HTTP-request-trailer-section-size", std::optional<uint32_t>>, typed::Case<"HTTP-request-trailer-size", FieldSizePayload>, typed::Case<"HTTP-response-incomplete", typed::Unit>, typed::Case<"HTTP-response-header-section-size", std::optional<uint32_t>>, typed::Case<"HTTP-response-header-size", FieldSizePayload>, typed::Case<"HTTP-response-body-size", std::optional<uint64_t>>, typed::Case<"HTTP-response-trailer-section-size", std::optional<uint32_t>>, typed::Case<"HTTP-response-trailer-size", FieldSizePayload>, typed::Case<"HTTP-response-transfer-coding", std::optional<std::string>>, typed::Case<"HTTP-response-content-coding", std::optional<std::string>>, typed::Case<"HTTP-response-timeout", typed::Unit>, typed::Case<"HTTP-upgrade-failed", typed::Unit>, typed::Case<"HTTP-protocol-error", typed::Unit>, typed::Case<"loop-detected", typed::Unit>, typed::Case<"configuration-error", typed::Unit>, typed::Case<"internal-error", std::optional<std::string>>>;
+/// `error-code`'s cases, in WIT order: what reflection checks ErrorCode against.
+inline constexpr auto ErrorCodeFields = std::array<std::string_view, 39> { "DNS-timeout", "DNS-error", "destination-not-found", "destination-unavailable", "destination-IP-prohibited", "destination-IP-unroutable", "connection-refused", "connection-terminated", "connection-timeout", "connection-read-timeout", "connection-write-timeout", "connection-limit-reached", "TLS-protocol-error", "TLS-certificate-error", "TLS-alert-received", "HTTP-request-denied", "HTTP-request-length-required", "HTTP-request-body-size", "HTTP-request-method-invalid", "HTTP-request-URI-invalid", "HTTP-request-URI-too-long", "HTTP-request-header-section-size", "HTTP-request-header-size", "HTTP-request-trailer-section-size", "HTTP-request-trailer-size", "HTTP-response-incomplete", "HTTP-response-header-section-size", "HTTP-response-header-size", "HTTP-response-body-size", "HTTP-response-trailer-section-size", "HTTP-response-trailer-size", "HTTP-response-transfer-coding", "HTTP-response-content-coding", "HTTP-response-timeout", "HTTP-upgrade-failed", "HTTP-protocol-error", "loop-detected", "configuration-error", "internal-error" };
 
 /// `header-error`
 using HeaderError = std::variant<typed::Case<"invalid-syntax", typed::Unit>, typed::Case<"forbidden", typed::Unit>, typed::Case<"immutable", typed::Unit>, typed::Case<"size-exceeded", typed::Unit>, typed::Case<"other", std::optional<std::string>>>;
+/// `header-error`'s cases, in WIT order: what reflection checks HeaderError against.
+inline constexpr auto HeaderErrorFields = std::array<std::string_view, 5> { "invalid-syntax", "forbidden", "immutable", "size-exceeded", "other" };
 
 /// `request-options-error`
 using RequestOptionsError = std::variant<typed::Case<"not-supported", typed::Unit>, typed::Case<"immutable", typed::Unit>, typed::Case<"other", std::optional<std::string>>>;
+/// `request-options-error`'s cases, in WIT order: what reflection checks RequestOptionsError against.
+inline constexpr auto RequestOptionsErrorFields = std::array<std::string_view, 3> { "not-supported", "immutable", "other" };
 
 /// `field-name`
 using FieldName = std::string;

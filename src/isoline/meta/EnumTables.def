@@ -17,6 +17,12 @@
 //     ISOLINE_SOURCE_LOCAL_TABLE("file", Table, "reason")
 //                                                  a table in a source file (under src/isoline/), which
 //                                                  reflection cannot reach, and why it stays there
+//     ISOLINE_LAYOUT_TABLE(Record, Table)          a table of ContextLayoutRows (also its ENUM row) that
+//                                                  describes Record member by member, in declaration order
+//     ISOLINE_VARIANT_TABLE(Table, Variant, alternative, firstAlternative)
+//                                                  one row per alternative of the std::variant Variant from
+//                                                  firstAlternative on, in order, each naming it in its
+//                                                  member alternative (Row::member, no &)
 //
 // Each ENUM and SIZED row restates the table's own C++23 check (rubric R8: spelled twice, accepted).
 // Where reflection is native, meta/reflection/EnumTablesCheck.cpp extends it: Last is the final
@@ -29,8 +35,12 @@
 // scripts/check-enum-tables.py (the lint test enum-tables-current, on Clang trees) from Clang's AST:
 // every enum-indexed std::array in a source file, or in a header's function or class (one an enum value
 // indexes or sizes, read from the AST; operand-slot lists only integers index are not), is one, each names
-// a variable its file declares, and docs/language-features.md lists them. Adding a table is adding its row here. The file has no include guard; each includer
-// defines all six macros.
+// a variable its file declares, and docs/language-features.md lists them. A LAYOUT row adds what the
+// table's C++23 check (compiler::rowsCoverEveryMember()) cannot see: which member each row stands for,
+// by name, offset, size and alignment (layoutProblem()); every table of ContextLayoutRows discovery finds
+// is one. A VARIANT row adds which alternative each row stands for, by the name it gives
+// (variantTableProblem()); C++23 sees only that the counts agree. Adding a table is adding its row here.
+// The file has no include guard; each includer defines all eight macros.
 
 // isoline
 ISOLINE_ENUM_TABLE(FeatureTable, LastFeature, FeatureRow::feature)
@@ -71,6 +81,8 @@ ISOLINE_ENUM_TABLE(garbagecollection::HeapHalfTable, garbagecollection::LastHeap
 ISOLINE_ENUM_TABLE(garbagecollection::HeapRefusalTable, garbagecollection::LastHeapRefusal, garbagecollection::HeapRefusalRow::refusal)
 ISOLINE_ENUM_TABLE(garbagecollection::RootEncodingTable, garbagecollection::LastRootEncoding, garbagecollection::RootEncodingRow::encoding)
 ISOLINE_ENUM_TABLE(garbagecollection::RootOrderTable, garbagecollection::LastRootCategory, garbagecollection::RootOrderRow::category)
+ISOLINE_LAST_ENUMERATOR(garbagecollection::LastMovesObjects, "a column of CollectorTraits; no table is indexed by it")
+ISOLINE_LAST_ENUMERATOR(garbagecollection::LastBarrierKind, "a column of CollectorTraits; no table is indexed by it")
 ISOLINE_LAST_ENUMERATOR(garbagecollection::LastTracing, "indexes no table: Roots.cpp's traceCell() static_asserts it, naming every case it traces")
 ISOLINE_ENUM_TABLE(garbagecollection::StorageTypeTable, garbagecollection::LastStorageKind, garbagecollection::StorageTypeRow::kind)
 ISOLINE_ENUM_TABLE(garbagecollection::TracingTable, runtime::LastRefKind, garbagecollection::TracingRow::kind)
@@ -216,6 +228,8 @@ ISOLINE_KEYED_TABLE(c::detail::HeapRows, "one row per heap a module may declare:
 ISOLINE_ENUM_TABLE(cli::FeatureChoices, cli::LastFeatureChoice, cli::FeatureChoiceRow::choice)
 ISOLINE_ENUM_TABLE(cli::InputRefusals, cli::LastFileErrorKind, cli::InputRefusal::kind)
 ISOLINE_ENUM_TABLE(cli::Refusals, cli::LastRefusal, cli::RefusalRow::refusal)
+ISOLINE_ENUM_TABLE(cli::ServeLimitRows, cli::LastServeLimit, cli::ServeLimitRow::limit)
+ISOLINE_KEYED_TABLE(cli::NetworkOptionRows, "one row per network flag, a subset of VerbOption")
 ISOLINE_ENUM_TABLE(cli::VerbOptions, cli::LastVerbOption, cli::VerbOptionRow::option)
 ISOLINE_ENUM_TABLE(cli::WindowsDirectoryBases, cli::LastDirectoryBase, cli::DirectoryBaseRow::base)
 ISOLINE_ENUM_TABLE(cli::WriteRefusals, text::LastWriteError, cli::WriteRefusal::error)
@@ -283,6 +297,16 @@ ISOLINE_ENUM_TABLE(compiler::GcHeapViewLayout, compiler::LastGcHeapViewField, co
 ISOLINE_ENUM_TABLE(compiler::DisplayEntryLayout, compiler::LastDisplayEntryField, compiler::ContextLayoutRow<compiler::DisplayEntryField>::field)
 ISOLINE_ENUM_TABLE(compiler::FunctionDispatchLayout, compiler::LastFunctionDispatchField, compiler::ContextLayoutRow<compiler::FunctionDispatchField>::field)
 ISOLINE_ENUM_TABLE(compiler::RefSlotFieldLayout, compiler::LastRefSlotField, compiler::ContextLayoutRow<compiler::RefSlotField>::field)
+ISOLINE_LAYOUT_TABLE(compiler::PendingAbrupt, compiler::PendingAbruptLayout)
+ISOLINE_LAYOUT_TABLE(compiler::ResumeTarget, compiler::ResumeTargetLayout)
+ISOLINE_LAYOUT_TABLE(compiler::ExecutionState, compiler::ExecutionStateLayout)
+ISOLINE_LAYOUT_TABLE(compiler::InstanceContext, compiler::InstanceContextLayout)
+ISOLINE_LAYOUT_TABLE(runtime::MemoryView, compiler::MemoryViewLayout)
+ISOLINE_LAYOUT_TABLE(runtime::TableView, compiler::TableViewLayout)
+ISOLINE_LAYOUT_TABLE(runtime::GcHeapView, compiler::GcHeapViewLayout)
+ISOLINE_LAYOUT_TABLE(runtime::DisplayEntry, compiler::DisplayEntryLayout)
+ISOLINE_LAYOUT_TABLE(runtime::FunctionDispatch, compiler::FunctionDispatchLayout)
+ISOLINE_LAYOUT_TABLE(runtime::RefSlot, compiler::RefSlotFieldLayout)
 ISOLINE_ENUM_TABLE(compiler::ContextSlotTable, compiler::machine::LastArchitecture, compiler::ContextSlotRow::architecture)
 ISOLINE_ENUM_TABLE(compiler::SiteKindTable, compiler::LastSiteKind, compiler::SiteKindRow::kind)
 ISOLINE_ENUM_TABLE(compiler::RootPolicyTable, compiler::LastRootPolicy, compiler::RootPolicyRow::policy)
