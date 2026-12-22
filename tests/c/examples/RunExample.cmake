@@ -4,7 +4,7 @@
 # (golden/<name>.txt), as its row's comparison says (ExampleRows.cmake):
 #
 #   exact          line for line;
-#   masked         line for line, after every pointer the example prints (%p: 0x..., or glibc's (nil)) is
+#   masked         line for line, after every pointer the example prints (%p: 0x..., glibc's (nil), or MSVC's 16 upper-case hex digits) is
 #                  read as <pointer> on both sides;
 #   sorted-lines   as a set of lines, sorted, for an example whose threads print in an order no run repeats.
 #
@@ -40,7 +40,7 @@ function(_comparable text mode outVar)
     set(result "")
     foreach(line IN LISTS lines)
         if(mode STREQUAL "masked")
-            string(REGEX REPLACE "0x[0-9a-fA-F]+|\\(nil\\)" "<pointer>" line "${line}")
+            string(REGEX REPLACE "0x[0-9a-fA-F]+|\\(nil\\)|[0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F]" "<pointer>" line "${line}")
         endif()
         list(APPEND result "${line}")
     endforeach()
