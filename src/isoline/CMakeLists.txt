@@ -1009,6 +1009,7 @@ if(ISOLINE_TESTING)
         "DecodeError"
         "Decoder"
         "Disassembler"
+        "DebugLowering|interpreter"
         "Dispatch|interpreter"
         "Dominators|300"
         "Encoder|300"

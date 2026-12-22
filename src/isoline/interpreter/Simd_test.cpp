@@ -70,6 +70,7 @@ using isoline::interpreter::operationRow;
 using isoline::interpreter::OperationTable;
 using isoline::interpreter::SimdLaneTable;
 using isoline::interpreter::WideArithmeticTable;
+using isoline::interpreter::testing::debugInterpreterUnder;
 using isoline::interpreter::testing::encodingOf;
 using isoline::interpreter::testing::EngineUnderTest;
 using isoline::interpreter::testing::functionOf;
@@ -97,15 +98,18 @@ namespace
 /// The bytes of a 64 KiB page.
 constexpr auto PageBytes = uint64_t { 65'536 };
 
-/// The interpreter under each available dispatch, in each execution mode, one per run of the calling
-/// test case (a Catch2 generator: call it once, at the test case's top level). P4 lowers both modes alike
-/// (Decision C2): the canonical NaNs and the deterministic relaxed-SIMD profile in both.
+/// The interpreter under each available dispatch, in each execution mode, and of debug code, one per run of
+/// the calling test case (a Catch2 generator: call it once, at the test case's top level). P4 lowers both
+/// modes alike (Decision C2): the canonical NaNs and the deterministic relaxed-SIMD profile in both.
 [[nodiscard]] EngineUnderTest interpreterOfEachDispatchAndMode()
 {
     auto engines = std::vector<EngineUnderTest> {};
     for (auto const dispatch: availableDispatches())
+    {
         for (auto const mode: { ExecutionMode::Production, ExecutionMode::Deterministic })
             engines.push_back(EngineUnderTest { .dispatch = dispatch, .mode = mode });
+        engines.push_back(debugInterpreterUnder(dispatch));
+    }
     return GENERATE_COPY(from_range(engines));
 }
 

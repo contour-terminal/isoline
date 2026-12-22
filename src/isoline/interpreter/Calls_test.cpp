@@ -482,9 +482,11 @@ TEST_CASE("Calls.hostReentryNestsAndSharesSteps")
         guest.importFunction("env", "instantiate", 0);
         guest.function(0, {}, op(0x10, 0));
         auto const stepsOn = [&](EngineUnderTest under) {
-            auto const code = under.dispatch
-                                  ? lowered(startedModule, LoweringConfig { .dispatch = *under.dispatch })
-                                  : nullptr;
+            auto const code =
+                under.dispatch
+                    ? lowered(startedModule,
+                              LoweringConfig { .dispatch = *under.dispatch, .debugCode = under.debugCode })
+                    : nullptr;
             Harness* self = nullptr;
             auto harness =
                 Harness { guest, under, [&](Store& store) {

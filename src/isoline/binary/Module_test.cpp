@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <cstddef>
+#include <cstdint>
 #include <type_traits>
+#include <vector>
 
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Types.hpp>
@@ -60,4 +63,14 @@ TEST_CASE("Types.referenceTypes")
     CHECK(I32 != I64);
     CHECK(I32 == ValueType {});
     CHECK(TableType {}.element == FuncRef);
+}
+
+TEST_CASE("Module.firstInstructionOrdinals")
+{
+    // One entry per function, the count of every instruction last: a module without code has none.
+    CHECK(firstInstructionOrdinals(Module {}) == std::vector<uint32_t> { 0 });
+    auto wasm = Module {};
+    for (auto const instructions: { std::size_t { 3 }, std::size_t { 1 }, std::size_t { 5 } })
+        wasm.code.emplace_back().body.resize(instructions);
+    CHECK(firstInstructionOrdinals(wasm) == std::vector<uint32_t> { 0, 3, 4, 9 });
 }

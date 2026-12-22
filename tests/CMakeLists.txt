@@ -1752,6 +1752,8 @@ set(isolineContractRows
     "Contract.Heap.gapFirstInToSpace|_phase == HeapPhase::Collecting && _used == 0 && bytes % ObjectAlignment == 0"
     "Contract.Listing.wholeOperations|row\\.words <= code\\.size\\(\\)"
     "Contract.Interpreter.dispatchMustBeAvailable|isAvailable\\(dispatch\\)"
+    "Contract.Interpreter.debugCodeNeedsItsInterpreter|lowered\\.kind\\(\\) == kind"
+    "Contract.Interpreter.productionCodeNeedsItsInterpreter|lowered\\.kind\\(\\) == kind"
     # Engine's constructor checks each engine's own precondition through its row (EngineRow::admits).
     "Contract.Engine.interpreterDispatchMustBeAvailable|engines::rowOf\\(_config\\.engine\\)->admits\\(_config\\)"
     "Contract.Engine.deterministicCompiledNeedsAFittingGrant|engines::rowOf\\(_config\\.engine\\)->admits\\(_config\\)"

@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <ranges>
+#include <utility>
 #include <vector>
 
 #include <isoline/binary/Types.hpp>
@@ -239,6 +240,35 @@ namespace isoline::interpreter::testing
     builder.type(binary::FuncType {});
     builder.function(0, {}, {});
     builder.function(0, {}, std::move(body));
+    return builder;
+}
+
+/// A module whose function 1, () -> (), calls function 0, () -> 1'000 i64, and folds its results by
+/// i64.add128 down to two, @p rounds times. Every i64.add128 pops four values, two of them from the call's
+/// run, and pushes two entries: the most work, and the most operand nodes, one instruction takes of debug
+/// code.
+/// @param rounds The calls.
+/// @return The module.
+[[nodiscard]] inline binary::testing::ModuleBuilder wideArithmeticOverResults(uint32_t rounds)
+{
+    constexpr auto Results = uint32_t { 1'000 };
+    auto constants = binary::testing::Bytes {};
+    for ([[maybe_unused]] auto const index: std::views::iota(uint32_t { 0 }, Results))
+        constants.insert(constants.end(), { 0x42, 0x01 }); // i64.const 1
+    auto body = binary::testing::Bytes {};
+    for ([[maybe_unused]] auto const round: std::views::iota(uint32_t { 0 }, rounds))
+    {
+        body.insert(body.end(), { 0x10, 0x00 }); // call 0
+        for ([[maybe_unused]] auto const pair: std::views::iota(uint32_t { 0 }, (Results / 2) - 1))
+            body.insert(body.end(), { 0xFC, 0x13 }); // i64.add128
+        body.insert(body.end(), { 0x1A, 0x1A });     // drop, drop
+    }
+    auto builder = binary::testing::ModuleBuilder {};
+    builder.type(
+        binary::FuncType { .params = {}, .results = std::vector<binary::ValueType>(Results, binary::I64) });
+    builder.type(binary::FuncType {});
+    builder.function(0, {}, std::move(constants));
+    builder.function(1, {}, std::move(body));
     return builder;
 }
 

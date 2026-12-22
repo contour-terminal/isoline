@@ -317,7 +317,7 @@ TEST_CASE("Dispatch.debugLoopsRunHandAssembledCode")
         Harness { functionOf({}, { binary::I32 }, {}, i32Const(7)), debugInterpreterUnder(dispatch), byHand };
     CHECK(harness.result(0, {}) == Value { I32 { 42 } });
     CHECK(describe(harness.code()->functions().front())
-          == "debug.stop #0\nconst64 s0, #42\ndebug.stop #4294967297\nreturn s0\n");
+          == "debug.stop #0, #0\nconst64 s0, #42\ndebug.stop #1, #1\nreturn s0\n");
 }
 
 TEST_CASE("Dispatch.nestedInvocationsFitASmallThread")
@@ -406,10 +406,11 @@ TEST_CASE("Dispatch.gcRowsOnEveryDispatch")
                 });
         };
         auto const expected = outcomeOn(isoline::interpreter::testing::Reference);
-        for (auto const dispatch: availableDispatches())
+        for (auto const& engine: isoline::interpreter::testing::interpretersOfEachDispatch())
         {
-            INFO("dispatch " << std::to_underlying(dispatch));
-            CHECK(outcomeOn(isoline::interpreter::testing::interpreterUnder(dispatch)) == expected);
+            INFO("dispatch " << std::to_underlying(*engine.dispatch) << ", debug code "
+                             << std::to_underlying(engine.debugCode));
+            CHECK(outcomeOn(engine) == expected);
         }
     }
 }
