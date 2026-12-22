@@ -113,3 +113,52 @@ TEST_CASE("Stepper.followsTheRules")
         }
     }
 }
+
+TEST_CASE("Stepper.passesOverWhatTheFrameCalls")
+{
+    for (auto const kind: { StepKind::Over, StepKind::Out })
+    {
+        auto const stepper = Stepper { kind, at(2, 10), {} };
+        CHECK(stepper.passesOver(3));
+        CHECK_FALSE(stepper.passesOver(2));
+        CHECK_FALSE(stepper.passesOver(1));
+    }
+    CHECK_FALSE(Stepper { StepKind::In, at(2, 10), {} }.passesOver(3));
+}
+
+TEST_CASE("Stepper.knowsAnEndedInvocationsFramesAreGone")
+{
+    using enum StepKind;
+    using enum StepDecision;
+    auto const line = std::vector { OffsetRange { .begin = 10, .end = 20 } };
+    SECTION("the stepping frame's own")
+    {
+        // Its frames had the depths 2 and 3, and a later invocation's have them again.
+        for (auto const kind: { Over, Out })
+        {
+            auto stepper = Stepper { kind, at(3, 10), line };
+            stepper.invocationEnded(2);
+            CHECK(stepper.at(at(2, 50)) == GoOn);
+            CHECK(stepper.at(at(3, 12)) == GoOn);
+            CHECK(stepper.at(at(1, 7)) == Stop);
+        }
+        auto stepper = Stepper { In, at(3, 10), line };
+        stepper.invocationEnded(2);
+        CHECK(stepper.at(at(2, 12)) == Stop);
+    }
+    SECTION("one its frame called")
+    {
+        auto stepper = Stepper { Over, at(2, 10), line };
+        stepper.invocationEnded(3);
+        CHECK(stepper.at(at(2, 12)) == GoOn);
+        CHECK(stepper.at(at(2, 20)) == Stop);
+    }
+    SECTION("its caller's after its own")
+    {
+        auto stepper = Stepper { Out, at(3, 10), {} };
+        stepper.invocationEnded(3);
+        stepper.invocationEnded(2);
+        CHECK(stepper.at(at(2, 50)) == GoOn);
+        CHECK(stepper.at(at(1, 7)) == Stop);
+    }
+}
