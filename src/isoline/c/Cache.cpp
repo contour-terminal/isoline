@@ -135,7 +135,7 @@ namespace
         { offsetof(isoline_cache_statistics_t, evicted), &cache::CacheStatistics::evicted },
         { offsetof(isoline_cache_statistics_t, store_failures), &cache::CacheStatistics::storeFailures },
     });
-    static_assert(StatisticsRows.size() * sizeof(uint64_t) + sizeof(size_t)
+    static_assert((StatisticsRows.size() * sizeof(uint64_t)) + sizeof(size_t)
                       == sizeof(isoline_cache_statistics_t),
                   "one row per field of isoline_cache_statistics_t after struct_size");
 
