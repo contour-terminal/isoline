@@ -2050,7 +2050,8 @@ TEST_CASE("ApiAggregates.arrayBytesChargeTheirAllocation")
 
 TEST_CASE("ApiAggregates.arrayBytesPastTheHeapPollNothing")
 {
-    // An array larger than the heap's whole limit is refused by its size, ahead of the allocation and its poll.
+    // An array larger than the heap's whole limit is refused by its size, ahead of the allocation and its
+    // poll.
     auto fixture = PolledFixture { std::nullopt, isoline::api::StoreLimits { .maxGcHeapBytes = 1 << 20 } };
     auto& store = fixture.store;
     auto const scope = RootScope { store };
