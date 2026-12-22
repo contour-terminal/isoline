@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <map>
+#include <print>
 #include <random>
 #include <span>
 #include <string>
@@ -142,8 +143,8 @@ struct Reentry
 
 struct ReentryContext
 {
-    wasm_store_t* store;
-    wasm_module_t* module;
+    wasm_store_t* store = nullptr;
+    wasm_module_t* module = nullptr;
     Reentry seen;
 };
 
@@ -578,14 +579,11 @@ TEST_CASE("Preconditions.everyRowRefusesWithoutAbort")
     // A precondition reached is named before the process aborts: the case cannot pass by surviving it.
     core::setFailHandler(
         [](std::string_view text, std::string_view message, std::string_view file, int line) {
-            std::fprintf(stderr,
-                         "Preconditions: a precondition was reached from C: %.*s %.*s (%.*s:%d)\n",
-                         static_cast<int>(message.size()),
-                         message.data(),
-                         static_cast<int>(text.size()),
-                         text.data(),
-                         static_cast<int>(file.size()),
-                         file.data(),
+            std::println(stderr,
+                         "Preconditions: a precondition was reached from C: {} {} ({}:{})",
+                         message,
+                         text,
+                         file,
                          line);
         });
     auto const table = scenarios();

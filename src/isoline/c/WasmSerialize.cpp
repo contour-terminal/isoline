@@ -69,7 +69,7 @@ auto deserializeModule(std::shared_ptr<EngineState const> const& engine,
     auto module = load(engine->engine, *verified);
     if (!module)
         return std::unexpected { makeError(module.error()) };
-    return shareModule(*std::move(module), engine, verified->view().moduleBytes);
+    return shareModule(*module, engine, verified->view().moduleBytes);
 }
 
 } // namespace isoline::c::detail

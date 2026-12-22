@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <expected>
+#include <print>
 #include <span>
 #include <string>
 #include <string_view>
@@ -27,14 +28,11 @@ std::expected<void, std::string> initialize(std::span<std::string_view const> /*
     // A precondition reached from C is the finding: named here, before the process aborts.
     core::setFailHandler(
         [](std::string_view text, std::string_view message, std::string_view file, int line) {
-            std::fprintf(stderr,
-                         "isoline_c_api_sequence_fuzzer: PRECONDITION REACHED FROM C: %.*s %.*s (%.*s:%d)\n",
-                         static_cast<int>(message.size()),
-                         message.data(),
-                         static_cast<int>(text.size()),
-                         text.data(),
-                         static_cast<int>(file.size()),
-                         file.data(),
+            std::println(stderr,
+                         "isoline_c_api_sequence_fuzzer: PRECONDITION REACHED FROM C: {} {} ({}:{})",
+                         message,
+                         text,
+                         file,
                          line);
         });
     return {};

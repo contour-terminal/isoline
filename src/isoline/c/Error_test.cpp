@@ -92,9 +92,11 @@ template <typename Error>
                           uint32_t detail = 0,
                           isoline::c::detail::ErrorDetail extra = {}) -> Expectation
 {
-    return {
-        .what = what, .error = ErrorPtr { makeError(value) }, .code = code, .detail = detail, .extra = extra
-    };
+    return { .what = what,
+             .error = ErrorPtr { makeError(value) },
+             .code = code,
+             .detail = detail,
+             .extra = std::move(extra) };
 }
 
 } // namespace
