@@ -115,6 +115,12 @@ class IEmbedderState
   public:
     virtual ~IEmbedderState() = default;
 
+    /// The state of another embedder this one wraps, which a host function asking for a state of its kind
+    /// finds through it (typed::HostCall::state()): how one store serves two embedders' host functions, as
+    /// the C API's stores serve WASI's. None by default.
+    /// @return It; null for none.
+    [[nodiscard]] virtual IEmbedderState* wrapped() noexcept { return nullptr; }
+
   protected:
     IEmbedderState() = default;
     IEmbedderState(IEmbedderState const&) = default;

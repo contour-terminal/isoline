@@ -93,12 +93,16 @@ class HostCall
     /// The call's context.
     [[nodiscard]] HostComponentContext& context() noexcept { return *_context; }
 
-    /// The store's embedder state as @p State (checked: the store has one, and it is a @p State, as the
-    /// embedder that defined the bindings made its stores; anything else is a programmer error).
+    /// The store's embedder state as @p State: the state itself, or the first state it wraps that is one
+    /// (IEmbedderState::wrapped()). Checked: there is one, as the embedder that defined the bindings made its
+    /// stores; anything else is a programmer error.
     template <typename State>
     [[nodiscard]] State& state() noexcept
     {
-        auto* const state = dynamic_cast<State*>(_context->store().embedderState());
+        auto* found = _context->store().embedderState();
+        while (found != nullptr && dynamic_cast<State*>(found) == nullptr)
+            found = found->wrapped();
+        auto* const state = dynamic_cast<State*>(found);
         Require(state != nullptr);
         return *state;
     }
