@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -31,6 +32,7 @@
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/execution/PageSizeProbe.hpp>
+#include <isoline/garbagecollection/CollectionPoll.hpp>
 #include <isoline/garbagecollection/Collector.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/interpreter/Interpreter.hpp>
@@ -612,4 +614,128 @@ TEST_CASE("Debugger.guestGoesOnWithWhatAStopChanged")
         CHECK(hook.stops.size() > 10);
     }
     CHECK(changed);
+}
+
+namespace
+{
+
+/// A store in which an interrupted collection pauses while a stop runs it: the table's slots, which it walks
+/// before any frame's, take it past its first poll. Function 0 keeps an object of its argument across the
+/// stop before its struct.get (ordinal 4); function 1 allocates one at the instruction it stops before
+/// (ordinal 7).
+constexpr auto PausingGuest = std::string_view { R"((module (type $box (struct (field i32)))
+    (table {} (ref null $box) (struct.new $box (i32.const 9)))
+    (func (param i32) (result i32) (local $kept (ref null $box))
+        (local.set $kept (struct.new $box (local.get 0)))
+        (struct.get $box 0 (local.get $kept)))
+    (func (param i32) (result i32) (struct.get $box 0 (struct.new $box (local.get 0))))))" };
+
+/// PausingGuest's stops: before function 0's struct.get, and before function 1's struct.new.
+constexpr auto PausingGuestStops = uint64_t { 0b1001'0000 };
+
+/// The slots of a table whose rest, once a collection paused within it, a resumed slice finishes before it
+/// would poll.
+constexpr auto FinishedByOneSlice = isoline::garbagecollection::CollectionPollItems + 64;
+
+/// The slots of a table a resumed slice does not finish: it polls, and pauses again.
+constexpr auto PausedAgainBySlice = 4 * FinishedByOneSlice;
+
+/// A guest whose store is interrupted at its one stop, during which a collection then pauses.
+class PausedAtAStop
+{
+  public:
+    /// @param tableSize PausingGuest's table's slots.
+    /// @param verdict How the hook has the guest go on.
+    PausedAtAStop(uint64_t tableSize, DebugVerdict verdict):
+        _hook { 0, PausingGuestStops, [this, verdict](IDebuggedInvocation&) {
+                   auto& store = _guest->store();
+                   store.interrupter()->interrupt();
+                   auto const collected =
+                       store.collect(isoline::garbagecollection::CollectionCause::HostRequest);
+                   _wasPaused = !collected.has_value() && store.isCollectionPaused();
+                   return verdict;
+               } }
+    {
+        auto const wat = std::vformat(PausingGuest, std::make_format_args(tableSize));
+        _guest.emplace(wat, eachDispatch(), _hook);
+    }
+
+    PausedAtAStop(PausedAtAStop const&) = delete;
+    PausedAtAStop(PausedAtAStop&&) = delete;
+    PausedAtAStop& operator=(PausedAtAStop const&) = delete;
+    PausedAtAStop& operator=(PausedAtAStop&&) = delete;
+    ~PausedAtAStop() = default;
+
+    /// Calls function @p index with 42; REQUIREs that a collection paused at its stop.
+    [[nodiscard]] std::expected<Value, runtime::Abrupt> call(uint32_t index)
+    {
+        auto outcome = _guest->call(index, 42);
+        REQUIRE(_hook.stops.size() == 1);
+        REQUIRE(_wasPaused);
+        return outcome;
+    }
+
+    /// The store.
+    [[nodiscard]] runtime::Store& store() noexcept { return _guest->store(); }
+
+  private:
+    RecordingHook _hook;
+    std::optional<HookedGuest> _guest;
+    bool _wasPaused = false;
+};
+
+/// Whether @p outcome is Trap{Interrupted}.
+[[nodiscard]] bool isInterrupted(std::expected<Value, runtime::Abrupt> const& outcome)
+{
+    return !outcome.has_value() && std::holds_alternative<Trap>(outcome.error())
+           && std::get<Trap>(outcome.error()).code == TrapCode::Interrupted;
+}
+
+} // namespace
+
+TEST_CASE("Debugger.aStopCompletesACollectionPausedInIt")
+{
+    // The guest runs on without a poll, so it must find the heap whole.
+    auto guest = PausedAtAStop { FinishedByOneSlice, DebugVerdict::Continue };
+    CHECK(guest.call(0) == Value { I32 { 42 } });
+    CHECK_FALSE(guest.store().isCollectionPaused());
+    CHECK(guest.store().completedCollections() == 1);
+}
+
+TEST_CASE("Debugger.anAllocationAfterAStopFindsNoCollectionPaused")
+{
+    auto guest = PausedAtAStop { FinishedByOneSlice, DebugVerdict::Continue };
+    auto const outcome = guest.call(1);
+    // The interrupt stays raised: whether the allocation polls it is the store's to decide.
+    CHECK((isInterrupted(outcome) || outcome == Value { I32 { 42 } }));
+    CHECK_FALSE(guest.store().isCollectionPaused());
+}
+
+TEST_CASE("Debugger.aStopEndsTheCallWhereItsCollectionPausesAgain")
+{
+    auto guest = PausedAtAStop { PausedAgainBySlice, DebugVerdict::Continue };
+    CHECK(isInterrupted(guest.call(0)));
+    CHECK(guest.store().isCollectionPaused());
+    // The frames are gone from the end of the roots, so the collection still completes.
+    CHECK(guest.store().completePausedCollection(isoline::garbagecollection::PollMode::None).has_value());
+    CHECK(guest.store().completedCollections() == 1);
+}
+
+TEST_CASE("Debugger.terminateWithACollectionPausedEndsTheCall")
+{
+    // Interrupted either way, and no guest code runs on: the collection is completed as far as the return
+    // of a host function would complete it.
+    SECTION("the collection completes")
+    {
+        auto guest = PausedAtAStop { FinishedByOneSlice, DebugVerdict::Terminate };
+        CHECK(isInterrupted(guest.call(0)));
+        CHECK_FALSE(guest.store().isCollectionPaused());
+    }
+    SECTION("the collection pauses again")
+    {
+        auto guest = PausedAtAStop { PausedAgainBySlice, DebugVerdict::Terminate };
+        CHECK(isInterrupted(guest.call(0)));
+        CHECK(guest.store().isCollectionPaused());
+        CHECK(guest.store().completePausedCollection(isoline::garbagecollection::PollMode::None).has_value());
+    }
 }
