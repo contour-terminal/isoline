@@ -90,6 +90,9 @@ OFF_SITE = {
 NEWS_INDEX = "news/index.md"
 NEWS_MARKER = "<!-- isoline-news -->"
 
+## A news page, news/<slug>.md, shows its announcement, docs/announcements/<slug>.md, by this include alone.
+ANNOUNCEMENT_INCLUDE = re.compile(r'^--8<-- "(?P<announcement>docs/announcements/[^"/]+\.md)"\s*$')
+
 ## What the news index says while the nav lists no news page.
 NO_NEWS = "Nothing has been announced yet."
 
@@ -219,6 +222,20 @@ def documentOf(page, markdown):
     return document
 
 
+def announcementOf(page, markdown):
+    """The announcement the news page @p page, whose text is @p markdown, includes, or None for any other page.
+
+    A news page is news/<slug>.md holding only the include of docs/announcements/<slug>.md; the hook then shows the
+    announcement with its links rewritten for the page (siteLinks()), as it does a document, so that a link written
+    for GitHub works on the site too.
+    """
+    include = ANNOUNCEMENT_INCLUDE.match(markdown.strip())
+    if include is None or posixpath.dirname(page) != posixpath.dirname(NEWS_INDEX):
+        return None
+    announcement = include.group("announcement")
+    return announcement if posixpath.basename(announcement) == posixpath.basename(page) else None
+
+
 def navPages(nav):
     """Each (title, page) of the MkDocs nav @p nav, in its order; a row without a title has the title None."""
     for row in nav or []:
@@ -253,13 +270,17 @@ def on_config(config):
 
 
 def on_page_markdown(markdown, page, config, files):
-    """Replaces the version marker on the home page, the news marker on the news index (newsList()), and a document's
-    stub with the document (DOCUMENTS)."""
+    """Replaces the version marker on the home page, the news marker on the news index (newsList()), a news page's
+    include with its announcement (announcementOf()), and a document's stub with the document (DOCUMENTS)."""
     del files
     if page.file.src_uri == HOME_PAGE:
         return stampHome(markdown, readVersion())
     if page.file.src_uri == NEWS_INDEX:
         return markdown.replace(NEWS_MARKER, newsList(config["nav"]))
+    announcement = announcementOf(page.file.src_uri, markdown)
+    if announcement is not None:
+        page.edit_url = REPOSITORY_EDIT + announcement
+        return siteLinks((ROOT / announcement).read_text(encoding="utf-8"), announcement, page.file.src_uri)
     document = documentOf(page.file.src_uri, markdown)
     if document is not None:
         page.edit_url = REPOSITORY_EDIT + document
