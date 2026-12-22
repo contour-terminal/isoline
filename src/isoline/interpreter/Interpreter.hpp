@@ -90,8 +90,7 @@ class Interpreter final: public runtime::ICodeExecutor
     Interpreter(Dispatch dispatch, std::pmr::memory_resource& slotMemory);
 
     /// An interpreter running production or debug code lowered for @p dispatch, its slot chunks from
-    /// @p slotMemory. Precondition (checked): @p dispatch is available (isAvailable()). Precondition: the
-    /// code it is given is of @p debugCode.
+    /// @p slotMemory. Precondition (checked): @p dispatch is available (isAvailable()).
     /// @param dispatch The dispatch.
     /// @param debugCode Whether the code it runs is debug code.
     /// @param slotMemory What every invocation's slot chunks come from; must outlive the interpreter.
@@ -118,7 +117,8 @@ class Interpreter final: public runtime::ICodeExecutor
     ///
     /// Precondition (checked): an invocation is open on @p store (runtime::InvocationScope); @p function is a
     /// host function, or a module function whose instance holds a LoweredModule lowered for this
-    /// interpreter's dispatch, as is every module function it reaches; @p args are of its parameter types and
+    /// interpreter's dispatch and debug code, as is every module function it reaches; @p args are of its
+    /// parameter types and
     /// @p results has room for exactly its results. runtime::invokeChecked() checks the last two first.
     /// @param store The store holding it.
     /// @param function Its address.
@@ -136,6 +136,7 @@ class Interpreter final: public runtime::ICodeExecutor
     friend class Invocation;
 
     Dispatch _dispatch;
+    CodeKind _codeKind; ///< What code it runs: its dispatch, and production or debug code.
     /// What runs the code: chosen once, for the dispatch and for production or debug code.
     Exit (*_runner)(State const&) noexcept;
     std::pmr::memory_resource* _slotMemory;

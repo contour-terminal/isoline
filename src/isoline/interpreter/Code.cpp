@@ -50,7 +50,8 @@ namespace
     {
         return allocateFrom(arena, bodies.functions) && allocateFrom(arena, bodies.observed)
                && bodies.productionSet.get_allocator().resource() == arena
-               && bodies.observedSet.get_allocator().resource() == arena;
+               && bodies.observedSet.get_allocator().resource() == arena
+               && bodies.debugStops.get_allocator().resource() == arena;
     }
 
     /// One header word of a dispatch that publishes its own (Threaded, TailCall) and its operation: what
@@ -151,6 +152,7 @@ void indexBodies(LoweredBodies& bodies)
 LoweredModule::LoweredModule(std::shared_ptr<std::pmr::memory_resource> arena,
                              LoweredBodies bodies,
                              Dispatch dispatch,
+                             runtime::DebugCode debugCode,
                              runtime::ExecutionMode mode,
                              uint64_t loweredBytes,
                              LoweringStats stats):
@@ -160,6 +162,8 @@ LoweredModule::LoweredModule(std::shared_ptr<std::pmr::memory_resource> arena,
     _sets { _bodies.productionSet.data(),
             (_bodies.observedSet.empty() ? _bodies.productionSet : _bodies.observedSet).data() },
     _dispatch { dispatch },
+    _debugCode { debugCode },
+    _kind { codeKindOf(dispatch, debugCode) },
     _mode { mode },
     _loweredBytes { loweredBytes },
     _stats { stats }
@@ -171,6 +175,11 @@ LoweredModule::LoweredModule(std::shared_ptr<std::pmr::memory_resource> arena,
 runtime::ExecutionMode LoweredModule::mode() const noexcept
 {
     return _mode;
+}
+
+std::span<uint64_t const> LoweredModule::debugStops() const noexcept
+{
+    return _bodies.debugStops;
 }
 
 uint64_t LoweredModule::loweredBytes() const noexcept

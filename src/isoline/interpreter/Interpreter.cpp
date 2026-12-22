@@ -75,13 +75,14 @@ namespace
         return runners[std::to_underlying(dispatch)];
     }
 
-    /// The code of @p instance, which must be interpreter code lowered for @p dispatch (checked).
+    /// The code of @p instance, which must be interpreter code of @p kind (checked): lowered for the
+    /// interpreter's dispatch, and production or debug code as its runner runs.
     [[nodiscard]] ISOLINE_INTERPRETER_BODY LoweredModule const& loweredModuleOf(
-        ModuleInstance const& instance, Dispatch dispatch)
+        ModuleInstance const& instance, CodeKind kind)
     {
         Require(instance.code != nullptr && instance.code->engine() == runtime::ExecutionEngine::Interpreter);
         auto const& lowered = static_cast<LoweredModule const&>(*instance.code);
-        Require(lowered.dispatch() == dispatch);
+        Require(lowered.kind() == kind);
         return lowered;
     }
 
@@ -844,7 +845,7 @@ class Invocation final: public garbagecollection::IRootSource
         if (function.isHost())
             return Callee { .host = &function };
         auto const& instance = _context.store.moduleInstance(function.moduleInstance);
-        auto const bodies = loweredModuleOf(instance, _interpreter->_dispatch).bodies(_bodySet);
+        auto const bodies = loweredModuleOf(instance, _interpreter->_codeKind).bodies(_bodySet);
         return Callee { .instance = &instance,
                         .instanceAddress = function.moduleInstance,
                         .bodies = bodies.data(),
@@ -1547,6 +1548,7 @@ Interpreter::Interpreter(Dispatch dispatch,
                          runtime::DebugCode debugCode,
                          std::pmr::memory_resource& slotMemory):
     _dispatch { dispatch },
+    _codeKind { codeKindOf(dispatch, debugCode) },
     _runner { runnerOf(dispatch, debugCode) },
     _slotMemory { &slotMemory },
     _spare { new InvocationStorage {} }
