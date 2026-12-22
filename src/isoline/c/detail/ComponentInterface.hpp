@@ -134,7 +134,7 @@ enum class ResourceOrigin : uint8_t
 /// A resource of an interface: its WIT definition, whether the interface owns it, and the type bound to it.
 struct InterfaceResource
 {
-    wit::TypeId definition;                                  ///< Its definition, aliases followed.
+    wit::TypeId definition = 0;                              ///< Its definition, aliases followed.
     ResourceOrigin origin = ResourceOrigin::Used;            ///< Whether the interface defines it.
     std::optional<component::api::HostResourceType> type {}; ///< Its host type; none while unbound.
 };

@@ -59,9 +59,8 @@ auto codeOf(isoline_error_t* error) -> isoline_error_code_t
 /// A store with an instance of CallsHost, whose "f" runs @p inside.
 struct Rig
 {
-    explicit Rig(Inside& inside)
+    explicit Rig(Inside& inside): engine { wasm_engine_new() }
     {
-        engine = wasm_engine_new();
         auto const bytes = isoline::component::runtime::testing::componentOfText(CallsHost);
         REQUIRE(isoline_component_new(
                     engine, nullptr, reinterpret_cast<uint8_t const*>(bytes.data()), bytes.size(), &component)
@@ -110,7 +109,7 @@ struct Rig
     }
 
     /// Calls "g": its result, or 0 when it failed.
-    auto call() -> uint64_t
+    [[nodiscard]] auto call() const -> uint64_t
     {
         auto* builder = static_cast<isoline_component_value_builder_t*>(nullptr);
         auto* arguments = static_cast<isoline_component_values_t*>(nullptr);
@@ -190,7 +189,8 @@ TEST_CASE("ComponentStore.deepNestingReadsIteratively", "[c-api][component]")
     auto* const engine = wasm_engine_new();
     auto* options = static_cast<isoline_component_options_t*>(nullptr);
     REQUIRE(isoline_component_options_new(&options) == nullptr);
-    REQUIRE(isoline_component_options_set_limit(options, ISOLINE_COMPONENT_LIMIT_TYPE_DEPTH, 2 * Depth)
+    REQUIRE(isoline_component_options_set_limit(
+                options, ISOLINE_COMPONENT_LIMIT_TYPE_DEPTH, uint64_t { 2 } * Depth)
             == nullptr);
     auto* component = static_cast<isoline_component_t*>(nullptr);
     auto* const loaded = isoline_component_new(
@@ -201,9 +201,9 @@ TEST_CASE("ComponentStore.deepNestingReadsIteratively", "[c-api][component]")
     REQUIRE(isoline_component_linker_new(options, &linker) == nullptr);
     auto* storeOptions = static_cast<isoline_component_store_options_t*>(nullptr);
     REQUIRE(isoline_component_store_options_new(&storeOptions) == nullptr);
-    REQUIRE(
-        isoline_component_store_options_set_limit(storeOptions, ISOLINE_COMPONENT_LIMIT_TYPE_DEPTH, 2 * Depth)
-        == nullptr);
+    REQUIRE(isoline_component_store_options_set_limit(
+                storeOptions, ISOLINE_COMPONENT_LIMIT_TYPE_DEPTH, uint64_t { 2 } * Depth)
+            == nullptr);
     auto* store = static_cast<isoline_component_store_t*>(nullptr);
     REQUIRE(isoline_component_store_new(engine, storeOptions, &store) == nullptr);
     auto* instance = static_cast<isoline_component_instance_t*>(nullptr);

@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <exception>
 #include <expected>
 #include <latch>
 #include <memory>
@@ -497,6 +498,9 @@ TEST_CASE("Completions.closedQueueIgnoresWakes")
     CHECK(queue->outstanding() == 0);
 }
 
+namespace
+{
+
 /// A store waker that counts its wakes, from any thread.
 class CountingStoreWaker final: public IStoreWaker
 {
@@ -505,6 +509,8 @@ class CountingStoreWaker final: public IStoreWaker
 
     std::atomic<uint32_t> wakes { 0 }; ///< How often it was woken.
 };
+
+} // namespace
 
 TEST_CASE("Completions.storeWakerHearsPostsReleasesAndWakes")
 {
@@ -897,7 +903,7 @@ TEST_CASE("Completions.attachmentDetachesOnEveryExit")
     CHECK(queue.drain(*fixture.store) == 1);
 
     /// What the throwing wait throws.
-    struct WaitAbandoned
+    struct WaitAbandoned: std::exception
     {
     };
     CHECK_THROWS_AS(([&] {

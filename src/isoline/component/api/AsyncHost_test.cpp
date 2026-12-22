@@ -1140,6 +1140,9 @@ TEST_CASE("AsyncHost.completionAfterStoreDropIsIgnored")
     CHECK(failureOf(pending.cancel()).failure == ComponentCallFailure::StoreDeleted);
 }
 
+namespace
+{
+
 /// A store waker counting its wakes, from any thread.
 class CountingStoreWaker final: public IStoreWaker
 {
@@ -1148,6 +1151,8 @@ class CountingStoreWaker final: public IStoreWaker
 
     std::atomic<uint32_t> wakes { 0 }; ///< How often it was woken.
 };
+
+} // namespace
 
 TEST_CASE("AsyncHost.storeWakerHearsACompletionFromAnotherThread", "[threading]")
 {

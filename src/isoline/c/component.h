@@ -439,7 +439,7 @@ extern "C"
      * @return NULL; WIT for no such function; INVALID_ARGUMENT for one bound already, or a NULL argument.
      */
     ISOLINE_API isoline_error_t* ISOLINE_CALL
-    isoline_component_interface_bind_func(isoline_component_interface_t* interface_,
+    isoline_component_interface_bind_func(isoline_component_interface_t* interfaceHandle,
                                           char const* name,
                                           size_t nameLength,
                                           isoline_component_func_callback_t callback,
@@ -451,25 +451,26 @@ extern "C"
      * @return NULL; WIT for no such resource; INVALID_ARGUMENT for one bound already, or a NULL argument.
      */
     ISOLINE_API isoline_error_t* ISOLINE_CALL
-    isoline_component_interface_bind_resource(isoline_component_interface_t* interface_,
+    isoline_component_interface_bind_resource(isoline_component_interface_t* interfaceHandle,
                                               char const* name,
                                               size_t nameLength,
                                               isoline_component_resource_type_t const* type) ISOLINE_NOEXCEPT;
 
-    /** Deletes @p interface_; NULL is nothing to do. Linkers keep what they defined of it. */
+    /** Deletes @p interfaceHandle; NULL is nothing to do. Linkers keep what they defined of it. */
     ISOLINE_API void ISOLINE_CALL
-    isoline_component_interface_delete(isoline_component_interface_t* interface_) ISOLINE_NOEXCEPT;
+    isoline_component_interface_delete(isoline_component_interface_t* interfaceHandle) ISOLINE_NOEXCEPT;
 
     /**
-     * Defines every function and resource of @p interface_ in @p linker, under the interface's name, each
-     * function's type built from the WIT with the bound resources' types. Every item is checked first: an
-     * unbound one defines nothing.
+     * Defines every function and resource of @p interfaceHandle in @p linker, under the interface's name,
+     * each function's type built from the WIT with the bound resources' types. Every item is checked first:
+     * an unbound one defines nothing.
      * @return NULL; WIT for an unbound function or resource (naming it) or a type past the linker's caps;
      *         INVALID_ARGUMENT for a path @p linker defines already (the definitions before it stay), or a
      * NULL argument.
      */
     ISOLINE_API isoline_error_t* ISOLINE_CALL isoline_component_linker_define_interface(
-        isoline_component_linker_t* linker, isoline_component_interface_t const* interface_) ISOLINE_NOEXCEPT;
+        isoline_component_linker_t* linker,
+        isoline_component_interface_t const* interfaceHandle) ISOLINE_NOEXCEPT;
 
     /**
      * A resource type named @p name (UTF-8, for messages), distinct from every other made.

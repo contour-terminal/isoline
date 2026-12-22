@@ -135,14 +135,14 @@ auto rootOf(OwnedValues const& values) -> isoline_component_value_t
     return root;
 }
 
-/// The children of @p value, walked by position.
-auto childrenOf(OwnedValues const& values, isoline_component_value_t value)
+/// The children of @p parent, walked by position.
+auto childrenOf(OwnedValues const& values, isoline_component_value_t parent)
     -> std::vector<isoline_component_value_t>
 {
     auto children = std::vector<isoline_component_value_t> {};
     auto child = isoline_component_value_t {};
-    for (auto has = isoline_component_value_first_child(values.get(), value, &child); has;
-         has = isoline_component_value_next_sibling(values.get(), value, child, &child))
+    for (auto has = isoline_component_value_first_child(values.get(), parent, &child); has;
+         has = isoline_component_value_next_sibling(values.get(), parent, child, &child))
         children.push_back(child);
     return children;
 }
@@ -434,10 +434,10 @@ TEST_CASE("ValueBuilder.mismatchReportedAtTheStep", "[c-api][component-values]")
           == ISOLINE_ERROR_INVALID_ARGUMENT);
     CHECK(codeOf(isoline_component_value_builder_scalar(builder.get(), 1)) == ISOLINE_ERROR_INVALID_ARGUMENT);
     // A missing root is refused at finish.
-    auto const short_ =
+    auto const missingRoot =
         builderOf(types, { types.primitive(ValueKind::Bool), types.primitive(ValueKind::U8) });
-    CHECK(codeOf(isoline_component_value_builder_scalar(short_.get(), 1)) == 0);
-    CHECK(codeOf(isoline_component_value_builder_finish(short_.get(), &values))
+    CHECK(codeOf(isoline_component_value_builder_scalar(missingRoot.get(), 1)) == 0);
+    CHECK(codeOf(isoline_component_value_builder_finish(missingRoot.get(), &values))
           == ISOLINE_ERROR_VALUE_TYPE_MISMATCH);
 }
 
@@ -449,7 +449,8 @@ TEST_CASE("ValueReader.utf16StringTranscoded", "[c-api][component-values]")
     auto const roots = std::array { types.primitive(ValueKind::String) };
     auto builder = canonical::ValueBuilder { types.arena(), roots, budget };
     constexpr auto Units = std::to_array<uint16_t>({ 0x0068, 0x00E9, 0xD83D, 0xDE00 });
-    auto const bytes = builder.encodedString(canonical::StringEncoding::Utf16, static_cast<uint32_t>(Units.size()));
+    auto const bytes =
+        builder.encodedString(canonical::StringEncoding::Utf16, static_cast<uint32_t>(Units.size()));
     REQUIRE(bytes.size() == Units.size() * 2);
     for (auto const index: std::views::iota(std::size_t { 0 }, Units.size()))
     {
