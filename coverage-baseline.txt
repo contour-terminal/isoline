@@ -2029,6 +2029,8 @@ src/isoline/component/validate/Subtyping.cpp              99.54 95.51
 src/isoline/component/validate/Subtyping.hpp              100.00 100.00
 src/isoline/component/validate/Validator.cpp              98.81 92.31
 src/isoline/component/validate/Validator.hpp              100.00 -
+src/isoline/debug/CodeLocation.hpp                        100.00 -
+src/isoline/debug/CodeMap.cpp                             100.00 82.35
 src/isoline/debug/Debugger.cpp                            100.00 85.71
 src/isoline/debug/Debugger.hpp                            100.00 -
 src/isoline/execution/CompiledExecutor.cpp                99.50 78.43

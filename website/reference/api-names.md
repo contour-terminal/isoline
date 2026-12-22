@@ -317,9 +317,14 @@ there. This page does not describe the names; their pages do. It is generated fr
 | `isoline::config::versionMajor` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1config.html) |
 | `isoline::config::versionMinor` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1config.html) |
 | `isoline::config::versionPatch` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1config.html) |
+| `isoline::debug::BreakpointError` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1BreakpointError.html) |
+| `isoline::debug::BreakpointErrorCode` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
+| `isoline::debug::CodeLocation` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1CodeLocation.html) |
+| `isoline::debug::CodeMap` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1debug_1_1CodeMap.html) |
 | `isoline::debug::Debugger` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1debug_1_1Debugger.html) |
 | `isoline::debug::DebuggerOptions` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1DebuggerOptions.html) |
 | `isoline::debug::IDebugHandler` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1debug_1_1IDebugHandler.html) |
+| `isoline::debug::OffsetRange` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1OffsetRange.html) |
 | `isoline::featureRow` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline.html) |
 | `isoline::version` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline.html) |
 <!-- api-names:end -->

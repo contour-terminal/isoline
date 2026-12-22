@@ -210,6 +210,10 @@ struct Function
     std::vector<Instruction> body; ///< Its instructions, ending with Opcode::End.
     std::size_t bodyOffset = 0;    ///< The module offset of its body's first instruction.
 
+    /// The module offset of each instruction of body, in its order, which is increasing; empty unless the
+    /// decoder was asked for them (InstructionOffsets::Recorded).
+    std::vector<uint32_t> instructionOffsets;
+
     /// The labels of every br_table in body, one run per br_table in body order, each with its
     /// default label last; a br_table's Instruction::a and b give its run's offset and length.
     std::vector<uint32_t> brTableLabels;
@@ -434,8 +438,13 @@ struct Module
     std::vector<ElementSegment> elements; ///< The element section.
     std::optional<uint32_t> dataCount;    ///< The data count section, if present.
     std::vector<Function> code;           ///< The code section: one entry per defined function.
-    std::vector<DataSegment> data;        ///< The data section.
-    std::vector<CustomSection> customs;   ///< Every custom section, in module order.
+
+    /// The module offset of the code section's contents, its function count first; nothing without the
+    /// section, or unless the decoder was asked for offsets (InstructionOffsets::Recorded).
+    std::optional<uint32_t> codeSectionOffset;
+
+    std::vector<DataSegment> data;      ///< The data section.
+    std::vector<CustomSection> customs; ///< Every custom section, in module order.
 
     /// The 16 immediate bytes of every v128.const and i8x16.shuffle, in the order the decoder read
     /// them, constant expressions included; such an instruction's Instruction::a indexes this.

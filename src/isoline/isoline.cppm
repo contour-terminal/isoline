@@ -28,6 +28,8 @@ module;
 #include <isoline/api/Store.hpp>
 #include <isoline/api/TypedCall.hpp>
 #include <isoline/api/Types.hpp>
+#include <isoline/debug/CodeLocation.hpp>
+#include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/Debugger.hpp>
 
 export module isoline;
@@ -358,7 +360,12 @@ using isoline::config::versionPatch;
 
 export namespace isoline::debug
 {
+using isoline::debug::BreakpointError;
+using isoline::debug::BreakpointErrorCode;
+using isoline::debug::CodeLocation;
+using isoline::debug::CodeMap;
 using isoline::debug::Debugger;
 using isoline::debug::DebuggerOptions;
 using isoline::debug::IDebugHandler;
+using isoline::debug::OffsetRange;
 } // namespace isoline::debug
