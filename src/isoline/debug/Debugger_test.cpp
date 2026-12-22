@@ -831,6 +831,85 @@ TEST_CASE("Debugger.anOuterInvocationStandsAtItsCall")
           == std::vector { DebugPosition { .instance = guest.address(), .codeIndex = 0, .instruction = 1 } });
 }
 
+namespace
+{
+
+/// A guest whose function 2 tail-calls the host function (the import) by the instructions put in: function 1
+/// is the nested one, whose first instruction (ordinal 0) has the breakpoint; 3 calls 2; 4 calls 3; and 5
+/// calls 2, then the host function itself.
+constexpr auto TailCallingGuest = std::string_view { R"((module
+    (type $unary (func (param i32) (result i32)))
+    (import "host" "reenter" (func $reenter (type $unary)))
+    (table funcref (elem $reenter))
+    (func (type $unary) (local.get 0))
+    (func $tail (type $unary) nop nop nop {})
+    (func $caller (type $unary) (call $tail (local.get 0)))
+    (func (type $unary) (call $caller (local.get 0)))
+    (func (type $unary) (call $reenter (call $tail (local.get 0))))))" };
+
+/// Every tail call that may reach a host function.
+constexpr auto TailCallsOfTheHost = std::to_array<std::string_view>({
+    "(return_call $reenter (local.get 0))",
+    "(return_call_indirect (type $unary) (local.get 0) (i32.const 0))",
+    "(return_call_ref $unary (local.get 0) (ref.func $reenter))",
+});
+
+} // namespace
+
+TEST_CASE("Debugger.anOuterInvocationStandsBelowATailCallOfTheHost")
+{
+    // The tail-calling frame is gone while the host function runs, so the invocation's frames are those
+    // below it, the newest at its call of the function that is gone.
+    auto const tailCall = GENERATE(from_range(TailCallsOfTheHost));
+    CAPTURE(tailCall);
+    auto outer = std::vector<std::vector<DebugPosition>> {};
+    auto* recorded = static_cast<RecordingHook*>(nullptr);
+    auto hook =
+        RecordingHook { 0, 0b1, [&](IDebuggedInvocation&) {
+                           auto const& waiting = *recorded->running.front();
+                           auto frames = std::vector<DebugPosition> {};
+                           for (auto const frame: std::views::iota(uint32_t { 0 }, waiting.frameCount()))
+                               frames.push_back(waiting.position(frame));
+                           outer.push_back(std::move(frames));
+                           return DebugVerdict::Continue;
+                       } };
+    recorded = &hook;
+    auto guest = HookedGuest {
+        std::vformat(TailCallingGuest, std::make_format_args(tailCall)), eachDispatch(), hook, reenterGuest(1)
+    };
+    auto const at = [&](uint32_t codeIndex, uint32_t instruction) {
+        return DebugPosition { .instance = guest.address(),
+                               .codeIndex = codeIndex,
+                               .instruction = instruction };
+    };
+    using Frames = std::vector<std::vector<DebugPosition>>;
+    SECTION("below one frame")
+    {
+        CHECK(guest.call(3, 42) == Value { I32 { 42 } });
+        CHECK(outer == Frames { { at(2, 1) } });
+        CHECK(hook.depths == std::vector<uint32_t> { 2 });
+    }
+    SECTION("below two")
+    {
+        CHECK(guest.call(4, 42) == Value { I32 { 42 } });
+        CHECK(outer == Frames { { at(2, 1), at(3, 1) } });
+        CHECK(hook.depths == std::vector<uint32_t> { 3 });
+    }
+    SECTION("the only frame: none is left")
+    {
+        CHECK(guest.call(2, 42) == Value { I32 { 42 } });
+        CHECK(outer == Frames { {} });
+        CHECK(hook.depths == std::vector<uint32_t> { 1 });
+    }
+    SECTION("and then a call of the host from the frame that went on")
+    {
+        CHECK(guest.call(5, 42) == Value { I32 { 42 } });
+        CHECK(outer == Frames { { at(4, 1) }, { at(4, 2) } });
+    }
+    CHECK(hook.running.empty());
+    CHECK(hook.balanced);
+}
+
 TEST_CASE("Debugger.hookIsToldOfAnInvocationThatTraps")
 {
     auto hook = RecordingHook { 0, 0 };
