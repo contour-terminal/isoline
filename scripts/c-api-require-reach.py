@@ -314,8 +314,15 @@ def demangler(cxxfilt):
     return demangle
 
 
+# The inline namespaces the standard libraries put std:: in (libc++'s std::__1::, libstdc++'s std::__cxx11::), which
+# a name carries where an enclosing function takes a std type: a row names std:: alone, so one table serves both.
+STD_INLINE_NAMESPACE = re.compile(r"\bstd::(?:__1|__cxx11)::")
+
+
 def withoutTemplateArguments(name):
-    """A demangled name with every template argument list removed: a guard or site names a template once."""
+    """A demangled name with every template argument list removed: a guard or site names a template once. The
+    standard library's inline namespace is dropped too (STD_INLINE_NAMESPACE)."""
+    name = STD_INLINE_NAMESPACE.sub("std::", name)
     result, depth = [], 0
     for character in name:
         if character == "<":

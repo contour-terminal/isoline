@@ -45,7 +45,7 @@ inline constexpr auto PreconditionRows = std::to_array<PreconditionRow>({
     { .site = "isoline::api::chooseEngine", .guard = "isoline::c::detail::(anonymous namespace)::chooseConfig", .code = ISOLINE_ERROR_UNMET_FEATURE_PREREQUISITE },
     // Modules: their size is checked before a byte is decoded; a validation error is described from its row.
     { .site = "isoline::api::Engine::load", .guard = "isoline::c::detail::loadModule", .code = ISOLINE_ERROR_MODULE_TOO_LARGE },
-    { .site = "isoline::validate::specMessage", .guard = "isoline::api::describe(std::__1::variant const&)::$_3::operator()|isoline::c::detail::ErrorRow::report", .code = ISOLINE_ERROR_VALIDATION },
+    { .site = "isoline::validate::specMessage", .guard = "isoline::api::describe(std::variant const&)::$_3::operator()|isoline::c::detail::ErrorRow::report", .code = ISOLINE_ERROR_VALIDATION },
     // Stores: made through api::Store::create(), which refuses as a value what the constructor would Require.
     { .site = "isoline::api::Engine::defaultMemoryAllocator", .guard = "isoline::c::detail::StoreContext::create", .code = 0 },
     { .site = "isoline::api::Store::create", .guard = "isoline::c::detail::StoreContext::create", .code = 0 },
@@ -99,7 +99,7 @@ inline constexpr auto PreconditionRows = std::to_array<PreconditionRow>({
     { .site = "isoline::cache::MacKey::generate", .guard = "isoline::c::detail::makeEngineState", .code = 0 },
     // Scopes and teardowns the C layer orders: a root scope inside each entry, the store's end deferred past the
     // outermost call, a root released before its store, finalizers run once.
-    { .site = "core::async::detail::sharedStateOf(std::__1::coroutine_handle)::'lambda'()::operator()", .guard = "isoline::c::detail::Finalizer::run", .code = 0 },
+    { .site = "core::async::detail::sharedStateOf(std::coroutine_handle)::'lambda'()::operator()", .guard = "isoline::c::detail::Finalizer::run", .code = 0 },
     { .site = "isoline::api::Engine::~Engine", .guard = "isoline::c::detail::EngineState::~EngineState|isoline::c::detail::makeEngineState", .code = 0 },
     { .site = "isoline::api::OwnedRoot::~OwnedRoot", .guard = "isoline::c::detail::HeldReference::make|isoline::c::detail::HeldReferenceState::~HeldReferenceState|isoline::c::detail::(anonymous namespace)::rootPayload|isoline::c::detail::TrapState::~TrapState", .code = 0 },
     { .site = "isoline::api::RootScope::~RootScope", .guard = "isoline::c::detail::callFunction|isoline::c::detail::getGlobal|wasm_table_get::$_0::operator()", .code = 0 },

@@ -205,6 +205,19 @@ define linkonce_odr void @_ZNKSt3__116coroutine_handleIvE6resumeEv(ptr %0) #0 {{
                                                    ("api::Unseen::run", "c::callFunction")])
         self.assertEqual(result, ["stale row: site api::Unseen::run is not reachable from an exported function"])
 
+    def test_standardLibrarysInlineNamespaceIsNotPartOfAName(self):
+        # libc++ demangles std:: as std::__1::, libstdc++ some of it as std::__cxx11::: a row names std:: alone,
+        # and matches either library's spelling of a site or guard that carries a std type in an enclosing
+        # function's parameters.
+        names = {**NAMES,
+                 "_ZN3api5Store4callEv": "api::Store::call(std::__1::span)::'lambda'()::operator()",
+                 "_ZN1c12callFunctionEv": "c::callFunction(std::__cxx11::basic_string const&)::$_0::operator()"}
+        rows = [("api::Store::call(std::span)::'lambda'()::operator()",
+                 "c::callFunction(std::basic_string const&)::$_0::operator()")]
+        result = requireReach.analyze(graphOf(C_LAYER, API), ["wasm_func_call"], rows,
+                                      lambda symbols: {symbol: names.get(symbol, symbol) for symbol in symbols})
+        self.assertEqual(result, [], "\n".join(result))
+
     def test_internalSymbolsAreTheirModulesOwn(self):
         # Another module's internal c::callFunction calls fail; it is not the C layer's guard.
         other = f"""
