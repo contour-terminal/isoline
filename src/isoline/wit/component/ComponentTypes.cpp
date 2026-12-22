@@ -8,6 +8,8 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/meta/Check.hpp>
+
 namespace isoline::wit::component
 {
 
@@ -78,6 +80,30 @@ TypeId ComponentTypeBuilder::underlying(TypeId type) const
     return type;
 }
 
+std::optional<WitResult<types::TypeId>> LinkerResourceBinding::handle(TypeId resource, types::ValueKind kind)
+{
+    auto const found = _resources.find(resource);
+    if (found == _resources.end())
+        return std::nullopt;
+    auto made =
+        kind == types::ValueKind::Borrow ? _linker.borrowType(found->second) : _linker.ownType(found->second);
+    if (!made)
+        return WitResult<types::TypeId> { std::unexpected {
+            WitError { .code = WitErrorCode::UnsupportedFeature,
+                       .file = {},
+                       .position = {},
+                       .subject = made.error().message() } } };
+    return WitResult<types::TypeId> { *made };
+}
+
+ComponentTypeBuilder::ComponentTypeBuilder(Resolve const& resolve,
+                                           types::TypeArena& arena,
+                                           IResourceBinding* binding):
+    _resolve { resolve }, _arena { arena }, _binding { binding }
+{
+    ISOLINE_PRECONDITION(binding == nullptr || &binding->arena() == &arena);
+}
+
 WitResult<types::ResourceTypeId> ComponentTypeBuilder::resource(TypeId resource)
 {
     auto const definition = underlying(resource);
@@ -89,11 +115,38 @@ WitResult<types::ResourceTypeId> ComponentTypeBuilder::resource(TypeId resource)
                                                 _resolve.typeAt(resource).name + " is not a resource" } };
     if (auto const found = _resources.find(definition); found != _resources.end())
         return found->second;
+    // A bound resource is the one its handle types name: the binding's, never a minted one.
+    if (_binding != nullptr)
+        if (auto bound = _binding->handle(definition, types::ValueKind::Own))
+        {
+            if (!*bound)
+                return std::unexpected { std::move(bound->error()) };
+            auto const id = *_arena[**bound].resource;
+            _resources.emplace(definition, id);
+            return id;
+        }
     auto minted = _arena.newResource(types::ResourceTypeInfo {});
     if (!minted)
         return std::unexpected { capError(minted.error()) };
     _resources.emplace(definition, *minted);
     return *minted;
+}
+
+WitResult<types::TypeId> ComponentTypeBuilder::handle(TypeId resource, types::ValueKind kind)
+{
+    auto minted = this->resource(resource);
+    if (!minted)
+        return std::unexpected { std::move(minted.error()) };
+    if (_binding != nullptr)
+        if (auto bound = _binding->handle(underlying(resource), kind))
+            return std::move(*bound);
+    auto handle = types::DefinedType {};
+    handle.kind = kind;
+    handle.resource = *minted;
+    auto interned = _arena.intern(std::move(handle));
+    if (!interned)
+        return std::unexpected { capError(interned.error()) };
+    return *interned;
 }
 
 WitResult<types::TypeId> ComponentTypeBuilder::build(TypeId id)
@@ -111,13 +164,10 @@ WitResult<types::TypeId> ComponentTypeBuilder::build(TypeId id)
     {
         case TypeKind::Resource:
         case TypeKind::Own:
-        case TypeKind::Borrow: {
-            auto minted = resource(type.kind == TypeKind::Resource ? id : type.children.front());
-            if (!minted)
-                return std::unexpected { std::move(minted.error()) };
-            defined.resource = *minted;
-            break;
-        }
+        case TypeKind::Borrow:
+            // A bound resource's handle is the binding's; an unbound one's is interned over a minted
+            // resource.
+            return handle(type.kind == TypeKind::Resource ? id : type.children.front(), row->kind);
         case TypeKind::Record:
             for (auto const part: type.children)
                 defined.children.emplace_back(child(part));
@@ -217,15 +267,9 @@ WitResult<isoline::component::api::FunctionTypeSpec> ComponentTypeBuilder::funct
                          : isoline::component::binary::Asyncness::Sync;
     if (function.kind == ast::FunctionKind::Method)
     {
-        auto minted = resource(*function.resource);
-        if (!minted)
-            return std::unexpected { std::move(minted.error()) };
-        auto borrow = types::DefinedType {};
-        borrow.kind = types::ValueKind::Borrow;
-        borrow.resource = *minted;
-        auto self = _arena.intern(std::move(borrow));
+        auto self = handle(*function.resource, types::ValueKind::Borrow);
         if (!self)
-            return std::unexpected { capError(self.error()) };
+            return std::unexpected { std::move(self.error()) };
         spec.params.emplace_back("self", *self);
     }
     for (auto const& [name, param]: function.params)
