@@ -7,11 +7,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <variant>
 
 #include <isoline/binary/Types.hpp>
+#include <isoline/garbagecollection/ObjectLayout.hpp>
 #include <isoline/garbagecollection/StorageTypes.hpp>
 #include <isoline/runtime/Value.hpp>
 
@@ -92,6 +94,22 @@ inline void writeStored(std::byte* at, garbagecollection::StorageKind kind, Valu
 {
     auto const value = garbagecollection::storageRowOf(kind).value;
     return value != binary::ValueKind::Ref && value != binary::ValueKind::V128;
+}
+
+/// The length of an array of @p byteCount bytes of elements, if the GC heap could ever hold it: its header
+/// and elements within @p maxHeapBytes, at most garbagecollection::MaxHeapBytes, so that it fits its u32.
+/// @param byteCount The elements' size, a whole number of elements.
+/// @param elementBytes One element's size.
+/// @param maxHeapBytes The heap's limit (StoreLimits::maxGcHeapBytes).
+/// @return The length; none for an array past the limit.
+[[nodiscard]] constexpr std::optional<uint32_t> arrayLengthOf(uint64_t byteCount,
+                                                              uint32_t elementBytes,
+                                                              uint64_t maxHeapBytes) noexcept
+{
+    if (maxHeapBytes < garbagecollection::ArrayHeaderBytes
+        || byteCount > maxHeapBytes - garbagecollection::ArrayHeaderBytes)
+        return std::nullopt;
+    return static_cast<uint32_t>(byteCount / elementBytes);
 }
 
 /// Converts @p elements in place between the host's byte order, in which an object holds them, and

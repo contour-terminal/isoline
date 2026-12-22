@@ -1007,12 +1007,14 @@ class Store
 
     /// A new array of @p type whose elements are @p bytes, as array.new_data makes one of a data segment's:
     /// little-endian on every host, a float as its bits. It is allocated and filled in one step. In an
-    /// invocation it polls once, at its allocation, as newArray() does; the copy itself polls nothing.
+    /// invocation it polls once, at its allocation, as newArray() does; the copy itself polls nothing, and
+    /// neither does an array that maxGcHeapBytes can never hold, which is refused before the allocation.
     /// @param type An array type of this store, its element type a number or packed.
     /// @param bytes The elements' bytes, a whole number of elements; read, never kept.
     /// @return A handle to it in the innermost RootScope; WrongStore for another store's type; TypeMismatch
     ///         for elements that are references or v128s, or for a size that is no whole number of elements;
-    ///         LimitExceeded as newArray() refuses.
+    ///         LimitExceeded past StoreLimits::maxGcHeapBytes or maxHostRoots, or when the allocation's poll
+    ///         stopped it (an interrupt, a spent step budget), nothing allocated.
     [[nodiscard]] std::expected<Ref, RefError> newArrayFromBytes(ArrayTypeHandle const& type,
                                                                  std::span<std::byte const> bytes) noexcept;
 
@@ -1062,7 +1064,8 @@ class Store
     /// Completes a paused collection first.
     ///
     /// In an invocation, a copy of more than BulkPollBytes bytes polls before every BulkPollBytes of them
-    /// (PollSite::HostBulk, a step each), but in a poll observer, which may read and cannot poll.
+    /// (PollSite::HostBulk, a step each). A poll observer must not call it (IPollObserver, checked): it may
+    /// run while a collection moves the array.
     /// @param array A handle to an array, its element type a number or packed.
     /// @param first The first element's index; at most the array's length.
     /// @param destination Receives the bytes, a whole number of elements; empty copies nothing.
@@ -1075,7 +1078,8 @@ class Store
                                                                std::span<std::byte> destination) noexcept;
 
     /// Copies @p source into the elements of the array @p array names, from element @p first on: the
-    /// inverse of arrayReadBytes(), in its byte order and with its polls. A poll observer must not call it.
+    /// inverse of arrayReadBytes(), in its byte order and with its polls. A poll observer must not call it
+    /// either.
     /// @param array A handle to a mutable array, its element type a number or packed.
     /// @param first The first element's index; at most the array's length.
     /// @param source The elements' bytes, a whole number of elements; empty copies nothing.

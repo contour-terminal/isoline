@@ -5,14 +5,20 @@
 #include <array>
 #include <bit>
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <ranges>
 #include <span>
 
+#include <isoline/garbagecollection/Heap.hpp>
+#include <isoline/garbagecollection/ObjectLayout.hpp>
 #include <isoline/garbagecollection/StorageTypes.hpp>
 #include <isoline/runtime/StoredValues.hpp>
 
+using isoline::garbagecollection::MaxHeapBytes;
 using isoline::garbagecollection::StorageKind;
 using isoline::garbagecollection::StorageTypeTable;
+using isoline::runtime::arrayLengthOf;
 using isoline::runtime::convertLittleEndian;
 using isoline::runtime::copiesAsBytes;
 
@@ -54,6 +60,24 @@ TEST_CASE("StoredValues.convertLittleEndianReversesEachElementOnABigEndianHost")
         convertLittleEndian<std::endian::big>(bytes, elementBytes);
         CHECK(bytes == Ascending);
     }
+}
+
+TEST_CASE("StoredValues.arrayLengthOfNeverTruncates")
+{
+    // 2^32 bytes and more are refused at the widest limit, where a length cut to 32 bits would be a small
+    // one.
+    constexpr auto Header = uint64_t { isoline::garbagecollection::ArrayHeaderBytes };
+    CHECK(arrayLengthOf(uint64_t { 1 } << 32U, 1, MaxHeapBytes) == std::nullopt);
+    CHECK(arrayLengthOf((uint64_t { 1 } << 32U) + 1, 1, MaxHeapBytes) == std::nullopt);
+    CHECK(arrayLengthOf((uint64_t { 1 } << 35U) + 8, 8, MaxHeapBytes) == std::nullopt);
+    CHECK(arrayLengthOf(UINT64_MAX, 1, MaxHeapBytes) == std::nullopt);
+    // The largest array the limit admits, and the first it does not.
+    CHECK(arrayLengthOf(MaxHeapBytes - Header, 1, MaxHeapBytes) == MaxHeapBytes - Header);
+    CHECK(arrayLengthOf(MaxHeapBytes - Header + 1, 1, MaxHeapBytes) == std::nullopt);
+    CHECK(arrayLengthOf(48, 4, 64) == 12U);
+    CHECK(arrayLengthOf(49, 1, 64) == std::nullopt);
+    CHECK(arrayLengthOf(0, 1, Header) == 0U);
+    CHECK(arrayLengthOf(0, 1, Header - 1) == std::nullopt);
 }
 
 TEST_CASE("StoredValues.convertLittleEndianTakesNoElements")

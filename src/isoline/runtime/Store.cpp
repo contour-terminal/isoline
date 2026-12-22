@@ -1136,7 +1136,7 @@ class Store::Collection
 
         [[nodiscard]] std::expected<void, garbagecollection::CollectionStop> poll() override
         {
-            if (_store->invocationDepth() == 0 && !_store->isInvocationHeld())
+            if (!_store->isInvoking())
                 return {};
             auto polled = _store->poll(PollSite::Collection);
             if (polled)
@@ -1322,7 +1322,7 @@ std::expected<garbagecollection::HeapOffset, Trap> Store::reserveObject(uint64_t
     // stale (D18).
     Require(!_rootSources.holdsCellIn(std::as_bytes(pending)));
     // Outside an invocation (a host's allocation) there is no budget to poll against, as at a collection.
-    if (invocationDepth() != 0 || isInvocationHeld())
+    if (isInvoking())
     {
         if (auto const polled = poll(PollSite::Allocation, bytes); !polled)
             return std::unexpected { polled.error() };

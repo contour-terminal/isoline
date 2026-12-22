@@ -2225,7 +2225,7 @@ auto kept = std::optional<OwnedRoot> {};
 | `newStruct(type, fields)`, `newArray(type, length, init)` | a handle to the new object, as `struct.new` and `array.new` make it | `WrongStore`, `TypeMismatch`, `Released`, `LimitExceeded` (the heap or the roots) |
 | `structGet(object, field)`, `structSet(object, field, value)` | the field, a packed one zero-extended; nothing | `NotAnObject`, `TypeMismatch`, `Released`, `WrongStore`, `FieldIndex`, `Immutable`, `LimitExceeded` |
 | `arrayLength(array)`, `arrayGet(array, index)`, `arraySet(array, index, value)` | the length; the element, as `array.get_u` reads it; nothing | as above, `OutOfBounds` for the index |
-| `newArrayFromBytes(type, bytes)` | a handle to a new array whose elements are the bytes | `WrongStore`, `TypeMismatch`, `LimitExceeded` (the heap or the roots) |
+| `newArrayFromBytes(type, bytes)` | a handle to a new array whose elements are the bytes | `WrongStore`, `TypeMismatch`, `LimitExceeded` (the heap or the roots, or a poll that stopped the allocation) |
 | `arrayReadBytes(array, first, destination)`, `arrayWriteBytes(array, first, source)` | nothing: the elements from `first` on copied to the buffer, or from it, whose size says how many | as `arrayLength()`, `TypeMismatch` for the elements or the buffer's size, `OutOfBounds` for the range, `Immutable` for a write, `LimitExceeded` for a poll that stopped it |
 | `matches(reference, type)` | whether the reference is of the type, as `ref.test` asks | `Released`, `WrongStore` |
 | `own(reference)` | an `OwnedRoot` | `NotAnObject`, `Released`, `WrongStore`, `LimitExceeded` |
@@ -2248,8 +2248,11 @@ array of numbers or of a packed type in one call, where `arrayGet()` and `arrayS
   every `BulkPollBytes` of them (the `host bulk` row of *Interrupts and poll sites*). A poll that stops it, for an
   interrupt or a spent step budget, is `LimitExceeded`, and the bytes before it are copied. A shorter copy polls
   nothing, so a host function that makes many polls for itself (`Store::poll()`).
-- `newArrayFromBytes()` polls and charges as `newArray()` does: once, at its allocation, a step per 64 bytes. Its
-  copy is not interruptible midway; `maxGcHeapBytes` bounds it.
+- `newArrayFromBytes()` polls and charges as `newArray()` does: once, at its allocation, a step per 64 bytes, and
+  an interrupt or a spent step budget there is `LimitExceeded`, nothing allocated. Its copy is not interruptible
+  midway; `maxGcHeapBytes` bounds it. A buffer too large for `maxGcHeapBytes` is refused before the allocation, so
+  it polls nothing and charges nothing.
+- A poll observer calls none of the three (checked): it may run while a collection moves the array.
 
 **Host functions.** Every object argument a host function receives is a handle rooted for the call, in a scope of
 its own, so it may allocate, call back into the guest or `collect()`: collections run under host functions, and

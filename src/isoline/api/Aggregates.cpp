@@ -47,6 +47,14 @@ namespace
         return RefError::LimitExceeded;
     }
 
+    /// The length in the header of the array at @p object.
+    [[nodiscard]] uint32_t lengthOf(std::byte const* object) noexcept
+    {
+        auto length = uint32_t { 0 };
+        std::memcpy(&length, object + garbagecollection::ArrayLengthOffset, sizeof(length));
+        return length;
+    }
+
     /// The value a field stored as @p storage holds until a host's value is written into it: @p value
     /// itself, unless it is an object's handle, which is resolved only once the allocation is done (D9),
     /// and holds a null meanwhile.
@@ -182,14 +190,12 @@ std::expected<Ref, RefError> Store::newArrayFromBytes(ArrayTypeHandle const& typ
     auto const& layout = _runtime.objectLayouts().layoutOf(type.id());
     if (!runtime::copiesAsBytes(layout.elementKind) || bytes.size() % layout.elementBytes != 0)
         return std::unexpected { RefError::TypeMismatch };
-    // Refused here, so that the element count below fits its u32: the heap's limit is at most 2^32 bytes.
-    if (!runtime::fits(garbagecollection::ArrayHeaderBytes, bytes.size(), _runtime.limits().maxGcHeapBytes))
+    auto const length =
+        runtime::arrayLengthOf(bytes.size(), layout.elementBytes, _runtime.limits().maxGcHeapBytes);
+    if (!length)
         return std::unexpected { RefError::LimitExceeded };
-    auto const made =
-        _runtime.allocateArray(type.id(),
-                               static_cast<uint32_t>(bytes.size() / layout.elementBytes),
-                               runtime::ArrayInit { .fill = runtime::ArrayFill::Bytes, .bytes = bytes },
-                               {});
+    auto const made = _runtime.allocateArray(
+        type.id(), *length, runtime::ArrayInit { .fill = runtime::ArrayFill::Bytes, .bytes = bytes }, {});
     if (!made)
         return std::unexpected { trapRefusal(made.error()) };
     // The allocation copied the bytes as they are; nothing reads the array before they are in host order.
@@ -244,11 +250,7 @@ std::expected<void, RefError> Store::structSet(Ref const& object, uint32_t field
 std::expected<uint32_t, RefError> Store::arrayLength(Ref const& array) noexcept
 {
     return objectOf(array, RefKind::Array).transform([&](Ref const& reference) {
-        auto length = uint32_t { 0 };
-        std::memcpy(&length,
-                    _runtime.objectAt(reference.address) + garbagecollection::ArrayLengthOffset,
-                    sizeof(length));
-        return length;
+        return lengthOf(_runtime.objectAt(reference.address));
     });
 }
 
@@ -303,21 +305,21 @@ std::expected<Store::ArrayRange, RefError> Store::arrayRange(Ref const& array,
                                                              uint32_t first,
                                                              std::size_t byteCount) noexcept
 {
-    auto const length = arrayLength(array);
-    if (!length)
-        return std::unexpected { length.error() };
+    // The handle is resolved once: a short copy costs little beside it.
     auto const reference = objectOf(array, RefKind::Array);
-    ISOLINE_INVARIANT(reference.has_value());
+    if (!reference)
+        return std::unexpected { reference.error() };
     auto const type = _runtime.objectTypeAt(reference->address);
     ISOLINE_INVARIANT(type.has_value());
+    auto* const object = _runtime.objectAt(reference->address);
     auto const& layout = _runtime.objectLayouts().layoutOf(*type);
     if (!runtime::copiesAsBytes(layout.elementKind) || byteCount % layout.elementBytes != 0)
         return std::unexpected { RefError::TypeMismatch };
-    if (!runtime::fits(first, byteCount / layout.elementBytes, *length))
+    if (!runtime::fits(first, byteCount / layout.elementBytes, lengthOf(object)))
         return std::unexpected { RefError::OutOfBounds };
-    auto* const elements = _runtime.objectAt(reference->address) + layout.fixedBytes;
     return ArrayRange {
-        .bytes = std::span { elements + (uint64_t { first } * layout.elementBytes), byteCount },
+        .bytes =
+            std::span { object + layout.fixedBytes + (uint64_t { first } * layout.elementBytes), byteCount },
         .elementBytes = layout.elementBytes,
         .mutability = std::get<ArrayType>(_runtime.subType(*type).composite).element.mutability,
     };
@@ -334,7 +336,7 @@ std::expected<void, RefError> Store::copyElementBytes(std::span<std::byte const>
         std::memcpy(target.data(), from.data() + offset, target.size());
         runtime::convertLittleEndian(target, elementBytes);
     };
-    if (from.size() <= runtime::BulkPollBytes || !_runtime.mayPollHostWork())
+    if (from.size() <= runtime::BulkPollBytes || !_runtime.isInvoking())
     {
         copy(0, from.size());
         return {};
@@ -352,6 +354,8 @@ std::expected<void, RefError> Store::arrayReadBytes(Ref const& array,
                                                     uint32_t first,
                                                     std::span<std::byte> destination) noexcept
 {
+    // An observer runs in the middle of a collection too, whose array may be half moved.
+    _runtime.requireUnobserved();
     return arrayRange(array, first, destination.size()).and_then([&](ArrayRange const& range) {
         return copyElementBytes(range.bytes, destination, range.elementBytes);
     });

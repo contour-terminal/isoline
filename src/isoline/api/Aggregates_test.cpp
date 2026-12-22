@@ -1961,6 +1961,69 @@ TEST_CASE("ApiAggregates.arrayBytesPollInAnInvocation")
     CHECK(buffer == source);
 }
 
+TEST_CASE("ApiAggregates.arrayBytesInGranulesOfEveryElement")
+{
+    // The copy in granules, from an element past the first, of every element size: it lands where one
+    // unpolled copy would, and leaves the element before the range and the one after it alone.
+    for (auto const& row: elementRows())
+    {
+        CAPTURE(row.name);
+        auto fixture = PolledFixture {};
+        auto& store = fixture.store;
+        auto const scope = RootScope { store };
+        auto const type = store.defineArrayType(ArrayType { .element = row.element }).value();
+        auto const size = std::size_t { 2 * BulkPollBytes } + row.bytes;
+        auto expected = patterned(size + (2 * row.bytes));
+        auto const array = store.newArrayFromBytes(type, expected).value();
+        auto const invocation = store.openInvocation();
+        auto buffer = std::vector<std::byte>(size);
+        REQUIRE(store.arrayReadBytes(array, 1, buffer).has_value());
+        CHECK(fixture.polls.count(PollSite::HostBulk) == 3);
+        CHECK(std::ranges::equal(buffer, std::span { expected }.subspan(row.bytes, size)));
+
+        auto const written = patterned(size, 100);
+        REQUIRE(store.arrayWriteBytes(array, 1, written).has_value());
+        CHECK(fixture.polls.count(PollSite::HostBulk) == 6);
+        std::ranges::copy(written, std::span { expected }.subspan(row.bytes).begin());
+        CHECK(bytesOf(store, array, expected.size()) == expected);
+    }
+}
+
+TEST_CASE("ApiAggregates.arrayBytesChargeTheirAllocation")
+{
+    // A step per 64 bytes of the array, its 16-byte header included, rounded up, as newArray() charges: a
+    // budget of exactly that many makes one array, by either, and one step fewer makes none.
+    for (auto const& [size, steps]:
+         { std::pair { 0U, 1U }, std::pair { 48U, 1U }, std::pair { 49U, 2U }, std::pair { 1000U, 16U } })
+        for (auto const budget: { steps - 1, steps })
+        {
+            CAPTURE(size, budget);
+            auto const refusal = budget == steps ? std::nullopt : std::optional { RefError::LimitExceeded };
+            auto const limits = isoline::api::StoreLimits { .maxSteps = budget };
+            auto copied = PolledFixture { std::nullopt, limits };
+            auto const copiedScope = RootScope { copied.store };
+            auto const copiedInvocation = copied.store.openInvocation();
+            CHECK(refusalOf(copied.store.newArrayFromBytes(bytesType(copied.store), patterned(size)))
+                  == refusal);
+            auto filled = PolledFixture { std::nullopt, limits };
+            auto const filledScope = RootScope { filled.store };
+            auto const filledInvocation = filled.store.openInvocation();
+            CHECK(refusalOf(filled.store.newArray(bytesType(filled.store), size, I32 { 0 })) == refusal);
+        }
+}
+
+TEST_CASE("ApiAggregates.arrayBytesPastTheHeapPollNothing")
+{
+    // An array the heap can never hold is refused by its size, ahead of the allocation and its poll.
+    auto fixture = PolledFixture { std::nullopt, isoline::api::StoreLimits { .maxGcHeapBytes = 1 << 20 } };
+    auto& store = fixture.store;
+    auto const scope = RootScope { store };
+    auto const type = bytesType(store);
+    auto const invocation = store.openInvocation();
+    CHECK(refusalOf(store.newArrayFromBytes(type, patterned(1 << 20))) == RefError::LimitExceeded);
+    CHECK(fixture.polls.count(PollSite::Allocation) == 0);
+}
+
 TEST_CASE("ApiAggregates.arrayBytesStoppedByAnInterrupt")
 {
     // Interrupted at the poll before its second granule, a copy is refused, its first granule copied; and an
@@ -1977,7 +2040,11 @@ TEST_CASE("ApiAggregates.arrayBytesStoppedByAnInterrupt")
         auto const invocation = store.openInvocation();
         CHECK(refusalOf(store.arrayReadBytes(array, 0, buffer)) == RefError::LimitExceeded);
         checkStoppedAfterOneGranule(buffer, source);
+        auto const& heap = isoline::api::testing::runtimeOf(store).heap();
+        auto const used = heap.usedBytes();
+        CHECK(used > source.size());
         CHECK(refusalOf(store.newArrayFromBytes(type, source)) == RefError::LimitExceeded);
+        CHECK(heap.usedBytes() == used);
     }
     auto fixture = PolledFixture { secondGranule };
     auto& store = fixture.store;

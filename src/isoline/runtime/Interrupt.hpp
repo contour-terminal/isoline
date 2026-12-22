@@ -303,7 +303,8 @@ enum class PollObservation : uint8_t
 };
 
 /// One entry point a poll observer must not call: it writes the store, which an executor may hold in its
-/// own state across the poll (memory 0's base and bound, a table's view, a global it cached, the countdown).
+/// own state across the poll (memory 0's base and bound, a table's view, a global it cached, the countdown),
+/// or, a read of the GC heap, would complete a paused collection, or read an object one is moving.
 struct ObserverRefusalRow
 {
     std::string_view entryPoint; ///< The entry point, qualified.
@@ -352,6 +353,8 @@ inline constexpr auto ObserverRefusedEntryPoints = std::to_array<ObserverRefusal
       .writes = "the GC heap: a new object, maybe a collection" },
     { .entryPoint = "api::Store::structSet", .writes = "a struct's field" },
     { .entryPoint = "api::Store::arraySet", .writes = "an array's element" },
+    { .entryPoint = "api::Store::arrayReadBytes",
+      .writes = "the GC heap: completes a paused collection (and reads what a running one moves)" },
     { .entryPoint = "api::Store::arrayWriteBytes", .writes = "an array's elements" },
     { .entryPoint = "api::Instance::call", .writes = "anything: an invocation re-enters the guest" },
     { .entryPoint = "api::Instance::memoryRange", .writes = "a memory's bytes (the mutable view)" },

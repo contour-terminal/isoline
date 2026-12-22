@@ -289,6 +289,12 @@ std::vector<RefusedAct> const& refusedActs()
         { "api::Store::arraySet",
           {},
           [](ObservedApi& a) { std::ignore = a.store.arraySet(a.array, 0, I32 { .bits = 1 }); } },
+        { "api::Store::arrayReadBytes",
+          {},
+          [](ObservedApi& a) {
+              auto bytes = std::array<std::byte, 4> {};
+              std::ignore = a.store.arrayReadBytes(a.array, 0, bytes);
+          } },
         { "api::Store::arrayWriteBytes",
           {},
           [](ObservedApi& a) {
@@ -335,22 +341,6 @@ TEST_CASE("Observer.everyRefusedEntryPointHasACase")
         CHECK(ObserverRefusedEntryPoints[position].entryPoint == act.entryPoint);
         CHECK(static_cast<bool>(act.runtimeAct) != static_cast<bool>(act.apiAct));
     }
-}
-
-TEST_CASE("Observer.mayReadManyBytesOfAnArray")
-{
-    // A read of more than one poll granule polls in an invocation, but not from an observer, whose poll would
-    // nest in the one it observes, which ends the process: it copies unpolled.
-    auto observed = ObservedApi {};
-    auto const written =
-        std::vector<std::byte>(isoline::api::BulkPollBytes + sizeof(uint32_t), std::byte { 0x5A });
-    auto const array = observed.store.newArrayFromBytes(observed.words, written).value();
-    auto read = std::vector<std::byte>(written.size());
-    auto outcome = std::optional<std::expected<void, isoline::api::RefError>> {};
-    observed.callActing([&](ObservedApi& api) { outcome = api.store.arrayReadBytes(array, 0, read); });
-    REQUIRE(outcome.has_value());
-    CHECK(outcome->has_value());
-    CHECK(read == written);
 }
 
 TEST_CASE("Observer.mayReadTheStore")
@@ -513,6 +503,10 @@ TEST_CASE("Contract.Observer.structSet", "[.contract]")
 TEST_CASE("Contract.Observer.arraySet", "[.contract]")
 {
     refuse("api::Store::arraySet");
+}
+TEST_CASE("Contract.Observer.arrayReadBytes", "[.contract]")
+{
+    refuse("api::Store::arrayReadBytes");
 }
 TEST_CASE("Contract.Observer.arrayWriteBytes", "[.contract]")
 {

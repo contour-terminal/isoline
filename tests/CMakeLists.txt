@@ -1682,6 +1682,7 @@ set(isolineContractRows
     "Contract.Observer.newArrayFromBytes|_frameAdmission\\.observation == PollObservation::Idle"
     "Contract.Observer.structSet|_frameAdmission\\.observation == PollObservation::Idle"
     "Contract.Observer.arraySet|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.arrayReadBytes|_frameAdmission\\.observation == PollObservation::Idle"
     "Contract.Observer.arrayWriteBytes|_frameAdmission\\.observation == PollObservation::Idle"
     "Contract.Store.lentBudgetForbidsStorePolls|_frameAdmission\\.budget == BudgetState::Settled"
     "Contract.Store.lentBudgetForbidsChargingFrames|_frameAdmission\\.budget == BudgetState::Settled"
