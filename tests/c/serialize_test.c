@@ -18,11 +18,12 @@
 
 #define C_TEST_SUITE               "serialize"
 #define C_TEST_ROUND_TRIP_CASES(X) X(roundTripInProcess) X(sameKeyAcrossEngines) X(interpreterEngineEmpty)
-#define C_TEST_HOSTILE_CASES(X)                                                      \
-    X(foreignKeyRefused)                                                             \
-    X(randomKeysDiffer)                                                              \
-    X(tamperedRefused) X(truncatedRefused) X(randomBytesRefused) X(lyingSizeRefused) \
-        X(identityMismatchRefused) X(cacheKeyOfWrongSizeRefused)
+#define C_TEST_HOSTILE_CASES(X)                                                              \
+    X(foreignKeyRefused)                                                                     \
+    X(randomKeysDiffer)                                                                      \
+    X(tamperedRefused)                                                                       \
+    X(truncatedRefused) X(randomBytesRefused) X(lyingSizeRefused) X(identityMismatchRefused) \
+        X(cacheKeyOfWrongSizeRefused)
 #define C_TEST_CASES(X) C_TEST_ROUND_TRIP_CASES(X) C_TEST_HOSTILE_CASES(X)
 #include "IsolineCTest.h"
 
@@ -205,8 +206,10 @@ ISOLINE_TEST_CASE(interpreterEngineEmpty)
     REQUIRE(engine != NULL);
     wasm_module_t* module = NULL;
     REQUIRE(isoline_module_new(engine, c_test_answer, sizeof c_test_answer, &module) == NULL);
-    wasm_byte_vec_t serialized;
-    wasm_byte_vec_new_uninitialized(&serialized, 3);
+    /* An out vector is uninitialized: what it held before is overwritten, never freed, so it owns nothing
+     * here. */
+    wasm_byte_t garbage[3] = { 1, 2, 3 };
+    wasm_byte_vec_t serialized = { sizeof garbage, garbage };
     wasm_module_serialize(module, &serialized);
     CHECK(serialized.size == 0);
     CHECK(serialized.data == NULL);
