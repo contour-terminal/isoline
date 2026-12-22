@@ -117,7 +117,7 @@ namespace
 
 std::expected<std::string, std::string> renderReferenceBlock(std::string_view block)
 {
-    auto const* const renderer = std::ranges::find(ReferenceRenderers, block, &ReferenceRenderer::block);
+    auto const renderer = std::ranges::find(ReferenceRenderers, block, &ReferenceRenderer::block);
     if (renderer == ReferenceRenderers.end())
         return std::unexpected { std::format("no reference block is named '{}'", block) };
     return renderer->render();
