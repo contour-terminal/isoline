@@ -122,3 +122,8 @@ nav:
       - Cross-compiling: reference/cross-compiling.md
   - Internals:
       - The component model: internals/component-model.md
+  # Each announcement, docs/announcements/<slug>.md, is a page here that includes it: news/<slug>.md, a row right
+  # below the index, newest first. The index lists them in this order (website/hooks/isoline.py, NEWS_INDEX), and
+  # scripts/check-site-pages.py (news-unlisted) names the page and the row an announcement still lacks.
+  - News:
+      - news/index.md
