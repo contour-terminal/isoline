@@ -12,10 +12,11 @@ objects hold:
 
 - TailCall (an object of TailCallMemory.cpp): the row's handler, a function of its own.
 - Threaded (ThreadedDispatch.cpp) and Switch (SwitchDispatch.cpp), and the functions of their own that run debug
-  code (ThreadedDebugDispatch.cpp, SwitchDebugDispatch.cpp): one function holds every operation, so the row's code is found by the table that names each operation's entry by OperationId: the threaded dispatch's
-  label table (labels[], absolute 8-byte entries) and the switch's jump table (absolute 8-byte entries, or
-  relative 4-byte ones in position-independent code), each the one run of relocations into the function that
-  has one per operation the function runs: all of them in debug code's, all but the Debug family in production's.
+  code (ThreadedDebugDispatch.cpp, SwitchDebugDispatch.cpp): one function holds every operation, so the row's code
+  is found by the table that names each operation's entry by OperationId: the threaded dispatch's label table
+  (labels[], absolute 8-byte entries) and the switch's jump table (absolute 8-byte entries, or relative 4-byte
+  ones in position-independent code), each the one run of relocations into the function that has one per operation
+  the function runs: all of them in debug code's, all but the Debug family in production's.
 
 From the code's entry, every path is followed, branch by branch, up to the next indirect jump or return, and a
 register's taint with it: a sign select (a conditional select on the sign, or the sign spread itself, Isa.seeds)
@@ -41,7 +42,8 @@ their own entries, to any depth. x86-64 and AArch64 objects are read (Isa); the 
 Usage: check-spectre-select.py --dispatches NAME... --object OBJECT... [--objdump objdump]
                                [--operations Operations.def]
 The dispatches are the build's (switch, threaded, tailcall: ISOLINE_INTERPRETER_DISPATCH_NAMES), and the functions
-that run debug code (switch-debug, threaded-debug), each checked in its object (DISPATCH_OBJECTS); the objects may be a library's whole list ($<TARGET_OBJECTS:...>).
+that run debug code (switch-debug, threaded-debug), each checked in its object (DISPATCH_OBJECTS); the objects may
+be a library's whole list ($<TARGET_OBJECTS:...>).
 
 A check that cannot see the code fails, never passes (isoline#125): where --objdump cannot read the objects'
 architecture (GNU objdump of one target prints "architecture: UNKNOWN!" for another's), the disassemblers of
