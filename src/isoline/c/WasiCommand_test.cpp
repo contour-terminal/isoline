@@ -9,9 +9,16 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
+#include <random>
+#include <regex>
+#include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <utility>
+#include <vector>
 
 #include <isoline/c/isoline.h>
 #include <isoline/component/runtime/testing/StoreFixtures.hpp>
@@ -39,10 +46,11 @@ auto codeOf(isoline_error_t* error) -> isoline_error_code_t
     return code;
 }
 
-/// What standard output received, and what a write does beside.
+/// What standard output and standard error received, and what a write does beside.
 struct Output
 {
     std::string bytes;
+    std::string errors;
     std::function<void()> onWrite;
 };
 
@@ -52,16 +60,31 @@ void ISOLINE_CALL writeOutput(void* context,
                               size_t length)
 {
     auto& output = *static_cast<Output*>(context);
-    if (stream == ISOLINE_STDIO_OUTPUT)
-        output.bytes.append(reinterpret_cast<char const*>(bytes), length);
+    (stream == ISOLINE_STDIO_OUTPUT ? output.bytes : output.errors)
+        .append(reinterpret_cast<char const*>(bytes), length);
     if (output.onWrite)
         output.onWrite();
 }
 
-/// A component of @p text instantiated in a WASI store whose standard output is the rig's.
+/// A component in its binary form.
+struct ComponentBinary
+{
+    std::vector<std::byte> bytes;
+};
+
+/// A component instantiated in a WASI store whose standard output and error are the rig's.
 struct CommandRig
 {
-    explicit CommandRig(std::string const& text): engine { wasm_engine_new() }
+    /// A component of @p text, granted the defaults.
+    explicit CommandRig(std::string const& text):
+        CommandRig { ComponentBinary { isoline::component::runtime::testing::componentOfText(text) },
+                     nullptr }
+    {
+    }
+
+    /// The component @p binary, granted @p grants (NULL: the defaults).
+    CommandRig(ComponentBinary const& binary, isoline_wasi_grants_t const* grants):
+        engine { wasm_engine_new() }
     {
         REQUIRE(isoline_component_options_new(&features) == nullptr);
         for (auto const feature: { ISOLINE_COMPONENT_FEATURE_ASYNC,
@@ -72,22 +95,22 @@ struct CommandRig
                                    ISOLINE_COMPONENT_FEATURE_ERROR_CONTEXT })
             REQUIRE(isoline_component_options_set_feature(features, feature, ISOLINE_FEATURE_ENABLED)
                     == nullptr);
-        auto const bytes = isoline::component::runtime::testing::componentOfText(text);
-        REQUIRE(
-            isoline_component_new(
-                engine, features, reinterpret_cast<uint8_t const*>(bytes.data()), bytes.size(), &component)
-            == nullptr);
+        auto const& bytes = binary.bytes;
+        auto* const loaded = isoline_component_new(
+            engine, features, reinterpret_cast<uint8_t const*>(bytes.data()), bytes.size(), &component);
+        INFO((loaded == nullptr ? std::string {} : std::string { isoline_error_message(loaded) }));
+        REQUIRE(loaded == nullptr);
         auto* options = static_cast<isoline_wasi_options_t*>(nullptr);
         REQUIRE(isoline_wasi_options_new(&options) == nullptr);
-        REQUIRE(isoline_wasi_options_set_stdio_mode(options, ISOLINE_STDIO_OUTPUT, ISOLINE_STDIO_CALLBACK)
-                == nullptr);
+        for (auto const stream: { ISOLINE_STDIO_OUTPUT, ISOLINE_STDIO_ERROR })
+            REQUIRE(isoline_wasi_options_set_stdio_mode(options, stream, ISOLINE_STDIO_CALLBACK) == nullptr);
         REQUIRE(isoline_wasi_options_set_stdio_callbacks(options, nullptr, writeOutput, &output, nullptr)
                 == nullptr);
         REQUIRE(isoline_wasi_host_new(options, &host) == nullptr);
         isoline_wasi_options_delete(options);
         REQUIRE(isoline_component_linker_new(features, &linker) == nullptr);
         REQUIRE(isoline_wasi_host_define(host, linker) == nullptr);
-        REQUIRE(isoline_component_store_new_wasi(engine, nullptr, host, nullptr, &store) == nullptr);
+        REQUIRE(isoline_component_store_new_wasi(engine, nullptr, host, grants, &store) == nullptr);
         REQUIRE(isoline_component_instantiate(store, component, linker, &instance) == nullptr);
     }
     CommandRig(CommandRig const&) = delete;
@@ -226,4 +249,120 @@ TEST_CASE("wasiCommand.nullArgumentsRefused", "[c-api][wasi]")
     outcome.struct_size = sizeof outcome;
     CHECK(codeOf(isoline_wasi_run_command(nullptr, nullptr, nullptr, 0, &outcome, nullptr))
           == ISOLINE_ERROR_INVALID_ARGUMENT);
+}
+
+namespace
+{
+
+/// One wasi-testsuite command of the subset: its guest, and the arguments and environment its manifest gives.
+struct SuiteRow
+{
+    std::string_view name;
+    std::vector<std::string_view> arguments = {};
+    std::vector<std::pair<std::string_view, std::string_view>> environment = {};
+};
+
+/// The subset (plan P17b Task 11): ten guests of the groups the C host serves (cli, clocks, random,
+/// filesystem), each group's plain cases and the exits. The arguments and environment are their manifests'
+/// (<name>.json beside the guest); the exit status and root directory are read from the manifest itself.
+auto suiteRows() -> std::vector<SuiteRow>
+{
+    return {
+        { .name = "cli-env",
+          .arguments = { "a", "b", "42" },
+          .environment = { { "foo", "bar" }, { "baz", "42" } } },
+        { .name = "cli-exit" },
+        { .name = "run-with-err" },
+        { .name = "monotonic-clock" },
+        { .name = "wall-clock" },
+        { .name = "random" },
+        { .name = "filesystem-dotdot" },
+        { .name = "filesystem-open-errors" },
+        { .name = "filesystem-read-directory" },
+        { .name = "filesystem-stat" },
+    };
+}
+
+/// The whole of the file at @p path.
+auto fileText(std::filesystem::path const& path) -> std::string
+{
+    auto file = std::ifstream { path, std::ios::binary };
+    REQUIRE(file.good());
+    return std::string { std::istreambuf_iterator<char> { file }, std::istreambuf_iterator<char> {} };
+}
+
+/// What a wasi-testsuite manifest expects: its exit status (0 unless a `wait` names one) and its root
+/// directory (none when it names none). No manifest is a run of no arguments that exits 0.
+struct SuiteExpectation
+{
+    int exitCode = 0;
+    std::string root;
+};
+
+auto expectationOf(std::filesystem::path const& manifest) -> SuiteExpectation
+{
+    auto expectation = SuiteExpectation {};
+    if (!std::filesystem::exists(manifest))
+        return expectation;
+    auto const text = fileText(manifest);
+    auto match = std::smatch {};
+    if (std::regex_search(text, match, std::regex { R"re("exit_code"\s*:\s*([0-9]+))re" }))
+        expectation.exitCode = std::stoi(match[1].str());
+    if (std::regex_search(text, match, std::regex { R"re("root"\s*:\s*"([^"]+)")re" }))
+        expectation.root = match[1].str();
+    return expectation;
+}
+
+} // namespace
+
+// Ten of the pinned wasi-testsuite's commands, run through the C API alone as `isoline run` runs them
+// (tests/wasi/isoline_adapter.py): the guest's file name as its first argument, the manifest's environment,
+// and a fresh copy of its root directory granted read-write as `/`. Skipped until wasi-testsuite-fetch ran.
+TEST_CASE("wasiCommand.testsuiteSubset", "[.][c-api][wasi][wasi-suite]")
+{
+    auto const suite = std::filesystem::path { ISOLINE_C_WASI_TESTSUITE } / "prebuilt";
+    if (!std::filesystem::exists(suite))
+        SKIP("wasi-testsuite not fetched (the target wasi-testsuite-fetch)");
+    for (auto const& row: suiteRows())
+    {
+        auto const guest = suite / (std::string { row.name } + ".wasm");
+        REQUIRE(std::filesystem::exists(guest));
+        auto const expectation = expectationOf(suite / (std::string { row.name } + ".json"));
+        INFO(row.name);
+
+        auto* grants = static_cast<isoline_wasi_grants_t*>(nullptr);
+        REQUIRE(isoline_wasi_grants_new(&grants) == nullptr);
+        auto const program = guest.filename().string();
+        REQUIRE(isoline_wasi_grants_add_argument(grants, program.data(), program.size()) == nullptr);
+        for (auto const argument: row.arguments)
+            REQUIRE(isoline_wasi_grants_add_argument(grants, argument.data(), argument.size()) == nullptr);
+        for (auto const& [name, value]: row.environment)
+            REQUIRE(isoline_wasi_grants_add_environment(
+                        grants, name.data(), name.size(), value.data(), value.size())
+                    == nullptr);
+        auto const root = std::filesystem::temp_directory_path()
+                          / ("isoline-c-wasi-suite-" + std::to_string(std::random_device {}()));
+        if (!expectation.root.empty())
+        {
+            std::filesystem::copy(suite / expectation.root, root, std::filesystem::copy_options::recursive);
+            auto const host = root.string();
+            REQUIRE(isoline_wasi_grants_add_directory(
+                        grants, host.data(), host.size(), "/", 1, ISOLINE_DIRECTORY_READ_WRITE)
+                    == nullptr);
+        }
+        {
+            auto const text = fileText(guest);
+            auto const bytes = std::as_bytes(std::span { text });
+            auto rig = CommandRig { ComponentBinary { { bytes.begin(), bytes.end() } }, grants };
+            auto const outcome = rig.run(60 * Second);
+            INFO("stdout: " << rig.output.bytes);
+            INFO("stderr: " << rig.output.errors);
+            CHECK((outcome.end == ISOLINE_COMMAND_RETURNED || outcome.end == ISOLINE_COMMAND_EXIT_REQUESTED));
+            CHECK(outcome.exit_code == expectation.exitCode);
+            CHECK(rig.trap == nullptr);
+        }
+        isoline_wasi_grants_delete(grants);
+        auto error = std::error_code {};
+        std::filesystem::remove_all(root, error);
+    }
 }

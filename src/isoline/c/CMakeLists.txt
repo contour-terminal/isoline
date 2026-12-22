@@ -343,12 +343,25 @@ if(ISOLINE_TESTING)
     target_include_directories(isoline_c_test PRIVATE "${PROJECT_SOURCE_DIR}/src")
     # The WASI tests read the C tests' component texts (tests/c/data/components/).
     target_compile_definitions(isoline_c_test PRIVATE "ISOLINE_C_TEST_COMPONENTS=\"${PROJECT_SOURCE_DIR}/tests/c/data/components\"")
+    # wasiCommand.testsuiteSubset runs ten of the pinned wasi-testsuite's guests where wasi-testsuite-fetch put them
+    # (tests/wasi/CMakeLists.txt's cache path, or its default before that file is read), and skips without them.
+    if(DEFINED ISOLINE_WASI_TESTSUITE_DIR)
+        set(isolineCWasiTestsuite "${ISOLINE_WASI_TESTSUITE_DIR}")
+    else()
+        set(isolineCWasiTestsuite "${CMAKE_BINARY_DIR}/wasi-testsuite")
+    endif()
+    target_compile_definitions(isoline_c_test PRIVATE "ISOLINE_C_WASI_TESTSUITE=\"${isolineCWasiTestsuite}\"")
     isoline_apply_target_policy(isoline_c_test TEST)
     # hardened-stdlib: the tests the clang-libcxx-hardened preset runs, where libc++ traps on a broken
     # precondition of its own (a string_view longer than PTRDIFF_MAX, an index past the end), so a bound on
     # host input that the C layer forgets fails there even where ASan sees no bad access.
     add_test(NAME isoline_c_test COMMAND isoline_c_test)
     set_tests_properties(isoline_c_test PROPERTIES LABELS "c-api;unit;hardened-stdlib" TIMEOUT 300)
+    # The wasi-testsuite subset is hidden from the binary's own run (its ten Rust guests take a minute to load
+    # unoptimized) and run here, label wasi-suite as the suite's groups are; Catch2's 4 (every case skipped) is a skip.
+    add_test(NAME isoline_c_test.testsuiteSubset COMMAND isoline_c_test "wasiCommand.testsuiteSubset")
+    set_tests_properties(isoline_c_test.testsuiteSubset PROPERTIES LABELS "c-api;wasi-suite" TIMEOUT 1200
+                         SKIP_RETURN_CODE 4)
     # A C++ exception other than std::bad_alloc inside boundary() is a defect, and ends the process rather
     # than becoming an error. The pass is the case's terminate handler's line, not an exit status: a case
     # that merely failed must not pass, and CTest's WILL_FAIL counts a process that aborts as failed.
