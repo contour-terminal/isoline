@@ -23,6 +23,8 @@ runs:
         # SEGV_ACCERR), and in its compatibility translation (SIGBUS with UCODE_PAGEFLT).
         run: |
           set -e
+          # The Unicode data .github/actions/unicode-data fetched into the workspace, which the VM is given a copy of.
+          export ISOLINE_UNICODE_DATA_CACHE="$PWD/.cache/isoline-unicode-data" ISOLINE_REQUIRE_UNICODE_DATA=1
           cmake --preset clang-release -DISOLINE_CLANG_TIDY=OFF -DISOLINE_FETCH_DEPS=ON
           cmake --build --preset clang-release --target isoline_test isoline_fault_probe
           out/clang-release/src/isoline/isoline_test "FaultContext.*,FaultCodes.*,ChainAction.*,FaultInterception.*"
