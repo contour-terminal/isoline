@@ -649,7 +649,7 @@ Tests run eight at a time. Those that measure time are kept out of that: the tim
 runner without a container. A root LaunchDaemon gives each job a wiped home and a fresh runner tree, as the
 `runner` user in a group of its own, at `nice 10` with throttled I/O.
 
-It takes the macOS Apple Clang build and its tests, six at a time, in one job (`SELF_HOSTED_MATRICES["macos"]`), when
+It takes the macOS Apple Clang build and its tests, four at a time, in one job (`SELF_HOSTED_MATRICES["macos"]`), when
 `ISOLINE_SELF_HOSTED_MACOS` is on. The macOS hardened-runtime and x86-64 jobs stay hosted. The Mac's install details:
 - **Ninja.** The runner user may not write the owner's Homebrew, so `.github/actions/macos-ninja` takes the Ninja on
   its PATH, or the pinned release.
