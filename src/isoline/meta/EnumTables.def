@@ -19,6 +19,10 @@
 //                                                  reflection cannot reach, and why it stays there
 //     ISOLINE_LAYOUT_TABLE(Record, Table)          a table of ContextLayoutRows (also its ENUM row) that
 //                                                  describes Record member by member, in declaration order
+//     ISOLINE_VARIANT_TABLE(Table, Variant, alternative, firstAlternative)
+//                                                  one row per alternative of the std::variant Variant from
+//                                                  firstAlternative on, in order, each naming it in its
+//                                                  member alternative (Row::member, no &)
 //
 // Each ENUM and SIZED row restates the table's own C++23 check (rubric R8: spelled twice, accepted).
 // Where reflection is native, meta/reflection/EnumTablesCheck.cpp extends it: Last is the final
@@ -34,8 +38,9 @@
 // a variable its file declares, and docs/language-features.md lists them. A LAYOUT row adds what the
 // table's C++23 check (compiler::rowsCoverEveryMember()) cannot see: which member each row stands for,
 // by name, offset, size and alignment (layoutProblem()); every table of ContextLayoutRows discovery finds
-// is one. Adding a table is adding its row here. The file has no include guard; each includer
-// defines all seven macros.
+// is one. A VARIANT row adds which alternative each row stands for, by the name it gives
+// (variantTableProblem()); C++23 sees only that the counts agree. Adding a table is adding its row here.
+// The file has no include guard; each includer defines all eight macros.
 
 // isoline
 ISOLINE_ENUM_TABLE(FeatureTable, LastFeature, FeatureRow::feature)

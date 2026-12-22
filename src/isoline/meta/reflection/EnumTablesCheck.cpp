@@ -69,6 +69,7 @@ namespace
 #define ISOLINE_LAST_ENUMERATOR(Last, reason) { RowKind::LastConstant, {}, {}, ^^Last },
 #define ISOLINE_SOURCE_LOCAL_TABLE(file, Table, reason)
 #define ISOLINE_LAYOUT_TABLE(Record, Table)
+#define ISOLINE_VARIANT_TABLE(Table, Variant, alternative, firstAlternative)
     /// The registry's rows, but those of the tables reflection cannot reach.
     constexpr auto RegistryRows = std::to_array<RegistryRow>({
 #include ISOLINE_ENUM_TABLES_REGISTRY
@@ -80,6 +81,7 @@ namespace
 #undef ISOLINE_LAST_ENUMERATOR
 #undef ISOLINE_SOURCE_LOCAL_TABLE
 #undef ISOLINE_LAYOUT_TABLE
+#undef ISOLINE_VARIANT_TABLE
 
     /// The reflections @p field holds in the rows @p select accepts.
     consteval std::vector<std::meta::info> fieldOf(std::meta::info RegistryRow::* field,
@@ -181,6 +183,10 @@ namespace
 #define ISOLINE_LAYOUT_TABLE(Record, Table)                                                           \
     static_assert(rowProblem(#Table, layoutProblem<Record, Table>(countedMembers<Record>())).empty(), \
                   rowProblem(#Table, layoutProblem<Record, Table>(countedMembers<Record>())));
+#define ISOLINE_VARIANT_TABLE(Table, Variant, alternative, firstAlternative)                               \
+    static_assert(                                                                                         \
+        rowProblem(#Table, variantTableProblem<Variant, Table, &alternative, firstAlternative>()).empty(), \
+        rowProblem(#Table, variantTableProblem<Variant, Table, &alternative, firstAlternative>()));
 #include ISOLINE_ENUM_TABLES_REGISTRY
 #undef ISOLINE_ENUM_TABLE
 #undef ISOLINE_SIZED_TABLE
@@ -189,6 +195,7 @@ namespace
 #undef ISOLINE_LAST_ENUMERATOR
 #undef ISOLINE_SOURCE_LOCAL_TABLE
 #undef ISOLINE_LAYOUT_TABLE
+#undef ISOLINE_VARIANT_TABLE
 
 #define ISOLINE_ENUM_TABLE(Table, Last, member)
 #define ISOLINE_SIZED_TABLE(Table, Last)
@@ -197,6 +204,7 @@ namespace
 #define ISOLINE_LAST_ENUMERATOR(Last, reason)
 #define ISOLINE_SOURCE_LOCAL_TABLE(file, Table, reason)
 #define ISOLINE_LAYOUT_TABLE(Record, Table) ^^Table,
+#define ISOLINE_VARIANT_TABLE(Table, Variant, alternative, firstAlternative)
     /// The tables of the registry's LAYOUT rows.
     constexpr auto LayoutTables = std::define_static_array(std::vector<std::meta::info> {
 #include ISOLINE_ENUM_TABLES_REGISTRY
@@ -208,6 +216,7 @@ namespace
 #undef ISOLINE_LAST_ENUMERATOR
 #undef ISOLINE_SOURCE_LOCAL_TABLE
 #undef ISOLINE_LAYOUT_TABLE
+#undef ISOLINE_VARIANT_TABLE
 
     /// Whether @p table's rows are of a template LayoutRowTemplates lists: a table of record layouts.
     consteval bool isLayoutTable(std::meta::info table)

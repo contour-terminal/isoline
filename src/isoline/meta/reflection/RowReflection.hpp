@@ -97,4 +97,29 @@ template <typename Record, auto const& Table>
     return {};
 }
 
+/// Why the rows of @p Table do not stand for the alternatives of @p Variant, a std::variant, from
+/// @p FirstAlternative on: one row per alternative, in order, each naming its alternative in the member
+/// @p Alternative, as the alternative's type is shown, or as its tail after a `::`. The C++23 check beside
+/// the table sees only that the counts agree; two rows swapped, names and all, pass it, and fail here.
+/// @return The first problem, naming the row and the alternative; empty when there is none.
+template <typename Variant, auto const& Table, auto Alternative, std::size_t FirstAlternative>
+[[nodiscard]] consteval std::string variantTableProblem()
+{
+    auto const alternatives = std::meta::template_arguments_of(std::meta::dealias(^^Variant));
+    if (FirstAlternative + Table.size() != alternatives.size())
+        return "it has " + detail::decimal(Table.size()) + " rows for the "
+               + detail::decimal(alternatives.size() - FirstAlternative) + " alternatives from "
+               + detail::decimal(FirstAlternative) + " on";
+    for (auto const index: std::views::iota(std::size_t { 0 }, Table.size()))
+    {
+        auto const named = std::string { Table[index].*Alternative };
+        auto const shown = std::string { std::meta::display_string_of(
+            std::meta::dealias(alternatives[FirstAlternative + index])) };
+        if (named.empty() || (shown != named && !shown.ends_with("::" + named)))
+            return "row " + detail::decimal(index) + " names " + (named.empty() ? "no alternative" : named)
+                   + ", where alternative " + detail::decimal(FirstAlternative + index) + " is " + shown;
+    }
+    return {};
+}
+
 } // namespace isoline::meta::reflection

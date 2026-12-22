@@ -330,6 +330,10 @@ The compiled engine's sources were swept again once P5's later phases had landed
 `Require()` of `compiler/` outside a lambda spelled as a contract, and the native lane built. One was in a
 `noexcept` function, `targetRowFor()`'s (`compiler/machine/TargetTable.cpp`), whose row had named the file's
 other function, `createTarget()`: the row counts per file, not per function. It is an `ISOLINE_INVARIANT` now.
+The component model's sources were swept the same way (P19 Task 12): of the 245 checks of `component/` outside a
+lambda, none is in a `noexcept` function. The native lane named 229; the other 16 are in the member functions of
+`canonical/LiftLower.cpp`'s class templates (`Lifter`, `Lowerer`), which the failing translation unit never
+instantiated, and which are not `noexcept` either (read).
 
 A condition only reads: no check interns, allocates or advances anything, so that evaluating it once,
 again, or not at all changes nothing but whether the program ends. The compiler does not hold this. A
@@ -604,6 +608,7 @@ reflection switch checks it once the enum is no longer generated.
 | `ISOLINE_LAST_ENUMERATOR(Last, "reason")` | a `Last` constant no reachable table checks | `Last` is the final enumerator |
 | `ISOLINE_SOURCE_LOCAL_TABLE("file", Table, "reason")` | a table in a source file, out of reflection's reach | nothing: the lint checks the row (below) |
 | `ISOLINE_LAYOUT_TABLE(Record, Table)` | a table of `compiler::ContextLayoutRow`s, also an `ENUM` row, that describes `Record` member by member | which member each row stands for (below) |
+| `ISOLINE_VARIANT_TABLE(Table, Variant, alternative, firstAlternative)` | one row per alternative of the `std::variant` `Variant` from `firstAlternative` on, each naming it in its member `alternative` | which alternative each row stands for (below) |
 
 Each `ENUM` and `SIZED` row restates its table's own C++23 check, which every compiler runs. C++23 can
 check that a table has one row per enumerator 0 through `Last`, at its index, but not that `Last` is
@@ -656,6 +661,24 @@ scope header). A private member's leading underscore is not part of its name: `r
 
 ```text
 error: static assertion failed: EnumTables.def: compiler::ResumeTargetLayout: row 0 (ResumeTargetField::StackPointer) stands where ResumeTarget::framePointer is declared, whose field is ResumeTargetField::FramePointer
+```
+
+### Variant rows, by alternative
+
+The component model's binary format indexes five tables by a `std::variant`'s alternative: `Definition`'s
+section and declaration (`DefinitionSectionTable`, `DefinitionDeclarationTable`), `Attribute`'s byte
+(`NameAttributeTable`), `CoreModuleDeclaration`'s declarator (`CoreModuleDeclarationTable`) and the compound
+`DefinedValueType`s (`DefinedValueTypeTable`, from the alternative after the primitive on). Their C++23 check is
+that the counts agree; two rows swapped, together with what they say, build on every compiler. Each row names its
+alternative (`.alternative = "CoreModuleDefinition"`, once a trailing comment), and an `ISOLINE_VARIANT_TABLE` row
+of `component/EnumTables.def` adds `variantTableProblem<Variant, Table, &Row::alternative, firstAlternative>()`
+(`meta/reflection/RowReflection.hpp`): row i names the alternative `firstAlternative + i`, as
+`display_string_of()` shows its type, or as that text's tail after a `::`. With `DefinitionSectionTable`'s rows
+for `CoreInstanceDefinition` and `CoreTypeDefinition` swapped, names and all, `gcc-fallback` builds, and
+`gcc-cxx26` fails:
+
+```text
+error: static assertion failed: EnumTables.def: component::binary::DefinitionSectionTable: row 1 names CoreTypeDefinition, where alternative 1 is isoline::component::binary::CoreInstanceDefinition
 ```
 
 ### Discovery

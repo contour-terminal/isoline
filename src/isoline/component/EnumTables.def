@@ -6,7 +6,7 @@
 // model's enum-table check (meta/reflection/ComponentEnumTablesScope.hpp), where reflection is native; each
 // table keeps its own C++23 check beside it. Source-local tables stay meta/EnumTables.def's
 // ISOLINE_SOURCE_LOCAL_TABLE rows, which scripts/check-enum-tables.py reads. The file has no include guard;
-// each includer defines all seven macros.
+// each includer defines all eight macros.
 
 // isoline::component
 ISOLINE_ENUM_TABLE(component::ComponentFeatureTable, component::LastComponentFeature, component::ComponentFeatureRow::feature)
@@ -15,6 +15,11 @@ ISOLINE_KEYED_TABLE(component::StoreLimitRules, "keyed by the ComponentLimits a 
 
 // isoline::component::binary
 ISOLINE_ENUM_TABLE(component::binary::DecodeErrorMessages, component::binary::LastDecodeErrorCode, component::binary::DecodeErrorRow::code)
+ISOLINE_VARIANT_TABLE(component::binary::DefinitionSectionTable, component::binary::Definition, component::binary::DefinitionSectionRow::alternative, 0)
+ISOLINE_VARIANT_TABLE(component::binary::DefinitionDeclarationTable, component::binary::Definition, component::binary::DefinitionDeclarationRow::alternative, 0)
+ISOLINE_VARIANT_TABLE(component::binary::NameAttributeTable, component::binary::Attribute, component::binary::NameAttributeRow::alternative, 0)
+ISOLINE_VARIANT_TABLE(component::binary::CoreModuleDeclarationTable, component::binary::CoreModuleDeclaration, component::binary::CoreModuleDeclarationRow::alternative, 0)
+ISOLINE_VARIANT_TABLE(component::binary::DefinedValueTypeTable, component::binary::DefinedValueType, component::binary::DefinedValueTypeRow::alternative, 1)
 
 // isoline::component::types
 ISOLINE_ENUM_TABLE(component::types::ValueKindTable, component::types::LastValueKind, component::types::ValueKindRow::kind)

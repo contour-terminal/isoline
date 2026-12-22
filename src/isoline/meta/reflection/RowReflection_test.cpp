@@ -7,6 +7,7 @@
 #include <meta>
 #include <optional>
 #include <string_view>
+#include <variant>
 
 #include <isoline/meta/reflection/RowReflection.hpp>
 
@@ -17,6 +18,7 @@ namespace
 {
 
 using isoline::meta::reflection::layoutProblem;
+using isoline::meta::reflection::variantTableProblem;
 
 /// A field of Pair, in declaration order.
 enum class PairField : uint8_t
@@ -139,7 +141,70 @@ constexpr auto HiddenLayout = std::to_array<LayoutRow<HiddenField>>({
       .alignment = alignof(uint64_t) },
 });
 
+/// A variant's alternatives.
+struct Alpha
+{
+};
+/// @copydoc Alpha
+struct Beta
+{
+};
+/// @copydoc Alpha
+struct Gamma
+{
+};
+
+/// A variant whose rows name its alternatives.
+using Greek = std::variant<Alpha, Beta, Gamma>;
+
+/// One row of a table a Greek alternative indexes.
+struct GreekRow
+{
+    uint8_t byte;                 ///< What the row says.
+    std::string_view alternative; ///< Its alternative, named.
+};
+
+/// Greek's rows, in alternative order.
+constexpr auto GreekRows = std::to_array<GreekRow>({
+    { .byte = 0, .alternative = "Alpha" },
+    { .byte = 1, .alternative = "Beta" },
+    { .byte = 2, .alternative = "Gamma" },
+});
+
+/// Greek's rows with the first two swapped, names and all: the counts still agree.
+constexpr auto SwappedGreekRows = std::to_array<GreekRow>({
+    { .byte = 1, .alternative = "Beta" },
+    { .byte = 0, .alternative = "Alpha" },
+    { .byte = 2, .alternative = "Gamma" },
+});
+
+/// Greek's rows from its second alternative on, as DefinedValueTypeTable's start past the primitive.
+constexpr auto TailGreekRows = std::to_array<GreekRow>({
+    { .byte = 1, .alternative = "Beta" },
+    { .byte = 2, .alternative = "Gamma" },
+});
+
 } // namespace
+
+TEST_CASE("RowReflection.variantRowsInOrderPass")
+{
+    STATIC_REQUIRE(variantTableProblem<Greek, GreekRows, &GreekRow::alternative, 0>().empty());
+    STATIC_REQUIRE(variantTableProblem<Greek, TailGreekRows, &GreekRow::alternative, 1>().empty());
+}
+
+TEST_CASE("RowReflection.swappedVariantRowsAreNamed")
+{
+    constexpr auto problem = std::string_view { std::define_static_string(
+        variantTableProblem<Greek, SwappedGreekRows, &GreekRow::alternative, 0>()) };
+    STATIC_REQUIRE(problem.starts_with("row 0 names Beta, where alternative 0 is "));
+    STATIC_REQUIRE(problem.ends_with("Alpha"));
+}
+
+TEST_CASE("RowReflection.variantRowCountIsChecked")
+{
+    STATIC_REQUIRE(variantTableProblem<Greek, TailGreekRows, &GreekRow::alternative, 0>()
+                   == "it has 2 rows for the 3 alternatives from 0 on");
+}
 
 TEST_CASE("RowReflection.layoutInDeclarationOrderPasses")
 {
