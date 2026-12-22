@@ -5,13 +5,18 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstddef>
+#include <new>
+#include <tuple>
 
 #include "AllocationCounter.hpp"
+#include <isoline/c/detail/Func.hpp>
 #include <isoline/c/detail/Handles.hpp>
 #include <isoline/c/detail/StoreContext.hpp>
+#include <isoline/c/detail/Trap.hpp>
 #include <isoline/c/isoline.h>
 
 using isoline::testing::allocationCounts;
+using isoline::testing::AllocationLimit;
 
 namespace
 {
@@ -54,5 +59,34 @@ TEST_CASE("Store.contextStorageFreedAtDelete", "[c-api][host-memory]")
     CHECK(retained - sizeof(wasm_memory_t) < sizeof(isoline::c::detail::StoreContext));
     wasm_memory_delete(memory);
     CHECK(allocationCounts().liveBytes == before);
+    wasm_engine_delete(engine);
+}
+
+TEST_CASE("Store.parkingTheImmortalTrapOutOfMemoryKeepsIt", "[c-api][host-memory]")
+{
+    using isoline::c::detail::hostMemoryExhaustedTrap;
+    auto* const engine = wasm_engine_new();
+    auto* const store = wasm_store_new(engine);
+    REQUIRE(store != nullptr);
+    auto refused = false;
+    {
+        // The slots are empty, so parking allocates, and is refused: the trap it would have parked is let go,
+        // which for the process's own trap is no delete.
+        auto const refuseAll = AllocationLimit { 0 };
+        try
+        {
+            std::ignore = store->context->parkTrap(isoline::c::detail::TrapPtr { hostMemoryExhaustedTrap() });
+        }
+        catch (std::bad_alloc const&)
+        {
+            refused = true;
+        }
+    }
+    CHECK(refused);
+    auto message = wasm_message_t {};
+    wasm_trap_message(hostMemoryExhaustedTrap(), &message);
+    CHECK(message.size > 1);
+    wasm_byte_vec_delete(&message);
+    wasm_store_delete(store);
     wasm_engine_delete(engine);
 }

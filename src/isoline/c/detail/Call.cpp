@@ -73,7 +73,7 @@ namespace
     };
 } // namespace
 
-auto trapOf(StoreContext& context, api::CallError const& error) -> std::unique_ptr<wasm_trap_t>
+auto trapOf(StoreContext& context, api::CallError const& error) -> TrapPtr
 {
     // A host function's own trap, parked under the token its failure carries: the same object (D4).
     if (auto const* const failure = std::get_if<runtime::HostFailure>(&error.detail);
@@ -88,7 +88,7 @@ auto trapOf(StoreContext& context, api::CallError const& error) -> std::unique_p
                              .context = context.weak_from_this() };
     std::visit(TrapDescription { .state = state }, error.detail);
     state.message = terminated(state.message);
-    return std::make_unique<wasm_trap_t>(std::make_shared<TrapState const>(std::move(state)));
+    return TrapPtr { new wasm_trap_t { std::make_shared<TrapState const>(std::move(state)) } };
 }
 
 auto trapOfRefusal(isoline_error_t* refusal) noexcept -> wasm_trap_t*
@@ -105,7 +105,7 @@ auto trapOfRefusal(isoline_error_t* refusal) noexcept -> wasm_trap_t*
         [] { return static_cast<wasm_trap_t*>(nullptr); });
 }
 
-auto errorOfTrap(std::unique_ptr<wasm_trap_t> trap) noexcept -> isoline_error_t*
+auto errorOfTrap(TrapPtr trap) noexcept -> isoline_error_t*
 {
     return boundary(
         [&] {

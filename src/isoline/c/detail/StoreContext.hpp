@@ -20,6 +20,7 @@
 #include <isoline/c/detail/Callback.hpp>
 #include <isoline/c/detail/Engine.hpp>
 #include <isoline/c/detail/EngineRows.hpp>
+#include <isoline/c/detail/Object.hpp>
 #include <isoline/c/isoline.h>
 
 struct wasm_ref_t;
@@ -173,11 +174,11 @@ class StoreContext: public std::enable_shared_from_this<StoreContext>
     /// @param trap The trap, which the store owns until claimTrap() hands it back.
     /// @return Its token: what the host function's failure carries, never 0, unique among the store's tokens.
     ///         Throws std::bad_alloc when the host has no memory to park it, @p trap then deleted.
-    [[nodiscard]] auto parkTrap(std::unique_ptr<wasm_trap_t> trap) -> uint32_t;
+    [[nodiscard]] auto parkTrap(TrapPtr trap) -> uint32_t;
 
     /// The trap parked under @p token, which is consumed: a token claims its trap once.
     /// @return The trap, owned by the caller; null when no trap is parked under @p token.
-    [[nodiscard]] auto claimTrap(uint32_t token) noexcept -> std::unique_ptr<wasm_trap_t>;
+    [[nodiscard]] auto claimTrap(uint32_t token) noexcept -> TrapPtr;
 
     /// The traps parked and not yet claimed.
     [[nodiscard]] auto parkedTrapCount() const noexcept -> std::size_t { return _parkedTraps.size(); }
@@ -194,8 +195,8 @@ class StoreContext: public std::enable_shared_from_this<StoreContext>
     /// A trap parked under its token.
     struct ParkedTrap
     {
-        uint32_t token;                    ///< Its token.
-        std::unique_ptr<wasm_trap_t> trap; ///< The trap.
+        uint32_t token; ///< Its token.
+        TrapPtr trap;   ///< The trap.
     };
 
     StoreContext(std::shared_ptr<EngineState const> engine,

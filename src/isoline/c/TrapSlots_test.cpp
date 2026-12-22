@@ -95,13 +95,14 @@ TEST_CASE("Func.tokenClaimsItsTrapOnce", "[c-api][func]")
     auto* const engine = wasm_engine_new();
     auto* const store = wasm_store_new(engine);
     auto& context = *store->context;
-    auto first = std::make_unique<wasm_trap_t>(std::string_view { "first" });
+    auto first = isoline::c::detail::TrapPtr { new wasm_trap_t { std::string_view { "first" } } };
     auto* const firstAddress = first.get();
     auto const firstToken = context.parkTrap(std::move(first));
     CHECK(firstToken != 0);
     CHECK(context.claimTrap(firstToken).get() == firstAddress);
     // A token, once claimed, claims nothing: not a trap parked after it.
-    auto const secondToken = context.parkTrap(std::make_unique<wasm_trap_t>(std::string_view { "second" }));
+    auto const secondToken =
+        context.parkTrap(isoline::c::detail::TrapPtr { new wasm_trap_t { std::string_view { "second" } } });
     CHECK(secondToken != firstToken);
     CHECK(context.claimTrap(firstToken) == nullptr);
     CHECK(context.parkedTrapCount() == 1);

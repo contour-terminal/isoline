@@ -70,8 +70,12 @@ struct wasm_trap_t final: wasm_ref_t
     [[nodiscard]] auto message() const noexcept -> std::string_view { return _state->message; }
 
     [[nodiscard]] auto hostInfo() const noexcept -> void* override { return _hostInfo; }
+    /// Sets this object's host info; none is kept on the immortal trap, which is the process's, and @p
+    /// finalizer then runs at once.
     void setHostInfo(void* info, isoline::c::detail::Finalizer finalizer) noexcept override
     {
+        if (isoline::c::detail::isImmortal(this))
+            return;
         _hostInfo = info;
         _finalizer = std::move(finalizer);
     }

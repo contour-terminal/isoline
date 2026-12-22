@@ -44,6 +44,11 @@ auto hostMemoryExhaustedTrap() noexcept -> wasm_trap_t*
     return immortalTrap;
 }
 
+auto isImmortal(Object const* object) noexcept -> bool
+{
+    return object != nullptr && object == static_cast<Object const*>(immortalTrap);
+}
+
 auto defineCallback(wasm_store_t* store,
                     wasm_functype_t const* type,
                     std::optional<CallbackHostFunction::Body> body,

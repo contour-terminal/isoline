@@ -28,7 +28,7 @@ namespace isoline::c::detail
 struct CallOutcome
 {
     isoline_error_t* refusal = nullptr; ///< Why it was refused before the guest ran; null when it ran.
-    std::unique_ptr<wasm_trap_t> trap;  ///< How it ended abruptly; null when it returned or was refused.
+    TrapPtr trap;                       ///< How it ended abruptly; null when it returned or was refused.
 };
 
 /// Calls @p function, of @p context's store, with @p arguments, writing its results to @p results.
@@ -56,7 +56,7 @@ extern template auto callFunction<isoline_val_t>(StoreContext&,
 /// object, its message intact); else a trap that says how the call ended.
 /// @param context The store the call ran in.
 /// @return The trap, owned by the caller. Throws std::bad_alloc when the host has no memory for it.
-[[nodiscard]] auto trapOf(StoreContext& context, api::CallError const& error) -> std::unique_ptr<wasm_trap_t>;
+[[nodiscard]] auto trapOf(StoreContext& context, api::CallError const& error) -> TrapPtr;
 
 /// The trap a wasm_ function, which has no other channel, reports a refusal with: of failure
 /// ISOLINE_CALL_FAILURE_ARGUMENT_MISMATCH and @p refusal's message, which it deletes.
@@ -65,7 +65,7 @@ extern template auto callFunction<isoline_val_t>(StoreContext&,
 
 /// The error of code CALL that holds @p trap (isoline_error_trap()), for a caller that takes no trap.
 /// @return The error, owned by the caller; never null.
-[[nodiscard]] auto errorOfTrap(std::unique_ptr<wasm_trap_t> trap) noexcept -> isoline_error_t*;
+[[nodiscard]] auto errorOfTrap(TrapPtr trap) noexcept -> isoline_error_t*;
 
 /// The refusal of an entry of @p entry's family into @p context's store while a call into it is in progress,
 /// as ReentrancyRows says.

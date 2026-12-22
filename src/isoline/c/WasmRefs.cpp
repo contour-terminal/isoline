@@ -72,7 +72,8 @@ auto heapOf(isoline::runtime::Ref const& reference) noexcept -> isoline_heap_t
 
 void wasm_ref_delete(wasm_ref_t* ref)
 {
-    detail::boundary([&] { delete ref; }, [] {});
+    // The immortal trap, cast to a reference, stays the process's.
+    detail::boundary([&] { detail::deleteObject(ref); }, [] {});
 }
 
 wasm_ref_t* wasm_ref_copy(wasm_ref_t const* ref)
@@ -106,7 +107,8 @@ void wasm_ref_set_host_info_with_finalizer(wasm_ref_t* ref, void* info, void (*f
 {
     detail::boundary(
         [&] {
-            // With nowhere to keep it, the finalizer runs at once, so that it runs once whatever happens.
+            // With nowhere to keep it (NULL, a deleted store, the immortal trap), the finalizer runs at once, so
+            // that it runs once whatever happens.
             auto owned = detail::Finalizer { finalizer, info };
             if (ref != nullptr)
                 ref->setHostInfo(info, std::move(owned));

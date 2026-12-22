@@ -25,8 +25,7 @@ namespace
     }
 
     /// Ends the host function with @p trap, parked in @p context's store so that its caller receives it.
-    [[nodiscard]] auto endWith(StoreContext& context, std::unique_ptr<wasm_trap_t> trap)
-        -> std::expected<void, api::Abrupt>
+    [[nodiscard]] auto endWith(StoreContext& context, TrapPtr trap) -> std::expected<void, api::Abrupt>
     {
         return failure(runtime::HostFailureKind::Embedder, context.parkTrap(std::move(trap)));
     }
@@ -36,7 +35,7 @@ namespace
         -> std::expected<void, api::Abrupt>
     {
         auto const owned = ErrorPtr { error };
-        return endWith(context, std::make_unique<wasm_trap_t>(owned->message));
+        return endWith(context, TrapPtr { new wasm_trap_t { owned->message } });
     }
 
     /// The C values the callback is handed, each the library's: deleted when the call ends.
@@ -132,7 +131,7 @@ auto CallbackHostFunction::callWith(StoreContext& context,
         cResults.values()[index].kind = toCKind(_type.results[index]);
     auto* const trap = runCallback(_body, host, context, cArgs.values(), cResults.values());
     if (trap != nullptr)
-        return endWith(context, std::unique_ptr<wasm_trap_t> { trap });
+        return endWith(context, TrapPtr { trap });
     for (auto const index: std::views::iota(std::size_t { 0 }, results.size()))
     {
         auto value = toValue(context, cResults.values()[index], _type.results[index]);

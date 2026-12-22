@@ -85,7 +85,7 @@ StoreContext::EntryScope::~EntryScope()
     _context->_resolving.clear();
 }
 
-auto StoreContext::parkTrap(std::unique_ptr<wasm_trap_t> trap) -> uint32_t
+auto StoreContext::parkTrap(TrapPtr trap) -> uint32_t
 {
     auto const token = _nextTrapToken;
     // Unique while parked: the counter skips 0, and a token is consumed by its claim.
@@ -94,7 +94,7 @@ auto StoreContext::parkTrap(std::unique_ptr<wasm_trap_t> trap) -> uint32_t
     return token;
 }
 
-auto StoreContext::claimTrap(uint32_t token) noexcept -> std::unique_ptr<wasm_trap_t>
+auto StoreContext::claimTrap(uint32_t token) noexcept -> TrapPtr
 {
     auto const found = std::ranges::find(_parkedTraps, token, &ParkedTrap::token);
     if (token == 0 || found == _parkedTraps.end())

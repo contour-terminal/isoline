@@ -42,10 +42,7 @@ wasm_trap_t* wasm_trap_new(wasm_store_t* store, wasm_message_t const* message)
 void wasm_trap_delete(wasm_trap_t* trap)
 {
     detail::boundary(
-        [&] {
-            if (trap != detail::hostMemoryExhaustedTrap())
-                delete trap;
-        },
+        [&] { detail::deleteObject(trap); },
         [] {});
 }
 
@@ -71,7 +68,7 @@ void wasm_trap_set_host_info(wasm_trap_t* trap, void* info)
 {
     detail::boundary(
         [&] {
-            if (trap != nullptr && trap != detail::hostMemoryExhaustedTrap())
+            if (trap != nullptr)
                 trap->setHostInfo(info, detail::Finalizer { nullptr, nullptr });
         },
         [] {});
@@ -83,7 +80,7 @@ void wasm_trap_set_host_info_with_finalizer(wasm_trap_t* trap, void* info, void 
         [&] {
             // With nowhere to keep it (NULL, or the immortal trap), the finalizer runs at once.
             auto owned = detail::Finalizer { finalizer, info };
-            if (trap != nullptr && trap != detail::hostMemoryExhaustedTrap())
+            if (trap != nullptr)
                 trap->setHostInfo(info, std::move(owned));
         },
         [] {});

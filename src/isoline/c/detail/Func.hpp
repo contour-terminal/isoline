@@ -28,8 +28,11 @@ namespace isoline::c::detail
     -> std::expected<std::unique_ptr<wasm_func_t>, isoline_error_t*>;
 
 /// The one immortal trap: what a function that would return a trap returns when the host has no memory for
-/// one, of failure ISOLINE_CALL_FAILURE_HOST_FAILURE and a message saying so. wasm_trap_delete() leaves it
-/// alone; it is made before main() runs, so handing it out needs no memory.
+/// one, of failure ISOLINE_CALL_FAILURE_HOST_FAILURE and a message saying so. It is made before main() runs,
+/// so handing it out needs no memory, and it is never deleted nor written: every delete a caller's object
+/// may reach goes through deleteObject() (wasm_trap_delete(), wasm_ref_delete(), a value's reference, and
+/// the C layer's own TrapPtr, which a callback's returned trap or an error holding it is), and it keeps no
+/// host info.
 /// @return The trap; never null.
 [[nodiscard]] auto hostMemoryExhaustedTrap() noexcept -> wasm_trap_t*;
 
