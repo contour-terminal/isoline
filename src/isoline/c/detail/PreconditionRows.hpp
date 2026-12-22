@@ -11,7 +11,7 @@
 // function, and fails unless every path to core::detail::fail passes through a row's site, every path to a
 // site through its guard, and every site is reachable. A teardown row (guard "*") is a destructor reached
 // through std::shared_ptr's control block, one virtual call for every type it manages; its test ends every
-// owner in every order. src/isoline/c/Preconditions_test.cpp (preconditions.everyRowRefusesWithoutAbort)
+// owner in every order. src/isoline/c/Preconditions_test.cpp (Preconditions.everyRowRefusesWithoutAbort)
 // drives each row's violating input through the C API, with a fail handler that names any precondition
 // reached.
 #pragma once
@@ -117,6 +117,7 @@ inline constexpr auto PreconditionRows = std::to_array<PreconditionRow>({
     { .site = "isoline::execution::CompiledModuleCode::~CompiledModuleCode", .guard = "*", .code = 0 },
     { .site = "isoline::interpreter::LoweredModule::~LoweredModule", .guard = "*", .code = 0 },
     { .site = "isoline::runtime::CountingArena::~CountingArena", .guard = "*", .code = 0 },
+    { .site = "isoline::runtime::DispatchRowPool::~DispatchRowPool", .guard = "*", .code = 0 },
     { .site = "isoline::runtime::Interrupter::~Interrupter", .guard = "*", .code = 0 },
     { .site = "isoline::runtime::ReservedSharedMemoryAllocator::~ReservedSharedMemoryAllocator", .guard = "*", .code = 0 },
     { .site = "isoline::runtime::SharedLinearMemory::~SharedLinearMemory", .guard = "*", .code = 0 },

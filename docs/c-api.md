@@ -244,13 +244,14 @@ every translation unit of `isoline_c_static` and of the static libraries it link
   row's *guard*, the C-layer function every call of it passes through, establishes;
 - every path to a site must pass through its guard, and every site must be reachable.
 
-A teardown row (guard `*`) is a destructor reached through `std::shared_ptr`'s control block, one virtual call
-for every type it manages, which the call graph cannot tell apart; its test ends every owner in every order
-instead. `Preconditions.everyRowRefusesWithoutAbort` drives each row's violating input through the C API and
-checks the row's code. The scan needs an LLVM Clang of a major the script pins (22 or 23): the build's own,
-or `ISOLINE_C_REQUIRE_REACH_CLANG`. What it cannot see: calls the C++ runtime library makes, which reach
-Isoline only through function pointers it already counts as taken, and inline assembly. Where a row's check
-lies inside its guard is the test's to prove, not the call graph's.
+`detail/PreconditionRows.hpp` has 73 rows: 58 with a guard, and 15 teardown rows. A teardown row (guard `*`) is a
+destructor reached through `std::shared_ptr`'s control block, one virtual call for every type it manages, which
+the call graph cannot tell apart; its test ends every owner in every order instead.
+`Preconditions.everyRowRefusesWithoutAbort` drives each row's violating input through the C API and checks the
+row's code. The scan needs an LLVM Clang of a major the script pins (22 or 23): the build's own, or
+`ISOLINE_C_REQUIRE_REACH_CLANG`. What it cannot see: calls the C++ runtime library makes, which reach Isoline only
+through function pointers it already counts as taken, and inline assembly. Where a row's check lies inside its
+guard is the test's to prove, not the call graph's.
 
 ## Serialized modules and the AOT cache
 
@@ -260,7 +261,8 @@ did not seal itself, under a key it holds, and verify again before any of it is 
 - **Serialization.** `wasm_module_serialize()` seals the module's compiled code, its bytes and its engine's
   identity under the engine's key with HMAC-SHA256, as an `.isoline` object is sealed. The key is the engine
   options' cache key (`isoline_engine_options_set_cache_key()`, 32 bytes), else one the engine draws at random
-  when it is made, so serialization round-trips within the process, as the upstream `serialize` example does.
+  when it is made, so serialization round-trips within one engine, as the upstream `serialize` example does: a
+  second engine of the same process draws a key of its own, and refuses the first one's objects.
   Engines of one key and one identity read each other's modules; keep the key where only the key holder reads it.
 - **Deserialization verifies first.** `wasm_module_deserialize()` refuses a size past every object (256 MiB)
   before it copies a byte, verifies the MAC before it decodes anything (`verifyObject()`), and loads with no proof
@@ -560,10 +562,6 @@ caller's thread. What may be shared (`tests/c/threads_test.c` and `tests/c/signa
 
 - **Callbacks** run on the thread that called into the store; the finalizers a store holds run on the thread that
   deletes it (or, when a callback deleted it, on the thread whose outermost call into it returns).
-- **Sharing a module** across stores of other threads: `wasm_module_share()` on the loading thread, and
-  `wasm_module_obtain()` into each store; a store of another engine identity gets NULL
-  (`isoline_module_obtain()`: `ENGINE_MISMATCH`).
-- **Thread preparation.** `isoline_engine_prepare_thread()` gives the engine's preparation of a thread, which the
 - **A store fits the thread that makes it.** Each Wasm -> host -> Wasm nesting takes the creating thread's
   stack, and threads differ: macOS gives a thread `pthread_create()` makes 512 KiB, Windows a main thread 1 MiB,
   which the default 100 nestings of the reference and interpreter engines do not fit. `wasm_store_new()`, and
@@ -575,6 +573,10 @@ caller's thread. What may be shared (`tests/c/threads_test.c` and `tests/c/signa
   ISOLINE_STACK_FIT_AS_GIVEN)` keeps the limit as given and refuses a thread that cannot hold it
   (`ISOLINE_ERROR_INVALID_ARGUMENT`). The fit is the creating thread's (`tests/c/threads_test.c`,
   `storeOnASmallStack`).
+- **Sharing a module** across stores of other threads: `wasm_module_share()` on the loading thread, and
+  `wasm_module_obtain()` into each store; a store of another engine identity gets NULL
+  (`isoline_module_obtain()`: `ENGINE_MISMATCH`).
+- **Thread preparation.** `isoline_engine_prepare_thread()` gives the engine's preparation of a thread, which the
   caller keeps while the thread runs the engine's code. The C API's engines check bounds explicitly and need none:
   their preparation is empty, and nothing checks it. Guard-page engines, which would, are a later option key.
 - **The AOT cache** (`isoline_cache_t`) serialises its operations internally and drives each on the calling
@@ -669,9 +671,9 @@ give every value.
 | `ISOLINE_ERROR_OBSERVER_POLLS_MISSING` | 32 | A module whose code lacks the observer-only poll sites it has, instantiated in a store with a poll observer. | always 0 |
 | `ISOLINE_ERROR_NATIVE_GRANT_BELOW_REQUIRED` | 33 | A Deterministic engine's native stack grant below what a module's code needs: a module that involves a v128 takes the wide frame rate. Nothing was added to the store. | always 0 |
 | `ISOLINE_ERROR_OBJECT_REFUSED` | 34 | Bytes that are no object sealed under the engine's key, refused before any of them is decoded: too large, truncated, another key's, tampered with. | [ObjectError](#details-objecterror) |
+| `ISOLINE_ERROR_RESULT_UNAVAILABLE` | 35 | The call ran to its end, and a result could not be handed to the caller: its cause says why (a reference past ISOLINE_LIMIT_HOST_ROOTS). Whatever the guest did, it did. | always 0 |
 
 <a id="details-invalidtypereason"></a>
-| `ISOLINE_ERROR_RESULT_UNAVAILABLE` | 35 | The call ran to its end, and a result could not be handed to the caller: its cause says why (a reference past ISOLINE_LIMIT_HOST_ROOTS). Whatever the guest did, it did. | always 0 |
 ### Details: InvalidTypeReason
 
 Reported with `ISOLINE_ERROR_INVALID_ARGUMENT`.
