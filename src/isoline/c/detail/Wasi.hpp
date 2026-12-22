@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <filesystem>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -23,6 +24,7 @@
 #include <thread>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include <isoline/c/detail/Callback.hpp>
 #include <isoline/c/wasi.h>
@@ -33,6 +35,9 @@
 #include <isoline/wasi/StandardStreams.hpp>
 #include <isoline/wasi/WasiHost.hpp>
 #include <isoline/wasi/WasiLimits.hpp>
+#include <isoline/wasi/http/ComponentNetwork.hpp>
+#include <isoline/wasi/http/WasiHttp.hpp>
+#include <isoline/wasi/policy/NetworkPolicy.hpp>
 
 namespace isoline::c::detail
 {
@@ -143,6 +148,9 @@ class WasiHostState
     /// The WASI host of the C++ API.
     [[nodiscard]] auto host() const noexcept -> wasi::WasiHost const& { return *_host; }
 
+    /// The wasi:http client over the host's network (isoline_wasi_host_define_http()).
+    [[nodiscard]] auto http() const noexcept -> wasi::http::WasiHttp const& { return *_http; }
+
     /// What a store's waker wakes the loop through.
     [[nodiscard]] auto loopWake() const noexcept -> std::shared_ptr<LoopWake> const& { return _loopWake; }
 
@@ -195,9 +203,16 @@ class WasiHostState
     std::unique_ptr<wasi::BlockingExecutor> _blocking;           ///< The pool, or the embedder's executor.
     std::shared_ptr<wasi::ProgressSignal> _inputReady;    ///< What a waiting standard input read waits on.
     std::unique_ptr<wasi::NativeWasiServices> _native {}; ///< The native services.
-    std::optional<wasi::WasiHost> _host {};               ///< The WASI host over them; ends first.
-    std::atomic<std::thread::id> _driver {};              ///< The thread driving the host; none when idle.
+    std::optional<wasi::WasiHost> _host {};               ///< The WASI host over them.
+    std::shared_ptr<core::net::ITlsContext> _tls {};      ///< Outgoing https's trust; null for none.
+    std::unique_ptr<wasi::http::ComponentNetwork> _network {}; ///< wasi:http's network over the host's.
+    std::optional<wasi::http::WasiHttp> _http {};              ///< wasi:http's client; ends first.
+    std::atomic<std::thread::id> _driver {}; ///< The thread driving the host; none when idle.
 };
+
+/// The network policy of @p options: their rules and lookups; with none at all, every operation denied.
+/// @return It. Throws std::bad_alloc.
+[[nodiscard]] auto networkPolicyOf(isoline_wasi_options_t const& options) -> wasi::policy::NetworkPolicy;
 
 // --- keyed caps ----------------------------------------------------------------
 
@@ -230,6 +245,10 @@ struct isoline_wasi_options_t
     std::array<isoline_stdio_mode_t, 3> stdio { ISOLINE_STDIO_NULL, ISOLINE_STDIO_NULL, ISOLINE_STDIO_NULL };
     std::shared_ptr<isoline::c::detail::StdioCallbacks> callbacks {};          ///< The streams' callbacks.
     std::shared_ptr<isoline::c::detail::CallbackBlockingExecutor> executor {}; ///< The embedder's executor.
+    std::vector<isoline::wasi::policy::NetworkRule> rules {};  ///< The connect, bind and listen rules.
+    std::vector<isoline::wasi::policy::LookupRule> lookups {}; ///< The lookup rules.
+    isoline_tls_trust_t tlsTrust = ISOLINE_TLS_TRUST_SYSTEM;   ///< What outgoing https trusts.
+    std::filesystem::path tlsBundle {}; ///< The PEM bundle, for ISOLINE_TLS_TRUST_FILE.
 };
 
 /// A blocking call handed to the embedder (wasi.h).

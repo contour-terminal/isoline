@@ -165,8 +165,9 @@ endfunction()
 
 # --- isoline_c_static ----------------------------------------------------------
 # The C++ libraries the C API wraps: the component model's and WIT's (isoline_wit_component, which links
-# isoline_component and isoline_core), and the WASI host's (isoline_wasi).
-set(isolineCCores isoline::wit_component isoline::wasi)
+# isoline_component and isoline_core), and the WASI host's with wasi:http (isoline_wasi_http, which links
+# isoline_wasi).
+set(isolineCCores isoline::wit_component isoline::wasi_http)
 _isoline_c_library(isoline_c_static STATIC ${isolineCCores})
 add_library(isoline::c_static ALIAS isoline_c_static)
 target_compile_definitions(isoline_c_static PUBLIC ISOLINE_C_STATIC INTERFACE LIBWASM_STATIC)
@@ -191,7 +192,7 @@ endif()
 # API alone, so nothing of isoline_core can be interposed. Clang already compiles PIC that way.
 include(IsolinePicTwins)
 set(isolineCoreClosure "")
-_isoline_c_static_closure(isolineCoreClosure isoline_wit_component isoline_wasi)
+_isoline_c_static_closure(isolineCoreClosure isoline_wit_component isoline_wasi_http)
 isoline_pic_twins_wanted(isolinePicTwinsWanted)
 # The twins, as original=twin pairs, for the check that holds them to their originals (tests/c).
 set(isolinePicTwinPairs "")
@@ -203,7 +204,7 @@ if(isolinePicTwinsWanted)
         set(isolinePicTwinOptions -fno-semantic-interposition)
     endif()
     isoline_pic_twins(${isolineCoreClosure} EXTRA_OPTIONS ${isolinePicTwinOptions})
-    set(isolineSharedCore isoline_wit_component_pic isoline_wasi_pic)
+    set(isolineSharedCore isoline_wit_component_pic isoline_wasi_http_pic)
     foreach(original IN LISTS isolineCoreClosure)
         list(APPEND isolinePicTwinPairs "${original}=${original}_pic")
     endforeach()

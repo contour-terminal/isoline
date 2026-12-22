@@ -109,7 +109,7 @@ inline constexpr auto PreconditionRows = std::to_array<PreconditionRow>({
     // Scopes and teardowns the C layer orders: a root scope inside each entry, the store's end deferred past the
     // outermost call, a root released before its store, finalizers run once.
     // Reached through std::call_once, whose callable libstdc++ runs from inside its shared library.
-    { .site = "core::async::detail::sharedStateOf(std::coroutine_handle)::'lambda'()::operator()", .guard = "isoline::c::detail::Finalizer::run|isoline::c::detail::CallbackStoreWaker::wake|isoline_component_store_new_wasi::$_0::operator()|(anonymous namespace)::enterHost", .code = 0, .reach = RowReach::SomeLibraries },
+    { .site = "core::async::detail::sharedStateOf(std::coroutine_handle)::'lambda'()::operator()", .guard = "isoline::c::detail::Finalizer::run|isoline::c::detail::CallbackStoreWaker::wake|isoline_component_store_new_wasi::$_0::operator()|(anonymous namespace)::enterHost|isoline::c::detail::WasiHostState::create", .code = 0, .reach = RowReach::SomeLibraries },
     { .site = "isoline::api::Engine::~Engine", .guard = "isoline::c::detail::EngineState::~EngineState|isoline::c::detail::makeEngineState", .code = 0 },
     { .site = "isoline::api::OwnedRoot::~OwnedRoot", .guard = "isoline::c::detail::HeldReference::make|isoline::c::detail::HeldReferenceState::~HeldReferenceState|isoline::c::detail::(anonymous namespace)::rootPayload|isoline::c::detail::TrapState::~TrapState", .code = 0 },
     { .site = "isoline::api::RootScope::~RootScope", .guard = "isoline::c::detail::callFunction|isoline::c::detail::getGlobal|wasm_table_get::$_0::operator()", .code = 0 },
@@ -137,7 +137,7 @@ inline constexpr auto PreconditionRows = std::to_array<PreconditionRow>({
     // Fiber::run(void*) through the C callbacks' void(void*) pointers, which are the embedder's.
     { .site = "isoline::component::api::Component::load", .guard = "isoline::c::detail::loadComponent", .code = ISOLINE_ERROR_COMPONENT_DECODE },
     { .site = "isoline::component::validate::specMessage", .guard = "isoline::c::detail::ErrorRow::report", .code = ISOLINE_ERROR_COMPONENT_VALIDATION },
-    { .site = "isoline::fiber::Fiber::run", .guard = "isoline::c::detail::Finalizer::run|isoline::c::detail::CallbackStoreWaker::wake|isoline_component_store_new_wasi::$_0::operator()|(anonymous namespace)::enterHost", .code = 0 },
+    { .site = "isoline::fiber::Fiber::run", .guard = "isoline::c::detail::Finalizer::run|isoline::c::detail::CallbackStoreWaker::wake|isoline_component_store_new_wasi::$_0::operator()|(anonymous namespace)::enterHost|isoline::c::detail::WasiHostState::create", .code = 0 },
     { .site = "isoline::component::api::PendingRecord::~PendingRecord", .guard = "*", .code = 0 },
     { .site = "isoline::component::runtime::CompletionQueue::~CompletionQueue", .guard = "*", .code = 0 },
     { .site = "isoline::component::runtime::(anonymous namespace)::ThreadRegistration::~ThreadRegistration", .guard = "*", .code = 0 },
@@ -191,9 +191,9 @@ inline constexpr auto PreconditionRows = std::to_array<PreconditionRow>({
     // for one host callback, outside any caller code.
     { .site = "isoline::wit::component::ComponentTypeBuilder::ComponentTypeBuilder", .guard = "isoline_component_linker_define_interface::$_0::operator()", .code = 0 },
     { .site = "isoline::wit::component::ComponentTypeBuilder::function", .guard = "isoline_component_linker_define_interface::$_0::operator()", .code = 0 },
-    { .site = "isoline::component::api::Linker::defineResource", .guard = "isoline_component_linker_define_interface::$_0::operator()|isoline_wasi_host_define::$_0::operator()", .code = 0 },
-    { .site = "isoline::component::api::Linker::defineFunction", .guard = "isoline_component_linker_define_interface::$_0::operator()|isoline_wasi_host_define::$_0::operator()", .code = 0 },
-    { .site = "isoline::component::api::Linker::defineAsyncFunction", .guard = "isoline_component_linker_define_interface::$_0::operator()|isoline_wasi_host_define::$_0::operator()", .code = 0 },
+    { .site = "isoline::component::api::Linker::defineResource", .guard = "isoline_component_linker_define_interface::$_0::operator()|isoline_wasi_host_define::$_0::operator()|isoline_wasi_host_define_http::$_0::operator()", .code = 0 },
+    { .site = "isoline::component::api::Linker::defineFunction", .guard = "isoline_component_linker_define_interface::$_0::operator()|isoline_wasi_host_define::$_0::operator()|isoline_wasi_host_define_http::$_0::operator()", .code = 0 },
+    { .site = "isoline::component::api::Linker::defineAsyncFunction", .guard = "isoline_component_linker_define_interface::$_0::operator()|isoline_wasi_host_define::$_0::operator()|isoline_wasi_host_define_http::$_0::operator()", .code = 0 },
     { .site = "isoline::component::api::HostComponentContext::newOwn", .guard = "isoline_component_new_own::$_0::operator()", .code = 0 },
     // Asynchronous host functions (P17b): the C completion's flags refuse a second settlement before any cancel
     // request, a cancelled() before its cancel callback ran, and a second cancel callback, which the C++ completion
@@ -223,13 +223,20 @@ inline constexpr auto PreconditionRows = std::to_array<PreconditionRow>({
     // call rows: every entry into a WASI store refuses a thread other than the one driving its host first
     // (ComponentStoreContext::isDrivenElsewhere(), REENTRANT_CALL). A host's end turns its loop until its stores'
     // tasks ended; core-cpp's in-memory socket, which core::net compiles in, is a type shared_ptr may manage.
+    // The network rules' parsers refuse what does not parse as values; wasi:http's request runs and a store's
+    // host objects end with their owners.
     { .site = "isoline::c::detail::WasiHostState::~WasiHostState", .guard = "*", .code = 0 },
     { .site = "core::net::testing::InMemorySocket::~InMemorySocket", .guard = "*", .code = 0 },
     { .site = "core::net::EventLoop::~EventLoop", .guard = "*", .code = 0 },
     { .site = "isoline::component::api::ComponentInstance::argumentsFor", .guard = "isoline_wasi_run_command::$_0::operator()", .code = 0 },
-    { .site = "isoline::component::api::typed::detail::SignatureTraits::spec", .guard = "isoline_wasi_host_define::$_0::operator()", .code = 0 },
+    { .site = "isoline::component::api::typed::detail::SignatureTraits::spec", .guard = "isoline_wasi_host_define::$_0::operator()|isoline_wasi_host_define_http::$_0::operator()", .code = 0 },
+    { .site = "isoline::wasi::policy::parseNetworkRule", .guard = "isoline_wasi_options_add_network_rule::$_0::operator()", .code = 0 },
+    { .site = "isoline::wasi::policy::parseLookupRule", .guard = "isoline_wasi_options_add_lookup::$_0::operator()", .code = 0 },
+    { .site = "isoline::wasi::http::(anonymous namespace)::RequestRun::~RequestRun", .guard = "*", .code = 0 },
+    { .site = "isoline::component::api::HostObjectTable::~HostObjectTable", .guard = "*", .code = 0 },
+    { .site = "core::http::(anonymous namespace)::PooledBodyReader::~PooledBodyReader", .guard = "*", .code = 0 },
     { .site = "core::detail::fillFromSystemRandom", .guard = "isoline_component_store_new_wasi::$_0::operator()", .code = 0 },
-    { .site = "core::net::contract::secondOperationArmed", .guard = "isoline::c::detail::Finalizer::run|isoline::c::detail::CallbackStoreWaker::wake|isoline_component_store_new_wasi::$_0::operator()|(anonymous namespace)::enterHost", .code = 0 },
+    { .site = "core::net::contract::secondOperationArmed", .guard = "isoline::c::detail::Finalizer::run|isoline::c::detail::CallbackStoreWaker::wake|isoline_component_store_new_wasi::$_0::operator()|(anonymous namespace)::enterHost|isoline::c::detail::WasiHostState::create", .code = 0 },
 });
 // clang-format on
 

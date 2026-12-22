@@ -3,9 +3,11 @@
 // wasi.h (plan P17b Task 10): grants, options, the WASI host and its stores, driven on the host's own loop.
 #include <isoline/c/detail/Wasi.hpp>
 
+#include <core/Environment.hpp>
 #include <core/async/Task.hpp>
 #include <core/net/NetError.hpp>
 #include <core/net/StandardStreams.hpp>
+#include <core/platform/NativeFileSystem.hpp>
 
 #include <algorithm>
 #include <array>
@@ -36,6 +38,7 @@
 #include <isoline/wasi/CommandRun.hpp>
 #include <isoline/wasi/StoreThread.hpp>
 #include <isoline/wasi/WasiContext.hpp>
+#include <isoline/wasi/http/HostClient.hpp>
 
 namespace componentApi = isoline::component::api;
 namespace detail = isoline::c::detail;
@@ -313,12 +316,43 @@ auto WasiHostState::create(isoline_wasi_options_t const& options)
         host->_blocking->executor(),
         std::move(streams),
         terminals,
-        wasi::NativeNetworkOptions { .maxInFlightLookups = options.limits.maxInFlightLookups });
+        wasi::NativeNetworkOptions { .policy = networkPolicyOf(options),
+                                     .maxInFlightLookups = options.limits.maxInFlightLookups });
     if (!native)
         return std::unexpected { setupError(native.error()) };
     host->_native = std::move(*native);
     host->_host.emplace(host->_native->services(), options.limits);
+    if (options.tlsTrust != ISOLINE_TLS_TRUST_NONE && wasi::http::hasTls())
+    {
+        // uncovered-begin(no-tls-in-coverage)
+        auto const files = core::platform::NativeFileSystem {};
+        auto const environment = core::LiveEnvironment {};
+        auto made = host->_loop->blockOn(wasi::http::makeClientTls(
+            wasi::http::TlsSettings { .trust = options.tlsTrust == ISOLINE_TLS_TRUST_FILE
+                                                   ? wasi::http::TrustSource::PemFile
+                                                   : wasi::http::TrustSource::System,
+                                      .pemFile = options.tlsBundle },
+            wasi::http::TlsServices { .files = files,
+                                      .environment = environment,
+                                      .home = *host->_loop,
+                                      .blocking = host->_blocking->executor() }));
+        if (!made)
+            return std::unexpected { newError(
+                ISOLINE_ERROR_WASI_SETUP, 0, std::format("cannot trust outgoing https: {}", made.error())) };
+        host->_tls = std::move(*made);
+        // uncovered-end(no-tls-in-coverage)
+    }
+    host->_network = std::make_unique<wasi::http::ComponentNetwork>(
+        *host->_loop, host->_native->services().resolver, networkPolicyOf(options), host->_tls);
+    host->_http.emplace(*host->_host, host->_network->services());
     return host;
+}
+
+auto networkPolicyOf(isoline_wasi_options_t const& options) -> wasi::policy::NetworkPolicy
+{
+    if (options.rules.empty() && options.lookups.empty())
+        return wasi::policy::NetworkPolicy::denyAll();
+    return wasi::policy::NetworkPolicy { options.rules, options.lookups };
 }
 
 WasiHostState::WasiHostState(Key /*key*/,
@@ -576,6 +610,86 @@ isoline_wasi_options_set_blocking_executor(isoline_wasi_options_t* options,
         outOfMemory);
 }
 
+static_assert(static_cast<isoline_network_operation_t>(isoline::wasi::policy::NetworkOperation::Connect)
+                      == ISOLINE_NETWORK_CONNECT
+                  && static_cast<isoline_network_operation_t>(isoline::wasi::policy::NetworkOperation::Bind)
+                         == ISOLINE_NETWORK_BIND
+                  && static_cast<isoline_network_operation_t>(isoline::wasi::policy::NetworkOperation::Listen)
+                         == ISOLINE_NETWORK_LISTEN,
+              "the C network operations are NetworkOperation's enumerators, in order");
+
+isoline_error_t* ISOLINE_CALL isoline_wasi_options_add_network_rule(isoline_wasi_options_t* options,
+                                                                    isoline_network_operation_t operation,
+                                                                    char const* rule,
+                                                                    size_t length) noexcept
+{
+    return detail::boundary(
+        [&]() -> isoline_error_t* {
+            if (options == nullptr || rule == nullptr)
+                return invalid("isoline_wasi_options_add_network_rule: an argument is NULL");
+            if (operation > ISOLINE_NETWORK_LISTEN)
+                return invalid("no network operation has that number");
+            auto parsed = isoline::wasi::policy::parseNetworkRule(
+                static_cast<isoline::wasi::policy::NetworkOperation>(operation),
+                std::string_view { rule, length });
+            if (!parsed)
+                return detail::newError(
+                    ISOLINE_ERROR_NETWORK_RULE, 0, std::format("network rule refused: {}", parsed.error()));
+            options->rules.push_back(*parsed);
+            return nullptr;
+        },
+        outOfMemory);
+}
+
+isoline_error_t* ISOLINE_CALL isoline_wasi_options_add_lookup(isoline_wasi_options_t* options,
+                                                              char const* name,
+                                                              size_t length) noexcept
+{
+    return detail::boundary(
+        [&]() -> isoline_error_t* {
+            if (options == nullptr || name == nullptr)
+                return invalid("isoline_wasi_options_add_lookup: an argument is NULL");
+            auto parsed = isoline::wasi::policy::parseLookupRule(std::string_view { name, length });
+            if (!parsed)
+                return detail::newError(
+                    ISOLINE_ERROR_NETWORK_RULE, 0, std::format("lookup rule refused: {}", parsed.error()));
+            options->lookups.push_back(std::move(*parsed));
+            return nullptr;
+        },
+        outOfMemory);
+}
+
+isoline_error_t* ISOLINE_CALL isoline_wasi_options_set_tls_trust(isoline_wasi_options_t* options,
+                                                                 isoline_tls_trust_t trust,
+                                                                 char const* path,
+                                                                 size_t length) noexcept
+{
+    return detail::boundary(
+        [&]() -> isoline_error_t* {
+            if (options == nullptr)
+                return invalid("isoline_wasi_options_set_tls_trust: the options are NULL");
+            if (trust > ISOLINE_TLS_TRUST_FILE)
+                return invalid("no TLS trust has that number");
+            if (trust == ISOLINE_TLS_TRUST_FILE && (path == nullptr || length == 0))
+                return invalid("a TLS trust of a file names the file");
+            if (trust != ISOLINE_TLS_TRUST_NONE && !isoline::wasi::http::hasTls())
+                return detail::newError(
+                    ISOLINE_ERROR_WASI_SETUP, 0, "this build has no TLS: outgoing https trusts nothing");
+            auto bundle = std::filesystem::path {};
+            if (trust == ISOLINE_TLS_TRUST_FILE)
+            {
+                auto text = utf8Of(path, length);
+                if (!text)
+                    return invalid("the TLS trust's file is not UTF-8");
+                bundle = std::filesystem::path { std::u8string { text->begin(), text->end() } };
+            }
+            options->tlsTrust = trust;
+            options->tlsBundle = std::move(bundle);
+            return nullptr;
+        },
+        outOfMemory);
+}
+
 void ISOLINE_CALL isoline_blocking_work_run(isoline_blocking_work_t* work) noexcept
 {
     if (work == nullptr)
@@ -624,6 +738,20 @@ isoline_error_t* ISOLINE_CALL isoline_wasi_host_define(isoline_wasi_host_t const
             if (host == nullptr || linker == nullptr)
                 return invalid("isoline_wasi_host_define: an argument is NULL");
             if (auto const defined = host->state->host().define(linker->linker); !defined)
+                return invalid(defined.error().message());
+            return nullptr;
+        },
+        outOfMemory);
+}
+
+isoline_error_t* ISOLINE_CALL isoline_wasi_host_define_http(isoline_wasi_host_t const* host,
+                                                            isoline_component_linker_t* linker) noexcept
+{
+    return detail::boundary(
+        [&]() -> isoline_error_t* {
+            if (host == nullptr || linker == nullptr)
+                return invalid("isoline_wasi_host_define_http: an argument is NULL");
+            if (auto const defined = host->state->http().define(linker->linker); !defined)
                 return invalid(defined.error().message());
             return nullptr;
         },

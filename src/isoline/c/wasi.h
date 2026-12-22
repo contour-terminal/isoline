@@ -12,7 +12,9 @@
  * (REENTRANT_CALL).
  *
  * Grants are capabilities: a guest gets its arguments, standard streams, clocks and randomness, and nothing
- * else it is not given (no directory, no environment variable, no network).
+ * else it is not given (no directory, no environment variable). The network is the host's: every connect,
+ * bind, listen and lookup of its guests, and every dial of wasi:http's client, passes its rules, which deny
+ * everything by default.
  *
  * Standard streams are, each by itself, nothing (ISOLINE_STDIO_NULL, the default), the process's own
  * (ISOLINE_STDIO_INHERIT), or the embedder's callbacks (ISOLINE_STDIO_CALLBACK), which run on the thread
@@ -136,6 +138,28 @@ typedef struct isoline_blocking_work_t isoline_blocking_work_t;
  * isoline_blocking_work_delete(). It must not call into Isoline otherwise.
  */
 typedef void(ISOLINE_CALL* isoline_blocking_submit_callback_t)(void* context, isoline_blocking_work_t* work);
+
+/** What a network rule admits: one of the ISOLINE_NETWORK_ constants. */
+typedef uint8_t isoline_network_operation_t;
+
+/** The operations a network rule admits. */
+enum isoline_network_operation_enum
+{
+    ISOLINE_NETWORK_CONNECT, /**< A TCP or UDP connect, a UDP send to an explicit remote, an HTTP dial. */
+    ISOLINE_NETWORK_BIND,    /**< A bind, the implicit one of an unbound listen included. */
+    ISOLINE_NETWORK_LISTEN,  /**< A listen, on the address the socket is bound to. */
+};
+
+/** What outgoing https trusts: one of the ISOLINE_TLS_TRUST_ constants. */
+typedef uint8_t isoline_tls_trust_t;
+
+/** The trust of outgoing https. */
+enum isoline_tls_trust_enum
+{
+    ISOLINE_TLS_TRUST_SYSTEM, /**< The operating system's trust store: the default. */
+    ISOLINE_TLS_TRUST_NONE,   /**< Nothing: an https request fails with configuration-error. */
+    ISOLINE_TLS_TRUST_FILE,   /**< The certificates of one PEM bundle. */
+};
 
 /** How a command's run ended: one of the ISOLINE_COMMAND_ constants. */
 typedef uint8_t isoline_command_end_t;
@@ -284,6 +308,44 @@ extern "C"
                                                void* context,
                                                void(ISOLINE_CALL* finalizer)(void*)) ISOLINE_NOEXCEPT;
 
+    /**
+     * Admits @p operation on the addresses and ports @p rule names (UTF-8): `ADDRESS[/PREFIX]:PORT[-PORT]`,
+     * the address a dotted IPv4 one, a bracketed IPv6 one or `*`, a port a number or `*`
+     * (`10.0.0.0/8:80-443`,
+     * `[::1]:8080`, `*:*`). A host with no rule refuses every connect, bind and listen of its guests, and an
+     * HTTP request's dial (destination-IP-prohibited).
+     * @return NULL; NETWORK_RULE for a rule that does not parse (the message says why); INVALID_ARGUMENT for
+     * an unknown operation, or a NULL argument.
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL
+    isoline_wasi_options_add_network_rule(isoline_wasi_options_t* options,
+                                          isoline_network_operation_t operation,
+                                          char const* rule,
+                                          size_t length) ISOLINE_NOEXCEPT;
+
+    /**
+     * Admits name lookups of @p name (UTF-8): a host name (`api.example.com`, IDNA-mapped: `bücher.example`),
+     * `*.SUFFIX` for every name beneath one, or `*`. A host with no lookup rule refuses every lookup.
+     * @return NULL; NETWORK_RULE for a name that is no host name; INVALID_ARGUMENT for a NULL argument.
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL isoline_wasi_options_add_lookup(isoline_wasi_options_t* options,
+                                                                              char const* name,
+                                                                              size_t length) ISOLINE_NOEXCEPT;
+
+    /**
+     * Sets what outgoing https trusts: the system's store (the default), nothing, or the PEM bundle at @p
+     * path (UTF-8), read when the host is made. Verification cannot be turned off. In a build without TLS,
+     * every https request fails with configuration-error.
+     * @param path The bundle, for ISOLINE_TLS_TRUST_FILE; else ignored.
+     * @return NULL; WASI_SETUP for SYSTEM or FILE in a build without TLS; INVALID_ARGUMENT for an unknown
+     * trust, FILE without a path, or NULL options.
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL
+    isoline_wasi_options_set_tls_trust(isoline_wasi_options_t* options,
+                                       isoline_tls_trust_t trust,
+                                       char const* path,
+                                       size_t length) ISOLINE_NOEXCEPT;
+
     /** Runs @p work, once, and deletes it; on a thread of the embedder's executor. NULL is nothing to do. */
     ISOLINE_API void ISOLINE_CALL isoline_blocking_work_run(isoline_blocking_work_t* work) ISOLINE_NOEXCEPT;
 
@@ -313,6 +375,14 @@ extern "C"
      * @return NULL; or INVALID_ARGUMENT for a linker that defines one of them already, or a NULL argument.
      */
     ISOLINE_API isoline_error_t* ISOLINE_CALL isoline_wasi_host_define(
+        isoline_wasi_host_t const* host, isoline_component_linker_t* linker) ISOLINE_NOEXCEPT;
+
+    /**
+     * Defines wasi:http's client (wasi:http/types and wasi:http/client) on @p linker: its requests dial
+     * through the host's network rules and lookups, over its loop, with its TLS trust.
+     * @return NULL; or INVALID_ARGUMENT for a linker that defines one of them already, or a NULL argument.
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL isoline_wasi_host_define_http(
         isoline_wasi_host_t const* host, isoline_component_linker_t* linker) ISOLINE_NOEXCEPT;
 
     /**
