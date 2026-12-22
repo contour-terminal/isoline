@@ -1805,7 +1805,10 @@ TEST_CASE("Interpreter.everyOperationAgreesWithTheReference")
     // Dispatch.gcRowsOnEveryDispatch's and InterpreterGc's.
     // Debug code merges nothing, so it holds none of the fused operations and immediate twins.
     if (engine.debugCode == DebugCode::Emitted)
+    {
+        CHECK(agreement.executed().contains(OperationId::DebugStop));
         return;
+    }
     for (auto const& row: OperationTable)
     {
         INFO(row.name);
