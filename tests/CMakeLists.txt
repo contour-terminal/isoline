@@ -1255,6 +1255,18 @@ if(ISOLINE_MODULE_LINT_CLANG)
                      --clang "${ISOLINE_MODULE_LINT_CLANG}")
     set_tests_properties(check-docs-coverage-selftest PROPERTIES LABELS "lint;docs" TIMEOUT 120
                                                                 SKIP_RETURN_CODE 77)
+    # Every function, type, enumerator and field of the C API's headers carries a doc comment (P16 Task 15), as
+    # module isoline's declarations do; wasm.h is upstream's, and not judged.
+    if(ISOLINE_C_API)
+        add_test(NAME docs-coverage-c
+                 COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-docs-coverage.py"
+                         --c-header "${PROJECT_SOURCE_DIR}/src/isoline/c/isoline.h"
+                         --include-directory "${PROJECT_SOURCE_DIR}/src"
+                         --include-directory "${PROJECT_SOURCE_DIR}/vendor/wasm-c-api/include"
+                         --clang "${ISOLINE_MODULE_LINT_CLANG}"
+                         --work-directory "${CMAKE_CURRENT_BINARY_DIR}/docs-coverage-c")
+        set_tests_properties(docs-coverage-c PROPERTIES LABELS "lint;docs" TIMEOUT 120)
+    endif()
     # The API reference's surface (scripts/docs-surface.py): its rules on the fixture, and docs/doxygen-surface.cfg
     # and the api-names block current with the isoline module's header set.
     add_test(NAME docs-surface-selftest

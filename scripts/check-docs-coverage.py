@@ -9,14 +9,22 @@ the other way round. So does each public or protected member of a class it defin
 included, and each enumerator of an enumeration it defines, as MEMBER_KINDS says. A member of a kind the table does
 not know is a finding of its own: the check fails closed.
 
+With --c-header, it holds the C API to the same rule instead (P16 Task 15): every function, type and enumerator the
+header and the headers of its own directory declare (isoline.h's isoline_ names), and every field of a struct they
+define, as C_DECLARATION_KINDS and C_MEMBER_KINDS say; what those headers include from elsewhere (wasm.h, the C
+library) is upstream's to document, and not judged.
+
 Usage: check-docs-coverage.py --manifest <isoline.surface.json> --clang <clang++> --work-directory <dir>
+       check-docs-coverage.py --c-header <isoline.h> [--include-directory <dir>]... --clang <clang> --work-directory <dir>
 Exit 0: every declaration is documented; 1: each finding is printed as
 `undocumented <qualified name> (declared in <file>:<line>)`; 2: the walk failed.
 """
 
 import argparse
 import importlib.util
+import json
 import pathlib
+import subprocess
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -229,22 +237,149 @@ def findings(visitor, index):
     return lines
 
 
+## What a declaration at file scope of the C API's headers is to the check (--c-header): NEEDS a comment, EXEMPT (and
+## why), or NESTED, a definition whose members C_MEMBER_KINDS judges besides. A kind not listed is a finding.
+C_DECLARATION_KINDS = {
+    "FunctionDecl": (NEEDS, "a function"),
+    "TypedefDecl": (NEEDS, "a type"),
+    "VarDecl": (NEEDS, "a variable"),
+    "RecordDecl": (NESTED, "a struct or union, whose fields are judged"),
+    "EnumDecl": (NESTED, "an enumeration, whose enumerators are judged"),
+    "StaticAssertDecl": (EXEMPT, "a _Static_assert declares nothing"),
+    "EmptyDecl": (EXEMPT, "a lone semicolon declares nothing"),
+}
+
+## What a member of a struct or an enumeration of the C API is to the check.
+C_MEMBER_KINDS = {
+    "FieldDecl": (NEEDS, "a field"),
+    "EnumConstantDecl": (NEEDS, "an enumerator"),
+    "RecordDecl": (NESTED, "a nested struct or union"),
+    "IndirectFieldDecl": (EXEMPT, "an anonymous member's field, judged as that member's"),
+}
+
+## The C standard the C API's headers are read with: the oldest a C program of it may be.
+C_STANDARD = "c11"
+
+
+def locationOf(node):
+    """The part of @p node's `loc` that places it in a file: the expansion's, where it is in a macro expansion."""
+    location = node.get("loc", {})
+    return location.get("expansionLoc", location)
+
+
+def dumpCHeader(header, includeDirectories, clang, workDirectory):
+    """The JSON AST of a C translation unit that includes @p header, as Clang gives it."""
+    umbrella = workDirectory / "c-header.umbrella.c"
+    umbrella.write_text(f'#include "{header.resolve().as_posix()}"\n', encoding="utf-8")
+    arguments = [clang, "-x", "c", f"-std={C_STANDARD}", "-fsyntax-only"]
+    arguments += [f"-I{directory.resolve().as_posix()}" for directory in includeDirectories]
+    arguments += ["-Xclang", "-ast-dump=json", str(umbrella)]
+    try:
+        completed = subprocess.run(arguments, capture_output=True, check=False)
+    except OSError as error:
+        raise lint.ToolError(f"cannot run Clang {clang}: {error.strerror}") from error
+    if completed.returncode != 0:
+        diagnostics = completed.stderr.decode("utf-8", "replace").splitlines()
+        errors = [line for line in diagnostics if "error:" in line] or diagnostics
+        raise lint.ToolError(f"Clang failed on {header} (exit {completed.returncode}): " + " | ".join(errors[:3]))
+    try:
+        return json.loads(completed.stdout)
+    except ValueError as error:
+        raise lint.ToolError(f"unreadable AST dump: {error}") from error
+
+
+def cFindings(translationUnit, apiDirectory):
+    """Every finding of the C translation unit @p translationUnit among the declarations of the headers in
+    @p apiDirectory: a name none of whose declarations carries a comment (`typedef struct x x;` and the struct are one
+    name), a member without one, a declaration of a kind the tables do not know."""
+    apiDirectory = pathlib.Path(apiDirectory).resolve()
+    names, found, unknown = {}, [], []
+    currentFile = None
+    for node in translationUnit.get("inner", []):
+        file, _ = lint.fileOfLocation(node.get("loc", {}), currentFile)
+        last = lint.lastFileIn(node)
+        if last is not None:
+            currentFile = last
+        if file is None or node.get("isImplicit") or pathlib.Path(file).resolve().parent != apiDirectory:
+            continue
+        kind = node.get("kind")
+        if kind not in C_DECLARATION_KINDS:
+            unknown.append((kind, node.get("name", lint.UNNAMED), file))
+            continue
+        action = C_DECLARATION_KINDS[kind][0]
+        if action == EXEMPT:
+            continue
+        offset = locationOf(node).get("offset")
+        if node.get("name"):
+            names.setdefault(node["name"], []).append((hasComment(node), file, offset))
+        if action == NESTED:
+            _walkCMembers(node, node.get("name", lint.UNNAMED), file, found, unknown)
+    for name, declarations in sorted(names.items()):
+        if not any(commented for commented, _, _ in declarations):
+            _, file, offset = declarations[0]
+            found.append((name, file, offset))
+    lines = sorted({f"undocumented {name} (declared in {file}:{lineOf(file, offset)})" for name, file, offset in found})
+    lines += sorted({f"unknown declaration kind {kind}: {name} (declared in {file})" for kind, name, file in unknown})
+    return lines
+
+
+def _walkCMembers(scope, scopeName, file, found, unknown):
+    """Records the members of the C struct or enumeration @p scope without a comment."""
+    # As for C++ (CoverageVisitor._walkMembers): a comment counts for the first member that carries it only.
+    # The comment of `/** ... */ union { ... } of;` is the unnamed union's, which the field after it declares: it
+    # counts for that field.
+    seen, unnamedComments = set(), set()
+    for member in scope.get("inner", []):
+        kind = member.get("kind", "")
+        if not kind.endswith("Decl") or member.get("isImplicit"):
+            continue
+        if kind not in C_MEMBER_KINDS:
+            unknown.append((kind, f"{scopeName}::{member.get('name', lint.UNNAMED)}", file))
+            continue
+        action = C_MEMBER_KINDS[kind][0]
+        if action == EXEMPT:
+            continue
+        comments = commentOffsets(member)
+        if kind == "FieldDecl":
+            comments |= unnamedComments
+            unnamedComments = set()
+        elif action == NESTED and not member.get("name"):
+            unnamedComments = comments
+            _walkCMembers(member, scopeName, file, found, unknown)
+            continue
+        commented = bool(comments - seen)
+        seen |= comments
+        name = f"{scopeName}::{member.get('name', lint.UNNAMED)}"
+        if action == NEEDS and not commented:
+            found.append((member.get("name", name) if kind == "EnumConstantDecl" else name, file,
+                          locationOf(member).get("offset")))
+        elif action == NESTED:
+            _walkCMembers(member, name, file, found, unknown)
+
+
 def main(arguments):
     """Walks the surface and prints what is undocumented."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--manifest", type=pathlib.Path, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--manifest", type=pathlib.Path)
+    source.add_argument("--c-header", type=pathlib.Path)
+    parser.add_argument("--include-directory", type=pathlib.Path, action="append", default=[])
     parser.add_argument("--clang", required=True)
     parser.add_argument("--work-directory", type=pathlib.Path, required=True)
     options = parser.parse_args(arguments)
     options.work_directory.mkdir(parents=True, exist_ok=True)
-    visitor = CoverageVisitor()
     try:
-        _, index = lint.walkSurface(lint.readManifest(options.manifest), options.clang, options.work_directory,
-                                    lint.DUMP_SIZE_LIMIT_BYTES, visitor)
+        if options.c_header:
+            lines = cFindings(dumpCHeader(options.c_header, options.include_directory, options.clang,
+                                          options.work_directory), options.c_header.resolve().parent)
+        else:
+            visitor = CoverageVisitor()
+            _, index = lint.walkSurface(lint.readManifest(options.manifest), options.clang, options.work_directory,
+                                        lint.DUMP_SIZE_LIMIT_BYTES, visitor)
+            lines = findings(visitor, index)
     except lint.ToolError as error:
         print(f"check-docs-coverage: {error}", file=sys.stderr)
         return 2
-    lines = findings(visitor, index)
     for line in lines:
         print(line, file=sys.stderr)
     return 1 if lines else 0
