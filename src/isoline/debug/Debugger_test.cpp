@@ -48,6 +48,7 @@
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
+#include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
 #include <isoline/runtime/testing/PollCounter.hpp>
@@ -410,6 +411,11 @@ TEST_CASE("Debugger.debugCodeNeedsTheInterpreter")
     CHECK(chosen->inputs.debugCode == DebugCode::Emitted);
 }
 
+TEST_CASE("Debugger.codeOfAnotherEngineHasNoStops")
+{
+    CHECK(runtime::ModuleCode { ExecutionEngine::Compiled }.debugStops().empty());
+}
+
 TEST_CASE("Contract.Engine.debugCodeNeedsTheInterpreter", "[.contract]")
 {
     isoline::runtime::testing::endAtContractViolation();
@@ -568,6 +574,28 @@ TEST_CASE("Debugger.instancesOfOneModuleShareItsBreakpoints")
     CHECK(first->attention->load() == 0);
     CHECK(first->breakpoints[0] == 0);
     CHECK(std::ranges::all_of(std::span { others->breakpoints, 2 }, [](uint64_t word) { return word == 0; }));
+}
+
+TEST_CASE("Debugger.goesOnFromAStop")
+{
+    // It asks for no stop, so its hook is told of one here, by an invocation of the test's own. The handler
+    // and the invocation are held as their interfaces, which destroy them.
+    class StoppedInvocation final: public IDebuggedInvocation
+    {
+      public:
+        [[nodiscard]] uint32_t frameCount() const noexcept override { return 1; }
+        [[nodiscard]] DebugPosition position(uint32_t /*frame*/) const override { return {}; }
+    };
+    auto const handler = std::unique_ptr<isoline::debug::IDebugHandler> { std::make_unique<SilentHandler>() };
+    auto debugger = Debugger { *handler };
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { Engine { interpreterConfig(DebugCode::Emitted) },
+                         allocator,
+                         StoreOptions { .limits = std::nullopt, .debugger = &debugger } };
+    auto* const hook = isoline::api::testing::runtimeOf(store).debugHook();
+    REQUIRE(hook != nullptr);
+    auto const invocation = std::unique_ptr<IDebuggedInvocation> { std::make_unique<StoppedInvocation>() };
+    CHECK(hook->onStop(*invocation, invocation->frameCount()) == DebugVerdict::Continue);
 }
 
 TEST_CASE("Debugger.observedDebugStoreRefusesAtomicsCode")
