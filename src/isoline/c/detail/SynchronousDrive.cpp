@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <ranges>
+#include <tuple>
 #include <utility>
 
 namespace isoline::c::detail
@@ -39,6 +40,13 @@ ISOLINE_FIBER_SWITCH_SITE bool DriveQueue::runOne()
 ISOLINE_FIBER_SWITCH_SITE void startTask(std::coroutine_handle<> handle)
 {
     handle.resume();
+}
+
+void DriveQueue::discard() noexcept
+{
+    // Taken out of the queue first: an item's end may free the frame it owns, and that frame's end finds the
+    // queue whole should it submit work.
+    std::ignore = std::exchange(_queue, {});
 }
 
 void DriveQueue::drain()

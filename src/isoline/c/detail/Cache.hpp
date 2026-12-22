@@ -83,6 +83,18 @@ struct isoline_cache_options_t
     isoline::cache::CacheConfig config {}; ///< Its sizes.
 };
 
+namespace isoline::c::detail
+{
+
+/// Whether a cache's operations may still run.
+enum class CacheHealth : uint8_t
+{
+    Usable,   ///< Every operation runs.
+    Poisoned, ///< A drive gave up: every later operation is refused, its queue's leftovers discarded unrun.
+};
+
+} // namespace isoline::c::detail
+
 /// An open cache: its storage and P8's cache over it, and the queue their coroutines run on, all reached
 /// under its lock (D6). Destroyed in reverse member order after the lock is released; the queue, which the
 /// file system closes descriptors on, goes last.
@@ -107,4 +119,32 @@ struct isoline_cache_t
     std::unique_ptr<core::fs::IDescriptorFileSystem> fileSystem; ///< The descriptors its storage holds.
     std::unique_ptr<isoline::cache::ICacheStorage> storage;      ///< The entries' directory.
     std::unique_ptr<isoline::cache::Cache> cache;                ///< P8's cache over the storage.
+    /// Whether a drive gave up (driveCache()): a frame it leaked may point into anything here.
+    isoline::c::detail::CacheHealth health = isoline::c::detail::CacheHealth::Usable;
 };
+
+namespace isoline::c::detail
+{
+
+/// Drives @p task to its end on @p cache's queue (driveToEnd()); the caller holds the cache's lock. A drive
+/// that gives up poisons the cache: what it left queued is discarded unrun, since its borrowed arguments end
+/// with the caller's frame, and every later drive is refused unstarted (DriveError::Poisoned).
+/// @param maxTurns The most items the drive runs before it calls the task a runaway.
+/// @return The task's result; or why the drive gave up, or was refused.
+template <typename T>
+[[nodiscard]] auto driveCache(isoline_cache_t& cache,
+                              core::async::Task<T> task,
+                              std::size_t maxTurns = DriveQueue::MaxTurns) -> std::expected<T, DriveError>
+{
+    if (cache.health == CacheHealth::Poisoned)
+        return std::unexpected { DriveError::Poisoned };
+    auto result = driveToEnd(cache.queue, std::move(task), maxTurns);
+    if (!result)
+    {
+        cache.queue.discard();
+        cache.health = CacheHealth::Poisoned;
+    }
+    return result;
+}
+
+} // namespace isoline::c::detail

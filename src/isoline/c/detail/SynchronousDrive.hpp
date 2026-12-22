@@ -25,6 +25,7 @@ enum class DriveError : uint8_t
 {
     NoProgress, ///< The task waits on something no queued work completes: its frame is leaked, not freed.
     Runaway,    ///< The task kept queueing work past the bound: its frame is leaked, not freed.
+    Poisoned,   ///< An earlier drive on the queue gave up: the task was never started.
 };
 
 /// The executor a cache's file system resumes and blocks on: a queue its caller drains. Both the home and the
@@ -59,30 +60,41 @@ class DriveQueue final: public core::async::IExecutor
     /// Runs every item, those the items queue included, up to MaxTurns.
     void drain();
 
+    /// Drops every queued item unrun, each giving up its claim on the work it would have resumed: what is
+    /// left of a drive that gave up, whose borrowed arguments may be gone by the time it would run.
+    void discard() noexcept;
+
+    /// Whether nothing is queued.
+    [[nodiscard]] auto empty() const noexcept -> bool { return _queue.empty(); }
+
   private:
     std::deque<core::async::detail::Parked> _queue; ///< What waits to run, oldest first.
 };
 
-/// Resumes @p handle, a task not yet started, on the calling thread: a switch site (scripts/check-thread-local.py),
-/// never inlined, so no caller's thread-affine state is live across it.
+/// Resumes @p handle, a task not yet started, on the calling thread: a switch site
+/// (scripts/check-thread-local.py), never inlined, so no caller's thread-affine state is live across it.
 void startTask(std::coroutine_handle<> handle);
 
 /// Starts @p task on the calling thread and runs @p queue until it ends, then runs what it left queued.
-/// @return The task's result (rethrowing what it threw); or why the drive gave up.
+/// @param maxTurns The most items the drive runs before it calls the task a runaway.
+/// @return The task's result (rethrowing what it threw); or why the drive gave up, which may leave items
+///         queued (Runaway): the caller discards them (DriveQueue::discard()) before anything they borrow
+///         ends.
 template <typename T>
-[[nodiscard]] auto driveToEnd(DriveQueue& queue, core::async::Task<T> task) -> std::expected<T, DriveError>
+[[nodiscard]] auto driveToEnd(DriveQueue& queue,
+                              core::async::Task<T> task,
+                              std::size_t maxTurns = DriveQueue::MaxTurns) -> std::expected<T, DriveError>
 {
     startTask(task.handle());
     auto turns = std::size_t { 0 };
     while (!task.done())
     {
-        if (turns++ == DriveQueue::MaxTurns || !queue.runOne())
+        if (turns++ == maxTurns || !queue.runOne())
         {
             // Freeing a frame something still points into would be a use after free that names nothing; a
             // leak names the coroutine (core::async::syncRunWith()).
             std::ignore = task.release();
-            return std::unexpected { turns > DriveQueue::MaxTurns ? DriveError::Runaway
-                                                                  : DriveError::NoProgress };
+            return std::unexpected { turns > maxTurns ? DriveError::Runaway : DriveError::NoProgress };
         }
     }
     queue.drain();

@@ -12,11 +12,13 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <coroutine>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <mutex>
 #include <random>
 #include <ranges>
 #include <span>
@@ -221,6 +223,70 @@ auto threadCount() -> std::size_t
 }
 
 } // namespace
+
+namespace
+{
+
+/// Queues the awaiting coroutine on @p queue again, and records its frame in @p frame.
+struct Requeue
+{
+    detail::DriveQueue& queue;
+    std::coroutine_handle<>& frame;
+
+    [[nodiscard]] auto await_ready() const noexcept -> bool { return false; }
+    void await_suspend(std::coroutine_handle<> handle)
+    {
+        frame = handle;
+        queue.submit(handle);
+    }
+    void await_resume() const noexcept {}
+};
+
+/// A task that never ends: each turn counts into @p turns, which its caller lends it, and queues it again.
+auto runaway(detail::DriveQueue& queue, int& turns, std::coroutine_handle<>& frame) -> core::async::Task<int>
+{
+    while (true)
+    {
+        ++turns;
+        co_await Requeue { .queue = queue, .frame = frame };
+    }
+}
+
+} // namespace
+
+TEST_CASE("Cache.driveThatGivesUpPoisonsTheCache", "[c-api][cache]")
+{
+    if (!compiledAvailable())
+        SKIP("the compiled engine does not run here");
+    auto const scratch = ScratchDirectory { "isoline-cache-poison-" };
+    auto* cache = static_cast<isoline_cache_t*>(nullptr);
+    REQUIRE(openCache(scratch.cacheDirectory(), &cache) == nullptr);
+    auto frame = std::coroutine_handle<> {};
+    auto turnsAfterTheDrive = 0;
+    {
+        auto turns = 0;
+        auto const guard = std::scoped_lock { cache->lock };
+        auto const result = detail::driveCache(*cache, runaway(cache->queue, turns, frame), 16);
+        REQUIRE_FALSE(result);
+        CHECK(result.error() == detail::DriveError::Runaway);
+        // What the runaway left queued borrows `turns`, which ends here: it is gone from the queue unrun.
+        CHECK(cache->queue.empty());
+        turnsAfterTheDrive = turns;
+    }
+    CHECK(turnsAfterTheDrive == 17);
+    // Every later operation is refused, and runs nothing of the runaway's.
+    auto* const engine = compiledEngine();
+    auto* module = static_cast<wasm_module_t*>(nullptr);
+    auto* const error =
+        isoline_module_new_cached(engine, cache, AnswerModule.data(), AnswerModule.size(), &module);
+    CHECK(isoline_error_code(error) == ISOLINE_ERROR_CACHE_STORAGE);
+    CHECK(module == nullptr);
+    isoline_error_delete(error);
+    wasm_engine_delete(engine);
+    isoline_cache_delete(cache);
+    // The drive leaked the runaway's frame, as a drive that gives up does; this case frees it.
+    frame.destroy();
+}
 
 TEST_CASE("Cache.missThenHit", "[c-api][cache]")
 {

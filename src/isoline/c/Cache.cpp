@@ -21,6 +21,7 @@
 #include <ranges>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -73,10 +74,19 @@ namespace
         return withCause(error, newError(ISOLINE_ERROR_CACHE_STORAGE, 0, description));
     }
 
-    /// The error of a drive that gave up.
-    auto driveError(DriveError /*error*/) noexcept -> isoline_error_t*
+    /// What CACHE_STORAGE says of a drive that gave up, one row per DriveError in enumerator order.
+    constexpr auto DriveErrorTexts = std::to_array<std::string_view>({
+        "the cache's operation made no progress",
+        "the cache's operation kept queueing work past its bound",
+        "the cache is unusable: an earlier operation of it gave up",
+    });
+    static_assert(DriveErrorTexts.size() == std::to_underlying(DriveError::Poisoned) + 1U,
+                  "one text per DriveError");
+
+    /// The error of a drive that gave up, or was refused.
+    auto driveError(DriveError error) noexcept -> isoline_error_t*
     {
-        return newError(ISOLINE_ERROR_CACHE_STORAGE, 0, "the cache's operation made no progress");
+        return newError(ISOLINE_ERROR_CACHE_STORAGE, 0, DriveErrorTexts[std::to_underlying(error)]);
     }
 
     using OpenResult = std::expected<void, isoline_error_t*>;
@@ -166,7 +176,7 @@ auto loadCached(std::shared_ptr<EngineState const> const& engine,
     auto const source = cache::CoreModuleSource { .moduleHash = cache::hashModule(bytes) };
     auto found = [&] {
         auto const guard = std::scoped_lock { cache.lock };
-        return driveToEnd(cache.queue, cache.cache->lookup(cache.cache->keyFor(source, identity)));
+        return driveCache(cache, cache.cache->lookup(cache.cache->keyFor(source, identity)));
     }();
     if (!found)
         return std::unexpected { driveError(found.error()) };
@@ -199,7 +209,7 @@ auto loadCached(std::shared_ptr<EngineState const> const& engine,
     // that made no progress.
     {
         auto const guard = std::scoped_lock { cache.lock };
-        std::ignore = driveToEnd(cache.queue, cache.cache->store(std::move(sealed)));
+        std::ignore = driveCache(cache, cache.cache->store(std::move(sealed)));
     }
     return shareModule(*std::move(loaded), engine, bytes);
 }
@@ -290,7 +300,7 @@ isoline_error_t* ISOLINE_CALL isoline_cache_open(isoline_cache_options_t const* 
                     fileSystem.error().toString()); // uncovered(no-native-file-system)
             opened->fileSystem = *std::move(fileSystem);
             auto const guard = std::scoped_lock { opened->lock };
-            auto const result = detail::driveToEnd(opened->queue, detail::openIn(opened.get(), options));
+            auto const result = detail::driveCache(*opened, detail::openIn(opened.get(), options));
             if (!result)
                 return detail::driveError(result.error()); // uncovered(open-without-progress)
             if (!*result)
