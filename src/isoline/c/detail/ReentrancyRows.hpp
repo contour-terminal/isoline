@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// What a host function, or a finalizer, may call on the store it runs in (plan P17a, D7): one row per family
-// of C entry, and its outcome while a call into the store is in progress. docs/c-api.md publishes the table,
-// and tests/c/reentrancy_test.c walks it, row by row, from inside a host function.
+// What a host function, or a finalizer, may call on the store it runs in (plan P17a, D7, and the P17b
+// amendment's Task 8 for component stores): one row per family of C entry, and its outcome while a call into
+// the store is in progress. A component store's callbacks are its host functions' (sync and async start), result
+// producers, cancel callbacks, resource destroy callbacks, and stream producers and consumers; the wake callback
+// runs on any thread and must not call in at all. docs/c-api.md publishes the table,
+// and tests/c/reentrancy_test.c walks it, row by row, from inside a host function; the component rows are
+// walked by src/isoline/c/ComponentReentrancy_test.cpp from inside each kind of component callback.
 //
 // The C layer refuses what a row refuses and nothing else: an entry that defines or instantiates asks
 // refusalWhileRunning() of its family, and every other entry is allowed by its row. A store deleted inside a
@@ -35,6 +39,14 @@ enum class Reentry : uint8_t
     ComponentLoop,
     /// isoline_component_func_call_async(), isoline_call_cancel(), _state(), _take_results(), _delete().
     ComponentAsyncCall,
+    ComponentStoreDelete, ///< isoline_component_store_delete().
+    ComponentCall,        ///< isoline_component_func_call(): a synchronous call (P12 D12).
+    ComponentInstantiate, ///< isoline_component_instantiate() on the same store.
+    HostCompletion,       ///< isoline_host_completion_*(): an asynchronous host call's settlement.
+    /// Value builders and readers, and the stream destinations, sources and wakers lent to a callback.
+    ComponentValues,
+    /// Any call on a component store from a callback its teardown runs (a resource's destroy, a finalizer).
+    ComponentTeardown,
 };
 
 /// What happens to a call of a family while a call into its store is in progress.
@@ -96,6 +108,33 @@ inline constexpr auto ReentrancyRows = std::to_array<ReentrancyRow>({
       "isoline_call_delete",
       ReentryOutcome::Allowed,
       "a call started inside runs on in the outer loop" },
+    { Reentry::ComponentStoreDelete,
+      "isoline_component_store_delete",
+      ReentryOutcome::Deferred,
+      "to the end of the outermost entry into the store; its calls end FAILED, and every later call on the "
+      "store is refused (STORE_DELETED)" },
+    { Reentry::ComponentCall,
+      "isoline_component_func_call",
+      ReentryOutcome::Allowed,
+      "a synchronous call into the store (P12 D12): the component model's may-enter rule decides, a trap if "
+      "not" },
+    { Reentry::ComponentInstantiate,
+      "isoline_component_instantiate on the same store",
+      ReentryOutcome::Refused,
+      "REENTRANT_CALL, so that no store grows under a call" },
+    { Reentry::HostCompletion,
+      "isoline_host_completion_resolve, _fail, _cancelled, _on_cancel, _copy, _release",
+      ReentryOutcome::Allowed,
+      "a settlement is delivered in a later turn, or before the call returns when made during its start" },
+    { Reentry::ComponentValues,
+      "value builders and readers, isoline_stream_destination_*, isoline_stream_source_*, "
+      "isoline_stream_waker_*",
+      ReentryOutcome::Allowed,
+      "" },
+    { Reentry::ComponentTeardown,
+      "any call on a component store from a callback its teardown runs",
+      ReentryOutcome::Refused,
+      "STORE_DELETED: the store is gone for every handle into it" },
 });
 
 static_assert(
@@ -103,7 +142,7 @@ static_assert(
         for (auto index = std::size_t { 0 }; auto const& row: ReentrancyRows)
             if (static_cast<std::size_t>(row.entry) != index++)
                 return false;
-        return ReentrancyRows.size() == static_cast<std::size_t>(Reentry::ComponentAsyncCall) + 1;
+        return ReentrancyRows.size() == static_cast<std::size_t>(Reentry::ComponentTeardown) + 1;
     }(),
     "ReentrancyRows: one row per Reentry, in order");
 

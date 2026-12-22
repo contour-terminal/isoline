@@ -552,6 +552,12 @@ What a host function, or a finalizer, may call on the store it runs in, on the s
 | calls on another store | allowed: an independent unit |
 | `isoline_component_store_tick`, `isoline_component_store_run_until` | refused: `REENTRANT_CALL`: only the outermost caller runs a component store's loop |
 | `isoline_component_func_call_async`, `isoline_call_cancel`, `isoline_call_state`, `isoline_call_take_results`, `isoline_call_delete` | allowed: a call started inside runs on in the outer loop |
+| `isoline_component_store_delete` | deferred: to the end of the outermost entry into the store; its calls end FAILED, and every later call on the store is refused (`STORE_DELETED`) |
+| `isoline_component_func_call` | allowed: a synchronous call into the store (P12 D12): the component model's may-enter rule decides, a trap if not |
+| `isoline_component_instantiate` on the same store | refused: `REENTRANT_CALL`, so that no store grows under a call |
+| `isoline_host_completion_resolve`, `_fail`, `_cancelled`, `_on_cancel`, `_copy`, `_release` | allowed: a settlement is delivered in a later turn, or before the call returns when made during its start |
+| value builders and readers, `isoline_stream_destination_*`, `isoline_stream_source_*`, `isoline_stream_waker_*` | allowed |
+| any call on a component store from a callback its teardown runs | refused: `STORE_DELETED`: the store is gone for every handle into it |
 
 <!-- c-api-reentrancy-docs: end -->
 

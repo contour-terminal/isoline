@@ -18,6 +18,7 @@
 #include <isoline/c/detail/ComponentStoreContext.hpp>
 #include <isoline/c/detail/ComponentValues.hpp>
 #include <isoline/c/detail/Error.hpp>
+#include <isoline/c/detail/ReentrancyRows.hpp>
 #include <isoline/c/detail/ErrorRows.hpp>
 #include <isoline/c/detail/Module.hpp>
 #include <isoline/c/detail/StoreContext.hpp>
@@ -407,7 +408,8 @@ isoline_component_instantiate(isoline_component_store_t* store,
             auto const context = detail::lockContext(store->context);
             if (!context)
                 return storeDeleted();
-            if (context->isRunning())
+            if (detail::reentryOutcome(detail::Reentry::ComponentInstantiate) == detail::ReentryOutcome::Refused
+                && context->isRunning())
                 return detail::newError(
                     ISOLINE_ERROR_REENTRANT_CALL,
                     0,
