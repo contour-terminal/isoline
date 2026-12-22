@@ -154,13 +154,14 @@ typedef struct isoline_val_t
 {
     wasm_valkind_t kind; /**< The kind: a wasm_valkind_t, ISOLINE_VALKIND_V128, _EXNREF or _ANYREF. */
     uint8_t reserved[7]; /**< Zero. */
+    /** The value, in the member its kind names. */
     union {
-        int32_t i32;
-        int64_t i64;
-        float32_t f32;
-        float64_t f64;
-        uint8_t v128[16]; /**< The vector's bytes, lowest lane byte first, as memory holds it. */
-        struct wasm_ref_t* ref;
+        int32_t i32;            /**< A WASM_I32 value. */
+        int64_t i64;            /**< A WASM_I64 value. */
+        float32_t f32;          /**< A WASM_F32 value. */
+        float64_t f64;          /**< A WASM_F64 value. */
+        uint8_t v128[16];       /**< The vector's bytes, lowest lane byte first, as memory holds it. */
+        struct wasm_ref_t* ref; /**< A reference of any reference kind, owned; NULL for a null. */
     } of;
 } isoline_val_t;
 
