@@ -1739,17 +1739,20 @@ template <OperationId Id>
     }
 }
 
-/// Whether the debug stop before the instruction of @p ordinal goes to the debugger: every stop does, or
+/// Whether the debug stop at @p pc goes to the debugger: the running instance has one, and every stop does or
 /// that one.
-/// @param debug What the stops of the running instance read.
-/// @param ordinal The instruction's ordinal in its module.
+/// @param context The invocation.
+/// @param pc The debug stop.
 /// @return Whether it does.
-[[nodiscard]] ISOLINE_INTERPRETER_BODY bool isStopAskedFor(runtime::InstanceDebugState const& debug,
-                                                           uint32_t ordinal) noexcept
+[[nodiscard]] ISOLINE_INTERPRETER_BODY bool isStopAskedFor(Context const& context, Word const* pc) noexcept
 {
     constexpr auto Bits = uint32_t { std::numeric_limits<uint64_t>::digits };
-    return debug.attention->load(std::memory_order_relaxed) != 0
-           || ((debug.breakpoints[ordinal / Bits] >> (ordinal % Bits)) & 1U) != 0;
+    auto const* const debug = context.instance->debug;
+    if (debug == nullptr)
+        return false;
+    auto const ordinal = secondIndexOf(immediateOperand<OperationId::DebugStop, 0>(pc));
+    return debug->attention->load(std::memory_order_relaxed) != 0
+           || ((debug->breakpoints[ordinal / Bits] >> (ordinal % Bits)) & 1U) != 0;
 }
 
 /// The debug stop: notes where the invocation is, and goes to the debugger where that asked for it. Neither a
@@ -1760,9 +1763,7 @@ template <OperationId Id>
 {
     constexpr auto Id = OperationId::DebugStop;
     state.context->lastStop = state.pc;
-    auto const* const debug = state.context->instance->debug;
-    if (debug != nullptr && isStopAskedFor(*debug, secondIndexOf(immediateOperand<Id, 0>(state.pc))))
-        [[unlikely]]
+    if (isStopAskedFor(*state.context, state.pc)) [[unlikely]]
         if (auto const flow = runStep(state, debugStop); flow != Flow::Continue)
             return flow;
     return next<Id>(state);
