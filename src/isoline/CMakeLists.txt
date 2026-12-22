@@ -983,6 +983,7 @@ if(ISOLINE_TESTING)
         "CodeBuffer"
         "CodeDump"
         "CodeMap"
+        "CodeMapping|interpreter"
         "CodeRegistry"
         "CollectionTrigger"
         "Collector"

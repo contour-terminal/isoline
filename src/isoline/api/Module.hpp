@@ -29,6 +29,11 @@ namespace isoline::validate
 class ValidatedModule;
 } // namespace isoline::validate
 
+namespace isoline::debug
+{
+class CodeMap;
+} // namespace isoline::debug
+
 namespace isoline::api
 {
 
@@ -515,6 +520,7 @@ class Module
   private:
     friend class Store;
     friend struct ComponentRuntimeAccess;
+    friend class debug::CodeMap;
     friend struct testing::ModuleAccess;
 
     struct Contents;
@@ -529,7 +535,7 @@ class Module
         EngineIdentity const& engine,
         std::shared_ptr<runtime::ModuleCode const> code);
 
-    /// The validated module it describes, which a Store instantiates.
+    /// The validated module it describes, which a Store instantiates and a debugger's CodeMap reads.
     /// @return The validated module, shared with every copy of this one.
     [[nodiscard]] std::shared_ptr<validate::ValidatedModule const> const& validated() const noexcept;
 

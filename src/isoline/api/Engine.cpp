@@ -21,6 +21,7 @@
 #include <isoline/api/IdentityOf.hpp>
 #include <isoline/api/RunnableHere.hpp>
 #include <isoline/api/detail/PrecompiledCode.hpp>
+#include <isoline/binary/Decoder.hpp>
 #include <isoline/cache/BuildIdentity.hpp>
 #include <isoline/cache/CacheKey.hpp>
 #include <isoline/cache/Envelope.hpp>
@@ -311,7 +312,10 @@ std::expected<std::shared_ptr<validate::ValidatedModule const>, LoadError> Engin
                                            _config.features,
                                            _config.load.decode,
                                            validate::BodyOrder::InSectionOrder,
-                                           engines::rowOf(_config.engine)->unrunnable)
+                                           engines::rowOf(_config.engine)->unrunnable,
+                                           _config.debugCode == DebugCode::Emitted
+                                               ? binary::InstructionOffsets::Recorded
+                                               : binary::InstructionOffsets::Omitted)
         .transform_error([](validate::ModuleError error) {
             return std::visit([](auto alternative) { return LoadError { std::move(alternative) }; },
                               std::move(error));

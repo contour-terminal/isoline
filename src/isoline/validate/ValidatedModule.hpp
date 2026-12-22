@@ -75,13 +75,15 @@ class ValidatedModule
     /// @param limits The implementation limits decoding enforces.
     /// @param order Where the bodies are checked among the module's rules.
     /// @param unrunnable The proposals the engine does not run.
+    /// @param offsets Whether the functions' instruction offsets are recorded (binary::decodeModule()).
     /// @return The validated module, or the first decode or validation error.
     [[nodiscard]] static std::expected<std::shared_ptr<ValidatedModule const>, ModuleError> load(
         std::span<std::byte const> bytes,
         FeatureSet features,
         binary::DecodeLimits const& limits,
         BodyOrder order,
-        FeatureSet unrunnable);
+        FeatureSet unrunnable,
+        binary::InstructionOffsets offsets = binary::InstructionOffsets::Omitted);
 
     /// The decoded module.
     [[nodiscard]] binary::Module const& module() const noexcept { return _module; }
