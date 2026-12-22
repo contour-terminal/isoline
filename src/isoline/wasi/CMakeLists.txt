@@ -19,6 +19,7 @@ add_library(isoline_wasi STATIC)
 add_library(isoline::wasi ALIAS isoline_wasi)
 target_sources(isoline_wasi
     PRIVATE
+        BlockingExecutor.cpp
         CallRecorder.cpp
         CommandRun.cpp
         NativeWasiServices.cpp
@@ -51,6 +52,7 @@ target_sources(isoline_wasi
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
+            BlockingExecutor.hpp
             CallRecorder.hpp
             CommandRun.hpp
             Grants.hpp

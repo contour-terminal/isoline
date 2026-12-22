@@ -2,7 +2,6 @@
 #include <isoline/cli/ComponentRun.hpp>
 
 #include <core/async/Task.hpp>
-#include <core/async/ThreadPoolExecutor.hpp>
 #include <core/net/EventLoop.hpp>
 
 #include <algorithm>
@@ -32,6 +31,7 @@
 #include <isoline/component/api/Component.hpp>
 #include <isoline/component/api/ComponentStore.hpp>
 #include <isoline/component/api/Linker.hpp>
+#include <isoline/wasi/BlockingExecutor.hpp>
 #include <isoline/wasi/CallRecorder.hpp>
 #include <isoline/wasi/CommandRun.hpp>
 #include <isoline/wasi/NativeWasiServices.hpp>
@@ -52,10 +52,6 @@ namespace
 
     /// The start of the name of the interface a wasi:http service exports, which `serve` runs (P14b D9).
     constexpr auto ServiceInterface = std::string_view { "wasi:http/handler@" };
-
-    /// The threads the WASI services' blocking calls run on: a blocking read of standard input holds one for
-    /// as long as nobody types (core::net::openStandardStreams() asks for two at least).
-    constexpr auto WasiBlockingThreads = std::size_t { 2 };
 
     /// The longest the run waits between two looks at the pumps it spawned, after its store is gone.
     constexpr auto PumpDrainPoll = std::chrono::microseconds { 1000 };
@@ -227,12 +223,14 @@ Work runComponent(VerbContext context,
 
     // The store's thread is the loop's (Task 17 ruling): the verb runs on it, and drives the store there.
     wasi::requireStoreOnLoopThread(*loop);
-    auto blocking = core::async::ThreadPoolExecutor { WasiBlockingThreads };
-    auto tls = co_await clientTlsFor(context, arguments, &blocking);
+    auto const blocking = wasi::BlockingExecutor::defaultPool();
+    auto tls = co_await clientTlsFor(context, arguments, &blocking->executor());
     if (!tls)
         co_return std::unexpected { std::move(tls.error()) };
-    auto native = wasi::makeNativeWasiServices(
-        *loop, blocking, context.environment.fileSystem, wasi::NativeNetworkOptions { .policy = *policy });
+    auto native = wasi::makeNativeWasiServices(*loop,
+                                               blocking->executor(),
+                                               context.environment.fileSystem,
+                                               wasi::NativeNetworkOptions { .policy = *policy });
     auto log = wasi::CallLog {};
     auto const& logPath = arguments.option(VerbOption::WasiCallLog);
     auto* const recorder = logPath ? &log : nullptr;
