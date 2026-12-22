@@ -11,12 +11,14 @@
 #include <expected>
 #include <format>
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <variant>
@@ -34,7 +36,10 @@
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/cache/IdentityEncoding.hpp>
+#include <isoline/debug/CodeLocation.hpp>
 #include <isoline/debug/Debugger.hpp>
+#include <isoline/debug/PausedGuest.hpp>
+#include <isoline/debug/testing/DebuggedGuest.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/execution/PageSizeProbe.hpp>
 #include <isoline/garbagecollection/CollectionPoll.hpp>
@@ -77,7 +82,18 @@ using isoline::api::StoreOptions;
 using isoline::api::Trap;
 using isoline::api::TrapCode;
 using isoline::api::Value;
+using isoline::debug::BreakpointError;
+using isoline::debug::BreakpointErrorCode;
+using isoline::debug::BreakpointId;
 using isoline::debug::Debugger;
+using isoline::debug::DebuggerOptions;
+using isoline::debug::FrameKind;
+using isoline::debug::PausedGuest;
+using isoline::debug::Resume;
+using isoline::debug::ResumeKind;
+using isoline::debug::StopAtEntry;
+using isoline::debug::StopReason;
+using isoline::debug::testing::DebuggedGuest;
 using isoline::interpreter::Dispatch;
 using isoline::runtime::DebugPosition;
 using isoline::runtime::DebugVerdict;
@@ -90,9 +106,14 @@ namespace runtime = isoline::runtime;
 namespace
 {
 
-/// A handler of a debugger that never stops.
+/// A handler of a debugger that is asked for no stop.
 class SilentHandler final: public isoline::debug::IDebugHandler
 {
+  public:
+    [[nodiscard]] isoline::debug::Resume onStop(isoline::debug::PausedGuest& /*guest*/) override
+    {
+        return {};
+    }
 };
 
 /// The interpreter's configuration under @p dispatch, with debug code or without.
@@ -216,19 +237,21 @@ class RecordingHook final: public runtime::IDebugHook
     {
     }
 
-    [[nodiscard]] InstanceDebugState const* stateOf(runtime::ModuleInstance const& /*instance*/) override
+    [[nodiscard]] InstanceDebugState const* stateOf(runtime::ModuleInstance const& /*instance*/,
+                                                    uint32_t /*address*/) override
     {
         return &_state;
     }
 
     void entered(IDebuggedInvocation& invocation) noexcept override { running.push_back(&invocation); }
 
-    void left(IDebuggedInvocation& invocation) noexcept override
+    [[nodiscard]] DebugVerdict left(IDebuggedInvocation& invocation) noexcept override
     {
         balanced = balanced && !running.empty() && running.back() == &invocation;
         if (!running.empty())
             running.pop_back();
         ++leftCount;
+        return DebugVerdict::Continue;
     }
 
     [[nodiscard]] DebugVerdict onStop(IDebuggedInvocation& invocation, uint32_t depth) noexcept override
@@ -597,28 +620,6 @@ TEST_CASE("Debugger.instancesOfOneModuleShareItsBreakpoints")
     CHECK(first->attention->load() == 0);
     CHECK(first->breakpoints[0] == 0);
     CHECK(std::ranges::all_of(std::span { others->breakpoints, 2 }, [](uint64_t word) { return word == 0; }));
-}
-
-TEST_CASE("Debugger.goesOnFromAStop")
-{
-    // It asks for no stop, so its hook is told of one here, by an invocation of the test's own. The handler
-    // and the invocation are held as their interfaces, which destroy them.
-    class StoppedInvocation final: public IDebuggedInvocation
-    {
-      public:
-        [[nodiscard]] uint32_t frameCount() const noexcept override { return 1; }
-        [[nodiscard]] DebugPosition position(uint32_t /*frame*/) const override { return {}; }
-    };
-    auto const handler = std::unique_ptr<isoline::debug::IDebugHandler> { std::make_unique<SilentHandler>() };
-    auto debugger = Debugger { *handler };
-    auto allocator = HeapMemoryAllocator {};
-    auto store = Store { Engine { interpreterConfig(DebugCode::Emitted) },
-                         allocator,
-                         StoreOptions { .limits = std::nullopt, .debugger = &debugger } };
-    auto* const hook = isoline::api::testing::runtimeOf(store).debugHook();
-    REQUIRE(hook != nullptr);
-    auto const invocation = std::unique_ptr<IDebuggedInvocation> { std::make_unique<StoppedInvocation>() };
-    CHECK(hook->onStop(*invocation, invocation->frameCount()) == DebugVerdict::Continue);
 }
 
 TEST_CASE("Debugger.observedDebugStoreRefusesAtomicsCode")
@@ -1131,4 +1132,584 @@ TEST_CASE("Debugger.terminateWithACollectionPausedEndsTheCall")
         CHECK(guest.store().isCollectionPaused());
         CHECK(guest.store().completePausedCollection(isoline::garbagecollection::PollMode::None).has_value());
     }
+}
+
+// What a debugger's client sees, of guests that really stop (debug/testing/DebuggedGuest.hpp).
+
+namespace
+{
+
+/// 0: local.get, i32.const, i32.add, end. 1: local.get, call, call, end.
+constexpr auto TwoCalls = std::string_view { R"((module (type $unary (func (param i32) (result i32)))
+    (func $leaf (type $unary) (i32.add (local.get 0) (i32.const 1)))
+    (func (export "main") (type $unary) (call $leaf (call $leaf (local.get 0))))))" };
+
+/// The host function (function 0) is called by 1, and tail-called by 2, which 3 calls; 4 is a leaf, and 5
+/// calls 3.
+constexpr auto HostCalls = std::string_view { R"((module (type $unary (func (param i32) (result i32)))
+    (import "host" "call" (func $host (type $unary)))
+    (func (export "calls") (type $unary) (call $host (local.get 0)))
+    (func $tail (export "tailCalls") (type $unary) (return_call $host (local.get 0)))
+    (func $below (export "below") (type $unary) (call $tail (local.get 0)))
+    (func (export "leaf") (type $unary) (i32.add (local.get 0) (i32.const 1)))
+    (func (export "belowTwo") (type $unary) (call $below (local.get 0)))))" };
+
+using Stops = std::vector<std::string>;
+using isoline::debug::testing::isInterrupted;
+
+} // namespace
+
+TEST_CASE("Debugger.stopsBeforeTheInstruction")
+{
+    auto debugged = DebuggedGuest { eachDispatch() };
+    // 0: i32.const, local.get, i32.store, local.get, end.
+    auto const module = debugged.load("a", R"((module (memory (export "memory") 1)
+        (func (export "main") (param i32) (result i32)
+            (i32.store (i32.const 0) (local.get 0)) (local.get 0))))");
+    auto const instance = debugged.instantiate(module);
+    auto const memory = instance.memory("memory").value();
+    auto const stored = [&] {
+        return std::to_integer<int>(instance.memoryRange(memory, 0, 1).value()[0]);
+    };
+    auto const store = debugged.breakAt(module, 0, 2);
+    auto const after = debugged.breakAt(module, 0, 3);
+    auto seen = std::vector<std::pair<std::optional<BreakpointId>, int>> {};
+    debugged.intercept = [&](PausedGuest& guest) -> std::optional<Resume> {
+        CHECK(guest.reason() == StopReason::Breakpoint);
+        seen.emplace_back(guest.breakpoint(), stored());
+        return std::nullopt;
+    };
+    CHECK(debugged.call(instance, "main", 42) == 42U);
+    CHECK(debugged.stops == Stops { "Breakpoint a0:2", "Breakpoint a0:3" });
+    CHECK(seen == decltype(seen) { { store, 0 }, { after, 42 } });
+}
+
+TEST_CASE("Debugger.stopsInAStartFunction")
+{
+    auto debugged = DebuggedGuest { eachDispatch() };
+    auto const module = debugged.load("a", "(module (func $start nop) (start $start))");
+    // Before anything of it is instantiated.
+    std::ignore = debugged.breakAt(module, 0, 0);
+    debugged.resumes = { Resume { ResumeKind::StepOver } };
+    std::ignore = debugged.instantiate(module);
+    CHECK(debugged.stops == Stops { "Breakpoint a0:0", "Step a0:1" });
+}
+
+TEST_CASE("Debugger.stopsInEveryInstanceOfAModule")
+{
+    auto debugged = DebuggedGuest { eachDispatch() };
+    auto const module = debugged.load("a", TwoCalls);
+    auto const other = debugged.load("b", TwoCalls);
+    auto const before = debugged.instantiate(module);
+    std::ignore = debugged.breakAt(module, 1, 0);
+    auto const later = debugged.instantiate(module);
+    auto const unrelated = debugged.instantiate(other);
+    auto instances = std::vector<uint32_t> {};
+    debugged.intercept = [&](PausedGuest& guest) -> std::optional<Resume> {
+        instances.push_back(guest.frames().front().instance);
+        return std::nullopt;
+    };
+    for (auto const& instance: { before, later, unrelated })
+        CHECK(debugged.call(instance, "main", 1) == 3U);
+    CHECK(debugged.stops == Stops { "Breakpoint a1:0", "Breakpoint a1:0" });
+    REQUIRE(instances.size() == 2);
+    CHECK(instances[0] != instances[1]);
+}
+
+TEST_CASE("Debugger.aHandlerMayClearAndSetBreakpoints")
+{
+    auto debugged = DebuggedGuest { eachDispatch() };
+    auto const module = debugged.load("a", TwoCalls);
+    auto const instance = debugged.instantiate(module);
+    auto current = debugged.breakAt(module, 0, 0);
+    auto next = uint32_t { 1 };
+    debugged.intercept = [&](PausedGuest& guest) -> std::optional<Resume> {
+        CHECK(guest.breakpoint() == current);
+        CHECK(debugged.debugger().clearBreakpoint(current).has_value());
+        if (next < 4)
+            current = debugged.breakAt(module, 0, next++);
+        return std::nullopt;
+    };
+    CHECK(debugged.call(instance, "main", 1) == 3U);
+    // Each set the next one, and the last none: the second call stops nowhere.
+    CHECK(
+        debugged.stops
+        == Stops {
+            "Breakpoint a0:0 a1:1", "Breakpoint a0:1 a1:1", "Breakpoint a0:2 a1:1", "Breakpoint a0:3 a1:1" });
+}
+
+TEST_CASE("Debugger.twoBreakpointsAtOnePlaceClearSeparately")
+{
+    auto debugged = DebuggedGuest { eachDispatch() };
+    auto const module = debugged.load("a", TwoCalls);
+    auto const instance = debugged.instantiate(module);
+    auto const first = debugged.breakAt(module, 1, 2);
+    auto const second = debugged.breakAt(module, 1, 2);
+    CHECK(first != second);
+    auto seen = std::vector<std::optional<BreakpointId>> {};
+    debugged.intercept = [&](PausedGuest& guest) -> std::optional<Resume> {
+        seen.push_back(guest.breakpoint());
+        return std::nullopt;
+    };
+    CHECK(debugged.call(instance, "main", 1) == 3U);
+    CHECK(debugged.debugger().clearBreakpoint(first).has_value());
+    CHECK(debugged.call(instance, "main", 1) == 3U);
+    CHECK(debugged.debugger().clearBreakpoint(second).has_value());
+    CHECK(debugged.call(instance, "main", 1) == 3U);
+    // One stop for both, by the first; then the second alone; then none.
+    CHECK(seen == std::vector<std::optional<BreakpointId>> { first, second });
+    // A number is not used again.
+    auto const third = debugged.breakAt(module, 1, 2);
+    CHECK(third != first);
+    CHECK(third != second);
+    auto const noSuchBreakpoint =
+        std::unexpected { BreakpointError { .code = BreakpointErrorCode::NoSuchBreakpoint } };
+    CHECK(debugged.debugger().clearBreakpoint(first) == noSuchBreakpoint);
+    CHECK(debugged.debugger().clearBreakpoint(BreakpointId {}) == noSuchBreakpoint);
+}
+
+TEST_CASE("Debugger.refusesABreakpointThatCannotStop")
+{
+    auto debugged = DebuggedGuest { isoline::api::bestDispatch() };
+    auto const module = debugged.load("a", TwoCalls);
+    auto const start = module.at(0, 1);
+    auto const inside =
+        isoline::debug::CodeLocation { .function = start.function, .offset = start.offset + 1 };
+    CHECK(debugged.debugger().setBreakpoint(module.module, inside)
+          == std::unexpected {
+              BreakpointError { .code = BreakpointErrorCode::NotAStop, .nextStop = module.at(0, 2) } });
+    auto const production = Engine { interpreterConfig(DebugCode::Omitted) };
+    CHECK(debugged.debugger().setBreakpoint(loadText(production, TwoCalls), start)
+          == std::unexpected { BreakpointError { .code = BreakpointErrorCode::NoDebugCode } });
+}
+
+TEST_CASE("Debugger.pausesFromAnotherThread")
+{
+    // The guest loops for ever, and says that it runs through the host function.
+    auto debugged = DebuggedGuest { eachDispatch() };
+    auto isRunning = std::atomic<bool> { false };
+    debugged.imports.define(
+        "host",
+        "started",
+        isoline::binary::FuncType {},
+        runtime::makeHostFunction(
+            [&isRunning](runtime::HostContext&,
+                         std::span<Value const>,
+                         std::span<Value>) noexcept -> std::expected<void, runtime::Abrupt> {
+                isRunning.store(true);
+                isRunning.notify_one();
+                return {};
+            }));
+    auto const module = debugged.load("a", R"((module (import "host" "started" (func $started))
+        (func (export "main") (param i32) (result i32) (call $started) (loop $again (br $again)) unreachable)))");
+    auto const instance = debugged.instantiate(module);
+    debugged.resumes = { Resume { ResumeKind::Terminate } };
+    auto asking = std::thread { [&] {
+        isRunning.wait(false);
+        debugged.debugger().requestPause();
+    } };
+    auto const outcome = debugged.call(instance, "main", 0);
+    asking.join();
+    CHECK(isInterrupted(outcome));
+    REQUIRE(debugged.stops.size() == 1);
+    CHECK(debugged.stops[0].starts_with("Pause a0:"));
+}
+
+TEST_CASE("Debugger.aPauseIsKeptUntilAStopAnswersIt")
+{
+    auto debugged = DebuggedGuest { eachDispatch() };
+    auto const module = debugged.load("a", TwoCalls);
+    auto const instance = debugged.instantiate(module);
+    SECTION("asked for before the call")
+    {
+        debugged.debugger().requestPause();
+        debugged.debugger().requestPause();
+        CHECK(debugged.call(instance, "main", 1) == 3U);
+        CHECK(debugged.stops == Stops { "Pause a1:0" });
+    }
+    SECTION("answered by a stop for another reason")
+    {
+        std::ignore = debugged.breakAt(module, 1, 0);
+        debugged.debugger().requestPause();
+        CHECK(debugged.call(instance, "main", 1) == 3U);
+        CHECK(debugged.stops == Stops { "Breakpoint a1:0" });
+    }
+    SECTION("asked for while the guest is paused")
+    {
+        std::ignore = debugged.breakAt(module, 1, 0);
+        debugged.intercept = [&](PausedGuest& guest) -> std::optional<Resume> {
+            if (guest.reason() == StopReason::Breakpoint)
+                debugged.debugger().requestPause();
+            return std::nullopt;
+        };
+        CHECK(debugged.call(instance, "main", 1) == 3U);
+        CHECK(debugged.stops == Stops { "Breakpoint a1:0", "Pause a1:1" });
+    }
+}
+
+TEST_CASE("Debugger.stopsAtEntryOfTheOutermostCallOnly")
+{
+    auto debugged = DebuggedGuest { eachDispatch(), DebuggerOptions { .entry = StopAtEntry::Yes } };
+    debugged.defineHost({ 4 });
+    auto const module = debugged.load("a", HostCalls);
+    auto const instance = debugged.instantiate(module);
+    // The host function's call of 3 is a nested one.
+    CHECK(debugged.call(instance, "calls", 1) == 2U);
+    CHECK(debugged.call(instance, "leaf", 1) == 2U);
+    CHECK(debugged.stops == Stops { "Entry a0:0", "Entry a3:0" });
+    // A breakpoint there wins, with one stop, and a start function is an outermost call.
+    std::ignore = debugged.breakAt(module, 3, 0);
+    debugged.stops.clear();
+    CHECK(debugged.call(instance, "leaf", 1) == 2U);
+    std::ignore = debugged.instantiate(debugged.load("b", "(module (func $start nop) (start $start))"));
+    CHECK(debugged.stops == Stops { "Breakpoint a3:0", "Entry b0:0" });
+}
+
+TEST_CASE("Debugger.breakpointWinsOverAStepEndingThere")
+{
+    auto debugged = DebuggedGuest { eachDispatch() };
+    auto const module = debugged.load("a", TwoCalls);
+    auto const instance = debugged.instantiate(module);
+    std::ignore = debugged.breakAt(module, 1, 0);
+    SECTION("where the step ends")
+    {
+        std::ignore = debugged.breakAt(module, 1, 1);
+        debugged.resumes = { Resume { ResumeKind::StepOver } };
+        CHECK(debugged.call(instance, "main", 1) == 3U);
+        CHECK(debugged.stops == Stops { "Breakpoint a1:0", "Breakpoint a1:1" });
+    }
+    SECTION("during the step, which it ends")
+    {
+        // In what the step goes over: the handler goes on, and the step does not end later.
+        auto const inside = debugged.breakAt(module, 0, 2);
+        debugged.resumes = { Resume { .kind = ResumeKind::StepOver, .within = { module.range(1, 0, 3) } } };
+        debugged.intercept = [&](PausedGuest& guest) -> std::optional<Resume> {
+            if (guest.breakpoint() == inside)
+                CHECK(debugged.debugger().clearBreakpoint(inside).has_value());
+            return std::nullopt;
+        };
+        CHECK(debugged.call(instance, "main", 1) == 3U);
+        CHECK(debugged.stops == Stops { "Breakpoint a1:0", "Breakpoint a0:2 a1:1" });
+    }
+}
+
+TEST_CASE("Debugger.proceedGoesOnAsIfNotStopped")
+{
+    // Function 1 calls function 0 twice, by its instructions 1 and 2.
+    auto debugged = DebuggedGuest { eachDispatch() };
+    auto const module = debugged.load("a", TwoCalls);
+    auto const instance = debugged.instantiate(module);
+    auto const proceed = Resume { ResumeKind::Proceed };
+    auto const run = [&](std::initializer_list<Resume> resumes) {
+        debugged.resumes = resumes;
+        debugged.stops.clear();
+        CHECK(debugged.call(instance, "main", 1) == 3U);
+        return debugged.stops;
+    };
+    SECTION("in what a step goes over")
+    {
+        std::ignore = debugged.breakAt(module, 1, 1);
+        std::ignore = debugged.breakAt(module, 0, 2);
+        CHECK(run({ Resume { ResumeKind::StepOver }, proceed, Resume {}, Resume {} })
+              == Stops { "Breakpoint a1:1", "Breakpoint a0:2 a1:1", "Step a1:2", "Breakpoint a0:2 a1:2" });
+        // Continue ends the step.
+        CHECK(run({ Resume { ResumeKind::StepOver }, Resume {}, Resume {} })
+              == Stops { "Breakpoint a1:1", "Breakpoint a0:2 a1:1", "Breakpoint a0:2 a1:2" });
+    }
+    SECTION("in the stepping frame, within the step's offsets")
+    {
+        std::ignore = debugged.breakAt(module, 1, 0);
+        std::ignore = debugged.breakAt(module, 1, 1);
+        auto const line = Resume { .kind = ResumeKind::StepOver, .within = { module.range(1, 0, 3) } };
+        CHECK(run({ line, proceed }) == Stops { "Breakpoint a1:0", "Breakpoint a1:1", "Step a1:3" });
+        CHECK(run({ line, Resume {} }) == Stops { "Breakpoint a1:0", "Breakpoint a1:1" });
+    }
+    SECTION("where the step ends")
+    {
+        std::ignore = debugged.breakAt(module, 1, 0);
+        std::ignore = debugged.breakAt(module, 1, 1);
+        CHECK(run({ Resume { ResumeKind::StepOver }, proceed, Resume { ResumeKind::StepOver } })
+              == Stops { "Breakpoint a1:0", "Breakpoint a1:1", "Step a1:1", "Step a1:2" });
+        // A step reported as ended does not go on.
+        CHECK(run({ Resume { ResumeKind::StepOver }, proceed, proceed })
+              == Stops { "Breakpoint a1:0", "Breakpoint a1:1", "Step a1:1" });
+    }
+    SECTION("without a step")
+    {
+        std::ignore = debugged.breakAt(module, 1, 0);
+        CHECK(run({ proceed }) == Stops { "Breakpoint a1:0" });
+    }
+    SECTION("with a pause pending")
+    {
+        std::ignore = debugged.breakAt(module, 1, 0);
+        debugged.debugger().requestPause();
+        CHECK(run({ proceed, proceed }) == Stops { "Breakpoint a1:0", "Pause a1:0" });
+    }
+    SECTION("with a second breakpoint there")
+    {
+        auto const first = debugged.breakAt(module, 1, 0);
+        auto const second = debugged.breakAt(module, 1, 0);
+        auto seen = std::vector<std::optional<BreakpointId>> {};
+        debugged.intercept = [&](PausedGuest& guest) -> std::optional<Resume> {
+            seen.push_back(guest.breakpoint());
+            // One set here now is for the next time.
+            if (guest.breakpoint() == second)
+                std::ignore = debugged.breakAt(module, 1, 0);
+            return std::nullopt;
+        };
+        CHECK(run({ proceed, proceed }) == Stops { "Breakpoint a1:0", "Breakpoint a1:0" });
+        CHECK(seen == std::vector<std::optional<BreakpointId>> { first, second });
+    }
+}
+
+TEST_CASE("Debugger.proceedReportsEveryReasonInOrder")
+{
+    auto debugged = DebuggedGuest { eachDispatch(), DebuggerOptions { .entry = StopAtEntry::Yes } };
+    auto const module = debugged.load("a", TwoCalls);
+    auto const instance = debugged.instantiate(module);
+    std::ignore = debugged.breakAt(module, 1, 0);
+    debugged.debugger().requestPause();
+    debugged.resumes = { Resume { ResumeKind::Proceed },
+                         Resume { ResumeKind::Proceed },
+                         Resume { ResumeKind::StepOver } };
+    CHECK(debugged.call(instance, "main", 1) == 3U);
+    CHECK(debugged.stops == Stops { "Breakpoint a1:0", "Entry a1:0", "Pause a1:0", "Step a1:1" });
+}
+
+TEST_CASE("Debugger.showsAHostFrameBetweenInvocations")
+{
+    auto debugged = DebuggedGuest { eachDispatch() };
+    auto const stopsOf = [&](std::vector<uint32_t> hostCalls, std::string_view name) {
+        debugged.defineHost(std::move(hostCalls));
+        auto const module = debugged.load("a", HostCalls);
+        auto const instance = debugged.instantiate(module);
+        std::ignore = debugged.breakAt(module, 3, 0);
+        debugged.stops.clear();
+        CHECK(debugged.call(instance, name, 1) == 2U);
+        return debugged.stops;
+    };
+    CHECK(stopsOf({ 4 }, "calls") == Stops { "Breakpoint a3:0 host a0:1" });
+    // A frame that tail-called the host function is gone, the invocation's only one too.
+    CHECK(stopsOf({ 4 }, "below") == Stops { "Breakpoint a3:0 host a2:1" });
+    CHECK(stopsOf({ 4 }, "belowTwo") == Stops { "Breakpoint a3:0 host a2:1 a4:1" });
+    CHECK(stopsOf({ 4 }, "tailCalls") == Stops { "Breakpoint a3:0 host" });
+}
+
+TEST_CASE("Debugger.listsEveryInvocationInProgress")
+{
+    // Each call of the host function calls "calls" again, down to 0, and then the leaf.
+    auto debugged = DebuggedGuest { eachDispatch() };
+    auto depth = 0;
+    debugged.imports.define(
+        "host",
+        "call",
+        isoline::binary::FuncType { .params = { isoline::binary::I32 }, .results = { isoline::binary::I32 } },
+        runtime::makeHostFunction(
+            [&depth](runtime::HostContext& context,
+                     std::span<Value const> args,
+                     std::span<Value> results) noexcept -> std::expected<void, runtime::Abrupt> {
+                auto const& caller = context.store().moduleInstance(context.callerInstance().value());
+                return context.invoke(caller.functions.at(++depth < 3 ? 1 : 4), args, results);
+            }));
+    auto const module = debugged.load("a", HostCalls);
+    auto const instance = debugged.instantiate(module);
+    std::ignore = debugged.breakAt(module, 3, 0);
+    debugged.resumes = { Resume { ResumeKind::StepOut }, Resume { ResumeKind::StepOut } };
+    CHECK(debugged.call(instance, "calls", 1) == 2U);
+    CHECK(debugged.stops
+          == Stops { "Breakpoint a3:0 host a0:1 host a0:1 host a0:1",
+                     "Step a0:2 host a0:1 host a0:1",
+                     "Step a0:2 host a0:1" });
+}
+
+TEST_CASE("Debugger.stopsRightAfterATailCalledHostFunctionReturned")
+{
+    // The invocation stood below the tail call while the host function ran; now it stands at its own stop.
+    auto debugged = DebuggedGuest { eachDispatch() };
+    debugged.defineHost({ 4 });
+    auto const module = debugged.load("a", HostCalls);
+    auto const instance = debugged.instantiate(module);
+    std::ignore = debugged.breakAt(module, 2, 2);
+    debugged.resumes = { Resume { ResumeKind::StepOver } };
+    CHECK(debugged.call(instance, "belowTwo", 1) == 2U);
+    CHECK(debugged.stops == Stops { "Breakpoint a2:2 a4:1", "Step a4:2" });
+}
+
+TEST_CASE("Debugger.terminateEndsTheOutermostCall")
+{
+    // The host function swallows the trap of the call the handler ends, and calls on.
+    auto debugged = DebuggedGuest { eachDispatch() };
+    debugged.defineHost({ 4, 4 }, DebuggedGuest::Failures::Swallowed);
+    auto const module = debugged.load("a", HostCalls);
+    auto const instance = debugged.instantiate(module);
+    auto const breakpoint = debugged.breakAt(module, 3, 0);
+    debugged.resumes = { Resume { ResumeKind::Terminate } };
+    CHECK(isInterrupted(debugged.call(instance, "calls", 1)));
+    // Neither the second call nor the outer guest stopped again.
+    CHECK(debugged.stops == Stops { "Breakpoint a3:0 host a0:1" });
+    CHECK(debugged.debugger().clearBreakpoint(breakpoint).has_value());
+    CHECK(debugged.call(instance, "calls", 1) == 2U);
+    CHECK(debugged.stops.size() == 1);
+}
+
+TEST_CASE("Debugger.terminateEndsACallThatStopsNoMore")
+{
+    // The host function swallows the trap, and the guest runs no instruction after it.
+    enum class HostEnds : uint8_t
+    {
+        Returning,
+        Throwing,
+        Trapping,
+    };
+    auto const ends = GENERATE(HostEnds::Returning, HostEnds::Throwing, HostEnds::Trapping);
+    CAPTURE(ends);
+    auto debugged = DebuggedGuest { eachDispatch() };
+    debugged.imports.define(
+        "host",
+        "call",
+        isoline::binary::FuncType { .params = { isoline::binary::I32 }, .results = { isoline::binary::I32 } },
+        runtime::makeHostFunction(
+            [ends](runtime::HostContext& context,
+                   std::span<Value const> args,
+                   std::span<Value> results) noexcept -> std::expected<void, runtime::Abrupt> {
+                auto const& caller = context.store().moduleInstance(context.callerInstance().value());
+                std::ignore = context.invoke(caller.functions.at(1), args, results);
+                if (ends == HostEnds::Trapping)
+                    return std::unexpected { runtime::Abrupt { Trap { TrapCode::Unreachable } } };
+                if (ends == HostEnds::Throwing)
+                    return std::unexpected { context.addException(caller.tags.at(0), {})
+                                                 .transform([](runtime::ExnAddr exception) {
+                                                     return runtime::Abrupt { runtime::Thrown { exception } };
+                                                 })
+                                                 .value() };
+                return {};
+            }));
+    auto const module = debugged.load("a", R"((module (type $unary (func (param i32) (result i32)))
+        (import "host" "call" (func $host (type $unary)))
+        (tag $oops)
+        (func (export "leaf") (type $unary) (local.get 0))
+        (func (export "calls") (type $unary) (call $host (local.get 0)))
+        (func (export "tailCalls") (type $unary) (return_call $host (local.get 0)))))");
+    auto const instance = debugged.instantiate(module);
+    auto const breakpoint = debugged.breakAt(module, 0, 0);
+    for (auto const* const name: { "tailCalls", "calls" })
+    {
+        CAPTURE(name);
+        debugged.stops.clear();
+        debugged.resumes = { Resume { ResumeKind::Terminate } };
+        CHECK(isInterrupted(debugged.call(instance, name, 1)));
+        CHECK(debugged.stops.size() == 1);
+    }
+    CHECK(debugged.debugger().clearBreakpoint(breakpoint).has_value());
+    CHECK(debugged.call(instance, "leaf", 1) == 1U);
+    // Undisturbed, each call ends as its host function says.
+    CHECK(debugged.call(instance, "tailCalls", 1).has_value() == (ends == HostEnds::Returning));
+    CHECK_FALSE(isInterrupted(debugged.call(instance, "tailCalls", 1)));
+}
+
+TEST_CASE("Debugger.aPauseDuringAStepEndsIt")
+{
+    // What the step goes over calls a host function, which asks for the pause.
+    auto debugged = DebuggedGuest { eachDispatch() };
+    debugged.imports.define(
+        "host",
+        "pause",
+        isoline::binary::FuncType {},
+        runtime::makeHostFunction(
+            [&debugged](runtime::HostContext&,
+                        std::span<Value const>,
+                        std::span<Value>) noexcept -> std::expected<void, runtime::Abrupt> {
+                debugged.debugger().requestPause();
+                return {};
+            }));
+    // 0: call, local.get, end. 1: local.get, call, end.
+    auto const module = debugged.load("a", R"((module (import "host" "pause" (func $pause))
+        (func $callee (param i32) (result i32) (call $pause) (local.get 0))
+        (func (export "main") (param i32) (result i32) (call $callee (local.get 0)))))");
+    auto const instance = debugged.instantiate(module);
+    std::ignore = debugged.breakAt(module, 1, 1);
+    debugged.resumes = { Resume { ResumeKind::StepOver } };
+    CHECK(debugged.call(instance, "main", 1) == 1U);
+    CHECK(debugged.stops == Stops { "Breakpoint a1:1", "Pause a0:1 a1:1" });
+}
+
+TEST_CASE("Debugger.keepsOnlyTheModulesItNeeds")
+{
+    auto debugged = DebuggedGuest { isoline::api::bestDispatch() };
+    auto const module = debugged.load("a", TwoCalls);
+    auto const code = std::weak_ptr { module.module.code() };
+    auto const holders = code.use_count();
+    auto const setAndClear = [&] {
+        // Refused, then set twice and cleared.
+        CHECK_FALSE(debugged.debugger().setBreakpoint(module.module, {}).has_value());
+        auto const first = debugged.breakAt(module, 0, 0);
+        auto const second = debugged.breakAt(module, 0, 1);
+        CHECK(debugged.debugger().clearBreakpoint(first).has_value());
+        CHECK(debugged.debugger().clearBreakpoint(second).has_value());
+    };
+    setAndClear();
+    CHECK(code.use_count() == holders);
+    // An instance's stops read its module's bits, so that stays until the store is gone.
+    auto const instance = debugged.instantiate(module);
+    setAndClear();
+    std::ignore = debugged.breakAt(module, 1, 0);
+    CHECK(debugged.call(instance, "main", 1) == 3U);
+    CHECK(debugged.stops == Stops { "Breakpoint a1:0" });
+}
+
+TEST_CASE("Debugger.aGuestCallInTheHandlerStopsNowhere")
+{
+    auto debugged = DebuggedGuest { eachDispatch() };
+    debugged.defineHost({ 4 });
+    auto const module = debugged.load("a", HostCalls);
+    auto const instance = debugged.instantiate(module);
+    std::ignore = debugged.breakAt(module, 3, 0);
+    auto evaluated = std::vector<std::expected<uint32_t, isoline::api::CallError>> {};
+    debugged.intercept = [&](PausedGuest&) -> std::optional<Resume> {
+        // Past the same breakpoint, through a host call, and before the frames are asked for.
+        evaluated.push_back(debugged.call(instance, "calls", 40));
+        return std::nullopt;
+    };
+    debugged.resumes = { Resume { ResumeKind::StepOver } };
+    CHECK(debugged.call(instance, "calls", 1) == 2U);
+    CHECK(debugged.stops == Stops { "Breakpoint a3:0 host a0:1", "Step a3:1 host a0:1" });
+    CHECK(evaluated == decltype(evaluated) { 41U, 41U });
+}
+
+TEST_CASE("Debugger.outlivesItsStoreAndServesAnother")
+{
+    auto debugged = DebuggedGuest { eachDispatch() };
+    auto const module = debugged.load("a", TwoCalls);
+    auto const forgotten = debugged.load("b", TwoCalls);
+    auto const breakpoint = debugged.breakAt(module, 1, 0);
+    CHECK(debugged.call(debugged.instantiate(module), "main", 1) == 3U);
+    CHECK(debugged.call(debugged.instantiate(forgotten), "main", 1) == 3U);
+    CHECK(debugged.stops == Stops { "Breakpoint a1:0" });
+    debugged.openStore();
+    // The breakpoint holds in the new store, and may be set, too, for a module only the old one had.
+    CHECK(debugged.call(debugged.instantiate(module), "main", 1) == 3U);
+    CHECK(debugged.stops.size() == 2);
+    std::ignore = debugged.breakAt(forgotten, 0, 3);
+    CHECK(debugged.call(debugged.instantiate(forgotten), "main", 1) == 3U);
+    CHECK(debugged.stops.size() == 4);
+    debugged.closeStore();
+    CHECK(debugged.debugger().clearBreakpoint(breakpoint).has_value());
+}
+
+TEST_CASE("Debugger.knowsTheModuleOfNoOtherInstance")
+{
+    auto debugged = DebuggedGuest { isoline::api::bestDispatch() };
+    auto const module = debugged.load("a", TwoCalls);
+    auto const instance = debugged.instantiate(module);
+    std::ignore = debugged.breakAt(module, 1, 0);
+    debugged.intercept = [&](PausedGuest& guest) -> std::optional<Resume> {
+        auto frame = guest.frames().front();
+        CHECK(guest.moduleOf(frame) != nullptr);
+        frame.instance += 1;
+        CHECK(guest.moduleOf(frame) == nullptr);
+        CHECK(guest.moduleOf({ .kind = FrameKind::Host }) == nullptr);
+        return std::nullopt;
+    };
+    CHECK(debugged.call(instance, "main", 1) == 3U);
+    CHECK(debugged.stops.size() == 1);
 }

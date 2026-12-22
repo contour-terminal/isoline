@@ -321,17 +321,27 @@ there. This page does not describe the names; their pages do. It is generated fr
 | `isoline::config::versionPatch` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1config.html) |
 | `isoline::debug::BreakpointError` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1BreakpointError.html) |
 | `isoline::debug::BreakpointErrorCode` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
+| `isoline::debug::BreakpointId` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1BreakpointId.html) |
 | `isoline::debug::CodeLocation` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1CodeLocation.html) |
 | `isoline::debug::CodeMap` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1debug_1_1CodeMap.html) |
 | `isoline::debug::Debugger` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1debug_1_1Debugger.html) |
 | `isoline::debug::DebuggerOptions` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1DebuggerOptions.html) |
 | `isoline::debug::FrameEnd` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
+| `isoline::debug::FrameInfo` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1FrameInfo.html) |
+| `isoline::debug::FrameKind` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
 | `isoline::debug::IDebugHandler` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1debug_1_1IDebugHandler.html) |
 | `isoline::debug::OffsetRange` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1OffsetRange.html) |
+| `isoline::debug::PausedGuest` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1debug_1_1PausedGuest.html) |
+| `isoline::debug::Resume` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1Resume.html) |
+| `isoline::debug::ResumeKind` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
 | `isoline::debug::StepDecision` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
 | `isoline::debug::StepKind` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
 | `isoline::debug::StepPoint` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1StepPoint.html) |
 | `isoline::debug::Stepper` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1debug_1_1Stepper.html) |
+| `isoline::debug::StopAtEntry` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
+| `isoline::debug::StopOnThrow` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
+| `isoline::debug::StopOnTrap` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
+| `isoline::debug::StopReason` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
 | `isoline::featureRow` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline.html) |
 | `isoline::version` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline.html) |
 <!-- api-names:end -->

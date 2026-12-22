@@ -601,7 +601,8 @@ class Invocation final: public garbagecollection::IRootSource
     }
 
     /// Runs debug code from @p state with @p code: what the interpreter's runner does for run(), told to the
-    /// store's debugger (runtime::IDebugHook), where it has one, as the invocation begins and ends.
+    /// store's debugger (runtime::IDebugHook), where it has one, as the invocation begins and ends, which may
+    /// end it with Trap{Interrupted} whatever its code did.
     [[nodiscard]] Exit runDebugged(State const& state, Runner code) noexcept
     {
         auto* const hook = _context.store.debugHook();
@@ -611,8 +612,12 @@ class Invocation final: public garbagecollection::IRootSource
         _context.debugged = &view;
         hook->entered(view);
         auto const exit = code(state);
-        hook->left(view);
-        return exit;
+        if (hook->left(view) == runtime::DebugVerdict::Continue)
+            return exit;
+        // Its code committed the countdown on every way out. Results stay unread, and an exception it ended
+        // with is referred to by nothing any more: a later sweep takes it.
+        _context.abrupt = Abrupt { Trap { TrapCode::Interrupted } };
+        return Exit::Trapped;
     }
 
     /// Hands the debug stop at the pc to the store's debugger (debugStop()).
@@ -1712,7 +1717,7 @@ void Interpreter::prepareInstance(Store& store, uint32_t moduleInstance) noexcep
     if (hook == nullptr)
         return;
     auto& instance = store.moduleInstance(moduleInstance);
-    instance.debug = hook->stateOf(instance);
+    instance.debug = hook->stateOf(instance, moduleInstance);
 }
 
 } // namespace isoline::interpreter
