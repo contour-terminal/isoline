@@ -183,6 +183,26 @@ if(ISOLINE_TESTING)
                      "-DOBJECTS=$<JOIN:$<TARGET_OBJECTS:isoline_wasi_bindings_check>,|>"
                      -P "${PROJECT_SOURCE_DIR}/tests/wasi/NoInternalLinkage_test.cmake")
     set_tests_properties(WasiBindings.noInternalLinkage PROPERTIES LABELS lint)
+
+    # The generated bindings against their descriptors (P19 Task 14), only where reflection is native: every
+    # generated header, read through one umbrella, and meta/reflection/WitBindingsCheck.cpp's static_assert over
+    # isoline::wasi::generated. Compile-only, as the enum-table checks are.
+    isoline_add_reflection_check(isoline_wasi_bindings_reflection_check
+        SOURCES "${PROJECT_SOURCE_DIR}/src/isoline/meta/reflection/WitBindingsCheck.cpp"
+        LINK_LIBRARIES isoline::component isoline::component_async_task core::async)
+    if(TARGET isoline_wasi_bindings_reflection_check)
+        set(isolineWasiBindingsUmbrella
+            "// Generated from src/isoline/wasi/generated/ (src/isoline/wasi/CMakeLists.txt).\n#pragma once\n")
+        foreach(header IN LISTS isolineWasiGeneratedHeaders)
+            cmake_path(RELATIVE_PATH header BASE_DIRECTORY "${PROJECT_SOURCE_DIR}/src" OUTPUT_VARIABLE included)
+            string(APPEND isolineWasiBindingsUmbrella "#include <${included}>\n")
+        endforeach()
+        set(isolineWasiBindingsUmbrellaDirectory "${CMAKE_CURRENT_BINARY_DIR}/isoline_wasi_bindings_reflection_check.headers")
+        file(CONFIGURE OUTPUT "${isolineWasiBindingsUmbrellaDirectory}/isoline/meta/reflection/WitBindingsHeaders.hpp"
+             CONTENT "${isolineWasiBindingsUmbrella}" @ONLY)
+        target_include_directories(isoline_wasi_bindings_reflection_check
+                                   PRIVATE "${isolineWasiBindingsUmbrellaDirectory}" "${PROJECT_SOURCE_DIR}/src")
+    endif()
 endif()
 
 # The checked-in bindings are the generator's output for the vendored WIT (D3). The target rewrites them; the test

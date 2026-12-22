@@ -12,6 +12,7 @@
 #include <optional>
 #include <ranges>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -52,6 +53,52 @@ namespace
         Immediate, ///< A synchronous host function, which returns its result.
         Task,      ///< A core::async::Task: an `async` function's, or a blocking row's (GeneratorOptions).
     };
+
+    /// Whether a named type of @p kind gets a descriptor beside it (`<Type>Fields`, P19 Task 14): the names
+    /// of its members, enumerators, flags or cases in WIT order, which reflection checks the generated type
+    /// against (meta/reflection/BindingsReflection.hpp).
+    [[nodiscard]] constexpr bool hasDescriptor(TypeKind kind) noexcept
+    {
+        return kind == TypeKind::Record || kind == TypeKind::Variant || kind == TypeKind::Enum
+               || kind == TypeKind::Flags;
+    }
+
+    /// What the entries of the descriptor of a type of @p kind are, as its comment names them.
+    [[nodiscard]] constexpr std::string_view descriptorEntries(TypeKind kind) noexcept
+    {
+        switch (kind)
+        {
+            case TypeKind::Record: return "fields";
+            case TypeKind::Variant: return "cases";
+            case TypeKind::Enum: return "enumerators";
+            case TypeKind::Flags: return "flags";
+            default: return "entries";
+        }
+    }
+
+    /// The text of a descriptor (hasDescriptor()): its comment and its definition.
+    /// @param name The descriptor's C++ name.
+    /// @param typeName The C++ name of the type it describes.
+    /// @param type The type, whose WIT name and kind the comment names.
+    /// @param names The entries, in WIT order.
+    /// @return Two lines, without the final line break.
+    [[nodiscard]] std::string descriptorText(std::string_view name,
+                                             std::string_view typeName,
+                                             Type const& type,
+                                             std::span<std::string const> names)
+    {
+        auto quoted = std::string {};
+        for (auto const& entry: names)
+            quoted += std::format("{}\"{}\"", quoted.empty() ? "" : ", ", entry);
+        return std::format("/// `{}`'s {}, in WIT order: what reflection checks {} against.\n"
+                           "inline constexpr auto {} = std::array<std::string_view, {}> {{ {} }};",
+                           type.name,
+                           descriptorEntries(type.kind),
+                           typeName,
+                           name,
+                           names.size(),
+                           quoted);
+    }
 
     /// One interface the world binds.
     struct InterfacePlan
@@ -116,6 +163,42 @@ namespace
 
       private:
         // ---- planning --------------------------------------------------------------------------------
+
+        /// Names the type @p typeId of @p interface in @p scope, and its descriptor where it has one; a
+        /// resource is also recorded with its member and path.
+        /// @param scope The interface's type names.
+        /// @param interface The interface that declares the type.
+        /// @param typeId The type.
+        /// @return Nothing; or the collision of its name, or of its descriptor's, with another.
+        [[nodiscard]] WitResult<void> nameType(NameScope& scope,
+                                               InterfacePlan const& interface,
+                                               TypeId typeId)
+        {
+            auto const& type = _resolve.typeAt(typeId);
+            auto name = scope.claim(type.name, NamePosition::Type, type.position);
+            if (!name)
+                return std::unexpected { name.error() };
+            auto const isResource =
+                _printer.underlying(typeId) != typeId
+                    ? _resolve.typeAt(_printer.underlying(typeId)).kind == TypeKind::Resource
+                    : type.kind == TypeKind::Resource;
+            _typeNames.emplace(typeId, isResource ? "I" + *name : *name);
+            if (hasDescriptor(type.kind))
+            {
+                auto descriptor = scope.claimDescriptor(*name, type.name, type.position);
+                if (!descriptor)
+                    return std::unexpected { descriptor.error() };
+                _descriptorNames.emplace(typeId, *descriptor);
+            }
+            if (type.kind == TypeKind::Resource)
+            {
+                _resources.push_back(typeId);
+                auto const& owner = _resolve.interfaceAt(interface.id);
+                _resourceMembers.emplace(typeId, resourceMemberOf(interface, owner, type.name));
+                _resourcePaths.emplace(typeId, std::format("{}#{}", interface.witPath, type.name));
+            }
+            return {};
+        }
 
         [[nodiscard]] WitResult<void> plan()
         {
@@ -189,24 +272,8 @@ namespace
             {
                 auto scope = NameScope {};
                 for (auto const typeId: _resolve.interfaceAt(interface.id).types)
-                {
-                    auto const& type = _resolve.typeAt(typeId);
-                    auto name = scope.claim(type.name, NamePosition::Type, type.position);
-                    if (!name)
-                        return std::unexpected { name.error() };
-                    auto const isResource =
-                        _printer.underlying(typeId) != typeId
-                            ? _resolve.typeAt(_printer.underlying(typeId)).kind == TypeKind::Resource
-                            : type.kind == TypeKind::Resource;
-                    _typeNames.emplace(typeId, isResource ? "I" + *name : *name);
-                    if (type.kind == TypeKind::Resource)
-                    {
-                        _resources.push_back(typeId);
-                        auto const& owner = _resolve.interfaceAt(interface.id);
-                        _resourceMembers.emplace(typeId, resourceMemberOf(interface, owner, type.name));
-                        _resourcePaths.emplace(typeId, std::format("{}#{}", interface.witPath, type.name));
-                    }
-                }
+                    if (auto named = nameType(scope, interface, typeId); !named)
+                        return std::unexpected { named.error() };
             }
             // The linker path of each function an interface plan holds: its blocking rows, and the
             // BoundFunctions path of an interface of a package's older version, which carries the version
@@ -409,11 +476,13 @@ namespace
                     out.line("{");
                     auto scope = NameScope {};
                     auto fields = std::string {};
+                    auto members = std::vector<std::string> {};
                     for (auto const index: std::views::iota(std::size_t { 0 }, type.children.size()))
                     {
                         auto field = scope.claim(type.labels[index], NamePosition::Field, type.position);
                         if (!field)
                             return std::unexpected { field.error() };
+                        members.push_back(*field);
                         auto text = typeText(type.children[index], TypePosition::Result);
                         if (!text)
                             return std::unexpected { text.error() };
@@ -425,6 +494,7 @@ namespace
                                               *field);
                     }
                     out.line("};");
+                    out.line(descriptorText(_descriptorNames.at(id), name, type, members));
                     out.line("");
                     rows.push_back(std::format("template <>\nstruct Record<{}>\n{{\n    static constexpr "
                                                "auto Fields = std::tuple {{ {} }};\n}};",
@@ -451,6 +521,7 @@ namespace
                     }
                     out.line(std::format("/// `{}`", type.name));
                     out.line(std::format("using {} = std::variant<{}>;", name, cases));
+                    out.line(descriptorText(_descriptorNames.at(id), name, type, type.labels));
                     out.line("");
                     return {};
                 }
@@ -491,6 +562,7 @@ namespace
                         out.line("    uint32_t bits = 0; ///< The flags set, bit i for flag i.");
                         out.line("};");
                     }
+                    out.line(descriptorText(_descriptorNames.at(id), name, type, enumerators));
                     out.line("");
                     rows.push_back(
                         std::format("template <>\nstruct {}<{}>\n{{\n    static constexpr auto Labels = "
@@ -1405,6 +1477,8 @@ namespace
         std::vector<InterfacePlan> _interfaces {};
         std::map<InterfaceId, std::string> _namespaceOf {};
         std::map<TypeId, std::string> _typeNames {};
+        std::map<TypeId, std::string>
+            _descriptorNames {}; ///< `<Type>Fields`, of each type hasDescriptor() names.
         std::vector<TypeId> _resources {};
         std::map<TypeId, std::string> _resourceMembers {};
         std::map<TypeId, std::string> _resourcePaths {};

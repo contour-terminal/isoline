@@ -95,11 +95,11 @@ TEST_CASE("Resolver.wasiWorldsResolve")
     auto const middleware = *graph.findWorld("wasi:http/middleware@0.3.2");
     auto const imports = entryNames(graph, middleware, Direction::Import);
     auto const exports = entryNames(graph, middleware, Direction::Export);
-    CHECK(std::ranges::contains(imports, "handler"));
-    CHECK(std::ranges::contains(exports, "handler"));
+    CHECK(std::ranges::contains(imports, std::string_view { "handler" }));
+    CHECK(std::ranges::contains(exports, std::string_view { "handler" }));
     // Elaborated: service imports client, whose `use types` imports wasi:http/types before it.
-    auto const typesAt = std::ranges::find(imports, "types");
-    auto const clientAt = std::ranges::find(imports, "client");
+    auto const typesAt = std::ranges::find(imports, std::string_view { "types" });
+    auto const clientAt = std::ranges::find(imports, std::string_view { "client" });
     REQUIRE(typesAt != imports.end());
     REQUIRE(clientAt != imports.end());
     CHECK(typesAt < clientAt);
@@ -110,12 +110,14 @@ TEST_CASE("Resolver.unstableDroppedUnlessEnabled")
     auto const packages = vendoredWasi(ISOLINE_SOURCE_DIR, HostWorld::Excluded);
     auto const byDefault = resolveOk(packages);
     auto const clocks = *byDefault.findWorld("wasi:clocks/imports@0.3.2");
-    CHECK_FALSE(std::ranges::contains(entryNames(byDefault, clocks, Direction::Import), "timezone"));
+    CHECK_FALSE(std::ranges::contains(entryNames(byDefault, clocks, Direction::Import),
+                                      std::string_view { "timezone" }));
     CHECK_FALSE(byDefault.findInterface("wasi:clocks/timezone@0.3.2").has_value());
 
     auto const enabled = resolveOk(packages, GateConfig { .enabledFeatures = { "clocks-timezone" } });
     auto const clocksEnabled = *enabled.findWorld("wasi:clocks/imports@0.3.2");
-    CHECK(std::ranges::contains(entryNames(enabled, clocksEnabled, Direction::Import), "timezone"));
+    CHECK(std::ranges::contains(entryNames(enabled, clocksEnabled, Direction::Import),
+                                std::string_view { "timezone" }));
 }
 
 TEST_CASE("Resolver.includedWorldWithGatedOutImport")

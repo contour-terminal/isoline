@@ -21,6 +21,9 @@ permissions:
   contents: read
 
 env:
+  # A configure that would download libunicode's Unicode data from www.unicode.org fails instead
+  # (cmake/IsolineUnicodeData.cmake): each job fetches it first, pinned and cached (.github/actions/unicode-data).
+  ISOLINE_REQUIRE_UNICODE_DATA: "1"
   LLVM_VERSION: "22"
   WINDOWS_PYTHON_VERSION: "3.15.3"
 
@@ -39,6 +42,7 @@ jobs:
           - { system: windows, runner: windows-2025, preset: msvc-debug }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/unicode-data
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
         if: matrix.system == 'linux'
         uses: ./.github/actions/install-llvm

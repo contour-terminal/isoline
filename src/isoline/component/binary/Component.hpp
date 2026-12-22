@@ -156,14 +156,25 @@ struct NameAttributeRow
     uint8_t byte;             ///< Its discriminator in `attribute`; its alternative in Attribute.
     ComponentFeature gate;    ///< The feature that introduced it.
     std::string_view keyword; ///< Its name as wasm-tools' messages spell it.
+    /// Its Attribute alternative, named: a variant row (component/EnumTables.def).
+    std::string_view alternative;
 };
 
 /// Every attribute, in Attribute's order, which is the order of their bytes.
 inline constexpr auto NameAttributeTable = std::to_array<NameAttributeRow>({
-    { .byte = 0x00, .gate = ComponentFeature::Implements, .keyword = "implements" },
-    { .byte = 0x01, .gate = ComponentFeature::CanonicalInterfaceNames, .keyword = "version-suffix" },
+    { .byte = 0x00,
+      .gate = ComponentFeature::Implements,
+      .keyword = "implements",
+      .alternative = "Implements" },
+    { .byte = 0x01,
+      .gate = ComponentFeature::CanonicalInterfaceNames,
+      .keyword = "version-suffix",
+      .alternative = "VersionSuffix" },
     // wasm-tools gates external-id under cm-implements (component.rs:4785-4790).
-    { .byte = 0x02, .gate = ComponentFeature::Implements, .keyword = "external-id" },
+    { .byte = 0x02,
+      .gate = ComponentFeature::Implements,
+      .keyword = "external-id",
+      .alternative = "ExternalId" },
 });
 
 static_assert(NameAttributeTable.size() == std::variant_size_v<Attribute>,
@@ -323,16 +334,17 @@ enum class CoreDeclarationKind : uint8_t
 /// One row of CoreModuleDeclarationTable: a declarator's byte and what it declares.
 struct CoreModuleDeclarationRow
 {
-    uint8_t byte;             ///< Its byte in `core:moduledecl`.
-    CoreDeclarationKind kind; ///< What it declares; its CoreModuleDeclaration alternative.
+    uint8_t byte;                 ///< Its byte in `core:moduledecl`.
+    CoreDeclarationKind kind;     ///< What it declares; its CoreModuleDeclaration alternative.
+    std::string_view alternative; ///< That alternative, named: a variant row (component/EnumTables.def).
 };
 
 /// Every declarator of `core:moduledecl`, in CoreModuleDeclaration's order.
 inline constexpr auto CoreModuleDeclarationTable = std::to_array<CoreModuleDeclarationRow>({
-    { .byte = 0x00, .kind = CoreDeclarationKind::Import },
-    { .byte = 0x01, .kind = CoreDeclarationKind::Type },
-    { .byte = 0x02, .kind = CoreDeclarationKind::Alias },
-    { .byte = 0x03, .kind = CoreDeclarationKind::Export },
+    { .byte = 0x00, .kind = CoreDeclarationKind::Import, .alternative = "CoreImportDeclaration" },
+    { .byte = 0x01, .kind = CoreDeclarationKind::Type, .alternative = "CoreTypeDeclaration" },
+    { .byte = 0x02, .kind = CoreDeclarationKind::Alias, .alternative = "CoreOuterAliasDeclaration" },
+    { .byte = 0x03, .kind = CoreDeclarationKind::Export, .alternative = "CoreExportDeclaration" },
 });
 
 static_assert(CoreModuleDeclarationTable.size() == std::variant_size_v<CoreModuleDeclaration>,
@@ -696,7 +708,8 @@ using DefinedValueType = std::variant<PrimitiveValueType,
 struct DefinedValueTypeRow
 {
     uint8_t byte;                         ///< Its byte in `defvaltype`.
-    std::size_t alternative;              ///< Its DefinedValueType alternative: the row's index + 1.
+    std::string_view alternative;         ///< Its DefinedValueType alternative (the row's index + 1),
+                                          ///< named: a variant row (component/EnumTables.def).
     std::optional<ComponentFeature> gate; ///< The feature that introduced it, if any.
     std::string_view keyword;             ///< Its keyword in the text format.
 };
@@ -704,37 +717,27 @@ struct DefinedValueTypeRow
 /// Every compound defvaltype of Binary.md, in DefinedValueType's order (primitives are
 /// PrimitiveValueTypeTable's).
 inline constexpr auto DefinedValueTypeTable = std::to_array<DefinedValueTypeRow>({
-    { .byte = 0x72, .alternative = 1, .gate = std::nullopt, .keyword = "record" },
-    { .byte = 0x71, .alternative = 2, .gate = std::nullopt, .keyword = "variant" },
-    { .byte = 0x70, .alternative = 3, .gate = std::nullopt, .keyword = "list" },
-    { .byte = 0x67, .alternative = 4, .gate = ComponentFeature::FixedLengthLists, .keyword = "list" },
-    { .byte = 0x6F, .alternative = 5, .gate = std::nullopt, .keyword = "tuple" },
-    { .byte = 0x6E, .alternative = 6, .gate = std::nullopt, .keyword = "flags" },
-    { .byte = 0x6D, .alternative = 7, .gate = std::nullopt, .keyword = "enum" },
-    { .byte = 0x6B, .alternative = 8, .gate = std::nullopt, .keyword = "option" },
-    { .byte = 0x6A, .alternative = 9, .gate = std::nullopt, .keyword = "result" },
-    { .byte = 0x69, .alternative = 10, .gate = std::nullopt, .keyword = "own" },
-    { .byte = 0x68, .alternative = 11, .gate = std::nullopt, .keyword = "borrow" },
-    { .byte = 0x66, .alternative = 12, .gate = ComponentFeature::Async, .keyword = "stream" },
-    { .byte = 0x65, .alternative = 13, .gate = ComponentFeature::Async, .keyword = "future" },
-    { .byte = 0x63, .alternative = 14, .gate = ComponentFeature::Map, .keyword = "map" },
+    { .byte = 0x72, .alternative = "RecordType", .gate = std::nullopt, .keyword = "record" },
+    { .byte = 0x71, .alternative = "VariantType", .gate = std::nullopt, .keyword = "variant" },
+    { .byte = 0x70, .alternative = "ListType", .gate = std::nullopt, .keyword = "list" },
+    { .byte = 0x67,
+      .alternative = "FixedListType",
+      .gate = ComponentFeature::FixedLengthLists,
+      .keyword = "list" },
+    { .byte = 0x6F, .alternative = "TupleType", .gate = std::nullopt, .keyword = "tuple" },
+    { .byte = 0x6E, .alternative = "FlagsType", .gate = std::nullopt, .keyword = "flags" },
+    { .byte = 0x6D, .alternative = "EnumType", .gate = std::nullopt, .keyword = "enum" },
+    { .byte = 0x6B, .alternative = "OptionType", .gate = std::nullopt, .keyword = "option" },
+    { .byte = 0x6A, .alternative = "ResultType", .gate = std::nullopt, .keyword = "result" },
+    { .byte = 0x69, .alternative = "OwnType", .gate = std::nullopt, .keyword = "own" },
+    { .byte = 0x68, .alternative = "BorrowType", .gate = std::nullopt, .keyword = "borrow" },
+    { .byte = 0x66, .alternative = "StreamType", .gate = ComponentFeature::Async, .keyword = "stream" },
+    { .byte = 0x65, .alternative = "FutureType", .gate = ComponentFeature::Async, .keyword = "future" },
+    { .byte = 0x63, .alternative = "MapType", .gate = ComponentFeature::Map, .keyword = "map" },
 });
 
 static_assert(DefinedValueTypeTable.size() + 1 == std::variant_size_v<DefinedValueType>,
               "DefinedValueTypeTable holds one row per compound DefinedValueType alternative");
-
-static_assert(
-    [] {
-        auto index = std::size_t { 1 };
-        for (auto const& row: DefinedValueTypeTable)
-        {
-            if (row.alternative != index)
-                return false;
-            ++index;
-        }
-        return true;
-    }(),
-    "DefinedValueTypeTable lists the compound alternatives in DefinedValueType's order");
 
 /// Whether a function may be called synchronously only, or also asynchronously.
 enum class Asyncness : uint8_t

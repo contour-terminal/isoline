@@ -401,7 +401,6 @@ compiler/machine/MachineFunction.cpp | MachineFunction::setMovesBefore | 2 | all
 compiler/machine/MachineFunction.cpp | MachineFunction::addSafepoint | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/machine/MachineFunction.cpp | MachineFunction::setRootCell | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/machine/MachineVerifier.cpp | operandsKeepTheirRows | 1 | a throwing interface
-compiler/machine/TargetTable.cpp | createTarget | 1 | calls a function that may throw
 compiler/optimization/ConstantFolding.cpp | Folding::foldBranch | 1 | a throwing interface
 compiler/optimization/ConstantFolding.cpp | Folding::foldCheckAlignment | 1 | calls a function that may throw
 compiler/optimization/ConstantFolding.cpp | Folding::foldWide | 1 | allocates (std::bad_alloc reaches the P17 boundary)

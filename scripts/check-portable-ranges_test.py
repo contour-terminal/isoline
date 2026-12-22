@@ -79,6 +79,60 @@ class Findings(unittest.TestCase):
                          ["enumerate", "stride"])
 
 
+def pointersIn(text):
+    """The (algorithm, name) of each find result check-portable-ranges finds bound to a pointer in @p text."""
+    return [(finding[2], finding[3]) for finding in check.pointerFindingsIn(text, pathlib.Path("fixture.cpp"))]
+
+
+class PointerFromFind(unittest.TestCase):
+    def test_theFourThatBrokeWindows(self):
+        # P14b's TcpStates.hpp, ImplicitBindRows.hpp and SocketOptions.hpp, and P16's cli/Reference.cpp (#465).
+        self.assertEqual(
+            pointersIn("auto const* const row = std::ranges::find(TcpTransitionRows, op, &TcpTransitionRow::op);"),
+            [("find", "row")])
+        self.assertEqual(
+            pointersIn("    auto const* const renderer = std::ranges::find(ReferenceRenderers, block,\n"
+                       "                                                    &ReferenceRenderer::block);"),
+            [("find", "renderer")])
+
+    def test_eachAlgorithmInEachSpellingAndDeclaration(self):
+        for algorithm in check.FindAlgorithms:
+            for call in (f"std::ranges::{algorithm}(v, k)", f"std::{algorithm}(b, e, k)",
+                         f"::std::{algorithm}(b, e, k)", f"ranges::{algorithm}(v, k)",
+                         f"std::ranges::{algorithm}<V>(v, k)"):
+                for declaration in (f"auto const* x = {call};", f"auto* const x = {call};", f"auto *x = {call};",
+                                    f"Row const* const x = {call};", f"const Row* x{{{call}}};",
+                                    f"ns::Row<int> const* x = {{{call}}};", f"auto const* x({call});"):
+                    with self.subTest(declaration=declaration):
+                        self.assertEqual(pointersIn(declaration), [(algorithm, "x")])
+
+    def test_aDeclarationAcrossLines(self):
+        self.assertEqual(pointersIn("auto const* const row =\n    std::ranges::find_if(rows, matches);"),
+                         [("find_if", "row")])
+        self.assertEqual(check.pointerFindingsIn("int a;\nauto* p =\n  std::ranges::max_element(v);",
+                                                 pathlib.Path("f.cpp"))[0][1], 2)
+
+    def test_whatMSVCAcceptsIsNoFinding(self):
+        for line in ("auto const row = std::ranges::find(rows, key, &Row::key);",
+                     "auto const it = std::ranges::find_if(rows, matches);",
+                     "auto const* const data = rows.data();",
+                     "auto const* const row = &*std::ranges::find(rows, key, &Row::key);",
+                     "auto const* const row = std::to_address(std::ranges::find(rows, key));",
+                     "auto const* definition = find(module, name);",
+                     "auto* const task = tasks.find(id);",
+                     "auto const* const s = std::ranges::findings(v);",
+                     "*out = std::ranges::find(rows, key);",
+                     "return *it = std::ranges::find(rows, key);",
+                     "auto const n = a * b == std::ranges::find(rows, key) - begin;"):
+            with self.subTest(line=line):
+                self.assertEqual(pointersIn(line), [])
+
+    def test_commentsAndStringsAreNoFinding(self):
+        self.assertEqual(pointersIn("// auto const* const row = std::ranges::find(rows, key);"), [])
+        self.assertEqual(pointersIn("/* auto* row =\n std::ranges::find(rows, key); */ int x;"), [])
+        self.assertEqual(pointersIn('puts("auto const* row = std::ranges::find(rows, key);");'), [])
+
+
 class Tree(unittest.TestCase):
     def test_mainReportsAndFailsOnAFixtureTree(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -92,9 +146,15 @@ class Tree(unittest.TestCase):
             self.assertEqual(check.main(["--root", str(root)]), 1)
             (root / "src" / "bad.cpp").write_text("auto r = std::views::iota(0, 3);\n")
             self.assertEqual(check.main(["--root", str(root)]), 0)
+            (root / "examples").mkdir()
+            (root / "examples" / "row.cpp").write_text("auto const* const row = std::ranges::find(rows, key);\n")
+            self.assertEqual(check.main(["--root", str(root)]), 1)
+            (root / "examples" / "row.cpp").write_text("auto const row = std::ranges::find(rows, key);\n")
+            self.assertEqual(check.main(["--root", str(root)]), 0)
 
     def test_theRepositoryIsClean(self):
-        # The tree this script lives in: master holds none of the missing adaptors.
+        # The tree this script lives in: master holds none of the missing adaptors and no find result bound to a
+        # pointer.
         self.assertEqual(check.main([]), 0)
 
 

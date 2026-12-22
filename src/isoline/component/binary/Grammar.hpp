@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string_view>
 #include <variant>
 
 #include <isoline/binary/Types.hpp>
@@ -219,42 +220,52 @@ struct DefinitionSectionRow
 {
     uint8_t id;               ///< Its section's id; unused for SectionGrouping::Declaration.
     SectionGrouping grouping; ///< How definitions of it share sections.
+    /// Its Definition alternative, named: a variant row (component/EnumTables.def).
+    std::string_view alternative;
 };
 
 /// The section of each Definition alternative, at the index of the alternative.
 inline constexpr auto DefinitionSectionTable = std::to_array<DefinitionSectionRow>({
-    { .id = 1, .grouping = SectionGrouping::Single },                  // CoreModuleDefinition
-    { .id = 2, .grouping = SectionGrouping::Vector },                  // CoreInstanceDefinition
-    { .id = 3, .grouping = SectionGrouping::Vector },                  // CoreTypeDefinition
-    { .id = ComponentSectionId, .grouping = SectionGrouping::Single }, // NestedComponent
-    { .id = 5, .grouping = SectionGrouping::Vector },                  // InstanceDefinition
-    { .id = 6, .grouping = SectionGrouping::Vector },                  // AliasDefinition
-    { .id = 7, .grouping = SectionGrouping::Vector },                  // TypeDefinition
-    { .id = 8, .grouping = SectionGrouping::Vector },                  // CanonDefinition
-    { .id = 10, .grouping = SectionGrouping::Vector },                 // ImportDefinition
-    { .id = 11, .grouping = SectionGrouping::Vector },                 // ExportDefinition
-    { .id = 0, .grouping = SectionGrouping::Single },                  // CustomDefinition
-    { .id = 0, .grouping = SectionGrouping::Declaration },             // ExportDeclaration
+    { .id = 1, .grouping = SectionGrouping::Single, .alternative = "CoreModuleDefinition" },
+    { .id = 2, .grouping = SectionGrouping::Vector, .alternative = "CoreInstanceDefinition" },
+    { .id = 3, .grouping = SectionGrouping::Vector, .alternative = "CoreTypeDefinition" },
+    { .id = ComponentSectionId, .grouping = SectionGrouping::Single, .alternative = "NestedComponent" },
+    { .id = 5, .grouping = SectionGrouping::Vector, .alternative = "InstanceDefinition" },
+    { .id = 6, .grouping = SectionGrouping::Vector, .alternative = "AliasDefinition" },
+    { .id = 7, .grouping = SectionGrouping::Vector, .alternative = "TypeDefinition" },
+    { .id = 8, .grouping = SectionGrouping::Vector, .alternative = "CanonDefinition" },
+    { .id = 10, .grouping = SectionGrouping::Vector, .alternative = "ImportDefinition" },
+    { .id = 11, .grouping = SectionGrouping::Vector, .alternative = "ExportDefinition" },
+    { .id = 0, .grouping = SectionGrouping::Single, .alternative = "CustomDefinition" },
+    { .id = 0, .grouping = SectionGrouping::Declaration, .alternative = "ExportDeclaration" },
 });
 
 static_assert(DefinitionSectionTable.size() == std::variant_size_v<Definition>,
               "DefinitionSectionTable holds one row per Definition alternative");
 
+/// One row of DefinitionDeclarationTable: the declaration a Definition alternative is.
+struct DefinitionDeclarationRow
+{
+    std::optional<DeclarationKind> kind; ///< The declaration it is; empty for an alternative that is none.
+    /// Its Definition alternative, named: a variant row (component/EnumTables.def).
+    std::string_view alternative;
+};
+
 /// The declaration a Definition alternative is in a component or instance type, at the index of the
 /// alternative; empty for the alternatives that are no declaration.
-inline constexpr auto DefinitionDeclarationTable = std::to_array<std::optional<DeclarationKind>>({
-    std::nullopt,              // CoreModuleDefinition
-    std::nullopt,              // CoreInstanceDefinition
-    DeclarationKind::CoreType, // CoreTypeDefinition
-    std::nullopt,              // NestedComponent
-    std::nullopt,              // InstanceDefinition
-    DeclarationKind::Alias,    // AliasDefinition
-    DeclarationKind::Type,     // TypeDefinition
-    std::nullopt,              // CanonDefinition
-    DeclarationKind::Import,   // ImportDefinition
-    std::nullopt,              // ExportDefinition
-    std::nullopt,              // CustomDefinition
-    DeclarationKind::Export,   // ExportDeclaration
+inline constexpr auto DefinitionDeclarationTable = std::to_array<DefinitionDeclarationRow>({
+    { .kind = std::nullopt, .alternative = "CoreModuleDefinition" },
+    { .kind = std::nullopt, .alternative = "CoreInstanceDefinition" },
+    { .kind = DeclarationKind::CoreType, .alternative = "CoreTypeDefinition" },
+    { .kind = std::nullopt, .alternative = "NestedComponent" },
+    { .kind = std::nullopt, .alternative = "InstanceDefinition" },
+    { .kind = DeclarationKind::Alias, .alternative = "AliasDefinition" },
+    { .kind = DeclarationKind::Type, .alternative = "TypeDefinition" },
+    { .kind = std::nullopt, .alternative = "CanonDefinition" },
+    { .kind = DeclarationKind::Import, .alternative = "ImportDefinition" },
+    { .kind = std::nullopt, .alternative = "ExportDefinition" },
+    { .kind = std::nullopt, .alternative = "CustomDefinition" },
+    { .kind = DeclarationKind::Export, .alternative = "ExportDeclaration" },
 });
 
 static_assert(DefinitionDeclarationTable.size() == std::variant_size_v<Definition>,

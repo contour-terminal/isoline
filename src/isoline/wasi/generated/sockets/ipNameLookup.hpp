@@ -32,6 +32,8 @@ using IpAddress = ::isoline::wasi::generated::sockets::types::IpAddress;
 
 /// `error-code`
 using ErrorCode = std::variant<typed::Case<"access-denied", typed::Unit>, typed::Case<"invalid-argument", typed::Unit>, typed::Case<"name-unresolvable", typed::Unit>, typed::Case<"temporary-resolver-failure", typed::Unit>, typed::Case<"permanent-resolver-failure", typed::Unit>, typed::Case<"other", std::optional<std::string>>>;
+/// `error-code`'s cases, in WIT order: what reflection checks ErrorCode against.
+inline constexpr auto ErrorCodeFields = std::array<std::string_view, 6> { "access-denied", "invalid-argument", "name-unresolvable", "temporary-resolver-failure", "permanent-resolver-failure", "other" };
 
 /// The host's implementation of `wasi:sockets/ip-name-lookup@0.3.2`: its functions, constructors and static functions.
 class IHost

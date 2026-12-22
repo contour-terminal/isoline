@@ -19,6 +19,9 @@ permissions:
   contents: read
 
 env:
+  # A configure that would download libunicode's Unicode data from www.unicode.org fails instead
+  # (cmake/IsolineUnicodeData.cmake): each job fetches it first, pinned and cached (.github/actions/unicode-data).
+  ISOLINE_REQUIRE_UNICODE_DATA: "1"
   CTEST_OUTPUT_ON_FAILURE: 1
   LLVM_VERSION: "22"
 
@@ -29,6 +32,7 @@ jobs:
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/unicode-data
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
         uses: ./.github/actions/install-llvm
         # Three bounded attempts of a normally 30- to 53-second install (the action's).

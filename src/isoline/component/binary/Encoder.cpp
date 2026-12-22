@@ -326,7 +326,7 @@ namespace
         out.leb(scope.definitions.size());
         for (auto const& definition: scope.definitions)
         {
-            auto const kind = DefinitionDeclarationTable[definition.index()];
+            auto const kind = DefinitionDeclarationTable[definition.index()].kind;
             Require(kind.has_value());
             auto const row = std::ranges::find(DeclarationTable, *kind, &DeclarationRow::kind);
             out.byte(row->byte);

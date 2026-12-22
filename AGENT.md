@@ -9,6 +9,9 @@ worked examples (`TerminalSession`, `Renderer`, `WrapPending`, …) name types i
   lacks `views::chunk`, `enumerate`, `stride`, `slide`, `adjacent`, `pairwise`, `zip_transform`,
   `cartesian_product` and `as_const`. Use `core::views::enumerate` and `std::views::iota`; the `lint` label's
   `check-portable-ranges` (`scripts/check-portable-ranges.py`) holds the list and its replacements.
+- …and never bind a search algorithm's result (`std::ranges::find`, `find_if`, `min_element`, …) to a pointer:
+  MSVC's `std::array` iterator is not a raw pointer, so `auto const* row = std::ranges::find(…)` fails there
+  (C3535/C2440). Write `auto const row = …`; `check-portable-ranges` refuses the pointer form.
 - C-style loops are forbidden; use range-based for loops exclusively
 - Use `std::views::iota` and other views for generating and transforming ranges
 - Use `std::span` for passing arrays and contiguous sequences

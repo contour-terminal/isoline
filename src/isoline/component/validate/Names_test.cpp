@@ -13,6 +13,7 @@ using isoline::component::ComponentFeature;
 using isoline::component::ComponentFeatureSet;
 using isoline::component::validate::canonicalLabel;
 using isoline::component::validate::ExternName;
+using isoline::component::validate::highestCompatibleName;
 using isoline::component::validate::isKebabCase;
 using isoline::component::validate::isSemverCompatible;
 using isoline::component::validate::NameErrorCode;
@@ -239,6 +240,23 @@ TEST_CASE("Names.semver")
     // Build metadata is dropped when parsed, and never decides.
     CHECK(compatible("1.0.0+a", "1.0.0+b"));
     CHECK(compatible("0.0.1+a", "0.0.1"));
+}
+
+TEST_CASE("Names.highestCompatibleName")
+{
+    auto const found = [](std::string_view name, std::vector<std::string_view> const& candidates) {
+        return highestCompatibleName(name, candidates, ComponentFeatureSet::wasi03());
+    };
+    CHECK(found("ns:p/i@0.3.2", { "ns:p/i@0.3.0", "ns:p/i@0.3.1", "ns:p/i@0.4.0" }) == "ns:p/i@0.3.1");
+    CHECK(found("ns:p/i@0.3.2", { "ns:p/i@0.3.9", "ns:p/i@0.3.10" }) == "ns:p/i@0.3.10"); // not as text
+    CHECK(found("ns:p/i@1.0.0", { "ns:p/i@1.4.0", "ns:p/i@2.0.0" }) == "ns:p/i@1.4.0");
+    CHECK_FALSE(found("ns:p/i@0.3.2", { "ns:p/j@0.3.2", "ns:q/i@0.3.2", "ns:p/i", "i" }).has_value());
+    CHECK_FALSE(found("ns:p/i", { "ns:p/i@0.3.2" }).has_value());
+    CHECK_FALSE(found("run", { "run" }).has_value());
+    CHECK_FALSE(found("ns:p/i@0.3.2", {}).has_value());
+    // Build metadata never decides: the same choice in any order.
+    CHECK(found("ns:p/i@1.0.0", { "ns:p/i@1.1.0+b", "ns:p/i@1.1.0+a" }) == "ns:p/i@1.1.0+a");
+    CHECK(found("ns:p/i@1.0.0", { "ns:p/i@1.1.0+a", "ns:p/i@1.1.0+b" }) == "ns:p/i@1.1.0+a");
 }
 
 TEST_CASE("Names.strongUniqueness")

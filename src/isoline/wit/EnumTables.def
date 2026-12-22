@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The registry of the WIT tools' enum tables, as meta/EnumTables.def is the core libraries': every table an
+// enum indexes, sizes or keys in isoline::wit's headers, and every Last constant there, one row each, in that
+// file's row forms. Names are relative to isoline::. Read only by the WIT tools' enum-table check
+// (meta/reflection/WitEnumTablesScope.hpp), where reflection is native; each table keeps its own C++23 check
+// beside it. Source-local tables stay meta/EnumTables.def's ISOLINE_SOURCE_LOCAL_TABLE rows, which
+// scripts/check-enum-tables.py reads. The file has no include guard; each includer defines every row form's
+// macro.
+
+// isoline::wit
+ISOLINE_ENUM_TABLE(wit::WitErrorTable, wit::LastWitErrorCode, wit::WitErrorRow::code)
+// isoline::wit::generator
+ISOLINE_ENUM_TABLE(wit::generator::NamePositionRows, wit::generator::LastNamePosition, wit::generator::NamePositionRow::position)
+ISOLINE_ENUM_TABLE(wit::generator::TypeMappingRows, wit::LastTypeKind, wit::generator::TypeMappingRow::kind)

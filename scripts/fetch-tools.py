@@ -18,6 +18,8 @@ Every tool is a set of lock rows, so pinning another one is adding rows, not cod
                                 {version}; without it the whole archive is. A tarball is then read as one
                                 stream that stops once every member is out, so of LLVM's ~2 GB release
                                 only bin/llvm-mc reaches the disk.
+The platform `any` names data that is the same on every host (libunicode's Unicode data): a tool with rows
+for `any` uses them on every platform it has no rows of its own for, and on a host no platform name fits.
 
 Concurrent runs may share a cache (parallel worktrees do). A run of one tool holds an exclusive lock on
 downloads/<stem>/.lock from its first look at the cache to its last, so runs of the same tool, version
@@ -82,6 +84,8 @@ PLATFORMS = [
     ("darwin", {"arm64", "aarch64"}, "aarch64-macos"),
     ("win32", {"amd64", "x86_64"}, "x86_64-windows"),
 ]
+# The platform name of data that is the same on every host.
+ANY_PLATFORM = "any"
 
 
 # Seconds a download may stall (connecting, or between reads) before it fails instead of hanging.
@@ -201,6 +205,19 @@ def hostPlatform():
         if sys.platform.startswith(prefix) and machine in machines:
             return name
     raise SystemExit(f"no platform name for {sys.platform}/{machine}")
+
+
+def toolPlatform(lock, tool, name=None):
+    """Returns the platform whose rows of tool to use: name (default: this host's), or ANY_PLATFORM when the
+    tool has rows for it and none for name."""
+    if f"{tool}.sha256.{ANY_PLATFORM}" not in lock:
+        return name or hostPlatform()
+    if name is None:
+        try:
+            name = hostPlatform()
+        except SystemExit:
+            return ANY_PLATFORM
+    return name if f"{tool}.sha256.{name}" in lock else ANY_PLATFORM
 
 
 def sha256Of(path):
@@ -356,7 +373,7 @@ def cachedTool(tool, lockPath=DEFAULT_LOCK, cache=DEFAULT_CACHE, name=None):
     host's). It reads the tree without the tool's lock: a tree is renamed into place complete."""
     lock = readLock(lockPath)
     try:
-        name = name or hostPlatform()
+        name = toolPlatform(lock, tool, name)
     except SystemExit:
         return None
     if f"{tool}.sha256.{name}" not in lock:
@@ -378,7 +395,7 @@ def ensureTool(tool, lockPath=DEFAULT_LOCK, cache=DEFAULT_CACHE, name=None):
     """Returns the path of the pinned tool's executable, downloading and verifying it when not cached.
     name is the platform to fetch for (default: this host's)."""
     lock = readLock(lockPath)
-    name = name or hostPlatform()
+    name = toolPlatform(lock, tool, name)
     version = lockRow(lock, f"{tool}.version", lockPath)
     archiveName = lockRow(lock, f"{tool}.archive.{name}", lockPath).format(version=version)
     executablePath = lockRow(lock, f"{tool}.executable.{name}", lockPath).format(version=version)
@@ -412,8 +429,9 @@ def ensureTool(tool, lockPath=DEFAULT_LOCK, cache=DEFAULT_CACHE, name=None):
 
 
 def markExecutable(executable, name):
-    """Sets executable's executable bits where platform name has them (a zip loses the mode)."""
-    if not name.endswith("windows"):
+    """Sets executable's executable bits where platform name has them (a zip loses the mode); data of
+    ANY_PLATFORM is left as it is."""
+    if not name.endswith("windows") and name != ANY_PLATFORM:
         executable.chmod(executable.stat().st_mode | 0o111)
     return executable
 
