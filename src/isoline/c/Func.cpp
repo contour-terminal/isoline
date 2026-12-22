@@ -5,11 +5,14 @@
 // nobody caught.
 #include <isoline/c/detail/Func.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <ranges>
 #include <span>
 #include <variant>
+#include <vector>
 
 #include <isoline/c/detail/Boundary.hpp>
 #include <isoline/c/detail/Call.hpp>
@@ -279,22 +282,36 @@ bool ISOLINE_CALL isoline_trap_exception(wasm_trap_t const* trap,
                 *outTag = exception.tag;
             if (outPayloadCount != nullptr)
                 *outPayloadCount = exception.payload.size();
-            auto const written = std::min(payloadCapacity, exception.payload.size());
-            for (auto const index: std::views::iota(std::size_t { 0 }, written))
+            auto const count = std::min(payloadCapacity, exception.payload.size());
+            auto const written = std::span { payload, count };
+            auto converted = std::vector<isoline_val_t> {};
+            converted.reserve(count);
+            try
             {
-                auto const& value = exception.payload[index];
-                auto const type = detail::typeOfValue(value);
-                auto converted = detail::toCValue<isoline_val_t>(*context, value, type);
-                if (converted)
-                    payload[index] = *converted;
-                else
+                for (auto const& value: exception.payload | std::views::take(count))
                 {
-                    // A value the store no longer resolves is a null of its kind.
-                    isoline_error_delete(converted.error());
-                    payload[index] = isoline_val_t {};
-                    payload[index].kind = detail::toCKind(type);
+                    auto const type = detail::typeOfValue(value);
+                    auto cValue = detail::toCValue<isoline_val_t>(*context, value, type);
+                    if (cValue)
+                        converted.push_back(*cValue);
+                    else
+                    {
+                        // A value the store no longer resolves (a root it refused) is a null of its kind.
+                        isoline_error_delete(cValue.error());
+                        auto& null = converted.emplace_back();
+                        null.kind = detail::toCKind(type);
+                    }
                 }
             }
+            catch (...)
+            {
+                // Out of memory midway: the references converted so far are the library's to delete, and
+                // the caller's array is untouched.
+                for (auto& value: converted)
+                    isoline_val_delete(&value);
+                throw;
+            }
+            std::ranges::copy(converted, written.begin());
             return true;
         },
         [] { return false; });

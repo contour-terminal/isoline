@@ -15,6 +15,7 @@
 #include <isoline/c/detail/TrapRows.hpp>
 #include <isoline/c/detail/Values.hpp>
 #include <isoline/c/detail/Vector.hpp>
+#include <isoline/runtime/HostRoots.hpp>
 
 namespace isoline::c::detail
 {
@@ -25,6 +26,16 @@ namespace
     [[nodiscard]] auto invalid(std::string const& message) noexcept -> isoline_error_t*
     {
         return newError(ISOLINE_ERROR_INVALID_ARGUMENT, 0, message);
+    }
+
+    /// The error of a call that ran to its end and could not hand over a result: RESULT_UNAVAILABLE, whose
+    /// cause is @p cause, why the result could not be converted.
+    [[nodiscard]] auto resultUnavailable(isoline_error_t* cause) noexcept -> isoline_error_t*
+    {
+        return withCause(newError(ISOLINE_ERROR_RESULT_UNAVAILABLE,
+                                  0,
+                                  "the call returned, and a result could not be handed to the caller"),
+                         cause);
     }
 
     /// Deletes the references @p values own.
@@ -71,6 +82,27 @@ namespace
             state.message = callFailureRow(api::CallFailure::StoreDeleted).text;
         }
     };
+
+    /// Roots the GC objects of @p exception's payload in @p context's store, each value then holding its
+    /// root's handle, which outlives the call's: what isoline_trap_exception() reads them through later. A
+    /// value the store refuses a root (ISOLINE_LIMIT_HOST_ROOTS) keeps the call's handle, and reads back
+    /// null.
+    void rootPayload(StoreContext& context,
+                     api::UncaughtException& exception,
+                     std::vector<api::OwnedRoot>& roots)
+    {
+        for (auto& value: exception.payload)
+        {
+            auto* const reference = std::get_if<runtime::Ref>(&value);
+            if (reference == nullptr || !runtime::isObjectReference(*reference))
+                continue;
+            auto root = context.store().own(*reference);
+            if (!root)
+                continue;
+            *reference = root->ref();
+            roots.push_back(*std::move(root));
+        }
+    }
 } // namespace
 
 auto trapOf(StoreContext& context, api::CallError const& error) -> TrapPtr
@@ -88,6 +120,8 @@ auto trapOf(StoreContext& context, api::CallError const& error) -> TrapPtr
                              .context = context.weak_from_this() };
     std::visit(TrapDescription { .state = state }, error.detail);
     state.message = terminated(state.message);
+    if (state.exception)
+        rootPayload(context, *state.exception, state.payloadRoots);
     return TrapPtr { new wasm_trap_t { std::make_shared<TrapState const>(std::move(state)) } };
 }
 
@@ -191,7 +225,7 @@ auto callFunction(StoreContext& context,
         if (!value)
         {
             destroyAll(std::span { converted });
-            return { .refusal = value.error(), .trap = nullptr };
+            return { .refusal = resultUnavailable(value.error()), .trap = nullptr };
         }
         converted.push_back(*value);
     }

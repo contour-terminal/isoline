@@ -347,6 +347,7 @@ TEST_CASE("ErrorRows.codesAreUniqueAndStable", "[c-api]")
         { 32, "observer_polls_missing" },
         { 33, "native_grant_below_required" },
         { 34, "object_refused" },
+        { 35, "result_unavailable" },
     });
     STATIC_CHECK(Published.size() == ISOLINE_ERROR_LAST);
     STATIC_CHECK(ISOLINE_ERROR_DECODE == 7);

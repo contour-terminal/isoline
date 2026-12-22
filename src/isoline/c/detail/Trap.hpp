@@ -9,8 +9,10 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <isoline/api/CallError.hpp>
+#include <isoline/api/Roots.hpp>
 #include <isoline/c/detail/Callback.hpp>
 #include <isoline/c/detail/Handles.hpp>
 #include <isoline/c/func.h>
@@ -32,6 +34,9 @@ struct TrapState
     runtime::GrowthRecord refusedGrowth {};                             ///< The growths the call was refused.
     std::optional<api::UncaughtException> exception {};                 ///< The exception nobody caught.
     std::weak_ptr<StoreContext> context {}; ///< The store the exception's payload is of.
+    /// The roots of the payload's GC objects, which keep them, and the handles the payload holds, valid for
+    /// as long as the trap lives: the call's own handles end with the call.
+    std::vector<api::OwnedRoot> payloadRoots {};
 };
 
 /// @p message, NUL-terminated as wasm.h's messages are: a terminator is added unless its last byte is one.

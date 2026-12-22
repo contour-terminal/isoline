@@ -24,11 +24,14 @@ namespace isoline::c::detail
 {
 
 /// What a call into the guest came to: refused (an error, owned by the caller), or run, to its end or to a
-/// trap (owned by the caller).
+/// trap (owned by the caller). A call that ran to its end and could not hand over a result is an error too,
+/// of code RESULT_UNAVAILABLE.
 struct CallOutcome
 {
-    isoline_error_t* refusal = nullptr; ///< Why it was refused before the guest ran; null when it ran.
-    TrapPtr trap;                       ///< How it ended abruptly; null when it returned or was refused.
+    /// Why it was refused before the guest ran, or (RESULT_UNAVAILABLE) why its results could not be handed
+    /// over after it returned; null when it ran and its results were written.
+    isoline_error_t* refusal = nullptr;
+    TrapPtr trap; ///< How it ended abruptly; null when it returned or was refused.
 };
 
 /// Calls @p function, of @p context's store, with @p arguments, writing its results to @p results.

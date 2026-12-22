@@ -495,10 +495,12 @@ may be, and what it is to the store:
 A call is refused before the guest runs, or it runs and returns or ends abruptly. `isoline_func_call()`
 reports a refusal as an error (`VALUE_MISMATCH` for an argument not of its type or of another store,
 `INVALID_ARGUMENT` for a count not the type's, `UNSUPPORTED_VALUE`, `FOREIGN_STORE`, `STORE_DELETED`) and an
-abrupt end as a trap; with no trap to take, as an error of code `CALL` holding it (`isoline_error_trap()`).
-`wasm_func_call()` has only traps: a refusal is a trap of failure `ISOLINE_CALL_FAILURE_ARGUMENT_MISMATCH` whose
-message says why (`"store deleted"` for a deleted store; a v128 argument, which `wasm_val_t` cannot hold, says
-to use `isoline_func_call()`, where Wasmtime aborts).
+abrupt end as a trap; with no trap to take, as an error of code `CALL` holding it (`isoline_error_trap()`). A
+call that returned and could not hand a result over is `RESULT_UNAVAILABLE`, its cause saying why (a GC result
+past `ISOLINE_LIMIT_HOST_ROOTS` is `LIMIT_EXCEEDED`): the guest ran, and the results are untouched.
+`wasm_func_call()` has only traps: a refusal, and a result it cannot hand over, is a trap of failure
+`ISOLINE_CALL_FAILURE_ARGUMENT_MISMATCH` whose message says why (`"store deleted"` for a deleted store; a v128
+argument, which `wasm_val_t` cannot hold, says to use `isoline_func_call()`, where Wasmtime aborts).
 
 | Failure (`isoline_trap_failure()`) | How the call ended | `isoline_trap_code()` |
 |---|---|---|
@@ -506,7 +508,7 @@ to use `isoline_func_call()`, where Wasmtime aborts).
 | `ISOLINE_CALL_FAILURE_INTERRUPTED` | the store's interrupt stopped it | `ISOLINE_TRAP_INTERRUPTED` |
 | `ISOLINE_CALL_FAILURE_HOST_FAILURE` | a host function returned a trap of `wasm_trap_new()`, or results not of its type | none |
 | `ISOLINE_CALL_FAILURE_UNCAUGHT_EXCEPTION` | the guest threw an exception nothing caught (`isoline_trap_exception()`) | none |
-| `ISOLINE_CALL_FAILURE_ARGUMENT_MISMATCH` | refused before the guest ran (`wasm_` functions only) | none |
+| `ISOLINE_CALL_FAILURE_ARGUMENT_MISMATCH` | refused before the guest ran, or a result it returned not handed over (`wasm_` functions only) | none |
 
 - **A host function's trap comes back by identity.** The trap a callback returns is handed to whoever called
   into the guest as the same object, its message intact, however deeply the callback ran. A nested call's
@@ -669,6 +671,7 @@ give every value.
 | `ISOLINE_ERROR_OBJECT_REFUSED` | 34 | Bytes that are no object sealed under the engine's key, refused before any of them is decoded: too large, truncated, another key's, tampered with. | [ObjectError](#details-objecterror) |
 
 <a id="details-invalidtypereason"></a>
+| `ISOLINE_ERROR_RESULT_UNAVAILABLE` | 35 | The call ran to its end, and a result could not be handed to the caller: its cause says why (a reference past ISOLINE_LIMIT_HOST_ROOTS). Whatever the guest did, it did. | always 0 |
 ### Details: InvalidTypeReason
 
 Reported with `ISOLINE_ERROR_INVALID_ARGUMENT`.

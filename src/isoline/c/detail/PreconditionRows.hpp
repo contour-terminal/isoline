@@ -68,7 +68,7 @@ inline constexpr auto PreconditionRows = std::to_array<PreconditionRow>({
     { .site = "isoline::api::Store::memoryType", .guard = "(anonymous namespace)::typeOf(wasm_extern_t const&)::Visitor::operator()", .code = ISOLINE_ERROR_STORE_DELETED },
     { .site = "isoline::api::Tag::type", .guard = "(anonymous namespace)::typeOf(wasm_extern_t const&)::Visitor::operator()", .code = ISOLINE_ERROR_STORE_DELETED },
     { .site = "isoline::api::Store::memoryView", .guard = "wasm_memory_data::$_0::operator()", .code = ISOLINE_ERROR_STORE_DELETED },
-    { .site = "isoline::api::Store::own", .guard = "isoline::c::detail::HeldReference::make", .code = ISOLINE_ERROR_STORE_DELETED },
+    { .site = "isoline::api::Store::own", .guard = "isoline::c::detail::HeldReference::make|isoline::c::detail::(anonymous namespace)::rootPayload", .code = ISOLINE_ERROR_STORE_DELETED },
     { .site = "isoline::api::Store::sameReference", .guard = "isoline::c::detail::HeldReference::isSame", .code = ISOLINE_ERROR_STORE_DELETED },
     { .site = "isoline::api::Store::setGlobal", .guard = "isoline::c::detail::setGlobal", .code = ISOLINE_ERROR_STORE_DELETED },
     { .site = "isoline::api::Store::tableGet", .guard = "wasm_table_get::$_0::operator()", .code = ISOLINE_ERROR_STORE_DELETED },
@@ -101,7 +101,7 @@ inline constexpr auto PreconditionRows = std::to_array<PreconditionRow>({
     // outermost call, a root released before its store, finalizers run once.
     { .site = "core::async::detail::sharedStateOf(std::__1::coroutine_handle)::'lambda'()::operator()", .guard = "isoline::c::detail::Finalizer::run", .code = 0 },
     { .site = "isoline::api::Engine::~Engine", .guard = "isoline::c::detail::EngineState::~EngineState|isoline::c::detail::makeEngineState", .code = 0 },
-    { .site = "isoline::api::OwnedRoot::~OwnedRoot", .guard = "isoline::c::detail::HeldReference::make|isoline::c::detail::HeldReferenceState::~HeldReferenceState", .code = 0 },
+    { .site = "isoline::api::OwnedRoot::~OwnedRoot", .guard = "isoline::c::detail::HeldReference::make|isoline::c::detail::HeldReferenceState::~HeldReferenceState|isoline::c::detail::(anonymous namespace)::rootPayload|isoline::c::detail::TrapState::~TrapState", .code = 0 },
     { .site = "isoline::api::RootScope::~RootScope", .guard = "isoline::c::detail::callFunction|isoline::c::detail::getGlobal|wasm_table_get::$_0::operator()", .code = 0 },
     { .site = "isoline::api::Store::~Store", .guard = "isoline::c::detail::StoreContext::create|isoline::c::detail::StoreContext::~StoreContext", .code = 0 },
     { .site = "isoline::api::ThreadPreparation::~ThreadPreparation", .guard = "isoline_engine_prepare_thread::$_0::operator()|isoline_thread_preparation_t::~isoline_thread_preparation_t", .code = 0 },

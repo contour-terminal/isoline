@@ -107,8 +107,11 @@ enum isoline_error_code_enum
     /** Bytes that are no object sealed under the engine's key, refused before any of them is decoded: too
      * large, truncated, another key's, tampered with; the detail names why. */
     ISOLINE_ERROR_OBJECT_REFUSED = 34,
+    /** The call ran to its end, and a result could not be handed to the caller: its cause says why (a
+     * reference past ISOLINE_LIMIT_HOST_ROOTS). Whatever the guest did, it did; the results are untouched. */
+    ISOLINE_ERROR_RESULT_UNAVAILABLE = 35,
     /** The highest code. */
-    ISOLINE_ERROR_LAST = ISOLINE_ERROR_OBJECT_REFUSED
+    ISOLINE_ERROR_LAST = ISOLINE_ERROR_RESULT_UNAVAILABLE
 };
 
 /**

@@ -175,6 +175,7 @@ inline constexpr auto ErrorCodeRows = std::to_array<ErrorCodeRow>({
       .name = "native_grant_below_required",
       .family = DetailFamily::None },
     { .code = ISOLINE_ERROR_OBJECT_REFUSED, .name = "object_refused", .family = DetailFamily::ObjectError },
+    { .code = ISOLINE_ERROR_RESULT_UNAVAILABLE, .name = "result_unavailable", .family = DetailFamily::None },
 });
 
 static_assert(

@@ -51,8 +51,9 @@ enum isoline_call_failure_enum
     ISOLINE_CALL_FAILURE_UNCAUGHT_EXCEPTION,
     /**
      * The call was refused before the guest ran: an argument or the result count not of the function's type,
-     * a function of another store, a deleted store. Only a wasm_ function, which has no other channel,
-     * reports it as a trap.
+     * a function of another store, a deleted store; or it ran to its end and a result could not be handed
+     * over, which the message says (isoline_func_call()'s RESULT_UNAVAILABLE). Only a wasm_ function, which
+     * has no other channel, reports it as a trap.
      */
     ISOLINE_CALL_FAILURE_ARGUMENT_MISMATCH,
     /** What isoline_trap_failure() gives for NULL. */
@@ -166,8 +167,9 @@ extern "C"
      * @return NULL when the call ran (to its end, or to the trap @p outTrap receives); else why it was
      * refused before the guest ran: VALUE_MISMATCH (an argument not of its type, or of another store),
      *         INVALID_ARGUMENT (NULL, a count not the type's, a nonzero reserved byte), UNSUPPORTED_VALUE,
-     *         FOREIGN_STORE, STORE_DELETED, LIMIT_EXCEEDED (a result needing a host root past
-     *         ISOLINE_LIMIT_HOST_ROOTS).
+     *         FOREIGN_STORE, STORE_DELETED; or RESULT_UNAVAILABLE when the guest ran to its end and a result
+     *         could not be handed over, its cause saying why (LIMIT_EXCEEDED: a result needing a host root
+     *         past ISOLINE_LIMIT_HOST_ROOTS), @p results then untouched.
      */
     ISOLINE_API isoline_error_t* ISOLINE_CALL isoline_func_call(wasm_func_t const* func,
                                                                 isoline_val_t const* arguments,
@@ -242,9 +244,12 @@ extern "C"
      * The exception nothing caught, of a trap of failure ISOLINE_CALL_FAILURE_UNCAUGHT_EXCEPTION.
      * @param outTag Receives its tag's address in the store: one number per tag, as the C++ API numbers tags.
      * @param payload Receives up to @p payloadCapacity of its values, each the caller's
-     * (isoline_val_delete()); NULL with @p payloadCapacity 0 for none.
+     *        (isoline_val_delete()); NULL with @p payloadCapacity 0 for none. A GC object among them lives as
+     *        long as the trap does, rooted against ISOLINE_LIMIT_HOST_ROOTS meanwhile; one the store refused
+     * a root when the call ended reads back as a null of its kind. Untouched out of host memory.
      * @param outPayloadCount Receives how many values it carries, however many were written.
-     * @return Whether @p trap is of an uncaught exception; false for NULL and once its store is deleted.
+     * @return Whether @p trap is of an uncaught exception; false for NULL, once its store is deleted, and out
+     *         of host memory.
      */
     ISOLINE_API bool ISOLINE_CALL isoline_trap_exception(wasm_trap_t const* trap,
                                                          uint32_t* outTag,

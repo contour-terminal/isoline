@@ -18,7 +18,7 @@
     X(hostTrapMessageReachesCaller) \
     X(hostTrapSubjectPreserved)     \
     X(wrongResultKindIsHostFailure) \
-    X(uncaughtExceptionPayload) X(refusedGrowthReported) X(trapsAreObjects) X(callErrorHoldsTheTrap)
+    X(uncaughtExceptionPayload) X(uncaughtExceptionReferencePayload) X(resultUnavailableAfterTheGuestRan) X(refusedGrowthReported) X(trapsAreObjects) X(callErrorHoldsTheTrap)
 #define C_TEST_LIFE_CASES(X)          \
     X(finalizerRunsOnceAtStoreDelete) \
     X(concreteHostTypeRefused)        \
@@ -56,6 +56,25 @@ static uint8_t const c_test_throw[] = {
     0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02, 0x60, 0x02, 0x7f, 0x7e, 0x00, 0x60,
     0x00, 0x00, 0x03, 0x02, 0x01, 0x01, 0x0d, 0x03, 0x01, 0x00, 0x00, 0x07, 0x07, 0x01, 0x03, 0x72, 0x75,
     0x6e, 0x00, 0x00, 0x0a, 0x0a, 0x01, 0x08, 0x00, 0x41, 0x07, 0x42, 0x7e, 0x08, 0x00, 0x0b,
+};
+
+/* (module (type $s (struct (field i32))) (tag $t (param (ref null $s) exnref)) (tag $inner)
+ *         (func (export "run") (local $e exnref)
+ *           (block $h (result exnref) (try_table (catch_all_ref $h) (throw $inner)) unreachable)
+ *           local.set $e (throw $t (struct.new $s (i32.const 7)) (local.get $e)))) */
+static uint8_t const c_test_throw_references[] = {
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0e, 0x03, 0x5f, 0x01, 0x7f, 0x00, 0x60, 0x02,
+    0x63, 0x00, 0x69, 0x00, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x02, 0x0d, 0x05, 0x02, 0x00, 0x01, 0x00,
+    0x02, 0x07, 0x07, 0x01, 0x03, 0x72, 0x75, 0x6e, 0x00, 0x00, 0x0a, 0x1d, 0x01, 0x1b, 0x01, 0x01, 0x69,
+    0x02, 0x69, 0x1f, 0x40, 0x01, 0x03, 0x00, 0x08, 0x01, 0x0b, 0x00, 0x0b, 0x21, 0x00, 0x41, 0x07, 0xfb,
+    0x00, 0x00, 0x20, 0x00, 0x08, 0x00, 0x0b,
+};
+
+/* (module (type $s (struct)) (func (export "make") (result (ref null $s)) struct.new $s)) */
+static uint8_t const c_test_make_struct[] = {
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x5f, 0x00, 0x60, 0x00, 0x01, 0x63, 0x00, 0x03,
+    0x02, 0x01, 0x01, 0x07, 0x08, 0x01, 0x04, 0x6d, 0x61, 0x6b, 0x65, 0x00, 0x00, 0x0a, 0x07, 0x01, 0x05, 0x00, 0xfb,
+    0x00, 0x00, 0x0b,
 };
 
 /* (module (memory 1 1) (func (export "run") i32.const 1 memory.grow drop unreachable)) */
@@ -547,6 +566,61 @@ ISOLINE_TEST_CASE(uncaughtExceptionPayload)
     /* Less room than values: the count says how many it carries. */
     CHECK(isoline_trap_exception(trap, NULL, NULL, 0, &count) && count == 2);
     wasm_trap_delete(trap);
+    c_test_world_delete(&world, 0);
+}
+
+ISOLINE_TEST_CASE(uncaughtExceptionReferencePayload)
+{
+    struct c_test_world world;
+    wasm_trap_t* trap = NULL;
+    isoline_val_t payload[2];
+    size_t count = 0;
+    REQUIRE(c_test_world_new(&world, NULL, c_test_throw_references, sizeof c_test_throw_references));
+    REQUIRE(c_test_instantiate(&world, NULL, 0));
+    CHECK(isoline_func_call(c_test_export(&world, 0), NULL, 0, NULL, 0, &trap) == NULL);
+    REQUIRE(trap != NULL);
+    CHECK(isoline_trap_failure(trap) == ISOLINE_CALL_FAILURE_UNCAUGHT_EXCEPTION);
+    /* A GC object and an exception the guest threw live as long as the trap: the call's own handles are gone
+     * by now, and both read back as what they are, twice. */
+    for (int round = 0; round < 2; ++round)
+    {
+        memset(payload, 0, sizeof payload);
+        REQUIRE(isoline_trap_exception(trap, NULL, payload, 2, &count));
+        CHECK(count == 2);
+        CHECK(payload[0].kind == ISOLINE_VALKIND_ANYREF && payload[0].of.ref != NULL);
+        CHECK(isoline_ref_heap(payload[0].of.ref) == ISOLINE_HEAP_STRUCT);
+        CHECK(payload[1].kind == ISOLINE_VALKIND_EXNREF && payload[1].of.ref != NULL);
+        CHECK(isoline_ref_heap(payload[1].of.ref) == ISOLINE_HEAP_EXN);
+        isoline_val_delete(&payload[0]);
+        isoline_val_delete(&payload[1]);
+    }
+    wasm_trap_delete(trap);
+    c_test_world_delete(&world, 0);
+}
+
+ISOLINE_TEST_CASE(resultUnavailableAfterTheGuestRan)
+{
+    struct c_test_world world;
+    isoline_store_options_t* options = NULL;
+    isoline_val_t result;
+    isoline_error_t* error = NULL;
+    REQUIRE(c_test_world_new(&world, NULL, c_test_make_struct, sizeof c_test_make_struct));
+    /* A store that lets the host hold one GC reference, which the call's own handle of its result takes: the
+     * guest's struct cannot be handed over. */
+    wasm_store_delete(world.store);
+    world.store = NULL;
+    REQUIRE(isoline_store_options_new(&options) == NULL);
+    REQUIRE(isoline_store_options_set_limit(options, ISOLINE_LIMIT_HOST_ROOTS, 1) == NULL);
+    REQUIRE(isoline_store_new(world.engine, options, &world.store) == NULL);
+    isoline_store_options_delete(options);
+    REQUIRE(c_test_instantiate(&world, NULL, 0));
+    memset(&result, 0, sizeof result);
+    /* The guest ran to its end; the error says so, not that the call was refused, and its cause says why. */
+    error = isoline_func_call(c_test_export(&world, 0), NULL, 0, &result, 1, NULL);
+    CHECK(isoline_error_code(error) == ISOLINE_ERROR_RESULT_UNAVAILABLE);
+    CHECK(isoline_error_code(isoline_error_cause(error)) == ISOLINE_ERROR_LIMIT_EXCEEDED);
+    CHECK(result.of.ref == NULL);
+    isoline_error_delete(error);
     c_test_world_delete(&world, 0);
 }
 
