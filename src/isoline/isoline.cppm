@@ -31,6 +31,7 @@ module;
 #include <isoline/debug/CodeLocation.hpp>
 #include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/Debugger.hpp>
+#include <isoline/debug/Stepper.hpp>
 
 export module isoline;
 
@@ -368,6 +369,11 @@ using isoline::debug::CodeLocation;
 using isoline::debug::CodeMap;
 using isoline::debug::Debugger;
 using isoline::debug::DebuggerOptions;
+using isoline::debug::FrameEnd;
 using isoline::debug::IDebugHandler;
 using isoline::debug::OffsetRange;
+using isoline::debug::StepDecision;
+using isoline::debug::StepKind;
+using isoline::debug::Stepper;
+using isoline::debug::StepPoint;
 } // namespace isoline::debug

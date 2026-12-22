@@ -5,9 +5,11 @@ target_sources(isoline_core
     PRIVATE
         CodeMap.cpp
         Debugger.cpp
+        Stepper.cpp
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src" "${PROJECT_BINARY_DIR}/include"
         FILES
             CodeLocation.hpp
             CodeMap.hpp
-            Debugger.hpp)
+            Debugger.hpp
+            Stepper.hpp)
