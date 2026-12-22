@@ -38,6 +38,7 @@
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/AtomicExecution.hpp>
 #include <isoline/runtime/AtomicTrapOrder.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/SharedLinearMemory.hpp>
@@ -69,11 +70,13 @@ using isoline::interpreter::testing::EngineUnderTest;
 using isoline::interpreter::testing::Harness;
 using isoline::interpreter::testing::interpreterOfEachDispatch;
 using isoline::interpreter::testing::operationsOf;
+using isoline::interpreter::testing::productionInterpreterOfEachDispatch;
 using isoline::interpreter::testing::Reference;
 using isoline::interpreter::testing::referenceAndInterpreterOfEachDispatch;
 using isoline::runtime::AtomicCheck;
 using isoline::runtime::AtomicOperands;
 using isoline::runtime::AtomicTrapOrderTable;
+using isoline::runtime::DebugCode;
 using isoline::runtime::ExternValue;
 using isoline::runtime::I32;
 using isoline::runtime::I64;
@@ -231,7 +234,9 @@ class ThreadsAgreement
                 CHECK(harness.store().used(Limit::Steps) == reference.store().used(Limit::Steps));
                 CHECK(bytesOf(harness) == bytesOf(reference));
             }
-            CHECK(polls.sites() == referencePolls.sites());
+            // Debug code has no observed body, so no Atomic poll.
+            if (_engine.debugCode == DebugCode::Omitted)
+                CHECK(polls.sites() == referencePolls.sites());
         }
     }
 
@@ -371,7 +376,8 @@ TEST_CASE("InterpreterThreads.everyRowMatchesReference", "[atomics]")
     // Together their modules lower to every operation of the Atomics and InlineAtomics families and both
     // shared accesses: the checks at the end find each in the code lowered for them, the observed bodies
     // included.
-    auto agreement = ThreadsAgreement { interpreterOfEachDispatch() };
+    auto const engine = interpreterOfEachDispatch();
+    auto agreement = ThreadsAgreement { engine };
     for (auto const addressType: AddressTypes)
         for (auto const sharing: Sharings)
         {
@@ -425,6 +431,9 @@ TEST_CASE("InterpreterThreads.everyRowMatchesReference", "[atomics]")
     {
         if (row.family != OperationFamily::Atomics && row.family != OperationFamily::InlineAtomics
             && row.id != OperationId::LoadShared && row.id != OperationId::StoreShared)
+            continue;
+        // Only an observed body holds the poll.
+        if (row.id == OperationId::AtomicPoll && engine.debugCode == DebugCode::Emitted)
             continue;
         INFO(row.name);
         CHECK(agreement.executed().contains(row.id));
@@ -482,7 +491,7 @@ TEST_CASE("InterpreterThreads.statsCountEachFunctionOnce", "[atomics]")
     auto harness = Harness { binaryOf(R"((module (memory 1 1 shared)
         (func (result i32) (i32.atomic.load (i32.const 0)))
         (func (result i32) (i32.const 7))))"),
-                             interpreterOfEachDispatch() };
+                             productionInterpreterOfEachDispatch() };
     auto const& functions = harness.validated().module().code;
     REQUIRE(functions.size() == 2);
     auto const& stats = harness.code()->stats();
@@ -544,7 +553,7 @@ TEST_CASE("InterpreterThreads.atomicPollParity", "[atomics]")
           (i32.add (local.get $sum) (i32.wrap_i64 (i64.atomic.rmw8.xchg_u (i32.const 16) (i64.const 3)))))
         (func (result i32) (i32.atomic.load (i32.const 65536)))))";
     auto const module = binaryOf(Text);
-    auto const engine = interpreterOfEachDispatch();
+    auto const engine = productionInterpreterOfEachDispatch();
     auto referencePolls = PollSequence {};
     auto polls = PollSequence {};
     auto reference = Harness { module, Reference, {}, {}, &referencePolls };
@@ -591,7 +600,7 @@ TEST_CASE("InterpreterThreads.observerPicksObservedBody", "[atomics]")
         (func (result i32) (call 0))
         (func $fence (atomic.fence))))";
     auto const module = binaryOf(Text);
-    auto const engine = interpreterOfEachDispatch();
+    auto const engine = productionInterpreterOfEachDispatch();
     for (auto const function: { 0U, 1U, 2U, 3U })
     {
         INFO("function " << function);

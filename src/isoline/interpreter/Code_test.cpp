@@ -141,6 +141,7 @@ TEST_CASE("Code.loweredModuleKeepsItsArena")
         return LoweredModule { std::move(arena),
                                std::move(bodies),
                                Dispatch::Switch,
+                               DebugCode::Omitted,
                                ExecutionMode::Deterministic,
                                1'234,
                                LoweringStats { .bodyUnits = 5, .work = 7 } };
@@ -181,9 +182,9 @@ TEST_CASE("Contract.Code.everyContainerUsesTheArena", "[.contract]")
     auto& catches = bodies.functions.back().catches;
     std::destroy_at(&catches);
     std::construct_at(&catches, &other);
-    std::ignore =
-        LoweredModule { std::move(arena), std::move(bodies), Dispatch::Switch, ExecutionMode::Production, 0,
-                        LoweringStats {} };
+    std::ignore = LoweredModule { std::move(arena),   std::move(bodies),         Dispatch::Switch,
+                                  DebugCode::Omitted, ExecutionMode::Production, 0,
+                                  LoweringStats {} };
     FAIL("SURVIVED: a function allocating from another resource outlives the arena check");
 }
 

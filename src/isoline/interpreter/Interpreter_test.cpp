@@ -457,8 +457,10 @@ TEST_CASE("Interpreter.pollsLikeTheReference")
         auto interpreterCounter = PollCounter {};
         auto reference = Harness { shape.module, Reference, {}, &referenceCounter };
         auto interpreterHarness = Harness { shape.module, engine, {}, &interpreterCounter };
-        CHECK(listingOf(interpreterHarness)
-                  .contains(shape.name.starts_with("br_table") ? "br_table" : shape.name));
+        // Debug code merges no comparison with its branch.
+        if (engine.debugCode == DebugCode::Omitted)
+            CHECK(listingOf(interpreterHarness)
+                      .contains(shape.name.starts_with("br_table") ? "br_table" : shape.name));
         CHECK(reference.result(0, { i32(shape.argument) })
               == interpreterHarness.result(0, { i32(shape.argument) }));
         for (auto const& row: isoline::runtime::PollSiteTable)
@@ -868,8 +870,12 @@ TEST_CASE("Interpreter.immediateComparesReadThirtyTwoBits")
     auto comparedHarness = Harness { compared, engine };
     auto fusedHarness = Harness { fused, engine };
     auto addedHarness = Harness { added, engine };
-    CHECK(listingOf(comparedHarness).contains("i32.lt_s.imm s1, s0, #4294967295"));
-    CHECK(listingOf(fusedHarness).contains("i32.lt_s.imm.br_if s0, #4294967295"));
+    // Debug code folds no constant and merges no comparison with its branch.
+    if (engine.debugCode == DebugCode::Omitted)
+    {
+        CHECK(listingOf(comparedHarness).contains("i32.lt_s.imm s1, s0, #4294967295"));
+        CHECK(listingOf(fusedHarness).contains("i32.lt_s.imm.br_if s0, #4294967295"));
+    }
     CHECK(comparedHarness.result(0, { i32(1) }) == i32(0));
     CHECK(comparedHarness.result(0, { i32(-5) }) == i32(1));
     CHECK(fusedHarness.result(0, { i32(1) }) == i32(0));
@@ -1450,7 +1456,8 @@ TEST_CASE("Interpreter.everyOperationAgreesWithTheReference")
 {
     // Each row of every lowering table runs on both engines, over sample operands: the same results, the
     // same traps, the same steps. Together the modules run every operation lowering emits.
-    auto agreement = Agreement { interpreterOfEachDispatch() };
+    auto const engine = interpreterOfEachDispatch();
+    auto agreement = Agreement { engine };
 
     // Every Unary, Binary and BinaryImmediate row, over params of its operand types; a folding row's twin
     // with constants for its right operand.
@@ -1796,6 +1803,9 @@ TEST_CASE("Interpreter.everyOperationAgreesWithTheReference")
     // exception operations Exceptions_test.cpp's (Exceptions.everyExceptionOperationRuns), the threads
     // operations and shared memories' plain accesses InterpreterThreads', and the GC operations
     // Dispatch.gcRowsOnEveryDispatch's and InterpreterGc's.
+    // Debug code merges nothing, so it holds none of the fused operations and immediate twins.
+    if (engine.debugCode == DebugCode::Emitted)
+        return;
     for (auto const& row: OperationTable)
     {
         INFO(row.name);
@@ -1821,6 +1831,42 @@ TEST_CASE("Contract.Interpreter.dispatchMustBeAvailable", "[.contract]")
         std::to_underlying(isoline::interpreter::Dispatch::TailCall) + 1);
     std::ignore = isoline::interpreter::Interpreter { uncompiled };
     FAIL("SURVIVED: an interpreter for a dispatch this build did not compile");
+}
+
+// Production code and debug code run through dispatch code of their own, so an interpreter of one refuses a
+// module of the other, as it refuses another dispatch's, at the callee it resolves.
+
+TEST_CASE("Contract.Interpreter.debugCodeNeedsItsInterpreter", "[.contract]")
+{
+    isoline::runtime::testing::endAtContractViolation();
+    auto const module = factorial();
+    auto harness =
+        Harness { module,
+                  interpreterUnder(isoline::interpreter::bestDispatch()),
+                  [&module](isoline::interpreter::LoweredModule const& production) {
+                      return isoline::interpreter::testing::lowered(
+                          isoline::interpreter::testing::validated(module),
+                          isoline::interpreter::LoweringConfig { .dispatch = production.dispatch(),
+                                                                 .debugCode = DebugCode::Emitted });
+                  } };
+    std::ignore = harness.outcome(0, { I64 { 3 } });
+    FAIL("SURVIVED: debug code run by a production interpreter");
+}
+
+TEST_CASE("Contract.Interpreter.productionCodeNeedsItsInterpreter", "[.contract]")
+{
+    isoline::runtime::testing::endAtContractViolation();
+    auto const module = factorial();
+    auto harness =
+        Harness { module,
+                  isoline::interpreter::testing::debugInterpreterUnder(isoline::interpreter::bestDispatch()),
+                  [&module](isoline::interpreter::LoweredModule const& debug) {
+                      return isoline::interpreter::testing::lowered(
+                          isoline::interpreter::testing::validated(module),
+                          isoline::interpreter::LoweringConfig { .dispatch = debug.dispatch() });
+                  } };
+    std::ignore = harness.outcome(0, { I64 { 3 } });
+    FAIL("SURVIVED: production code run by a debug interpreter");
 }
 
 // An interpreter frame charged with the store's budget lent (PollGate::lend()) ends the process at the frame
