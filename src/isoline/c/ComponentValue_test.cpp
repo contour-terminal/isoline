@@ -449,7 +449,7 @@ TEST_CASE("ValueReader.utf16StringTranscoded", "[c-api][component-values]")
     auto const roots = std::array { types.primitive(ValueKind::String) };
     auto builder = canonical::ValueBuilder { types.arena(), roots, budget };
     constexpr auto Units = std::to_array<uint16_t>({ 0x0068, 0x00E9, 0xD83D, 0xDE00 });
-    auto const bytes = builder.encodedString(canonical::StringEncoding::Utf16, Units.size());
+    auto const bytes = builder.encodedString(canonical::StringEncoding::Utf16, static_cast<uint32_t>(Units.size()));
     REQUIRE(bytes.size() == Units.size() * 2);
     for (auto const index: std::views::iota(std::size_t { 0 }, Units.size()))
     {

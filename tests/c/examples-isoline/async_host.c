@@ -7,6 +7,11 @@
  * main loop waits on, as an epoll or kqueue loop would, and the loop runs the store when it wakes. Run in the
  * directory that holds slow.wasm.
  */
+#if !defined(_WIN32)
+    /* nanosleep, pipe and poll are POSIX; strict ISO C hides nanosleep otherwise (glibc). */
+    #define _POSIX_C_SOURCE 200809L
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 
