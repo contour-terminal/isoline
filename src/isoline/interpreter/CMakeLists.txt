@@ -11,12 +11,13 @@ set(isolineInterpreterAvailabilityHeader "${PROJECT_BINARY_DIR}/include/isoline/
 # compiles. Where none passes, TailCallUnavailable.cpp stands in for their entry points.
 set(isolineTailCallFamilyFiles
     TailCallControl.cpp TailCallNumeric.cpp TailCallMemory.cpp TailCallSimd.cpp TailCallExceptions.cpp
-    TailCallAtomics.cpp TailCallAggregates.cpp)
+    TailCallAtomics.cpp TailCallAggregates.cpp TailCallDebug.cpp)
 set(isolineTailCallUnavailableFiles TailCallUnavailable.cpp)
 
-# The threaded dispatch's file, compiled only where the threaded probe passes (ThreadedProbe.cpp is the file it
-# compiles, never part of a build); where it does not, ThreadedUnavailable.cpp stands in for its entry points.
-set(isolineThreadedFiles ThreadedDispatch.cpp)
+# The threaded dispatch's files, of production code and of debug code, compiled only where the threaded probe
+# passes (ThreadedProbe.cpp is the file it compiles, never part of a build); where it does not,
+# ThreadedUnavailable.cpp stands in for their entry points.
+set(isolineThreadedFiles ThreadedDispatch.cpp ThreadedDebugDispatch.cpp)
 set(isolineThreadedUnavailableFiles ThreadedUnavailable.cpp)
 
 # The compiler's front end, as the threaded probe rows name it (ISOLINE_THREADED_PROBE_FRONTENDS): what CMake
@@ -140,7 +141,7 @@ function(isoline_dispatch_probe_errors optionsVar)
 endfunction()
 
 ## @brief Sets @p resultVar to whether the threaded probe passes: whether ThreadedProbe.cpp, labels as values
-## spelled as ThreadedDispatch.cpp spells them, compiles with the target policy's flags (-Wpedantic among them)
+## spelled as ThreadedFunction.inc spells them, compiles with the target policy's flags (-Wpedantic among them)
 ## and warnings as errors. A front end no threaded probe row names is not probed at all.
 function(isoline_probe_threaded resultVar)
     set(${resultVar} OFF PARENT_SCOPE)
@@ -266,7 +267,7 @@ isoline_write_dispatch_availability("${isolineInterpreterAvailabilityHeader}" "$
 
 # The dispatch rows: the dispatches this build compiles, from the most portable to the fastest, and their
 # sources. Switch is portable C++ and always the first row.
-set(isolineDispatchSources SwitchDispatch.cpp SwitchDispatchCold.cpp)
+set(isolineDispatchSources SwitchDispatch.cpp SwitchDebugDispatch.cpp SwitchDispatchCold.cpp)
 set(isolineCompiledDispatches Switch)
 if(isolineThreadedPassed)
     list(APPEND isolineDispatchSources ${isolineThreadedFiles})
@@ -371,6 +372,7 @@ target_sources(isoline_core
             SlotCodec.hpp
             TailCall.hpp
             Threaded.hpp
+            ThreadedFunction.inc
             "${isolineInterpreterAvailabilityHeader}")
 
 

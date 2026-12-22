@@ -1,9 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <core/Assert.hpp>
+
+#include <array>
+
 #include <isoline/interpreter/Backends.hpp>
 #include <isoline/interpreter/PlacedOperation.hpp>
 
 namespace isoline::interpreter
 {
+
+// Production code holds no debug stop, and its loop no code for one: an operation more there costs every
+// guest.
+#define ISOLINE_INTERPRETER_DEBUG_OPERATION(Name, Text, Form, Slots, Immediates, Family, Result)
+
+namespace
+{
+    /// The operations the loop has a case for: the rows Operations.def expands to in this file.
+    constexpr auto LoopOperations = std::to_array<OperationId>({
+#define ISOLINE_INTERPRETER_OPERATION(Name, Text, Form, Slots, Immediates, Family, Result) OperationId::Name,
+#include <isoline/interpreter/Operations.def>
+#undef ISOLINE_INTERPRETER_OPERATION
+    });
+    static_assert(LoopOperations.size() == ProductionOperationCount,
+                  "a case per operation but the debug stop");
+} // namespace
 
 // The case of every row of Operations.def, defined outside the loop so that only the rows are inside it.
 #define ISOLINE_INTERPRETER_OPERATION(Name, Text, Form, Slots, Immediates, Family, Result) \
@@ -23,6 +43,8 @@ Exit runSwitch(State const& entry) noexcept
         switch (static_cast<OperationId>(*state.pc))
         {
 #include <isoline/interpreter/Operations.def>
+            // Only debug code holds one, which runSwitchDebug() runs.
+            case OperationId::DebugStop: core::unreachable(); // uncovered(debug-stop)
         }
         if (flow != Flow::Continue) [[unlikely]]
             return exitWith(*state.context, state.stepsLeft, flow);
@@ -30,5 +52,6 @@ Exit runSwitch(State const& entry) noexcept
 }
 
 #undef ISOLINE_INTERPRETER_OPERATION
+#undef ISOLINE_INTERPRETER_DEBUG_OPERATION
 
 } // namespace isoline::interpreter

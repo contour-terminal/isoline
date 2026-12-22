@@ -19,6 +19,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/interpreter/LoweringAllocator.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 
@@ -72,10 +73,11 @@ enum class OperationFamily : uint8_t
     Memory64,      ///< Linear memory access of a memory of i64 addresses: Memory's twins, rare in practice.
     Aggregates,    ///< The GC instructions: structs, arrays, i31 and ref.eq, objects reached through the heap
                    ///< window (Context::heap), allocations through the store.
+    Debug,         ///< The debug stop, which only debug code holds (runtime::DebugCode).
 };
 
 /// The last OperationFamily enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastOperationFamily = OperationFamily::Aggregates;
+inline constexpr auto LastOperationFamily = OperationFamily::Debug;
 
 /// Where a dispatch that runs every operation in one function, the switch loop or the threaded one, runs the
 /// operations of a family.
@@ -144,6 +146,12 @@ inline constexpr auto OperationFamilyTable = std::to_array<OperationFamilyRow>({
       .name = "Aggregates",
       .inSwitch = SwitchPlacement::OutOfLine,
       .inThreaded = SwitchPlacement::OutOfLine },
+    // In the loops of debug code alone (runSwitchDebug(), runThreadedDebug()): production's hold no code for
+    // it.
+    { .family = OperationFamily::Debug,
+      .name = "Debug",
+      .inSwitch = SwitchPlacement::Inline,
+      .inThreaded = SwitchPlacement::Inline },
 });
 
 /// Every operation lowered code holds, one enumerator per row of Operations.def, in its order.
@@ -227,6 +235,11 @@ inline constexpr auto OperationCount = OperationTable.size();
 
 /// The last OperationId enumerator: Operations.def's last row, which generates both.
 inline constexpr auto LastOperationId = static_cast<OperationId>(OperationCount - 1);
+
+/// The number of operations production code holds, the first of OperationTable: every one but the debug stop.
+inline constexpr auto ProductionOperationCount = OperationCount - 1;
+
+static_assert(LastOperationId == OperationId::DebugStop, "the debug stop is the last row of Operations.def");
 
 namespace detail
 {
@@ -370,14 +383,16 @@ struct IndexedAccess
                               .typeIndex = secondIndexOf(word) };
 }
 
-/// The header word of @p operation in code lowered for @p dispatch: its OperationId under Switch, the address
-/// of its handler under TailCall.
+/// The header word of @p operation in code lowered for @p dispatch: its OperationId under Switch, its label's
+/// biased offset under Threaded, the address of its handler under TailCall. Under Threaded, production and
+/// debug code run in functions of their own, so their header words differ.
 ///
-/// Precondition (checked): @p dispatch is available.
+/// Precondition (checked): @p dispatch is available, and @p debugCode is Emitted for OperationId::DebugStop.
 /// @param dispatch The dispatch the code is for.
 /// @param operation The operation.
+/// @param debugCode Whether the code is debug code.
 /// @return Its header word.
-[[nodiscard]] Word headerWord(Dispatch dispatch, OperationId operation);
+[[nodiscard]] Word headerWord(Dispatch dispatch, OperationId operation, runtime::DebugCode debugCode);
 
 /// The operation a header word of code lowered for any available dispatch is the header of: what a listing
 /// reads, whichever dispatch the code is for.

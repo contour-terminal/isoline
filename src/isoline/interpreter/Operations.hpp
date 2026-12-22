@@ -1749,7 +1749,7 @@ template <OperationId Id>
     auto const* pc = state.pc;
     if constexpr (Id == OperationId::Unreachable)
         return trapFlow(runtime::TrapCode::Unreachable);
-    else if constexpr (Id == OperationId::Nop)
+    else if constexpr (Id == OperationId::Nop || Id == OperationId::DebugStop)
         return next<Id>(state);
     else if constexpr (Id == OperationId::Move64)
     {

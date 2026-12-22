@@ -10,6 +10,7 @@
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/runtime/Store.hpp>
@@ -30,6 +31,10 @@ inline constexpr auto MaximumGrownChunkSlots = uint64_t { 65'536 };
 /// The bytes a value the stack budget charges (StoreLimits::maxStackValues) takes in a frame's slots at the
 /// most: two slots, for a vector or a reference; a number takes one.
 inline constexpr auto SlotBytesPerValue = uint64_t { 2 * sizeof(Slot) };
+
+/// The registers of running code, and how it ended (Context.hpp).
+struct State;
+enum class Exit : uint8_t;
 
 /// What an invocation's frame records and slot-chunk list are kept in between invocations (Interpreter.cpp).
 class InvocationStorage;
@@ -84,6 +89,14 @@ class Interpreter final: public runtime::ICodeExecutor
     /// @param slotMemory What every invocation's slot chunks come from; must outlive the interpreter.
     Interpreter(Dispatch dispatch, std::pmr::memory_resource& slotMemory);
 
+    /// An interpreter running production or debug code lowered for @p dispatch, its slot chunks from
+    /// @p slotMemory. Precondition (checked): @p dispatch is available (isAvailable()). Precondition: the
+    /// code it is given is of @p debugCode.
+    /// @param dispatch The dispatch.
+    /// @param debugCode Whether the code it runs is debug code.
+    /// @param slotMemory What every invocation's slot chunks come from; must outlive the interpreter.
+    Interpreter(Dispatch dispatch, runtime::DebugCode debugCode, std::pmr::memory_resource& slotMemory);
+
     /// The interpreter, whose instances hold their module's LoweredModule.
     /// @return ExecutionEngine::Interpreter.
     [[nodiscard]] runtime::ExecutionEngine engine() const noexcept override;
@@ -123,6 +136,8 @@ class Interpreter final: public runtime::ICodeExecutor
     friend class Invocation;
 
     Dispatch _dispatch;
+    /// What runs the code: chosen once, for the dispatch and for production or debug code.
+    Exit (*_runner)(State const&) noexcept;
     std::pmr::memory_resource* _slotMemory;
 
     /// The Wasm frames live across every invocation in progress: a host function that invokes Wasm again
