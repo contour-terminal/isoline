@@ -364,6 +364,86 @@ TEST_CASE("DebugLowering.aBranchLandsAfterItsBlocksEndStop")
                  "debug.stop #2, #2\n"
                  "return s1\n");
     }
+    SECTION("br_if with a value: its one move is the branch's own, past the end's stop")
+    {
+        // (block (result i32) (i32.const 99) (local.get 0) (local.get 0) (br_if 0) (drop)): the branch
+        // leaves 99 behind.
+        CHECK(debugListing(code({ { 0x02, 0x7F },
+                                  i32Const(99),
+                                  localGet(0),
+                                  localGet(0),
+                                  brIf(0),
+                                  drop(),
+                                  { 0x0B },
+                                  drop() }))
+              == "debug.stop #0, #0\n"
+                 "debug.stop #1, #1\n"
+                 "const64 s1, #99\n"
+                 "debug.stop #2, #2\n"
+                 "move64 s2, s0\n"
+                 "debug.stop #3, #3\n"
+                 "move64 s3, s0\n"
+                 "debug.stop #4, #4\n"
+                 "br_if.move s3, s1, s2, #1 → @25\n"
+                 "debug.stop #5, #5\n"
+                 "debug.stop #6, #6\n"
+                 "debug.stop #7, #7\n"
+                 "debug.stop #8, #8\n"
+                 "return s1\n");
+    }
+    SECTION("br_on_null, with a value and the reference left where it does not branch")
+    {
+        // (block (result i32) (local.get 0) (local.get 0) (local.get 1) (br_on_null 0) (drop) (drop)).
+        auto const module = functionOf({ binary::I32, binary::FuncRef },
+                                       {},
+                                       {},
+                                       code({ { 0x02, 0x7F },
+                                              localGet(0),
+                                              localGet(0),
+                                              localGet(1),
+                                              { 0xD5, 0x00 },
+                                              drop(),
+                                              drop(),
+                                              { 0x0B },
+                                              drop() }));
+        CHECK(listingOf(module, Debug)
+              == "debug.stop #0, #0\n"
+                 "debug.stop #1, #1\n"
+                 "move64 s3, s0\n"
+                 "debug.stop #2, #2\n"
+                 "move64 s4, s0\n"
+                 "debug.stop #3, #3\n"
+                 "move128 s5, s1\n"
+                 "debug.stop #4, #4\n"
+                 "br_on_null.move s5, s3, s4, #1 → @26\n"
+                 "debug.stop #5, #5\n"
+                 "debug.stop #6, #6\n"
+                 "debug.stop #7, #7\n"
+                 "debug.stop #8, #8\n"
+                 "debug.stop #9, #9\n"
+                 "return s3\n");
+    }
+    SECTION("br_on_non_null, whose reference goes with the branch alone")
+    {
+        // (block (result funcref) (local.get 0) (br_on_non_null 0) (local.get 0)).
+        auto const module =
+            functionOf({ binary::FuncRef },
+                       {},
+                       {},
+                       code({ { 0x02, 0x70 }, localGet(0), { 0xD6, 0x00 }, localGet(0), { 0x0B }, drop() }));
+        CHECK(listingOf(module, Debug)
+              == "debug.stop #0, #0\n"
+                 "debug.stop #1, #1\n"
+                 "move128 s2, s0\n"
+                 "debug.stop #2, #2\n"
+                 "br_on_non_null s2 → @17\n"
+                 "debug.stop #3, #3\n"
+                 "move128 s2, s0\n"
+                 "debug.stop #4, #4\n"
+                 "debug.stop #5, #5\n"
+                 "debug.stop #6, #6\n"
+                 "return s2\n");
+    }
     SECTION("br to a loop: past the loop's stop, which runs once")
     {
         CHECK(debugListing(code({ { 0x03, 0x40 }, localGet(0), brIf(0), { 0x0B } }))
