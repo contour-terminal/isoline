@@ -3,13 +3,17 @@
 # isoline::debug: guest debugging, part of isoline_core.
 target_sources(isoline_core
     PRIVATE
+        BreakpointTable.cpp
         CodeMap.cpp
         Debugger.cpp
+        PausedGuest.cpp
         Stepper.cpp
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src" "${PROJECT_BINARY_DIR}/include"
         FILES
+            BreakpointTable.hpp
             CodeLocation.hpp
             CodeMap.hpp
             Debugger.hpp
+            PausedGuest.hpp
             Stepper.hpp)

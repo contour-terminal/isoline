@@ -1250,6 +1250,8 @@
 #   operations debug code never holds (the fused ones and the immediate twins, as nothing is merged across a stop, the
 #   AtomicPoll of observed bodies, and Nop, which no lowering emits) and the side of no case at all.
 # - interpreter/ThreadedFunction.inc's one untaken branch, and debug/Debugger.cpp's, are the failing sides of a contract.
+# - debug/BreakpointTable.cpp, PausedGuest.cpp and .hpp and Stepper.hpp, entered over the debug areas alone; BreakpointTable.cpp's
+#   untaken branches are the failing sides of its two Requires.
 # - interpreter/ThreadedDispatch.cpp, branches 77.77 to 66.66 (6 of 9): the threaded function moved into
 #   ThreadedFunction.inc with its covered branches and its contract; the untaken ones are the failing sides of
 #   publishThreaded()'s three Requires, as before.
@@ -2032,11 +2034,16 @@ src/isoline/component/validate/Subtyping.cpp              99.54 95.51
 src/isoline/component/validate/Subtyping.hpp              100.00 100.00
 src/isoline/component/validate/Validator.cpp              98.81 92.31
 src/isoline/component/validate/Validator.hpp              100.00 -
+src/isoline/debug/BreakpointTable.cpp                     100.00 95.00
+src/isoline/debug/BreakpointTable.hpp                     100.00 -
 src/isoline/debug/CodeLocation.hpp                        100.00 -
 src/isoline/debug/CodeMap.cpp                             100.00 82.35
 src/isoline/debug/Debugger.cpp                            100.00 85.71
 src/isoline/debug/Debugger.hpp                            100.00 -
+src/isoline/debug/PausedGuest.cpp                         100.00 100.00
+src/isoline/debug/PausedGuest.hpp                         100.00 -
 src/isoline/debug/Stepper.cpp                             100.00 100.00
+src/isoline/debug/Stepper.hpp                             100.00 100.00
 src/isoline/execution/CompiledExecutor.cpp                99.50 78.43
 src/isoline/execution/AlternateSignalStack.cpp            100.00 81.69
 src/isoline/execution/AlternateSignalStack.hpp            100.00 -

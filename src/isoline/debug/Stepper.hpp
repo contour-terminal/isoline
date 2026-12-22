@@ -44,6 +44,11 @@ enum class StepDecision : uint8_t
 ///
 /// A step ends once its frame leaves the offsets it was given, once the frame is gone (it returned, or an
 /// exception unwound it: both show as a smaller depth), and, stepping in, once a callee is entered.
+///
+/// The depth alone does not tell the stepping frame from another that comes to its depth later, which happens
+/// in two ways: a tail call puts its callee there, which the stops say (StepPoint::frameEnd), and a host
+/// function invokes the guest again after the stepping frame's invocation ended, which invocationEnded()
+/// says.
 class Stepper
 {
   public:
@@ -56,15 +61,33 @@ class Stepper
 
     /// Whether the step ends at the guest's next stop.
     ///
-    /// It is told every stop after the one the step started at, in order, up to the one it ends at.
+    /// It is told every stop after the one the step started at, in order, up to the one it ends at, but those
+    /// it passesOver().
     /// @param point The stop.
     /// @return Stop where the step ends.
     [[nodiscard]] StepDecision at(StepPoint const& point) noexcept;
 
+    /// Whether the step goes on at every stop of a depth, whatever the instruction, so that at() need not be
+    /// told of it: a step that is not in, in what the stepping frame called.
+    /// @param depth The depth.
+    /// @return Whether it does.
+    [[nodiscard]] bool passesOver(uint32_t depth) const noexcept
+    {
+        return _kind != StepKind::In && depth > _depth;
+    }
+
+    /// Tells the step that an invocation of the guest ended, however it did, between two stops.
+    ///
+    /// The frames of an invocation that held the stepping frame or a caller of it are gone, so whatever comes
+    /// at their depths later is called by the same host function, but calls nothing the step may end in: like
+    /// a tail call's callee, it ends a step in, and the others go on to the frames below the invocation.
+    /// @param firstDepth The depth the invocation's first frame had.
+    void invocationEnded(uint32_t firstDepth) noexcept;
+
   private:
     StepKind _kind;
-    uint32_t _depth;                  ///< The stepping frame's.
-    FrameEnd _frameEnd;               ///< TailCall once the stepping frame has been replaced.
+    uint32_t _depth;                  ///< The stepping frame's; every frame below it is a caller.
+    FrameEnd _frameEnd;               ///< TailCall once a frame at that depth is not the stepping one.
     std::vector<OffsetRange> _within; ///< The offsets the stepping frame goes on in.
 };
 
