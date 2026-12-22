@@ -71,6 +71,9 @@ permissions:
   contents: read
 
 env:
+  # A configure that would download libunicode's Unicode data from www.unicode.org fails instead
+  # (cmake/IsolineUnicodeData.cmake): each job fetches it first, pinned and cached (.github/actions/unicode-data).
+  ISOLINE_REQUIRE_UNICODE_DATA: "1"
   CTEST_OUTPUT_ON_FAILURE: 1
   # The LLVM toolchain every Linux Clang job, clang-tidy and clang-format use.
   LLVM_VERSION: "22"
@@ -195,6 +198,7 @@ jobs:
       ISOLINE_CPU_FEATURE_CAP: ${{ matrix.cpuFeatureCap }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/unicode-data
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
         uses: ./.github/actions/install-llvm
         # Three bounded attempts of a normally 30- to 53-second install (the action's).
@@ -357,6 +361,7 @@ jobs:
           # group's head holds every pull request queued ahead of it too, and passing merges them all: it diffs
           # against the group's base, fetched below.
           fetch-depth: 2
+      - uses: ./.github/actions/unicode-data
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
         uses: ./.github/actions/install-llvm
         # Three bounded attempts of a normally 30- to 53-second install (the action's).
@@ -450,6 +455,7 @@ jobs:
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/unicode-data
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
         uses: ./.github/actions/install-llvm
         # Three bounded attempts of a normally 30- to 53-second install (the action's).
@@ -500,6 +506,7 @@ jobs:
         shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/unicode-data
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
         uses: ./.github/actions/install-llvm
         # Three bounded attempts of a normally 30- to 53-second install (the action's).
@@ -565,6 +572,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Our runners' GCC 14 image is the local GCC 14 check's (docs/ci.md, "Self-hosted runners"): an install here
       # could upgrade its g++-14 past the check's, and their builds would stop sharing the Pace fleet's cache.
+      - uses: ./.github/actions/unicode-data
       - name: Install GCC ${{ env.GCC_VERSION }} and Ninja
         if: runner.environment == 'github-hosted'
         run: |
@@ -739,6 +747,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The archives only, keyed by the lock file that pins them: a changed row is a new key. The export lint's
       # LLVM is 1.9 GB, which a cache hit saves downloading; extracting it again takes a minute.
+      - uses: ./.github/actions/unicode-data
       - name: Restore the pinned tools' archives
         id: tools-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -835,6 +844,7 @@ jobs:
       MIN_COMPONENT_SPEC_TESTS: 190
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/unicode-data
       - name: Install the s390x cross GCC ${{ env.GCC_VERSION }}, qemu-user and Ninja
         run: |
           scripts/drop-unused-apt-sources.sh
@@ -892,6 +902,7 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.coverage_build_matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/unicode-data
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
         uses: ./.github/actions/install-llvm
         # Three bounded attempts of a normally 30- to 53-second install (the action's).
@@ -1075,6 +1086,7 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/unicode-data
       - name: Install LLVM ${{ env.LLVM_VERSION }}, its libc++ and Ninja
         uses: ./.github/actions/install-llvm
         # Three bounded attempts of a normally 30- to 53-second install (the action's).
@@ -1105,6 +1117,7 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/unicode-data
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
         uses: ./.github/actions/install-llvm
         # Three bounded attempts of a normally 30- to 53-second install (the action's).
@@ -1137,6 +1150,7 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/unicode-data
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
         uses: ./.github/actions/install-llvm
         # Three bounded attempts of a normally 30- to 53-second install (the action's).
@@ -1191,6 +1205,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/unicode-data
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
         uses: ./.github/actions/install-llvm
         # Three bounded attempts of a normally 30- to 53-second install (the action's).
@@ -1289,6 +1304,7 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/unicode-data
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
         uses: ./.github/actions/install-llvm
         # Three bounded attempts of a normally 30- to 53-second install (the action's).
@@ -1364,6 +1380,7 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/unicode-data
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
         uses: ./.github/actions/install-llvm
         # Three bounded attempts of a normally 30- to 53-second install (the action's).
@@ -1416,6 +1433,7 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/unicode-data
       - name: Install LLVM ${{ env.LLVM_VERSION }}, Ninja and qemu-user
         uses: ./.github/actions/install-llvm
         # Three bounded attempts of a normally 30- to 53-second install (the action's).
@@ -1473,6 +1491,7 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.macos_build_matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/unicode-data
       - name: Install Ninja
         uses: ./.github/actions/macos-ninja
       - name: Start the compile cache
@@ -1606,6 +1625,7 @@ jobs:
             buildTargets: ""
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/unicode-data
       - name: Install Ninja
         run: brew install ninja
       - name: Configure
@@ -1668,6 +1688,7 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/unicode-data
       - name: Install Ninja
         run: brew install ninja
       - name: Configure
@@ -1688,6 +1709,7 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/unicode-data
       - name: Install LLVM ${{ env.LLVM_VERSION }}, Ninja and Valgrind
         uses: ./.github/actions/install-llvm
         timeout-minutes: 8
@@ -1775,6 +1797,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/unicode-data
       - uses: ./.github/actions/freebsd
         with:
           architecture: x86_64
@@ -1787,6 +1810,7 @@ jobs:
     timeout-minutes: 355
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/unicode-data
       - uses: ./.github/actions/freebsd
         with:
           architecture: aarch64
@@ -1824,6 +1848,7 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.msvc_build_matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/unicode-data
       - name: Install the build tree's Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -2029,6 +2054,7 @@ jobs:
             importStdSkip: "names the std module's description 'libstdc\\+\\+\\.modules\\.json', which is no file"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/unicode-data
       - name: Install LLVM ${{ matrix.llvm }} with clang-scan-deps
         if: ${{ matrix.llvm != 'archive' }}
         uses: ./.github/actions/install-llvm
@@ -2155,6 +2181,7 @@ jobs:
             shards: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/unicode-data
       - name: Install the pinned CMake and Ninja
         env:
           PINNED: ${{ matrix.cmake == 'pinned' && 'cmake' || '' }} ${{ matrix.ninja == 'pinned' && 'ninja' || '' }}
@@ -2222,6 +2249,7 @@ jobs:
             expectImportStd: "ON"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/unicode-data
       - name: Enter the MSVC developer environment
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
         with:
@@ -2333,6 +2361,7 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/unicode-data
       - name: Enter the MSVC developer environment
         uses: ilammy/msvc-dev-cmd@v1
         with:
@@ -2413,6 +2442,7 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/unicode-data
       - name: Enter the MSVC developer environment
         uses: ilammy/msvc-dev-cmd@v1
         with:
@@ -2460,6 +2490,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/unicode-data
       - name: Restore the pinned tools' archives
         id: tools-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
