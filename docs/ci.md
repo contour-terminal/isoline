@@ -264,6 +264,10 @@ Each sharded row of `MATRICES` names its configuration in `build`. The build job
 rows, one row per configuration (`buildRows`). In the full lane, ASan and MSVC have an x86-64 and an arm64
 configuration, and GCC has a debug and a release one. Coverage has an x86-64 and an arm64 configuration in either lane.
 
+**A hung transfer fails fast.** Every save and restore of the tree has `timeout-minutes: 30`. A save takes about
+8 minutes; without the bound, a hung upload once held a Windows build job for over an hour, and could have held it
+until the 6-hour job limit.
+
 **What the artifact holds.** The artifact is the whole build tree, packed as a tar and compressed with zstd. The tests
 use more of the tree than their executables:
 - they build targets through it (`cmake --build --target`: the C headers' checks, the compile-fail cases);
