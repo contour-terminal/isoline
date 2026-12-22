@@ -301,6 +301,18 @@ def case_unsatisfied_import_named(context):
            stderr_contains=("unsatisfied import `wasi:nonesuch/types@0.3.2`",))
 
 
+def case_run_of_a_compatible_version(context):
+    # wasi-sdk 34 builds commands against WASI 0.3.0: semver-compatible with the host's 0.3.2, so it runs.
+    exported = '(export "wasi:cli/run@{}"'
+    text = guest("hi")
+    require(exported.format("0.3.2") in text, "the guest's run export moved")
+    older = text.replace(exported.format("0.3.2"), exported.format("0.3.0"))
+    expect(context.run(context.write_guest("older", older)), 0, stdout=b"hi")
+    incompatible = text.replace(exported.format("0.3.2"), exported.format("0.2.0"))
+    expect(context.run(context.write_guest("incompatible", incompatible)), 126, stdout=b"",
+           stderr_contains=("not a wasi:cli/command component",))
+
+
 # A component that exports wasi:http/handler and no wasi:cli/run: a service, which `run` refuses for `serve`.
 HANDLER_ONLY = """(component
   (core module $m (func (export "f")))
@@ -972,6 +984,7 @@ CASES = {
     "malformedGrantRefused": case_malformed_grant_refused,
     "invalidComponentRefused": case_invalid_component_refused,
     "handlerOnlyIs126": case_handler_only_is_126,
+    "runOfACompatibleVersion": case_run_of_a_compatible_version,
     "defaultDeniesNetwork": case_default_denies_network,
     "optionRefusals": case_option_refusals,
     "keyUnavailable": case_key_unavailable,

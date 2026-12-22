@@ -41,9 +41,7 @@ wasm_trap_t* wasm_trap_new(wasm_store_t* store, wasm_message_t const* message)
 
 void wasm_trap_delete(wasm_trap_t* trap)
 {
-    detail::boundary(
-        [&] { detail::deleteObject(trap); },
-        [] {});
+    detail::boundary([&] { detail::deleteObject(trap); }, [] {});
 }
 
 wasm_trap_t* wasm_trap_copy(wasm_trap_t const* trap)

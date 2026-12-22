@@ -86,13 +86,35 @@ TYPE_ATTACHMENT = re.compile(r"!type !(\d+)")
 TYPE_NODE = re.compile(r"^!(\d+) = !\{i64 (\d+), !(?:\"([^\"]+)\"|(\d+))\}")
 GLOBAL = re.compile(r"^@(?P<name>" + NAME + r") = (?P<rest>.*)$")
 VTABLE_ELEMENT = re.compile(r"\bptr\s+(?P<element>null|@" + NAME + r"|inttoptr\s*\([^)]*\)|getelementptr[^)]*\))")
-ROW = re.compile(r"\.site\s*=\s*\"(?P<site>[^\"]+)\"\s*,\s*\.guard\s*=\s*\"(?P<guard>[^\"]+)\"")
+ROW = re.compile(r"\.site\s*=\s*\"(?P<site>[^\"]+)\"\s*,\s*\.guard\s*=\s*\"(?P<guard>[^\"]+)\""
+                 r"[^}\n]*?(?:\.reach\s*=\s*RowReach::(?P<reach>\w+))?\s*\}")
+
+# A row's reach (RowReach in PreconditionRows.hpp): Always, a site every standard library's build reaches; or
+# SomeLibraries, one reached through a standard library function the scan follows under one library and not the
+# other (libstdc++'s std::call_once runs its callable from inside the shared library), which is no stale row where
+# it is unreached and is held to its guard wherever it is reached.
+REACH_ALWAYS = "Always"
+REACH_SOME_LIBRARIES = "SomeLibraries"
 
 
 # The guard of a teardown row: a destructor reached from every release of a shared owner (std::shared_ptr's control
 # block is one virtual call for every type it manages), which the call graph cannot tell apart; its row's test
 # ends every owner in every order instead.
 TEARDOWN = "*"
+
+# Where std::shared_ptr's control block frees itself, after its object is gone: libstdc++'s _M_destroy, libc++'s
+# __on_zero_shared_weak. Each is one virtual call for every control block type, so the scan reaches every
+# allocator's deallocate from every release of every owner (an arena's among them, by a block its record memory
+# holds, not the arena). Each returns the block to the allocator the block itself holds, the one that allocated it:
+# the walk stops there, as at a teardown row, which would name each standard library's spelling and be stale under
+# the other's.
+CONTROL_BLOCK_FREES = frozenset({
+    "std::_Sp_counted_ptr_inplace::_M_destroy",
+    "std::_Sp_counted_deleter::_M_destroy",
+    "std::_Sp_counted_ptr::_M_destroy",
+    "std::__shared_ptr_emplace::__on_zero_shared_weak",
+    "std::__shared_ptr_pointer::__on_zero_shared_weak",
+})
 # The parts CoroSplit splits a coroutine into, beside its ramp.
 COROUTINE_PARTS = (".resume", ".destroy", ".cleanup")
 # A coroutine handle's members that resume or destroy a frame (libc++'s and libstdc++'s std::coroutine_handle).
@@ -314,8 +336,18 @@ def demangler(cxxfilt):
     return demangle
 
 
+# The inline namespaces the standard libraries put std:: in (libc++'s std::__1::, libstdc++'s std::__cxx11:: and
+# std::__n4861::, its coroutine_handle's), which a name carries where an enclosing function takes a std type, and
+# the ABI tags libstdc++ gives a function returning one of its std::__cxx11 types ([abi:cxx11]): a row names std::
+# alone and no tag, so one table serves both libraries.
+STD_INLINE_NAMESPACE = re.compile(r"\bstd::(?:__1|__cxx11|__n4861)::")
+ABI_TAG = re.compile(r"\[abi:[\w.]+\]")
+
+
 def withoutTemplateArguments(name):
-    """A demangled name with every template argument list removed: a guard or site names a template once."""
+    """A demangled name with every template argument list removed: a guard or site names a template once. The
+    standard library's inline namespace and ABI tags are dropped too (STD_INLINE_NAMESPACE, ABI_TAG)."""
+    name = ABI_TAG.sub("", STD_INLINE_NAMESPACE.sub("std::", name))
     result, depth = [], 0
     for character in name:
         if character == "<":
@@ -328,7 +360,11 @@ def withoutTemplateArguments(name):
 
 
 def readRows(path):
-    rows = [(match.group("site"), match.group("guard")) for match in ROW.finditer(pathlib.Path(path).read_text())]
+    rows = [(match.group("site"), match.group("guard"), match.group("reach") or REACH_ALWAYS)
+            for match in ROW.finditer(pathlib.Path(path).read_text())]
+    for site, _, reach in rows:
+        if reach not in (REACH_ALWAYS, REACH_SOME_LIBRARIES):
+            raise SystemExit(f"{path}: row {site}: no RowReach::{reach}")
     if not rows:
         raise SystemExit(f"{path}: no PreconditionRow (`.site = \"...\", .guard = \"...\"`)")
     return rows
@@ -375,10 +411,11 @@ def analyze(graph, roots, rows, demangle):
     sitesByName = collections.defaultdict(set)
     for node in nodes:
         sitesByName[withoutTemplateArguments(nameOf[node])].add(node)
-    rows = [(withoutTemplateArguments(site), guard) for site, guard in rows]
-    siteNodes = {site: sitesByName.get(site, set()) for site, _ in rows}
+    rows = [(withoutTemplateArguments(row[0]), row[1], row[2] if len(row) > 2 else REACH_ALWAYS) for row in rows]
+    siteNodes = {site: sitesByName.get(site, set()) for site, _, _ in rows}
     allSites = set().union(*siteNodes.values()) if siteNodes else set()
     fails = {node for node in nodes if symbolOf(node).startswith(FAIL_PREFIX)}
+    controlBlockFrees = set().union(*(sitesByName.get(name, set()) for name in CONTROL_BLOCK_FREES))
 
     def show(path):
         return "\n      -> ".join(nameOf.get(node, node) for node in path)
@@ -387,7 +424,7 @@ def analyze(graph, roots, rows, demangle):
     missingRoots = [root for root in roots if root not in graph.defined]
     for root in missingRoots:
         findings.append(f"exported function {root} has no definition in the scanned IR")
-    parents = walk(graph, roots, allSites | fails)
+    parents = walk(graph, roots, allSites | fails | controlBlockFrees)
     callers = collections.defaultdict(list)
     for node in parents:
         if node in fails:
@@ -402,9 +439,11 @@ def analyze(graph, roots, rows, demangle):
         if graph.unresolved.get(node) and node not in allSites:
             findings.append(f"indirect call of no known type in {nameOf[node]}, reached by\n      "
                             + show(pathTo(parents, node)))
-    for site, guard in rows:
+    for site, guard, reach in rows:
         nodesOfSite = siteNodes[site]
         if not nodesOfSite or not any(node in parents for node in nodesOfSite):
+            if reach == REACH_SOME_LIBRARIES:
+                continue
             findings.append(f"stale row: site {site} is not reachable from an exported function")
             continue
         if guard == TEARDOWN:

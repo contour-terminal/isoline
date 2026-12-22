@@ -116,6 +116,7 @@ ISOLINE_TEST_CASE(lyingVectorSizes)
     isoline_error_delete(error);
 
     wasm_extern_vec_delete(&exports);
+    wasm_instance_delete(instance);
     wasm_module_delete(calleeModule);
     wasm_module_delete(importerModule);
     wasm_store_delete(store);

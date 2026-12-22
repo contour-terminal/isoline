@@ -63,10 +63,12 @@ class Reader
     std::size_t _position = 0;
 };
 
-/// A count the input chooses for @p real elements in an array of @p capacity: the truth, or a lie the C API must
-/// refuse before it reads past the elements (2^32 and more; no function or module has that many). A small lie is
-/// told only within the array, which then holds zeroed elements: reading them is no fault of the library's.
-[[nodiscard]] inline auto countOf(Reader& reader, std::size_t real, std::size_t capacity) noexcept -> std::size_t
+/// A count the input chooses for @p real elements in an array of @p capacity: the truth, or a lie the C API
+/// must refuse before it reads past the elements (2^32 and more; no function or module has that many). A
+/// small lie is told only within the array, which then holds zeroed elements: reading them is no fault of the
+/// library's.
+[[nodiscard]] inline auto countOf(Reader& reader, std::size_t real, std::size_t capacity) noexcept
+    -> std::size_t
 {
     auto const count = reader.size(real);
     if (count > capacity && count < (std::size_t { 1 } << 32U))
@@ -267,7 +269,8 @@ inline void callFunc(World& world, wasm_func_t const* func)
         argument = valueOf(world);
     auto results = std::array<wasm_val_t, 2> {};
     auto argumentVector = wasm_val_vec_t { countOf(reader, count, arguments.size()), arguments.data() };
-    auto resultVector = wasm_val_vec_t { countOf(reader, reader.byte() % 3U, results.size()), results.data() };
+    auto resultVector =
+        wasm_val_vec_t { countOf(reader, reader.byte() % 3U, results.size()), results.data() };
     wasm_trap_delete(wasm_func_call(func, &argumentVector, &resultVector));
     if (resultVector.size <= results.size())
         for (auto& result: std::span { results }.first(resultVector.size))
@@ -489,9 +492,9 @@ inline constexpr auto CApiOperationRows = std::to_array<Operation>({
     } },
     { "vectors", [](World& world) {
         auto& reader = *world.reader;
-        static constexpr auto letters = std::string_view { "ab" };
+        static constexpr auto Letters = std::string_view { "ab" };
         auto bytes = wasm_byte_vec_t {};
-        wasm_byte_vec_new(&bytes, reader.size(letters.size()) > letters.size() ? SIZE_MAX : letters.size(), letters.data());
+        wasm_byte_vec_new(&bytes, reader.size(Letters.size()) > Letters.size() ? SIZE_MAX : Letters.size(), Letters.data());
         wasm_byte_vec_delete(&bytes);
         // A size past what a host has is refused small; one it has (gigabytes) is the caller's to ask for, and
         // is no finding: below SIZE_MAX / 2 it is capped at 1 MiB.

@@ -87,10 +87,9 @@ isoline_error_t* ISOLINE_CALL isoline_module_new(wasm_engine_t* engine,
             auto module = detail::loadModule(detail::engineOf(*engine), bytes, size);
             if (!module)
                 return module.error();
-            *outModule =
-                std::make_unique<wasm_module_t>(
-                    detail::shareModule(*std::move(module), engine->state, detail::bytesOf(bytes, size)))
-                    .release();
+            *outModule = std::make_unique<wasm_module_t>(
+                             detail::shareModule(*module, engine->state, detail::bytesOf(bytes, size)))
+                             .release();
             return nullptr;
         },
         outOfMemory);

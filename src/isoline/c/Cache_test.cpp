@@ -30,9 +30,9 @@
 #include <isoline/c/detail/Engine.hpp>
 #include <isoline/c/isoline.h>
 
-#if defined(__APPLE__)
+#ifdef __APPLE__
     #include <mach/mach.h>
-#elif defined(_WIN32)
+#elifdef _WIN32
     #include <windows.h>
     // after windows.h
     #include <tlhelp32.h>
@@ -190,7 +190,7 @@ auto entriesIn(std::filesystem::path const& directory) -> std::vector<std::files
 /// The threads of this process.
 auto threadCount() -> std::size_t
 {
-#if defined(__APPLE__)
+#ifdef __APPLE__
     auto* threads = thread_act_array_t {};
     auto count = mach_msg_type_number_t {};
     REQUIRE(task_threads(mach_task_self(), &threads, &count) == KERN_SUCCESS);
@@ -200,7 +200,7 @@ auto threadCount() -> std::size_t
                   reinterpret_cast<vm_address_t>(threads),
                   static_cast<vm_size_t>(count) * sizeof(thread_act_t));
     return count;
-#elif defined(_WIN32)
+#elifdef _WIN32
     auto* const snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     REQUIRE(snapshot != INVALID_HANDLE_VALUE);
     auto entry = THREADENTRY32 {};
@@ -233,23 +233,32 @@ struct Requeue
     detail::DriveQueue& queue;
     std::coroutine_handle<>& frame;
 
+    // The awaitable's members are named by the language, which calls them by these spellings.
+    // NOLINTNEXTLINE(readability-identifier-naming)
     [[nodiscard]] auto await_ready() const noexcept -> bool { return false; }
+    // NOLINTNEXTLINE(readability-identifier-naming)
     void await_suspend(std::coroutine_handle<> handle)
     {
         frame = handle;
         queue.submit(handle);
     }
-    void await_resume() const noexcept {}
+    void await_resume() const noexcept {} // NOLINT(readability-identifier-naming)
 };
 
-/// A task that never ends: each turn counts into @p turns, which its caller lends it, and queues it again.
-auto runaway(detail::DriveQueue& queue, int& turns, std::coroutine_handle<>& frame) -> core::async::Task<int>
+/// More turns than any drive of these cases allows: the runaway outlasts every bound it meets.
+constexpr auto RunawayTurns = 1 << 20;
+
+/// A task that outlasts its drive: each turn counts into @p turns, which its caller lends it, and queues it
+/// again, for RunawayTurns turns. Bounded rather than endless, so its end is reachable code.
+/// Pointers, not references: a coroutine's frame outlives its call, and its caller keeps each pointee alive.
+auto runaway(detail::DriveQueue* queue, int* turns, std::coroutine_handle<>* frame) -> core::async::Task<int>
 {
-    while (true)
+    while (*turns < RunawayTurns)
     {
-        ++turns;
-        co_await Requeue { .queue = queue, .frame = frame };
+        ++*turns;
+        co_await Requeue { .queue = *queue, .frame = *frame };
     }
+    co_return *turns;
 }
 
 } // namespace
@@ -266,7 +275,7 @@ TEST_CASE("Cache.driveThatGivesUpPoisonsTheCache", "[c-api][cache]")
     {
         auto turns = 0;
         auto const guard = std::scoped_lock { cache->lock };
-        auto const result = detail::driveCache(*cache, runaway(cache->queue, turns, frame), 16);
+        auto const result = detail::driveCache(*cache, runaway(&cache->queue, &turns, &frame), 16);
         REQUIRE_FALSE(result);
         CHECK(result.error() == detail::DriveError::Runaway);
         // What the runaway left queued borrows `turns`, which ends here: it is gone from the queue unrun.
@@ -296,7 +305,7 @@ TEST_CASE("Cache.missThenHit", "[c-api][cache]")
     auto* cache = static_cast<isoline_cache_t*>(nullptr);
     REQUIRE(openCache(scratch.cacheDirectory(), &cache) == nullptr);
     auto* const engine = compiledEngine();
-    for (auto const round: std::views::iota(0, 2))
+    for (auto const round: std::views::iota(uint64_t { 0 }, uint64_t { 2 }))
     {
         auto* module = static_cast<wasm_module_t*>(nullptr);
         REQUIRE(isoline_module_new_cached(engine, cache, AnswerModule.data(), AnswerModule.size(), &module)
@@ -305,7 +314,7 @@ TEST_CASE("Cache.missThenHit", "[c-api][cache]")
         wasm_module_delete(module);
         auto const statistics = statisticsOf(cache);
         CHECK(statistics.misses == 1);
-        CHECK(statistics.hits == static_cast<uint64_t>(round));
+        CHECK(statistics.hits == round);
         CHECK(statistics.store_failures == 0);
     }
     CHECK(entriesIn(scratch.path()).size() == 1);
@@ -376,7 +385,7 @@ TEST_CASE("Cache.tamperedEntryIsAMiss", "[c-api][cache]")
     isoline_cache_delete(cache);
 }
 
-#if !defined(_WIN32)
+#ifndef _WIN32
 TEST_CASE("Cache.exposedKeyRefused", "[c-api][cache]")
 {
     auto const scratch = ScratchDirectory { "isoline-cache-" };
@@ -396,7 +405,7 @@ TEST_CASE("Cache.exposedKeyRefused", "[c-api][cache]")
     CHECK(isoline_error_detail(guard.error) == 3);
     auto const* const cause = isoline_error_cause(guard.error);
     REQUIRE(cause != nullptr);
-    CHECK(std::string_view { isoline_error_message(cause) }.find("cache.key") != std::string_view::npos);
+    CHECK(std::string_view { isoline_error_message(cause) }.contains("cache.key"));
 }
 #endif
 
@@ -524,7 +533,7 @@ TEST_CASE("CacheThreads.eightThreadsShareOneCache", "[c-api][cache][threading]")
     }
     CHECK(answered.load() == Threads * Rounds);
     auto const statistics = statisticsOf(cache);
-    CHECK(statistics.hits + statistics.misses == uint64_t { Threads * Rounds });
+    CHECK(statistics.hits + statistics.misses == uint64_t { Threads } * uint64_t { Rounds });
     // The cache's lock is held around each of its operations, not around a compile: threads that miss at
     // once each compile, and each stores the same entry. After the first store, every lookup hits.
     CHECK(statistics.misses >= 1);

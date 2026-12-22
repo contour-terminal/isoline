@@ -326,6 +326,18 @@ checks in 225 functions keep `Require()`, as do the 41 of the installed headers.
 `Function::type()` and `Tag::type()`, also carry their entry check on the declaration ("Declaration
 contracts", above).
 
+The compiled engine's sources were swept again once P5's later phases had landed (P19 Task 10): every
+`Require()` of `compiler/` outside a lambda spelled as a contract, and the native lane built. One was in a
+`noexcept` function, `targetRowFor()`'s (`compiler/machine/TargetTable.cpp`), whose row had named the file's
+other function, `createTarget()`: the row counts per file, not per function. It is an `ISOLINE_INVARIANT` now.
+The component model's sources were swept the same way (P19 Task 12): of the 245 checks of `component/` outside a
+lambda, none is in a `noexcept` function. The native lane named 229; the other 16 are in the member functions of
+`canonical/LiftLower.cpp`'s class templates (`Lifter`, `Lowerer`), which the failing translation unit never
+instantiated, and which are not `noexcept` either (read).
+The WIT tools' and the WASI host's (P19 Task 14): their three checks outside a lambda, in
+`Generator::declarationOrder()`, `HostHttpTypes::consumed()` and `parseAddressPattern()`, are in functions that may
+throw, as their rows say.
+
 A condition only reads: no check interns, allocates or advances anything, so that evaluating it once,
 again, or not at all changes nothing but whether the program ends. The compiler does not hold this. A
 contract's predicate sees `*this` and the locals as `const`, but not what a pointer or a reference member
@@ -553,16 +565,21 @@ same on both paths. Where reflection is native, two targets exist that the fallb
 (`isoline_add_reflection_check()`, built with the tests):
 
 - `isoline_meta_reflection_test` (label `unit`) tests the checks on fixtures of its own.
-- `isoline_enum_tables_check` and `isoline_component_enum_tables_check` are compile-only: their
-  `static_assert`s are the check, and the build fails when one does. They are one source,
-  `meta/reflection/EnumTablesCheck.cpp`, built once per scope: a row of `src/isoline/CMakeLists.txt`'s
-  `isolineEnumTablesChecks` names the target, its scope header (the discovery root, its namespaces and its
-  registry: `CoreEnumTablesScope.hpp` against `meta/EnumTables.def`, `ComponentEnumTablesScope.hpp` against
-  `component/EnumTables.def`), the libraries whose headers it reads and what it leaves out. A layer is a row.
+- `isoline_enum_tables_check`, `isoline_component_enum_tables_check`, `isoline_wasi_enum_tables_check` and
+  `isoline_wit_enum_tables_check` are compile-only: their `static_assert`s are the check, and the build fails
+  when one does. They are one source, `meta/reflection/EnumTablesCheck.cpp`, built once per scope: a row of
+  `src/isoline/CMakeLists.txt`'s `isolineEnumTablesChecks` names the target, its scope header (the discovery
+  root, its namespaces and its registry: `CoreEnumTablesScope.hpp` against `meta/EnumTables.def`,
+  `ComponentEnumTablesScope.hpp` against `component/EnumTables.def`, `WasiEnumTablesScope.hpp` against
+  `wasi/EnumTables.def`, `WitEnumTablesScope.hpp` against `wit/EnumTables.def`), the libraries whose headers it
+  reads and what it leaves out. A layer is a row. The core scope reaches the other three's namespaces through
+  the command line's WASI host, and skips them by an `ImplicitNamespaces` row each.
 - `isoline_meta_surface_reflection` prints module isoline's reflected surface, which the lint test
   `meta-module-surface.reflection` compares with the export lint's ("The reflected module surface").
 - `isoline_c_api_check`, where the C API is built, is compile-only too: the C API's enum mirrors and struct
   members ("The C API's mirrors and layouts").
+- `isoline_wasi_bindings_reflection_check` is compile-only too: the generated WASI bindings against their
+  descriptors ("The generated bindings").
 
 ### Opcode names
 
@@ -595,6 +612,8 @@ reflection switch checks it once the enum is no longer generated.
 | `ISOLINE_KEYED_TABLE(Table, "reason")` | rows that start with an enum but are keyed by it, not indexed | the row is registered |
 | `ISOLINE_LAST_ENUMERATOR(Last, "reason")` | a `Last` constant no reachable table checks | `Last` is the final enumerator |
 | `ISOLINE_SOURCE_LOCAL_TABLE("file", Table, "reason")` | a table in a source file, out of reflection's reach | nothing: the lint checks the row (below) |
+| `ISOLINE_LAYOUT_TABLE(Record, Table)` | a table of `compiler::ContextLayoutRow`s, also an `ENUM` row, that describes `Record` member by member | which member each row stands for (below) |
+| `ISOLINE_VARIANT_TABLE(Table, Variant, alternative, firstAlternative)` | one row per alternative of the `std::variant` `Variant` from `firstAlternative` on, each naming it in its member `alternative` | which alternative each row stands for (below) |
 
 Each `ENUM` and `SIZED` row restates its table's own C++23 check, which every compiler runs. C++23 can
 check that a table has one row per enumerator 0 through `Last`, at its index, but not that `Last` is
@@ -627,14 +646,56 @@ reflection could only restate. Exactly these are checked:
 
 The CLI's `Refusals`, indexed by `Refusal`, is an `ENUM` row.
 
+### Layouts, member by member
+
+The compiled engine reaches the runtime's records (`ExecutionState`, `InstanceContext`, `PendingAbrupt`, …) at
+offsets its layout tables spell (`compiler/ContextLayout.hpp`). Their C++23 check,
+`compiler::rowsCoverEveryMember()`, counts the record's members by brace initialization
+(`compiler::memberCount()`) and sees that the rows tile the record: one per field in enumerator order, sorted by
+offset, disjoint, with no gap a member could hide in. It cannot see which member a row stands for. Swap two
+same-size members' rows and enumerators together, the offsets left where they were, and every C++23 compiler
+builds it while generated code reads one member for the other. An `ISOLINE_LAYOUT_TABLE` row adds
+`layoutProblem<Record, Table>()` (`meta/reflection/RowReflection.hpp`): row i stands for the record's i-th
+non-static data member, its field enumerator is the member's name with its first letter capitalized, its name is
+the member's, and its offset, size and alignment are the member's (`offset_of`, `size_of`, `alignment_of`); the
+member count equals `compiler::memberCount()`'s where the record is an aggregate (`countedMembers()` of the
+scope header). A private member's leading underscore is not part of its name: `runtime::RefSlot`'s `_word` is
+`RefSlotField::Word`. Every discovered table whose rows are a `LayoutRowTemplates` template
+(`compiler::ContextLayoutRow`, in `CoreEnumTablesScope.hpp`) must have the row. With
+`ResumeTargetField`'s first two enumerators and rows swapped, `gcc-fallback` builds, and `gcc-cxx26` fails:
+
+```text
+error: static assertion failed: EnumTables.def: compiler::ResumeTargetLayout: row 0 (ResumeTargetField::StackPointer) stands where ResumeTarget::framePointer is declared, whose field is ResumeTargetField::FramePointer
+```
+
+### Variant rows, by alternative
+
+The component model's binary format indexes five tables by a `std::variant`'s alternative: `Definition`'s
+section and declaration (`DefinitionSectionTable`, `DefinitionDeclarationTable`), `Attribute`'s byte
+(`NameAttributeTable`), `CoreModuleDeclaration`'s declarator (`CoreModuleDeclarationTable`) and the compound
+`DefinedValueType`s (`DefinedValueTypeTable`, from the alternative after the primitive on). Their C++23 check is
+that the counts agree; two rows swapped, together with what they say, build on every compiler. Each row names its
+alternative (`.alternative = "CoreModuleDefinition"`, once a trailing comment), and an `ISOLINE_VARIANT_TABLE` row
+of `component/EnumTables.def` adds `variantTableProblem<Variant, Table, &Row::alternative, firstAlternative>()`
+(`meta/reflection/RowReflection.hpp`): row i names the alternative `firstAlternative + i`, as
+`display_string_of()` shows its type, or as that text's tail after a `::`. With `DefinitionSectionTable`'s rows
+for `CoreInstanceDefinition` and `CoreTypeDefinition` swapped, names and all, `gcc-fallback` builds, and
+`gcc-cxx26` fails:
+
+```text
+error: static assertion failed: EnumTables.def: component::binary::DefinitionSectionTable: row 1 names CoreTypeDefinition, where alternative 1 is isoline::component::binary::CoreInstanceDefinition
+```
+
 ### Discovery
 
 Each check compiles one generated umbrella header, which includes every `.hpp` of the header sets of its
 scope's libraries (`isoline_core`, `isoline_text` and `isoline_cli` for the core one, `isoline_component` and
-`isoline_component_text` for the component model's; an X-macro `.def` is left out), and every other `.hpp`
+`isoline_component_text` for the component model's, `isoline_wasi` and `isoline_wasi_http` for the WASI host's,
+and the four `isoline_wit*` libraries for the WIT tools'; an X-macro `.def` is left out), and every other `.hpp`
 under their sources: the private headers, but not `testing/`, `meta/reflection/`, or, for the core one,
-`component/`. A table in a new header is therefore reached without a row. Over those headers it asserts,
-from its scope's root down (`isoline`, or `isoline::component`):
+`component/`, `wasi/` and `wit/`. A table in a new header is therefore reached without a row. Over those
+headers it asserts, from its scope's root down (`isoline`, `isoline::component`, `isoline::wasi` or
+`isoline::wit`):
 
 - every namespace-scope `std::array` whose row's first member is a scoped enum, anywhere under
   `isoline`, is a row of `EnumTables.def`. Discovery walks every namespace but a `testing` one, at any
@@ -948,6 +1009,30 @@ the rows: the heaps' by the `Expected` table of `Types_test.cpp` (`Types.referen
 heap, its kind and its C heap), the error details' by `ErrorDetails_test.cpp`. The extern kinds', the
 mutabilities' and the value kinds' tests read the rows they check, so a swap there is a review question
 (below).
+
+### The generated bindings
+
+`isoline-wit-generator` writes, beside each record, enum, flags and variant it generates, its descriptor:
+`inline constexpr auto <Type>Fields = std::array<std::string_view, N> { … };`, the C++ names of its members,
+enumerators or flags, or its cases' labels, in WIT order (`DescriptorStatFields` beside `DescriptorStat`). The name
+is claimed in the interface's scope as the type's is, so a WIT type named as another's descriptor
+(`point-fields` beside `point`) is a name collision. `isoline_wasi_bindings_reflection_check`
+(`meta/reflection/WitBindingsCheck.cpp`) reads every header of `src/isoline/wasi/generated/` and asserts
+`generatedBindingsProblem<^^wasi::generated>()` (`meta/reflection/BindingsReflection.hpp`): in each namespace
+under it, every descriptor describes the type beside it, a record by its non-static data members, an enum by its
+enumerators, flags by their constants (constant i bit i, and `bits` the one member) and a variant by its
+alternatives, each a `typed::Case` whose label is the entry; and every enum and every class `typed::Record` or
+`typed::Flags` is specialized for has its descriptor. A variant is an alias, which an alias of one cannot be told
+from, so it is checked from its descriptor alone.
+
+The checked-in bindings are the generator's output, held by `wasi-bindings-up-to-date`, which regenerates them
+and fails on any difference: that test is the fallback, on every compiler, but it runs as a lint, after the build.
+Reflection fails the build itself where it is native. With `DescriptorStat`'s `linkCount` and `size` members
+swapped by hand, everything builds on `gcc-fallback`, and `gcc-cxx26` fails:
+
+```text
+error: static assertion failed: isoline::wasi::generated::filesystem::types::DescriptorStat's member 1 is size, where its descriptor names linkCount
+```
 
 ### What stays a review question
 

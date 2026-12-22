@@ -311,7 +311,9 @@ class ComponentInstance
 {
   public:
     /// The function exported at @p path: export names joined by `#` (`api#run` for the export `run` of
-    /// the instance the root exports as `api`).
+    /// the instance the root exports as `api`). As a Linker matches an import, a name finds the export of
+    /// that exact name; else, for an interface name with a version, the highest semver-compatible version
+    /// exported (`wasi:cli/run@0.3.2#run` finds the `run` of a guest built against 0.3.0).
     /// @param path The path.
     /// @return The function: one the instance lifts, or a host function it re-exports from its imports,
     ///         typed as the instance exports it; none for no such export or an export of another sort; or

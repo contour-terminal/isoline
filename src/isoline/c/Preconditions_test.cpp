@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <map>
+#include <print>
 #include <random>
 #include <span>
 #include <string>
@@ -142,8 +143,8 @@ struct Reentry
 
 struct ReentryContext
 {
-    wasm_store_t* store;
-    wasm_module_t* module;
+    wasm_store_t* store = nullptr;
+    wasm_module_t* module = nullptr;
     Reentry seen;
 };
 
@@ -314,9 +315,10 @@ auto ISOLINE_CALL deleteStoreInside(void* context,
 auto teardowns() -> isoline_error_code_t
 {
     finalized = 0;
-    for (auto const engineKind: { ISOLINE_EXECUTION_ENGINE_REFERENCE,
-                                  ISOLINE_EXECUTION_ENGINE_INTERPRETER,
-                                  ISOLINE_EXECUTION_ENGINE_COMPILED })
+    for (auto const engineKind:
+         std::to_array<isoline_execution_engine_t>({ ISOLINE_EXECUTION_ENGINE_REFERENCE,
+                                                     ISOLINE_EXECUTION_ENGINE_INTERPRETER,
+                                                     ISOLINE_EXECUTION_ENGINE_COMPILED }))
     {
         if (auto* const unavailable = isoline_engine_availability(engineKind))
         {
@@ -406,9 +408,10 @@ auto cacheEngine() -> wasm_engine_t*
     auto* options = static_cast<isoline_engine_options_t*>(nullptr);
     REQUIRE(isoline_engine_options_new(&options) == nullptr);
     auto const compiled = codeOf(isoline_engine_availability(ISOLINE_EXECUTION_ENGINE_COMPILED)) == 0;
-    REQUIRE(isoline_engine_options_set_engine(
-                options, compiled ? ISOLINE_EXECUTION_ENGINE_COMPILED : ISOLINE_EXECUTION_ENGINE_INTERPRETER)
-            == nullptr);
+    // The C enumerators have the enum's type; the API takes its uint8_t typedef.
+    auto const engineKind = compiled ? isoline_execution_engine_t { ISOLINE_EXECUTION_ENGINE_COMPILED }
+                                     : isoline_execution_engine_t { ISOLINE_EXECUTION_ENGINE_INTERPRETER };
+    REQUIRE(isoline_engine_options_set_engine(options, engineKind) == nullptr);
     auto* engine = static_cast<wasm_engine_t*>(nullptr);
     REQUIRE(isoline_engine_new(options, &engine) == nullptr);
     isoline_engine_options_delete(options);
@@ -578,14 +581,11 @@ TEST_CASE("Preconditions.everyRowRefusesWithoutAbort")
     // A precondition reached is named before the process aborts: the case cannot pass by surviving it.
     core::setFailHandler(
         [](std::string_view text, std::string_view message, std::string_view file, int line) {
-            std::fprintf(stderr,
-                         "Preconditions: a precondition was reached from C: %.*s %.*s (%.*s:%d)\n",
-                         static_cast<int>(message.size()),
-                         message.data(),
-                         static_cast<int>(text.size()),
-                         text.data(),
-                         static_cast<int>(file.size()),
-                         file.data(),
+            std::println(stderr,
+                         "Preconditions: a precondition was reached from C: {} {} ({}:{})",
+                         message,
+                         text,
+                         file,
                          line);
         });
     auto const table = scenarios();

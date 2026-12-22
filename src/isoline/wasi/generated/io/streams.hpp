@@ -36,6 +36,8 @@ using IPollable = ::isoline::wasi::generated::io::poll::IPollable;
 
 /// `stream-error`
 using StreamError = std::variant<typed::Case<"last-operation-failed", typed::Own<::isoline::wasi::generated::io::error::IError>>, typed::Case<"closed", typed::Unit>>;
+/// `stream-error`'s cases, in WIT order: what reflection checks StreamError against.
+inline constexpr auto StreamErrorFields = std::array<std::string_view, 2> { "last-operation-failed", "closed" };
 
 /// `input-stream`
 class IInputStream: public ::isoline::component::api::IHostObject

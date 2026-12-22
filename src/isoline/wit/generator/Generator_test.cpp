@@ -158,7 +158,8 @@ TEST_CASE("Generator.boundFunctionsMatchWit")
     auto const graph = toyGraph();
     auto const world = *graph.findWorld("toy:example/toy@0.1.0");
     auto const files = generated(graph, "toy:example/toy@0.1.0", toyOptions());
-    auto const rows = std::ranges::find(files, "BoundFunctions.cpp", &GeneratedFile::path)->contents;
+    auto const rows =
+        std::ranges::find(files, std::string_view { "BoundFunctions.cpp" }, &GeneratedFile::path)->contents;
     for (auto const& function: functionsOf(graph, world))
     {
         INFO(function.path);
@@ -182,11 +183,13 @@ TEST_CASE("Generator.unionWorldEmitsEachInterfaceOnce")
     auto paths = std::set<std::string> {};
     for (auto const& file: files)
         CHECK(paths.insert(file.path).second);
-    auto const handler = std::ranges::find(files, "http/handler.hpp", &GeneratedFile::path);
+    auto const handler =
+        std::ranges::find(files, std::string_view { "http/handler.hpp" }, &GeneratedFile::path);
     REQUIRE(handler != files.end());
     CHECK(handler->contents.contains("class IHost"));
     CHECK(handler->contents.contains("class Exports"));
-    auto const rows = std::ranges::find(files, "BoundFunctions.cpp", &GeneratedFile::path)->contents;
+    auto const rows =
+        std::ranges::find(files, std::string_view { "BoundFunctions.cpp" }, &GeneratedFile::path)->contents;
     auto const count = std::ranges::count(rows, '\n');
     // 128 of WASI 0.3.2, 33 of the 0.2.9 interfaces wasip3 toolchains still link.
     CHECK(rows.contains("std::array<BoundFunction, 161>"));
@@ -494,4 +497,56 @@ TEST_CASE("Emitter.blocksIndent")
     out.close("};");
     CHECK(out.take() == "struct S\n{\n    int x;\n\n    {\n    }\n};\n");
     CHECK(out.take().empty());
+}
+
+TEST_CASE("Generator.descriptorBesideEachType")
+{
+    // Every record, enum, flags and variant has its descriptor beside it (P19 Task 14): the names of its
+    // members, enumerators, flags or cases in WIT order, which reflection checks the generated type against.
+    auto const files = fuzzWorldFiles("package fuzz:e;\n"
+                                      "interface b {\n"
+                                      "  record point { x-axis: u32, class: u32 }\n"
+                                      "  enum color { red, dark-green }\n"
+                                      "  flags access { read, write }\n"
+                                      "  variant shape { circle(u32), square }\n"
+                                      "  type alias = point;\n"
+                                      "  f: func(p: point, c: color, a: access, s: shape, q: alias);\n"
+                                      "}\n"
+                                      "world w { import b; }\n");
+    auto const& header = contentsOf(files, "e/b.hpp");
+    for (
+        auto const* const descriptor:
+        { R"(inline constexpr auto PointFields = std::array<std::string_view, 2> { "xAxis", "classField" };)",
+          R"(inline constexpr auto ColorFields = std::array<std::string_view, 2> { "Red", "DarkGreen" };)",
+          R"(inline constexpr auto AccessFields = std::array<std::string_view, 2> { "Read", "Write" };)",
+          R"(inline constexpr auto ShapeFields = std::array<std::string_view, 2> { "circle", "square" };)" })
+    {
+        INFO(descriptor);
+        CHECK(header.contains(descriptor));
+    }
+    CHECK_FALSE(header.contains("AliasFields"));
+}
+
+TEST_CASE("Generator.descriptorNameCollisionRefused")
+{
+    // A type named as another's descriptor is refused, whichever comes first.
+    for (auto const* const types: { "record point { x: u32 }\n  type point-fields = u32;\n",
+                                    "type point-fields = u32;\n  record point { x: u32 }\n" })
+    {
+        INFO(types);
+        auto const packages = std::vector { testing::packageOf(
+            "e.wit",
+            std::format("package fuzz:e;\ninterface b {{\n  {}  f: func(p: point, q: point-fields);\n}}\n"
+                        "world w {{ import b; }}\n",
+                        types)) };
+        auto const graph = resolve(packages, GateConfig {}, WitLimits {});
+        REQUIRE(graph.has_value());
+        auto const files = generate(
+            *graph,
+            *graph->findWorld("fuzz:e/w"),
+            GeneratorOptions { .cppNamespace = "n", .includePrefix = "p", .headerComment = "// test" });
+        REQUIRE_FALSE(files.has_value());
+        CHECK(files.error().code == WitErrorCode::NameCollision);
+        CHECK(files.error().subject.contains("point's descriptor"));
+    }
 }

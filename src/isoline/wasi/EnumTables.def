@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The registry of the WASI host's enum tables, as meta/EnumTables.def is the core libraries': every table an
+// enum indexes, sizes or keys in isoline::wasi's headers (the generated bindings' aside), and every Last
+// constant there, one row each, in that file's row forms. Names are relative to isoline::. Read only by the
+// WASI host's enum-table check (meta/reflection/WasiEnumTablesScope.hpp), where reflection is native; each
+// table keeps its own C++23 check beside it. Source-local tables stay meta/EnumTables.def's
+// ISOLINE_SOURCE_LOCAL_TABLE rows, which scripts/check-enum-tables.py reads. The file has no include guard;
+// each includer defines every row form's macro.
+
+// isoline::wasi
+ISOLINE_ENUM_TABLE(wasi::WasiSetupFailureTable, wasi::LastWasiSetupFailure, wasi::WasiSetupFailureRow::failure)
+// isoline::wasi::cli
+ISOLINE_PREFIX_TABLE(wasi::cli::CliErrorRows, wasi::cli::LastNetErrorCode, "core-cpp's NetErrorCode ends in Last, the count of the codes before it, which has no row")
+// isoline::wasi::filesystem
+ISOLINE_PREFIX_TABLE(wasi::filesystem::FsErrorRows, wasi::filesystem::LastFsErrorCode, "core-cpp's FsErrorCode ends in Last, the count of the codes before it, which has no row")
+// isoline::wasi::http
+ISOLINE_PREFIX_TABLE(wasi::http::HttpErrorRows, wasi::http::LastHttpErrorCode, "core-cpp's HttpErrorCode ends in Last, the count of the codes before it, which has no row")
+ISOLINE_ENUM_TABLE(wasi::http::HeaderErrorRows, wasi::http::HeaderRefusal::SizeExceeded, wasi::http::HeaderErrorRow::from)
+ISOLINE_ENUM_TABLE(wasi::http::RequestOptionsErrorRows, wasi::http::OptionsRefusal::Immutable, wasi::http::OptionsErrorRow::from)
+// isoline::wasi::policy
+ISOLINE_KEYED_TABLE(wasi::policy::RelationRefusalRows, "keyed by core::fs::Relation, found by it: a relation no row lists is refused")
+// isoline::wasi::sockets
+ISOLINE_PREFIX_TABLE(wasi::sockets::LookupErrorRows, wasi::sockets::LastLookupNetErrorCode, "core-cpp's NetErrorCode ends in Last, the count of the codes before it, which has no row")
+ISOLINE_PREFIX_TABLE(wasi::sockets::SocketErrorRows, wasi::sockets::LastLookupNetErrorCode, "core-cpp's NetErrorCode ends in Last, the count of the codes before it, which has no row")
+ISOLINE_KEYED_TABLE(wasi::sockets::AddressCheckRows, "the address rules in the order they are tried, one row each, each naming the uses it checks")

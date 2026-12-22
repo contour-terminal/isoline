@@ -13,7 +13,9 @@
 /* The most results an export of trap.wat returns. */
 #define C_EXAMPLE_MAX_RESULTS 1
 
-static wasm_trap_t* c_example_sized_call(wasm_func_t const* func, wasm_val_vec_t const* args, wasm_val_vec_t* results)
+static wasm_trap_t* c_example_sized_call(wasm_func_t const* func,
+                                         wasm_val_vec_t const* args,
+                                         wasm_val_vec_t* results)
 {
     wasm_val_t values[C_EXAMPLE_MAX_RESULTS];
     wasm_val_vec_t sized;

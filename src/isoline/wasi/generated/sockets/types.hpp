@@ -32,6 +32,8 @@ using Duration = ::isoline::wasi::generated::clocks::types::Duration;
 
 /// `error-code`
 using ErrorCode = std::variant<typed::Case<"access-denied", typed::Unit>, typed::Case<"not-supported", typed::Unit>, typed::Case<"invalid-argument", typed::Unit>, typed::Case<"out-of-memory", typed::Unit>, typed::Case<"timeout", typed::Unit>, typed::Case<"invalid-state", typed::Unit>, typed::Case<"address-not-bindable", typed::Unit>, typed::Case<"address-in-use", typed::Unit>, typed::Case<"remote-unreachable", typed::Unit>, typed::Case<"connection-refused", typed::Unit>, typed::Case<"connection-broken", typed::Unit>, typed::Case<"connection-reset", typed::Unit>, typed::Case<"connection-aborted", typed::Unit>, typed::Case<"datagram-too-large", typed::Unit>, typed::Case<"other", std::optional<std::string>>>;
+/// `error-code`'s cases, in WIT order: what reflection checks ErrorCode against.
+inline constexpr auto ErrorCodeFields = std::array<std::string_view, 15> { "access-denied", "not-supported", "invalid-argument", "out-of-memory", "timeout", "invalid-state", "address-not-bindable", "address-in-use", "remote-unreachable", "connection-refused", "connection-broken", "connection-reset", "connection-aborted", "datagram-too-large", "other" };
 
 /// `ip-address-family`
 enum class IpAddressFamily : uint8_t
@@ -39,6 +41,8 @@ enum class IpAddressFamily : uint8_t
     Ipv4, ///< `ipv4`
     Ipv6, ///< `ipv6`
 };
+/// `ip-address-family`'s enumerators, in WIT order: what reflection checks IpAddressFamily against.
+inline constexpr auto IpAddressFamilyFields = std::array<std::string_view, 2> { "Ipv4", "Ipv6" };
 
 /// `ipv4-address`
 using Ipv4Address = std::tuple<uint8_t, uint8_t, uint8_t, uint8_t>;
@@ -48,6 +52,8 @@ using Ipv6Address = std::tuple<uint16_t, uint16_t, uint16_t, uint16_t, uint16_t,
 
 /// `ip-address`
 using IpAddress = std::variant<typed::Case<"ipv4", Ipv4Address>, typed::Case<"ipv6", Ipv6Address>>;
+/// `ip-address`'s cases, in WIT order: what reflection checks IpAddress against.
+inline constexpr auto IpAddressFields = std::array<std::string_view, 2> { "ipv4", "ipv6" };
 
 /// `ipv4-socket-address`
 struct Ipv4SocketAddress
@@ -55,6 +61,8 @@ struct Ipv4SocketAddress
     uint16_t port {}; ///< `port`
     Ipv4Address address {}; ///< `address`
 };
+/// `ipv4-socket-address`'s fields, in WIT order: what reflection checks Ipv4SocketAddress against.
+inline constexpr auto Ipv4SocketAddressFields = std::array<std::string_view, 2> { "port", "address" };
 
 /// `ipv6-socket-address`
 struct Ipv6SocketAddress
@@ -64,9 +72,13 @@ struct Ipv6SocketAddress
     Ipv6Address address {}; ///< `address`
     uint32_t scopeId {}; ///< `scope-id`
 };
+/// `ipv6-socket-address`'s fields, in WIT order: what reflection checks Ipv6SocketAddress against.
+inline constexpr auto Ipv6SocketAddressFields = std::array<std::string_view, 4> { "port", "flowInfo", "address", "scopeId" };
 
 /// `ip-socket-address`
 using IpSocketAddress = std::variant<typed::Case<"ipv4", Ipv4SocketAddress>, typed::Case<"ipv6", Ipv6SocketAddress>>;
+/// `ip-socket-address`'s cases, in WIT order: what reflection checks IpSocketAddress against.
+inline constexpr auto IpSocketAddressFields = std::array<std::string_view, 2> { "ipv4", "ipv6" };
 
 } // namespace isoline::wasi::generated::sockets::types
 

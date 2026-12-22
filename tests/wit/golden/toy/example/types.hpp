@@ -33,6 +33,8 @@ enum class ErrorCode : uint8_t
     HttpRequestUriTooLong, ///< `HTTP-request-URI-too-long`
     Default, ///< `default`
 };
+/// `error-code`'s enumerators, in WIT order: what reflection checks ErrorCode against.
+inline constexpr auto ErrorCodeFields = std::array<std::string_view, 3> { "NotFound", "HttpRequestUriTooLong", "Default" };
 
 /// `permissions`
 struct Permissions
@@ -42,6 +44,8 @@ struct Permissions
     static constexpr uint32_t Execute = 1U << 2U; ///< `execute`
     uint32_t bits = 0; ///< The flags set, bit i for flag i.
 };
+/// `permissions`'s flags, in WIT order: what reflection checks Permissions against.
+inline constexpr auto PermissionsFields = std::array<std::string_view, 3> { "Read", "Write", "Execute" };
 
 /// `point`
 struct Point
@@ -49,6 +53,8 @@ struct Point
     int32_t x {}; ///< `x`
     int32_t y {}; ///< `y`
 };
+/// `point`'s fields, in WIT order: what reflection checks Point against.
+inline constexpr auto PointFields = std::array<std::string_view, 2> { "x", "y" };
 
 /// `everything`
 struct Everything
@@ -75,9 +81,13 @@ struct Everything
     Point where {}; ///< `where`
     Permissions permissions {}; ///< `permissions`
 };
+/// `everything`'s fields, in WIT order: what reflection checks Everything against.
+inline constexpr auto EverythingFields = std::array<std::string_view, 21> { "flag", "smallField", "byte", "shortField", "half", "word", "unsignedField", "wide", "big", "single", "doubleField", "letter", "text", "bytes", "maybe", "outcome", "empty", "pair", "lookup", "where", "permissions" };
 
 /// `shape`
 using Shape = std::variant<typed::Case<"circle", uint32_t>, typed::Case<"dot", typed::Unit>, typed::Case<"poly", std::vector<Point>>>;
+/// `shape`'s cases, in WIT order: what reflection checks Shape against.
+inline constexpr auto ShapeFields = std::array<std::string_view, 3> { "circle", "dot", "poly" };
 
 /// `ids`
 using Ids = std::vector<uint64_t>;

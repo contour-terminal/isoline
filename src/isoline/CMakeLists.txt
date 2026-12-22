@@ -1492,8 +1492,9 @@ if(ISOLINE_TESTING)
     # private, but the test helpers' and the checks' own.
     isoline_add_reflection_check(isoline_meta_reflection_test TEST LABELS unit
         SOURCES meta/reflection/EnumReflection_test.cpp meta/reflection/ModuleSurface_test.cpp
-                meta/reflection/CApiReflection_test.cpp
-        LINK_LIBRARIES isoline::core)
+                meta/reflection/CApiReflection_test.cpp meta/reflection/RowReflection_test.cpp
+                meta/reflection/BindingsReflection_test.cpp
+        LINK_LIBRARIES isoline::core isoline::component)
     # The annotations rehearsal (P19 Task 7): rows derived from enumerator annotations, only where
     # annotations are native.
     isoline_add_reflection_check(isoline_meta_annotations_test TEST LABELS unit FEATURE annotations
@@ -1575,8 +1576,10 @@ if(ISOLINE_TESTING)
     list(JOIN isolineEnumTablesLinks "," isolineCoreEnumTablesLinks)
     list(JOIN isolineEnumTablesExcludes "," isolineCoreEnumTablesExcludes)
     set(isolineEnumTablesChecks
-        "isoline_enum_tables_check|isoline/meta/reflection/CoreEnumTablesScope.hpp|isoline_core,isoline_text,isoline_cli,isoline_cache|${isolineCoreEnumTablesLinks}|${isolineCoreEnumTablesExcludes},^isoline/component/"
-        "isoline_component_enum_tables_check|isoline/meta/reflection/ComponentEnumTablesScope.hpp|isoline_component,isoline_component_text|isoline::component,isoline::component_text,isoline::component_async_task|/testing/")
+        "isoline_enum_tables_check|isoline/meta/reflection/CoreEnumTablesScope.hpp|isoline_core,isoline_text,isoline_cli,isoline_cache|${isolineCoreEnumTablesLinks}|${isolineCoreEnumTablesExcludes},^isoline/component/,^isoline/wasi/,^isoline/wit/"
+        "isoline_component_enum_tables_check|isoline/meta/reflection/ComponentEnumTablesScope.hpp|isoline_component,isoline_component_text|isoline::component,isoline::component_text,isoline::component_async_task|/testing/"
+        "isoline_wasi_enum_tables_check|isoline/meta/reflection/WasiEnumTablesScope.hpp|isoline_wasi,isoline_wasi_http|isoline::wasi,isoline::wasi_http|/testing/"
+        "isoline_wit_enum_tables_check|isoline/meta/reflection/WitEnumTablesScope.hpp|isoline_wit,isoline_wit_component,isoline_wit_generator,isoline_wit_loader|isoline::wit,isoline::wit_component,isoline::wit_generator,isoline::wit_loader|/testing/")
     foreach(row IN LISTS isolineEnumTablesChecks)
         string(REPLACE "|" ";" columns "${row}")
         list(GET columns 0 checkTarget)

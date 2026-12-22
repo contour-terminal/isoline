@@ -32,6 +32,8 @@ enum class ErrorCode : uint8_t
     IllegalByteSequence, ///< `illegal-byte-sequence`
     Pipe, ///< `pipe`
 };
+/// `error-code`'s enumerators, in WIT order: what reflection checks ErrorCode against.
+inline constexpr auto ErrorCodeFields = std::array<std::string_view, 3> { "Io", "IllegalByteSequence", "Pipe" };
 
 } // namespace isoline::wasi::generated::cli::types
 

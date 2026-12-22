@@ -60,7 +60,8 @@ struct ImplicitNamespaceRow
 };
 
 /// The namespace names every list implies: an anonymous or detail namespace belongs to its parent, a
-/// testing namespace holds test data, the root's meta holds these checks, and a roles namespace holds an
+/// testing namespace holds test data, the root's meta holds these checks, the root's component, wasi and
+/// wit are other scopes' (the generated bindings under wasi none's), and a roles namespace holds an
 /// encoding table's operand-slot lists. Any other namespace under the root, at any depth, is walked, and is
 /// unclassified until a list names it.
 inline constexpr auto ImplicitNamespaces = std::to_array<ImplicitNamespaceRow>({
@@ -80,6 +81,24 @@ inline constexpr auto ImplicitNamespaces = std::to_array<ImplicitNamespaceRow>({
       .depth = ImplicitDepth::UnderRoot,
       .kind = ImplicitNamespace::Skipped,
       .reason = "the checks themselves" },
+    { .name = "component",
+      .depth = ImplicitDepth::UnderRoot,
+      .kind = ImplicitNamespace::Skipped,
+      .reason = "the component model's, which a scope of its own checks (ComponentEnumTablesScope.hpp): the "
+                "core libraries reach it through the command line's WASI host" },
+    { .name = "wasi",
+      .depth = ImplicitDepth::UnderRoot,
+      .kind = ImplicitNamespace::Skipped,
+      .reason = "the WASI host's, which a scope of its own checks (WasiEnumTablesScope.hpp)" },
+    { .name = "wit",
+      .depth = ImplicitDepth::UnderRoot,
+      .kind = ImplicitNamespace::Skipped,
+      .reason = "the WIT tools', which a scope of their own checks (WitEnumTablesScope.hpp)" },
+    { .name = "generated",
+      .depth = ImplicitDepth::UnderRoot,
+      .kind = ImplicitNamespace::Skipped,
+      .reason = "isoline-wit-generator's bindings, which hold no enum table: each generated type is checked "
+                "against its descriptor instead" },
     { .name = "roles",
       .depth = ImplicitDepth::Anywhere,
       .kind = ImplicitNamespace::Skipped,

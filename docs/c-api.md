@@ -295,7 +295,7 @@ did not seal itself, under a key it holds, and verify again before any of it is 
   `isoline_engine_new()`; nothing of it is in `isoline_c`. Where Isoline's answer is its own, the golden says so:
   `finalize`'s finalizers run at `wasm_store_delete()`, and its store holds 200002 instances (its row's limit);
   `trap` records the result-count trap its empty results vector earns (an upstream bug, whose fix is not sent
-  upstream yet: that waits for the owner's OK). Wasmtime v48 is a second
+  upstream yet: that waits for the owner's OK). Wasmtime v50 (the pin it shares with the threads oracle) is a second
   reader of five goldens (`scripts/cross-check-wasm-c-api-goldens.py`, run on re-pinning).
 - **A Python ctypes binding** (`tests/c/bindings/python/smoke.py`, `c_api.bindings.python`, label `bindings`) is
   what a binding author writes first: the structs by hand, their sizes and the ABI version held to the headers',

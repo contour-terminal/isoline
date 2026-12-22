@@ -107,8 +107,8 @@ void wasm_ref_set_host_info_with_finalizer(wasm_ref_t* ref, void* info, void (*f
 {
     detail::boundary(
         [&] {
-            // With nowhere to keep it (NULL, a deleted store, the immortal trap), the finalizer runs at once, so
-            // that it runs once whatever happens.
+            // With nowhere to keep it (NULL, a deleted store, the immortal trap), the finalizer runs at once,
+            // so that it runs once whatever happens.
             auto owned = detail::Finalizer { finalizer, info };
             if (ref != nullptr)
                 ref->setHostInfo(info, std::move(owned));

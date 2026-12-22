@@ -167,7 +167,7 @@ auto loadCached(std::shared_ptr<EngineState const> const& engine,
         auto module = loadModule(compiler, reinterpret_cast<uint8_t const*>(bytes.data()), bytes.size());
         if (!module)
             return std::unexpected { module.error() };
-        return shareModule(*std::move(module), engine, bytes);
+        return shareModule(*module, engine, bytes);
     }
     // The engine's limit before a byte is hashed: a size the caller lies about is never read.
     if (auto const limit = compiler.config().load.maxModuleBytes; bytes.size() > limit)
@@ -183,7 +183,7 @@ auto loadCached(std::shared_ptr<EngineState const> const& engine,
     if (auto const* const hit = std::get_if<cache::VerifiedObject>(&*found))
         // An entry the engine refuses (the key binds build, identity and module: a defect) is a miss.
         if (auto loaded = compiler.loadPrecompiled(*hit, {}); loaded)
-            return shareModule(*std::move(loaded), engine, bytes);
+            return shareModule(*loaded, engine, bytes);
     auto precompiled = precompile(compiler, bytes);
     if (!precompiled)
         return std::unexpected { makeError(precompiled.error()) };
@@ -197,7 +197,7 @@ auto loadCached(std::shared_ptr<EngineState const> const& engine,
         auto module = loadModule(compiler, reinterpret_cast<uint8_t const*>(bytes.data()), bytes.size());
         if (!module)
             return std::unexpected { module.error() }; // uncovered(oversize-object-refused)
-        return shareModule(*std::move(module), engine, bytes);
+        return shareModule(*module, engine, bytes);
     }
     auto sealed = cache.cache->seal(std::move(contents));
     // Loaded before it is stored, so that only what the engine accepts is kept; the proof spares the load a
@@ -211,7 +211,7 @@ auto loadCached(std::shared_ptr<EngineState const> const& engine,
         auto const guard = std::scoped_lock { cache.lock };
         std::ignore = driveCache(cache, cache.cache->store(std::move(sealed)));
     }
-    return shareModule(*std::move(loaded), engine, bytes);
+    return shareModule(*loaded, engine, bytes);
 }
 
 } // namespace isoline::c::detail

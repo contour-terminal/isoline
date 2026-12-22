@@ -1,0 +1,54 @@
+name: Unicode data
+description: >
+  The Unicode data libunicode generates its tables from (cmake/IsolineUnicodeData.cmake), fetched before the job
+  configures, so that no configure reaches www.unicode.org, which times out on or refuses GitHub's runners. The
+  three files are pinned in scripts/tools.lock (the unicode-* rows) and fetched by scripts/fetch-tools.py, which
+  retries and verifies them, into the workspace's .cache/isoline-unicode-data (a container job's runner.temp names
+  the host's path, not the container's). actions/cache keeps the downloads under a key of the lock's unicode-* rows,
+  so a job downloads them only when those rows change. Every ref saves a missed entry: it is a few MB, and a pull
+  request's first run would otherwise send every job to unicode.org. Our runners are ephemeral, with no tools
+  directory that outlives a job, so they restore it the same way. The step exports ISOLINE_UNICODE_DATA_CACHE (the
+  cache, by absolute path, which the configure looks the data up in) and ISOLINE_REQUIRE_UNICODE_DATA (a configure
+  that finds the data missing fails rather than download it); the workflows set the latter too, so a job that
+  configures without this action fails instead of reaching unicode.org.
+runs:
+  using: composite
+  steps:
+    - name: Key the Unicode data
+      id: key
+      shell: bash
+      run: |
+        dir=.cache/isoline-unicode-data
+        echo "ISOLINE_UNICODE_DATA_CACHE=$GITHUB_WORKSPACE/$dir" >> "$GITHUB_ENV"
+        echo "ISOLINE_REQUIRE_UNICODE_DATA=1" >> "$GITHUB_ENV"
+        if command -v sha256sum > /dev/null; then hash=sha256sum; else hash="shasum -a 256"; fi
+        echo "path=$dir/downloads" >> "$GITHUB_OUTPUT"
+        echo "key=isoline-unicode-data-$(grep -E '^unicode-' scripts/tools.lock | $hash | cut -c1-32)" >> "$GITHUB_OUTPUT"
+    - name: Restore the Unicode data
+      id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.key.outputs.path }}
+        key: ${{ steps.key.outputs.key }}
+        enableCrossOsArchive: true
+    - name: Fetch the Unicode data
+      shell: bash
+      run: |
+        # Windows names its interpreter python, and may answer python3 with the Store's stub, which runs nothing.
+        python=""
+        for candidate in python3 python; do
+          if "$candidate" -c "" > /dev/null 2>&1; then python=$candidate; break; fi
+        done
+        [ -n "$python" ] || { echo "::error::no Python to fetch the Unicode data with"; exit 1; }
+        for tool in unicode-ucd unicode-idna-mapping unicode-idna-test; do
+          "$python" -I scripts/fetch-tools.py --tool "$tool" --cache "$ISOLINE_UNICODE_DATA_CACHE"
+        done
+    - name: Save the Unicode data
+      if: steps.restore.outputs.cache-hit != 'true'
+      # Concurrent jobs of one run miss together and race to save the one key: the losers' saves only warn.
+      continue-on-error: true
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.key.outputs.path }}
+        key: ${{ steps.key.outputs.key }}
+        enableCrossOsArchive: true

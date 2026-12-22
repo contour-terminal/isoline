@@ -44,8 +44,9 @@ struct EngineChoiceRequest
     BoundsChoice bounds = BoundsChoice::Explicit;            ///< The compiled engine's bounds checks.
     CpuFeatureChoice cpuFeatures = CpuFeatureChoice::Native; ///< Whose CPU features the compiled engine uses.
     LoadLimits load {};                                      ///< The limits of loading a module.
-    /// The limits of the engine's stores (EngineConfig::store): no part of the identity, but the deterministic
-    /// mode's native stack grant covers what they need, so the choice sets them before it sizes the grant.
+    /// The limits of the engine's stores (EngineConfig::store): no part of the identity, but the
+    /// deterministic mode's native stack grant covers what they need, so the choice sets them before it sizes
+    /// the grant.
     StoreLimits store {};
     /// The dispatch the interpreter lowers code for (EngineConfig::dispatch): one of availableDispatches()
     /// (the engine's constructor checks it). Part of the identity of the interpreter alone.

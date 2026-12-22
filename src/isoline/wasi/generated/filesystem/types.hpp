@@ -35,6 +35,8 @@ using Filesize = uint64_t;
 
 /// `descriptor-type`
 using DescriptorType = std::variant<typed::Case<"block-device", typed::Unit>, typed::Case<"character-device", typed::Unit>, typed::Case<"directory", typed::Unit>, typed::Case<"fifo", typed::Unit>, typed::Case<"symbolic-link", typed::Unit>, typed::Case<"regular-file", typed::Unit>, typed::Case<"socket", typed::Unit>, typed::Case<"other", std::optional<std::string>>>;
+/// `descriptor-type`'s cases, in WIT order: what reflection checks DescriptorType against.
+inline constexpr auto DescriptorTypeFields = std::array<std::string_view, 8> { "block-device", "character-device", "directory", "fifo", "symbolic-link", "regular-file", "socket", "other" };
 
 /// `descriptor-flags`
 struct DescriptorFlags
@@ -47,6 +49,8 @@ struct DescriptorFlags
     static constexpr uint32_t MutateDirectory = 1U << 5U; ///< `mutate-directory`
     uint32_t bits = 0; ///< The flags set, bit i for flag i.
 };
+/// `descriptor-flags`'s flags, in WIT order: what reflection checks DescriptorFlags against.
+inline constexpr auto DescriptorFlagsFields = std::array<std::string_view, 6> { "Read", "Write", "FileIntegritySync", "DataIntegritySync", "RequestedWriteSync", "MutateDirectory" };
 
 /// `path-flags`
 struct PathFlags
@@ -54,6 +58,8 @@ struct PathFlags
     static constexpr uint32_t SymlinkFollow = 1U << 0U; ///< `symlink-follow`
     uint32_t bits = 0; ///< The flags set, bit i for flag i.
 };
+/// `path-flags`'s flags, in WIT order: what reflection checks PathFlags against.
+inline constexpr auto PathFlagsFields = std::array<std::string_view, 1> { "SymlinkFollow" };
 
 /// `open-flags`
 struct OpenFlags
@@ -64,6 +70,8 @@ struct OpenFlags
     static constexpr uint32_t Truncate = 1U << 3U; ///< `truncate`
     uint32_t bits = 0; ///< The flags set, bit i for flag i.
 };
+/// `open-flags`'s flags, in WIT order: what reflection checks OpenFlags against.
+inline constexpr auto OpenFlagsFields = std::array<std::string_view, 4> { "Create", "Directory", "Exclusive", "Truncate" };
 
 /// `link-count`
 using LinkCount = uint64_t;
@@ -78,9 +86,13 @@ struct DescriptorStat
     std::optional<Instant> dataModificationTimestamp {}; ///< `data-modification-timestamp`
     std::optional<Instant> statusChangeTimestamp {}; ///< `status-change-timestamp`
 };
+/// `descriptor-stat`'s fields, in WIT order: what reflection checks DescriptorStat against.
+inline constexpr auto DescriptorStatFields = std::array<std::string_view, 6> { "type", "linkCount", "size", "dataAccessTimestamp", "dataModificationTimestamp", "statusChangeTimestamp" };
 
 /// `new-timestamp`
 using NewTimestamp = std::variant<typed::Case<"no-change", typed::Unit>, typed::Case<"now", typed::Unit>, typed::Case<"timestamp", Instant>>;
+/// `new-timestamp`'s cases, in WIT order: what reflection checks NewTimestamp against.
+inline constexpr auto NewTimestampFields = std::array<std::string_view, 3> { "no-change", "now", "timestamp" };
 
 /// `directory-entry`
 struct DirectoryEntry
@@ -88,9 +100,13 @@ struct DirectoryEntry
     DescriptorType type {}; ///< `type`
     std::string name {}; ///< `name`
 };
+/// `directory-entry`'s fields, in WIT order: what reflection checks DirectoryEntry against.
+inline constexpr auto DirectoryEntryFields = std::array<std::string_view, 2> { "type", "name" };
 
 /// `error-code`
 using ErrorCode = std::variant<typed::Case<"access", typed::Unit>, typed::Case<"already", typed::Unit>, typed::Case<"bad-descriptor", typed::Unit>, typed::Case<"busy", typed::Unit>, typed::Case<"deadlock", typed::Unit>, typed::Case<"quota", typed::Unit>, typed::Case<"exist", typed::Unit>, typed::Case<"file-too-large", typed::Unit>, typed::Case<"illegal-byte-sequence", typed::Unit>, typed::Case<"in-progress", typed::Unit>, typed::Case<"interrupted", typed::Unit>, typed::Case<"invalid", typed::Unit>, typed::Case<"io", typed::Unit>, typed::Case<"is-directory", typed::Unit>, typed::Case<"loop", typed::Unit>, typed::Case<"too-many-links", typed::Unit>, typed::Case<"message-size", typed::Unit>, typed::Case<"name-too-long", typed::Unit>, typed::Case<"no-device", typed::Unit>, typed::Case<"no-entry", typed::Unit>, typed::Case<"no-lock", typed::Unit>, typed::Case<"insufficient-memory", typed::Unit>, typed::Case<"insufficient-space", typed::Unit>, typed::Case<"not-directory", typed::Unit>, typed::Case<"not-empty", typed::Unit>, typed::Case<"not-recoverable", typed::Unit>, typed::Case<"unsupported", typed::Unit>, typed::Case<"no-tty", typed::Unit>, typed::Case<"no-such-device", typed::Unit>, typed::Case<"overflow", typed::Unit>, typed::Case<"not-permitted", typed::Unit>, typed::Case<"pipe", typed::Unit>, typed::Case<"read-only", typed::Unit>, typed::Case<"invalid-seek", typed::Unit>, typed::Case<"text-file-busy", typed::Unit>, typed::Case<"cross-device", typed::Unit>, typed::Case<"other", std::optional<std::string>>>;
+/// `error-code`'s cases, in WIT order: what reflection checks ErrorCode against.
+inline constexpr auto ErrorCodeFields = std::array<std::string_view, 37> { "access", "already", "bad-descriptor", "busy", "deadlock", "quota", "exist", "file-too-large", "illegal-byte-sequence", "in-progress", "interrupted", "invalid", "io", "is-directory", "loop", "too-many-links", "message-size", "name-too-long", "no-device", "no-entry", "no-lock", "insufficient-memory", "insufficient-space", "not-directory", "not-empty", "not-recoverable", "unsupported", "no-tty", "no-such-device", "overflow", "not-permitted", "pipe", "read-only", "invalid-seek", "text-file-busy", "cross-device", "other" };
 
 /// `advice`
 enum class Advice : uint8_t
@@ -102,6 +118,8 @@ enum class Advice : uint8_t
     DontNeed, ///< `dont-need`
     NoReuse, ///< `no-reuse`
 };
+/// `advice`'s enumerators, in WIT order: what reflection checks Advice against.
+inline constexpr auto AdviceFields = std::array<std::string_view, 6> { "Normal", "Sequential", "Random", "WillNeed", "DontNeed", "NoReuse" };
 
 /// `metadata-hash-value`
 struct MetadataHashValue
@@ -109,6 +127,8 @@ struct MetadataHashValue
     uint64_t lower {}; ///< `lower`
     uint64_t upper {}; ///< `upper`
 };
+/// `metadata-hash-value`'s fields, in WIT order: what reflection checks MetadataHashValue against.
+inline constexpr auto MetadataHashValueFields = std::array<std::string_view, 2> { "lower", "upper" };
 
 } // namespace isoline::wasi::generated::filesystem::types
 

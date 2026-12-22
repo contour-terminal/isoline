@@ -239,6 +239,20 @@ class FetchToolsTest(unittest.TestCase):
         self.assertEqual(executable, self.cache / f"flat-1.0-{WINDOWS}" / "flat.exe")
         self.assertEqual(executable.read_bytes(), b"MZ")
 
+    def test_dataOfAnyPlatformIsFetchedOnEveryHost(self):
+        self.writeLock({"bare.archive.any": "bare-{version}.wasm", "bare.executable.any": "bare-{version}.wasm",
+                        "bare.sha256.any": self.digests["bare"]})
+        self.assertEqual(self.fetch("bare"), self.cache / f"bare-1.0-{PLATFORM}" / "bare-1.0.wasm",
+                         "a platform's own rows come first")
+        data = self.fetch("bare", WINDOWS)
+        self.assertEqual(data, self.cache / "bare-1.0-any" / "bare-1.0.wasm", "no rows of its own: any's")
+        self.assertEqual(fetchTools.cachedTool("bare", self.lock, self.cache, WINDOWS), data)
+        with mock.patch.object(fetchTools, "hostPlatform", side_effect=SystemExit("no platform name")):
+            self.assertEqual(fetchTools.toolPlatform(fetchTools.readLock(self.lock), "bare"), "any",
+                             "a host no platform name fits takes any's rows")
+        if HAS_EXECUTABLE_BIT:
+            self.assertFalse(data.stat().st_mode & 0o111, "data is not made executable")
+
     def test_aCorruptedDigestFailsTheFetchAndKeepsNothing(self):
         self.writeLock({f"nested.sha256.{PLATFORM}": "0" * 64})
         with self.assertRaises(SystemExit) as failure:
@@ -602,6 +616,15 @@ class DownloadRetryTest(unittest.TestCase):
 
 class LockTest(unittest.TestCase):
     """Every tool the real lock pins has its rows for each platform it names."""
+
+    def test_aKeyPinnedTwiceIsRejectedNamingBothLines(self):
+        # A second row for a key would silently re-pin the tool for every reader of the first.
+        with tempfile.TemporaryDirectory() as scratch:
+            lock = pathlib.Path(scratch) / "tools.lock"
+            lock.write_text("tool.version = 1.0\n\n# again\ntool.version = 2.0\n", encoding="utf-8")
+            with self.assertRaises(SystemExit) as raised:
+                fetchTools.readLock(lock)
+        self.assertIn(f"{lock}:4: tool.version is pinned already on line 1", str(raised.exception))
 
     def test_everyPinnedPlatformIsComplete(self):
         lock = fetchTools.readLock(fetchTools.DEFAULT_LOCK)

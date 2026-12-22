@@ -7,7 +7,12 @@
 // (ComponentEnumTablesScope.hpp).
 
 #include <array>
+#include <cstddef>
 #include <meta>
+#include <optional>
+#include <type_traits>
+
+#include <isoline/compiler/ContextLayout.hpp>
 
 /// The registry the check compares discovery with.
 #define ISOLINE_ENUM_TABLES_REGISTRY <isoline/meta/EnumTables.def>
@@ -63,5 +68,22 @@ inline constexpr auto DiscoveredNamespaces = std::to_array<std::meta::info>({
     ^^isoline::text,
     ^^isoline::validate,
 });
+
+/// The row templates of the tables that describe a record member by member: each such table discovery finds
+/// is an ISOLINE_LAYOUT_TABLE row.
+inline constexpr auto LayoutRowTemplates = std::to_array<std::meta::info>({ ^^compiler::ContextLayoutRow });
+
+/// How many members the layout tables' C++23 check counts in @p Record (compiler::memberCount()), which
+/// layoutProblem() cross-checks with reflection's count.
+/// @return The count; std::nullopt for a record that is no aggregate, which brace initialization cannot
+/// count.
+template <typename Record>
+[[nodiscard]] consteval std::optional<std::size_t> countedMembers()
+{
+    if constexpr (std::is_aggregate_v<Record>)
+        return compiler::memberCount<Record>();
+    else
+        return std::nullopt;
+}
 
 } // namespace isoline::meta::reflection
