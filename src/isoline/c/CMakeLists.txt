@@ -200,6 +200,10 @@ set(isolinePicTwinOptions "")
 if(isolinePicTwinsWanted)
     # core-cpp's libraries link Threads::Threads, an imported target of the directory that found it.
     find_package(Threads REQUIRED)
+    # In a TLS build core::net_tls, which isoline_wasi_http links, links OpenSSL's imported targets likewise.
+    if(ISOLINE_WITH_TLS)
+        find_package(OpenSSL REQUIRED)
+    endif()
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         set(isolinePicTwinOptions -fno-semantic-interposition)
     endif()
