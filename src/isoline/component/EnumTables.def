@@ -2,11 +2,11 @@
 //
 // The registry of the component model's enum tables, as meta/EnumTables.def is the core libraries': every
 // table an enum indexes, sizes or keys in isoline::component's headers, and every Last constant there, one
-// row each, in that file's six row forms. Names are relative to isoline::. Read only by the component
+// row each, in that file's row forms. Names are relative to isoline::. Read only by the component
 // model's enum-table check (meta/reflection/ComponentEnumTablesScope.hpp), where reflection is native; each
 // table keeps its own C++23 check beside it. Source-local tables stay meta/EnumTables.def's
 // ISOLINE_SOURCE_LOCAL_TABLE rows, which scripts/check-enum-tables.py reads. The file has no include guard;
-// each includer defines all six macros.
+// each includer defines all seven macros.
 
 // isoline::component
 ISOLINE_ENUM_TABLE(component::ComponentFeatureTable, component::LastComponentFeature, component::ComponentFeatureRow::feature)

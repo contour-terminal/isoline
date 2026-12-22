@@ -20,6 +20,7 @@
 #include <isoline/meta/EnumRows.hpp>
 #include <isoline/meta/reflection/EnumReflection.hpp>
 #include <isoline/meta/reflection/EnumTablesUmbrella.hpp>
+#include <isoline/meta/reflection/RowReflection.hpp>
 #include ISOLINE_ENUM_TABLES_SCOPE
 
 namespace isoline::meta::reflection
@@ -67,6 +68,7 @@ namespace
       {} },
 #define ISOLINE_LAST_ENUMERATOR(Last, reason) { RowKind::LastConstant, {}, {}, ^^Last },
 #define ISOLINE_SOURCE_LOCAL_TABLE(file, Table, reason)
+#define ISOLINE_LAYOUT_TABLE(Record, Table)
     /// The registry's rows, but those of the tables reflection cannot reach.
     constexpr auto RegistryRows = std::to_array<RegistryRow>({
 #include ISOLINE_ENUM_TABLES_REGISTRY
@@ -77,6 +79,7 @@ namespace
 #undef ISOLINE_KEYED_TABLE
 #undef ISOLINE_LAST_ENUMERATOR
 #undef ISOLINE_SOURCE_LOCAL_TABLE
+#undef ISOLINE_LAYOUT_TABLE
 
     /// The reflections @p field holds in the rows @p select accepts.
     consteval std::vector<std::meta::info> fieldOf(std::meta::info RegistryRow::* field,
@@ -175,6 +178,9 @@ namespace
         rowProblem(#Last,                                                                                  \
                    enumeratorsProblem<std::remove_cvref_t<decltype(Last)>>(^^Last, LastEnumerator::Final)));
 #define ISOLINE_SOURCE_LOCAL_TABLE(file, Table, reason)
+#define ISOLINE_LAYOUT_TABLE(Record, Table)                                                           \
+    static_assert(rowProblem(#Table, layoutProblem<Record, Table>(countedMembers<Record>())).empty(), \
+                  rowProblem(#Table, layoutProblem<Record, Table>(countedMembers<Record>())));
 #include ISOLINE_ENUM_TABLES_REGISTRY
 #undef ISOLINE_ENUM_TABLE
 #undef ISOLINE_SIZED_TABLE
@@ -182,6 +188,45 @@ namespace
 #undef ISOLINE_KEYED_TABLE
 #undef ISOLINE_LAST_ENUMERATOR
 #undef ISOLINE_SOURCE_LOCAL_TABLE
+#undef ISOLINE_LAYOUT_TABLE
+
+#define ISOLINE_ENUM_TABLE(Table, Last, member)
+#define ISOLINE_SIZED_TABLE(Table, Last)
+#define ISOLINE_PREFIX_TABLE(Table, Last, reason)
+#define ISOLINE_KEYED_TABLE(Table, reason)
+#define ISOLINE_LAST_ENUMERATOR(Last, reason)
+#define ISOLINE_SOURCE_LOCAL_TABLE(file, Table, reason)
+#define ISOLINE_LAYOUT_TABLE(Record, Table) ^^Table,
+    /// The tables of the registry's LAYOUT rows.
+    constexpr auto LayoutTables = std::define_static_array(std::vector<std::meta::info> {
+#include ISOLINE_ENUM_TABLES_REGISTRY
+    });
+#undef ISOLINE_ENUM_TABLE
+#undef ISOLINE_SIZED_TABLE
+#undef ISOLINE_PREFIX_TABLE
+#undef ISOLINE_KEYED_TABLE
+#undef ISOLINE_LAST_ENUMERATOR
+#undef ISOLINE_SOURCE_LOCAL_TABLE
+#undef ISOLINE_LAYOUT_TABLE
+
+    /// Whether @p table's rows are of a template LayoutRowTemplates lists: a table of record layouts.
+    consteval bool isLayoutTable(std::meta::info table)
+    {
+        auto const row =
+            std::meta::template_arguments_of(std::meta::remove_cvref(std::meta::type_of(table))).front();
+        return std::meta::has_template_arguments(row)
+               && detail::isListed(std::meta::template_of(row), LayoutRowTemplates);
+    }
+
+    /// The discovered tables of record layouts.
+    consteval std::vector<std::meta::info> discoveredLayoutTables()
+    {
+        auto tables = std::vector<std::meta::info> {};
+        for (auto const table: Discovered)
+            if (isLayoutTable(table))
+                tables.push_back(table);
+        return tables;
+    }
 
     /// A discovery check's problem: @p what, then @p names; empty when no name is listed.
     /// @param what What the names are, and what to do about them.
@@ -217,6 +262,12 @@ namespace
                          "ISOLINE_LAST_ENUMERATOR row where reflection reaches none)",
                          unlistedNames(DiscoveredLasts, fieldOf(&RegistryRow::last, checksLast)))) };
     static_assert(UncheckedLasts.empty(), UncheckedLasts);
+
+    /// The tables of record layouts no LAYOUT row checks member by member.
+    constexpr auto UncheckedLayouts = std::string_view { std::define_static_string(discoveryProblem(
+        "tables of record layouts no ISOLINE_LAYOUT_TABLE row of EnumTables.def checks (add one)",
+        unlistedNames(discoveredLayoutTables(), LayoutTables))) };
+    static_assert(UncheckedLayouts.empty(), UncheckedLayouts);
 
     /// The namespaces under the root DiscoveredNamespaces does not list.
     constexpr auto UnclassifiedNamespaces = std::string_view { std::define_static_string(

@@ -326,6 +326,11 @@ checks in 225 functions keep `Require()`, as do the 41 of the installed headers.
 `Function::type()` and `Tag::type()`, also carry their entry check on the declaration ("Declaration
 contracts", above).
 
+The compiled engine's sources were swept again once P5's later phases had landed (P19 Task 10): every
+`Require()` of `compiler/` outside a lambda spelled as a contract, and the native lane built. One was in a
+`noexcept` function, `targetRowFor()`'s (`compiler/machine/TargetTable.cpp`), whose row had named the file's
+other function, `createTarget()`: the row counts per file, not per function. It is an `ISOLINE_INVARIANT` now.
+
 A condition only reads: no check interns, allocates or advances anything, so that evaluating it once,
 again, or not at all changes nothing but whether the program ends. The compiler does not hold this. A
 contract's predicate sees `*this` and the locals as `const`, but not what a pointer or a reference member
@@ -598,6 +603,7 @@ reflection switch checks it once the enum is no longer generated.
 | `ISOLINE_KEYED_TABLE(Table, "reason")` | rows that start with an enum but are keyed by it, not indexed | the row is registered |
 | `ISOLINE_LAST_ENUMERATOR(Last, "reason")` | a `Last` constant no reachable table checks | `Last` is the final enumerator |
 | `ISOLINE_SOURCE_LOCAL_TABLE("file", Table, "reason")` | a table in a source file, out of reflection's reach | nothing: the lint checks the row (below) |
+| `ISOLINE_LAYOUT_TABLE(Record, Table)` | a table of `compiler::ContextLayoutRow`s, also an `ENUM` row, that describes `Record` member by member | which member each row stands for (below) |
 
 Each `ENUM` and `SIZED` row restates its table's own C++23 check, which every compiler runs. C++23 can
 check that a table has one row per enumerator 0 through `Last`, at its index, but not that `Last` is
@@ -629,6 +635,28 @@ reflection could only restate. Exactly these are checked:
   the row after one per `SectionAnchor` but `BeforeFirst`: every anchor's own word comes before the aliases.
 
 The CLI's `Refusals`, indexed by `Refusal`, is an `ENUM` row.
+
+### Layouts, member by member
+
+The compiled engine reaches the runtime's records (`ExecutionState`, `InstanceContext`, `PendingAbrupt`, …) at
+offsets its layout tables spell (`compiler/ContextLayout.hpp`). Their C++23 check,
+`compiler::rowsCoverEveryMember()`, counts the record's members by brace initialization
+(`compiler::memberCount()`) and sees that the rows tile the record: one per field in enumerator order, sorted by
+offset, disjoint, with no gap a member could hide in. It cannot see which member a row stands for. Swap two
+same-size members' rows and enumerators together, the offsets left where they were, and every C++23 compiler
+builds it while generated code reads one member for the other. An `ISOLINE_LAYOUT_TABLE` row adds
+`layoutProblem<Record, Table>()` (`meta/reflection/RowReflection.hpp`): row i stands for the record's i-th
+non-static data member, its field enumerator is the member's name with its first letter capitalized, its name is
+the member's, and its offset, size and alignment are the member's (`offset_of`, `size_of`, `alignment_of`); the
+member count equals `compiler::memberCount()`'s where the record is an aggregate (`countedMembers()` of the
+scope header). A private member's leading underscore is not part of its name: `runtime::RefSlot`'s `_word` is
+`RefSlotField::Word`. Every discovered table whose rows are a `LayoutRowTemplates` template
+(`compiler::ContextLayoutRow`, in `CoreEnumTablesScope.hpp`) must have the row. With
+`ResumeTargetField`'s first two enumerators and rows swapped, `gcc-fallback` builds, and `gcc-cxx26` fails:
+
+```text
+error: static assertion failed: EnumTables.def: compiler::ResumeTargetLayout: row 0 (ResumeTargetField::StackPointer) stands where ResumeTarget::framePointer is declared, whose field is ResumeTargetField::FramePointer
+```
 
 ### Discovery
 

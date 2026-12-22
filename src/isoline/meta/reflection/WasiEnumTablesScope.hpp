@@ -33,4 +33,7 @@ inline constexpr auto DiscoveredNamespaces = std::to_array<std::meta::info>({
     ^^isoline::wasi::sockets,
 });
 
+/// The row templates of the tables that describe a record member by member: there are none here.
+inline constexpr auto LayoutRowTemplates = std::array<std::meta::info, 0> {};
+
 } // namespace isoline::meta::reflection

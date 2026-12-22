@@ -1492,7 +1492,7 @@ if(ISOLINE_TESTING)
     # private, but the test helpers' and the checks' own.
     isoline_add_reflection_check(isoline_meta_reflection_test TEST LABELS unit
         SOURCES meta/reflection/EnumReflection_test.cpp meta/reflection/ModuleSurface_test.cpp
-                meta/reflection/CApiReflection_test.cpp
+                meta/reflection/CApiReflection_test.cpp meta/reflection/RowReflection_test.cpp
         LINK_LIBRARIES isoline::core)
     # The annotations rehearsal (P19 Task 7): rows derived from enumerator annotations, only where
     # annotations are native.
