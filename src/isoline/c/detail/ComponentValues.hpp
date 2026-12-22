@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -118,6 +119,8 @@ struct ErrorRow<component::canonical::ValueError>
     }
 };
 
+class ComponentStoreContext;
+
 /// The builder a value builder handle holds is made for: what a call checks its arguments against.
 using ValuesOwner = uint64_t;
 
@@ -163,6 +166,16 @@ enum class ValueBuilderState : uint8_t
 [[nodiscard]] auto lendValues(component::canonical::Values const& values)
     -> std::unique_ptr<isoline_component_values_t>;
 
+/// Takes one step of @p builder, @p body, as every step of component_value.h is taken: refused once a step
+/// was refused or the builder is spent; else the step, and its refusal as an error.
+[[nodiscard]] auto buildStep(isoline_component_value_builder_t* builder,
+                             std::function<void(component::canonical::ValueBuilder&)> const& body) noexcept
+    -> isoline_error_t*;
+
+/// The view of @p value in @p values; none for NULL values or a position they do not hold.
+[[nodiscard]] auto viewOf(isoline_component_values_t const* values, isoline_component_value_t value) noexcept
+    -> std::optional<component::canonical::ValueView>;
+
 } // namespace isoline::c::detail
 
 /// A value builder (component_value.h): the canonical builder, kept on the heap, and what keeps its arena
@@ -176,6 +189,8 @@ struct isoline_component_value_builder_t
     isoline::c::detail::ValuesOwner owner = isoline::c::detail::NoValuesOwner; ///< What it is made for.
     isoline::c::detail::ValueBuilderState state =
         isoline::c::detail::ValueBuilderState::Building; ///< Whether it takes steps.
+    /// The store whose values it builds, where a stream end it builds lives; expired for none.
+    std::weak_ptr<isoline::c::detail::ComponentStoreContext> store {};
 };
 
 /// Component values (component_value.h): the flat arena, charged to its budget until deleted; or a host
@@ -185,6 +200,8 @@ struct isoline_component_values_t
     std::optional<isoline::component::canonical::Values> owned;  ///< The values it owns; or none.
     isoline::component::canonical::Values const* lent = nullptr; ///< The values lent; or null.
     isoline::c::detail::ValuesOwner owner = isoline::c::detail::NoValuesOwner; ///< What they were built for.
+    /// The store they are of, which holds the stream ends among them; expired for none.
+    std::weak_ptr<isoline::c::detail::ComponentStoreContext> store {};
 
     /// The values: its own, or those lent.
     [[nodiscard]] auto values() const noexcept -> isoline::component::canonical::Values const&

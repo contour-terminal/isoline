@@ -115,6 +115,90 @@ typedef void(ISOLINE_CALL* isoline_component_async_func_callback_t)(
 typedef isoline_error_t*(ISOLINE_CALL* isoline_result_producer_t)(void* context,
                                                                   isoline_component_value_builder_t* results);
 
+/** What a stream's producer or consumer answers a guest's copy: one of the ISOLINE_STREAM_ progress
+ * constants. */
+typedef uint8_t isoline_stream_progress_t;
+
+/** What isoline_stream_produce_callback_t and isoline_stream_consume_callback_t answer. */
+enum isoline_stream_progress_enum
+{
+    ISOLINE_STREAM_PENDING,   /**< Not now: it keeps a copy of the waker, and wakes it when it can go on. */
+    ISOLINE_STREAM_COMPLETED, /**< It moved what it could; it must have moved something when asked to. */
+    ISOLINE_STREAM_DROPPED,   /**< It moved what it could, and its side is done: the stream ends. */
+    ISOLINE_STREAM_CANCELLED, /**< It finished early a copy it was asked to finish (ISOLINE_STREAM_FINISH). */
+};
+
+/** Whether a producer or consumer is asked to finish a copy now: one of the ISOLINE_STREAM_ finish constants.
+ */
+typedef uint8_t isoline_stream_finish_t;
+
+/** What a stream callback is asked. */
+enum isoline_stream_finish_enum
+{
+    ISOLINE_STREAM_GO_ON,  /**< Move what it can, or answer PENDING. */
+    ISOLINE_STREAM_FINISH, /**< The guest cancels the copy: finish now (CANCELLED, or what it moved). */
+};
+
+/** A guest's pending read of a byte stream, which a producer writes into: valid only inside its callback. */
+typedef struct isoline_stream_destination_t isoline_stream_destination_t;
+
+/** A guest's pending write to a byte stream, which a consumer reads out of: valid only inside its callback.
+ */
+typedef struct isoline_stream_source_t isoline_stream_source_t;
+
+/**
+ * What has the store ask a producer or consumer that answered PENDING again: lent to its callback, kept with
+ * isoline_stream_waker_copy(), woken from any thread, after the store too (where it does nothing).
+ */
+typedef struct isoline_stream_waker_t isoline_stream_waker_t;
+
+/**
+ * A host's producer of a byte stream a guest reads: serves one read, on the store's thread, writing at most
+ * isoline_stream_destination_remaining() bytes. A remaining of 0 is a readiness probe: COMPLETED when bytes
+ * are ready, else PENDING.
+ * @param outProgress Receives the answer.
+ * @return NULL; or an error, which the library takes: the guest's copy traps, the call ends with a
+ * HOST_FAILURE trap carrying its message, and the store locks down.
+ */
+typedef isoline_error_t*(ISOLINE_CALL* isoline_stream_produce_callback_t)(
+    void* context,
+    isoline_stream_destination_t* destination,
+    isoline_stream_finish_t finish,
+    isoline_stream_waker_t const* waker,
+    isoline_stream_progress_t* outProgress);
+
+/** A host's consumer of a byte stream a guest writes: serves one write, as isoline_stream_produce_callback_t.
+ */
+typedef isoline_error_t*(ISOLINE_CALL* isoline_stream_consume_callback_t)(
+    void* context,
+    isoline_stream_source_t* source,
+    isoline_stream_finish_t finish,
+    isoline_stream_waker_t const* waker,
+    isoline_stream_progress_t* outProgress);
+
+/**
+ * A host's producer of a byte future (`future<list<u8>>`) a guest reads: serves the read, on the store's
+ * thread. It answers COMPLETED with the value (@p outBytes and @p outLength, the producer's, copied before
+ * the callback returns), PENDING keeping a copy of the waker, or under ISOLINE_STREAM_FINISH CANCELLED.
+ * @return NULL; or an error, as isoline_stream_produce_callback_t's.
+ */
+typedef isoline_error_t*(ISOLINE_CALL* isoline_future_produce_callback_t)(
+    void* context,
+    isoline_stream_finish_t finish,
+    isoline_stream_waker_t const* waker,
+    uint8_t const** outBytes,
+    size_t* outLength,
+    isoline_stream_progress_t* outProgress);
+
+/**
+ * A host's consumer of a byte future a guest writes: takes the value, @p length bytes at @p bytes (lent for
+ * the callback), on the store's thread.
+ * @return NULL; or an error, as isoline_stream_produce_callback_t's.
+ */
+typedef isoline_error_t*(ISOLINE_CALL* isoline_future_consume_callback_t)(void* context,
+                                                                          uint8_t const* bytes,
+                                                                          size_t length);
+
 /** What a host completion's cancel callback (isoline_host_completion_on_cancel()) is called with. */
 typedef void(ISOLINE_CALL* isoline_host_cancel_callback_t)(void* context,
                                                            isoline_host_completion_t* completion);
@@ -291,6 +375,107 @@ extern "C"
                                       isoline_host_cancel_callback_t callback,
                                       void* context,
                                       void(ISOLINE_CALL* finalizer)(void*)) ISOLINE_NOEXCEPT;
+
+    /** The bytes the guest's read still takes; 0 for NULL. */
+    ISOLINE_API uint32_t ISOLINE_CALL
+    isoline_stream_destination_remaining(isoline_stream_destination_t const* destination) ISOLINE_NOEXCEPT;
+
+    /**
+     * Writes the first of @p length bytes at @p bytes the guest's read takes, at most its remaining; the
+     * producer keeps the rest.
+     * @param outWritten Receives how many the guest took.
+     * @return NULL; INVALID_ARGUMENT for a NULL argument (NULL bytes with a length of 0 are none).
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL
+    isoline_stream_destination_write(isoline_stream_destination_t* destination,
+                                     uint8_t const* bytes,
+                                     size_t length,
+                                     uint32_t* outWritten) ISOLINE_NOEXCEPT;
+
+    /** The bytes the guest's write still offers; 0 for NULL. */
+    ISOLINE_API uint32_t ISOLINE_CALL isoline_stream_source_remaining(isoline_stream_source_t const* source)
+        ISOLINE_NOEXCEPT;
+
+    /**
+     * Reads at most @p capacity of the bytes the guest's write offers into @p bytes.
+     * @param outRead Receives how many it read.
+     * @return NULL; INVALID_ARGUMENT for a NULL argument (NULL bytes with a capacity of 0 are none).
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL isoline_stream_source_read(isoline_stream_source_t* source,
+                                                                         uint8_t* bytes,
+                                                                         size_t capacity,
+                                                                         uint32_t* outRead) ISOLINE_NOEXCEPT;
+
+    /** A copy of @p waker, owned by the caller, for any thread; NULL for NULL, or when out of memory. */
+    ISOLINE_API isoline_stream_waker_t* ISOLINE_CALL
+    isoline_stream_waker_copy(isoline_stream_waker_t const* waker) ISOLINE_NOEXCEPT;
+
+    /**
+     * Has the store ask the producer or consumer again, in the next turn of its loop; from any thread, any
+     * number of times, after the store too (nothing then). NULL is nothing to do.
+     */
+    ISOLINE_API void ISOLINE_CALL isoline_stream_waker_wake(isoline_stream_waker_t const* waker)
+        ISOLINE_NOEXCEPT;
+
+    /** Deletes a copy of a waker, on any thread. NULL is nothing to do. */
+    ISOLINE_API void ISOLINE_CALL isoline_stream_waker_delete(isoline_stream_waker_t* waker) ISOLINE_NOEXCEPT;
+
+    /**
+     * Builds a byte stream (`stream<u8>`) that @p produce serves, called with @p context, as the next value
+     * of
+     * @p builder: a host function's results, or a call's arguments. The guest that receives it reads what the
+     * producer writes. On the store's thread.
+     * @param finalizer Called once with @p context when nothing can call @p produce any more: the stream
+     * ended, or its store. NULL for none. Called also when the step is refused.
+     * @return NULL; VALUE_TYPE_MISMATCH when the next value is no stream; STORE_DELETED; INVALID_ARGUMENT for
+     * a NULL argument, or a builder of no store; CALL when the store holds as many host ends as it may.
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL
+    isoline_component_value_builder_stream(isoline_component_value_builder_t* builder,
+                                           isoline_stream_produce_callback_t produce,
+                                           void* context,
+                                           void(ISOLINE_CALL* finalizer)(void*)) ISOLINE_NOEXCEPT;
+
+    /**
+     * Has @p consume read what the guest writes into the byte stream @p value of @p values (a host function's
+     * arguments, or a call's results) names, called with @p context: the host adopts the stream's readable
+     * end. Once only for an end. On the store's thread.
+     * @param finalizer Called once with @p context when nothing can call @p consume any more. NULL for none.
+     *        Called also when the adoption is refused.
+     * @return NULL; INVALID_ARGUMENT for a value that is no stream of the values, an end adopted before,
+     * values of no store, or a NULL argument; VALUE_TYPE_MISMATCH for a stream of other elements than bytes;
+     * STORE_DELETED; CALL when the store holds as many host ends as it may.
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL
+    isoline_component_value_stream_consume(isoline_component_values_t const* values,
+                                           isoline_component_value_t value,
+                                           isoline_stream_consume_callback_t consume,
+                                           void* context,
+                                           void(ISOLINE_CALL* finalizer)(void*)) ISOLINE_NOEXCEPT;
+
+    /**
+     * Builds a byte future (`future<list<u8>>`) that @p produce resolves, as
+     * isoline_component_value_builder_stream() builds a stream.
+     * @return As isoline_component_value_builder_stream(); VALUE_TYPE_MISMATCH when the next value is no
+     * future.
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL
+    isoline_component_value_builder_future(isoline_component_value_builder_t* builder,
+                                           isoline_future_produce_callback_t produce,
+                                           void* context,
+                                           void(ISOLINE_CALL* finalizer)(void*)) ISOLINE_NOEXCEPT;
+
+    /**
+     * Has @p consume take the value the guest writes into the byte future @p value of @p values names, as
+     * isoline_component_value_stream_consume() has a stream read.
+     * @return As isoline_component_value_stream_consume(), for a future.
+     */
+    ISOLINE_API isoline_error_t* ISOLINE_CALL
+    isoline_component_value_future_consume(isoline_component_values_t const* values,
+                                           isoline_component_value_t value,
+                                           isoline_future_consume_callback_t consume,
+                                           void* context,
+                                           void(ISOLINE_CALL* finalizer)(void*)) ISOLINE_NOEXCEPT;
 
 #if defined(__cplusplus)
 }

@@ -607,12 +607,22 @@ auto spentValueBuilder() -> isoline_error_code_t
     auto const rig = ComponentValueRig {};
     auto* const builder = rig.builder.get();
     auto* again = static_cast<isoline_component_values_t*>(nullptr);
-    auto const codes = std::to_array({ codeOf(isoline_component_value_builder_scalar(builder, 1)),
-                                       codeOf(isoline_component_value_builder_string(builder, "x", 1)),
-                                       codeOf(isoline_component_value_builder_begin(builder, 1)),
-                                       codeOf(isoline_component_value_builder_end(builder)),
-                                       codeOf(isoline_component_value_builder_resource(builder, 0, 0)),
-                                       codeOf(isoline_component_value_builder_finish(builder, &again)) });
+    auto const codes =
+        std::to_array({ codeOf(isoline_component_value_builder_scalar(builder, 1)),
+                        codeOf(isoline_component_value_builder_string(builder, "x", 1)),
+                        codeOf(isoline_component_value_builder_begin(builder, 1)),
+                        codeOf(isoline_component_value_builder_end(builder)),
+                        codeOf(isoline_component_value_builder_resource(builder, 0, 0)),
+                        codeOf(isoline_component_value_builder_stream(
+                            builder,
+                            [](void*,
+                               isoline_stream_destination_t*,
+                               isoline_stream_finish_t,
+                               isoline_stream_waker_t const*,
+                               isoline_stream_progress_t*) -> isoline_error_t* { return nullptr; },
+                            nullptr,
+                            nullptr)),
+                        codeOf(isoline_component_value_builder_finish(builder, &again)) });
     return std::ranges::all_of(codes, [](auto code) { return code == ISOLINE_ERROR_INVALID_ARGUMENT; })
                ? ISOLINE_ERROR_INVALID_ARGUMENT
                : 0;
@@ -637,9 +647,20 @@ auto componentValueOfAnotherKind() -> isoline_error_code_t
     auto representation = uint64_t { 0 };
     auto const string = codeOf(isoline_component_value_string_utf8(rig.values, root, &text));
     auto const handle = codeOf(isoline_component_value_resource(rig.values, root, &type, &representation));
+    auto const stream = codeOf(isoline_component_value_stream_consume(
+        rig.values,
+        root,
+        [](void*,
+           isoline_stream_source_t*,
+           isoline_stream_finish_t,
+           isoline_stream_waker_t const*,
+           isoline_stream_progress_t*) -> isoline_error_t* { return nullptr; },
+        nullptr,
+        nullptr));
     auto const zeros = isoline_component_value_case_index(rig.values, root) == 0
                        && isoline_component_value_flag_bits(rig.values, root) == 0;
-    return string == ISOLINE_ERROR_INVALID_ARGUMENT && handle == string && zeros ? string : 0;
+    return string == ISOLINE_ERROR_INVALID_ARGUMENT && handle == string && stream == string && zeros ? string
+                                                                                                     : 0;
 }
 
 /// A component store whose caps refuse every thread it would make: refused before the store is made.
@@ -786,6 +807,8 @@ auto scenarios() -> std::map<std::string_view, Scenario>
         { "isoline::component::canonical::Values::root", &valueRootPastEnd },
         { "isoline::component::canonical::ValueView::string", &componentValueOfAnotherKind },
         { "isoline::component::canonical::ValueView::resource", &componentValueOfAnotherKind },
+        { "isoline::component::canonical::ValueView::endValue", &componentValueOfAnotherKind },
+        { "isoline::component::canonical::ValueBuilder::endValue", &spentValueBuilder },
         { "isoline::component::api::ComponentStore::ComponentStore", &componentStoreLimits },
         { "isoline::component::runtime::HostSettlement::settle", &hostCompletionMisused },
         { "isoline::component::runtime::HostSettlement::settleCancelled", &hostCompletionMisused },

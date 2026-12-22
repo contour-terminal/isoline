@@ -43,6 +43,7 @@ set(isolineCSources
     Component.cpp
     ComponentInterface.cpp
     ComponentStore.cpp
+    ComponentStreams.cpp
     ComponentValue.cpp
     Engine.cpp
     Error.cpp

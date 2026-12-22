@@ -265,7 +265,9 @@ isoline_error_t* ISOLINE_CALL isoline_call_take_results(isoline_call_t* call,
             auto results = call->pending.takeResults();
             if (!results)
                 return detail::endOfCall(*context, results.error(), outTrap);
-            *outResults = detail::newValues(*std::move(results), detail::NoValuesOwner).release();
+            auto values = detail::newValues(*std::move(results), detail::NoValuesOwner);
+            values->store = context;
+            *outResults = values.release();
             return nullptr;
         },
         outOfMemory);

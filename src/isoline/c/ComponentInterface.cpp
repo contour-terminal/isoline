@@ -45,7 +45,9 @@ auto CallbackComponentFunction::call(component::api::HostComponentContext& host,
             if (context == nullptr)
                 return failed(0);
             auto const arguments = lendValues(args);
+            arguments->store = context->weak_from_this();
             auto const builder = lendValueBuilder(results);
+            builder->store = arguments->store;
             auto caller = isoline_component_caller_t { .host = &host, .context = context };
             auto* const error = _callback(&caller, arguments.get(), builder.get());
             if (error == nullptr)

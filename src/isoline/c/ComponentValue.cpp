@@ -59,10 +59,21 @@ auto lendValues(component::canonical::Values const& values) -> std::unique_ptr<i
         isoline_component_values_t { .owned = std::nullopt, .lent = &values, .owner = NoValuesOwner });
 }
 
+auto viewOf(isoline_component_values_t const* values, isoline_component_value_t value) noexcept
+    -> std::optional<component::canonical::ValueView>
+{
+    if (values == nullptr)
+        return std::nullopt;
+    return values->values().at(
+        component::canonical::ValuePosition { .node = value.node, .element = value.element });
+}
+
 } // namespace isoline::c::detail
 
 namespace
 {
+
+using detail::viewOf;
 
 /// An INVALID_ARGUMENT error saying @p message.
 auto invalid(std::string_view message) noexcept -> isoline_error_t*
@@ -74,15 +85,6 @@ auto invalid(std::string_view message) noexcept -> isoline_error_t*
 auto outOfMemory() noexcept -> isoline_error_t*
 {
     return detail::hostMemoryExhaustedError();
-}
-
-/// The view of @p value in @p values; none for NULL values or a position they do not hold.
-auto viewOf(isoline_component_values_t const* values, isoline_component_value_t value) noexcept
-    -> std::optional<canonical::ValueView>
-{
-    if (values == nullptr)
-        return std::nullopt;
-    return values->values().at(canonical::ValuePosition { .node = value.node, .element = value.element });
 }
 
 /// The C position of @p view.
@@ -120,6 +122,13 @@ auto step(isoline_component_value_builder_t* builder, Step const& body) noexcept
 }
 
 } // namespace
+
+auto detail::buildStep(isoline_component_value_builder_t* builder,
+                       std::function<void(component::canonical::ValueBuilder&)> const& body) noexcept
+    -> isoline_error_t*
+{
+    return step(builder, body);
+}
 
 void ISOLINE_CALL isoline_component_values_delete(isoline_component_values_t* values) noexcept
 {
@@ -319,7 +328,9 @@ isoline_error_t* ISOLINE_CALL isoline_component_value_builder_finish(
             auto values = builder->builder->finish();
             if (!values)
                 return detail::makeError(values.error());
-            *outValues = detail::newValues(*std::move(values), builder->owner).release();
+            auto finished = detail::newValues(*std::move(values), builder->owner);
+            finished->store = builder->store;
+            *outValues = finished.release();
             return nullptr;
         },
         outOfMemory);

@@ -766,6 +766,8 @@ and one that deletes a registered table's row, which must fail.
 - `c/AsyncCall.cpp`: `TickRows`, indexed by component::api::TickResult; the C constant of each turn's result, read by the file's isoline_component_store_tick() alone
 - `c/AsyncCall.cpp`: `RunOutcomeRows`, indexed by component::api::RunOutcome; the C constant of each outcome, read by the file's isoline_component_store_run_until() alone
 - `c/AsyncCall.cpp`: `CallStateRows`, indexed by component::api::PendingState; the C constant of each call state, read by the file's isoline_call_state() alone
+- `c/ComponentStreams.cpp`: `StreamProgressRows`, indexed by component::api::Progress; the C constant of each answer of a stream callback, read by the file's callbacks alone
+- `c/ComponentStreams.cpp`: `StreamFinishRows`, indexed by component::api::Finish; the C constant a stream callback is asked with, read by the file's callbacks alone
 - `interpreter/AggregateOperations.hpp`: `kinds`, CastKinds's scratch array, built at compile time from runtime::CastTable (whose rows this file checks): a bitmask of RefKinds per AbstractHeapType, no rows of its own
 - `cache/Cache.cpp`: `MissReasons`, indexed by MissReason; whether a miss removes the entry, read by the file's lookup() alone
 - `cache/Cache.cpp`: `ObjectErrorMisses`, indexed by ObjectError; the miss each verification refusal is, and what becomes of its entry, read by the file's lookup() alone

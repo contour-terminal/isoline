@@ -459,6 +459,8 @@ ISOLINE_SOURCE_LOCAL_TABLE("c/ComponentStore.cpp", ComponentCallFailureRows, "in
 ISOLINE_SOURCE_LOCAL_TABLE("c/AsyncCall.cpp", TickRows, "indexed by component::api::TickResult; the C constant of each turn's result, read by the file's isoline_component_store_tick() alone")
 ISOLINE_SOURCE_LOCAL_TABLE("c/AsyncCall.cpp", RunOutcomeRows, "indexed by component::api::RunOutcome; the C constant of each outcome, read by the file's isoline_component_store_run_until() alone")
 ISOLINE_SOURCE_LOCAL_TABLE("c/AsyncCall.cpp", CallStateRows, "indexed by component::api::PendingState; the C constant of each call state, read by the file's isoline_call_state() alone")
+ISOLINE_SOURCE_LOCAL_TABLE("c/ComponentStreams.cpp", StreamProgressRows, "indexed by component::api::Progress; the C constant of each answer of a stream callback, read by the file's callbacks alone")
+ISOLINE_SOURCE_LOCAL_TABLE("c/ComponentStreams.cpp", StreamFinishRows, "indexed by component::api::Finish; the C constant a stream callback is asked with, read by the file's callbacks alone")
 ISOLINE_SOURCE_LOCAL_TABLE("interpreter/AggregateOperations.hpp", kinds, "CastKinds's scratch array, built at compile time from runtime::CastTable (whose rows this file checks): a bitmask of RefKinds per AbstractHeapType, no rows of its own")
 ISOLINE_SOURCE_LOCAL_TABLE("cache/Cache.cpp", MissReasons, "indexed by MissReason; whether a miss removes the entry, read by the file's lookup() alone")
 ISOLINE_SOURCE_LOCAL_TABLE("cache/Cache.cpp", ObjectErrorMisses, "indexed by ObjectError; the miss each verification refusal is, and what becomes of its entry, read by the file's lookup() alone")

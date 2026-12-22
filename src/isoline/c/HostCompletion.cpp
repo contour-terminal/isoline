@@ -166,6 +166,7 @@ auto detail::CallbackAsyncComponentFunction::start(
             handle->completion = std::move(completion);
             handle->store = context->weak_from_this();
             auto const arguments = lendValues(args);
+            arguments->store = handle->store;
             auto caller = isoline_component_caller_t { .host = &host, .context = context };
             _start(&caller, arguments.get(), handle.release());
             return {};
@@ -218,6 +219,7 @@ isoline_error_t* ISOLINE_CALL isoline_host_completion_resolve(isoline_host_compl
                 return detail::boundary(
                     [&]() -> std::expected<void, isoline::api::HostFailure> {
                         auto const builder = detail::lendValueBuilder(results);
+                        builder->store = binding->store;
                         auto* const error = binding->produce(builder.get());
                         if (error == nullptr)
                             return {};

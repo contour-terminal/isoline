@@ -488,9 +488,10 @@ isoline_error_t* ISOLINE_CALL isoline_component_func_arguments(
             for (auto const& [name, param]: type->params)
                 roots.push_back(param);
             // The arena is the store's: the builder keeps the store's state alive while it lives.
-            *outBuilder = detail::newValueBuilder(
-                              context, *arena, roots, context->store().runtime().liveBytes(), func->owner)
-                              .release();
+            auto builder = detail::newValueBuilder(
+                context, *arena, roots, context->store().runtime().liveBytes(), func->owner);
+            builder->store = context;
+            *outBuilder = builder.release();
             return nullptr;
         },
         outOfMemory);
@@ -525,7 +526,9 @@ isoline_error_t* ISOLINE_CALL isoline_component_func_call(isoline_component_func
             auto results = instance.call(func->function, arguments->values());
             if (!results)
                 return detail::endOfCall(*context, results.error(), outTrap);
-            *outResults = detail::newValues(*std::move(results), detail::NoValuesOwner).release();
+            auto values = detail::newValues(*std::move(results), detail::NoValuesOwner);
+            values->store = context;
+            *outResults = values.release();
             return nullptr;
         },
         outOfMemory);
