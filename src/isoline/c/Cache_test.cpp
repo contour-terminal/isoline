@@ -245,15 +245,20 @@ struct Requeue
     void await_resume() const noexcept {} // NOLINT(readability-identifier-naming)
 };
 
-/// A task that never ends: each turn counts into @p turns, which its caller lends it, and queues it again.
+/// More turns than any drive of these cases allows: the runaway outlasts every bound it meets.
+constexpr auto RunawayTurns = 1 << 20;
+
+/// A task that outlasts its drive: each turn counts into @p turns, which its caller lends it, and queues it
+/// again, for RunawayTurns turns. Bounded rather than endless, so its end is reachable code.
 /// Pointers, not references: a coroutine's frame outlives its call, and its caller keeps each pointee alive.
 auto runaway(detail::DriveQueue* queue, int* turns, std::coroutine_handle<>* frame) -> core::async::Task<int>
 {
-    while (true)
+    while (*turns < RunawayTurns)
     {
         ++*turns;
         co_await Requeue { .queue = *queue, .frame = *frame };
     }
+    co_return *turns;
 }
 
 } // namespace
@@ -300,7 +305,7 @@ TEST_CASE("Cache.missThenHit", "[c-api][cache]")
     auto* cache = static_cast<isoline_cache_t*>(nullptr);
     REQUIRE(openCache(scratch.cacheDirectory(), &cache) == nullptr);
     auto* const engine = compiledEngine();
-    for (auto const round: std::views::iota(0, 2))
+    for (auto const round: std::views::iota(uint64_t { 0 }, uint64_t { 2 }))
     {
         auto* module = static_cast<wasm_module_t*>(nullptr);
         REQUIRE(isoline_module_new_cached(engine, cache, AnswerModule.data(), AnswerModule.size(), &module)
@@ -309,7 +314,7 @@ TEST_CASE("Cache.missThenHit", "[c-api][cache]")
         wasm_module_delete(module);
         auto const statistics = statisticsOf(cache);
         CHECK(statistics.misses == 1);
-        CHECK(statistics.hits == static_cast<uint64_t>(round));
+        CHECK(statistics.hits == round);
         CHECK(statistics.store_failures == 0);
     }
     CHECK(entriesIn(scratch.path()).size() == 1);
@@ -400,7 +405,7 @@ TEST_CASE("Cache.exposedKeyRefused", "[c-api][cache]")
     CHECK(isoline_error_detail(guard.error) == 3);
     auto const* const cause = isoline_error_cause(guard.error);
     REQUIRE(cause != nullptr);
-    CHECK(std::string_view { isoline_error_message(cause) }.find("cache.key") != std::string_view::npos);
+    CHECK(std::string_view { isoline_error_message(cause) }.contains("cache.key"));
 }
 #endif
 

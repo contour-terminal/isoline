@@ -315,9 +315,10 @@ auto ISOLINE_CALL deleteStoreInside(void* context,
 auto teardowns() -> isoline_error_code_t
 {
     finalized = 0;
-    for (auto const engineKind: { ISOLINE_EXECUTION_ENGINE_REFERENCE,
-                                  ISOLINE_EXECUTION_ENGINE_INTERPRETER,
-                                  ISOLINE_EXECUTION_ENGINE_COMPILED })
+    for (auto const engineKind:
+         std::to_array<isoline_execution_engine_t>({ ISOLINE_EXECUTION_ENGINE_REFERENCE,
+                                                     ISOLINE_EXECUTION_ENGINE_INTERPRETER,
+                                                     ISOLINE_EXECUTION_ENGINE_COMPILED }))
     {
         if (auto* const unavailable = isoline_engine_availability(engineKind))
         {
