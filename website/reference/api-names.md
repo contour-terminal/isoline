@@ -150,6 +150,7 @@ there. This page does not describe the names; their pages do. It is generated fr
 | `isoline::api::InvocationScope` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1api_1_1InvocationScope.html) |
 | `isoline::api::LastCallFailure` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
 | `isoline::api::LastCompileLimit` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
+| `isoline::api::LastEngineChoiceError` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
 | `isoline::api::LastEngineUnavailableReason` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
 | `isoline::api::LastExportAccessError` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
 | `isoline::api::LastFunctionRefError` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
@@ -159,6 +160,7 @@ there. This page does not describe the names; their pages do. It is generated fr
 | `isoline::api::LastMemoryAccessError` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
 | `isoline::api::LastPrecompiledRefusal` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
 | `isoline::api::LastPrepareError` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
+| `isoline::api::LastStoreError` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
 | `isoline::api::LastTableAccessError` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
 | `isoline::api::LayoutRow` | [`isoline::runtime::LayoutRow`](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1runtime.html) |
 | `isoline::api::Limit` | [`isoline::runtime::Limit`](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1runtime.html) |
