@@ -218,6 +218,30 @@ define linkonce_odr void @_ZNKSt3__116coroutine_handleIvE6resumeEv(ptr %0) #0 {{
                                       lambda symbols: {symbol: names.get(symbol, symbol) for symbol in symbols})
         self.assertEqual(result, [], "\n".join(result))
 
+    def test_abiTagsAndCoroutineNamespaceAreNotPartOfAName(self):
+        # libstdc++ tags a function returning std::string [abi:cxx11] and puts coroutine_handle in std::__n4861::;
+        # libc++ does neither. A row spelled as libc++ demangles it matches libstdc++'s spelling too.
+        names = {**NAMES,
+                 "_ZN3api5Store4callEv": "api::Store::call[abi:cxx11](std::__n4861::coroutine_handle)::'lambda'()"
+                                         "::operator()[abi:cxx11]",
+                 "_ZN1c12callFunctionEv": "c::callFunction[abi:cxx11]"}
+        rows = [("api::Store::call(std::coroutine_handle)::'lambda'()::operator()", "c::callFunction")]
+        result = requireReach.analyze(graphOf(C_LAYER, API), ["wasm_func_call"], rows,
+                                      lambda symbols: {symbol: names.get(symbol, symbol) for symbol in symbols})
+        self.assertEqual(result, [], "\n".join(result))
+
+    def test_controlBlockFreesStopTheWalk(self):
+        # A control block frees itself through the allocator it holds: neither library's spelling of that is a
+        # path to the preconditions of every allocator a virtual call could reach.
+        for spelling in ("std::_Sp_counted_ptr_inplace<api::Module, std::pmr::polymorphic_allocator<std::byte>, "
+                         "(__gnu_cxx::_Lock_policy)2>::_M_destroy",
+                         "std::__1::__shared_ptr_emplace<api::Module, std::__1::pmr::polymorphic_allocator<std::byte>>"
+                         "::__on_zero_shared_weak"):
+            names = {**NAMES, "_ZN1c12callFunctionEv": spelling}
+            result = requireReach.analyze(graphOf(C_LAYER, API), ["wasm_func_call"], [],
+                                          lambda symbols: {symbol: names.get(symbol, symbol) for symbol in symbols})
+            self.assertEqual(result, [], "\n".join(result))
+
     def test_internalSymbolsAreTheirModulesOwn(self):
         # Another module's internal c::callFunction calls fail; it is not the C layer's guard.
         other = f"""
