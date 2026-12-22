@@ -54,6 +54,7 @@ there. This page does not describe the names; their pages do. It is generated fr
 | `isoline::api::CpuFeature` | [`isoline::compiler::machine::CpuFeature`](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1compiler_1_1machine.html) |
 | `isoline::api::CpuFeatureChoice` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
 | `isoline::api::CpuFeatures` | [`isoline::compiler::machine::CpuFeatures`](https://contour-terminal.github.io/isoline/api/classisoline_1_1compiler_1_1machine_1_1CpuFeatures.html) |
+| `isoline::api::DebugCode` | [`isoline::runtime::DebugCode`](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1runtime.html) |
 | `isoline::api::DecodeError` | [`isoline::binary::DecodeError`](https://contour-terminal.github.io/isoline/api/structisoline_1_1binary_1_1DecodeError.html) |
 | `isoline::api::DecodeLimits` | [`isoline::binary::DecodeLimits`](https://contour-terminal.github.io/isoline/api/structisoline_1_1binary_1_1DecodeLimits.html) |
 | `isoline::api::DefaultParkSpin` | [`isoline::runtime::DefaultParkSpin`](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1runtime.html) |
@@ -275,12 +276,14 @@ there. This page does not describe the names; their pages do. It is generated fr
 | `isoline::api::engineUnavailableRow` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
 | `isoline::api::engines::CodeOutcome` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api_1_1engines.html) |
 | `isoline::api::engines::CompileUse` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api_1_1engines.html) |
+| `isoline::api::engines::DebugCodeUse` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api_1_1engines.html) |
 | `isoline::api::engines::DispatchUse` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api_1_1engines.html) |
 | `isoline::api::engines::EngineRow` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1api_1_1engines_1_1EngineRow.html) |
 | `isoline::api::engines::EngineUseRow` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1api_1_1engines_1_1EngineUseRow.html) |
 | `isoline::api::engines::EngineUseTable` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api_1_1engines.html) |
 | `isoline::api::engines::ExecutorOutcome` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api_1_1engines.html) |
 | `isoline::api::engines::ExecutorRequest` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1api_1_1engines_1_1ExecutorRequest.html) |
+| `isoline::api::engines::admitsDebugCode` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api_1_1engines.html) |
 | `isoline::api::engines::bestExecutionEngineFor` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api_1_1engines.html) |
 | `isoline::api::engines::checkCompiledHere` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api_1_1engines.html) |
 | `isoline::api::engines::checkCompiledHost` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api_1_1engines.html) |
@@ -316,6 +319,9 @@ there. This page does not describe the names; their pages do. It is generated fr
 | `isoline::config::versionMajor` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1config.html) |
 | `isoline::config::versionMinor` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1config.html) |
 | `isoline::config::versionPatch` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1config.html) |
+| `isoline::debug::Debugger` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1debug_1_1Debugger.html) |
+| `isoline::debug::DebuggerOptions` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1DebuggerOptions.html) |
+| `isoline::debug::IDebugHandler` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1debug_1_1IDebugHandler.html) |
 | `isoline::featureRow` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline.html) |
 | `isoline::version` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline.html) |
 <!-- api-names:end -->

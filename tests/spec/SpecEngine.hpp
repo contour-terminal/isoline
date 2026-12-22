@@ -15,6 +15,7 @@
 #include <isoline/garbagecollection/Collector.hpp>
 #include <isoline/garbagecollection/testing/StressCollector.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
 
@@ -29,6 +30,8 @@ struct SpecEngine
         api::engines::rowOf(runtime::ExecutionEngine::Reference);     ///< Never null.
     interpreter::Dispatch dispatch = interpreter::bestDispatch();     ///< The reference ignores it.
     runtime::ExecutionMode mode = runtime::ExecutionMode::Production; ///< The execution mode.
+    /// Whether the interpreter runs debug code; every other engine has production code alone.
+    runtime::DebugCode debugCode = runtime::DebugCode::Omitted;
     /// The published layout (runtime::MemoryLayoutTable) the compiled engine's code leaves its bounds checks
     /// to guard pages of; none for explicit checks, which every other engine makes.
     std::optional<runtime::LayoutRow> guardPages {};
@@ -38,7 +41,7 @@ struct SpecEngine
         garbagecollection::CollectorTable[std::to_underlying(garbagecollection::CollectorKind::Copying)]
             .factory;
 
-    /// Two engines are equal when row, dispatch, mode, bounds and collector are.
+    /// Two engines are equal when row, dispatch, mode, debug code, bounds and collector are.
     bool operator==(SpecEngine const&) const = default;
 };
 
@@ -59,13 +62,15 @@ struct RunOptions
 /// Reads the options of a command line: `--features <wasm2|wasm3|all>[,-name…]` (featuresNamed()), required,
 /// then `--engine <name>` (an api::engines row; reference unless named), for the interpreter only,
 /// `--dispatch <name>` (a interpreter::dispatchNamed() name; this build's fastest unless named),
+/// `--debug-code <omitted|emitted>` (omitted unless named; emitted for the interpreter only),
 /// `--mode <production|deterministic>` (production unless named), `--collector <copying|none|stress>`
 /// (collectorNamed(); copying unless named), and for the compiled engine only
 /// `--bounds <explicit|guard-parity|guard-capped>` (boundsNamed(); explicit unless named), each at most once,
 /// in any order.
 /// @param arguments The arguments after the directory and the expected skips.
 /// @return The options, or why the command line names none: an unknown or repeated option, a value no
-///         table names, a dispatch for an engine that lowers nothing, or one this build did not compile, or
+///         table names, a dispatch for an engine that lowers nothing, or one this build did not compile,
+///         debug code of an engine that makes none, or
 ///         guard pages for an engine that compiles nothing.
 [[nodiscard]] std::expected<RunOptions, std::string> parseOptions(std::span<char const* const> arguments);
 

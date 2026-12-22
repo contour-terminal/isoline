@@ -1,0 +1,615 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/generators/catch_generators_range.hpp>
+
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <ranges>
+#include <span>
+#include <string_view>
+#include <tuple>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include <isoline/Features.hpp>
+#include <isoline/api/Engine.hpp>
+#include <isoline/api/EngineChoice.hpp>
+#include <isoline/api/IdentityOf.hpp>
+#include <isoline/api/Module.hpp>
+#include <isoline/api/Store.hpp>
+#include <isoline/api/Types.hpp>
+#include <isoline/binary/DecodeLimits.hpp>
+#include <isoline/cache/IdentityEncoding.hpp>
+#include <isoline/debug/Debugger.hpp>
+#include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/execution/PageSizeProbe.hpp>
+#include <isoline/garbagecollection/Collector.hpp>
+#include <isoline/interpreter/Dispatch.hpp>
+#include <isoline/interpreter/Interpreter.hpp>
+#include <isoline/interpreter/Lowering.hpp>
+#include <isoline/interpreter/testing/Lowering.hpp>
+#include <isoline/runtime/DebugCode.hpp>
+#include <isoline/runtime/DebugHook.hpp>
+#include <isoline/runtime/Instantiate.hpp>
+#include <isoline/runtime/LinearMemory.hpp>
+#include <isoline/runtime/Store.hpp>
+#include <isoline/runtime/testing/ContractViolation.hpp>
+#include <isoline/runtime/testing/PollCounter.hpp>
+#include <isoline/text/TextLimits.hpp>
+#include <isoline/text/TopLevel.hpp>
+#include <isoline/validate/ValidatedModule.hpp>
+
+// The engine option for debug code, a store's debugger, and what the interpreter tells the debugger's hook.
+
+using isoline::FeatureSet;
+using isoline::api::DebugCode;
+using isoline::api::Engine;
+using isoline::api::EngineConfig;
+using isoline::api::EngineMismatch;
+using isoline::api::ExecutionEngine;
+using isoline::api::HeapMemoryAllocator;
+using isoline::api::Imports;
+using isoline::api::InstantiateError;
+using isoline::api::Limit;
+using isoline::api::Module;
+using isoline::api::ObserverPollsMissing;
+using isoline::api::Store;
+using isoline::api::StoreError;
+using isoline::api::StoreLimits;
+using isoline::api::StoreOptions;
+using isoline::api::Trap;
+using isoline::api::TrapCode;
+using isoline::api::Value;
+using isoline::debug::Debugger;
+using isoline::interpreter::Dispatch;
+using isoline::runtime::DebugPosition;
+using isoline::runtime::DebugVerdict;
+using isoline::runtime::I32;
+using isoline::runtime::IDebuggedInvocation;
+using isoline::runtime::InstanceDebugState;
+using isoline::runtime::testing::PollCounter;
+namespace runtime = isoline::runtime;
+
+namespace
+{
+
+/// A handler of a debugger that never stops.
+class SilentHandler final: public isoline::debug::IDebugHandler
+{
+};
+
+/// The interpreter's configuration under @p dispatch, with debug code or without.
+[[nodiscard]] EngineConfig interpreterConfig(DebugCode debugCode,
+                                             Dispatch dispatch = isoline::api::bestDispatch())
+{
+    return EngineConfig { .features = FeatureSet::all(),
+                          .engine = ExecutionEngine::Interpreter,
+                          .dispatch = dispatch,
+                          .debugCode = debugCode };
+}
+
+/// The bytes of the module @p wat (REQUIRE: it compiles).
+[[nodiscard]] std::vector<std::byte> wasmOf(std::string_view wat)
+{
+    auto bytes = isoline::text::compileText(wat, isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    return std::move(*bytes);
+}
+
+/// The module @p wat loaded by @p engine (REQUIRE: it loads).
+[[nodiscard]] Module loadText(Engine const& engine, std::string_view wat)
+{
+    auto module = engine.load(wasmOf(wat));
+    REQUIRE(module.has_value());
+    return *module;
+}
+
+/// Sums 1 to its argument in a loop; "divide" divides 1 by its argument.
+constexpr auto LoopGuest = std::string_view { R"((module
+    (func (export "sum") (param $n i32) (result i32) (local $sum i32)
+        (loop $next
+            (local.set $sum (i32.add (local.get $sum) (local.get $n)))
+            (br_if $next (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))
+        (local.get $sum))
+    (func (export "divide") (param i32) (result i32) (i32.div_u (i32.const 1) (local.get 0)))))" };
+
+/// What a call gave, and the steps it took.
+struct Outcome
+{
+    std::optional<Value> result;  ///< Its one result; none where it trapped.
+    std::optional<TrapCode> trap; ///< Its trap; none where it returned.
+    uint64_t steps = 0;           ///< Limit::Steps after it.
+
+    [[nodiscard]] bool operator==(Outcome const&) const = default;
+};
+
+/// Calls LoopGuest's export @p name with @p argument in a store of @p engine and @p options.
+[[nodiscard]] Outcome callLoopGuest(Engine const& engine,
+                                    StoreOptions const& options,
+                                    std::string_view name,
+                                    uint32_t argument)
+{
+    auto allocator = HeapMemoryAllocator {};
+    auto const store = Store::create(engine, allocator, options);
+    REQUIRE(store.has_value());
+    auto const instance = (*store)->instantiate(loadText(engine, LoopGuest), Imports {});
+    REQUIRE(instance.has_value());
+    auto const function = instance->function(name);
+    REQUIRE(function.has_value());
+    auto const arguments = std::array { Value { I32 { argument } } };
+    auto results = std::array<Value, 1> {};
+    auto const called = instance->call(*function, arguments, results);
+    auto outcome = Outcome { .result = std::nullopt, .trap = std::nullopt, .steps = 0 };
+    if (called)
+        outcome.result = results[0];
+    else
+    {
+        REQUIRE(std::holds_alternative<Trap>(called.error().detail));
+        outcome.trap = std::get<Trap>(called.error().detail).code;
+    }
+    outcome.steps = (*store)->used(Limit::Steps);
+    return outcome;
+}
+
+/// A hook that asks for every stop or for chosen ones, records where each was, and answers as told.
+class RecordingHook final: public runtime::IDebugHook
+{
+  public:
+    /// What onStop() does after recording; goes on where empty.
+    using Answer = std::function<DebugVerdict(IDebuggedInvocation&)>;
+
+    /// @param attention Non-zero: every stop goes to the hook.
+    /// @param breakpoints One bit per instruction ordinal: the stops that go to it anyway.
+    /// @param answer What onStop() answers.
+    RecordingHook(uint32_t attention, uint64_t breakpoints, Answer answer = {}):
+        _attention { attention },
+        _breakpoints { breakpoints },
+        _state { .attention = &_attention, .breakpoints = _breakpoints.data() },
+        _answer { std::move(answer) }
+    {
+    }
+
+    [[nodiscard]] InstanceDebugState const* stateOf(runtime::ModuleInstance const& /*instance*/) override
+    {
+        return &_state;
+    }
+
+    void entered(IDebuggedInvocation& invocation) noexcept override { running.push_back(&invocation); }
+
+    void left(IDebuggedInvocation& invocation) noexcept override
+    {
+        balanced = balanced && !running.empty() && running.back() == &invocation;
+        if (!running.empty())
+            running.pop_back();
+        ++leftCount;
+    }
+
+    [[nodiscard]] DebugVerdict onStop(IDebuggedInvocation& invocation, uint32_t depth) noexcept override
+    {
+        balanced = balanced && !running.empty() && running.back() == &invocation;
+        auto frames = std::vector<DebugPosition> {};
+        for (auto const frame: std::views::iota(uint32_t { 0 }, invocation.frameCount()))
+            frames.push_back(invocation.position(frame));
+        stops.push_back(std::move(frames));
+        depths.push_back(depth);
+        return _answer ? _answer(invocation) : DebugVerdict::Continue;
+    }
+
+    /// Asks for no stop but the breakpoints' from now on.
+    void stopAsking() noexcept { _attention.store(0, std::memory_order_relaxed); }
+
+    std::vector<std::vector<DebugPosition>> stops; ///< Each stop's frames, the newest first.
+    std::vector<uint32_t> depths;                  ///< The depth each stop was given.
+    std::vector<IDebuggedInvocation*> running;     ///< The invocations entered and not left.
+    uint32_t leftCount = 0;                        ///< The invocations left.
+    bool balanced = true; ///< Whether every stop and leave named the newest invocation running.
+
+  private:
+    std::atomic<uint32_t> _attention;
+    std::array<uint64_t, 1> _breakpoints; ///< Enough for the guests below, of at most 64 instructions.
+    InstanceDebugState _state;
+    Answer _answer;
+};
+
+/// A module of debug code in a store whose hook is given: api::Store makes only the debugger's own.
+class HookedGuest
+{
+  public:
+    /// Instantiates @p wat under @p dispatch, its start function run (REQUIRE).
+    HookedGuest(std::string_view wat, Dispatch dispatch, runtime::IDebugHook& hook):
+        _store { StoreLimits {}, runtime::StoreServices { .allocator = _allocator, .debugHook = &hook } },
+        _executor { dispatch, DebugCode::Emitted }
+    {
+        auto const bytes = wasmOf(wat);
+        auto const module =
+            isoline::validate::ValidatedModule::load(bytes,
+                                                     FeatureSet::all(),
+                                                     isoline::binary::DecodeLimits {},
+                                                     isoline::validate::BodyOrder::InSectionOrder,
+                                                     FeatureSet::none());
+        REQUIRE(module.has_value());
+        auto const code = isoline::interpreter::testing::lowered(
+            *module,
+            isoline::interpreter::LoweringConfig { .dispatch = dispatch, .debugCode = DebugCode::Emitted });
+        auto const address = runtime::instantiate(_store, _executor, *module, code, {});
+        REQUIRE(address.has_value());
+        _address = *address;
+    }
+
+    /// Calls the module's function @p index of one i32 parameter and one i32 result.
+    [[nodiscard]] std::expected<Value, runtime::Abrupt> call(uint32_t index, uint32_t argument)
+    {
+        auto const arguments = std::array { Value { I32 { argument } } };
+        auto results = std::array<Value, 1> {};
+        return runtime::invokeChecked(
+                   _store, _executor, _store.moduleInstance(_address).functions.at(index), arguments, results)
+            .outcome.transform([&] { return results[0]; });
+    }
+
+    /// The store.
+    [[nodiscard]] runtime::Store& store() noexcept { return _store; }
+
+    /// The module instance's address.
+    [[nodiscard]] uint32_t address() const noexcept { return _address; }
+
+  private:
+    HeapMemoryAllocator _allocator;
+    runtime::Store _store;
+    isoline::interpreter::Interpreter _executor;
+    uint32_t _address = 0;
+};
+
+/// Function 1 calls function 0, which adds one: ordinals 0 to 3 are function 0's, 4 to 6 function 1's.
+constexpr auto CallingGuest = std::string_view { R"((module
+    (func $increment (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
+    (func (param i32) (result i32) (call $increment (local.get 0)))))" };
+
+/// The dispatches this build compiled, one per run of the calling test case.
+[[nodiscard]] Dispatch eachDispatch()
+{
+    return GENERATE(from_range(isoline::api::availableDispatches()));
+}
+
+} // namespace
+
+TEST_CASE("Debugger.engineIdentityTellsDebugCodeApart")
+{
+    auto const production = interpreterConfig(DebugCode::Omitted).identity();
+    auto const debug = interpreterConfig(DebugCode::Emitted).identity();
+    CHECK(production != debug);
+    CHECK(production.debugCode == DebugCode::Omitted);
+    CHECK(debug.debugCode == DebugCode::Emitted);
+    CHECK(isoline::cache::encodeIdentity(production) != isoline::cache::encodeIdentity(debug));
+    CHECK(isoline::cache::decodeIdentity(isoline::cache::encodeIdentity(debug)) == debug);
+    // The code of the other engines does not depend on it.
+    for (auto const engine: { ExecutionEngine::Reference, ExecutionEngine::Compiled })
+    {
+        auto inputs = isoline::api::IdentityInputs { .engine = engine };
+        auto const plain = isoline::api::identityOf(inputs);
+        inputs.debugCode = DebugCode::Emitted;
+        CHECK(isoline::api::identityOf(inputs) == plain);
+    }
+}
+
+TEST_CASE("Debugger.debugCodeNeedsTheInterpreter")
+{
+    // Engine's constructor checks it (Contract.Engine.debugCodeNeedsTheInterpreter); chooseEngine(), which
+    // configures an engine from what a person asked for, refuses it with a value.
+    auto const cpu = isoline::execution::HostCpuFeatureProbe {};
+    auto const pages = isoline::execution::HostPageSizeProbe {};
+    class NoHandler final: public isoline::api::IFaultHandlerProvider
+    {
+      public:
+        [[nodiscard]] isoline::api::FaultHandlerResult handler() override
+        {
+            return std::unexpected { isoline::execution::FaultHandlerError::NoHostTarget };
+        }
+    };
+    auto handlers = NoHandler {};
+    auto const environment = isoline::api::EngineChoiceEnvironment { .cpuProbe = cpu,
+                                                                     .pageSizeProbe = pages,
+                                                                     .faultHandlers = handlers };
+    auto const choose = [&](ExecutionEngine engine) {
+        return isoline::api::chooseEngine(
+            isoline::api::EngineChoiceRequest { .engine = engine, .debugCode = DebugCode::Emitted },
+            environment);
+    };
+    for (auto const engine: { ExecutionEngine::Reference, ExecutionEngine::Compiled })
+    {
+        auto const refused = choose(engine);
+        REQUIRE_FALSE(refused.has_value());
+        CHECK(refused.error().reason == isoline::api::EngineChoiceError::DebugCodeNeedsInterpreter);
+    }
+    auto const chosen = choose(ExecutionEngine::Interpreter);
+    REQUIRE(chosen.has_value());
+    CHECK(chosen->config.debugCode == DebugCode::Emitted);
+    CHECK(chosen->inputs.debugCode == DebugCode::Emitted);
+}
+
+TEST_CASE("Contract.Engine.debugCodeNeedsTheInterpreter", "[.contract]")
+{
+    isoline::runtime::testing::endAtContractViolation();
+    std::ignore =
+        Engine { EngineConfig { .engine = ExecutionEngine::Reference, .debugCode = DebugCode::Emitted } };
+    FAIL("SURVIVED: an engine of debug code that is not the interpreter");
+}
+
+TEST_CASE("Debugger.aProductionStoreRefusesADebugModule")
+{
+    auto const production = Engine { interpreterConfig(DebugCode::Omitted) };
+    auto const debug = Engine { interpreterConfig(DebugCode::Emitted) };
+    auto allocator = HeapMemoryAllocator {};
+    auto productionStore = Store { production, allocator };
+    auto debugStore = Store { debug, allocator };
+    auto const refused = productionStore.instantiate(loadText(debug, LoopGuest), Imports {});
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error() == InstantiateError { EngineMismatch {} });
+    auto const refusedByDebug = debugStore.instantiate(loadText(production, LoopGuest), Imports {});
+    REQUIRE_FALSE(refusedByDebug.has_value());
+    CHECK(refusedByDebug.error() == InstantiateError { EngineMismatch {} });
+}
+
+TEST_CASE("Debugger.storeRefusesADebuggerWithoutDebugCode")
+{
+    auto handler = SilentHandler {};
+    auto debugger = Debugger { handler };
+    auto allocator = HeapMemoryAllocator {};
+    for (auto const engine: { ExecutionEngine::Reference, ExecutionEngine::Interpreter })
+    {
+        auto const refused = Store::create(Engine { EngineConfig { .engine = engine } },
+                                           allocator,
+                                           StoreOptions { .limits = std::nullopt, .debugger = &debugger });
+        REQUIRE_FALSE(refused.has_value());
+        CHECK(refused.error() == StoreError::DebugCodeMissing);
+    }
+    // A refusal leaves the debugger free.
+    CHECK(Store::create(Engine { interpreterConfig(DebugCode::Emitted) },
+                        allocator,
+                        StoreOptions { .limits = std::nullopt, .debugger = &debugger })
+              .has_value());
+}
+
+TEST_CASE("Debugger.storeRefusesADebuggerBesideAPollObserver")
+{
+    auto handler = SilentHandler {};
+    auto debugger = Debugger { handler };
+    auto observer = PollCounter {};
+    auto allocator = HeapMemoryAllocator {};
+    auto const refused =
+        Store::create(Engine { interpreterConfig(DebugCode::Emitted) },
+                      allocator,
+                      StoreOptions { .limits = std::nullopt, .observer = &observer, .debugger = &debugger });
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error() == StoreError::DebuggerWithObserver);
+}
+
+TEST_CASE("Debugger.oneDebuggerServesOneLiveStore")
+{
+    auto handler = SilentHandler {};
+    auto debugger = Debugger { handler };
+    auto allocator = HeapMemoryAllocator {};
+    auto const engine = Engine { interpreterConfig(DebugCode::Emitted) };
+    auto const options = StoreOptions { .limits = std::nullopt, .debugger = &debugger };
+    auto const module = loadText(engine, LoopGuest);
+    {
+        auto const first = Store::create(engine, allocator, options);
+        REQUIRE(first.has_value());
+        CHECK((*first)->instantiate(module, Imports {}).has_value());
+        auto const second = Store::create(engine, allocator, options);
+        REQUIRE_FALSE(second.has_value());
+        CHECK(second.error() == StoreError::DebuggerInUse);
+        // The refused store did not free it.
+        auto const third = Store::create(engine, allocator, options);
+        REQUIRE_FALSE(third.has_value());
+        CHECK(third.error() == StoreError::DebuggerInUse);
+    }
+    {
+        // A store refused for another reason once it had the debugger gives it back.
+        auto limits = StoreLimits {};
+        limits.maxNestedInvocations = 10'000'000;
+        auto const refused =
+            Store::create(engine, allocator, StoreOptions { .limits = limits, .debugger = &debugger });
+        REQUIRE_FALSE(refused.has_value());
+        CHECK(refused.error() == StoreError::NativeStackTooSmall);
+    }
+    // The constructor takes it as create() does.
+    auto store = Store { engine, allocator, options };
+    CHECK(store.instantiate(module, Imports {}).has_value());
+    CHECK_FALSE(Store::create(engine, allocator, options).has_value());
+}
+
+TEST_CASE("Contract.Store.debuggerServesOneLiveStore", "[.contract]")
+{
+    isoline::runtime::testing::endAtContractViolation();
+    auto handler = SilentHandler {};
+    auto debugger = Debugger { handler };
+    auto allocator = HeapMemoryAllocator {};
+    auto const engine = Engine { interpreterConfig(DebugCode::Emitted) };
+    auto const options = StoreOptions { .limits = std::nullopt, .debugger = &debugger };
+    auto stores = std::vector<std::unique_ptr<Store>> {};
+    stores.push_back(std::make_unique<Store>(engine, allocator, options));
+    stores.push_back(std::make_unique<Store>(engine, allocator, options));
+    FAIL("SURVIVED: two live stores of one debugger");
+}
+
+TEST_CASE("Debugger.observedDebugStoreRefusesAtomicsCode")
+{
+    // Debug code has no observed bodies, so its atomics poll nothing an observer could see.
+    constexpr auto AtomicGuest =
+        std::string_view { "(module (memory 1) (func (result i32) (i32.atomic.load (i32.const 0))))" };
+    auto const engine = Engine { interpreterConfig(DebugCode::Emitted) };
+    auto const atomics = loadText(engine, AtomicGuest);
+    auto observer = PollCounter {};
+    auto allocator = HeapMemoryAllocator {};
+    auto observed =
+        Store { engine, allocator, StoreOptions { .limits = std::nullopt, .observer = &observer } };
+    auto const refused = observed.instantiate(atomics, Imports {});
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error() == InstantiateError { ObserverPollsMissing {} });
+    CHECK(observed.instantiate(loadText(engine, LoopGuest), Imports {}).has_value());
+    CHECK(Store { engine, allocator }.instantiate(atomics, Imports {}).has_value());
+    // The production interpreter lowers an observed body for it.
+    auto const production = Engine { interpreterConfig(DebugCode::Omitted) };
+    auto observedProduction =
+        Store { production, allocator, StoreOptions { .limits = std::nullopt, .observer = &observer } };
+    CHECK(observedProduction.instantiate(loadText(production, AtomicGuest), Imports {}).has_value());
+}
+
+TEST_CASE("Debugger.debugEngineWithoutADebuggerRunsAsProduction")
+{
+    // And so it does with one that never stops.
+    auto const dispatch = eachDispatch();
+    auto const production = Engine { interpreterConfig(DebugCode::Omitted, dispatch) };
+    auto const debug = Engine { interpreterConfig(DebugCode::Emitted, dispatch) };
+    auto handler = SilentHandler {};
+    auto debugger = Debugger { handler };
+    auto const debugged = StoreOptions { .limits = std::nullopt, .debugger = &debugger };
+
+    auto const sum = callLoopGuest(production, {}, "sum", 100);
+    CHECK(sum.result == Value { I32 { 5050 } });
+    CHECK(sum.steps == 100); // the loop's back-edges, and the call's entry
+    CHECK(callLoopGuest(debug, {}, "sum", 100) == sum);
+    CHECK(callLoopGuest(debug, debugged, "sum", 100) == sum);
+
+    auto const trapped = callLoopGuest(production, {}, "divide", 0);
+    CHECK(trapped.trap == TrapCode::IntegerDivideByZero);
+    CHECK(callLoopGuest(debug, {}, "divide", 0) == trapped);
+    CHECK(callLoopGuest(debug, debugged, "divide", 0) == trapped);
+
+    // The step limit cuts all of them off at the same step.
+    auto limits = StoreLimits {};
+    limits.maxSteps = 50;
+    auto const limited = callLoopGuest(production, { .limits = limits }, "sum", 100);
+    CHECK(limited.trap == TrapCode::StepLimitExceeded);
+    CHECK(callLoopGuest(debug, { .limits = limits }, "sum", 100) == limited);
+    CHECK(callLoopGuest(debug, { .limits = limits, .debugger = &debugger }, "sum", 100) == limited);
+}
+
+TEST_CASE("Debugger.preparesAnInstanceBeforeItsStartFunction")
+{
+    auto hook = RecordingHook { 1, 0 };
+    auto guest = HookedGuest { "(module (func $start nop) (start $start))", eachDispatch(), hook };
+    // nop, then the function's end.
+    CHECK(hook.stops.size() == 2);
+    CHECK(guest.store().moduleInstance(guest.address()).debug != nullptr);
+    CHECK(hook.leftCount == 1);
+    CHECK(hook.balanced);
+}
+
+TEST_CASE("Debugger.hookSeesEveryStopInOrder")
+{
+    auto hook = RecordingHook { 1, 0 };
+    auto guest = HookedGuest { CallingGuest, eachDispatch(), hook };
+    CHECK(guest.call(1, 41) == Value { I32 { 42 } });
+    auto const at = [&](uint32_t codeIndex, uint32_t instruction) {
+        return DebugPosition { .instance = guest.address(),
+                               .codeIndex = codeIndex,
+                               .instruction = instruction };
+    };
+    // In the callee, the caller stands at its call.
+    CHECK(hook.stops
+          == std::vector<std::vector<DebugPosition>> { { at(1, 0) },
+                                                       { at(1, 1) },
+                                                       { at(0, 0), at(1, 1) },
+                                                       { at(0, 1), at(1, 1) },
+                                                       { at(0, 2), at(1, 1) },
+                                                       { at(0, 3), at(1, 1) },
+                                                       { at(1, 2) } });
+    CHECK(hook.depths == std::vector<uint32_t> { 1, 1, 2, 2, 2, 2, 1 });
+    CHECK(hook.leftCount == 1);
+    CHECK(hook.running.empty());
+    CHECK(hook.balanced);
+}
+
+TEST_CASE("Debugger.hookSeesOnlyTheInstructionsAskedFor")
+{
+    // Without attention, only an instruction whose bit is set goes to the hook: ordinal 2, function 0's add.
+    auto hook = RecordingHook { 0, 0b0100 };
+    auto guest = HookedGuest { CallingGuest, eachDispatch(), hook };
+    CHECK(guest.call(1, 1) == Value { I32 { 2 } });
+    REQUIRE(hook.stops.size() == 1);
+    CHECK(hook.stops[0][0].codeIndex == 0);
+    CHECK(hook.stops[0][0].instruction == 2);
+}
+
+TEST_CASE("Debugger.hookIsToldOfAnInvocationThatTraps")
+{
+    auto hook = RecordingHook { 0, 0 };
+    auto guest = HookedGuest { LoopGuest, eachDispatch(), hook };
+    auto const trapped = guest.call(1, 0);
+    REQUIRE_FALSE(trapped.has_value());
+    CHECK(std::get<Trap>(trapped.error()).code == TrapCode::IntegerDivideByZero);
+    CHECK(hook.leftCount == 1);
+    CHECK(hook.running.empty());
+    CHECK(hook.balanced);
+}
+
+TEST_CASE("Debugger.terminateEndsTheInvocation")
+{
+    auto hook = RecordingHook { 1, 0, [](IDebuggedInvocation&) { return DebugVerdict::Terminate; } };
+    auto guest = HookedGuest { CallingGuest, eachDispatch(), hook };
+    auto const ended = guest.call(1, 1);
+    REQUIRE_FALSE(ended.has_value());
+    CHECK(std::get<Trap>(ended.error()).code == TrapCode::Interrupted);
+    CHECK(hook.stops.size() == 1);
+    // The store stays usable, which an interrupted one does not.
+    hook.stopAsking();
+    CHECK(guest.call(1, 1) == Value { I32 { 2 } });
+}
+
+TEST_CASE("Debugger.guestGoesOnWithWhatAStopChanged")
+{
+    auto* store = static_cast<runtime::Store*>(nullptr);
+    auto changed = true;
+    SECTION("memory 0, grown and so moved")
+    {
+        // The load reads the page the first stop added.
+        auto hook = RecordingHook { 0, 0b0001, [&](IDebuggedInvocation&) {
+                                       changed = changed && store->growMemory(0, 1).has_value();
+                                       return DebugVerdict::Continue;
+                                   } };
+        auto guest = HookedGuest { R"((module (memory 1) (data (i32.const 0) "\2a")
+            (func (param i32) (result i32)
+                (i32.add (i32.load (local.get 0)) (i32.load (i32.const 0))))))",
+                                   eachDispatch(),
+                                   hook };
+        store = &guest.store();
+        CHECK(guest.call(0, 65'536) == Value { I32 { 42 } });
+        CHECK(hook.stops.size() == 1);
+    }
+    SECTION("objects, moved by a collection that finds every operand")
+    {
+        // The first object is garbage, so that the others move: one kept in a local, one an operand.
+        auto hook = RecordingHook {
+            1,
+            0,
+            [&](IDebuggedInvocation&) {
+                changed =
+                    changed
+                    && store->collect(isoline::garbagecollection::CollectionCause::HostRequest).has_value();
+                return DebugVerdict::Continue;
+            }
+        };
+        auto guest = HookedGuest { R"((module (type $box (struct (field i32)))
+            (func (param i32) (result i32) (local $kept (ref null $box))
+                (drop (struct.new $box (i32.const 7)))
+                (local.set $kept (struct.new $box (local.get 0)))
+                (i32.add
+                    (struct.get $box 0 (struct.new $box (i32.const 2)))
+                    (struct.get $box 0 (local.get $kept))))))",
+                                   eachDispatch(),
+                                   hook };
+        store = &guest.store();
+        CHECK(guest.call(0, 40) == Value { I32 { 42 } });
+        CHECK(hook.stops.size() > 10);
+    }
+    CHECK(changed);
+}

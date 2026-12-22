@@ -78,23 +78,15 @@ struct InvocationStorageDeleter
 class Interpreter final: public runtime::ICodeExecutor
 {
   public:
-    /// An interpreter running code lowered for @p dispatch, its slot chunks from the global heap.
-    /// Precondition (checked): @p dispatch is available (isAvailable()).
-    /// @param dispatch The dispatch.
-    explicit Interpreter(Dispatch dispatch);
-
-    /// An interpreter running code lowered for @p dispatch, its slot chunks from @p slotMemory. Precondition
-    /// (checked): @p dispatch is available (isAvailable()).
-    /// @param dispatch The dispatch.
-    /// @param slotMemory What every invocation's slot chunks come from; must outlive the interpreter.
-    Interpreter(Dispatch dispatch, std::pmr::memory_resource& slotMemory);
-
     /// An interpreter running production or debug code lowered for @p dispatch, its slot chunks from
     /// @p slotMemory. Precondition (checked): @p dispatch is available (isAvailable()).
     /// @param dispatch The dispatch.
     /// @param debugCode Whether the code it runs is debug code.
-    /// @param slotMemory What every invocation's slot chunks come from; must outlive the interpreter.
-    Interpreter(Dispatch dispatch, runtime::DebugCode debugCode, std::pmr::memory_resource& slotMemory);
+    /// @param slotMemory What every invocation's slot chunks come from, the global heap by default; must
+    ///        outlive the interpreter.
+    explicit Interpreter(Dispatch dispatch,
+                         runtime::DebugCode debugCode = runtime::DebugCode::Omitted,
+                         std::pmr::memory_resource& slotMemory = *std::pmr::new_delete_resource());
 
     /// The interpreter, whose instances hold their module's LoweredModule.
     /// @return ExecutionEngine::Interpreter.
@@ -130,6 +122,12 @@ class Interpreter final: public runtime::ICodeExecutor
         runtime::FuncAddr function,
         std::span<runtime::Value const> const& args,
         std::span<runtime::Value> const& results) override;
+
+    /// Gives the instance what its debug stops read (runtime::ModuleInstance::debug), where @p store has a
+    /// debugger (runtime::Store::debugHook()); prepares nothing otherwise.
+    /// @param store The store holding the instance.
+    /// @param moduleInstance The instance's address.
+    void prepareInstance(runtime::Store& store, uint32_t moduleInstance) noexcept override;
 
   private:
     /// An invocation reaches what it shares with the others through one pointer to the interpreter.
