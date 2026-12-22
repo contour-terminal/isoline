@@ -4,6 +4,7 @@
 #include <core/Utils.hpp>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <expected>
@@ -19,6 +20,8 @@
 #include <isoline/garbagecollection/StorageTypes.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/HostRoots.hpp>
+#include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/Segment.hpp>
 #include <isoline/runtime/StoredValues.hpp>
 
 namespace isoline::api
@@ -36,10 +39,10 @@ namespace
                && value.heap.kind == binary::AbstractHeapType::Concrete;
     }
 
-    /// The refusal of a host's allocation that trapped: the GC heap's limit, or, from a host function, a poll
-    /// that stopped the allocation (an interrupt, a spent step budget), which leaves nothing allocated
-    /// either.
-    [[nodiscard]] RefError allocationRefusal(Trap const& /*trap*/) noexcept
+    /// The refusal of a host's allocation or copy that trapped: the GC heap's limit, or, from a host
+    /// function, a poll that stopped it (an interrupt, a spent step budget). A stopped allocation leaves
+    /// nothing allocated; a stopped copy leaves what it copied before.
+    [[nodiscard]] RefError trapRefusal(Trap const& /*trap*/) noexcept
     {
         return RefError::LimitExceeded;
     }
@@ -128,7 +131,7 @@ std::expected<Ref, RefError> Store::newStruct(StructTypeHandle const& type,
     // handles name, so each is resolved only past it (D9).
     auto const made = _runtime.allocateStruct(type.id(), pending);
     if (!made)
-        return std::unexpected { allocationRefusal(made.error()) };
+        return std::unexpected { trapRefusal(made.error()) };
     auto* const object = _runtime.objectAt(made->address);
     auto const& layout = _runtime.objectLayouts().layoutOf(type.id());
     for (auto const [index, field]: core::views::enumerate(fields))
@@ -157,7 +160,7 @@ std::expected<Ref, RefError> Store::newArray(ArrayTypeHandle const& type,
     // handle names, so it is resolved only past it (D9).
     auto const made = _runtime.allocateArray(type.id(), length, runtime::ArrayInit {}, {});
     if (!made)
-        return std::unexpected { allocationRefusal(made.error()) };
+        return std::unexpected { trapRefusal(made.error()) };
     auto const value = storable(init, binary::unpackedType(element.storage));
     ISOLINE_INVARIANT(value.has_value()); // checked above, and no scope ended since
     auto* const object = _runtime.objectAt(made->address);
@@ -166,6 +169,33 @@ std::expected<Ref, RefError> Store::newArray(ArrayTypeHandle const& type,
     for (auto const index: std::views::iota(uint32_t { 0 }, length))
         runtime::writeStored(
             object + layout.fixedBytes + (uint64_t { index } * layout.elementBytes), kind, *value);
+    return _runtime.hostRoots().scoped(*made, _runtime.innermostRootScope());
+}
+
+std::expected<Ref, RefError> Store::newArrayFromBytes(ArrayTypeHandle const& type,
+                                                      std::span<std::byte const> bytes) noexcept
+{
+    _runtime.requireUnobserved();
+    completePausedCollection();
+    if (!type.isOf(*_id))
+        return std::unexpected { RefError::WrongStore };
+    auto const& layout = _runtime.objectLayouts().layoutOf(type.id());
+    if (!runtime::copiesAsBytes(layout.elementKind) || bytes.size() % layout.elementBytes != 0)
+        return std::unexpected { RefError::TypeMismatch };
+    // Refused here, so that the element count below fits its u32: the heap's limit is at most 2^32 bytes.
+    if (!runtime::fits(garbagecollection::ArrayHeaderBytes, bytes.size(), _runtime.limits().maxGcHeapBytes))
+        return std::unexpected { RefError::LimitExceeded };
+    auto const made =
+        _runtime.allocateArray(type.id(),
+                               static_cast<uint32_t>(bytes.size() / layout.elementBytes),
+                               runtime::ArrayInit { .fill = runtime::ArrayFill::Bytes, .bytes = bytes },
+                               {});
+    if (!made)
+        return std::unexpected { trapRefusal(made.error()) };
+    // The allocation copied the bytes as they are; nothing reads the array before they are in host order.
+    runtime::convertLittleEndian(
+        std::span { _runtime.objectAt(made->address) + layout.fixedBytes, bytes.size() },
+        layout.elementBytes);
     return _runtime.hostRoots().scoped(*made, _runtime.innermostRootScope());
 }
 
@@ -267,6 +297,77 @@ std::expected<void, RefError> Store::arraySet(Ref const& array, uint32_t index, 
     if (kind == StorageKind::Ref)
         _runtime.recordReferenceStore(reference->address, offset);
     return {};
+}
+
+std::expected<Store::ArrayRange, RefError> Store::arrayRange(Ref const& array,
+                                                             uint32_t first,
+                                                             std::size_t byteCount) noexcept
+{
+    auto const length = arrayLength(array);
+    if (!length)
+        return std::unexpected { length.error() };
+    auto const reference = objectOf(array, RefKind::Array);
+    ISOLINE_INVARIANT(reference.has_value());
+    auto const type = _runtime.objectTypeAt(reference->address);
+    ISOLINE_INVARIANT(type.has_value());
+    auto const& layout = _runtime.objectLayouts().layoutOf(*type);
+    if (!runtime::copiesAsBytes(layout.elementKind) || byteCount % layout.elementBytes != 0)
+        return std::unexpected { RefError::TypeMismatch };
+    if (!runtime::fits(first, byteCount / layout.elementBytes, *length))
+        return std::unexpected { RefError::OutOfBounds };
+    auto* const elements = _runtime.objectAt(reference->address) + layout.fixedBytes;
+    return ArrayRange {
+        .bytes = std::span { elements + (uint64_t { first } * layout.elementBytes), byteCount },
+        .elementBytes = layout.elementBytes,
+        .mutability = std::get<ArrayType>(_runtime.subType(*type).composite).element.mutability,
+    };
+}
+
+std::expected<void, RefError> Store::copyElementBytes(std::span<std::byte const> from,
+                                                      std::span<std::byte> to,
+                                                      uint32_t elementBytes) noexcept
+{
+    if (from.empty())
+        return {}; // an empty span may be null, which memcpy() does not take
+    auto const copy = [&](uint64_t offset, uint64_t size) noexcept {
+        auto const target = to.subspan(static_cast<std::size_t>(offset), static_cast<std::size_t>(size));
+        std::memcpy(target.data(), from.data() + offset, target.size());
+        runtime::convertLittleEndian(target, elementBytes);
+    };
+    if (from.size() <= runtime::BulkPollBytes || !_runtime.mayPollHostWork())
+    {
+        copy(0, from.size());
+        return {};
+    }
+    // A granule holds whole elements, and its poll collects nothing: the array stays where it is.
+    auto poll = [&]() noexcept {
+        return _runtime.poll(runtime::PollSite::HostBulk, runtime::BulkPollBytes);
+    };
+    return runtime::forEachGranule(
+               from.size(), runtime::BulkPollBytes, runtime::GranuleOrder::Ascending, poll, copy)
+        .transform_error(trapRefusal);
+}
+
+std::expected<void, RefError> Store::arrayReadBytes(Ref const& array,
+                                                    uint32_t first,
+                                                    std::span<std::byte> destination) noexcept
+{
+    return arrayRange(array, first, destination.size()).and_then([&](ArrayRange const& range) {
+        return copyElementBytes(range.bytes, destination, range.elementBytes);
+    });
+}
+
+std::expected<void, RefError> Store::arrayWriteBytes(Ref const& array,
+                                                     uint32_t first,
+                                                     std::span<std::byte const> source) noexcept
+{
+    _runtime.requireUnobserved();
+    return arrayRange(array, first, source.size())
+        .and_then([&](ArrayRange const& range) -> std::expected<void, RefError> {
+            if (range.mutability != Mutability::Var)
+                return std::unexpected { RefError::Immutable };
+            return copyElementBytes(source, range.bytes, range.elementBytes);
+        });
 }
 
 std::expected<bool, RefError> Store::matches(Ref const& reference, ValueType const& type) noexcept

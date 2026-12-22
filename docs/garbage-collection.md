@@ -130,9 +130,10 @@ is aligned to 8, not 16, for the same reason: 16-alignment inside an 8-aligned o
 only some objects to 16 would make padding differ between a type and its subtype. The interpreters read `v128`
 fields with `memcpy`.
 
-Fields are stored in host byte order. Only `array.new_data` and `array.init_data` convert, from the segment's
-little-endian bytes, the one place bytes become elements, so an `i16` array reads the same on s390x as on
-x86-64. A packed field reads back sign- or zero-extended by its instruction's `_s` or `_u`
+Fields are stored in host byte order. `array.new_data` and `array.init_data` convert from the segment's
+little-endian bytes, and the host's bulk copies (`Store::newArrayFromBytes()`, `arrayReadBytes()`,
+`arrayWriteBytes()`) from and to little-endian bytes too: the only places bytes become elements or elements bytes,
+so an `i16` array reads the same on s390x as on x86-64. A packed field reads back sign- or zero-extended by its instruction's `_s` or `_u`
 (`garbagecollection::unpack()`).
 
 Because this is the real heap layout, the heap limit charges real bytes, and those bytes are equal on every

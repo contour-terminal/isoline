@@ -1274,6 +1274,15 @@ class Store
     /// @return Whether one is.
     [[nodiscard]] bool isInvocationHeld() const noexcept { return _context->_heldDepth.has_value(); }
 
+    /// Whether the host's own work may poll (poll() of PollSite::HostBulk): an invocation is in progress or
+    /// held, whose budget the poll charges, and no poll observer is running, from which no poll nests.
+    /// @return Whether it may.
+    [[nodiscard]] bool mayPollHostWork() const noexcept
+    {
+        return (invocationDepth() != 0 || isInvocationHeld())
+               && _frameAdmission.observation == PollObservation::Idle;
+    }
+
     /// The invocation depth (invocationDepth()) at which the innermost SharedInvocationScope holding a
     /// record was opened: the calls made at that depth record into its record.
     /// @return It; nullopt when none is held.

@@ -1005,6 +1005,17 @@ class Store
                                                         uint32_t length,
                                                         Value const& init) noexcept;
 
+    /// A new array of @p type whose elements are @p bytes, as array.new_data makes one of a data segment's:
+    /// little-endian on every host, a float as its bits. It is allocated and filled in one step. In an
+    /// invocation it polls once, at its allocation, as newArray() does; the copy itself polls nothing.
+    /// @param type An array type of this store, its element type a number or packed.
+    /// @param bytes The elements' bytes, a whole number of elements; read, never kept.
+    /// @return A handle to it in the innermost RootScope; WrongStore for another store's type; TypeMismatch
+    ///         for elements that are references or v128s, or for a size that is no whole number of elements;
+    ///         LimitExceeded as newArray() refuses.
+    [[nodiscard]] std::expected<Ref, RefError> newArrayFromBytes(ArrayTypeHandle const& type,
+                                                                 std::span<std::byte const> bytes) noexcept;
+
     /// Field @p field of the struct @p object names, as struct.get reads it: a packed field zero-extended
     /// (struct.get_u), an object as a handle in the innermost RootScope. Completes a paused collection first.
     /// @param object A handle to a struct.
@@ -1046,6 +1057,33 @@ class Store
                                                          uint32_t index,
                                                          Value const& value) noexcept;
 
+    /// Copies elements of the array @p array names, from element @p first on, into @p destination, whose
+    /// size says how many: little-endian on every host, as linear memory holds them, a float as its bits.
+    /// Completes a paused collection first.
+    ///
+    /// In an invocation, a copy of more than BulkPollBytes bytes polls before every BulkPollBytes of them
+    /// (PollSite::HostBulk, a step each), but in a poll observer, which may read and cannot poll.
+    /// @param array A handle to an array, its element type a number or packed.
+    /// @param first The first element's index; at most the array's length.
+    /// @param destination Receives the bytes, a whole number of elements; empty copies nothing.
+    /// @return Nothing; refused, nothing copied, as arrayLength() refuses, TypeMismatch for elements that are
+    ///         references or v128s or for a size that is no whole number of elements, OutOfBounds for a range
+    ///         past the array's end; LimitExceeded when a poll stopped it (an interrupt, a spent step
+    ///         budget), the bytes before that poll copied.
+    [[nodiscard]] std::expected<void, RefError> arrayReadBytes(Ref const& array,
+                                                               uint32_t first,
+                                                               std::span<std::byte> destination) noexcept;
+
+    /// Copies @p source into the elements of the array @p array names, from element @p first on: the
+    /// inverse of arrayReadBytes(), in its byte order and with its polls. A poll observer must not call it.
+    /// @param array A handle to a mutable array, its element type a number or packed.
+    /// @param first The first element's index; at most the array's length.
+    /// @param source The elements' bytes, a whole number of elements; empty copies nothing.
+    /// @return Nothing; refused as arrayReadBytes() refuses, Immutable for an immutable array.
+    [[nodiscard]] std::expected<void, RefError> arrayWriteBytes(Ref const& array,
+                                                                uint32_t first,
+                                                                std::span<std::byte const> source) noexcept;
+
     /// Whether @p reference is of @p type, as ref.test asks it of a guest's value.
     /// @param reference A reference as the host holds it.
     /// @param type A reference type in store form: a concrete heap names a TypeId (StructTypeHandle::id()).
@@ -1077,6 +1115,28 @@ class Store
     /// @param kind The kind of object the access needs.
     /// @return It; NotAnObject, TypeMismatch for one of another kind, Released or WrongStore.
     [[nodiscard]] std::expected<Ref, RefError> objectOf(Ref const& handle, RefKind kind) noexcept;
+
+    /// A range of an array's elements in the heap: what arrayReadBytes() and arrayWriteBytes() copy, valid
+    /// until the store next allocates or collects. It never leaves the api.
+    struct ArrayRange
+    {
+        std::span<std::byte> bytes; ///< The elements, in host byte order.
+        uint32_t elementBytes;      ///< One element's size.
+        Mutability mutability;      ///< Whether they may be written.
+    };
+
+    /// The @p byteCount bytes of the array @p array names from element @p first on.
+    /// @return They; refused as arrayReadBytes() refuses.
+    [[nodiscard]] std::expected<ArrayRange, RefError> arrayRange(Ref const& array,
+                                                                 uint32_t first,
+                                                                 std::size_t byteCount) noexcept;
+
+    /// Copies @p from to @p to, as large, one of them elements of @p elementBytes bytes in the heap and the
+    /// other their little-endian bytes, polling as arrayReadBytes() says.
+    /// @return Nothing; LimitExceeded when a poll stopped it.
+    [[nodiscard]] std::expected<void, RefError> copyElementBytes(std::span<std::byte const> from,
+                                                                 std::span<std::byte> to,
+                                                                 uint32_t elementBytes) noexcept;
 
     /// @p value, of @p type, ready to store: its handle resolved and its type checked.
     [[nodiscard]] std::expected<Value, RefError> storable(Value const& value, ValueType const& type) noexcept;

@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <ranges>
+#include <span>
 #include <variant>
 
 #include <isoline/binary/Types.hpp>
@@ -77,6 +81,32 @@ inline void writeStored(std::byte* at, garbagecollection::StorageKind kind, Valu
         case StorageKind::Ref: break;
     }
     save(wordOf(std::get<Ref>(value)));
+}
+
+/// Whether elements stored as @p kind are copied to and from the host as plain little-endian bytes: every
+/// number and packed type. A reference is no bytes a host may see or make, and a v128 is two words, whose
+/// lanes convertLittleEndian() does not know.
+/// @param kind How the elements are stored.
+/// @return Whether they are.
+[[nodiscard]] constexpr bool copiesAsBytes(garbagecollection::StorageKind kind) noexcept
+{
+    auto const value = garbagecollection::storageRowOf(kind).value;
+    return value != binary::ValueKind::Ref && value != binary::ValueKind::V128;
+}
+
+/// Converts @p elements in place between the host's byte order, in which an object holds them, and
+/// little-endian, in which linear memory and data segments do. It is its own inverse, and nothing where the
+/// host is little-endian. The host's order is a parameter so that tests run both branches on every host.
+/// @tparam HostOrder The host's byte order; native unless a test simulates the other.
+/// @param elements Whole elements of a kind copiesAsBytes() names.
+/// @param elementBytes One element's size.
+template <std::endian HostOrder = std::endian::native>
+void convertLittleEndian([[maybe_unused]] std::span<std::byte> elements,
+                         [[maybe_unused]] uint32_t elementBytes) noexcept
+{
+    if constexpr (HostOrder == std::endian::big)
+        for (auto const index: std::views::iota(std::size_t { 0 }, elements.size() / elementBytes))
+            std::ranges::reverse(elements.subspan(index * elementBytes, elementBytes));
 }
 
 } // namespace isoline::runtime
