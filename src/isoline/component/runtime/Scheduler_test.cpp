@@ -1016,6 +1016,48 @@ TEST_CASE("Scheduler.loopsEndWhenTheHostLetsGo")
     CHECK(completions.waits == 2);
 }
 
+TEST_CASE("Scheduler.runUntilEndsAtItsDeadline")
+{
+    // A host call that never completes: the loop parks no later than its deadline, on the clock the
+    // completions measure waits on, and gives up there, the call still running.
+    auto harness = SchedulerHarness {};
+    auto& completions = harness.completions();
+    completions.open = 1;
+    completions.clock = isoline::runtime::MonotonicTime { 1000 };
+    auto const deadline = isoline::runtime::MonotonicTime { 1500 };
+    completions.onWait = [&]() -> std::expected<void, CallError> {
+        completions.clock.nanoseconds += 200;
+        return {};
+    };
+    auto const never = isoline::component::runtime::Subtask {};
+    auto const done = SubtaskResolved { .subtask = &never };
+    CHECK(harness.scheduler().runUntil(done, deadline) == isoline::component::runtime::RunOutcome::TimedOut);
+    CHECK(completions.waits == 3);
+    CHECK(completions.lastSuspended.earliestDeadline == deadline);
+    CHECK(completions.open == 1);
+}
+
+TEST_CASE("Scheduler.runUntilAtItsDeadlineStillRunsWhatIsReady")
+{
+    // A deadline already passed: what was posted runs, and only then does the loop give up rather than park.
+    auto harness = SchedulerHarness {};
+    auto& completions = harness.completions();
+    auto host = HostSubtask {};
+    completions.open = 1;
+    completions.clock = isoline::runtime::MonotonicTime { 2000 };
+    completions.posted.emplace_back(host.resolving(completions));
+    auto const done = SubtaskResolved { .subtask = &host.subtask };
+    CHECK(harness.scheduler().runUntil(done, isoline::runtime::MonotonicTime { 1000 })
+          == isoline::component::runtime::RunOutcome::Done);
+    CHECK(completions.waits == 0);
+    auto const never = isoline::component::runtime::Subtask {};
+    completions.open = 1;
+    CHECK(harness.scheduler().runUntil(SubtaskResolved { .subtask = &never },
+                                       isoline::runtime::MonotonicTime { 1000 })
+          == isoline::component::runtime::RunOutcome::TimedOut);
+    CHECK(completions.waits == 0);
+}
+
 TEST_CASE("Scheduler.instanceLoopWaitsOnlyForItsOwnHostCalls")
 {
     // The sync-callee loop (D10) resumes only its instance's threads, and another instance's host call can

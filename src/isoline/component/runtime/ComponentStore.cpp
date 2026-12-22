@@ -954,6 +954,11 @@ std::expected<void, CallError> StoreCompletions::wait(SuspendedWaits const& susp
     return {};
 }
 
+isoline::runtime::MonotonicTime StoreCompletions::now() const noexcept
+{
+    return _store->loopWaitEnvironment().clock().now();
+}
+
 void StoreCompletions::wake() noexcept
 {
     _store->completions().wake();

@@ -534,6 +534,61 @@ TEST_CASE("AsyncHost.runUntilReturnsIdle")
     CHECK(rig.store->tick() == TickResult::Idle);
 }
 
+TEST_CASE("AsyncHost.runUntilTimesOut")
+{
+    isoline::fiber::testing::requireFiberBackends();
+    auto rig = Rig {};
+    auto kept = Completion {};
+    rig.host = [&](HostComponentContext&, Values, Completion completion) -> HostResult {
+        kept = std::move(completion);
+        return {};
+    };
+    auto pending = rig.callAsync("async");
+    auto const began = std::chrono::steady_clock::now();
+    CHECK(rig.store->runUntil(pending, std::chrono::milliseconds { 20 }) == RunOutcome::TimedOut);
+    auto const took = std::chrono::steady_clock::now() - began;
+    CHECK(took >= std::chrono::milliseconds { 20 });
+    CHECK(took < Deadline);
+    // The call runs on, and the store is live: a completion later ends it.
+    CHECK(pending.state() == PendingState::Running);
+    CHECK_FALSE(rig.store->isLockedDown());
+    kept->resolve(returning(3));
+    kept.reset();
+    CHECK(rig.store->runUntil(pending, Deadline) == RunOutcome::Done);
+    CHECK(u32Of(pending.takeResults()) == packed(StartedAtOne, ReturnedState, 3));
+}
+
+TEST_CASE("AsyncHost.runUntilWithNoTimeLeftRunsWhatIsReady")
+{
+    isoline::fiber::testing::requireFiberBackends();
+    auto rig = Rig {};
+    auto kept = Completion {};
+    rig.host = [&](HostComponentContext&, Values, Completion completion) -> HostResult {
+        kept = std::move(completion);
+        return {};
+    };
+    auto pending = rig.callAsync("async");
+    CHECK(rig.store->runUntil(pending, std::chrono::nanoseconds { 0 }) == RunOutcome::TimedOut);
+    // A negative timeout is no time either.
+    CHECK(rig.store->runUntil(pending, std::chrono::nanoseconds { -1 }) == RunOutcome::TimedOut);
+    kept->resolve(returning(4));
+    kept.reset();
+    CHECK(rig.store->runUntil(pending, std::chrono::nanoseconds { 0 }) == RunOutcome::Done);
+    CHECK(pending.state() == PendingState::Returned);
+}
+
+TEST_CASE("AsyncHost.runUntilWithATimeoutIsIdleWhenNothingCanChange")
+{
+    isoline::fiber::testing::requireFiberBackends();
+    auto rig = Rig {};
+    rig.host = [](HostComponentContext&, Values, Completion const&) -> HostResult {
+        return {};
+    };
+    auto pending = rig.callAsync("sync");
+    CHECK(rig.store->runUntil(pending, Deadline) == RunOutcome::Idle);
+    CHECK(pending.state() == PendingState::Running);
+}
+
 TEST_CASE("AsyncHost.failLocksDown")
 {
     isoline::fiber::testing::requireFiberBackends();
@@ -1085,61 +1140,6 @@ TEST_CASE("AsyncHost.completionAfterStoreDropIsIgnored")
     CHECK(failureOf(pending.cancel()).failure == ComponentCallFailure::StoreDeleted);
 }
 
-TEST_CASE("AsyncHost.untakenResultsEndWithTheStore")
-{
-    // A PendingCall's results, never taken, end with the store, before the owns the host holds are destroyed
-    // (carry 5): the own among them is destroyed once, and the handle outliving the store reads nothing of
-    // it.
-    isoline::fiber::testing::requireFiberBackends();
-    auto rig = Rig {};
-    auto pending = rig.callAsync("host-own");
-    CHECK(pending.state() == PendingState::Returned);
-    rig.store.reset();
-    CHECK(rig.destructor->destroyed == 1);
-    CHECK(pending.state() == PendingState::Failed);
-}
-
-TEST_CASE("AsyncHost.takenResultsAreTheHosts")
-{
-    isoline::fiber::testing::requireFiberBackends();
-    auto rig = Rig {};
-    auto pending = rig.callAsync("host-own");
-    auto results = pending.takeResults();
-    REQUIRE(results.has_value());
-    auto const own = results->root(0).resource();
-    CHECK(rig.store->hostHolds(own) == 1);
-    REQUIRE(rig.store->drop(own).has_value());
-    CHECK(rig.destructor->destroyed == 1);
-}
-
-TEST_CASE("AsyncHost.callAsyncRefusesAsCallDoes")
-{
-    isoline::fiber::testing::requireFiberBackends();
-    auto rig = Rig {};
-    auto other = Rig {};
-    auto const foreign = other.function("sync");
-    CHECK(failureOf(rig.store->callAsync(foreign, other.argumentsOf(foreign))).failure
-          == ComponentCallFailure::ForeignFunction);
-    // A call of another store, though this store has one of the same id.
-    auto const mine = rig.callAsync("sync");
-    auto pending = other.callAsync("sync");
-    CHECK(failureOf(rig.store->runUntil(pending)).failure == ComponentCallFailure::ForeignFunction);
-    auto const exported = rig.function("sync");
-    CHECK(failureOf(rig.store->callAsync(exported, other.argumentsOf(foreign))).failure
-          == ComponentCallFailure::ArgumentMismatch);
-    CHECK_FALSE(rig.store->isLockedDown());
-    auto moved = std::move(pending);
-    CHECK(moved.state() == PendingState::Returned);
-}
-
-TEST_CASE("AsyncHost.pendingCallMoves")
-{
-    isoline::fiber::testing::requireFiberBackends();
-    auto rig = Rig {};
-    auto kept = std::vector<Completion> {};
-    rig.host = [&](HostComponentContext&, Values, Completion completion) -> HostResult {
-        kept.push_back(std::move(completion));
-        return {};
 /// A store waker counting its wakes, from any thread.
 class CountingStoreWaker final: public IStoreWaker
 {
@@ -1195,6 +1195,61 @@ TEST_CASE("AsyncHost.storeWakerSilentOnceTheStoreIsGone")
     CHECK(waker.use_count() == 1);
 }
 
+TEST_CASE("AsyncHost.untakenResultsEndWithTheStore")
+{
+    // A PendingCall's results, never taken, end with the store, before the owns the host holds are destroyed
+    // (carry 5): the own among them is destroyed once, and the handle outliving the store reads nothing of
+    // it.
+    isoline::fiber::testing::requireFiberBackends();
+    auto rig = Rig {};
+    auto pending = rig.callAsync("host-own");
+    CHECK(pending.state() == PendingState::Returned);
+    rig.store.reset();
+    CHECK(rig.destructor->destroyed == 1);
+    CHECK(pending.state() == PendingState::Failed);
+}
+
+TEST_CASE("AsyncHost.takenResultsAreTheHosts")
+{
+    isoline::fiber::testing::requireFiberBackends();
+    auto rig = Rig {};
+    auto pending = rig.callAsync("host-own");
+    auto results = pending.takeResults();
+    REQUIRE(results.has_value());
+    auto const own = results->root(0).resource();
+    CHECK(rig.store->hostHolds(own) == 1);
+    REQUIRE(rig.store->drop(own).has_value());
+    CHECK(rig.destructor->destroyed == 1);
+}
+
+TEST_CASE("AsyncHost.callAsyncRefusesAsCallDoes")
+{
+    isoline::fiber::testing::requireFiberBackends();
+    auto rig = Rig {};
+    auto other = Rig {};
+    auto const foreign = other.function("sync");
+    CHECK(failureOf(rig.store->callAsync(foreign, other.argumentsOf(foreign))).failure
+          == ComponentCallFailure::ForeignFunction);
+    // A call of another store, though this store has one of the same id.
+    auto const mine = rig.callAsync("sync");
+    auto pending = other.callAsync("sync");
+    CHECK(failureOf(rig.store->runUntil(pending)).failure == ComponentCallFailure::ForeignFunction);
+    auto const exported = rig.function("sync");
+    CHECK(failureOf(rig.store->callAsync(exported, other.argumentsOf(foreign))).failure
+          == ComponentCallFailure::ArgumentMismatch);
+    CHECK_FALSE(rig.store->isLockedDown());
+    auto moved = std::move(pending);
+    CHECK(moved.state() == PendingState::Returned);
+}
+
+TEST_CASE("AsyncHost.pendingCallMoves")
+{
+    isoline::fiber::testing::requireFiberBackends();
+    auto rig = Rig {};
+    auto kept = std::vector<Completion> {};
+    rig.host = [&](HostComponentContext&, Values, Completion completion) -> HostResult {
+        kept.push_back(std::move(completion));
+        return {};
     };
     auto first = rig.callAsync("async");
     auto second = rig.callAsync("cancellable");

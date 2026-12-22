@@ -272,6 +272,12 @@ std::expected<TickOutcome, CallError> Scheduler::tick()
 
 std::expected<RunOutcome, CallError> Scheduler::runUntil(ReadyPredicate done)
 {
+    return runUntil(done, isoline::runtime::MonotonicForever);
+}
+
+std::expected<RunOutcome, CallError> Scheduler::runUntil(ReadyPredicate done,
+                                                         isoline::runtime::MonotonicTime deadline)
+{
     while (!isReady(done))
     {
         auto const ticked = tick();
@@ -282,7 +288,12 @@ std::expected<RunOutcome, CallError> Scheduler::runUntil(ReadyPredicate done)
             continue;
         if (*ticked == TickOutcome::Idle)
             return RunOutcome::Idle;
-        if (auto waited = _completions->wait(suspendedWaits(std::nullopt)); !waited)
+        // Read only for a finite deadline: a loop that never times out reads no clock.
+        if (deadline != isoline::runtime::MonotonicForever && _completions->now() >= deadline)
+            return RunOutcome::TimedOut;
+        auto suspended = suspendedWaits(std::nullopt);
+        suspended.earliestDeadline = std::min(suspended.earliestDeadline, deadline);
+        if (auto waited = _completions->wait(suspended); !waited)
             return std::unexpected { std::move(waited.error()) };
     }
     return RunOutcome::Done;

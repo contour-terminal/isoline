@@ -177,6 +177,11 @@ class IHostCompletions
     /// @return Nothing; or Interrupted.
     [[nodiscard]] virtual std::expected<void, CallError> wait(SuspendedWaits const& suspended) = 0;
 
+    /// The time now on the clock wait()'s deadlines are measured on (SuspendedWaits::earliestDeadline): what
+    /// a loop with a deadline of its own reads (Scheduler::runUntil()).
+    /// @return The time.
+    [[nodiscard]] virtual isoline::runtime::MonotonicTime now() const noexcept = 0;
+
     /// Ends the park of wait(), from any OS thread, or makes the next wait() return at once when none parks:
     /// what a notify of an atomic wait suspended on a fiber calls (FiberWaiter::unpark()), under the lock of
     /// its stripe. Allocates nothing; it may take the completions' own lock, after the stripe's.
@@ -190,11 +195,6 @@ class IHostCompletions
     IHostCompletions& operator=(IHostCompletions&&) = default;
 };
 
-/// What else than a completion may end a loop's park on a CompletionQueue (CompletionQueue::attach()).
-enum class LoopWakes : uint8_t
-{
-    CompletionsOnly, ///< Only a post or a release: with nothing outstanding, it does not park.
-    AlsoWake, ///< A wake() too (an atomic wait suspended on a fiber): it parks with nothing outstanding.
 /// What tells an embedder that a store's loop has something new to look at (the P17b amendment's store
 /// waker): a completion posted for it, a record released, or a wake of a fiber-suspended atomic wait. So an
 /// embedder that drives the store from its own event loop (ComponentStore::tick()) turns it when there is
@@ -218,6 +218,11 @@ class IStoreWaker
     IStoreWaker& operator=(IStoreWaker&&) = default;
 };
 
+/// What else than a completion may end a loop's park on a CompletionQueue (CompletionQueue::attach()).
+enum class LoopWakes : uint8_t
+{
+    CompletionsOnly, ///< Only a post or a release: with nothing outstanding, it does not park.
+    AlsoWake, ///< A wake() too (an atomic wait suspended on a fiber): it parks with nothing outstanding.
 };
 
 /// Whether a CompletionQueue holds a wake() that found no wait attached.
@@ -276,13 +281,6 @@ class CompletionQueue: public std::enable_shared_from_this<CompletionQueue>
     [[nodiscard]] static std::shared_ptr<CompletionQueue> create(
         std::shared_ptr<canonical::LiveBytesBudget> budget);
 
-    /// For create() only.
-    /// @throws std::bad_alloc When the slab's first block cannot be allocated: some standard libraries'
-    ///         deques (libstdc++'s) allocate one when empty.
-    CompletionQueue(Key /*key*/,
-                    std::shared_ptr<canonical::LiveBytesBudget> budget,
-                    std::shared_ptr<IStoreWaker> waker);
-
     /// An empty, open queue that tells @p waker of each post, each release and each wake() (IStoreWaker),
     /// until it closes.
     /// @param budget The store's live value bytes, which each open record is charged HostCallBytes of.
@@ -291,6 +289,13 @@ class CompletionQueue: public std::enable_shared_from_this<CompletionQueue>
     /// @throws std::bad_alloc When it cannot be allocated.
     [[nodiscard]] static std::shared_ptr<CompletionQueue> create(
         std::shared_ptr<canonical::LiveBytesBudget> budget, std::shared_ptr<IStoreWaker> waker);
+
+    /// For create() only.
+    /// @throws std::bad_alloc When the slab's first block cannot be allocated: some standard libraries'
+    ///         deques (libstdc++'s) allocate one when empty.
+    CompletionQueue(Key /*key*/,
+                    std::shared_ptr<canonical::LiveBytesBudget> budget,
+                    std::shared_ptr<IStoreWaker> waker);
 
     CompletionQueue(CompletionQueue const&) = delete;
     CompletionQueue& operator=(CompletionQueue const&) = delete;
@@ -389,22 +394,22 @@ class CompletionQueue: public std::enable_shared_from_this<CompletionQueue>
     /// Wakes the attached wait, if any is still Queued, under the lock.
     void wakeLocked() noexcept;
 
-    /// Unlinks @p record from the FIFO under the lock in O(1) (checked: it is posted).
-    void unlinkLocked(CompletionRecord& record) noexcept;
-
-    std::shared_ptr<canonical::LiveBytesBudget> _budget; ///< What open records are charged to.
-    /// The layer's one lock: guards everything below, but for the structure of _slab (not its records).
     /// Tells the embedder's waker, if any: outside the lock, after a post, a release or a wake that found
     /// the queue open.
     void wakeEmbedder() const noexcept;
 
+    /// Unlinks @p record from the FIFO under the lock in O(1) (checked: it is posted).
+    void unlinkLocked(CompletionRecord& record) noexcept;
+
+    std::shared_ptr<canonical::LiveBytesBudget> _budget; ///< What open records are charged to.
+    /// Told of each post, release and wake, outside the lock, until the queue closes; none when null. Held
+    /// for the queue's life, so that a post that holds the queue alive (CompletionHandle) reaches it.
+    std::shared_ptr<IStoreWaker> _waker;
+    /// The layer's one lock: guards everything below, but for the structure of _slab (not its records).
     mutable std::mutex _mutex;
     /// Every record, open or free. Its records are under the lock; its structure is not: only open() and
     /// close(), on the store's thread, read or change it, so that open() grows it outside the lock and
     /// nothing allocates under it (P12 D11). Everything else reaches a record through its address (a
-    /// Told of each post, release and wake, outside the lock, until the queue closes; none when null. Held
-    /// for the queue's life, so that a post that holds the queue alive (CompletionHandle) reaches it.
-    std::shared_ptr<IStoreWaker> _waker;
     /// handle's, the FIFO's), never through the deque.
     std::deque<CompletionRecord> _slab {};
     uint32_t _freeHead = NoSlot;                       ///< The first free slot.

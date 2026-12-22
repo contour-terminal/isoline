@@ -3,6 +3,7 @@
 
 #include <core/Assert.hpp>
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -41,11 +42,11 @@ using canonical::ResourceValue;
 using runtime::HostResourceIdentity;
 using runtime::IHostResourceDestructor;
 
-/// A resource type the host defines (Linker::defineResource()): a name for messages and what destroys
 /// What tells an embedder that a store's loop has something new to look at (runtime::IStoreWaker): a host
 /// completion arrived, a stream's Waker woke, a call's record was released. Any thread; a hint.
 using runtime::IStoreWaker;
 
+/// A resource type the host defines (Linker::defineResource()): a name for messages and what destroys
 /// one.
 ///
 /// Its identity is one shared token: copies of one HostResourceType are the same resource type, so two
@@ -122,7 +123,6 @@ class IEmbedderState
     IEmbedderState& operator=(IEmbedderState&&) = default;
 };
 
-/// The permit to make a HostComponentContext from a store's state: only ComponentStore and
 /// What an embedder gives one store beside its configuration: its own state, its waker and its poll
 /// observer. Each may be absent.
 struct StoreEmbedding
@@ -136,6 +136,7 @@ struct StoreEmbedding
     isoline::api::IPollObserver* observer = nullptr;
 };
 
+/// The permit to make a HostComponentContext from a store's state: only ComponentStore and
 /// HostComponentContext make one, and hands it to the host callees it creates, so no other code builds a
 /// context that bypasses the store's checks.
 class HostContextPermit
@@ -630,7 +631,6 @@ class ComponentStore
                    std::unique_ptr<IEmbedderState> embedderState,
                    isoline::api::IPollObserver* observer = nullptr);
 
-    ComponentStore(ComponentStore const&) = delete;
     /// An empty, live store with what the embedder gives it beside its configuration, as the constructors
     /// above.
     /// @param embedding Its embedder state, its waker (IStoreWaker) and its poll observer.
@@ -639,6 +639,7 @@ class ComponentStore
                    ComponentConfig const& config,
                    StoreEmbedding embedding);
 
+    ComponentStore(ComponentStore const&) = delete;
     ComponentStore& operator=(ComponentStore const&) = delete;
     /// Takes @p other's state; @p other is left empty, for destruction or assignment only. Precondition
     /// (checked): no call of it runs.
@@ -782,6 +783,17 @@ class ComponentStore
     ///         lock the store down.
     [[nodiscard]] std::expected<RunOutcome, ComponentCallError> runUntil(PendingCall const& call) noexcept;
 
+    /// runUntil(), for at most @p timeout (the P17b amendment's deadline): the deadline is taken on the
+    /// clock of the store's wait environment once, as it begins, and its waits for the host end no later.
+    /// What is posted or ready runs first, so a timeout of none (or a negative one) runs what it can without
+    /// waiting. An embedder's event loop calls it with the time it may give the store.
+    /// @param call A call of this store.
+    /// @param timeout The longest it waits for the host, in all.
+    /// @return As runUntil(); or TimedOut once the deadline passed while it awaited the host, the call still
+    ///         running and the store live. A timeout is no error.
+    [[nodiscard]] std::expected<RunOutcome, ComponentCallError> runUntil(
+        PendingCall const& call, std::chrono::nanoseconds timeout) noexcept;
+
     /// How many calls the store keeps a record of: the started ones whose PendingCall the embedder still
     /// holds, and the dropped ones whose guest task has not resolved yet. A record ends with its call's
     /// resolution once nobody holds the handle, so a store whose calls all resolved and were let go of holds
@@ -802,6 +814,10 @@ class ComponentStore
     friend class HostComponentContext;
     friend class HostEndAccess;
     friend class Linker;
+
+    /// runUntil() until @p deadline, on the clock of the store's wait environment.
+    [[nodiscard]] std::expected<RunOutcome, ComponentCallError> runUntil(
+        PendingCall const& call, isoline::runtime::MonotonicTime deadline) noexcept;
 
     /// The runtime's view of a host function of a linker, bound to @p state: it calls @p function with a
     /// HostComponentContext of the store, its arguments lifted within @p maxCallBytes when it has one.
