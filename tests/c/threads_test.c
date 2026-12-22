@@ -105,7 +105,7 @@ typedef struct c_test_sharer_t
 static void c_test_sharer(void* context)
 {
     c_test_sharer_t* const sharer = context;
-    c_test_world_t world;
+    c_test_world_t world = { NULL, NULL, { 0, NULL } };
     wasm_store_t* const store = wasm_store_new(sharer->engine);
     wasm_module_t* const module = wasm_module_obtain(store, sharer->shared);
     if (module != NULL && c_test_world_new(&world, sharer->engine, module))
@@ -161,7 +161,7 @@ ISOLINE_TEST_CASE(storeMovesBetweenThreads)
 {
     wasm_engine_t* const engine = wasm_engine_new();
     wasm_module_t* const module = c_test_module_new(engine);
-    c_test_world_t world;
+    c_test_world_t world = { NULL, NULL, { 0, NULL } };
     c_test_mover_t first = { &world, 0 };
     c_test_mover_t second = { &world, 0 };
     c_test_thread_t thread;
@@ -191,7 +191,7 @@ ISOLINE_TEST_CASE(interruptFromOtherThread)
 {
     wasm_engine_t* const engine = wasm_engine_new();
     wasm_module_t* const module = c_test_module_new(engine);
-    c_test_world_t world;
+    c_test_world_t world = { NULL, NULL, { 0, NULL } };
     isoline_interrupt_handle_t* handle = NULL;
     wasm_val_vec_t none = { 0, NULL };
     wasm_val_vec_t results = { 0, NULL };
@@ -307,7 +307,7 @@ ISOLINE_TEST_CASE(preparationPassedThrough)
 {
     wasm_engine_t* const engine = wasm_engine_new();
     wasm_module_t* const module = c_test_module_new(engine);
-    c_test_world_t world;
+    c_test_world_t world = { NULL, NULL, { 0, NULL } };
     c_test_preparer_t preparer = { NULL, NULL, 0 };
     c_test_mover_t mover;
     c_test_thread_t thread;
@@ -349,7 +349,7 @@ typedef struct c_test_small_stack_t
 static void c_test_small_stack(void* context)
 {
     c_test_small_stack_t* const small = context;
-    c_test_world_t world;
+    c_test_world_t world = { NULL, NULL, { 0, NULL } };
     small->made = c_test_world_new(&world, small->engine, small->module);
     if (small->made)
     {
