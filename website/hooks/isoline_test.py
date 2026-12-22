@@ -174,6 +174,42 @@ class Documents(unittest.TestCase):
             self.assertIn(f": {stub}\n", nav, stub)
 
 
+class News(unittest.TestCase):
+    """The news index: a link to each news page the nav lists."""
+
+    NAV = [{"Home": "index.md"},
+           {"News": ["news/index.md", {"Isoline 1.0": "news/1.0.md"}, "news/0.9.md"]},
+           {"Reference": [{"Cache": "reference/cache.md"}]}]
+
+    def test_news_pages_listed_in_nav_order(self):
+        self.assertEqual(hook.newsList(self.NAV), "- [Isoline 1.0](1.0.md)\n- [0.9](0.9.md)")
+
+    def test_no_news(self):
+        self.assertEqual(hook.newsList([{"News": ["news/index.md"]}]), hook.NO_NEWS)
+        self.assertEqual(hook.newsList(None), hook.NO_NEWS)
+
+    def test_index_marker_replaced(self):
+        text = f"# News\n\n{hook.NEWS_MARKER}\n"
+        filled = hook.on_page_markdown(text, page(hook.NEWS_INDEX), {"nav": self.NAV}, None)
+        self.assertEqual(filled, "# News\n\n- [Isoline 1.0](1.0.md)\n- [0.9](0.9.md)\n")
+
+    def test_news_page_shows_its_announcement(self):
+        include = '--8<-- "docs/announcements/1.0.md"\n'
+        self.assertEqual(hook.announcementOf("news/1.0.md", include), "docs/announcements/1.0.md")
+        self.assertIsNone(hook.announcementOf("news/0.9.md", include))
+        self.assertIsNone(hook.announcementOf("reference/1.0.md", include))
+        self.assertIsNone(hook.announcementOf("news/1.0.md", "# Isoline 1.0\n" + include))
+
+    def test_announcement_links_work_on_the_site(self):
+        text = "See [embedding](../embedding.md#limits) and [the plan](../design/x.md)."
+        self.assertEqual(hook.siteLinks(text, "docs/announcements/1.0.md", "news/1.0.md"),
+                         "See [embedding](../reference/embedding.md#limits) and "
+                         f"[the plan]({hook.REPOSITORY_FILES}docs/design/x.md).")
+
+    def test_this_index_carries_the_marker(self):
+        self.assertIn(hook.NEWS_MARKER, (ROOT / "website" / hook.NEWS_INDEX).read_text(encoding="utf-8"))
+
+
 class Publishing(unittest.TestCase):
     """The publish job of pages.yml runs only on a push to master or a dispatch."""
 
