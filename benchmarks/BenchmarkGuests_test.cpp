@@ -35,6 +35,7 @@
 #include <isoline/api/TypedCall.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/api/testing/EngineRows.hpp>
+#include <isoline/api/testing/RuntimeAccess.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
@@ -43,6 +44,8 @@
 #include <isoline/execution/testing/EnvironmentNumber.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
+#include <isoline/runtime/ModuleCode.hpp>
+#include <isoline/runtime/Store.hpp>
 
 using isoline::Feature;
 using isoline::FeatureSet;
@@ -777,11 +780,32 @@ TEST_CASE("GuestRun.timesItsPhasesByTheInjectedClock", "[benchmark]")
 TEST_CASE("GuestRun.runsDebugCodeUnderADebugger", "[benchmark]")
 {
     // What isoline-benchmark --debug runs: a guest lowered to debug code, in a store with a debugger
-    // attached, returns what production code returns, under every interpreter dispatch of the build.
+    // attached, returns what production code returns, under every interpreter dispatch of the build. The
+    // checksums alone would also agree for production code, or without a debugger.
     auto const guest = std::ranges::find(committedGuests(), "shootout-ratelimit.wasm", &GuestRow::file);
     REQUIRE(guest != committedGuests().end());
     auto const bytes = guestBytes(*guest);
-    auto const request = GuestRunRequest { .module = bytes, .iterations = ChecksumIterations };
+    /// What a run's store holds.
+    struct Seen
+    {
+        bool hasDebugger = false;   ///< The store has a debugger.
+        bool runsDebugCode = false; ///< The guest's code has debug stops.
+        bool stopsAreWired = false; ///< Its stops read the debugger's state.
+
+        [[nodiscard]] bool operator==(Seen const&) const = default;
+    };
+    auto seen = Seen {};
+    auto const request =
+        GuestRunRequest { .module = bytes,
+                          .iterations = ChecksumIterations,
+                          .onInstantiated = [&seen](isoline::api::Store& store) {
+                              auto& inner = isoline::api::testing::runtimeOf(store);
+                              auto const& instance = inner.moduleInstance(0);
+                              seen = Seen { .hasDebugger = inner.debugHook() != nullptr,
+                                            .runsDebugCode = instance.code != nullptr
+                                                             && !instance.code->debugStops().empty(),
+                                            .stopsAreWired = instance.debug != nullptr };
+                          } };
     auto const clock = core::SteadyClock {};
     auto checked = std::size_t { 0 };
     for (auto const& row: engineRows())
@@ -792,8 +816,12 @@ TEST_CASE("GuestRun.runsDebugCodeUnderADebugger", "[benchmark]")
         ++checked;
         CAPTURE(row);
         auto const production = runGuest(config, request, clock);
+        CHECK(seen == Seen {});
         config.debugCode = isoline::api::DebugCode::Emitted;
         auto const debug = runGuest(config, request, clock);
+        CHECK(seen.hasDebugger);
+        CHECK(seen.runsDebugCode);
+        CHECK(seen.stopsAreWired);
         REQUIRE(production.has_value());
         REQUIRE(debug.has_value());
         CHECK(debug->checksum == production->checksum);
