@@ -28,6 +28,7 @@
 #include "GuestRun.hpp"
 #include <isoline/Features.hpp>
 #include <isoline/api/Engine.hpp>
+#include <isoline/api/EngineUse.hpp>
 #include <isoline/api/Imports.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/api/Store.hpp>
@@ -771,6 +772,33 @@ TEST_CASE("GuestRun.timesItsPhasesByTheInjectedClock", "[benchmark]")
     CHECK(outcome->checksum == 42);
     CHECK(outcome->load == std::chrono::milliseconds { 1 });
     CHECK(outcome->invoke == std::chrono::milliseconds { 1 });
+}
+
+TEST_CASE("GuestRun.runsDebugCodeUnderADebugger", "[benchmark]")
+{
+    // What isoline-benchmark --debug runs: a guest lowered to debug code, in a store with a debugger
+    // attached, returns what production code returns, under every interpreter dispatch of the build.
+    auto const guest = std::ranges::find(committedGuests(), "shootout-ratelimit.wasm", &GuestRow::file);
+    REQUIRE(guest != committedGuests().end());
+    auto const bytes = guestBytes(*guest);
+    auto const request = GuestRunRequest { .module = bytes, .iterations = ChecksumIterations };
+    auto const clock = core::SteadyClock {};
+    auto checked = std::size_t { 0 };
+    for (auto const& row: engineRows())
+    {
+        auto config = configOf(row, *guest);
+        if (!isoline::api::engines::admitsDebugCode(config.engine, isoline::api::DebugCode::Emitted))
+            continue;
+        ++checked;
+        CAPTURE(row);
+        auto const production = runGuest(config, request, clock);
+        config.debugCode = isoline::api::DebugCode::Emitted;
+        auto const debug = runGuest(config, request, clock);
+        REQUIRE(production.has_value());
+        REQUIRE(debug.has_value());
+        CHECK(debug->checksum == production->checksum);
+    }
+    CHECK(checked > 0);
 }
 
 TEST_CASE("GuestRun.callsRunAsOftenAsAsked", "[benchmark]")

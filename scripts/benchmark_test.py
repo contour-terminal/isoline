@@ -710,8 +710,24 @@ class BenchmarkTest(unittest.TestCase):
         self.assertEqual(commandOf(benchmark.runnerNamed("isoline-compiled"), g, 5, 1),
                          [str(pathlib.Path("/c") / "benchmarks/isoline-benchmark"), path, "5", "--engine",
                           "compiled"])
+        # Debug code (--debug): the fast dispatch of the release builds, a debugger attached.
+        self.assertEqual(commandOf(benchmark.runnerNamed("isoline-interpreter-debug"), g, 5, 1),
+                         [str(pathlib.Path("/c") / "benchmarks/isoline-benchmark"), path, "5", "--engine",
+                          "interpreter", "--dispatch", "tailcall", "--debug"])
         with self.assertRaises(benchmark.Refused):
             commandOf(benchmark.runnerNamed("wasmtime"), g, 0, 10)
+
+    def test_the_debug_row_gates_nothing(self):
+        # Debug code is information: no ratio of a dispatch row, engine bar or cell bar reads it, so that it counts
+        # at its counter's own N, as the reference interpreter it is held against by hand does.
+        debug = benchmark.runnerNamed("isoline-interpreter-debug")
+        self.assertEqual(debug.roles, ("information",))
+        self.assertEqual(benchmark.comparedRunners(debug), {debug.name})
+        self.assertNotIn(debug.name, {name for bar in benchmark.ENGINE_BARS for name in (bar.runner, bar.against)})
+        self.assertNotIn(debug.name, {name for gate in benchmark.CELL_GATES for name in gate.runners})
+        g = guest("shootout-fib2.wasm")
+        self.assertEqual(benchmark.guestIterations(debug, g, {}),
+                         benchmark.guestIterations(benchmark.runnerNamed("isoline-reference"), g, {}))
 
     def test_an_invalid_cell_stays_out_of_the_geomean(self):
         # A time per iteration that is not positive (t(N) - t(0) under load) is no ratio: its cell is invalid and
