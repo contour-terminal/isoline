@@ -1158,6 +1158,7 @@ if(ISOLINE_TESTING)
         "StackMapValidation"
         "StackMaps"
         "StagedFeatures"
+        "Stepper"
         "Store"
         "StoredValues"
         "StoreForwarding"
