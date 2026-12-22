@@ -42,7 +42,7 @@ Exit runSwitch(State const& entry) noexcept
         auto flow = Flow::Continue;
         switch (static_cast<OperationId>(*state.pc))
         {
-#include <isoline/interpreter/Operations.def>
+#include <isoline/interpreter/Operations.def> // uncovered(debug-stop)
             // Only debug code holds one, which runSwitchDebug() runs.
             case OperationId::DebugStop: core::unreachable(); // uncovered(debug-stop)
         }
