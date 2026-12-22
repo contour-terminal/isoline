@@ -124,6 +124,7 @@ endfunction()
 
 ## @brief Appends to @p outVar, a depth-first post-order, @p target and the static libraries it links,
 ## transitively: each library after every library it links. @p visitedVar holds the libraries met so far.
+## An INTERFACE library of the build is walked through but not listed: what it links is linked as well.
 function(_isoline_c_static_postorder target visitedVar outVar)
     set(visited ${${visitedVar}})
     set(order ${${outVar}})
@@ -132,7 +133,9 @@ function(_isoline_c_static_postorder target visitedVar outVar)
         set(target ${aliased})
     endif()
     get_target_property(type ${target} TYPE)
-    if(NOT type STREQUAL "STATIC_LIBRARY" OR target IN_LIST visited)
+    get_target_property(imported ${target} IMPORTED)
+    set(walked STATIC_LIBRARY INTERFACE_LIBRARY)
+    if(NOT type IN_LIST walked OR imported OR target IN_LIST visited)
         return()
     endif()
     list(APPEND visited ${target})
@@ -143,7 +146,9 @@ function(_isoline_c_static_postorder target visitedVar outVar)
             _isoline_c_static_postorder(${library} visited order)
         endif()
     endforeach()
-    list(APPEND order ${target})
+    if(type STREQUAL "STATIC_LIBRARY")
+        list(APPEND order ${target})
+    endif()
     set(${visitedVar} ${visited} PARENT_SCOPE)
     set(${outVar} ${order} PARENT_SCOPE)
 endfunction()
@@ -198,12 +203,10 @@ isoline_pic_twins_wanted(isolinePicTwinsWanted)
 set(isolinePicTwinPairs "")
 set(isolinePicTwinOptions "")
 if(isolinePicTwinsWanted)
-    # core-cpp's libraries link Threads::Threads, an imported target of the directory that found it.
+    # The imported targets the vendored core-cpp's libraries link (Threads::Threads, and OpenSSL's in a TLS
+    # build) are global, so the twins link them from here (cmake/IsolineDependencies.cmake). A parent
+    # project's core-cpp found Threads in its own directory: it is found here too.
     find_package(Threads REQUIRED)
-    # In a TLS build core::net_tls, which isoline_wasi_http links, links OpenSSL's imported targets likewise.
-    if(ISOLINE_WITH_TLS)
-        find_package(OpenSSL REQUIRED)
-    endif()
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         set(isolinePicTwinOptions -fno-semantic-interposition)
     endif()
