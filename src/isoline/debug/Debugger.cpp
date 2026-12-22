@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/meta/Check.hpp>
 #include <isoline/runtime/DebugHook.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/runtime/Store.hpp>
@@ -34,6 +35,13 @@ class Debugger::Hook final: public runtime::IDebugHook
     [[nodiscard]] Attachment attach() noexcept
     {
         return _attachment.exchange(Attachment::Attached, std::memory_order_acquire);
+    }
+
+    /// Whether a live store has the debugger.
+    /// @return Attached while one has.
+    [[nodiscard]] Attachment attachment() const noexcept
+    {
+        return _attachment.load(std::memory_order_acquire);
     }
 
     /// Frees the debugger, whose store's instances are gone.
@@ -84,7 +92,11 @@ Debugger::Debugger(IDebugHandler& /*handler*/, DebuggerOptions const& /*options*
 {
 }
 
-Debugger::~Debugger() = default;
+Debugger::~Debugger()
+{
+    // The store's engine would tell a hook that is gone, and read its breakpoints.
+    ISOLINE_PRECONDITION(_hook->attachment() == Attachment::Free);
+}
 
 runtime::IDebugHook* Debugger::attach() noexcept
 {

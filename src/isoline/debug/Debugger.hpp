@@ -47,7 +47,7 @@ class Debugger
     Debugger& operator=(Debugger const&) = delete;
     Debugger& operator=(Debugger&&) = delete;
 
-    /// It must not be attached to a live store.
+    /// Precondition (checked): no live store has it attached.
     ~Debugger();
 
   private:
