@@ -733,7 +733,8 @@ if(Python3_Interpreter_FOUND)
     set_tests_properties(check-conformance-selftest PROPERTIES LABELS lint)
     # The Spectre select survives optimization (docs/interpreter.md, "Spectre"): every memory-0 load and
     # store and every bulk operation of an optimized ELF build feeds its access from a sign select under every
-    # dispatch it builds: the tail-call handlers, the threaded dispatch's labels and the switch loop's cases
+    # dispatch it builds: the tail-call handlers, the threaded dispatch's labels and the switch loop's cases, and
+    # those of the loops that run debug code
     # (scripts/check-spectre-select.py, which traces the select's value to the access's address),
     # and the checker's own fixtures. Unoptimized, sanitized or coverage builds keep the mask's arithmetic as
     # written, so only an optimized one can lose it. Switch is built always, so every optimized ELF build runs it.
@@ -750,6 +751,13 @@ if(Python3_Interpreter_FOUND)
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-spectre-select_test.py")
     set_tests_properties(check-spectre-select-selftest PROPERTIES LABELS lint)
     get_property(isolineDispatchNames GLOBAL PROPERTY ISOLINE_INTERPRETER_DISPATCH_NAMES)
+    # The switch and threaded dispatches run debug code in functions of their own.
+    set(isolineSpectreDispatches ${isolineDispatchNames})
+    foreach(name IN ITEMS switch threaded)
+        if(name IN_LIST isolineDispatchNames)
+            list(APPEND isolineSpectreDispatches "${name}-debug")
+        endif()
+    endforeach()
     # The target's objdump where the toolchain names one (CMAKE_OBJDUMP: a cross build's
     # s390x-linux-gnu-objdump), so that the checker reads a cross build's objects, then skips an ISA it has
     # no rule for (SKIP_RETURN_CODE below) rather than failing to read them.
@@ -762,7 +770,7 @@ if(Python3_Interpreter_FOUND)
        AND NOT ISOLINE_COVERAGE)
         add_test(NAME interpreter-spectre-select
                  COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-spectre-select.py"
-                         --objdump "${ISOLINE_OBJDUMP}" --dispatches "${isolineDispatchNames}"
+                         --objdump "${ISOLINE_OBJDUMP}" --dispatches "${isolineSpectreDispatches}"
                          --object "$<TARGET_OBJECTS:isoline_core>")
         # Objects a disassembler reads but the checker has no ISA for (s390x) are a visible skip, not a pass
         # and not a failure: the script's SKIP_STATUS.
@@ -1625,6 +1633,7 @@ set(isolineContractRows
     "Contract.SlotCodec.loadFromItsWidth|slots\\.size\\(\\) == width"
     "Contract.ValueWords.decodeRefusesATypedNull|isStoredForm\\(reference\\)"
     "Contract.Code.everyContainerUsesTheArena|allocateFrom\\(_arena\\.get\\(\\), _bodies\\)"
+    "Contract.Code.productionCodeHasNoDebugStop|operation != OperationId::DebugStop \\|\\| debugCode == runtime::DebugCode::Emitted"
     "Contract.CountingArena.releaseOnlyWhatIsReserved|bytes <= _reserved"
     "Contract.Translator.constructOutrunsItsReservation|covers\\(pools\\)"
     "Contract.HostCall.onlyHostFunctions|function\\.host != nullptr"

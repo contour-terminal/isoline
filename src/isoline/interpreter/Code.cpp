@@ -15,6 +15,7 @@
 
 #include <isoline/interpreter/Backends.hpp>
 #include <isoline/meta/Check.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 
 namespace isoline::interpreter
 {
@@ -65,10 +66,13 @@ namespace
     {
         static auto const sorted = [] {
             auto entries = std::vector<HeaderOperation> {};
-            for (auto const words: { threadedHeaderWords(), tailCallHeaderWords() })
+            for (auto const words:
+                 { threadedHeaderWords(), threadedDebugHeaderWords(), tailCallHeaderWords() })
                 for (auto const index: std::views::iota(std::size_t { 0 }, words.size()))
-                    entries.push_back(
-                        { .header = words[index], .operation = static_cast<OperationId>(index) });
+                    // 0 is no header word: the production threaded function has no label for the debug stop.
+                    if (words[index] != 0)
+                        entries.push_back(
+                            { .header = words[index], .operation = static_cast<OperationId>(index) });
             std::ranges::sort(entries, {}, &HeaderOperation::header);
             // Distinct handlers at one address (identical code folding), or a threaded offset that is a
             // handler's address, would name two operations alike.
@@ -87,12 +91,16 @@ namespace
     }
 } // namespace
 
-Word headerWord(Dispatch dispatch, OperationId operation)
+Word headerWord(Dispatch dispatch, OperationId operation, runtime::DebugCode debugCode)
 {
+    Require(operation != OperationId::DebugStop || debugCode == runtime::DebugCode::Emitted);
     switch (dispatch)
     {
         case Dispatch::Switch: return Word { std::to_underlying(operation) };
-        case Dispatch::Threaded: return publishedHeaderWord(threadedHeaderWords(), operation);
+        case Dispatch::Threaded:
+            return publishedHeaderWord(debugCode == runtime::DebugCode::Emitted ? threadedDebugHeaderWords()
+                                                                                : threadedHeaderWords(),
+                                       operation);
         case Dispatch::TailCall: break;
     }
     return publishedHeaderWord(tailCallHeaderWords(), operation);

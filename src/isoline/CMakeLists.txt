@@ -242,6 +242,7 @@ target_sources(isoline_identity
             interpreter/DispatchKind.hpp
             meta/EnumRows.hpp
             platform/Platform.hpp
+            runtime/DebugCode.hpp
             runtime/ExecutionEngine.hpp
             runtime/ExecutionMode.hpp
             runtime/MemoryLayoutTable.hpp

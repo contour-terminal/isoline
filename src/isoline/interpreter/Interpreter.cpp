@@ -30,6 +30,7 @@
 #include <isoline/interpreter/SlotCodec.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/AtomicExecution.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/HostCall.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -59,7 +60,20 @@ namespace
     using Runner = Exit (*)(State const&) noexcept;
     inline constexpr auto Runners = std::to_array<Runner>({ &runSwitch, &runThreaded, &runTailCall });
 
+    /// What runs debug code of each dispatch: Runners' twins, but TailCall's, whose handlers run both.
+    inline constexpr auto DebugRunners =
+        std::to_array<Runner>({ &runSwitchDebug, &runThreadedDebug, &runTailCall });
+
     static_assert(Runners.size() == std::to_underlying(LastDispatch) + 1, "a runner per Dispatch");
+    static_assert(DebugRunners.size() == Runners.size(), "a debug runner per Dispatch");
+
+    /// What runs code of @p dispatch, which must be available (checked), and of @p debugCode.
+    [[nodiscard]] Runner runnerOf(Dispatch dispatch, runtime::DebugCode debugCode)
+    {
+        Require(isAvailable(dispatch));
+        auto const& runners = debugCode == runtime::DebugCode::Emitted ? DebugRunners : Runners;
+        return runners[std::to_underlying(dispatch)];
+    }
 
     /// The code of @p instance, which must be interpreter code lowered for @p dispatch (checked).
     [[nodiscard]] ISOLINE_INTERPRETER_BODY LoweredModule const& loweredModuleOf(
@@ -565,7 +579,7 @@ class Invocation final: public garbagecollection::IRootSource
                              .memory0Size = 0,
                              .stepsLeft = _stepsLeft };
         loadMemory0(state);
-        if (Runners[std::to_underlying(_interpreter->_dispatch)](state) == Exit::Trapped)
+        if (_interpreter->_runner(state) == Exit::Trapped)
             return std::unexpected { *_context.abrupt };
         loadValues(type.results, _context.results, results);
         return {};
@@ -1525,9 +1539,18 @@ Interpreter::Interpreter(Dispatch dispatch): Interpreter { dispatch, *std::pmr::
 }
 
 Interpreter::Interpreter(Dispatch dispatch, std::pmr::memory_resource& slotMemory):
-    _dispatch { dispatch }, _slotMemory { &slotMemory }, _spare { new InvocationStorage {} }
+    Interpreter { dispatch, runtime::DebugCode::Omitted, slotMemory }
 {
-    Require(isAvailable(dispatch));
+}
+
+Interpreter::Interpreter(Dispatch dispatch,
+                         runtime::DebugCode debugCode,
+                         std::pmr::memory_resource& slotMemory):
+    _dispatch { dispatch },
+    _runner { runnerOf(dispatch, debugCode) },
+    _slotMemory { &slotMemory },
+    _spare { new InvocationStorage {} }
+{
 }
 
 runtime::ExecutionEngine Interpreter::engine() const noexcept

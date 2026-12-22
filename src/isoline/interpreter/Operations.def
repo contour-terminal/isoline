@@ -25,6 +25,14 @@
 // An operation's size in code words is its header, its slot words and its immediates (OperationRow::words).
 // Adding an operation is adding a row here: OperationId and OperationTable are generated from it.
 // The file has no include guard; each includer defines ISOLINE_INTERPRETER_OPERATION.
+//
+// The one row only debug code holds (runtime::DebugCode), the last, is spelled with
+// ISOLINE_INTERPRETER_DEBUG_OPERATION, of the same columns: a row like every other, unless the includer defines
+// it. The production switch and threaded functions define it empty, so that they hold no code for it.
+#ifndef ISOLINE_INTERPRETER_DEBUG_OPERATION
+    #define ISOLINE_INTERPRETER_DEBUG_OPERATION ISOLINE_INTERPRETER_OPERATION
+    #define ISOLINE_INTERPRETER_DEBUG_OPERATION_DEFAULTED
+#endif
 
 // The rows generated from InlineAtomics.def (the atomic accesses of the common case, below): defined here and
 // undefined at the end, so that no directive sits between two operations, where a coverage report would map
@@ -746,5 +754,14 @@ ISOLINE_INTERPRETER_OPERATION(I64GeUImmediateBrIfLoop, "i64.ge_u.imm.br_if.loop"
 ISOLINE_INTERPRETER_OPERATION(I64GeUIf, "i64.ge_u.if", Branch, 2, 1, Control, Unforwardable)
 ISOLINE_INTERPRETER_OPERATION(I64GeUImmediateIf, "i64.ge_u.imm.if", Branch, 1, 2, Control, Unforwardable)
 
+// Debug code: the stop before an instruction, whose immediate names it (indexPairWord()): its index in the
+// function's body, and its ordinal among the instructions of the module. The last row, so that a table of the
+// operations production code holds is this one's without its end.
+ISOLINE_INTERPRETER_DEBUG_OPERATION(DebugStop, "debug.stop", Special, 0, 1, Debug, Unforwardable)
+
 #undef ISOLINE_INTERPRETER_INLINE_ATOMIC
 #undef ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTHS
+#ifdef ISOLINE_INTERPRETER_DEBUG_OPERATION_DEFAULTED
+    #undef ISOLINE_INTERPRETER_DEBUG_OPERATION
+    #undef ISOLINE_INTERPRETER_DEBUG_OPERATION_DEFAULTED
+#endif
