@@ -668,6 +668,7 @@ enum class CodeKind : uint8_t
 /// @return Its kind.
 [[nodiscard]] constexpr CodeKind codeKindOf(Dispatch dispatch, runtime::DebugCode debugCode) noexcept
 {
+    static_assert(std::to_underlying(runtime::LastDebugCode) <= 1, "a DebugCode takes one bit of a CodeKind");
     return static_cast<CodeKind>((std::to_underlying(dispatch) << 1U) | std::to_underlying(debugCode));
 }
 
