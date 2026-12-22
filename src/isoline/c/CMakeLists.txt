@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# isoline_c: Isoline's C API, the standard wasm.h and Isoline's isoline.h, over the C++ API (isoline_core).
+# isoline_c: Isoline's C API, the standard wasm.h and Isoline's isoline.h, over the C++ API (isoline_core) and the
+# component model's (isoline_component, which links isoline_core).
 # Two libraries are built from the same sources:
 #
 #   isoline_c_shared (isoline::c)         exports wasm_* and isoline_* and nothing else; its file names
@@ -38,6 +39,7 @@ endif()
 set(isolineCSources
     Abi.cpp
     Cache.cpp
+    Component.cpp
     Engine.cpp
     Error.cpp
     Extern.cpp
@@ -71,6 +73,7 @@ set(isolineCSources
 set(isolineCHeaders
     abi.h
     cache.h
+    component.h
     engine.h
     error.h
     export.h
@@ -148,7 +151,7 @@ function(_isoline_c_static_closure target outVar)
 endfunction()
 
 # --- isoline_c_static ----------------------------------------------------------
-_isoline_c_library(isoline_c_static STATIC isoline::core)
+_isoline_c_library(isoline_c_static STATIC isoline::component)
 add_library(isoline::c_static ALIAS isoline_c_static)
 target_compile_definitions(isoline_c_static PUBLIC ISOLINE_C_STATIC INTERFACE LIBWASM_STATIC)
 # On Windows the shared library's import library is isoline_c.lib, so the static one is named apart.
@@ -172,7 +175,7 @@ endif()
 # API alone, so nothing of isoline_core can be interposed. Clang already compiles PIC that way.
 include(IsolinePicTwins)
 set(isolineCoreClosure "")
-_isoline_c_static_closure(isoline_core isolineCoreClosure)
+_isoline_c_static_closure(isoline_component isolineCoreClosure)
 isoline_pic_twins_wanted(isolinePicTwinsWanted)
 # The twins, as original=twin pairs, for the check that holds them to their originals (tests/c).
 set(isolinePicTwinPairs "")
@@ -184,12 +187,12 @@ if(isolinePicTwinsWanted)
         set(isolinePicTwinOptions -fno-semantic-interposition)
     endif()
     isoline_pic_twins(${isolineCoreClosure} EXTRA_OPTIONS ${isolinePicTwinOptions})
-    set(isolineSharedCore isoline_core_pic)
+    set(isolineSharedCore isoline_component_pic)
     foreach(original IN LISTS isolineCoreClosure)
         list(APPEND isolinePicTwinPairs "${original}=${original}_pic")
     endforeach()
 else()
-    set(isolineSharedCore isoline::core)
+    set(isolineSharedCore isoline::component)
 endif()
 set_property(GLOBAL PROPERTY ISOLINE_PIC_TWIN_PAIRS "${isolinePicTwinPairs}")
 set_property(GLOBAL PROPERTY ISOLINE_PIC_TWIN_OPTIONS "${isolinePicTwinOptions}")
@@ -319,7 +322,7 @@ if(ISOLINE_TESTING)
     add_executable(isoline_c_test ${isolineCTestSources} "${CMAKE_CURRENT_SOURCE_DIR}/testing/CallingConventionProbe.c")
     # The tests read the C++ API's headers too (the error rows, the engine), so they link isoline::core for
     # its interface: its generated headers, and what a native-contracts build asks of their consumers.
-    target_link_libraries(isoline_c_test PRIVATE isoline::c_static isoline::core Catch2::Catch2WithMain)
+    target_link_libraries(isoline_c_test PRIVATE isoline::c_static isoline::core isoline::component_text Catch2::Catch2WithMain)
     target_include_directories(isoline_c_test PRIVATE "${PROJECT_SOURCE_DIR}/src")
     isoline_apply_target_policy(isoline_c_test TEST)
     # hardened-stdlib: the tests the clang-libcxx-hardened preset runs, where libc++ traps on a broken

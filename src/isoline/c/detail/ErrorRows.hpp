@@ -176,6 +176,11 @@ inline constexpr auto ErrorCodeRows = std::to_array<ErrorCodeRow>({
       .family = DetailFamily::None },
     { .code = ISOLINE_ERROR_OBJECT_REFUSED, .name = "object_refused", .family = DetailFamily::ObjectError },
     { .code = ISOLINE_ERROR_RESULT_UNAVAILABLE, .name = "result_unavailable", .family = DetailFamily::None },
+    { .code = ISOLINE_ERROR_COMPONENT_DECODE, .name = "component_decode", .family = DetailFamily::None },
+    { .code = ISOLINE_ERROR_COMPONENT_VALIDATION,
+      .name = "component_validation",
+      .family = DetailFamily::None },
+    { .code = ISOLINE_ERROR_CORE_MODULE_LOAD, .name = "core_module_load", .family = DetailFamily::None },
 });
 
 static_assert(

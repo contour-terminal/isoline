@@ -350,6 +350,9 @@ TEST_CASE("ErrorRows.codesAreUniqueAndStable", "[c-api]")
         { 33, "native_grant_below_required" },
         { 34, "object_refused" },
         { 35, "result_unavailable" },
+        { 36, "component_decode" },
+        { 37, "component_validation" },
+        { 38, "core_module_load" },
     });
     STATIC_CHECK(Published.size() == ISOLINE_ERROR_LAST);
     STATIC_CHECK(ISOLINE_ERROR_DECODE == 7);

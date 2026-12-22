@@ -110,8 +110,15 @@ enum isoline_error_code_enum
     /** The call ran to its end, and a result could not be handed to the caller: its cause says why (a
      * reference past ISOLINE_LIMIT_HOST_ROOTS). Whatever the guest did, it did; the results are untouched. */
     ISOLINE_ERROR_RESULT_UNAVAILABLE = 35,
+    /** A component that is malformed: its message names what and where. */
+    ISOLINE_ERROR_COMPONENT_DECODE = 36,
+    /** A component that is invalid, or of a gated feature its options do not admit. */
+    ISOLINE_ERROR_COMPONENT_VALIDATION = 37,
+    /** An embedded core module of a valid component that could not be loaded: its message names the module's
+     * ordinal, its cause what refused it. */
+    ISOLINE_ERROR_CORE_MODULE_LOAD = 38,
     /** The highest code. */
-    ISOLINE_ERROR_LAST = ISOLINE_ERROR_RESULT_UNAVAILABLE
+    ISOLINE_ERROR_LAST = ISOLINE_ERROR_CORE_MODULE_LOAD
 };
 
 /**

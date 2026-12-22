@@ -672,6 +672,9 @@ give every value.
 | `ISOLINE_ERROR_NATIVE_GRANT_BELOW_REQUIRED` | 33 | A Deterministic engine's native stack grant below what a module's code needs: a module that involves a v128 takes the wide frame rate. Nothing was added to the store. | always 0 |
 | `ISOLINE_ERROR_OBJECT_REFUSED` | 34 | Bytes that are no object sealed under the engine's key, refused before any of them is decoded: too large, truncated, another key's, tampered with. | [ObjectError](#details-objecterror) |
 | `ISOLINE_ERROR_RESULT_UNAVAILABLE` | 35 | The call ran to its end, and a result could not be handed to the caller: its cause says why (a reference past ISOLINE_LIMIT_HOST_ROOTS). Whatever the guest did, it did. | always 0 |
+| `ISOLINE_ERROR_COMPONENT_DECODE` | 36 | A component that is malformed: its message names what and where. | always 0 |
+| `ISOLINE_ERROR_COMPONENT_VALIDATION` | 37 | A component that is invalid, or of a gated feature its options do not admit. | always 0 |
+| `ISOLINE_ERROR_CORE_MODULE_LOAD` | 38 | An embedded core module of a valid component that could not be loaded: its message names the module's ordinal, its cause what refused it. | always 0 |
 
 <a id="details-invalidtypereason"></a>
 ### Details: InvalidTypeReason

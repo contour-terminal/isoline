@@ -131,6 +131,17 @@ inline constexpr auto PreconditionRows = std::to_array<PreconditionRow>({
     { .site = "isoline::runtime::Interrupter::~Interrupter", .guard = "*", .code = 0 },
     { .site = "isoline::runtime::ReservedSharedMemoryAllocator::~ReservedSharedMemoryAllocator", .guard = "*", .code = 0 },
     { .site = "isoline::runtime::SharedLinearMemory::~SharedLinearMemory", .guard = "*", .code = 0 },
+    // Components (P17b): loaded only through loadComponent(), which gives Component::load() the engine's own
+    // validator and the caller's size, refused against the component byte cap before a byte is decoded; a
+    // validation error is described from its row. A fiber is entered by its switch alone: the scan reaches
+    // Fiber::run(void*) through the C callbacks' void(void*) pointers, which are the embedder's.
+    { .site = "isoline::component::api::Component::load", .guard = "isoline::c::detail::loadComponent", .code = ISOLINE_ERROR_COMPONENT_DECODE },
+    { .site = "isoline::component::validate::specMessage", .guard = "isoline::c::detail::ErrorRow::report", .code = ISOLINE_ERROR_COMPONENT_VALIDATION },
+    { .site = "isoline::fiber::Fiber::run", .guard = "isoline::c::detail::Finalizer::run", .code = 0 },
+    { .site = "isoline::component::api::PendingRecord::~PendingRecord", .guard = "*", .code = 0 },
+    { .site = "isoline::component::runtime::CompletionQueue::~CompletionQueue", .guard = "*", .code = 0 },
+    { .site = "isoline::component::runtime::(anonymous namespace)::ThreadRegistration::~ThreadRegistration", .guard = "*", .code = 0 },
+    { .site = "isoline::component::runtime::(anonymous namespace)::ImplicitThreadScope::~ImplicitThreadScope", .guard = "*", .code = 0 },
 });
 // clang-format on
 

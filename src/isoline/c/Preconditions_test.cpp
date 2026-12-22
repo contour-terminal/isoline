@@ -528,6 +528,49 @@ auto keyedEngine() -> isoline_error_code_t
                : ISOLINE_ERROR_INVALID_ARGUMENT;
 }
 
+/// A component's size past the component byte cap, over a buffer of one byte: refused before a byte is read.
+auto componentTooLarge() -> isoline_error_code_t
+{
+    static constexpr auto One = std::to_array<uint8_t>({ 0 });
+    auto* const engine = wasm_engine_new();
+    auto* component = static_cast<isoline_component_t*>(nullptr);
+    auto const code =
+        codeOf(isoline_component_new(engine, nullptr, One.data(), std::size_t { 3 } << 30U, &component));
+    isoline_component_delete(component);
+    wasm_engine_delete(engine);
+    return code;
+}
+
+/// A component that decodes and is invalid: it exports a function it does not have.
+auto invalidComponent() -> isoline_error_code_t
+{
+    static constexpr auto Bytes = std::to_array<uint8_t>({
+        0x00,
+        0x61,
+        0x73,
+        0x6d,
+        0x0d,
+        0x00,
+        0x01,
+        0x00, // the preamble
+        0x0b,
+        0x07,
+        0x01,
+        0x00,
+        0x01,
+        0x66,
+        0x01,
+        0x00,
+        0x00, // (export "f" (func 0))
+    });
+    auto* const engine = wasm_engine_new();
+    auto* component = static_cast<isoline_component_t*>(nullptr);
+    auto const code = codeOf(isoline_component_new(engine, nullptr, Bytes.data(), Bytes.size(), &component));
+    isoline_component_delete(component);
+    wasm_engine_delete(engine);
+    return code;
+}
+
 using Scenario = isoline_error_code_t (*)();
 
 /// Each row's scenario, by site: what the C API answers the input that would violate the site's
@@ -561,6 +604,8 @@ auto scenarios() -> std::map<std::string_view, Scenario>
         { "core::fs::makeNativeDescriptorFileSystem", &cacheOrderings },
         { "isoline::cache::Cache::lookup", &cacheOrderings },
         { "isoline::cache::Cache::store", &cacheOrderings },
+        { "isoline::component::api::Component::load", &componentTooLarge },
+        { "isoline::component::validate::specMessage", &invalidComponent },
     };
     for (auto const& row: PreconditionRows)
     {
