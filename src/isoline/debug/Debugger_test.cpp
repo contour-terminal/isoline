@@ -442,6 +442,20 @@ TEST_CASE("Contract.Store.debuggerServesOneLiveStore", "[.contract]")
     FAIL("SURVIVED: two live stores of one debugger");
 }
 
+TEST_CASE("Contract.Debugger.outlivesItsStore", "[.contract]")
+{
+    isoline::runtime::testing::endAtContractViolation();
+    auto handler = SilentHandler {};
+    auto allocator = HeapMemoryAllocator {};
+    auto debugger = std::make_unique<Debugger>(handler);
+    auto const store = Store { Engine { interpreterConfig(DebugCode::Emitted) },
+                               allocator,
+                               StoreOptions { .limits = std::nullopt, .debugger = debugger.get() } };
+    REQUIRE(store.used(Limit::Steps) == 0);
+    debugger.reset();
+    FAIL("SURVIVED: a debugger destroyed before its store");
+}
+
 TEST_CASE("Debugger.observedDebugStoreRefusesAtomicsCode")
 {
     // Debug code has no observed bodies, so its atomics poll nothing an observer could see.
