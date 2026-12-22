@@ -458,6 +458,20 @@ pace-stats store=gcc-debug compiles=1621 hits=1598 misses=23 hit-rate=98.6%
 `gh api repos/<owner>/<repo>/actions/jobs/<id>/logs | grep pace-stats` reads it; the job summary is not in the
 API. A build that compiled nothing through `pace-cc` did not use its store, which is then not saved.
 
+## libunicode's Unicode data
+
+core-cpp's `core::text` links libunicode, which CPM fetches, and libunicode's configure generates its tables from
+the Unicode data: `UCD.zip`, `IdnaMappingTable.txt` and `IdnaTestV2.txt`. By default it downloads them from
+www.unicode.org, which times out on, or refuses, GitHub's runners: on 2026-12-22 that failed every pull request.
+So no CI configure downloads them. The three are pinned in `scripts/tools.lock` (the `unicode-*` rows, platform
+`any`), and every job that configures runs `.github/actions/unicode-data` first. That action fetches them through
+`scripts/fetch-tools.py`, which retries and verifies them, into the workspace's `.cache/isoline-unicode-data`, and
+`actions/cache` keeps them under a key of those rows. `cmake/IsolineUnicodeData.cmake` hands them to libunicode
+(`LIBUNICODE_UCD_DIR`, `LIBUNICODE_IDNA_DIR`). Every workflow sets `ISOLINE_REQUIRE_UNICODE_DATA`, so a configure
+that would still download them fails instead, naming the fetch. A new job that configures Isoline needs the action.
+Outside CI, Isoline's own configure fetches the data into `fetch-tools.py`'s cache (`~/.cache/isoline-tools`), once
+for every tree and worktree.
+
 ## Self-hosted runners
 
 Trusted runs build and test their Linux x86-64 required checks on our own machines (`self-hosted, linux, x64,

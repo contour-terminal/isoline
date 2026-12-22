@@ -11,6 +11,7 @@
 #include <expected>
 #include <format>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <new>
@@ -29,6 +30,7 @@
 #include <isoline/component/api/StoreDetail.hpp>
 #include <isoline/component/runtime/Calls.hpp>
 #include <isoline/component/runtime/PassedValues.hpp>
+#include <isoline/component/validate/Names.hpp>
 #include <isoline/component/validate/Subtyping.hpp>
 #include <isoline/meta/Check.hpp>
 
@@ -227,6 +229,25 @@ namespace
         return {};
     }
 
+    /// Finds the entry of @p exports that @p name asks for: the one of that exact name, else the one of the
+    /// highest compatible version of the interface (validate::highestCompatibleName()), as Linker matches an
+    /// import with its definition.
+    /// @param exports The exports, a range of entries whose names @p nameOf reads.
+    /// @param name An export name, one segment of a path.
+    /// @param nameOf Reads an entry's name as a std::string_view into the entry.
+    /// @return The entry; the range's end when there is none.
+    template <std::ranges::forward_range Exports, typename NameOf>
+    [[nodiscard]] auto findExport(Exports const& exports, std::string_view name, NameOf nameOf)
+    {
+        auto const exact = std::ranges::find(exports, name, nameOf);
+        if (exact != std::ranges::end(exports))
+            return exact;
+        auto names = std::vector<std::string_view> {};
+        std::ranges::transform(exports, std::back_inserter(names), nameOf);
+        auto const compatible = validate::highestCompatibleName(name, names, ComponentFeatureSet::wasi03());
+        return compatible ? std::ranges::find(exports, *compatible, nameOf) : exact;
+    }
+
     /// The type of the function a component exports at @p path (ComponentInstance::function()'s paths),
     /// in its arena: what a host function it re-exports is called as.
     [[nodiscard]] types::FunctionTypeId exportedFunctionType(validate::ValidatedComponent const& validated,
@@ -241,8 +262,10 @@ namespace
             if (type)
                 exports = &arena[std::get<types::InstanceTypeId>(*type)].exports;
             auto const name = std::string_view { segment.begin(), segment.end() };
-            auto const found = std::ranges::find_if(
-                *exports, [name](types::NamedExtern const& entry) { return entry.name.str() == name; });
+            auto const found =
+                findExport(*exports, name, [](types::NamedExtern const& entry) -> std::string_view {
+                    return entry.name.str();
+                });
             Require(found != exports->end()); // the instance exports what its type does
             type = found->type;
         }
@@ -574,7 +597,8 @@ std::optional<runtime::SlotValue> ComponentInstance::exportAt(StoreState& state,
                 return std::nullopt;
             exports = store.exportsOf(*instance);
         }
-        auto const found = std::ranges::find(exports, name, &runtime::NamedValue::name);
+        auto const found = findExport(
+            exports, name, [](runtime::NamedValue const& entry) -> std::string_view { return entry.name; });
         if (found == exports.end())
             return std::nullopt;
         value = found->value;

@@ -9,6 +9,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <array>
 #include <expected>
 #include <filesystem>
 #include <memory>
@@ -16,7 +17,6 @@
 #include <string>
 #include <string_view>
 #include <utility>
-#include <vector>
 
 #include <isoline/api/Store.hpp>
 #include <isoline/cli/ComponentSupport.hpp>
@@ -165,33 +165,36 @@ TEST_CASE("ComponentVerbs.instantiateRefusalRows")
         Refusal refusal;
         std::string_view words;
     };
-    auto const rows = std::vector<Row> {
-        { api::UnsatisfiedImport { .name = "wasi:nonesuch/types" },
-          Refusal::ImportsUnprovided,
-          "unsatisfied import `wasi:nonesuch/types`" },
-        { api::ImportTypeMismatch { .name = "wasi:cli/stdout", .detail = "expected a func" },
-          Refusal::ImportsUnprovided,
-          "import `wasi:cli/stdout` is not of the type this build provides: expected a func" },
-        { runtime::InstantiationFailure {
-              .kind = runtime::InstantiationFailureKind::Trap,
-              .detail =
-                  isoline::component::canonical::Trap {
-                      .code = isoline::component::canonical::TrapCode::InvalidChar,
-                      .arguments = { "0x110000" } } },
-          Refusal::Trapped,
-          "c.wat: trap: invalid `char` bit pattern 0x110000" },
-        { runtime::InstantiationFailure { .kind = runtime::InstantiationFailureKind::HostMemoryExhausted },
-          Refusal::OutOfMemory,
-          "c.wat: error: out of memory" },
-        { runtime::InstantiationFailure { .kind = runtime::InstantiationFailureKind::LimitExceeded },
-          Refusal::EngineRefused,
-          "the component cannot be instantiated" },
-        { isoline::api::EngineMismatch {},
-          Refusal::InternalError,
-          "internal error: the instantiation was refused" },
-        { api::ForeignInstance { .name = "elsewhere" },
-          Refusal::InternalError,
-          "internal error: the instantiation was refused" },
+    // An array, whose rows are made in place: a vector copies them out of its initializer list, and GCC 14's
+    // optimizer takes the copy of the nested error variants for a read of uninitialized memory.
+    auto const rows = std::array {
+        Row { api::UnsatisfiedImport { .name = "wasi:nonesuch/types" },
+              Refusal::ImportsUnprovided,
+              "unsatisfied import `wasi:nonesuch/types`" },
+        Row { api::ImportTypeMismatch { .name = "wasi:cli/stdout", .detail = "expected a func" },
+              Refusal::ImportsUnprovided,
+              "import `wasi:cli/stdout` is not of the type this build provides: expected a func" },
+        Row { runtime::InstantiationFailure {
+                  .kind = runtime::InstantiationFailureKind::Trap,
+                  .detail =
+                      isoline::component::canonical::Trap {
+                          .code = isoline::component::canonical::TrapCode::InvalidChar,
+                          .arguments = { "0x110000" } } },
+              Refusal::Trapped,
+              "c.wat: trap: invalid `char` bit pattern 0x110000" },
+        Row {
+            runtime::InstantiationFailure { .kind = runtime::InstantiationFailureKind::HostMemoryExhausted },
+            Refusal::OutOfMemory,
+            "c.wat: error: out of memory" },
+        Row { runtime::InstantiationFailure { .kind = runtime::InstantiationFailureKind::LimitExceeded },
+              Refusal::EngineRefused,
+              "the component cannot be instantiated" },
+        Row { isoline::api::EngineMismatch {},
+              Refusal::InternalError,
+              "internal error: the instantiation was refused" },
+        Row { api::ForeignInstance { .name = "elsewhere" },
+              Refusal::InternalError,
+              "internal error: the instantiation was refused" },
     };
     for (auto const& [error, refusal, words]: rows)
     {
