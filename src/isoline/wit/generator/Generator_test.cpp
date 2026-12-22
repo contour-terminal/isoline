@@ -158,7 +158,8 @@ TEST_CASE("Generator.boundFunctionsMatchWit")
     auto const graph = toyGraph();
     auto const world = *graph.findWorld("toy:example/toy@0.1.0");
     auto const files = generated(graph, "toy:example/toy@0.1.0", toyOptions());
-    auto const rows = std::ranges::find(files, "BoundFunctions.cpp", &GeneratedFile::path)->contents;
+    auto const rows =
+        std::ranges::find(files, std::string_view { "BoundFunctions.cpp" }, &GeneratedFile::path)->contents;
     for (auto const& function: functionsOf(graph, world))
     {
         INFO(function.path);
@@ -182,11 +183,13 @@ TEST_CASE("Generator.unionWorldEmitsEachInterfaceOnce")
     auto paths = std::set<std::string> {};
     for (auto const& file: files)
         CHECK(paths.insert(file.path).second);
-    auto const handler = std::ranges::find(files, "http/handler.hpp", &GeneratedFile::path);
+    auto const handler =
+        std::ranges::find(files, std::string_view { "http/handler.hpp" }, &GeneratedFile::path);
     REQUIRE(handler != files.end());
     CHECK(handler->contents.contains("class IHost"));
     CHECK(handler->contents.contains("class Exports"));
-    auto const rows = std::ranges::find(files, "BoundFunctions.cpp", &GeneratedFile::path)->contents;
+    auto const rows =
+        std::ranges::find(files, std::string_view { "BoundFunctions.cpp" }, &GeneratedFile::path)->contents;
     auto const count = std::ranges::count(rows, '\n');
     // 128 of WASI 0.3.2, 33 of the 0.2.9 interfaces wasip3 toolchains still link.
     CHECK(rows.contains("std::array<BoundFunction, 161>"));
