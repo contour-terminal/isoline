@@ -15,10 +15,12 @@
 #include <functional>
 #include <iterator>
 #include <mutex>
+#include <random>
 #include <ranges>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -215,13 +217,22 @@ struct WasiRig
     /// Starts the export at @p path with the u32 @p arguments.
     auto start(std::string_view path, std::vector<uint32_t> const& arguments = {}) -> isoline_call_t*
     {
+        return start(path, [&arguments](isoline_component_value_builder_t* builder) {
+            for (auto const argument: arguments)
+                REQUIRE(isoline_component_value_builder_scalar(builder, argument) == nullptr);
+        });
+    }
+
+    /// Starts the export at @p path with the arguments @p build gives its builder.
+    auto start(std::string_view path, std::function<void(isoline_component_value_builder_t*)> const& build)
+        -> isoline_call_t*
+    {
         auto* func = static_cast<isoline_component_func_t*>(nullptr);
         REQUIRE(isoline_component_instance_func(instance, path.data(), path.size(), &func) == nullptr);
         funcs.push_back(func);
         auto* builder = static_cast<isoline_component_value_builder_t*>(nullptr);
         REQUIRE(isoline_component_func_arguments(func, &builder) == nullptr);
-        for (auto const argument: arguments)
-            REQUIRE(isoline_component_value_builder_scalar(builder, argument) == nullptr);
+        build(builder);
         auto* values = static_cast<isoline_component_values_t*>(nullptr);
         REQUIRE(isoline_component_value_builder_finish(builder, &values) == nullptr);
         isoline_component_value_builder_delete(builder);
@@ -619,4 +630,180 @@ TEST_CASE("wasi.nullArgumentsRefused", "[c-api][wasi]")
     isoline_wasi_host_input_ready(nullptr);
     isoline_blocking_work_run(nullptr);
     isoline_blocking_work_delete(nullptr);
+}
+
+namespace
+{
+
+// The bits of wasi:filesystem's flags, as they lower.
+constexpr auto SymlinkFollow = uint32_t { 1 };       // path-flags
+constexpr auto OpenCreate = uint32_t { 1 };          // open-flags
+constexpr auto OpenDirectory = uint32_t { 2 };       // open-flags
+constexpr auto DescriptorRead = uint32_t { 1 };      // descriptor-flags
+constexpr auto DescriptorReadWrite = uint32_t { 3 }; // descriptor-flags
+
+/// A directory tree for escape attempts, removed at the end: `inside/` is granted, `outside/secret.txt` and
+/// `inside-evil/secret.txt` (a sibling sharing the grant's name as a prefix) lie beside it, and `inside/`
+/// holds symbolic links that point out of it (relative and absolute) and one that stays in.
+struct EscapeTree
+{
+    EscapeTree():
+        root { std::filesystem::temp_directory_path()
+               / ("isoline-c-wasi-escape-" + std::to_string(std::random_device {}())) }
+    {
+        std::filesystem::remove_all(root);
+        std::filesystem::create_directories(inside() / "sub");
+        std::filesystem::create_directories(root / "outside");
+        std::filesystem::create_directories(root / "inside-evil");
+        std::ofstream { inside() / "inside.txt" } << "inside";
+        std::ofstream { secret() } << "secret";
+        std::ofstream { root / "inside-evil" / "secret.txt" } << "secret";
+        auto const canonicalOutside = std::filesystem::canonical(root / "outside");
+        auto const links = std::array<std::pair<std::filesystem::path, std::filesystem::path>, 7> {
+            std::pair { std::filesystem::path { "link-file" },
+                        std::filesystem::path { "../outside/secret.txt" } },
+            std::pair { std::filesystem::path { "link-dir" }, std::filesystem::path { "../outside" } },
+            std::pair { std::filesystem::path { "abs-link" }, canonicalOutside / "secret.txt" },
+            std::pair { std::filesystem::path { "abs-dir-link" }, canonicalOutside },
+            std::pair { std::filesystem::path { "sub/up" }, std::filesystem::path { "../.." } },
+            std::pair { std::filesystem::path { "sub/loop" }, std::filesystem::path { "../sub/loop" } },
+            std::pair { std::filesystem::path { "in-link" }, std::filesystem::path { "inside.txt" } },
+        };
+        for (auto const& [link, target]: links)
+        {
+            auto error = std::error_code {};
+            std::filesystem::create_symlink(target, inside() / link, error);
+            hasSymlinks = hasSymlinks && !error;
+        }
+    }
+    EscapeTree(EscapeTree const&) = delete;
+    EscapeTree(EscapeTree&&) = delete;
+    EscapeTree& operator=(EscapeTree const&) = delete;
+    EscapeTree& operator=(EscapeTree&&) = delete;
+    ~EscapeTree()
+    {
+        auto error = std::error_code {};
+        std::filesystem::remove_all(root, error);
+    }
+
+    [[nodiscard]] auto inside() const -> std::filesystem::path { return root / "inside"; }
+    [[nodiscard]] auto secret() const -> std::filesystem::path { return root / "outside" / "secret.txt"; }
+
+    /// Grants of `inside/` alone, as /sandbox, readable and writable.
+    [[nodiscard]] auto grants() const -> isoline_wasi_grants_t*
+    {
+        auto* grants = static_cast<isoline_wasi_grants_t*>(nullptr);
+        REQUIRE(isoline_wasi_grants_new(&grants) == nullptr);
+        auto const host = inside().string();
+        REQUIRE(isoline_wasi_grants_add_directory(
+                    grants, host.data(), host.size(), "/sandbox", 8, ISOLINE_DIRECTORY_READ_WRITE)
+                == nullptr);
+        return grants;
+    }
+
+    std::filesystem::path root;
+    bool hasSymlinks = true; ///< Whether every link was made (Windows may refuse an unprivileged process).
+};
+
+/// One open attempt and its flags.
+struct OpenRow
+{
+    std::string path;
+    uint32_t pathFlags = SymlinkFollow;
+    uint32_t openFlags = 0;
+    uint32_t flags = DescriptorRead;
+    bool needsSymlinks = false;
+};
+
+/// What the guest's try-open answered for @p row: 0 for an open, else 1 | the error-code's case << 8.
+auto tryOpen(WasiRig& rig, OpenRow const& row) -> uint32_t
+{
+    auto* call = rig.start("try-open", [&row](isoline_component_value_builder_t* builder) {
+        REQUIRE(isoline_component_value_builder_string(builder, row.path.data(), row.path.size()) == nullptr);
+        REQUIRE(isoline_component_value_builder_scalar(builder, row.pathFlags) == nullptr);
+        REQUIRE(isoline_component_value_builder_scalar(builder, row.openFlags) == nullptr);
+        REQUIRE(isoline_component_value_builder_scalar(builder, row.flags) == nullptr);
+    });
+    REQUIRE(rig.run(call) == ISOLINE_RUN_DONE);
+    return WasiRig::u32Of(call);
+}
+
+} // namespace
+
+// Review focus 5 through the C grant surface: a guest granted one directory reaches nothing outside it, by
+// `..`, absolute paths or symbolic links (relative, absolute, chained, looping), for reading or creating. The
+// rows are P14a's Escape_test, asked through isoline_wasi_grants_add_directory() and a guest's own open-at.
+TEST_CASE("wasi.preopenEscapeRefused", "[c-api][wasi][security]")
+{
+    auto const tree = EscapeTree {};
+    auto* grants = tree.grants();
+    auto rig = WasiRig { componentText("preopen-open.wat"), nullptr, grants };
+    isoline_wasi_grants_delete(grants);
+
+    auto const secret = tree.secret().string();
+    auto const canonicalSecret = std::filesystem::canonical(tree.secret()).string();
+    auto const escapes = std::vector<OpenRow> {
+        { .path = ".." },
+        { .path = "..", .openFlags = OpenDirectory },
+        { .path = "../outside/secret.txt" },
+        { .path = "./../outside/secret.txt" },
+        { .path = "sub/../../outside/secret.txt" },
+        { .path = "sub/../sub/../../outside/secret.txt" },
+        { .path = "../inside-evil/secret.txt" },
+        { .path = "../inside/../outside/secret.txt" },
+        { .path = secret },
+        { .path = canonicalSecret },
+        { .path = "/" },
+        { .path = "/sandbox/inside.txt" },
+        { .path = "link-file", .needsSymlinks = true },
+        { .path = "link-file", .pathFlags = 0, .needsSymlinks = true },
+        { .path = "link-dir/secret.txt", .needsSymlinks = true },
+        { .path = "link-dir/secret.txt", .pathFlags = 0, .needsSymlinks = true },
+        { .path = "abs-link", .needsSymlinks = true },
+        { .path = "abs-dir-link/secret.txt", .needsSymlinks = true },
+        { .path = "sub/up/outside/secret.txt", .needsSymlinks = true },
+        { .path = "sub/up", .openFlags = OpenDirectory, .needsSymlinks = true },
+        { .path = "sub/loop", .needsSymlinks = true },
+        // Creating outside: neither the file nor the open may come of it.
+        { .path = "../created.txt", .openFlags = OpenCreate, .flags = DescriptorReadWrite },
+        { .path = "link-dir/created.txt",
+          .openFlags = OpenCreate,
+          .flags = DescriptorReadWrite,
+          .needsSymlinks = true },
+        { .path = "abs-dir-link/created.txt",
+          .openFlags = OpenCreate,
+          .flags = DescriptorReadWrite,
+          .needsSymlinks = true },
+        { .path = "sub/up/outside/created.txt",
+          .openFlags = OpenCreate,
+          .flags = DescriptorReadWrite,
+          .needsSymlinks = true },
+    };
+    for (auto const& row: escapes)
+    {
+        if (row.needsSymlinks && !tree.hasSymlinks)
+            continue;
+        INFO("path " << row.path << ", path-flags " << row.pathFlags << ", open-flags " << row.openFlags);
+        CHECK(tryOpen(rig, row) != 0);
+    }
+    CHECK_FALSE(std::filesystem::exists(tree.root / "created.txt"));
+    CHECK_FALSE(std::filesystem::exists(tree.root / "outside" / "created.txt"));
+    CHECK(std::filesystem::exists(tree.secret()));
+
+    // Within the grant the same guest opens and creates: the refusals above are the grant's edge.
+    auto const insideRows = std::vector<OpenRow> {
+        { .path = "inside.txt" },
+        { .path = "sub/../inside.txt" },
+        { .path = "./sub/../inside.txt" },
+        { .path = "in-link", .needsSymlinks = true },
+        { .path = "created.txt", .openFlags = OpenCreate, .flags = DescriptorReadWrite },
+    };
+    for (auto const& row: insideRows)
+    {
+        if (row.needsSymlinks && !tree.hasSymlinks)
+            continue;
+        INFO("path " << row.path);
+        CHECK(tryOpen(rig, row) == 0);
+    }
+    CHECK(std::filesystem::exists(tree.inside() / "created.txt"));
 }
