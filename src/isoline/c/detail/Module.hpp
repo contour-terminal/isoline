@@ -46,7 +46,7 @@ struct LoadedModule
 
 /// @p module of @p engine, shared, keeping @p bytes where keepsModuleBytes() says so.
 /// Throws std::bad_alloc when the host has no memory for it.
-[[nodiscard]] auto shareModule(api::Module module,
+[[nodiscard]] auto shareModule(api::Module const& module,
                                std::shared_ptr<EngineState const> engine,
                                std::span<std::byte const> bytes) -> std::shared_ptr<LoadedModule const>;
 

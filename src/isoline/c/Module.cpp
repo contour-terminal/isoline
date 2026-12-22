@@ -45,13 +45,13 @@ auto keepsModuleBytes(EngineState const& engine) noexcept -> bool
     return engine.engine.config().engine == runtime::ExecutionEngine::Compiled;
 }
 
-auto shareModule(api::Module module,
+auto shareModule(api::Module const& module,
                  std::shared_ptr<EngineState const> engine,
                  std::span<std::byte const> bytes) -> std::shared_ptr<LoadedModule const>
 {
     auto kept = keepsModuleBytes(*engine) ? std::vector<std::byte> { bytes.begin(), bytes.end() }
                                           : std::vector<std::byte> {};
-    return std::make_shared<LoadedModule const>(std::move(module), std::move(engine), std::move(kept));
+    return std::make_shared<LoadedModule const>(module, std::move(engine), std::move(kept));
 }
 
 } // namespace isoline::c::detail
