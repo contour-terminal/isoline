@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <isoline/debug/BreakpointTable.hpp>
+
+#include <core/Assert.hpp>
+
+#include <algorithm>
+#include <cstdint>
+#include <expected>
+#include <limits>
+#include <map>
+#include <optional>
+#include <utility>
+#include <vector>
+
+#include <isoline/api/Module.hpp>
+#include <isoline/binary/Module.hpp>
+#include <isoline/binary/Opcode.hpp>
+#include <isoline/debug/CodeLocation.hpp>
+#include <isoline/debug/CodeMap.hpp>
+#include <isoline/debug/Stepper.hpp>
+#include <isoline/runtime/DebugHook.hpp>
+#include <isoline/runtime/ModuleCode.hpp>
+#include <isoline/runtime/Store.hpp>
+
+namespace isoline::debug::detail
+{
+
+namespace
+{
+    /// The bits of one word of a module's.
+    constexpr auto WordBits = uint32_t { std::numeric_limits<uint64_t>::digits };
+
+    /// The bit of @p ordinal in its word.
+    [[nodiscard]] uint64_t bitOf(uint32_t ordinal) noexcept
+    {
+        return uint64_t { 1 } << (ordinal % WordBits);
+    }
+} // namespace
+
+std::expected<BreakpointTable::ModuleRow*, BreakpointError> BreakpointTable::rowOf(api::Module const& module)
+{
+    auto const* const code = module.code().get();
+    if (auto const known = _modules.find(code); known != _modules.end())
+        return &known->second;
+    return CodeMap::of(module).transform([&](CodeMap map) {
+        auto bits = std::vector<uint64_t>(code->debugStops().size());
+        auto const entered = _modules.emplace(
+            code, ModuleRow { .module = module, .map = std::move(map), .bits = std::move(bits) });
+        auto& row = entered.first->second;
+        row.state = { .attention = _attention, .breakpoints = row.bits.data() };
+        return &row;
+    });
+}
+
+std::expected<void, BreakpointError> BreakpointTable::addModule(api::Module const& module)
+{
+    return rowOf(module).transform([](ModuleRow const*) {});
+}
+
+std::expected<BreakpointId, BreakpointError> BreakpointTable::set(api::Module const& module,
+                                                                  CodeLocation const& where)
+{
+    auto const entered = rowOf(module);
+    if (!entered)
+        return std::unexpected { entered.error() };
+    auto& row = **entered;
+    auto const ordinal = row.map.ordinalOf(where);
+    if (!ordinal)
+    {
+        forgetUnused(row);
+        return std::unexpected { ordinal.error() };
+    }
+    // What allocates comes first: out of memory, nothing is set.
+    auto& there = row.breakpoints[*ordinal];
+    there.reserve(there.size() + 1);
+    auto const breakpoint = BreakpointId { .value = _lastBreakpoint + 1 };
+    _places.emplace(breakpoint.value, Place { .row = &row, .ordinal = *ordinal });
+    there.push_back(breakpoint);
+    _lastBreakpoint = breakpoint.value;
+    row.bits[*ordinal / WordBits] |= bitOf(*ordinal);
+    return breakpoint;
+}
+
+std::expected<void, BreakpointError> BreakpointTable::clear(BreakpointId breakpoint) noexcept
+{
+    auto const found = _places.find(breakpoint.value);
+    if (found == _places.end())
+        return std::unexpected { BreakpointError { .code = BreakpointErrorCode::NoSuchBreakpoint } };
+    auto const [row, ordinal] = found->second;
+    _places.erase(found);
+    auto const there = row->breakpoints.find(ordinal);
+    std::erase(there->second, breakpoint);
+    if (there->second.empty())
+    {
+        row->breakpoints.erase(there);
+        row->bits[ordinal / WordBits] &= ~bitOf(ordinal);
+        forgetUnused(*row);
+    }
+    return {};
+}
+
+runtime::InstanceDebugState const* BreakpointTable::addInstance(runtime::ModuleInstance const& instance,
+                                                                uint32_t address)
+{
+    auto const found = _modules.find(instance.code.get());
+    Require(found != _modules.end());
+    auto& row = found->second;
+    if (row.decoded == nullptr)
+    {
+        row.firstOrdinals = binary::firstInstructionOrdinals(*instance.module);
+        row.decoded = instance.module.get();
+    }
+    _instances.emplace(address, &row);
+    ++row.instances;
+    return &row.state;
+}
+
+void BreakpointTable::forgetInstances() noexcept
+{
+    _instances.clear();
+    std::erase_if(_modules, [](auto const& entry) { return entry.second.breakpoints.empty(); });
+    for (auto& [code, row]: _modules)
+        row.instances = 0;
+}
+
+void BreakpointTable::forgetUnused(ModuleRow const& row) noexcept
+{
+    if (row.breakpoints.empty() && row.instances == 0)
+        _modules.erase(row.module.code().get());
+}
+
+api::Module const* BreakpointTable::moduleOf(uint32_t instance) const noexcept
+{
+    auto const found = _instances.find(instance);
+    return found == _instances.end() ? nullptr : &found->second->module;
+}
+
+BreakpointTable::ModuleRow const& BreakpointTable::rowOfInstance(uint32_t address) const
+{
+    auto const found = _instances.find(address);
+    Require(found != _instances.end());
+    return *found->second;
+}
+
+uint32_t BreakpointTable::ordinalAt(ModuleRow const& row, runtime::DebugPosition const& position)
+{
+    return row.firstOrdinals[position.codeIndex] + position.instruction;
+}
+
+CodeLocation BreakpointTable::locationOf(runtime::DebugPosition const& position) const
+{
+    return rowOfInstance(position.instance).map.locationOf(position.codeIndex, position.instruction);
+}
+
+FrameEnd BreakpointTable::frameEndAt(runtime::DebugPosition const& position) const
+{
+    using enum binary::Opcode;
+    auto const& function = rowOfInstance(position.instance).decoded->code[position.codeIndex];
+    auto const opcode = function.body[position.instruction].opcode;
+    return opcode == ReturnCall || opcode == ReturnCallIndirect || opcode == ReturnCallRef
+               ? FrameEnd::TailCall
+               : FrameEnd::No;
+}
+
+bool BreakpointTable::isSetAt(runtime::DebugPosition const& position) const
+{
+    auto const& row = rowOfInstance(position.instance);
+    auto const ordinal = ordinalAt(row, position);
+    return (row.bits[ordinal / WordBits] & bitOf(ordinal)) != 0;
+}
+
+std::optional<BreakpointId> BreakpointTable::nextAt(runtime::DebugPosition const& position,
+                                                    BreakpointId after,
+                                                    BreakpointId newest) const
+{
+    auto const& row = rowOfInstance(position.instance);
+    auto const there = row.breakpoints.find(ordinalAt(row, position));
+    if (there == row.breakpoints.end())
+        return std::nullopt;
+    auto const next = std::ranges::upper_bound(there->second, after.value, {}, &BreakpointId::value);
+    if (next == there->second.end() || next->value > newest.value)
+        return std::nullopt;
+    return *next;
+}
+
+} // namespace isoline::debug::detail

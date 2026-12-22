@@ -1015,6 +1015,7 @@ if(ISOLINE_TESTING)
         "Disassembler"
         "Debugger|interpreter"
         "DebugLowering|interpreter"
+        "DebugStepping|interpreter"
         "Dispatch|interpreter"
         "Dominators|300"
         "Encoder|300"

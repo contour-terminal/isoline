@@ -43,7 +43,8 @@ class IDebuggedInvocation
     /// How many frames of the guest it has. None is left of an invocation whose last one tail-called a host
     /// function that is still running: it has no position, and a debugger that lists the invocations in
     /// progress passes over it.
-    /// @return The count; 0 only for an invocation in progress below the one that stopped.
+    /// @return The count; 0 only for an invocation in progress below the one that stopped, or as
+    ///         IDebugHook::left() is told of one.
     [[nodiscard]] virtual uint32_t frameCount() const noexcept = 0;
 
     /// Where frame @p frame stands: the newest at the instruction it stopped before, any other at its call.
@@ -72,16 +73,21 @@ class IDebugHook
     /// What the stops of @p instance's code read. Called once per instance, before any of its code runs, in
     /// instantiation's noexcept phase, where running out of memory terminates.
     /// @param instance The instance, whose code is debug code.
+    /// @param address Its address, which DebugPosition::instance names it by.
     /// @return Its state, which outlives the store; null for an instance that never stops.
-    [[nodiscard]] virtual InstanceDebugState const* stateOf(ModuleInstance const& instance) = 0;
+    [[nodiscard]] virtual InstanceDebugState const* stateOf(ModuleInstance const& instance,
+                                                            uint32_t address) = 0;
 
     /// @p invocation begins: its first frame is entered, and none of its code ran.
     /// @param invocation The invocation, the same object until left().
     virtual void entered(IDebuggedInvocation& invocation) noexcept = 0;
 
-    /// @p invocation ended, however it did; the frames a trap left behind still stand.
+    /// @p invocation ended, however it did; the frames a trap left behind still stand. Invocations need not
+    /// end in the reverse order of entered(): those of several fibers do not nest.
     /// @param invocation The invocation, which is gone after the call.
-    virtual void left(IDebuggedInvocation& invocation) noexcept = 0;
+    /// @return Continue for it to end as it did; Terminate for it to end with Trap{Interrupted} instead,
+    ///         whatever it returned, trapped with or threw.
+    [[nodiscard]] virtual DebugVerdict left(IDebuggedInvocation& invocation) noexcept = 0;
 
     /// @p invocation stopped before an instruction, asked for by attention or by its breakpoint bit.
     /// @param invocation The invocation.

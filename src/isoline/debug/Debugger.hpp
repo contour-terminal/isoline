@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <cstdint>
+#include <expected>
 #include <memory>
+#include <vector>
+
+#include <isoline/debug/CodeLocation.hpp>
+#include <isoline/debug/PausedGuest.hpp>
 
 namespace isoline::api
 {
+class Module;
 class Store;
 } // namespace isoline::api
 
@@ -14,26 +21,120 @@ class IDebugHook;
 } // namespace isoline::runtime
 
 /// Guest debugging: a debugger is attached to one store of an engine with debug code
-/// (api::EngineConfig::debugCode).
+/// (api::EngineConfig::debugCode), stops its guest at breakpoints, after steps and on request, and asks its
+/// client, an IDebugHandler, how to go on.
 namespace isoline::debug
 {
 
-/// The client of a debugger. It is told of nothing yet: no stop is delivered.
+/// How a paused guest goes on. A step ends at the latest with the outermost call it began in, and at any stop
+/// reported before its end, for whatever reason, that is not answered by Proceed.
+///
+/// An outermost call is one made while no guest code runs in the store. Where the embedder calls a host
+/// function directly, each call into the guest that function makes is an outermost call of its own.
+enum class ResumeKind : uint8_t
+{
+    /// It runs until something else stops it. A step in progress ends.
+    Continue,
+    /// It goes on as if this stop had not been, for a client that finds that a breakpoint is not to stop the
+    /// guest: a condition that is false, a hit count not reached, a log point. A step in progress goes on.
+    /// Where the guest is at this instruction for another reason too (StopReason), the handler is called
+    /// again with that one, so a step that ends here is still reported. Else, and without a step in
+    /// progress, it is as Continue. A step reported as ended does not go on.
+    Proceed,
+    /// It stops at the next instruction it runs, in whatever frame, but goes on while the frame it is in now
+    /// stays within Resume::within.
+    StepIn,
+    /// It stops at the next instruction of the frame it is in now that is not within Resume::within, or, once
+    /// that frame returned, tail-called or was unwound, in the nearest caller that goes on. It does not stop
+    /// in what the frame calls.
+    StepOver,
+    /// It stops in the nearest caller that goes on, after its call or where it catches an exception.
+    StepOut,
+    /// It ends the whole outermost call with Trap{Interrupted}, and the store stays usable. A host function
+    /// between two calls into the guest sees the inner one trap; should it go on, the guest is ended again at
+    /// its next instruction. A host function the embedder called directly is not ended: what it calls next is
+    /// another outermost call.
+    Terminate,
+};
+
+/// How a paused guest goes on.
+struct Resume
+{
+    ResumeKind kind = ResumeKind::Continue; ///< How.
+
+    /// For StepIn and StepOver, the module offsets the step goes on within, such as those of a source line;
+    /// empty for a step of one instruction. The other kinds ignore it.
+    std::vector<OffsetRange> within {};
+};
+
+/// The client of a debugger.
+///
+/// To skip code the client has no interest in (a library without debug information), its handler answers a
+/// stop there with a StepIn within the whole function: the guest then stops when the function calls another,
+/// a callback of the client's own code among them, and when it returns.
 class IDebugHandler
 {
   public:
     virtual ~IDebugHandler() = default;
+
+    /// The guest stopped before an instruction, and stays paused until this returns.
+    ///
+    /// It is called on the thread that runs the guest, from within the call into the store that runs it. A
+    /// client that talks to its user on another thread waits here for the answer. Meanwhile:
+    /// - this thread, and any other while this one waits for it, may read @p guest, set and clear
+    /// breakpoints,
+    ///   and request a pause;
+    /// - this thread alone may use the store, as a host function may: read and write its memories, tables and
+    ///   globals, instantiate modules, and call the guest. Such a call stops nowhere, whatever breakpoints it
+    ///   meets, and shares the paused call's step budget and its limits.
+    ///
+    /// It must not throw: an exception that leaves it terminates the process. It must not destroy the store
+    /// or the debugger, and must not keep @p guest or anything it gave but copies.
+    ///
+    /// An interrupt raised meanwhile ends the guest only after this returned, at its next poll. A host whose
+    /// watchdog interrupts a guest that runs too long must stop the clock for as long as this runs.
+    /// @param guest The paused guest.
+    /// @return How it goes on.
+    [[nodiscard]] virtual Resume onStop(PausedGuest& guest) = 0;
 };
 
-/// What a debugger does beside what its client asks of it, fixed at its construction. Nothing yet.
+/// Whether an outermost call into the guest stops at its first instruction.
+enum class StopAtEntry : uint8_t
+{
+    No, ///< It does not.
+    /// It does (StopReason::Entry): a start function too, and each call into the guest made by a host
+    /// function the embedder called directly (ResumeKind).
+    Yes,
+};
+
+/// Whether a trap stops the guest before its frames are gone.
+enum class StopOnTrap : uint8_t
+{
+    No,  ///< It does not.
+    Yes, ///< It does (StopReason::Trap). Without effect yet: no trap is reported.
+};
+
+/// Whether the guest stops as it throws an exception.
+enum class StopOnThrow : uint8_t
+{
+    No,  ///< It does not.
+    Yes, ///< It does (StopReason::Throw). Without effect yet: no throw is reported.
+};
+
+/// What a debugger does beside what its client asks of it, fixed at its construction.
 struct DebuggerOptions
 {
+    StopAtEntry entry = StopAtEntry::No;  ///< Whether outermost calls stop at their first instruction.
+    StopOnTrap traps = StopOnTrap::No;    ///< Whether traps stop. Without effect yet.
+    StopOnThrow throws = StopOnThrow::No; ///< Whether throws stop. Without effect yet.
 };
 
 /// A debugger, attached to a store by api::StoreOptions::debugger for as long as the store lives, and free
-/// for another after it.
+/// for another after it, which finds the breakpoints as they are.
 ///
-/// It is used on the thread that uses its store.
+/// It is used on the thread that uses its store, or on another while no guest runs or while the guest's
+/// thread waits in IDebugHandler::onStop(), the client ordering the two; requestPause() on any thread at any
+/// time.
 class Debugger
 {
   public:
@@ -50,6 +151,34 @@ class Debugger
     /// Precondition (checked): no live store has it attached.
     ~Debugger();
 
+    /// Sets a breakpoint in a module, which stops every instance of it, later ones included: set before the
+    /// module is instantiated, it stops its start function too. Several may be set at one instruction. It
+    /// holds until it is cleared, also in a later store, and keeps the module alive.
+    ///
+    /// The guest must not run meanwhile, but may be paused: a client on another thread calls requestPause()
+    /// first, and sets it once its handler is called.
+    ///
+    /// Conditions, hit counts and log messages are the client's: its handler tests them, and returns
+    /// ResumeKind::Proceed where the guest is not to stop, which keeps a step in progress.
+    /// @param module The module.
+    /// @param where The instruction to stop before.
+    /// @return The breakpoint. Or why it was refused: NoDebugCode, NoSuchFunction, ImportedFunction, or
+    ///         NotAStop with the function's next instruction that can be stopped at.
+    /// @throws std::bad_alloc Out of memory; no breakpoint is set.
+    [[nodiscard]] std::expected<BreakpointId, BreakpointError> setBreakpoint(api::Module const& module,
+                                                                             CodeLocation const& where);
+
+    /// Clears a breakpoint, when setBreakpoint() may be called.
+    /// @param breakpoint The breakpoint.
+    /// @return Nothing; NoSuchBreakpoint where it is not set.
+    [[nodiscard]] std::expected<void, BreakpointError> clearBreakpoint(BreakpointId breakpoint) noexcept;
+
+    /// Asks the guest to pause before the next instruction it runs, from any thread. The next stop, for
+    /// whatever reason, answers every request made before it, unless ResumeKind::Proceed answers the stop.
+    /// Without a guest running, the next call into it stops at once; while one is paused, it pauses again
+    /// right after it goes on. It does not wait, and does not end a wait or a host function the guest is in.
+    void requestPause() noexcept;
+
   private:
     /// A store attaches its debugger as it is made, and detaches it once it is gone.
     friend class api::Store;
@@ -59,6 +188,10 @@ class Debugger
     /// Attaches it to a store, from any thread.
     /// @return What the store's engine tells it, valid until detach(); null where a live store has it.
     [[nodiscard]] runtime::IDebugHook* attach() noexcept;
+
+    /// Tells it of a module its store is about to instantiate, of the store's engine.
+    /// @param module The module.
+    void prepare(api::Module const& module);
 
     /// Detaches it from its store, whose instances are gone.
     void detach() noexcept;

@@ -22,7 +22,8 @@ StepDecision Stepper::at(StepPoint const& point) noexcept
     // The stepping frame is gone: it returned, or an exception unwound it.
     if (point.depth < _depth)
         return StepDecision::Stop;
-    // In a callee, or in the function a tail call put in the stepping frame's place.
+    // In a callee, or in a function that has the stepping frame's place: a tail call's, or a later
+    // invocation's.
     if (point.depth > _depth || _frameEnd == FrameEnd::TailCall)
         return _kind == StepKind::In ? StepDecision::Stop : StepDecision::GoOn;
 
@@ -33,6 +34,14 @@ StepDecision Stepper::at(StepPoint const& point) noexcept
         return StepDecision::Stop;
     _frameEnd = point.frameEnd;
     return StepDecision::GoOn;
+}
+
+void Stepper::invocationEnded(uint32_t firstDepth) noexcept
+{
+    if (firstDepth > _depth)
+        return;
+    _depth = firstDepth;
+    _frameEnd = FrameEnd::TailCall;
 }
 
 } // namespace isoline::debug
