@@ -249,6 +249,8 @@ std::expected<GuestRunResult, GuestRunFailure> runGuest(api::EngineConfig const&
         return failure(GuestRunError::InstantiateFailed,
                        std::format("instantiation failed (error kind {})", instance.error().index()));
     auto const load = clock.now() - loadStart;
+    if (request.onInstantiated)
+        request.onInstantiated(store);
 
     auto const run = instance->function("run");
     if (!run)
