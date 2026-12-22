@@ -72,7 +72,8 @@ auto ComponentStoreContext::takeHostError(uint32_t token) noexcept -> ErrorPtr
 }
 
 auto ComponentStoreContext::create(std::shared_ptr<EngineState const> engine,
-                                   component::ComponentLimits const& limits)
+                                   component::ComponentLimits const& limits,
+                                   std::shared_ptr<component::api::IStoreWaker> waker)
     -> std::expected<std::shared_ptr<ComponentStoreContext>, isoline_error_t*>
 {
     // The store's constructor requires limits that let it make a thread: refused here with their text.
@@ -85,7 +86,9 @@ auto ComponentStoreContext::create(std::shared_ptr<EngineState const> engine,
         context->_engine->engine,
         *context->_allocator,
         component::api::ComponentConfig { .limits = limits },
-        component::api::StoreEmbedding { .embedderState = std::make_unique<CStoreState>(*context) });
+        component::api::StoreEmbedding { .embedderState = std::make_unique<CStoreState>(*context),
+                                         .waker = std::move(waker),
+                                         .observer = nullptr });
     return context;
 }
 
@@ -121,101 +124,114 @@ auto outOfMemory() noexcept -> isoline_error_t*
     return detail::hostMemoryExhaustedError();
 }
 
-/// How a failed component call reaches C: as a trap of a C failure, or, refused before anything ran, as an
-/// error.
-enum class CallEnd : uint8_t
-{
-    Trap,  ///< The call ended abruptly: a trap of cFailure.
-    Error, ///< The call was refused: an error of code.
-};
+} // namespace
 
-/// One ComponentCallFailure's row.
-struct ComponentCallFailureRow
+namespace isoline::c::detail
 {
-    componentApi::ComponentCallFailure failure; ///< The failure; equal to the row's index.
-    CallEnd end;                                ///< How it reaches C.
-    isoline_call_failure_t cFailure;            ///< For a trap, its C failure.
-    isoline::api::CallFailure callFailure;      ///< For a trap, the core API's nearest failure.
-    isoline_error_code_t code;                  ///< For an error, its code.
-};
+namespace
+{
 
-/// Every ComponentCallFailure, in enumerator order.
-constexpr auto ComponentCallFailureRows = std::to_array<ComponentCallFailureRow>({
-    { componentApi::ComponentCallFailure::Trap,
-      CallEnd::Trap,
-      ISOLINE_CALL_FAILURE_TRAP,
-      isoline::api::CallFailure::Trap,
-      0 },
-    { componentApi::ComponentCallFailure::Interrupted,
-      CallEnd::Trap,
-      ISOLINE_CALL_FAILURE_INTERRUPTED,
-      isoline::api::CallFailure::Interrupted,
-      0 },
-    { componentApi::ComponentCallFailure::HostFailure,
-      CallEnd::Trap,
-      ISOLINE_CALL_FAILURE_HOST_FAILURE,
-      isoline::api::CallFailure::HostFailure,
-      0 },
-    { componentApi::ComponentCallFailure::LockedDown,
-      CallEnd::Trap,
-      ISOLINE_CALL_FAILURE_LOCKED_DOWN,
-      isoline::api::CallFailure::Trap,
-      0 },
-    { componentApi::ComponentCallFailure::ArgumentMismatch,
-      CallEnd::Error,
-      0,
-      isoline::api::CallFailure::ArgumentMismatch,
-      ISOLINE_ERROR_VALUE_TYPE_MISMATCH },
-    { componentApi::ComponentCallFailure::ForeignFunction,
-      CallEnd::Error,
-      0,
-      isoline::api::CallFailure::ForeignHandle,
-      ISOLINE_ERROR_FOREIGN_STORE },
-    { componentApi::ComponentCallFailure::StoreDeleted,
-      CallEnd::Error,
-      0,
-      isoline::api::CallFailure::StoreDeleted,
-      ISOLINE_ERROR_STORE_DELETED },
-    { componentApi::ComponentCallFailure::Instantiating,
-      CallEnd::Error,
-      0,
-      isoline::api::CallFailure::ArgumentMismatch,
-      ISOLINE_ERROR_REENTRANT_CALL },
-    { componentApi::ComponentCallFailure::ResourceExhausted,
-      CallEnd::Trap,
-      ISOLINE_CALL_FAILURE_TRAP,
-      isoline::api::CallFailure::Trap,
-      0 },
-    { componentApi::ComponentCallFailure::LoopReentered,
-      CallEnd::Error,
-      0,
-      isoline::api::CallFailure::ArgumentMismatch,
-      ISOLINE_ERROR_REENTRANT_CALL },
-    { componentApi::ComponentCallFailure::NotResolved,
-      CallEnd::Error,
-      0,
-      isoline::api::CallFailure::ArgumentMismatch,
-      ISOLINE_ERROR_INVALID_ARGUMENT },
-    { componentApi::ComponentCallFailure::Cancelled,
-      CallEnd::Trap,
-      ISOLINE_CALL_FAILURE_CANCELLED,
-      isoline::api::CallFailure::Trap,
-      0 },
-    { componentApi::ComponentCallFailure::NoRoomForArguments,
-      CallEnd::Error,
-      0,
-      isoline::api::CallFailure::ArgumentMismatch,
-      ISOLINE_ERROR_VALUE_BUDGET_EXCEEDED },
-});
-static_assert(
-    [] {
-        auto index = std::size_t { 0 };
-        for (auto const& row: ComponentCallFailureRows)
-            if (static_cast<std::size_t>(row.failure) != index++)
-                return false;
-        return index == static_cast<std::size_t>(componentApi::LastComponentCallFailure) + 1;
-    }(),
-    "ComponentCallFailureRows: one row per ComponentCallFailure, in enumerator order");
+    /// How a failed component call reaches C: as a trap of a C failure, or, refused before anything ran, as
+    /// an error.
+    enum class CallEnd : uint8_t
+    {
+        Trap,  ///< The call ended abruptly: a trap of cFailure.
+        Error, ///< The call was refused: an error of code.
+    };
+
+    /// One ComponentCallFailure's row.
+    struct ComponentCallFailureRow
+    {
+        componentApi::ComponentCallFailure failure; ///< The failure; equal to the row's index.
+        CallEnd end;                                ///< How it reaches C.
+        isoline_call_failure_t cFailure;            ///< For a trap, its C failure.
+        isoline::api::CallFailure callFailure;      ///< For a trap, the core API's nearest failure.
+        isoline_error_code_t code;                  ///< For an error, its code.
+    };
+
+    /// Every ComponentCallFailure, in enumerator order.
+    constexpr auto ComponentCallFailureRows = std::to_array<ComponentCallFailureRow>({
+        { componentApi::ComponentCallFailure::Trap,
+          CallEnd::Trap,
+          ISOLINE_CALL_FAILURE_TRAP,
+          isoline::api::CallFailure::Trap,
+          0 },
+        { componentApi::ComponentCallFailure::Interrupted,
+          CallEnd::Trap,
+          ISOLINE_CALL_FAILURE_INTERRUPTED,
+          isoline::api::CallFailure::Interrupted,
+          0 },
+        { componentApi::ComponentCallFailure::HostFailure,
+          CallEnd::Trap,
+          ISOLINE_CALL_FAILURE_HOST_FAILURE,
+          isoline::api::CallFailure::HostFailure,
+          0 },
+        { componentApi::ComponentCallFailure::LockedDown,
+          CallEnd::Trap,
+          ISOLINE_CALL_FAILURE_LOCKED_DOWN,
+          isoline::api::CallFailure::Trap,
+          0 },
+        { componentApi::ComponentCallFailure::ArgumentMismatch,
+          CallEnd::Error,
+          0,
+          isoline::api::CallFailure::ArgumentMismatch,
+          ISOLINE_ERROR_VALUE_TYPE_MISMATCH },
+        { componentApi::ComponentCallFailure::ForeignFunction,
+          CallEnd::Error,
+          0,
+          isoline::api::CallFailure::ForeignHandle,
+          ISOLINE_ERROR_FOREIGN_STORE },
+        { componentApi::ComponentCallFailure::StoreDeleted,
+          CallEnd::Error,
+          0,
+          isoline::api::CallFailure::StoreDeleted,
+          ISOLINE_ERROR_STORE_DELETED },
+        { componentApi::ComponentCallFailure::Instantiating,
+          CallEnd::Error,
+          0,
+          isoline::api::CallFailure::ArgumentMismatch,
+          ISOLINE_ERROR_REENTRANT_CALL },
+        { componentApi::ComponentCallFailure::ResourceExhausted,
+          CallEnd::Trap,
+          ISOLINE_CALL_FAILURE_TRAP,
+          isoline::api::CallFailure::Trap,
+          0 },
+        { componentApi::ComponentCallFailure::LoopReentered,
+          CallEnd::Error,
+          0,
+          isoline::api::CallFailure::ArgumentMismatch,
+          ISOLINE_ERROR_REENTRANT_CALL },
+        { componentApi::ComponentCallFailure::NotResolved,
+          CallEnd::Error,
+          0,
+          isoline::api::CallFailure::ArgumentMismatch,
+          ISOLINE_ERROR_INVALID_ARGUMENT },
+        { componentApi::ComponentCallFailure::Cancelled,
+          CallEnd::Trap,
+          ISOLINE_CALL_FAILURE_CANCELLED,
+          isoline::api::CallFailure::Trap,
+          0 },
+        { componentApi::ComponentCallFailure::NoRoomForArguments,
+          CallEnd::Error,
+          0,
+          isoline::api::CallFailure::ArgumentMismatch,
+          ISOLINE_ERROR_VALUE_BUDGET_EXCEEDED },
+    });
+    static_assert(
+        [] {
+            auto index = std::size_t { 0 };
+            for (auto const& row: ComponentCallFailureRows)
+                if (static_cast<std::size_t>(row.failure) != index++)
+                    return false;
+            return index == static_cast<std::size_t>(componentApi::LastComponentCallFailure) + 1;
+        }(),
+        "ComponentCallFailureRows: one row per ComponentCallFailure, in enumerator order");
+
+} // namespace
+} // namespace isoline::c::detail
+
+namespace
+{
 
 /// The message of a failed call: a C host function's own error's, which @p context parked under the host
 /// failure's code; else the call error's.
@@ -230,11 +246,11 @@ auto messageOf(detail::ComponentStoreContext& context, componentApi::ComponentCa
     return error.message();
 }
 
-/// The C end of @p error, a call's in @p context's store: an error, or a trap written to @p outTrap (an error
-/// of code CALL holding it when @p outTrap is null). Throws std::bad_alloc.
-auto endOf(detail::ComponentStoreContext& context,
-           componentApi::ComponentCallError const& error,
-           wasm_trap_t** outTrap) -> isoline_error_t*
+} // namespace
+
+auto detail::endOfCall(detail::ComponentStoreContext& context,
+                       componentApi::ComponentCallError const& error,
+                       wasm_trap_t** outTrap) -> isoline_error_t*
 {
     auto const& row = ComponentCallFailureRows[static_cast<std::size_t>(error.failure)];
     if (row.end == CallEnd::Error)
@@ -249,8 +265,6 @@ auto endOf(detail::ComponentStoreContext& context,
     *outTrap = trap.release();
     return nullptr;
 }
-
-} // namespace
 
 // --- linkers -------------------------------------------------------------------
 
@@ -335,7 +349,8 @@ isoline_error_t* ISOLINE_CALL isoline_component_store_new(wasm_engine_t* engine,
             if (engine == nullptr || outStore == nullptr)
                 return invalid("isoline_component_store_new: an argument is NULL");
             auto const limits = options == nullptr ? isoline::component::ComponentLimits {} : options->limits;
-            auto context = detail::ComponentStoreContext::create(engine->state, limits);
+            auto context = detail::ComponentStoreContext::create(
+                engine->state, limits, options == nullptr ? nullptr : options->waker);
             if (!context)
                 return context.error();
             *outStore =
@@ -509,7 +524,7 @@ isoline_error_t* ISOLINE_CALL isoline_component_func_call(isoline_component_func
             auto instance = func->instance;
             auto results = instance.call(func->function, arguments->values());
             if (!results)
-                return endOf(*context, results.error(), outTrap);
+                return detail::endOfCall(*context, results.error(), outTrap);
             *outResults = detail::newValues(*std::move(results), detail::NoValuesOwner).release();
             return nullptr;
         },

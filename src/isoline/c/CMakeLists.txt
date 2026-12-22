@@ -38,6 +38,7 @@ endif()
 
 set(isolineCSources
     Abi.cpp
+    AsyncCall.cpp
     Cache.cpp
     Component.cpp
     ComponentInterface.cpp
@@ -75,6 +76,7 @@ set(isolineCSources
     detail/Values.cpp)
 set(isolineCHeaders
     abi.h
+    async.h
     cache.h
     component.h
     component_value.h

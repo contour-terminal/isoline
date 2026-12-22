@@ -550,6 +550,8 @@ What a host function, or a finalizer, may call on the store it runs in, on the s
 | `wasm_instance_new`, `wasm_func_new*`, `wasm_{memory,table,global}_new`, `isoline_instance_new`, `isoline_func_new` | refused: `REENTRANT_CALL`, or NULL (and a trap from `wasm_instance_new()`), so that no store grows under an activation |
 | `isoline_interrupt_handle_*` | allowed |
 | calls on another store | allowed: an independent unit |
+| `isoline_component_store_tick`, `isoline_component_store_run_until` | refused: `REENTRANT_CALL`: only the outermost caller runs a component store's loop |
+| `isoline_component_func_call_async`, `isoline_call_cancel`, `isoline_call_state`, `isoline_call_take_results`, `isoline_call_delete` | allowed: a call started inside runs on in the outer loop |
 
 <!-- c-api-reentrancy-docs: end -->
 
@@ -588,6 +590,32 @@ caller's thread. What may be shared (`tests/c/threads_test.c` and `tests/c/signa
   their preparation is empty, and nothing checks it. Guard-page engines, which would, are a later option key.
 - **The AOT cache** (`isoline_cache_t`) serialises its operations internally and drives each on the calling
   thread, so any number of threads share one cache (*Serialized modules and the AOT cache*, above).
+
+### A component store's loop
+
+Every component store runs its own loop (`async.h`). `isoline_component_func_call_async()` starts a call and
+returns an `isoline_call_t`; `isoline_component_store_tick()` runs one turn and never waits;
+`isoline_component_store_run_until(store, call, timeout, &outcome)` runs until the call resolves, parking on the
+store's waiter while it awaits the host, for at most the timeout (`ISOLINE_RUN_TIMED_OUT` is an outcome, not an
+error). Both run on the store's thread, and are refused from inside the store (`REENTRANT_CALL`).
+
+The store's wake callback (`isoline_component_store_options_set_wake_callback()`) is how an event loop learns
+that a store has work without polling: a host completion, from any thread, calls it. It is a hint, may come
+spuriously and on any thread, and must not block or call into Isoline; its finalizer runs once the options and
+every store made with them are gone, after the last wake. The interrupt never calls it: it ends a `run_until`
+park itself, and the call fails `INTERRUPTED`.
+
+```python
+# asyncio: tick on the loop's thread whenever the store says it has work.
+def wake(context): loop.call_soon_threadsafe(tick)          # any thread
+def tick(): isoline_component_store_tick(store, byref(result))
+```
+
+```c
+/* epoll: the wake callback writes an eventfd the loop waits on beside its other descriptors. */
+static void ISOLINE_CALL wake(void* context) { uint64_t one = 1; (void) write(*(int*) context, &one, 8); }
+/* ... on EPOLLIN of that eventfd: read it, then isoline_component_store_run_until(store, call, 0, &outcome). */
+```
 
 ## What the C layer costs
 

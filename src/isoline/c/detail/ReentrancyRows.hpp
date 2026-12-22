@@ -31,6 +31,10 @@ enum class Reentry : uint8_t
     Define,     ///< wasm_instance_new(), wasm_func_new*(), wasm_{memory,table,global}_new(), isoline_*_new().
     Interrupt,  ///< isoline_interrupt_handle_*().
     OtherStore, ///< Any call on another store.
+    /// isoline_component_store_tick(), isoline_component_store_run_until(): the component store's loop.
+    ComponentLoop,
+    /// isoline_component_func_call_async(), isoline_call_cancel(), _state(), _take_results(), _delete().
+    ComponentAsyncCall,
 };
 
 /// What happens to a call of a family while a call into its store is in progress.
@@ -82,6 +86,16 @@ inline constexpr auto ReentrancyRows = std::to_array<ReentrancyRow>({
       "activation" },
     { Reentry::Interrupt, "isoline_interrupt_handle_*", ReentryOutcome::Allowed, "" },
     { Reentry::OtherStore, "calls on another store", ReentryOutcome::Allowed, "an independent unit" },
+    { Reentry::ComponentLoop,
+      "isoline_component_store_tick, isoline_component_store_run_until",
+      ReentryOutcome::Refused,
+      "REENTRANT_CALL: only the outermost caller runs a component store's loop" },
+    { Reentry::ComponentAsyncCall,
+      "isoline_component_func_call_async, isoline_call_cancel, isoline_call_state, "
+      "isoline_call_take_results, "
+      "isoline_call_delete",
+      ReentryOutcome::Allowed,
+      "a call started inside runs on in the outer loop" },
 });
 
 static_assert(
@@ -89,7 +103,7 @@ static_assert(
         for (auto index = std::size_t { 0 }; auto const& row: ReentrancyRows)
             if (static_cast<std::size_t>(row.entry) != index++)
                 return false;
-        return ReentrancyRows.size() == static_cast<std::size_t>(Reentry::OtherStore) + 1;
+        return ReentrancyRows.size() == static_cast<std::size_t>(Reentry::ComponentAsyncCall) + 1;
     }(),
     "ReentrancyRows: one row per Reentry, in order");
 

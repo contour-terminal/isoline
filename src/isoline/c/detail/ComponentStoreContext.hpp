@@ -14,11 +14,15 @@
 #include <vector>
 
 #include <isoline/api/Engine.hpp>
+#include <isoline/c/async.h>
 #include <isoline/c/component.h>
+#include <isoline/c/detail/Callback.hpp>
 #include <isoline/c/detail/ComponentValues.hpp>
 #include <isoline/c/detail/Engine.hpp>
 #include <isoline/c/detail/Error.hpp>
 #include <isoline/component/Limits.hpp>
+#include <isoline/component/api/AsyncHost.hpp>
+#include <isoline/component/api/CallError.hpp>
 #include <isoline/component/api/ComponentStore.hpp>
 #include <isoline/component/api/Linker.hpp>
 
@@ -32,11 +36,13 @@ namespace isoline::c::detail
 class ComponentStoreContext
 {
   public:
-    /// A store of @p engine keeping to @p limits.
+    /// A store of @p engine keeping to @p limits, telling @p waker when its loop has work.
+    /// @param waker The embedder's wake callback; none when null.
     /// @return The context; or INVALID_ARGUMENT for limits that would refuse every thread the store makes.
     ///         Throws std::bad_alloc.
     [[nodiscard]] static auto create(std::shared_ptr<EngineState const> engine,
-                                     component::ComponentLimits const& limits)
+                                     component::ComponentLimits const& limits,
+                                     std::shared_ptr<component::api::IStoreWaker> waker)
         -> std::expected<std::shared_ptr<ComponentStoreContext>, isoline_error_t*>;
 
     ComponentStoreContext(ComponentStoreContext const&) = delete;
@@ -119,6 +125,35 @@ class ComponentStoreContext
     bool _isDeleted = false; ///< Whether isoline_component_store_delete() ended it.
 };
 
+/// A store's wake callback (async.h): the embedder's C callback, its context finalized when the last store
+/// and options holding it let go, which is after the last wake that can come.
+class CallbackStoreWaker final: public component::api::IStoreWaker
+{
+  public:
+    /// @param wake The C callback; not null.
+    /// @param context What it is called with.
+    /// @param finalizer Finalizes @p context.
+    CallbackStoreWaker(isoline_store_wake_callback_t wake, void* context, Finalizer finalizer) noexcept:
+        _wake { wake }, _context { context }, _finalizer { std::move(finalizer) }
+    {
+    }
+
+    /// Calls the C callback.
+    void wake() noexcept override { _wake(_context); }
+
+  private:
+    isoline_store_wake_callback_t _wake; ///< The C callback.
+    void* _context;                      ///< What it is called with.
+    Finalizer _finalizer;                ///< Finalizes the context last.
+};
+
+/// The C end of @p error, a call's in @p context's store: an error, or a trap written to @p outTrap (an error
+/// of code CALL holding it when @p outTrap is null). A C host function's error, which @p context parked,
+/// gives the trap its message. Throws std::bad_alloc.
+[[nodiscard]] auto endOfCall(ComponentStoreContext& context,
+                             component::api::ComponentCallError const& error,
+                             wasm_trap_t** outTrap) -> isoline_error_t*;
+
 /// The context @p context refers to, when its store is alive and not deleted; null otherwise.
 [[nodiscard]] inline auto lockContext(std::weak_ptr<ComponentStoreContext> const& context) noexcept
     -> std::shared_ptr<ComponentStoreContext>
@@ -135,10 +170,11 @@ struct isoline_component_linker_t
     isoline::component::api::Linker linker; ///< The definitions.
 };
 
-/// A component store's options (component.h): its caps.
+/// A component store's options (component.h): its caps and its wake callback.
 struct isoline_component_store_options_t
 {
-    isoline::component::ComponentLimits limits {}; ///< The caps.
+    isoline::component::ComponentLimits limits {};                    ///< The caps.
+    std::shared_ptr<isoline::c::detail::CallbackStoreWaker> waker {}; ///< The wake callback; none when null.
 };
 
 /// A component store (component.h): the one strong owner of its context.
@@ -161,4 +197,11 @@ struct isoline_component_func_t
     isoline::component::api::ComponentInstance instance;              ///< The instance it is called through.
     isoline::component::api::ComponentFunction function;              ///< The function.
     isoline::c::detail::ValuesOwner owner; ///< What its arguments are stamped with.
+};
+
+/// A call started by isoline_component_func_call_async() (async.h): weak to its store.
+struct isoline_call_t
+{
+    std::weak_ptr<isoline::c::detail::ComponentStoreContext> context; ///< Its store.
+    isoline::component::api::PendingCall pending;                     ///< The call.
 };

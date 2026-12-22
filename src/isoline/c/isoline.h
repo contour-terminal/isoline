@@ -25,6 +25,7 @@
 /* After export.h, which gives wasm.h's WASM_API_EXTERN the C API's annotation. */
 #include <wasm.h>
 
+#include <isoline/c/async.h>
 #include <isoline/c/cache.h>
 #include <isoline/c/component.h>
 #include <isoline/c/component_value.h>

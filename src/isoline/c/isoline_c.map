@@ -9,6 +9,10 @@ ISOLINE_C_0.1 {
     isoline_cache_options_set_max_entry_bytes;
     isoline_cache_options_set_max_total_bytes;
     isoline_cache_statistics;
+    isoline_call_cancel;
+    isoline_call_delete;
+    isoline_call_state;
+    isoline_call_take_results;
     isoline_caller_invoke;
     isoline_caller_memory;
     isoline_component_delete;
@@ -17,6 +21,7 @@ ISOLINE_C_0.1 {
     isoline_component_feature_name;
     isoline_component_func_arguments;
     isoline_component_func_call;
+    isoline_component_func_call_async;
     isoline_component_func_delete;
     isoline_component_hash;
     isoline_component_import_count;
@@ -50,6 +55,9 @@ ISOLINE_C_0.1 {
     isoline_component_store_options_delete;
     isoline_component_store_options_new;
     isoline_component_store_options_set_limit;
+    isoline_component_store_options_set_wake_callback;
+    isoline_component_store_run_until;
+    isoline_component_store_tick;
     isoline_component_value_builder_begin;
     isoline_component_value_builder_delete;
     isoline_component_value_builder_end;
