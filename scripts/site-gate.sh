@@ -6,7 +6,8 @@
 #
 # Usage: scripts/site-gate.sh [--jobs <n>] [--build-dir <directory>] [--lint-clang <clang++>] [--pages-only]
 #
-#   --jobs <n>               compile with n jobs; default: every processor
+#   --jobs <n>               compile with n jobs; default: CMAKE_BUILD_PARALLEL_LEVEL, else every processor (our
+#                            runner sets 6 to stay inside its memory cap)
 #   --build-dir <directory>  where its trees are kept between runs, and where the site goes (<directory>/site);
 #                            default $ISOLINE_SITE_GATE_DIR, else ~/.cache/isoline-site-gate
 #   --lint-clang <clang++>   the export lint's pinned Clang (scripts/fetch-tools.py --tool llvm-lint), with which
@@ -30,7 +31,7 @@
 set -eu
 
 buildDirectory="${ISOLINE_SITE_GATE_DIR:-$HOME/.cache/isoline-site-gate}"
-jobs="$(getconf _NPROCESSORS_ONLN)"
+jobs="${CMAKE_BUILD_PARALLEL_LEVEL:-$(getconf _NPROCESSORS_ONLN)}"
 pagesOnly=no
 lintClang=""
 while [ $# -gt 0 ]; do
