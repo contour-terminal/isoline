@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -16,6 +17,7 @@
 
 #include <isoline/Features.hpp>
 #include <isoline/api/Engine.hpp>
+#include <isoline/api/Store.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/execution/FaultHandler.hpp>
 #include <isoline/runtime/Limits.hpp>
@@ -44,6 +46,9 @@ struct GuestRunRequest
     uint32_t invocations = 1;
     /// How each call ends; a call that ends otherwise fails the run (CallFailed).
     RunOutcome outcome = RunOutcome::Returns;
+    /// Given the store once the guest is instantiated in it, before the first call and in no phase's time:
+    /// how a test sees what a run is made of. Empty for none.
+    std::function<void(api::Store&)> onInstantiated {};
 };
 
 /// What a run computed and how long its phases took by the injected clock.
