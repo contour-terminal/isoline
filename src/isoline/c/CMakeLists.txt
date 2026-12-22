@@ -362,9 +362,9 @@ if(ISOLINE_TESTING)
     add_test(NAME isoline_c_test COMMAND isoline_c_test)
     set_tests_properties(isoline_c_test PROPERTIES LABELS "c-api;unit;hardened-stdlib" TIMEOUT 300)
     # The wasi-testsuite subset is hidden from the binary's own run (its ten Rust guests take a minute to load
-    # unoptimized) and run here, label wasi-suite as the suite's groups are; Catch2's 4 (every case skipped) is a skip.
+    # unoptimized) and run here, under c-api (the wasi-suite lanes do not build isoline_c_test); Catch2's 4 (every case skipped) is a skip.
     add_test(NAME isoline_c_test.testsuiteSubset COMMAND isoline_c_test "wasiCommand.testsuiteSubset")
-    set_tests_properties(isoline_c_test.testsuiteSubset PROPERTIES LABELS "c-api;wasi-suite" TIMEOUT 1200
+    set_tests_properties(isoline_c_test.testsuiteSubset PROPERTIES LABELS "c-api" TIMEOUT 1200
                          SKIP_RETURN_CODE 4)
     # A C++ exception other than std::bad_alloc inside boundary() is a defect, and ends the process rather
     # than becoming an error. The pass is the case's terminate handler's line, not an exit status: a case
