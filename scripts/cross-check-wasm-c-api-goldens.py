@@ -23,7 +23,7 @@ import subprocess
 import sys
 import tempfile
 
-# The examples Wasmtime v48 runs as their source says.
+# The examples Wasmtime v50 runs as their source says.
 CROSS_CHECKED = ("callback", "hello", "multi", "reflect", "serialize")
 
 # What each host links Wasmtime's static library with.

@@ -603,6 +603,15 @@ class DownloadRetryTest(unittest.TestCase):
 class LockTest(unittest.TestCase):
     """Every tool the real lock pins has its rows for each platform it names."""
 
+    def test_aKeyPinnedTwiceIsRejectedNamingBothLines(self):
+        # A second row for a key would silently re-pin the tool for every reader of the first.
+        with tempfile.TemporaryDirectory() as scratch:
+            lock = pathlib.Path(scratch) / "tools.lock"
+            lock.write_text("tool.version = 1.0\n\n# again\ntool.version = 2.0\n", encoding="utf-8")
+            with self.assertRaises(SystemExit) as raised:
+                fetchTools.readLock(lock)
+        self.assertIn(f"{lock}:4: tool.version is pinned already on line 1", str(raised.exception))
+
     def test_everyPinnedPlatformIsComplete(self):
         lock = fetchTools.readLock(fetchTools.DEFAULT_LOCK)
         tools = {key.removesuffix(".version") for key in lock if key.endswith(".version")}
