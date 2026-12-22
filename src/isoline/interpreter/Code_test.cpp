@@ -16,12 +16,15 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
 
+using isoline::interpreter::availableDispatches;
 using isoline::interpreter::BodySet;
 using isoline::interpreter::Dispatch;
+using isoline::interpreter::headerWord;
 using isoline::interpreter::LoweredBodies;
 using isoline::interpreter::LoweredFunction;
 using isoline::interpreter::LoweredModule;
@@ -30,10 +33,12 @@ using isoline::interpreter::MaxWordsPerBodyUnit;
 using isoline::interpreter::OperationCount;
 using isoline::interpreter::OperationForm;
 using isoline::interpreter::OperationId;
+using isoline::interpreter::operationOfHeader;
 using isoline::interpreter::operationRow;
 using isoline::interpreter::OperationTable;
 using isoline::interpreter::operationWords;
 using isoline::interpreter::Word;
+using isoline::runtime::DebugCode;
 using isoline::runtime::ExecutionEngine;
 using isoline::runtime::ExecutionMode;
 
@@ -94,6 +99,28 @@ TEST_CASE("OperationTable.oneRowPerIdInOrder")
         CHECK(OperationTable[index].form == form);
         CHECK(OperationTable[index].words == words);
     }
+}
+
+TEST_CASE("Code.debugStopHasAHeaderWordInDebugCodeOnly")
+{
+    // Only debug code holds the operation: asked for production code's, headerWord() ends the process
+    // (Contract.Code.productionCodeHasNoDebugStop).
+    for (auto const dispatch: availableDispatches())
+        CHECK(operationOfHeader(headerWord(dispatch, OperationId::DebugStop, DebugCode::Emitted))
+              == OperationId::DebugStop);
+}
+
+TEST_CASE("Code.everyDebugHeaderNamesItsOperation")
+{
+    for (auto const dispatch: availableDispatches())
+        for (auto const debugCode: { DebugCode::Omitted, DebugCode::Emitted })
+            for (auto const& row: OperationTable)
+            {
+                if (row.id == OperationId::DebugStop && debugCode == DebugCode::Omitted)
+                    continue;
+                INFO(row.name << " under dispatch " << std::to_underlying(dispatch));
+                CHECK(operationOfHeader(headerWord(dispatch, row.id, debugCode)) == row.id);
+            }
 }
 
 TEST_CASE("Code.loweredModuleKeepsItsArena")
@@ -158,4 +185,11 @@ TEST_CASE("Contract.Code.everyContainerUsesTheArena", "[.contract]")
         LoweredModule { std::move(arena), std::move(bodies), Dispatch::Switch, ExecutionMode::Production, 0,
                         LoweringStats {} };
     FAIL("SURVIVED: a function allocating from another resource outlives the arena check");
+}
+
+TEST_CASE("Contract.Code.productionCodeHasNoDebugStop", "[.contract]")
+{
+    isoline::runtime::testing::endAtContractViolation();
+    std::ignore = headerWord(Dispatch::Switch, OperationId::DebugStop, DebugCode::Omitted);
+    FAIL("SURVIVED: production code was given a debug stop's header word");
 }

@@ -2629,7 +2629,7 @@ namespace
             {
                 auto const operation = static_cast<OperationId>(code[offset]);
                 auto const extent = operationExtent(operation, code.subspan(offset));
-                code[offset] = headerWord(dispatch, operation);
+                code[offset] = headerWord(dispatch, operation, runtime::DebugCode::Omitted);
                 offset += extent;
             }
         };

@@ -32,6 +32,7 @@
 #include <isoline/interpreter/testing/Lowering.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
@@ -58,6 +59,8 @@ struct EngineUnderTest
     std::pmr::memory_resource* slotMemory = nullptr;
     /// The execution mode the interpreter's code is lowered for.
     runtime::ExecutionMode mode = runtime::ExecutionMode::Production;
+    /// Whether the interpreter runs debug code: code a test writes by hand, as no lowering emits any.
+    runtime::DebugCode debugCode = runtime::DebugCode::Omitted;
 };
 
 /// The reference interpreter.
@@ -67,6 +70,12 @@ inline constexpr auto Reference = EngineUnderTest {};
 [[nodiscard]] inline EngineUnderTest interpreterUnder(Dispatch dispatch) noexcept
 {
     return EngineUnderTest { .dispatch = dispatch };
+}
+
+/// The interpreter of debug code under @p dispatch.
+[[nodiscard]] inline EngineUnderTest debugInterpreterUnder(Dispatch dispatch) noexcept
+{
+    return EngineUnderTest { .dispatch = dispatch, .debugCode = runtime::DebugCode::Emitted };
 }
 
 /// The interpreter under each available dispatch, one per run of the calling test case (a Catch2
@@ -333,10 +342,11 @@ class Harness
   private:
     [[nodiscard]] static std::unique_ptr<runtime::ICodeExecutor> executorOf(EngineUnderTest engine)
     {
-        if (engine.dispatch && engine.slotMemory != nullptr)
-            return std::make_unique<Interpreter>(*engine.dispatch, *engine.slotMemory);
         if (engine.dispatch)
-            return std::make_unique<Interpreter>(*engine.dispatch);
+            return std::make_unique<Interpreter>(
+                *engine.dispatch,
+                engine.debugCode,
+                engine.slotMemory != nullptr ? *engine.slotMemory : *std::pmr::new_delete_resource());
         return std::make_unique<reference::ReferenceInterpreter>();
     }
 

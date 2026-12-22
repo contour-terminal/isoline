@@ -36,6 +36,7 @@
 #include <isoline/interpreter/testing/Lowering.hpp>
 #include <isoline/interpreter/testing/VectorOperations.hpp>
 #include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
@@ -94,6 +95,7 @@ using isoline::interpreter::testing::operationsOf;
 using isoline::interpreter::testing::prefixed;
 using isoline::interpreter::testing::Reference;
 using isoline::interpreter::testing::typesOf;
+using isoline::runtime::DebugCode;
 using isoline::runtime::F32;
 using isoline::runtime::F64;
 using isoline::runtime::I32;
@@ -718,14 +720,15 @@ TEST_CASE("Interpreter.runsTheOperationsNoLoweringEmitsYet")
     auto const dispatch = GENERATE(from_range(availableDispatches()));
     auto const byHand = [dispatch](LoweredModule const& lowered) {
         REQUIRE(lowered.functions().front().frameSlots >= 4);
-        return handWritten(lowered,
-                           { isoline::interpreter::headerWord(dispatch, OperationId::Nop),
-                             isoline::interpreter::headerWord(dispatch, OperationId::Const128),
-                             2,
-                             0x1111,
-                             0x2222,
-                             isoline::interpreter::headerWord(dispatch, OperationId::Return),
-                             2 });
+        return handWritten(
+            lowered,
+            { isoline::interpreter::headerWord(dispatch, OperationId::Nop, DebugCode::Omitted),
+              isoline::interpreter::headerWord(dispatch, OperationId::Const128, DebugCode::Omitted),
+              2,
+              0x1111,
+              0x2222,
+              isoline::interpreter::headerWord(dispatch, OperationId::Return, DebugCode::Omitted),
+              2 });
     };
     auto harness = Harness { functionOf({ binary::V128 }, { binary::V128 }, {}, localGet(0)),
                              interpreterUnder(dispatch),
@@ -1787,7 +1790,8 @@ TEST_CASE("Interpreter.everyOperationAgreesWithTheReference")
     checkBulkMemoryOperations(agreement);
     checkTableOperations(agreement);
 
-    // No lowering emits nop, which lowers to nothing; the vector operations, the v128 accesses and wide
+    // No lowering emits nop, which lowers to nothing, nor a debug stop, which only debug code holds
+    // (Dispatch.debugLoopsRunHandAssembledCode); the vector operations, the v128 accesses and wide
     // arithmetic are Simd_test.cpp's, which checks that every one of them runs (isVectorOperation()), and the
     // exception operations Exceptions_test.cpp's (Exceptions.everyExceptionOperationRuns), the threads
     // operations and shared memories' plain accesses InterpreterThreads', and the GC operations
@@ -1801,7 +1805,8 @@ TEST_CASE("Interpreter.everyOperationAgreesWithTheReference")
             || row.family == isoline::interpreter::OperationFamily::Aggregates
             || row.id == OperationId::LoadShared || row.id == OperationId::StoreShared)
             continue;
-        CHECK(agreement.executed().contains(row.id) != (row.id == OperationId::Nop));
+        CHECK(agreement.executed().contains(row.id)
+              != (row.id == OperationId::Nop || row.id == OperationId::DebugStop));
     }
 }
 
