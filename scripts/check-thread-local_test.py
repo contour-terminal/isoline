@@ -127,6 +127,10 @@ class ThreadLocalTest(unittest.TestCase):
         self.assertEqual(rulesOf(findingsOf({"runtime/Store.hpp": "static thread_local int depth;\n"})),
                          ["thread-local"])
 
+    def test_a_hit_in_an_included_fragment_fails(self):
+        self.assertEqual(rulesOf(findingsOf({"interpreter/Function.inc": "static thread_local int depth;\n"})),
+                         ["thread-local"])
+
     def test_a_hit_in_test_support_passes(self):
         self.assertEqual(findingsOf({"platform/testing/VirtualUnwindWindows.cpp": "thread_local int x = 0;\n"}),
                          [])
