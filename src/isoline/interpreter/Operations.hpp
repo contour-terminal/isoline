@@ -36,6 +36,7 @@
 #include <isoline/runtime/AtomicExecution.hpp>
 #include <isoline/runtime/AtomicKernels.hpp>
 #include <isoline/runtime/AtomicTrapOrder.hpp>
+#include <isoline/runtime/DebugHook.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Segment.hpp>
 #include <isoline/runtime/Store.hpp>
@@ -1738,6 +1739,35 @@ template <OperationId Id>
     }
 }
 
+/// Whether the debug stop before the instruction of @p ordinal goes to the debugger: every stop does, or
+/// that one.
+/// @param debug What the stops of the running instance read.
+/// @param ordinal The instruction's ordinal in its module.
+/// @return Whether it does.
+[[nodiscard]] ISOLINE_INTERPRETER_BODY bool isStopAskedFor(runtime::InstanceDebugState const& debug,
+                                                           uint32_t ordinal) noexcept
+{
+    constexpr auto Bits = uint32_t { std::numeric_limits<uint64_t>::digits };
+    return debug.attention->load(std::memory_order_relaxed) != 0
+           || ((debug.breakpoints[ordinal / Bits] >> (ordinal % Bits)) & 1U) != 0;
+}
+
+/// The debug stop: notes where the invocation is, and goes to the debugger where that asked for it. Neither a
+/// poll nor a step, so that debug code takes the steps production code does.
+/// @param state The registers; pc is left at the instruction it precedes.
+/// @return Flow::Continue to go on, or how execution stops.
+[[nodiscard]] ISOLINE_INTERPRETER_BODY Flow stopBeforeInstruction(State& state) noexcept
+{
+    constexpr auto Id = OperationId::DebugStop;
+    state.context->lastStop = state.pc;
+    auto const* const debug = state.context->instance->debug;
+    if (debug != nullptr && isStopAskedFor(*debug, secondIndexOf(immediateOperand<Id, 0>(state.pc))))
+        [[unlikely]]
+        if (auto const flow = runStep(state, debugStop); flow != Flow::Continue)
+            return flow;
+    return next<Id>(state);
+}
+
 /// The operations of a body of their own: control without operands, moves, constants, selects, globals,
 /// the accesses of memories other than memory 0, memory.size and memory.grow, the bulk operations, the table
 /// operations, the drops, the reference operations, unconditional branches, if, br_table, return, throw and
@@ -1749,8 +1779,10 @@ template <OperationId Id>
     auto const* pc = state.pc;
     if constexpr (Id == OperationId::Unreachable)
         return trapFlow(runtime::TrapCode::Unreachable);
-    else if constexpr (Id == OperationId::Nop || Id == OperationId::DebugStop)
+    else if constexpr (Id == OperationId::Nop)
         return next<Id>(state);
+    else if constexpr (Id == OperationId::DebugStop)
+        return stopBeforeInstruction(state);
     else if constexpr (Id == OperationId::Move64)
     {
         fp[slotOperand<0>(pc)] = fp[slotOperand<1>(pc)];

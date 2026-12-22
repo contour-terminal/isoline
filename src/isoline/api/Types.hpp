@@ -20,6 +20,7 @@
 #include <isoline/platform/FaultInterception.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -159,6 +160,9 @@ using interpreter::availableDispatches;
 using interpreter::bestDispatch;
 using interpreter::Dispatch;
 using interpreter::isAvailable;
+
+// --- Debug code (EngineConfig::debugCode) ---
+using runtime::DebugCode;
 
 // --- The compiled engine (EngineConfig::cpuFeatures, ::compile, ::spectre, ::speculationBarrier,
 // ::rowContextEntry,

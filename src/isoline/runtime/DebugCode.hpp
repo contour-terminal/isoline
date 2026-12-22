@@ -15,4 +15,7 @@ enum class DebugCode : uint8_t
     Emitted, ///< Debug code: a debug stop comes before every instruction, and nothing is merged across one.
 };
 
+/// The last DebugCode enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastDebugCode = DebugCode::Emitted;
+
 } // namespace isoline::runtime

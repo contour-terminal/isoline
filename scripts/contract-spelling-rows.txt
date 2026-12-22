@@ -540,6 +540,7 @@ interpreter/Interpreter.cpp | loweredModuleOf | 2 | a throwing interface
 interpreter/Interpreter.cpp | siteAt | 1 | a throwing interface
 interpreter/Interpreter.cpp | siteBefore | 1 | a throwing interface
 interpreter/Interpreter.cpp | Invocation::visitRoots | 1 | a throwing interface
+interpreter/Interpreter.cpp | Invocation::DebuggedInvocation::position | 1 | a throwing interface
 interpreter/Interpreter.cpp | runnerOf | 1 | a throwing interface
 interpreter/Interpreter.cpp | Interpreter::invoke | 3 | a throwing interface
 interpreter/Listing.cpp | describeEntries | 1 | a throwing interface
