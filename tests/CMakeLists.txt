@@ -933,7 +933,9 @@ if(Python3_Interpreter_FOUND)
     # since the probe alone would hide the libraries' symbols. And the checker's own fixtures.
     # Portable ranges: no first-party source uses a C++23 range adaptor that a supported standard library lacks
     # (scripts/check-portable-ranges.py; Apple's libc++ lacks views::chunk, enumerate, stride and others, which
-    # libstdc++ and MSVC's STL have, so only the macOS lane would notice, after review). And its fixtures.
+    # libstdc++ and MSVC's STL have, so only the macOS lane would notice, after review), and no search algorithm's
+    # result is bound to a pointer (MSVC's std::array iterator is none, so only the Windows lane would notice).
+    # And its fixtures.
     add_test(NAME check-portable-ranges
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-portable-ranges.py"
                      --root "${PROJECT_SOURCE_DIR}")
