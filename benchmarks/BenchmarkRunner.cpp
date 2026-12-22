@@ -2,7 +2,7 @@
 //
 // isoline-benchmark <module.wasm> <iterations> [--engine interpreter|reference|compiled]
 //                   [--dispatch switch|threaded|tailcall] [--invocations <count>]
-//                   [--bounds explicit|guard-parity|guard-capped]
+//                   [--bounds explicit|guard-parity|guard-capped] [--debug]
 // isoline-benchmark --measure first-fault [--engine ...] [--bounds ...]
 //
 // Loads a benchmark guest (benchmarks/guests) on one Isoline engine (the compiled one given the running CPU's
@@ -15,7 +15,8 @@
 // the process's fault handler (--bounds guard-*: the compiled engine leaves its bounds checks to guard pages
 // of a published layout, GuestRun.hpp's BoundsTable). --measure first-fault runs outOfBoundsModule() instead
 // of a guest, once: the call's time from entry to its out-of-bounds trap returned, the process's first fault,
-// which scripts/benchmark.py publishes as a cold row.
+// which scripts/benchmark.py publishes as a cold row. --debug runs the interpreter's debug code with a
+// debugger attached that asks for no stop (runGuest()).
 #include <core/Clock.hpp>
 #include <core/platform/NativeFileSystem.hpp>
 
@@ -39,6 +40,7 @@
 
 #include "GuestRun.hpp"
 #include <isoline/api/Engine.hpp>
+#include <isoline/api/EngineUse.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
@@ -86,7 +88,7 @@ struct Arguments
 constexpr auto Usage =
     std::string_view { "usage: isoline-benchmark <module.wasm> <iterations> [--engine "
                        "interpreter|reference|compiled] [--dispatch switch|threaded|tailcall] [--invocations "
-                       "<count>] [--bounds explicit|guard-parity|guard-capped]\n"
+                       "<count>] [--bounds explicit|guard-parity|guard-capped] [--debug]\n"
                        "       isoline-benchmark --measure first-fault [--engine ...] [--bounds ...]\n" };
 
 /// @p text as a whole unsigned 32-bit number, or nothing.
@@ -112,6 +114,11 @@ std::expected<Arguments, std::string> parse(std::span<char const* const> argv)
         if (!word.starts_with("--"))
         {
             positional.push_back(word);
+            continue;
+        }
+        if (word == "--debug")
+        {
+            arguments.config.debugCode = isoline::api::DebugCode::Emitted;
             continue;
         }
         if (rest.empty())
@@ -163,6 +170,8 @@ std::expected<Arguments, std::string> parse(std::span<char const* const> argv)
     if (arguments.bounds->checks == isoline::benchmarks::BoundsChecks::GuardPages
         && arguments.config.engine != isoline::api::ExecutionEngine::Compiled)
         return std::unexpected { std::string { "guard pages are the compiled engine's alone" } };
+    if (!isoline::api::engines::admitsDebugCode(arguments.config.engine, arguments.config.debugCode))
+        return std::unexpected { std::string { "debug code is the interpreter's alone" } };
     if (arguments.measure == Measure::FirstFault)
     {
         if (!positional.empty())
