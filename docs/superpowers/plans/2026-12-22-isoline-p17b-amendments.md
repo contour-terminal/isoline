@@ -51,7 +51,7 @@ does not change stands.
 - **A re-entrant synchronous call is allowed,** as in P12 D12: a host function may call into its store
   synchronously; the component model's may-enter rule decides. D7's row "`isoline_component_func_call` on
   a concurrent store: refused" is withdrawn (there are no concurrent stores any more).
-- **Error codes start at 35** (P17a ends at `ISOLINE_ERROR_OBJECT_REFUSED = 34`). P17a's paths apply:
+- **Error codes start at 36** (P17a ends at `ISOLINE_ERROR_RESULT_UNAVAILABLE = 35`, added by its review fixes). P17a's paths apply:
   tests in `src/isoline/c/*_test.cpp` (C++ Catch2 over the C entry points) and `tests/c/*_test.c` (pure
   C), fuzz rows in `tests/fuzz/CApiOperationRows.hpp`.
 - **The ABI stays at minor 0.1.** No release was tagged after P17a.
@@ -314,24 +314,24 @@ flag), the stream callbacks' buffer contracts, and the WASI loop-thread check. F
 
 ## Error codes
 
-From 35, one row each in `ErrorRows`, in this order (the plan's 31–47 renumbered; `EXECUTOR_KIND`,
+From 36, one row each in `ErrorRows`, in this order (the plan's 31–47 renumbered; `EXECUTOR_KIND`,
 `CONCURRENCY_SETUP` and `WRONG_THREAD` dropped with the executors):
 
 | Code | Name | From |
 |---|---|---|
-| 35 | `COMPONENT_DECODE` | component load |
-| 36 | `COMPONENT_VALIDATION` | component load |
-| 37 | `CORE_MODULE_LOAD` | component load |
-| 38 | `UNSATISFIED_IMPORT` | instantiate |
-| 39 | `IMPORT_TYPE_MISMATCH` | instantiate |
-| 40 | `FOREIGN_INSTANCE` | instantiate |
-| 41 | `INSTANTIATION_FAILURE` | instantiate |
-| 42 | `VALUE_TYPE_MISMATCH` | values |
-| 43 | `VALUE_BUDGET_EXCEEDED` | values |
-| 44 | `WASI_SETUP` | WASI |
-| 45 | `NOT_A_COMMAND` | WASI |
-| 46 | `NETWORK_RULE` | WASI |
-| 47 | `WIT` | host interfaces |
+| 36 | `COMPONENT_DECODE` | component load |
+| 37 | `COMPONENT_VALIDATION` | component load |
+| 38 | `CORE_MODULE_LOAD` | component load |
+| 39 | `UNSATISFIED_IMPORT` | instantiate |
+| 40 | `IMPORT_TYPE_MISMATCH` | instantiate |
+| 41 | `FOREIGN_INSTANCE` | instantiate |
+| 42 | `INSTANTIATION_FAILURE` | instantiate |
+| 43 | `VALUE_TYPE_MISMATCH` | values |
+| 44 | `VALUE_BUDGET_EXCEEDED` | values |
+| 45 | `WASI_SETUP` | WASI |
+| 46 | `NOT_A_COMMAND` | WASI |
+| 47 | `NETWORK_RULE` | WASI |
+| 48 | `WIT` | host interfaces |
 
 `isoline_trap_failure` gains `LOCKED_DOWN`, `CANCELLED`, `STORE_DELETED` (rows appended);
 `REQUIRES_ASYNC` and `NO_EXECUTOR` are dropped.
