@@ -23,6 +23,9 @@ struct StatementCode
     uint32_t line = 0; ///< The line.
     /// The module offset of the row that begins the statement. It tells the inlined call the code belongs to.
     uint32_t statement = 0;
+    /// The module offset of the first row of its run: the rows of the line that no other line interrupts.
+    uint32_t run = 0;
+    uint32_t column = 0;         ///< The column of the row that begins the statement, from 1; 0 if not known.
     debug::OffsetRange range {}; ///< The code.
 
     /// Equal when all are.
@@ -47,7 +50,9 @@ class LiveCode
     /// Asks about a function that the module defines.
     /// @param lines Its rows.
     /// @param map The module's code, which must outlive this.
-    LiveCode(FunctionLines const& lines, debug::CodeMap const& map) noexcept;
+    /// @param stepBudget How many instructions may be looked at; afterwards what is left. It must outlive
+    /// this.
+    LiveCode(FunctionLines const& lines, debug::CodeMap const& map, uint64_t& stepBudget) noexcept;
 
     /// Whether a breakpoint for some code has a place: an instruction in it that can be reached, or, for code
     /// in the prologue, one behind that. Else the code is dead, and the next instruction that is not would be
@@ -61,6 +66,7 @@ class LiveCode
     [[nodiscard]] std::optional<uint32_t> stopFrom(uint32_t offset);
 
     debug::CodeMap const* _map;
+    uint64_t* _stepBudget;
     uint32_t _function;
     uint32_t _setUpEnd;            ///< The end of the prologue; 0 without one.
     std::optional<uint32_t> _from; ///< The offset _stop was looked up for.
@@ -74,8 +80,8 @@ struct LinePlace
     uint32_t offset = 0; ///< The module offset of the instruction to stop at.
 };
 
-/// The places of lines in a function: for each line, and for each inlined copy of it apart, as many as every
-/// way over the line needs to pass one (placesOnEveryWay()).
+/// The places of lines in a function, for each line and for each inlined copy of it apart: as many as every
+/// way over the line needs to pass one, and one for each copy of its code (placesOnEveryWay()).
 ///
 /// Where the calls are not known each statement counts as a copy of its own. A client then stops more often
 /// than it needs to, at the places it would have with the calls known, and others.

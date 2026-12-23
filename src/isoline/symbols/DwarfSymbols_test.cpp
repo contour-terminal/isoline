@@ -149,14 +149,14 @@ TEST_CASE("DwarfSymbols.givesAPlaceToEachInlinedCopy")
     auto const at = [&](std::string_view text) {
         return addressesOf(*symbols, map, "/guest/inlined.cpp", lineWith("inlined.cpp", text));
     };
-    // The addresses are those of the record. In outer(), the line has three runs in one copy; twoCalls() has
-    // two copies, whose runs take turns.
-    CHECK(at("// stop: innermost") == std::vector<uint64_t> { 58, 146, 361, 384 });
+    // The addresses are those of the record. In outer(), the line has three runs in one copy, all of one
+    // column; twoCalls() has two copies, whose runs take turns.
+    CHECK(at("// stop: innermost") == std::vector<uint64_t> { 58, 71, 95, 146, 361, 368, 384 });
     CHECK(at("// stop: scaled") == std::vector<uint64_t> { 312, 336 });
     // The two copies in templates().
-    CHECK(at("T const result = value") == std::vector<uint64_t> { 298, 348 });
-    // The head of the loop: before it, and in it again, but one place.
-    CHECK(at("for (int index = 0;") == std::vector<uint64_t> { 116 });
+    CHECK(at("T const result = value") == std::vector<uint64_t> { 298, 348, 351 });
+    // The optimiser wrote the loop's condition twice, before the loop and at its end, where every turn ends.
+    CHECK(at("for (int index = 0;") == std::vector<uint64_t> { 120, 178 });
     // A function that was dropped has no place.
     CHECK(placesOf(*symbols, "/guest/inlined.cpp", lineWith("inlined.cpp", "int const never"))
               .value()
@@ -349,7 +349,7 @@ TEST_CASE("DwarfSymbols.tellsInlinedCopiesApart")
                                                                                           { 25, 5 },
                                                                                           { 30, 8 },
                                                                                           { 40, 5 } })
-        program.row(made.at(0, byte), 1, line, Statement);
+        program.row(made.at(0, byte), 1, line, Statement, 1 + byte); // No copies by the columns.
     program.end(made.at(0, 62));
     made.unit({ "a.c" }, program);
     made.inlined(made.at(0, 10), made.at(0, 20));
@@ -365,6 +365,57 @@ TEST_CASE("DwarfSymbols.tellsInlinedCopiesApart")
           == Places { { 0, 5 }, { 0, 10 }, { 0, 15 }, { 0, 20 }, { 0, 25 }, { 0, 40 } });
     CHECK(placesOf(*poor, "b.c", 5).value().detail.contains("not told apart"));
     CHECK(placesOf(*poor, "b.c", 7).value().detail.empty());
+}
+
+TEST_CASE("DwarfSymbols.givesAPlaceToEachRunOfOneColumn")
+{
+    auto made = MadeUp { { nops(60) } };
+    auto program = LineProgram {};
+    program.row(made.at(0, 1), 1, 1, PrologueEnd);
+    // Two statements in a run, and a run of the second one's column; another whose column is its own.
+    program.row(made.at(0, 5), 1, 5, Statement, 7).row(made.at(0, 7), 1, 5, Statement, 9);
+    program.row(made.at(0, 9), 1, 6, Statement, 9).row(made.at(0, 11), 1, 5, Statement, 9);
+    // Code of no line interrupts no run.
+    program.row(made.at(0, 13), 1, 0, NoStatement).row(made.at(0, 15), 1, 5, Statement, 9);
+    program.row(made.at(0, 17), 1, 6, Statement, 9).row(made.at(0, 19), 1, 5, Statement, 11);
+    program.row(made.at(0, 21), 1, 6, Statement, 9).end(made.at(0, 62));
+    made.unit({ "a.c" }, program);
+    CHECK(made.places(*made.open(), "a.c", 5) == Places { { 0, 5 }, { 0, 11 } });
+}
+
+TEST_CASE("DwarfSymbols.takesNeighbouringCopiesForRunsOfTheirOwn")
+{
+    // Line 5 of the function, and again; right before that, of an inlined call.
+    auto made = MadeUp { { nops(60) } };
+    auto program = LineProgram {};
+    program.row(made.at(0, 1), 1, 1, PrologueEnd).row(made.at(0, 5), 1, 5, Statement, 7);
+    program.row(made.at(0, 7), 1, 6, Statement, 7).row(made.at(0, 10), 1, 5, Statement, 7);
+    program.row(made.at(0, 15), 1, 5, Statement, 7).end(made.at(0, 62));
+    made.unit({ "a.c" }, program);
+    made.inlined(made.at(0, 10), made.at(0, 15));
+    CHECK(made.places(*made.open(), "a.c", 5) == Places { { 0, 5 }, { 0, 10 }, { 0, 15 } });
+}
+
+TEST_CASE("DwarfSymbols.countsTheDeadCodeItLooksThrough")
+{
+    // `return` and much dead code, a line of which looks for the next stop, for each unit that has the rows.
+    auto body = nops(20'000);
+    body[1] = 0x0F;
+    auto made = MadeUp { { body, body } };
+    auto program = LineProgram {};
+    for (auto const function: { 0U, 1U })
+    {
+        program.row(made.at(function, 1), 1, 1, PrologueEnd);
+        program.row(made.at(function, 5), 1, 5, Statement).end(made.at(function, 20'002));
+    }
+    for ([[maybe_unused]] auto const unit: std::views::iota(0, 100))
+        made.unit({ "a.c" }, program);
+    // It ends between the two functions of a table.
+    auto const poor = made.open({ .readBudget = 1'010'000 });
+    CHECK(placesOf(*poor, "a.c", 5).error().code == SymbolErrorCode::TooLarge);
+    CHECK(poor->linesWithCode("a.c", 5, 5).error().code == SymbolErrorCode::TooLarge);
+    auto const rich = made.open({ .readBudget = 10'000'000 });
+    CHECK(placesOf(*rich, "a.c", 5).error().code == SymbolErrorCode::NoCode);
 }
 
 TEST_CASE("DwarfSymbols.tellsCopiesApartByWhereTheirRowsAre")
@@ -386,8 +437,8 @@ TEST_CASE("DwarfSymbols.readsNoMoreEntriesThanOneQuestionMay")
     for (auto const function: { 0U, 1U })
     {
         auto program = LineProgram {};
-        program.row(made.at(function, 1), 1, 1, PrologueEnd).row(made.at(function, 5), 1, 5, Statement);
-        program.row(made.at(function, 10), 1, 6, Statement).row(made.at(function, 15), 1, 5, Statement);
+        program.row(made.at(function, 1), 1, 1, PrologueEnd).row(made.at(function, 5), 1, 5, Statement, 7);
+        program.row(made.at(function, 10), 1, 6, Statement).row(made.at(function, 15), 1, 5, Statement, 9);
         made.unit({ "all.h" }, program.end(made.at(function, 32)));
         for ([[maybe_unused]] auto const call: std::views::iota(0, 200))
             made.inlined(made.at(function, 20), made.at(function, 21));

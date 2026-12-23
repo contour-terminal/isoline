@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/binary/Opcode.hpp>
 #include <isoline/debug/CodeLocation.hpp>
 #include <isoline/debug/CodeMap.hpp>
 #include <isoline/dwarf/testing/DebugGuest.hpp>
@@ -80,6 +81,19 @@ struct Code
 
 /// The places the record gives a line: the lowest address in each function and in each inlined copy.
 using Expected = std::map<std::pair<std::string, uint64_t>, std::set<uint64_t>>;
+
+/// The first instruction from @p where on that opens no block: a branch back to a loop goes behind the
+/// `loop`.
+[[nodiscard]] uint32_t insideOf(isoline::debug::CodeMap const& map, uint32_t where)
+{
+    auto const function = map.codeOf(map.functionAt(where).value()).value();
+    auto const& offsets = function.get().instructionOffsets;
+    auto index = static_cast<std::size_t>(std::ranges::find(offsets, where) - offsets.begin());
+    using enum isoline::binary::Opcode;
+    while (function.get().body[index].opcode == Block || function.get().body[index].opcode == Loop)
+        ++index;
+    return offsets[index];
+}
 
 /// The places of every line of a record.
 [[nodiscard]] Expected expectedOf(json::Value const& record)
@@ -202,13 +216,20 @@ TEST_CASE("SymbolsOracle.placesOfEveryLine")
                 // There may be more of them: where one is not passed on every way over the line. That they
                 // are enough is what PathCover_test.cpp asks.
                 std::ranges::sort(wanted);
-                CHECK(std::ranges::includes(given, wanted));
+                auto const repeated = std::ranges::unique(wanted);
+                wanted.erase(repeated.begin(), repeated.end());
+                // The place of a head, which is at the prologue's end, may be where a block begins; that of
+                // the line's own code there is inside.
+                CHECK(std::ranges::all_of(wanted, [&](uint32_t offset) {
+                    return std::ranges::binary_search(given, offset)
+                           || std::ranges::binary_search(given, insideOf(map, offset));
+                }));
                 ++lineCount;
-                moreCount += given.size() > wanted.size() ? 1 : 0;
+                moreCount += name.contains("-o0-") && given.size() > wanted.size() ? 1 : 0;
             }
         }
     }
-    // The guests are not optimised for the most part, so that one place a copy is the rule.
+    // Without optimisation one place a copy is the rule.
     CHECK(lineCount > 1000);
     CHECK(moreCount < lineCount / 50);
 }

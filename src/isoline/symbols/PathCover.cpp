@@ -5,8 +5,10 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <ranges>
+#include <set>
 #include <span>
 #include <utility>
 #include <vector>
@@ -34,6 +36,29 @@ namespace
     /// How many keys one walk looks at.
     constexpr auto KeysPerWalk = uint32_t { 63 };
 
+    /// Whether an instruction opens a block, so that what follows is run again without it.
+    [[nodiscard]] constexpr bool opensBlock(binary::Opcode opcode) noexcept
+    {
+        using enum binary::Opcode;
+        return opcode == Block || opcode == Loop || opcode == TryTable;
+    }
+
+    /// Whether a run has a place.
+    enum class PlaceIn : uint8_t
+    {
+        No,
+        Inside,  ///< Not at its beginning: some ways enter it behind that, past no other place.
+        AtBegin, ///< At its beginning, or for one in the prologue at the end of that.
+    };
+
+    /// What the walks learn of a run.
+    struct Run
+    {
+        uint32_t key = 0;
+        std::optional<uint32_t> first; ///< Where a place at its beginning would be, if it can be reached.
+        PlaceIn place = PlaceIn::No;
+    };
+
     /// One walk over a function's body.
     class Walk
     {
@@ -43,11 +68,13 @@ namespace
              std::span<CodeToCover const> code,
              uint32_t setUpEnd,
              uint32_t firstKey,
+             std::span<Run> runs,
              std::vector<CoveringPlace>& places) noexcept:
             _function { &function },
             _code { code },
             _setUpEnd { setUpEnd },
             _firstKey { firstKey },
+            _runs { runs },
             _places { &places }
         {
         }
@@ -65,13 +92,9 @@ namespace
                     return false;
                 --stepBudget;
                 auto const offset = _function->instructionOffsets[index];
-                arrive(offset);
+                arrive(index, offset);
                 execute(_function->body[index], offset);
             }
-            // Code that only the validator takes for reachable: nothing will stop there, but it has a place.
-            for (auto const& place: _unsure)
-                if ((_placed & bitOf(place.key)) == 0)
-                    _places->push_back(place);
             return true;
         }
 
@@ -86,31 +109,69 @@ namespace
         };
 
         /// Takes the places that the instruction at @p offset has to be.
-        void arrive(uint32_t offset)
+        void arrive(std::size_t index, uint32_t offset)
         {
             // Code that has no instruction, such as the locals before the first one, only matters in the
             // prologue.
             while (!_code.empty() && _code.front().range.end <= offset)
             {
                 if (_code.front().range.begin < _setUpEnd)
-                    _waiting |= _here & bitOf(_code.front().key);
+                    wait(_code.front());
                 _code = _code.subspan(1);
             }
-            if (!_code.empty() && _code.front().range.begin <= offset)
-            {
-                auto const key = bitOf(_code.front().key);
-                if (offset < _setUpEnd)
-                    _waiting |= _here & key;
-                else
-                    take(key, offset);
-                if (_here != 0 && key != 0 && ((_placed | _seen) & key) == 0)
-                {
-                    _seen |= key;
-                    _unsure.push_back(CoveringPlace { .key = _code.front().key, .offset = offset });
-                }
-            }
+            auto const isCode = !_code.empty() && _code.front().range.begin <= offset;
+            if (isCode && offset < _setUpEnd)
+                wait(_code.front());
+            else if (isCode && goesOnInside(index))
+                _waiting &= ~bitOf(_code.front().key); // What waits has its place in there too.
+            else if (isCode)
+                reach(_code.front(), offset);
             if (offset >= _setUpEnd)
                 takeWaiting(offset);
+        }
+
+        /// Notes that code in the prologue is reached, whose place is to come.
+        void wait(CodeToCover const& code)
+        {
+            _waiting |= _here & bitOf(code.key);
+            if (bitOf(code.key) != 0)
+                _runs[code.run].place = PlaceIn::AtBegin;
+        }
+
+        /// Whether the instruction opens a block and the code goes on with what is in it. Then the place is
+        /// in there: a branch back to a loop does not come by here.
+        [[nodiscard]] bool goesOnInside(std::size_t index)
+        {
+            // The first instruction from here on that opens nothing; there is one, as the last closes the
+            // body. It is looked for once for blocks that begin one in the other.
+            if (!_inside.has_value() || *_inside < index)
+            {
+                auto const rest = std::span { _function->body }.subspan(index);
+                _inside = index
+                          + static_cast<std::size_t>(
+                              std::ranges::find_if_not(rest, opensBlock, &binary::Instruction::opcode)
+                              - rest.begin());
+            }
+            if (*_inside == index)
+                return false;
+            auto const offset = _function->instructionOffsets[*_inside];
+            auto const code = std::ranges::upper_bound(
+                _code, offset, {}, [](CodeToCover const& each) { return each.range.end; });
+            return code != _code.end() && code->range.begin <= offset && code->run == _code.front().run;
+        }
+
+        /// Takes a place for code at @p offset if some way gets here past none.
+        void reach(CodeToCover const& code, uint32_t offset)
+        {
+            auto const key = bitOf(code.key);
+            if (key == 0 || _here == 0)
+                return;
+            auto& run = _runs[code.run];
+            if (!run.first.has_value())
+                run.first = offset;
+            if ((_here & key) != 0 && run.place != PlaceIn::AtBegin)
+                run.place = run.first == offset ? PlaceIn::AtBegin : PlaceIn::Inside;
+            take(key, offset);
         }
 
         /// Follows the ways from an instruction to those behind it.
@@ -203,7 +264,6 @@ namespace
         {
             auto missing = keys & _here & ~Reached;
             _here &= ~missing;
-            _placed |= missing;
             while (missing != 0)
             {
                 _places->push_back(CoveringPlace {
@@ -224,15 +284,70 @@ namespace
         std::span<CodeToCover const> _code; ///< That from the current instruction on.
         uint32_t _setUpEnd;
         uint32_t _firstKey;
+        std::span<Run> _runs;
         std::vector<CoveringPlace>* _places;
         std::vector<Frame> _frames;
-        Ways _here = AllWays; ///< At the current instruction.
-        Ways _waiting = 0;    ///< Keys with code in the prologue, whose place is to come.
-        Ways _placed = 0;     ///< Keys with a place.
-        Ways _seen = 0;       ///< Keys in _unsure.
-        /// The first code of keys that had no place there, though it counts as reachable.
-        std::vector<CoveringPlace> _unsure;
+        std::optional<std::size_t> _inside; ///< What goesOnInside() found last.
+        Ways _here = AllWays;               ///< At the current instruction.
+        Ways _waiting = 0;                  ///< Keys with code in the prologue, whose place is to come.
     };
+
+    /// Gives each run a place that has none and is a copy of one that has, as placesOnEveryWay() says; and
+    /// each key that has none its first run's.
+    void placeCopies(std::span<CodeToCover const> code,
+                     std::span<Run> runs,
+                     std::vector<CoveringPlace>& places)
+    {
+        // A key without a place has code that only the validator takes for reachable.
+        auto placed = std::set<uint32_t> {};
+        for (auto const& run: runs)
+            if (run.place != PlaceIn::No)
+                placed.insert(run.key);
+        auto const placeAtBegin = [&places](Run& run) {
+            if (run.place == PlaceIn::AtBegin || !run.first.has_value())
+                return;
+            places.push_back(CoveringPlace { .key = run.key, .offset = *run.first });
+            run.place = PlaceIn::AtBegin;
+        };
+        for (auto& run: runs)
+            if (run.first.has_value() && placed.insert(run.key).second)
+                placeAtBegin(run);
+
+        // The runs of each key and column; a run that got a place gives one to those of its columns. Where a
+        // column of a key is not known, it is taken for that of every run, so all of them are copies.
+        auto keysWithUnknown = std::set<uint32_t> {};
+        for (auto const& each: code)
+            if (each.part == StatementPart::Begins && each.column == 0)
+                keysWithUnknown.insert(each.key);
+        auto columnsOf = std::vector<std::vector<uint32_t>>(runs.size());
+        auto runsAt = std::map<std::pair<uint32_t, uint32_t>, std::vector<uint32_t>> {};
+        for (auto const& each: code)
+        {
+            if (each.part != StatementPart::Begins)
+                continue;
+            auto const column = keysWithUnknown.contains(each.key) ? 0 : each.column;
+            columnsOf[each.run].push_back(column);
+            runsAt[{ each.key, column }].push_back(each.run);
+        }
+        auto toFollow = std::vector<uint32_t> {};
+        for (auto const index: std::views::iota(std::size_t { 0 }, runs.size()))
+            if (runs[index].place != PlaceIn::No)
+                toFollow.push_back(static_cast<uint32_t>(index));
+        while (!toFollow.empty())
+        {
+            auto const index = toFollow.back();
+            toFollow.pop_back();
+            for (auto const column: std::exchange(columnsOf[index], {}))
+                for (auto const other: std::exchange(runsAt[{ runs[index].key, column }], {}))
+                {
+                    if (other == index)
+                        continue;
+                    placeAtBegin(runs[index]);
+                    placeAtBegin(runs[other]);
+                    toFollow.push_back(other);
+                }
+        }
+    }
 
 } // namespace
 
@@ -245,9 +360,13 @@ std::optional<std::vector<CoveringPlace>> placesOnEveryWay(binary::Function cons
     if (code.empty())
         return places;
     auto const lastKey = std::ranges::max(code, {}, &CodeToCover::key).key;
+    auto runs = std::vector<Run>(std::size_t { code.back().run } + 1);
+    for (auto const& each: code)
+        runs[each.run].key = each.key;
     for (auto const walk: std::views::iota(0U, (lastKey / KeysPerWalk) + 1))
-        if (!Walk { function, code, setUpEnd, walk * KeysPerWalk, places }.run(stepBudget))
+        if (!Walk { function, code, setUpEnd, walk * KeysPerWalk, runs, places }.run(stepBudget))
             return std::nullopt;
+    placeCopies(code, runs, places);
     return places;
 }
 

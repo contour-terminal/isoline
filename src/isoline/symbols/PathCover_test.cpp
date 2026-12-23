@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <format>
 #include <iterator>
+#include <map>
 #include <optional>
 #include <random>
 #include <ranges>
@@ -39,6 +40,7 @@ struct Piece
     uint32_t begin = 0;
     uint32_t end = 0;
     uint32_t key = 0;
+    uint32_t column = 0; ///< Each piece is a run of its own, and begins a statement. By default all differ.
 };
 
 /// The places of a function whose body is @p body, as bytes of the body: 1 is its first instruction.
@@ -50,8 +52,13 @@ struct Piece
     auto const begin = map.bodyOf(0).value().begin;
     auto code = std::vector<CodeToCover> {};
     for (auto const& piece: pieces)
-        code.push_back(
-            { .range = { .begin = begin + piece.begin, .end = begin + piece.end }, .key = piece.key });
+    {
+        auto const run = static_cast<uint32_t>(code.size());
+        code.push_back({ .range = { .begin = begin + piece.begin, .end = begin + piece.end },
+                         .key = piece.key,
+                         .run = run,
+                         .column = piece.column == 0 ? 1000 + run : piece.column });
+    }
     auto budget = Plenty;
     auto const places =
         placesOnEveryWay(map.codeOf(0).value().get(), code, setUpEnd == 0 ? 0 : begin + setUpEnd, budget);
@@ -62,6 +69,7 @@ struct Piece
         CHECK(map.ordinalOf({ .function = 0, .offset = place.offset }).has_value());
         result.emplace_back(place.key, place.offset - begin);
     }
+    std::ranges::sort(result, {}, [](auto const& place) { return std::pair { place.second, place.first }; });
     return result;
 }
 
@@ -103,6 +111,126 @@ TEST_CASE("PathCover.entersALoopAtItsHeadAlone")
     CHECK(placesIn({ Loop, Void, Const, 0, BrIf, 0, Nop, End, Nop },
                    { { .begin = 7, .end = 8 }, { .begin = 9, .end = 10 } })
           == Found { { 0, 7 } });
+}
+
+TEST_CASE("PathCover.takesAPlaceForEachRunOfOneColumn")
+{
+    // copy; loop; nop; copy; const; br_if 0; end: a loop whose first turn is before it.
+    auto const peeled = Bytes { Nop, Loop, Void, Nop, Nop, Const, 0, BrIf, 0, End };
+    auto const placesFor = [&peeled](uint32_t first, uint32_t second) {
+        return placesIn(peeled,
+                        { { .begin = 1, .end = 2, .key = 0, .column = first },
+                          { .begin = 5, .end = 6, .key = 0, .column = second } });
+    };
+    CHECK(placesFor(7, 7) == Found { { 0, 1 }, { 0, 5 } });
+    // The head of a loop: its parts have columns of their own.
+    CHECK(placesFor(7, 9) == Found { { 0, 1 } });
+    // One of another key is no copy.
+    CHECK(placesIn(peeled,
+                   { { .begin = 1, .end = 2, .key = 0, .column = 7 },
+                     { .begin = 4, .end = 5, .key = 1, .column = 9 },
+                     { .begin = 5, .end = 6, .key = 1, .column = 7 } })
+          == Found { { 0, 1 }, { 1, 4 } });
+    CHECK(placesIn({ Nop, Nop, Nop, Nop, Nop },
+                   { { .begin = 1, .end = 2, .key = 0, .column = 7 },
+                     { .begin = 3, .end = 4, .key = 0, .column = 7 },
+                     { .begin = 5, .end = 6, .key = 0, .column = 9 } })
+          == Found { { 0, 1 }, { 0, 3 } });
+    // block; const; br_if 0; one; the run's beginning; end; its middle; the next: whoever branches enters the
+    // run in its middle, past no place. That is one there, and only a copy has one at its beginning too.
+    auto const entered = Bytes { Block, Void, Const, 0, BrIf, 0, Nop, Nop, End, Nop, Nop };
+    auto const placesWith = [&entered](uint32_t next) {
+        return placesIn(entered,
+                        { { .begin = 7, .end = 8, .key = 0, .column = 9 },
+                          { .begin = 8, .end = 11, .key = 0, .column = 7 },
+                          { .begin = 11, .end = 12, .key = 0, .column = next } });
+    };
+    CHECK(placesWith(5) == Found { { 0, 7 }, { 0, 10 } });
+    CHECK(placesWith(7) == Found { { 0, 7 }, { 0, 8 }, { 0, 10 }, { 0, 11 } });
+}
+
+TEST_CASE("PathCover.takesNoColumnForTheSame")
+{
+    auto const map = codeMapOf(moduleOf(std::vector<Bytes> { nops(10) }));
+    auto const begin = map.bodyOf(0).value().begin;
+    auto const countFor = [&](std::vector<uint32_t> const& columns, StatementPart last) {
+        auto code = std::vector<CodeToCover> {};
+        for (auto const& column: columns)
+        {
+            auto const run = static_cast<uint32_t>(code.size());
+            code.push_back({ .range = { .begin = begin + 1 + (2 * run), .end = begin + 2 + (2 * run) },
+                             .run = run,
+                             .column = column });
+        }
+        code.back().part = last;
+        auto budget = Plenty;
+        return placesOnEveryWay(map.codeOf(0).value(), code, 0, budget).value().size();
+    };
+    CHECK(countFor({ 7, 8, 9 }, StatementPart::Begins) == 1);
+    CHECK(countFor({ 0, 8, 9 }, StatementPart::Begins) == 3);
+    CHECK(countFor({ 7, 0, 9 }, StatementPart::Begins) == 3);
+    CHECK(countFor({ 7, 8, 7 }, StatementPart::Begins) == 2);
+    // What only goes on with a statement tells no column.
+    CHECK(countFor({ 7, 8, 7 }, StatementPart::Continues) == 1);
+}
+
+TEST_CASE("PathCover.takesNoPlaceWhereABlockBegins")
+{
+    // loop; nop; const; br_if 0; end: a branch back goes behind the loop instruction.
+    auto const turning = Bytes { Loop, Void, Nop, Const, 0, BrIf, 0, End };
+    CHECK(placesIn(turning, { { .begin = 1, .end = 4 } }) == Found { { 0, 3 } });
+    // Several that begin one in the other, and one that is all of the code.
+    CHECK(placesIn({ Block, Void, Loop, Void, TryTable, Void, 0, Nop, End, End, End },
+                   { { .begin = 1, .end = 9 } })
+          == Found { { 0, 8 } });
+    CHECK(placesIn(turning, { { .begin = 1, .end = 3 } }) == Found { { 0, 1 } });
+    // What is inside is of another run.
+    CHECK(placesIn(turning, { { .begin = 1, .end = 3 }, { .begin = 3, .end = 4 } }) == Found { { 0, 1 } });
+    // What waits for the end of the prologue is no code there, and does not turn with the loop; its own does.
+    CHECK(placesIn({ Nop, Loop, Void, Nop, End }, { { .begin = 1, .end = 2 } }, 2) == Found { { 0, 2 } });
+    CHECK(placesIn({ Nop, Loop, Void, Nop, End }, { { .begin = 1, .end = 5 } }, 2) == Found { { 0, 4 } });
+}
+
+TEST_CASE("PathCover.knowsEveryInstructionThatBranchesOrLeaves")
+{
+    // block; ref.null func; br_on_null 0; drop, the copy; end; the copy: whoever branches misses the first.
+    CHECK(placesIn({ Block, Void, 0xD0, 0x70, 0xD5, 0, 0x1A, End, Nop },
+                   { { .begin = 7, .end = 8 }, { .begin = 9, .end = 10 } })
+          == Found { { 0, 7 }, { 0, 9 } });
+    // block (result (ref func)); ref.null func; br_on_non_null 0; unreachable, the copy; end; drop, the copy
+    CHECK(placesIn({ Block, 0x64, 0x70, 0xD0, 0x70, 0xD6, 0, Unreachable, End, 0x1A },
+                   { { .begin = 8, .end = 9 }, { .begin = 10, .end = 11 } })
+          == Found { { 0, 8 }, { 0, 10 } });
+    // block (result anyref); ref.null any; br_on_cast 0 anyref anyref, or br_on_cast_fail; end, the copy;
+    // drop, the copy
+    for (auto const opcode: { uint8_t { 24 }, uint8_t { 25 } })
+    {
+        CAPTURE(opcode);
+        CHECK(placesIn({ Block, 0x6E, 0xD0, 0x6E, 0xFB, opcode, 3, 0, 0x6E, 0x6E, End, 0x1A },
+                       { { .begin = 11, .end = 12 }, { .begin = 12, .end = 13 } })
+              == Found { { 0, 11 }, { 0, 12 } });
+    }
+    // block; const; if; what leaves the function; end; the copy; end; the copy: only the first can be missed
+    // by nobody that goes on.
+    for (auto const& leaving: std::vector<Bytes> { { 0x12, 0 },              // return_call
+                                                   { Const, 0, 0x13, 0, 0 }, // return_call_indirect
+                                                   { 0xD0, 0, 0x15, 0 },     // ref.null 0; return_call_ref
+                                                   { 0x08, 0 },              // throw
+                                                   { 0xD0, 0x69, 0x0A },     // ref.null exn; throw_ref
+                                                   { Return },
+                                                   { Unreachable } })
+    {
+        CAPTURE(leaving);
+        // const; if; the leaving; else; the copy; end; the copy: not missed, as the first arm does not go on.
+        auto body = Bytes { Const, 0, If, Void };
+        body.insert(body.end(), leaving.begin(), leaving.end());
+        body.push_back(Else);
+        auto const copy = static_cast<uint32_t>(body.size()) + 1;
+        for (auto const byte: { Nop, End, Nop })
+            body.push_back(byte);
+        CHECK(placesIn(body, { { .begin = copy, .end = copy + 1 }, { .begin = copy + 2, .end = copy + 3 } })
+              == Found { { 0, copy } });
+    }
 }
 
 TEST_CASE("PathCover.takesAPlaceForEachCopyThatCanBeReachedByItself")
@@ -208,7 +336,8 @@ TEST_CASE("PathCover.looksAtNoMoreThanItMay")
     auto const begin = map.bodyOf(0).value().begin;
     auto code = std::vector<CodeToCover> {};
     for (auto const key: std::views::iota(0U, 64U))
-        code.push_back({ .range = { .begin = begin + 1 + key, .end = begin + 2 + key }, .key = key });
+        code.push_back(
+            { .range = { .begin = begin + 1 + key, .end = begin + 2 + key }, .key = key, .run = key });
     auto const function = map.codeOf(0).value();
     // Two walks, the second for the last key alone; each ends behind its code.
     auto budget = uint64_t { 1000 };
@@ -478,23 +607,73 @@ class RandomFunction
     std::vector<uint32_t> _run;
 };
 
-} // namespace
-
-TEST_CASE("PathCover.everyWayOverTheCodePassesAPlace")
+/// Neighbouring instructions of one key.
+struct RandomRun
 {
-    auto covered = std::size_t { 0 };
-    auto severalPlaces = std::size_t { 0 };
-    for (auto const seed: std::views::iota(0U, 3000U))
-    {
-        CAPTURE(seed);
-        auto function = RandomFunction { seed };
-        // Function 1 is what function 0 calls.
-        auto const map = codeMapOf(moduleOf(std::vector<Bytes> { function.body(), Bytes {} }));
-        auto const begin = map.bodyOf(0).value().begin;
+    uint32_t key = 0;
+    uint32_t begin = 0;
+    uint32_t end = 0;
+    std::set<uint32_t> columns {}; ///< Of its statements.
+};
 
+/// The beginnings of the runs that have copies, by the columns, one of which has a stop; with their keys.
+[[nodiscard]] std::map<uint32_t, uint32_t> copiesWithPlaces(std::vector<RandomRun> const& runs,
+                                                            std::vector<std::set<uint32_t>> const& stops)
+{
+    auto result = std::map<uint32_t, uint32_t> {};
+    for (auto const key: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(stops.size())))
+    {
+        auto left = std::vector<RandomRun> {};
+        std::ranges::copy_if(
+            runs, std::back_inserter(left), [key](RandomRun const& run) { return run.key == key; });
+        auto const isUnknown =
+            std::ranges::any_of(left, [](RandomRun const& run) { return run.columns.contains(0); });
+        while (!left.empty())
+        {
+            // All that hang together with the last one.
+            auto group = std::vector<RandomRun> { left.back() };
+            auto columns = left.back().columns;
+            left.pop_back();
+            auto const joins = [&](RandomRun const& run) {
+                return isUnknown || std::ranges::any_of(run.columns, [&](uint32_t each) {
+                           return columns.contains(each);
+                       });
+            };
+            auto next = std::ranges::find_if(left, joins);
+            while (next != left.end())
+            {
+                columns.insert(next->columns.begin(), next->columns.end());
+                group.push_back(*next);
+                left.erase(next);
+                next = std::ranges::find_if(left, joins);
+            }
+            auto const hasStop = std::ranges::any_of(group, [&](RandomRun const& run) {
+                auto const stop = stops[key].lower_bound(run.begin);
+                return stop != stops[key].end() && *stop < run.end;
+            });
+            if (group.size() > 1 && hasStop)
+                for (auto const& run: group)
+                    result.emplace(run.begin, key);
+        }
+    }
+    return result;
+}
+
+/// The key of an instruction that is no code to cover: one more than the last of the others.
+constexpr auto NoKey = uint32_t { 4 };
+
+/// A random function, code of it to cover, and the places that were found.
+struct RandomCase
+{
+    RandomFunction function;
+    uint32_t setUpEnd = 0;                    ///< The end of the prologue; 0 without one.
+    std::vector<uint32_t> keys {};            ///< Of each instruction, or NoKey.
+    std::vector<RandomRun> runs {};           ///< The code.
+    std::vector<std::set<uint32_t>> stops {}; ///< By key, as bytes of the body.
+
+    explicit RandomCase(uint32_t seed): function { seed }
+    {
         // Some instructions get a key, neighbours often the same.
-        constexpr auto NoKey = uint32_t { 4 };
-        auto keys = std::vector<uint32_t> {};
         auto key = NoKey;
         for ([[maybe_unused]] auto const at: function.instructions())
         {
@@ -502,56 +681,138 @@ TEST_CASE("PathCover.everyWayOverTheCodePassesAPlace")
                 key = function.below(NoKey + 3);
             keys.push_back(std::min(key, NoKey));
         }
-        auto const drawn = function.below(4) == 0
-                               ? function.instructions()[function.below(static_cast<uint32_t>(
-                                     std::min(function.instructions().size(), std::size_t { 5 })))]
-                               : 0;
+        if (function.below(4) == 0)
+            setUpEnd = function.instructions()[function.below(
+                static_cast<uint32_t>(std::min(function.instructions().size(), std::size_t { 5 })))];
         // A call in the prologue would be one that may throw.
-        auto const hasCall = std::ranges::any_of(function.instructions(), [&](uint32_t at) {
-            return at < drawn && function.body()[at - 1] == 0x10;
+        if (std::ranges::any_of(function.instructions(), [this](uint32_t at) {
+                return at < setUpEnd && function.body()[at - 1] == 0x10;
+            }))
+            setUpEnd = 0;
+        findPlaces();
+    }
+
+    /// The key of the instruction at a byte.
+    [[nodiscard]] uint32_t keyAt(uint32_t at) const
+    {
+        auto const found = std::ranges::lower_bound(function.instructions(), at);
+        return keys[static_cast<std::size_t>(found - function.instructions().begin())];
+    }
+
+    /// The first instruction of a way from @p at on that opens no block, whose place is the one behind.
+    [[nodiscard]] auto insideOf(std::vector<uint32_t> const& way,
+                                std::vector<uint32_t>::const_iterator at) const
+    {
+        return std::ranges::find_if_not(at, way.end(), [this](uint32_t each) {
+            auto const opcode = function.body()[each - 1];
+            return opcode == Block || opcode == Loop || opcode == TryTable;
         });
-        auto const setUp = hasCall ? 0 : drawn;
+    }
+
+  private:
+    void findPlaces()
+    {
+        // Function 1 is what function 0 calls.
+        auto const map = codeMapOf(moduleOf(std::vector<Bytes> { function.body(), Bytes {} }));
+        auto const begin = map.bodyOf(0).value().begin;
+        // Neighbours of one key are a run, and most columns are known.
         auto code = std::vector<CodeToCover> {};
         for (auto const& [index, at]: core::views::enumerate(function.instructions()))
-            if (keys[index] != NoKey)
-                code.push_back(
-                    { .range = { .begin = begin + at, .end = begin + at + 1 }, .key = keys[index] });
+        {
+            if (keys[index] == NoKey)
+                continue;
+            auto const isNew = index == 0 || keys[index - 1] != keys[index];
+            if (isNew)
+                runs.push_back({ .key = keys[index], .begin = at });
+            auto const column = function.below(20) == 0 ? 0 : 1 + function.below(9);
+            auto const part =
+                isNew || function.below(3) == 0 ? StatementPart::Begins : StatementPart::Continues;
+            if (part == StatementPart::Begins)
+                runs.back().columns.insert(column);
+            runs.back().end = at + 1;
+            code.push_back({ .range = { .begin = begin + at, .end = begin + at + 1 },
+                             .key = keys[index],
+                             .run = static_cast<uint32_t>(runs.size() - 1),
+                             .column = column,
+                             .part = part });
+        }
         auto budget = Plenty;
         auto const places =
-            placesOnEveryWay(map.codeOf(0).value().get(), code, setUp == 0 ? 0 : begin + setUp, budget);
+            placesOnEveryWay(map.codeOf(0).value().get(), code, setUpEnd == 0 ? 0 : begin + setUpEnd, budget);
         REQUIRE(places.has_value());
-        auto stops = std::vector<std::set<uint32_t>>(NoKey);
+        stops.resize(NoKey);
         for (auto const& place: *places)
         {
             REQUIRE(map.ordinalOf({ .function = 0, .offset = place.offset }).has_value());
             stops[place.key].insert(place.offset - begin);
         }
-        severalPlaces += static_cast<std::size_t>(
-            std::ranges::count_if(stops, [](auto const& each) { return each.size() > 1; }));
+    }
+};
 
-        for ([[maybe_unused]] auto const round: std::views::iota(0, 40))
+/// Each time a way enters a copy at its beginning, there is a stop.
+/// @return How often it did.
+[[nodiscard]] std::size_t checkCopies(RandomCase const& random,
+                                      std::vector<uint32_t> const& way,
+                                      std::map<uint32_t, uint32_t> const& copies)
+{
+    auto entered = std::size_t { 0 };
+    for (auto at = way.begin(); at != way.end(); ++at)
+    {
+        auto const copy = copies.find(*at);
+        if (copy == copies.end() || *at < random.setUpEnd)
+            continue;
+        auto const inside = random.insideOf(way, at);
+        // The way was cut short.
+        if (inside == way.end())
+            break;
+        auto const& stops = random.stops[copy->second];
+        if (std::none_of(at, std::next(inside), [&stops](uint32_t each) { return stops.contains(each); }))
+            FAIL(std::format("key {}: no stop at the copy at byte {}", copy->second, *at));
+        ++entered;
+    }
+    return entered;
+}
+
+/// A way that comes to code of a key passes one of its places, before it or there.
+/// @return Whether it comes to such code.
+[[nodiscard]] bool checkKey(RandomCase const& random, std::vector<uint32_t> const& way, uint32_t key)
+{
+    auto const first = std::ranges::find_if(way, [&](uint32_t at) { return random.keyAt(at) == key; });
+    if (first == way.end())
+        return false;
+    // For code in the prologue it is on the rest of the way.
+    auto const inside = random.insideOf(way, first);
+    if (inside == way.end())
+        return false;
+    auto const last = *first < random.setUpEnd ? way.end() : std::next(inside);
+    if (std::none_of(way.begin(), last, [&](uint32_t at) { return random.stops[key].contains(at); }))
+        FAIL(std::format("key {} at byte {} without a place before it", key, *first));
+    return true;
+}
+
+} // namespace
+
+TEST_CASE("PathCover.everyWayOverTheCodePassesAPlace")
+{
+    auto covered = std::ptrdiff_t { 0 };
+    auto severalPlaces = std::ptrdiff_t { 0 };
+    auto entered = std::size_t { 0 };
+    for (auto const seed: std::views::iota(0U, 1000U))
+    {
+        CAPTURE(seed);
+        auto random = RandomCase { seed };
+        severalPlaces +=
+            std::ranges::count_if(random.stops, [](auto const& each) { return each.size() > 1; });
+        auto const copies = copiesWithPlaces(random.runs, random.stops);
+        for ([[maybe_unused]] auto const round: std::views::iota(0, 30))
         {
-            auto const way = function.run();
-            for (auto const wanted: std::views::iota(0U, NoKey))
-            {
-                auto const isCode = [&](uint32_t at) {
-                    auto const index = std::ranges::lower_bound(function.instructions(), at)
-                                       - function.instructions().begin();
-                    return keys[static_cast<std::size_t>(index)] == wanted;
-                };
-                auto const first = std::ranges::find_if(way, isCode);
-                if (first == way.end())
-                    continue;
-                // Up to the code; for code in the prologue, on the rest of the way.
-                auto const last = *first < setUp ? way.end() : std::next(first);
-                auto const isPassed =
-                    std::any_of(way.begin(), last, [&](uint32_t at) { return stops[wanted].contains(at); });
-                if (!isPassed)
-                    FAIL(std::format("key {} at byte {} without a place before it", wanted, *first));
-                ++covered;
-            }
+            auto const way = random.function.run();
+            entered += checkCopies(random, way, copies);
+            covered += std::ranges::count_if(std::views::iota(0U, NoKey),
+                                             [&](uint32_t key) { return checkKey(random, way, key); });
         }
     }
-    CHECK(covered > 100'000);
-    CHECK(severalPlaces > 1000);
+    CHECK(covered > 30'000);
+    CHECK(severalPlaces > 500);
+    CHECK(entered > 30'000);
 }

@@ -366,10 +366,15 @@ class ISymbolSource
     /// Where to stop for lines of a file. All lines of a file are best asked for together, as a client sets
     /// its breakpoints: the file is looked for in the debug information once for all.
     ///
-    /// Whatever way a function takes over a line, it passes a place of the line before or as it gets there.
-    /// So a line has a place in each function that holds it, such as each instance of a template, and in each
-    /// copy of an inlined function; and more than one where a compiler wrote the line's code several times,
-    /// as in an unrolled loop, or where one is not passed on every way. Of several statements on a line the
+    /// A breakpoint at these places misses no line that runs: whatever way a function takes over the line, it
+    /// passes a place, before the line or as it gets there. And it stops as often as the line runs, where the
+    /// compiler tells by the columns what is a copy of what: each copy of the line's code has a place, in
+    /// each function that holds it, such as each instance of a template, in each copy of an inlined function,
+    /// and in a loop that was unrolled, split or begun outside of itself.
+    ///
+    /// The head of a loop has one place, before the loop, where its parts have columns of their own; in
+    /// optimised code they often have one column, and it stops at every turn. A line that is left and come
+    /// back to within one of the source's passes may stop twice in it. Of several statements on a line the
     /// first is meant. No place is in the part of a function that sets its variables up: it is behind it
     /// instead.
     /// @param path The file, as the client has it.

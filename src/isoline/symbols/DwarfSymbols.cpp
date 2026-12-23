@@ -300,7 +300,9 @@ std::expected<std::vector<uint32_t>, SymbolError> DwarfSymbols::nearestLines(Fil
     auto tables = std::vector<std::span<SourceFiles::Use const>> {};
     auto const read =
         visitFile(file, question, [&](std::span<SourceFiles::Use const> uses, FunctionLines const& function) {
-            auto live = LiveCode { function, _map };
+            if (question.steps == 0)
+                return;
+            auto live = LiveCode { function, _map, question.steps };
             auto const isWanted = [&answerOf](uint32_t line) {
                 return answerOf(line) != nullptr;
             };
@@ -391,7 +393,9 @@ std::expected<std::vector<SourcePosition>, SymbolError> DwarfSymbols::linesWithC
     };
     auto const read = visitFile(
         *file, question, [&](std::span<SourceFiles::Use const> uses, FunctionLines const& function) {
-            auto live = LiveCode { function, _map };
+            if (question.steps == 0)
+                return;
+            auto live = LiveCode { function, _map, question.steps };
             for (auto const& code: statementsIn(function, uses, isMissing))
                 if (live.has(code))
                     found.insert(code.line);
