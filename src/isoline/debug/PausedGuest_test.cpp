@@ -968,12 +968,15 @@ Outcome checkReadingChangesNothing(Dispatch dispatch,
     };
     auto const instance = debugged.instantiate(debugged.load("a", wat));
     auto inside = std::size_t { 0 };
+    auto sawTrap = false;
     debugged.intercept = [&](PausedGuest& guest) -> std::optional<Resume> {
+        sawTrap = sawTrap || guest.reason() == StopReason::Trap;
         inside += readEverything(guest, guest.frames()[0].instance);
         return Resume { .kind = ResumeKind::StepIn };
     };
     auto const read = outcomeOf(debugged.call(instance, "main", argument), debugged.store());
     CHECK(read == undebugged);
+    CHECK(sawTrap == undebugged.trap.has_value());
     CHECK(inside > argument);
     CHECK(isoline::api::testing::runtimeOf(debugged.store()).hostRoots().used() == 0);
     return read;
