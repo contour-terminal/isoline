@@ -42,11 +42,19 @@ enum class StateParts : uint8_t
     Values,    ///< Every local and operand of the frames besides.
 };
 
+/// How much of a deep stack a trace reads.
+enum class StackReading : uint8_t
+{
+    Swept, ///< What StackSweep says.
+    Whole, ///< Every frame at every stop.
+};
+
 /// How two traces are compared.
 struct TraceOptions
 {
     StateParts parts = StateParts::Values; ///< What of each state is compared.
     uint32_t sample = 1; ///< Every how many stops one is compared, the first included; not 0.
+    StackReading stack = StackReading::Swept; ///< How much of a deep stack is.
 };
 
 /// A stack no deeper than this is read whole at every stop.
@@ -55,26 +63,46 @@ inline constexpr auto WholeStackFrames = std::size_t { 32 };
 inline constexpr auto NewestFramesRead = std::size_t { 16 };
 /// Of a deeper stack, how many of the oldest frames are read at every stop.
 inline constexpr auto OldestFramesRead = std::size_t { 8 };
-/// Of a deeper stack, how many of the frames between are read, others at each stop.
-inline constexpr auto MovingFramesRead = std::size_t { 8 };
+/// Of a deeper stack, how many of the frames between are read at a stop, the next ones at the next.
+inline constexpr auto SweptFramesRead = std::size_t { 8 };
 
-/// Whether a trace reads frame @p frame at the @p ordinal-th stop it reads. Every frame of a stack of
-/// WholeStackFrames. Of a deeper one the newest, the oldest, and a window that moves on by its size from stop
-/// to stop and so passes over every other: a guest that recurses to the depth limit would otherwise take time
-/// in the square of its depth. It depends on the stop and the stack's size alone, so two engines in the same
-/// state read the same frames.
-/// @param frame The frame, counted from the newest, below @p count.
-/// @param count How many frames the stack has.
-/// @param ordinal Which stop, counting those read.
-/// @return Whether it is read.
-[[nodiscard]] constexpr bool readsFrame(std::size_t frame, std::size_t count, uint64_t ordinal) noexcept
+/// Which frames of a stack a trace reads. Every frame of one of WholeStackFrames; of a deeper one the newest,
+/// the oldest, and a few that a sweep from the oldest to the newest has come to. A guest that recurses to the
+/// depth limit would otherwise take time in the square of its depth.
+///
+/// So a sweep reads every frame that lies between for as long as the sweep takes, wherever the stack grows or
+/// shrinks above it. Not read again is a frame that a return uncovers, or a trap ends, before the sweep comes
+/// to it: each was read while it was among the newest. StackReading::Whole reads those too, as the test
+/// StateTrace.debugCodeShowsEveryFrameOfADeepStack does. It depends on the stacks alone that came before, so
+/// two engines that went through the same states read the same frames.
+class StackSweep
 {
-    if (count <= WholeStackFrames || frame < NewestFramesRead || frame >= count - OldestFramesRead)
-        return true;
-    auto const between = count - NewestFramesRead - OldestFramesRead;
-    auto const start = static_cast<std::size_t>((ordinal * MovingFramesRead) % between);
-    return (frame - NewestFramesRead + between - start) % between < MovingFramesRead;
-}
+  public:
+    /// Goes on to the frames of the next stop, whose stack has @p count.
+    constexpr void advance(std::size_t count) noexcept
+    {
+        if (count <= WholeStackFrames)
+            return;
+        _next += SweptFramesRead;
+        if (_next >= count - NewestFramesRead - OldestFramesRead)
+            _next = 0;
+    }
+
+    /// Whether frame @p frame is read at this stop.
+    /// @param frame The frame, counted from the newest, below @p count.
+    /// @param count How many frames the stack has, as advance() was told.
+    [[nodiscard]] constexpr bool reads(std::size_t frame, std::size_t count) const noexcept
+    {
+        if (count <= WholeStackFrames || frame < NewestFramesRead || frame >= count - OldestFramesRead)
+            return true;
+        // Counted from the oldest, where a frame keeps its place as long as it lives.
+        auto const place = count - 1 - frame - OldestFramesRead;
+        return place >= _next && place < _next + SweptFramesRead;
+    }
+
+  private:
+    std::size_t _next = 0; ///< The first of the swept frames, counted from the oldest one between.
+};
 
 /// The stops whose digests a trace folds into one, so that the trace of a guest that runs for long stays
 /// small.
@@ -90,7 +118,7 @@ struct TraceFocus
 /// The states a guest passes through, as digests: one of 64 bits per stop it reads, folded into one per
 /// StopsPerBlock of them.
 ///
-/// A digest covers the depth, and of every frame it reads (readsFrame()), those of the invocations in
+/// A digest covers the depth, and of every frame it reads (StackSweep), those of the invocations in
 /// progress below included, where it stands, its locals and its operands. A number and a vector go in by
 /// their bits, NaNs included, as in the deterministic lane of the differential comparison
 /// (tests/differential, LaneRules): the other lane tolerates the bits of a NaN because compiled code leaves
@@ -144,6 +172,9 @@ class StateTrace final: public IStopObserver
     /// Notes that @p invocation runs above @p below frames, and that every one noted at or above them ended.
     void note(runtime::IDebuggedInvocation const& invocation, uint32_t below);
 
+    /// How many frames the invocations in progress have.
+    [[nodiscard]] std::size_t frameCount() const noexcept;
+
     /// The guest's frames that are read at this stop, the newest first, by place in the whole stack.
     template <typename Visit>
     void forEachFrameRead(Visit const& visit) const;
@@ -158,6 +189,7 @@ class StateTrace final: public IStopObserver
     TraceFocus _focus;
     uint64_t _stops = 0;
     uint64_t _read = 0;
+    StackSweep _sweep;                   ///< Which frames of a deep stack this stop reads.
     std::vector<Running> _running;       ///< The invocations in progress, the oldest first.
     std::vector<uint64_t> _blocks;       ///< See blocks().
     std::vector<uint64_t> _digests;      ///< See digests().

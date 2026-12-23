@@ -4,7 +4,7 @@
 // [--debug-code <omitted|emitted>] [--mode <m>] [--bounds <b>] [--suite <s>] [--component-features <f>]
 // [--force-fibers <on|off>] [--seeds <n>]
 // [--via-object <r>] [--expect-outside <n>] [--write-objects <directory>] [--pending <n>]
-// [--debug compare] [--debug-sample <n>]:
+// [--debug compare] [--debug-sample <n>] [--debug-plant <n>]:
 // runs one imported .wast file of a spec suite, <dir>/<name>.wast with its oracle <dir>/<name>.oracle,
 // against the text reader, the decoder, the validator and an engine (ScriptRunner, which runs each thread of
 // the script as an agent of its own), with the features of <set> on (wasm2, wasm3 or all). A component, told
@@ -21,7 +21,8 @@
 // with status 4, which its test counts as skipped. A `--via-object` run sends the compiled engine's code
 // through sealed objects (ObjectRoundTrip), and `--write-objects` keeps them. A `--debug compare` run, on
 // debug code, compares its state before every instruction, or every <n>-th, with the reference interpreter's
-// (StateTrace); a script that starts threads is not compared, and exits with status 5, a skip too.
+// (StateTrace), and with --debug-plant must find the state of the <n>-th falsified; a script that starts
+// threads is not compared, and exits with status 5, a skip too.
 
 #include <core/Assert.hpp>
 #include <core/Overloaded.hpp>
@@ -581,6 +582,8 @@ namespace
         DebugRun debugRun = DebugRun::None;
         /// Every how many stops a state is compared (`--debug-sample`); none given for every one.
         std::optional<uint32_t> debugSample;
+        /// The stop whose state on debug code is falsified (`--debug-plant`), to test that it is found.
+        std::optional<uint64_t> debugPlant;
     };
 
     /// The exit status of a guard-page run on a host whose backend withholds guard-page code: its test's
@@ -699,6 +702,28 @@ namespace
         return failed;
     }
 
+    /// Tells another observer of every stop, but of one a depth too large: how a test sees the runner find a
+    /// difference.
+    class PlantedDifference final: public IStopObserver
+    {
+      public:
+        /// @param stops What it tells.
+        /// @param at The stop, from 0, whose depth is wrong.
+        PlantedDifference(IStopObserver& stops, uint64_t at) noexcept: _stops { stops }, _at { at } {}
+
+        void stopped(runtime::Store& store,
+                     runtime::IDebuggedInvocation const& invocation,
+                     uint32_t depth) override
+        {
+            _stops.stopped(store, invocation, depth + (_stop++ == _at ? 1 : 0));
+        }
+
+      private:
+        IStopObserver& _stops;
+        uint64_t _at;
+        uint64_t _stop = 0;
+    };
+
     /// Runs @p script on debug code as @p options say, and compares its state before every instruction with
     /// the reference interpreter's, which runs it too: the first difference is printed, with both states. The
     /// reference's own verdicts must be the interpreter's.
@@ -706,11 +731,13 @@ namespace
     /// @param location Its path.
     /// @param options How it runs, on debug code.
     /// @param trace What is compared.
+    /// @param planted The stop at which debug code's state is falsified (`--debug-plant`); none for none.
     /// @return The interpreter's verdicts; or nothing where the two differ.
     [[nodiscard]] std::optional<std::vector<Verdict>> runCompared(Script const& script,
                                                                   std::string const& location,
                                                                   ScriptOptions const& options,
-                                                                  TraceOptions const& trace)
+                                                                  TraceOptions const& trace,
+                                                                  std::optional<uint64_t> planted)
     {
         auto observer = NoAgentObserver {};
         // A run's failures are printed the first time only: the others repeat it.
@@ -731,8 +758,18 @@ namespace
         referenceEngine.debugCode = runtime::DebugCode::Omitted;
         auto expected = std::optional<std::vector<Verdict>> {};
         auto actual = std::optional<std::vector<Verdict>> {};
-        auto const compared =
-            compareStates(runOn(referenceEngine, expected), runOn(options.engine, actual), trace);
+        auto const compared = compareStates(
+            runOn(referenceEngine, expected),
+            [&, run = runOn(options.engine, actual)](IStopObserver& stops) {
+                if (!planted)
+                {
+                    run(stops);
+                    return;
+                }
+                auto falsified = PlantedDifference { stops, *planted };
+                run(falsified);
+            },
+            trace);
         if (!compared)
         {
             auto const& difference = compared.error();
@@ -744,12 +781,15 @@ namespace
                                      difference.actual);
             return std::nullopt;
         }
-        std::cout << std::format("debug: {} states compared, none differs\n", *compared);
         if (expected != actual)
         {
             std::cout << std::format("{}: the reference's verdicts differ\n", location);
             return std::nullopt;
         }
+        std::cout << std::format("debug: {} states compared, {}, none differs\n",
+                                 *compared,
+                                 trace.parts == StateParts::Values ? "positions, locals and operands"
+                                                                   : "positions alone");
         return actual;
     }
 
@@ -837,7 +877,8 @@ namespace
                               location,
                               options,
                               TraceOptions { .parts = StateParts::Values,
-                                             .sample = runnerOptions.debugSample.value_or(1) })
+                                             .sample = runnerOptions.debugSample.value_or(1) },
+                              runnerOptions.debugPlant)
                 : std::optional { runner.run(script->commands, script->oracle, location) };
         if (!verdicts)
             return 1;
@@ -1022,6 +1063,15 @@ namespace
               return {};
           },
           .usage = "<compare>" },
+        { .flag = "--debug-plant",
+          .read = [](RunnerOptions& options, std::string_view value) -> std::expected<void, std::string> {
+              auto const stop = parseCount(value);
+              if (!stop)
+                  return std::unexpected { std::format("--debug-plant takes a stop, not '{}'", value) };
+              options.debugPlant = stop;
+              return {};
+          },
+          .usage = "<stop>" },
         { .flag = "--debug-sample",
           .read = [](RunnerOptions& options, std::string_view value) -> std::expected<void, std::string> {
               auto const count = parseCount(value);
@@ -1081,6 +1131,8 @@ namespace
             return std::unexpected { std::string { "--debug needs the core suite" } };
         if (options.debugRun == DebugRun::None && options.debugSample)
             return std::unexpected { std::string { "--debug-sample needs --debug" } };
+        if (options.debugRun != DebugRun::Compare && options.debugPlant)
+            return std::unexpected { std::string { "--debug-plant needs --debug compare" } };
         return options;
     }
 

@@ -7,13 +7,11 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
-#include <deque>
 #include <exception>
 #include <expected>
 #include <format>
@@ -40,6 +38,7 @@
 #include "InterleavingScheduler.hpp"
 #include "SpecCheck.hpp"
 #include "StateTrace.hpp"
+#include "StopRelay.hpp"
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/EngineIdentity.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
@@ -73,7 +72,6 @@
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/DebugCode.hpp>
-#include <isoline/runtime/DebugHook.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -515,61 +513,6 @@ namespace
             config.observerPolls = compiler::ObserverPolls::Emitted;
         return config;
     }
-
-    /// Tells an IStopObserver of every instruction an agent's guest comes to, whichever engine runs it: the
-    /// reference interpreter's instruction observer, and the debugger of a store of debug code that asks for
-    /// every stop.
-    class StopRelay final: public reference::IInstructionObserver, public runtime::IDebugHook
-    {
-      public:
-        /// @param stops What it tells.
-        /// @param store The agent's store, which may be constructed after this: it is first used at a stop.
-        StopRelay(IStopObserver& stops, runtime::Store& store) noexcept: _stops { stops }, _store { store } {}
-
-        void before(runtime::IDebuggedInvocation& invocation, uint32_t depth) override
-        {
-            _stops.stopped(_store, invocation, depth);
-        }
-
-        [[nodiscard]] runtime::InstanceDebugState const* stateOf(runtime::ModuleInstance const& instance,
-                                                                 uint32_t /*address*/) override
-        {
-            // Every stop asks for the attention flag first, but reads the breakpoints' bits as well.
-            auto instructions = std::size_t { 0 };
-            for (auto const& function: instance.module->code)
-                instructions += function.body.size();
-            auto& bits = _breakpoints.emplace_back((instructions / 64) + 1);
-            return &_states.emplace_back(
-                runtime::InstanceDebugState { .attention = &_attention, .breakpoints = bits.data() });
-        }
-
-        void entered(runtime::IDebuggedInvocation& /*invocation*/) noexcept override {}
-
-        [[nodiscard]] runtime::DebugVerdict left(
-            runtime::IDebuggedInvocation& /*invocation*/) noexcept override
-        {
-            return runtime::DebugVerdict::Continue;
-        }
-
-        [[nodiscard]] runtime::DebugVerdict onStop(runtime::IDebuggedInvocation& invocation,
-                                                   uint32_t depth) noexcept override
-        {
-            _stops.stopped(_store, invocation, depth);
-            return runtime::DebugVerdict::Continue;
-        }
-
-        void onTrap(runtime::IDebuggedInvocation& /*invocation*/,
-                    runtime::Trap const& /*trap*/) noexcept override
-        {
-        }
-
-      private:
-        IStopObserver& _stops;
-        runtime::Store& _store;
-        std::atomic<uint32_t> _attention = 1;            ///< Every stop asks.
-        std::deque<std::vector<uint64_t>> _breakpoints;  ///< One per instance; none is set.
-        std::deque<runtime::InstanceDebugState> _states; ///< One per instance, where its stops read it.
-    };
 
     class Agent;
 

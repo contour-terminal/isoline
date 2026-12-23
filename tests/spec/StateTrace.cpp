@@ -349,6 +349,7 @@ void StateTrace::stopped(Store& store, IDebuggedInvocation const& invocation, ui
     note(invocation, depth - invocation.frameCount());
     if (_stops++ % _options.sample != 0)
         return;
+    _sweep.advance(frameCount());
     auto const block = _read / StopsPerBlock;
     if (block == _blocks.size())
         _blocks.push_back(0);
@@ -364,17 +365,23 @@ void StateTrace::stopped(Store& store, IDebuggedInvocation const& invocation, ui
     ++_read;
 }
 
-template <typename Visit>
-void StateTrace::forEachFrameRead(Visit const& visit) const
+std::size_t StateTrace::frameCount() const noexcept
 {
     auto count = std::size_t { 0 };
     for (auto const& running: _running)
         count += running.invocation->frameCount();
+    return count;
+}
+
+template <typename Visit>
+void StateTrace::forEachFrameRead(Visit const& visit) const
+{
+    auto const count = frameCount();
     auto place = std::size_t { 0 };
     for (auto const& running: _running | std::views::reverse)
         for (auto const frame: std::views::iota(uint32_t { 0 }, running.invocation->frameCount()))
         {
-            if (readsFrame(place, count, _read))
+            if (_options.stack == StackReading::Whole || _sweep.reads(place, count))
                 visit(place, FrameOf { .invocation = running.invocation, .frame = frame });
             ++place;
         }

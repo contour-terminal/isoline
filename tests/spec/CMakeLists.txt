@@ -452,24 +452,37 @@ endif()
 # starts threads is skipped, and the options that make no sense are refused.
 set(specDebugCompare --engine interpreter --debug-code emitted --debug compare)
 add_test(NAME spec.debug.compares
-         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/fac" 0 --features "${specFeatures_wasm3}"
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/gc/array" 0 --features "${specFeatures_wasm3}"
                  ${specDebugCompare})
 set_tests_properties(spec.debug.compares PROPERTIES
-                     PASS_REGULAR_EXPRESSION "debug: [1-9][0-9]+ states compared, none differs"
-                     FAIL_REGULAR_EXPRESSION "failed [1-9]")
+                     PASS_REGULAR_EXPRESSION
+                     "debug: [1-9][0-9]+ states compared, positions, locals and operands, none differs"
+                     FAIL_REGULAR_EXPRESSION "failed [1-9];verdicts differ;states differ;are pinned")
+# A planted difference is found, at its stop, and fails the run: the expression replaces the exit status, which the
+# second row holds it to.
+add_test(NAME spec.debug.finds-a-difference
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/gc/array" 0 --features "${specFeatures_wasm3}"
+                 ${specDebugCompare} --debug-plant 100)
+set_tests_properties(spec.debug.finds-a-difference PROPERTIES
+                     PASS_REGULAR_EXPRESSION "the states differ at stop 100\nreference: depth [0-9]+\n  frame 0")
+add_test(NAME spec.debug.fails-over-a-difference
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/gc/array" 0 --features "${specFeatures_wasm3}"
+                 ${specDebugCompare} --debug-plant 100)
+set_tests_properties(spec.debug.fails-over-a-difference PROPERTIES WILL_FAIL TRUE)
 add_test(NAME spec.debug.skips-threads
          COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/threads/core/threads/LB" 0
                  --features "${specFeatures_threads}" ${specDebugCompare})
 set_tests_properties(spec.debug.skips-threads PROPERTIES
                      PASS_REGULAR_EXPRESSION "skipped, no two engines interleave a script's threads alike")
 add_test(NAME spec.debug.needs-debug-code
-         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/fac" 0 --features "${specFeatures_wasm3}"
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/gc/array" 0 --features "${specFeatures_wasm3}"
                  --engine interpreter --debug compare)
 set_tests_properties(spec.debug.needs-debug-code PROPERTIES PASS_REGULAR_EXPRESSION "--debug needs --debug-code emitted")
 add_test(NAME spec.debug.sample-needs-debug
-         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/fac" 0 --features "${specFeatures_wasm3}"
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/gc/array" 0 --features "${specFeatures_wasm3}"
                  --debug-sample 2)
 set_tests_properties(spec.debug.sample-needs-debug PROPERTIES PASS_REGULAR_EXPRESSION "--debug-sample needs --debug")
 set_tests_properties(spec.debug.compares spec.debug.skips-threads spec.debug.needs-debug-code
-                     spec.debug.sample-needs-debug
+                     spec.debug.sample-needs-debug spec.debug.finds-a-difference
+                     spec.debug.fails-over-a-difference
                      PROPERTIES LABELS "spec;interpreter" TIMEOUT ${isolineSpecTestTimeout})
