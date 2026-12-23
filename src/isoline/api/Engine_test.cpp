@@ -886,6 +886,10 @@ TEST_CASE("Engine.compiledRowAdmitsWhatItCompiles")
     auto wasm3 = compiledConfig();
     wasm3.features = FeatureSet::wasm3();
     CHECK(row.admits(wasm3));
+    // Debug code is the interpreter's alone.
+    auto debug = compiledConfig();
+    debug.debugCode = isoline::api::DebugCode::Emitted;
+    CHECK_FALSE(row.admits(debug));
     auto const rule = isoline::api::hostFrameRule();
     if (!rule)
         SKIP("no frame rule on this host: no Deterministic grant is checked");
