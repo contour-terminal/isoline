@@ -1013,6 +1013,7 @@ if(ISOLINE_TESTING)
         "DecodeError"
         "Decoder"
         "Disassembler"
+        "DebugCalls|interpreter"
         "Debugger|interpreter"
         "DebugLowering|interpreter"
         "DebugStepping|interpreter"

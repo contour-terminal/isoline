@@ -487,8 +487,8 @@ class CollectorKey
 };
 
 /// The key to what a debugger alone does to its store, a passkey: only debug::PausedGuest makes one, which
-/// checks every value it writes, and reads a paused guest without keeping its exceptions alive
-/// (Store::runtimeStore()), so that reading does not change what the guest does next.
+/// checks every value it writes, and reads and calls a paused guest without keeping its exceptions alive
+/// (Store::runtimeStore(), callForDebugger()), so that looking does not change what the guest does next.
 class DebuggerKey
 {
   private:
@@ -817,6 +817,20 @@ class Store
     {
         return externOf(value);
     }
+
+    /// call(), for a debugger: an exnref among the results, or in the payload of the exception the call ended
+    /// with, is not escaped, so a client that evaluates in a loop keeps none alive. It is valid only until
+    /// the next collection. An exnref among @p args is refused, as nothing tells whether it still names the
+    /// exception it was given for: ArgumentMismatch of ForeignReference. A null one is not.
+    /// @param key The caller's key: a paused guest's.
+    /// @param function As call()'s.
+    /// @param args As call()'s.
+    /// @param results As call()'s.
+    /// @return As call().
+    [[nodiscard]] std::expected<void, CallError> callForDebugger(DebuggerKey key,
+                                                                 Function const& function,
+                                                                 std::span<Value const> args,
+                                                                 std::span<Value> results) noexcept;
 
     /// Counts host code a component's event loop runs, which may call into the guest, as one more invocation
     /// on the current stack (StoreLimits::maxNestedInvocations), for as long as the result lives: no guest
@@ -1210,6 +1224,13 @@ class Store
     /// @return Nothing; LimitExceeded past maxHostRoots.
     [[nodiscard]] std::expected<void, RefError> toHandles(std::span<Value> values);
 
+    /// Whether the exnrefs a call gives its caller stay valid.
+    enum class GivenExceptions : uint8_t
+    {
+        Lent,    ///< Until the next collection: a debugger's (callForDebugger()).
+        Escaped, ///< For the store's life (runtime::Store::markEscaped()): the embedder's.
+    };
+
     /// call(), out of line, its spans by reference. By value, with the error returned in memory, the
     /// results span is the seventh word and passes on the stack, where the caller's compiler writes it as
     /// two words and copies it as one sixteen-byte load no store forwards to: a stall of every call
@@ -1226,25 +1247,33 @@ class Store
     /// argument may be a handle (D9): a paused collection is completed and every handle resolved before the
     /// entry, so that no collection runs between the resolution and the entry. Out of line and cold: a store
     /// without GC types never reaches it.
+    /// @param exceptions Whether the exnrefs the caller is given are escaped.
     /// @return As callThrough().
-    [[nodiscard]] std::expected<void, CallError> callWithObjects(Function const& function,
-                                                                 std::span<Value const> args,
-                                                                 std::span<Value> results) noexcept;
+    [[nodiscard]] std::expected<void, CallError> callWithObjects(
+        Function const& function,
+        std::span<Value const> args,
+        std::span<Value> results,
+        GivenExceptions exceptions = GivenExceptions::Escaped) noexcept;
 
     /// Hands a returned call's @p results to the embedder: each exnref escaped, and, in a store with a struct
     /// or array type, each object a handle in the innermost RootScope (toHandles()). Out of line: a call
     /// whose results are numbers alone needs none of it.
     /// @param results The call's results.
     /// @param refusedGrowth The call's own first refused grows, for its error.
+    /// @param exceptions Whether the exnrefs are escaped.
     /// @return Nothing; AllocationLimitExceeded past maxHostRoots.
-    [[nodiscard]] std::expected<void, CallError> holdResults(std::span<Value> results,
-                                                             GrowthRecord const& refusedGrowth) noexcept;
+    [[nodiscard]] std::expected<void, CallError> holdResults(
+        std::span<Value> results,
+        GrowthRecord const& refusedGrowth,
+        GivenExceptions exceptions = GivenExceptions::Escaped) noexcept;
 
     /// The error of a call that @p invoked describes as failed: the mismatch of a refused call, else how it
     /// ended (callError()).
     /// @param invoked The failed invocation's outcome.
+    /// @param exceptions Whether the exnrefs in an exception's payload are escaped.
     /// @return The error.
-    [[nodiscard]] CallError failedCall(runtime::InvocationResult const& invoked) noexcept;
+    [[nodiscard]] CallError failedCall(runtime::InvocationResult const& invoked,
+                                       GivenExceptions exceptions = GivenExceptions::Escaped) noexcept;
 
     /// The host functions of the store, by implementation and type: empty while an instantiation or
     /// define() has reserved the entry and not yet added the function.
@@ -1368,8 +1397,11 @@ class Store
     /// exnrefs in its payload escaped.
     /// @param abrupt How the call ended.
     /// @param refusedGrowth The call's own first refused grows.
+    /// @param exceptions Whether those exnrefs are escaped.
     /// @return The error.
-    [[nodiscard]] CallError callError(Abrupt const& abrupt, GrowthRecord const& refusedGrowth) noexcept;
+    [[nodiscard]] CallError callError(Abrupt const& abrupt,
+                                      GrowthRecord const& refusedGrowth,
+                                      GivenExceptions exceptions = GivenExceptions::Escaped) noexcept;
 
     /// The constructor's store, its collector built by @p collector rather than its engine's
     /// (EngineConfig::collector): what a test makes a store under the stress collector with

@@ -2181,6 +2181,64 @@ TEST_CASE("Contract.Store.grownMemoryKeepsItsTail", "[.contract]")
     FAIL("SURVIVED: a memory grew past the tail its size needs");
 }
 
+TEST_CASE("Store.stepBudgetScopeLendsAndPutsBack")
+{
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits { .maxSteps = 10 }, StoreServices { .allocator = allocator } };
+    auto const invocation = isoline::runtime::InvocationScope { store };
+    // As many polls as go on, by the store and by a gate made before the scope, as a paused engine's was.
+    auto gate = isoline::runtime::PollGate { store };
+    auto const pollsLeft = [&store] {
+        auto polls = 0;
+        while (store.poll(PollSite::LoopBackEdge))
+            ++polls;
+        return polls;
+    };
+    REQUIRE(store.poll(PollSite::LoopBackEdge).has_value());
+    REQUIRE(store.used(Limit::Steps) == 1);
+    {
+        auto const lent = isoline::runtime::StepBudgetScope { store, 4 };
+        CHECK(gate.reload() == 4);
+        REQUIRE(store.poll(PollSite::LoopBackEdge).has_value());
+        {
+            // At most the store's own limit, whatever is left outside.
+            auto const inner = isoline::runtime::StepBudgetScope { store, 1000 };
+            CHECK(gate.reload() == 10);
+            CHECK(pollsLeft() == 10);
+        }
+        CHECK(pollsLeft() == 3);
+        auto const none = isoline::runtime::StepBudgetScope { store, 0 };
+        CHECK(pollsLeft() == 0);
+    }
+    CHECK(store.used(Limit::Steps) == 1);
+    CHECK(gate.reload() == 9);
+}
+
+TEST_CASE("Contract.Store.stepBudgetScopeNeedsARunningBudget", "[.contract]")
+{
+    // Outside every call the next one would begin a budget of its own, and the lent one bound nothing.
+    isoline::runtime::testing::endAtContractViolation();
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    std::ignore = isoline::runtime::StepBudgetScope { store, 1 };
+    FAIL("SURVIVED: a step budget lent outside every call");
+}
+
+TEST_CASE("Contract.Store.stepBudgetScopeNeedsASettledBudget", "[.contract]")
+{
+    // While generated code holds the steps left, the store's count is stale, and would be put back so.
+    isoline::runtime::testing::endAtContractViolation();
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    auto gate = isoline::runtime::PollGate { store };
+    {
+        auto const invocation = isoline::runtime::InvocationScope { store };
+        std::ignore = gate.lend();
+        std::ignore = isoline::runtime::StepBudgetScope { store, 1 };
+    }
+    FAIL("SURVIVED: a step budget lent while generated code held one");
+}
+
 TEST_CASE("Contract.Store.lentBudgetForbidsStorePolls", "[.contract]")
 {
     // While the budget is lent the store's step count is stale: a poll through it would charge

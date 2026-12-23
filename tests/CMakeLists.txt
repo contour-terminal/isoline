@@ -1711,6 +1711,8 @@ set(isolineContractRows
     "Contract.Observer.arraySet|_frameAdmission\\.observation == PollObservation::Idle"
     "Contract.Observer.arrayReadBytes|_frameAdmission\\.observation == PollObservation::Idle"
     "Contract.Observer.arrayWriteBytes|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Store.stepBudgetScopeNeedsARunningBudget|store\\.isStepBudgetRunning\\(\\)"
+    "Contract.Store.stepBudgetScopeNeedsASettledBudget|store\\.budgetState\\(\\) == BudgetState::Settled"
     "Contract.Store.lentBudgetForbidsStorePolls|_frameAdmission\\.budget == BudgetState::Settled"
     "Contract.Store.lentBudgetForbidsChargingFrames|_frameAdmission\\.budget == BudgetState::Settled"
     "Contract.Store.lentBudgetForbidsReleasingFrames|_frameAdmission\\.budget == BudgetState::Settled"
