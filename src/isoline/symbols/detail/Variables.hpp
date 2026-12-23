@@ -76,6 +76,7 @@ struct FrameVariables
     /// them come those that an inlined copy says nothing about: if one of them has the name of another, it
     /// may be the one that is meant, though it is the later.
     std::vector<dwarf::Entry> locals {};
+    std::size_t leftOut = 0; ///< How many of `locals`, the last ones, are those the copy says nothing about.
 };
 
 /// Finds the variables of a frame. Those of blocks it does not stand in are left out, and so are those the
@@ -111,6 +112,17 @@ class VariableReader
     /// @return Them, no more than PageSize.
     [[nodiscard]] Children page(std::span<dwarf::Entry const> variables, uint64_t first, uint32_t count);
 
+    /// The value of an enumerator, which nothing can change.
+    /// @param enumerator Its entry.
+    /// @param enumeration That of its type.
+    /// @return The value, named without what it is in.
+    [[nodiscard]] Value enumeratorOf(dwarf::Entry const& enumerator, dwarf::Entry const& enumeration) const;
+
+    /// Whether a variable is declared on a later line than the frame stands on.
+    /// @param variable Its entry.
+    /// @return true if it is; false where that is not known.
+    [[nodiscard]] bool isDeclaredLater(dwarf::Entry const& variable) const;
+
     /// Values of some variables of a unit.
     /// @param unit The unit.
     /// @param places The places of their entries, UnitIndex::statics().
@@ -123,9 +135,6 @@ class VariableReader
                                 uint32_t count);
 
   private:
-    /// Whether a variable is declared on a later line than the frame stands on.
-    [[nodiscard]] bool isDeclaredLater(dwarf::Entry const& variable) const;
-
     /// Where a variable is.
     [[nodiscard]] Place placeOf(dwarf::Entry const& variable, Type const& type);
 

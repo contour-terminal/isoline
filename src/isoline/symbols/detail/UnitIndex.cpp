@@ -141,6 +141,8 @@ void UnitIndex::add(dwarf::Entry const& entry, std::optional<uint32_t> scope, Wi
         if (!nameOf(entry).empty())
             (hasFlag(entry, At::Declaration) ? _declaredTypes : _types).push_back(offset);
     }
+    if (tag == Tag::EnumerationType && !hasFlag(entry, At::Declaration))
+        _enumerations.push_back(offset);
     if (tag != Tag::Variable || hasFlag(entry, At::Declaration))
         return;
     auto const specification = entry.attribute(At::Specification);
@@ -202,8 +204,10 @@ void UnitIndex::nameInlineNamespaces(std::span<uint32_t const> places)
 
 uint64_t UnitIndex::keptBytes() const noexcept
 {
-    auto total = sizeof(UnitIndex) + ((_scopes.capacity() + _definitions.capacity()) * sizeof(Link))
-                 + ((_statics.capacity() + _types.capacity() + _declaredTypes.capacity()) * sizeof(uint32_t));
+    auto total =
+        sizeof(UnitIndex) + ((_scopes.capacity() + _definitions.capacity()) * sizeof(Link))
+        + ((_statics.capacity() + _types.capacity() + _declaredTypes.capacity() + _enumerations.capacity())
+           * sizeof(uint32_t));
     for (auto const& name: _inlineNamespaces)
         total += sizeof(std::string) + name.capacity();
     return total;

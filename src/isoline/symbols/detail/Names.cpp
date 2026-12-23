@@ -23,6 +23,7 @@
 #include <isoline/dwarf/Unit.hpp>
 #include <isoline/symbols/detail/Characters.hpp>
 #include <isoline/symbols/detail/Entries.hpp>
+#include <isoline/symbols/detail/Type.hpp>
 #include <isoline/symbols/detail/UnitIndex.hpp>
 
 namespace isoline::symbols::detail
@@ -716,6 +717,35 @@ std::optional<dwarf::Entry> Names::typeNamed(dwarf::Unit const& unit,
         result = *type;
     }
     return result;
+}
+
+std::vector<uint32_t> Names::valuesNamed(dwarf::Unit const& unit, std::string_view name)
+{
+    // No name of a type begins like this key.
+    return foundBy(unit, std::format("={}", name), [&](UnitIndex const& index) {
+        auto found = std::vector<uint32_t> {};
+        auto const isNamed = [name](dwarf::Entry const& entry) {
+            return nameOf(declarationOf(entry)) == name;
+        };
+        for (auto const place: index.statics())
+            if (unit.entryAt(place).transform(isNamed).value_or(false))
+                found.insert(found.end(), { place, 0 });
+        for (auto const place: index.enumerations())
+        {
+            auto child = unit.entryAt(place).and_then(
+                [](dwarf::Entry const& enumeration) { return enumeration.firstChild(); });
+            for ([[maybe_unused]] auto const step: std::views::iota(0U, Types::MostMembers))
+            {
+                if (!child.has_value() || !child->has_value())
+                    break;
+                auto const& entry = **child;
+                if (entry.tag() == Tag::Enumerator && nameOf(entry) == name)
+                    found.insert(found.end(), { static_cast<uint32_t>(entry.offset()), place });
+                child = entry.nextSibling();
+            }
+        }
+        return found;
+    });
 }
 
 std::vector<std::string> Names::instancesOf(dwarf::Unit const& unit, std::string_view templateName)

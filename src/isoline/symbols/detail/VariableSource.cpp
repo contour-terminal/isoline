@@ -3,9 +3,12 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <format>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -14,7 +17,10 @@
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/Target.hpp>
 #include <isoline/symbols/detail/DwarfValue.hpp>
+#include <isoline/symbols/detail/Entries.hpp>
+#include <isoline/symbols/detail/NameSearch.hpp>
 #include <isoline/symbols/detail/Names.hpp>
+#include <isoline/symbols/detail/QualifiedName.hpp>
 #include <isoline/symbols/detail/Type.hpp>
 #include <isoline/symbols/detail/UnitIndex.hpp>
 #include <isoline/symbols/detail/Variables.hpp>
@@ -86,24 +92,37 @@ std::vector<Scope> VariableSource::scopes(LogicalFrame const& frame)
     return result;
 }
 
+std::optional<FrameView> VariableSource::viewOf(LogicalFrame const& frame, FrameStanding standing) const
+{
+    auto view = viewOf(frame);
+    if (view.has_value())
+    {
+        view->files = std::move(standing.files);
+        view->frameBase = standing.frameBase;
+    }
+    return view;
+}
+
+std::shared_ptr<ValueContext const> VariableSource::contextOf(IGuest& guest)
+{
+    return std::make_shared<ValueContext const>(ValueContext {
+        .types = Types { _names },
+        .guest = guest,
+        .functionName = _functionName,
+    });
+}
+
 Children VariableSource::variables(LogicalFrame const& frame,
-                                   std::vector<uint64_t> files,
-                                   FrameBase frameBase,
+                                   FrameStanding standing,
                                    Scope const& scope,
                                    IGuest& guest,
                                    uint64_t first,
                                    uint32_t count)
 {
-    auto view = viewOf(frame);
+    auto view = viewOf(frame, std::move(standing));
     if (!view.has_value())
         return {};
-    view->files = std::move(files);
-    view->frameBase = frameBase;
-    auto const context = std::make_shared<ValueContext const>(ValueContext {
-        .types = Types { _names },
-        .guest = guest,
-        .functionName = _functionName,
-    });
+    auto const context = contextOf(guest);
     auto formats = std::make_shared<FormatContext>(_formatters);
     if (scope.kind == ScopeKind::Statics)
     {
@@ -118,6 +137,93 @@ Children VariableSource::variables(LogicalFrame const& frame,
     auto const found = variablesOf(*view);
     auto reader = VariableReader { context, _lists, std::move(view), std::move(formats) };
     return reader.page(scope.kind == ScopeKind::Arguments ? found.arguments : found.locals, first, count);
+}
+
+Lookup VariableSource::lookup(LogicalFrame const& frame,
+                              FrameStanding standing,
+                              std::string_view name,
+                              IGuest& guest)
+{
+    auto const uncertain = [](std::optional<Value> value, std::string detail) {
+        return Lookup { .value = std::move(value),
+                        .certainty = Certainty::Uncertain,
+                        .detail = std::move(detail) };
+    };
+    auto const view = viewOf(frame, std::move(standing));
+    if (!view.has_value())
+        return uncertain(std::nullopt, "nothing is known of the variables here");
+    auto const context = contextOf(guest);
+    auto const formats = std::make_shared<FormatContext>(_formatters);
+    auto reader = VariableReader { context, _lists, view, formats };
+    auto const wanted = QualifiedName { name };
+
+    // Those of the function have a name alone.
+    auto const own = variablesOf(*view);
+    auto const isNamed = [name](dwarf::Entry const& entry) {
+        return !name.empty() && nameOf(declarationOf(entry)) == name;
+    };
+    auto const locals = std::span { own.locals };
+    auto const kept = locals.first(locals.size() - own.leftOut);
+    auto const notYet = std::ranges::find_if(kept, isNamed);
+    auto const leftOut = std::ranges::find_if(locals.last(own.leftOut), isNamed);
+    // What is found further out may be hidden by one that the compiler left out: nobody can tell whether the
+    // frame stands in its block.
+    auto const answer = [&](Lookup found) {
+        if (leftOut == locals.end())
+            return found;
+        return uncertain(std::move(found.value),
+                         "the compiler left out a variable of this name that may be the one meant here");
+    };
+    auto const inner = std::ranges::find_if(
+        kept, [&](dwarf::Entry const& entry) { return isNamed(entry) && !reader.isDeclaredLater(entry); });
+    if (inner != kept.end())
+        return answer({ .value = reader.valueOf(*inner) });
+    if (auto const argument = std::ranges::find_if(own.arguments, isNamed); argument != own.arguments.end())
+        return answer({ .value = reader.valueOf(*argument) });
+
+    auto const hits = findNamed(_names, view->scope, wanted);
+    auto const nameIn = [this](NamedEntry const& hit) {
+        return hit.enumeration.has_value()
+                   ? std::format("{}::{}", _names.typeName(hit.enumeration), nameOf(hit.entry))
+                   : _names.variableName(hit.entry);
+    };
+    auto const valueOf = [&](NamedEntry const& hit) {
+        return hit.enumeration.has_value()
+                   ? reader.enumeratorOf(hit.entry, *hit.enumeration)
+                   : VariableReader { context, _lists, {}, formats }.valueOf(hit.entry);
+    };
+    if (hits.reach != NamedEntries::Reach::Inside)
+    {
+        // In a function of an object its members are nearer than what is around its type.
+        auto const object = std::ranges::find_if(
+            own.arguments, [](dwarf::Entry const& entry) { return nameOf(declarationOf(entry)) == "this"; });
+        if (object != own.arguments.end() && wanted.parts().size() == 1 && !wanted.isFromTheRoot())
+            if (auto const target = reader.valueOf(*object).child("*"); target.value.has_value())
+                if (auto member = target.value->child(name); member.value.has_value())
+                    return answer(std::move(member));
+    }
+    if (!hits.entries.empty())
+    {
+        auto found = Lookup { .value = valueOf(hits.entries.front()) };
+        if (hits.entries.size() > 1)
+            found = uncertain(std::move(found.value),
+                              std::format("there are {} of this name, and nothing tells which is meant",
+                                          hits.entries.size()));
+        else if (hits.reach == NamedEntries::Reach::Elsewhere)
+            found = uncertain(std::move(found.value),
+                              std::format("it is `{}`, which is not in what the function is in",
+                                          nameIn(hits.entries.front())));
+        return answer(std::move(found));
+    }
+    if (notYet != kept.end())
+        return answer({ .value = reader.valueOf(*notYet) });
+    if (leftOut != locals.end())
+        return answer({ .value = reader.valueOf(*leftOut) });
+    if (_names.indexOf(view->scope.unit()) == nullptr)
+        return uncertain(std::nullopt, "there is too much debug information here to look for names");
+    if (_info->units().size() > 1)
+        return uncertain(std::nullopt, "only what was compiled together with the function was searched");
+    return {};
 }
 
 } // namespace isoline::symbols::detail

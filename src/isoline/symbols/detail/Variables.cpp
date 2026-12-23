@@ -222,6 +222,7 @@ FrameVariables variablesOf(FrameView const& frame)
         for (auto const& local: *list)
             result.locals.push_back(local.entry);
     }
+    result.leftOut = leftOut.size();
     return result;
 }
 
@@ -311,6 +312,17 @@ Value VariableReader::valueOf(dwarf::Entry const& variable)
             std::move(name), types.nameOf(type), NotYetDeclaredText) };
     auto value = std::make_shared<DwarfValue>(_context, std::move(name), type, placeOf(variable, type));
     return _formats != nullptr ? formatted(_formats, std::move(value)) : Value { std::move(value) };
+}
+
+Value VariableReader::enumeratorOf(dwarf::Entry const& enumerator, dwarf::Entry const& enumeration) const
+{
+    auto const type = _context->types.of(enumeration);
+    auto const constant = attributeOf(enumerator, At::ConstValue);
+    return Value { std::make_shared<DwarfValue>(_context,
+                                                shownName(nameOf(enumerator)),
+                                                type,
+                                                constant.has_value() ? constantPlace(*constant, type)
+                                                                     : Place {}) };
 }
 
 Children VariableReader::page(std::span<dwarf::Entry const> variables, uint64_t first, uint32_t count)
