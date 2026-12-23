@@ -190,7 +190,7 @@ TEST_CASE("ValueWriter.refused", "[symbols]")
     CHECK(refusal(stopped.value(integer, wholeLocal(3))->write("1")) == NotWritable);
     CHECK(refusal(stopped.at(integer, 0xfffe)->write("1")) == NotWritable);
     // A global of the fake guest is constant.
-    guest.wasm[{ dwarf::WasmSpace::Global, 0 }] = { .bytes = {}, .size = 4 };
+    guest.wasm[{ WasmSpace::Global, 0 }] = { .bytes = {}, .size = 4 };
     auto const global =
         Place::of({ .pieces = { { .where = dwarf::InWasm { dwarf::WasmSpace::Global, 0 } } } });
     CHECK(stopped.value(integer, global)->text() == "0");
@@ -324,7 +324,7 @@ TEST_CASE("ValueWriter.locals", "[symbols]")
     CHECK(guest.get(0x40, 4) == 0x3456'7890);
     CHECK(guest.local(1) == 0xaaaa'0000'0012'bbbb);
 
-    guest.wasm[{ dwarf::WasmSpace::Global, 0 }] = { .bytes = {}, .size = 4 };
+    guest.wasm[{ WasmSpace::Global, 0 }] = { .bytes = {}, .size = 4 };
     for (auto const& upper:
          { dwarf::Piece { .where = dwarf::InWasm { dwarf::WasmSpace::Global, 0 }, .bitSize = 32 },
            dwarf::Piece { .where = dwarf::Constant { .bytes = {}, .size = 4 }, .bitSize = 32 } })

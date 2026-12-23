@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -8,10 +9,34 @@
 #include <span>
 
 #include <isoline/debug/CodeLocation.hpp>
-#include <isoline/dwarf/Expression.hpp>
 
 namespace isoline::symbols
 {
+
+/// The largest value of WebAssembly, a vector, in bytes.
+inline constexpr auto WasmValueSize = std::size_t { 16 };
+
+/// Where a paused function keeps a value outside of memory.
+enum class WasmSpace : uint8_t
+{
+    Local,   ///< A local, parameters first.
+    Global,  ///< A global of the module.
+    Operand, ///< A value on the operand stack of the function, counted from the bottom.
+};
+
+/// A Wasm value.
+struct WasmBits
+{
+    std::array<std::byte, WasmValueSize> bytes {}; ///< The value, little endian, from the first byte on.
+    uint8_t size = 0;                              ///< How many bytes it has: those of its type.
+};
+
+/// Why memory cannot be read.
+enum class ReadError : uint8_t
+{
+    OutsideMemory, ///< The memory has not all of the bytes.
+    NoMemory,      ///< The module has no memory.
+};
 
 /// Why a paused guest was not written to; nothing was changed.
 enum class WriteError : uint8_t
@@ -27,9 +52,29 @@ enum class WriteError : uint8_t
 /// frame's instance, and the locals and operands of the frame.
 ///
 /// It is good for as long as the guest stays paused: until debug::IDebugHandler::onStop() returns.
-class IGuest: public dwarf::ITarget
+class IGuest
 {
   public:
+    IGuest() = default;
+    IGuest(IGuest const&) = delete;
+    IGuest& operator=(IGuest const&) = delete;
+    IGuest(IGuest&&) = delete;
+    IGuest& operator=(IGuest&&) = delete;
+    virtual ~IGuest() = default;
+
+    /// Reads memory.
+    /// @param address The first byte.
+    /// @param into What to fill.
+    /// @return Nothing, or why not all of it can be read.
+    [[nodiscard]] virtual std::expected<void, ReadError> readMemory(uint64_t address,
+                                                                    std::span<std::byte> into) = 0;
+
+    /// Reads a local, a global or an operand.
+    /// @param space Which of them.
+    /// @param index Its number.
+    /// @return The value; nothing where there is none.
+    [[nodiscard]] virtual std::optional<WasmBits> readWasm(WasmSpace space, uint32_t index) = 0;
+
     /// Writes memory.
     /// @param address The first byte.
     /// @param from The bytes.
@@ -42,16 +87,16 @@ class IGuest: public dwarf::ITarget
     /// @param index Its number, as for readWasm().
     /// @param value The value, of as many bytes as readWasm() gives for it.
     /// @return Nothing; NoSuchValue, NotWritable or WrongSize.
-    [[nodiscard]] virtual std::expected<void, WriteError> writeWasm(dwarf::WasmSpace space,
+    [[nodiscard]] virtual std::expected<void, WriteError> writeWasm(WasmSpace space,
                                                                     uint32_t index,
-                                                                    dwarf::WasmBits const& value) = 0;
+                                                                    WasmBits const& value) = 0;
 
     /// The function a pointer to a function leads to. Such a pointer is an index into the table that indirect
     /// calls go through.
     /// @param tableIndex The value of the pointer.
-    /// @return The address of the function's first instruction, counted as DWARF does from the start of the
-    ///         code section's contents; it lies in the function, but is not its DW_AT_low_pc. Nothing for a
-    ///         null element, one outside the table, and a function that is not of the frame's module.
+    /// @return Where the function's first instruction is, in bytes from the start of the code section's
+    ///         contents (debug::CodeMap::codeSectionOffset()). Nothing for a null element, one outside the
+    ///         table, and a function that is not of the frame's module.
     [[nodiscard]] virtual std::optional<uint64_t> functionAt(uint64_t tableIndex) = 0;
 };
 

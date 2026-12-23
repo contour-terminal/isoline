@@ -21,8 +21,6 @@
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/debug/PausedGuest.hpp>
 #include <isoline/debug/testing/DebuggedGuest.hpp>
-#include <isoline/dwarf/Expression.hpp>
-#include <isoline/dwarf/Unavailable.hpp>
 #include <isoline/symbols/PausedGuestStack.hpp>
 #include <isoline/symbols/Target.hpp>
 
@@ -31,9 +29,6 @@ using isoline::debug::PausedGuest;
 using isoline::debug::Resume;
 using isoline::debug::testing::DebuggedGuest;
 using isoline::debug::testing::NamedModule;
-using isoline::dwarf::ReadError;
-using isoline::dwarf::WasmBits;
-using isoline::dwarf::WasmSpace;
 namespace api = isoline::api;
 
 namespace

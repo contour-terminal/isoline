@@ -28,6 +28,7 @@
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/Target.hpp>
 #include <isoline/symbols/detail/Characters.hpp>
+#include <isoline/symbols/detail/DwarfTarget.hpp>
 #include <isoline/symbols/detail/Entries.hpp>
 #include <isoline/symbols/detail/Names.hpp>
 #include <isoline/symbols/detail/Place.hpp>
@@ -138,7 +139,7 @@ Place constantPlace(dwarf::Attribute const& constant, Type const& type)
     {
         // More than a Wasm value holds is no value to keep, and fewer bytes than the type has do not tell
         // all.
-        if (bytes->size() > dwarf::WasmValueSize || type.bytes != uint64_t { bytes->size() })
+        if (bytes->size() > WasmValueSize || type.bytes != uint64_t { bytes->size() })
             return {};
         auto whole = dwarf::Constant { .size = static_cast<uint8_t>(bytes->size()) };
         std::ranges::copy(*bytes, whole.bytes.begin());
@@ -435,14 +436,17 @@ std::shared_ptr<DwarfValue> DwarfValue::staticMember(dwarf::Entry const& declara
         auto const location = definition->attribute(At::Location);
         if (location.has_value() && location->has_value())
             if (auto const expression = (*location)->asExpression())
+            {
+                auto target = DwarfTarget { _context->guest };
                 return make(std::move(name),
                             type,
                             Place::of(dwarf::evaluate(*expression,
                                                       definition->unit(),
                                                       std::nullopt,
-                                                      _context->guest,
+                                                      target,
                                                       std::nullopt,
                                                       { .bytes = type.bytes.value_or(0) })));
+            }
     }
     auto const constant = attributeOf(definition.value_or(declaration), At::ConstValue);
     return make(std::move(name), type, constant.has_value() ? constantPlace(*constant, type) : Place {});
@@ -468,8 +472,9 @@ Place DwarfValue::memberPlace(Subject const& structure,
             auto const object = structure.place.address();
             if (!expression.has_value() || !object.has_value())
                 return {};
+            auto target = DwarfTarget { _context->guest };
             auto const place =
-                Place::of(dwarf::evaluate(*expression, member.unit(), std::nullopt, _context->guest, object));
+                Place::of(dwarf::evaluate(*expression, member.unit(), std::nullopt, target, object));
             return place.address().has_value() ? place.within(0) : Place {};
         }
     }
@@ -489,8 +494,7 @@ Place DwarfValue::memberPlace(Subject const& structure,
     // The older form counts from the highest bit of a unit of the type's size, or of the size it gives.
     auto const unit = numberOf(member, At::ByteSize).value_or(type.bytes.value_or(0));
     auto const fromTop = numberOf(member, At::BitOffset);
-    if (!fromTop.has_value() || unit > dwarf::WasmValueSize || *fromTop > 8 * unit
-        || *bits > (8 * unit) - *fromTop)
+    if (!fromTop.has_value() || unit > WasmValueSize || *fromTop > 8 * unit || *bits > (8 * unit) - *fromTop)
         return {};
     return structure.place.within(offset, (8 * unit) - *fromTop - *bits);
 }

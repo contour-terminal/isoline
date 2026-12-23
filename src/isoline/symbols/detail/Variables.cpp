@@ -26,6 +26,7 @@
 #include <isoline/dwarf/Unit.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/detail/Characters.hpp>
+#include <isoline/symbols/detail/DwarfTarget.hpp>
 #include <isoline/symbols/detail/DwarfValue.hpp>
 #include <isoline/symbols/detail/Entries.hpp>
 #include <isoline/symbols/detail/Names.hpp>
@@ -259,8 +260,11 @@ std::optional<dwarf::Location> const& VariableReader::frameBase()
     auto const& unit = _frame->function.unit();
     auto const expression = _lists->at(**attribute, _frame->pc);
     if (expression.has_value() && expression->has_value())
+    {
+        auto target = DwarfTarget { _context->guest };
         *_frameBase = dwarf::evaluate(
-            **expression, unit, std::nullopt, _context->guest, std::nullopt, { .bytes = unit.addressSize() });
+            **expression, unit, std::nullopt, target, std::nullopt, { .bytes = unit.addressSize() });
+    }
     return *_frameBase;
 }
 
@@ -278,10 +282,11 @@ Place VariableReader::placeOf(dwarf::Entry const& variable, Type const& type)
     auto const expression = _lists->at(**location, _frame.has_value() ? _frame->pc : 0);
     if (!expression.has_value() || !expression->has_value())
         return {};
+    auto target = DwarfTarget { _context->guest };
     return Place::of(dwarf::evaluate(**expression,
                                      variable.unit(),
                                      frameBase(),
-                                     _context->guest,
+                                     target,
                                      std::nullopt,
                                      { .bytes = type.bytes.value_or(0) }));
 }
