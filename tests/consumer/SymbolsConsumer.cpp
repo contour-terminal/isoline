@@ -19,6 +19,7 @@
 #include <isoline/debug/CodeMap.hpp>
 #include <isoline/dwarf/Sections.hpp>
 #include <isoline/symbols/DwarfSymbols.hpp>
+#include <isoline/symbols/Expression.hpp>
 #include <isoline/symbols/PausedGuestStack.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/Target.hpp>
@@ -79,6 +80,20 @@ int checkSource(isoline::debug::CodeMap const& map)
     return 0;
 }
 
+/// The expressions of conditions and watches.
+/// @return The exit status.
+int checkExpressions()
+{
+    auto const expression = isoline::symbols::Expression::parse("a.b[3] > 5 && *p == 2");
+    if (!expression.has_value() || expression->text() != "a.b[3] > 5 && *p == 2")
+        return fail("Expression::parse(...).has_value()");
+    auto const refused = isoline::symbols::Expression::parse("flags & 4 == 0");
+    if (refused.has_value() || refused.error().code != isoline::symbols::ExpressionErrorCode::MixedBitwise
+        || isoline::symbols::describe(refused.error()).empty())
+        return fail("Expression::parse(...).error().code == ExpressionErrorCode::MixedBitwise");
+    return 0;
+}
+
 } // namespace
 
 int main()
@@ -97,5 +112,7 @@ int main()
     auto const symbols = isoline::symbols::DwarfSymbols::create(*map);
     if (symbols.has_value() || symbols.error().code != isoline::symbols::SymbolErrorCode::NoDebugInformation)
         return fail("DwarfSymbols::create(...).error().code == SymbolErrorCode::NoDebugInformation");
-    return checkSource(*map);
+    if (auto const status = checkSource(*map); status != 0)
+        return status;
+    return checkExpressions();
 }

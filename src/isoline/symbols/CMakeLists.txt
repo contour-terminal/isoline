@@ -18,6 +18,12 @@ target_sources(isoline_symbols
         detail/DwarfValue.hpp
         detail/Entries.cpp
         detail/Entries.hpp
+        detail/ExpressionOperators.hpp
+        detail/ExpressionParser.cpp
+        detail/ExpressionParser.hpp
+        detail/ExpressionTokens.cpp
+        detail/ExpressionTokens.hpp
+        detail/ExpressionTree.hpp
         detail/FunctionIndex.cpp
         detail/FunctionIndex.hpp
         detail/FunctionSearch.cpp
@@ -62,12 +68,14 @@ target_sources(isoline_symbols
         detail/Wide.cpp
         detail/Wide.hpp
         DwarfSymbols.cpp
+        Expression.cpp
         PausedGuestStack.cpp
         SymbolSource.cpp
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
             DwarfSymbols.hpp
+            Expression.hpp
             PausedGuestStack.hpp
             SymbolSource.hpp
             Target.hpp)
