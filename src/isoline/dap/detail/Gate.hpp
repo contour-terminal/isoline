@@ -8,6 +8,7 @@
 
 #include <isoline/dap/Debuggee.hpp>
 #include <isoline/dap/detail/Events.hpp>
+#include <isoline/dap/detail/StopFilter.hpp>
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/json/Value.hpp>
 
@@ -27,6 +28,14 @@ enum class GateState : uint8_t
     Parked,     ///< It waits, at a stop or between two turns: the session has the debugger to itself.
     Released,   ///< It may go on, and has not yet.
     Ended,      ///< It runs no guest code any more.
+};
+
+/// What the guest's thread is to load.
+struct LaunchOrder
+{
+    json::Value arguments {};            ///< The launch request's.
+    Stops entry = Stops::No;             ///< Whether the program's first instruction is a stop.
+    Debugging debugging = Debugging::On; ///< Whether anything but a pause is.
 };
 
 /// Whether a park was asked for.
@@ -142,8 +151,8 @@ class Gate final: public IGuestGate
     // The session's thread. None of these waits.
 
     /// Has the guest's thread load the program.
-    /// @param arguments The launch request's.
-    void launch(json::Value arguments);
+    /// @param order What to load.
+    void launch(LaunchOrder order);
 
     /// Lets the guest's thread run the loaded program.
     void start();
@@ -165,8 +174,8 @@ class Gate final: public IGuestGate
     // The guest's thread.
 
     /// Waits for launch().
-    /// @return Its arguments; nothing where the session ended before.
-    [[nodiscard]] std::optional<json::Value> awaitLaunch();
+    /// @return Its order; nothing where the session ended before.
+    [[nodiscard]] std::optional<LaunchOrder> awaitLaunch();
 
     /// Waits for start().
     /// @return GoOn: run the program; or End, and there is no more to do.
@@ -196,7 +205,7 @@ class Gate final: public IGuestGate
     std::mutex _mutex;                     ///< Guards what follows.
     std::condition_variable _changed;      ///< Notified when the guest's thread may go on.
     GateRules _rules;                      ///< What the threads do.
-    std::optional<json::Value> _launch {}; ///< The arguments of a launch that was not taken yet.
+    std::optional<LaunchOrder> _launch {}; ///< A launch that was not taken yet.
     debug::PausedGuest* _paused = nullptr; ///< The guest, while its thread is parked at a stop.
 };
 

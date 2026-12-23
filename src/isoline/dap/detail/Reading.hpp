@@ -8,12 +8,12 @@
 namespace isoline::dap::detail
 {
 
-/// The reader: puts what the client sends among the events until the stream ends. It waits for nothing but
-/// the stream. Where nothing tells where the next message begins, or more requests wait than may, it closes
-/// the stream.
+/// Puts what the client sends among the events until nothing more comes, or can be read: nothing tells where
+/// the next message begins, or more requests wait than may. Waits for nothing but the stream.
 /// @param stream The client.
-/// @param events Where the requests go, and the stream's end.
+/// @param events Where the requests go.
 /// @param limits What a message may cost.
-void readRequests(IByteStream& stream, Events& events, Limits const& limits);
+/// @return Why no more was read. The caller tells the session.
+[[nodiscard]] StreamError readRequests(IByteStream& stream, Events& events, Limits const& limits);
 
 } // namespace isoline::dap::detail

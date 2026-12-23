@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -18,6 +19,7 @@
 #include <isoline/dap/Limits.hpp>
 #include <isoline/dap/detail/Events.hpp>
 #include <isoline/dap/detail/Reading.hpp>
+#include <isoline/dap/testing/ManualWaitClock.hpp>
 #include <isoline/dap/testing/MemoryStream.hpp>
 #include <isoline/json/Value.hpp>
 #include <isoline/testing/JoiningThread.hpp>
@@ -40,7 +42,7 @@ Request requestOf(int64_t seq, std::string_view command = "threads", json::Value
 /// Takes the next event, which is a request.
 RequestCame takeRequest(EventQueue& queue)
 {
-    auto event = queue.next();
+    auto event = queue.next({});
     REQUIRE(event.has_value());
     REQUIRE(std::holds_alternative<RequestCame>(*event));
     return std::get<RequestCame>(*std::move(event));
@@ -49,7 +51,7 @@ RequestCame takeRequest(EventQueue& queue)
 template <typename Expected>
 Expected takeAs(EventQueue& queue)
 {
-    auto event = queue.next();
+    auto event = queue.next({});
     REQUIRE(event.has_value());
     REQUIRE(std::holds_alternative<Expected>(*event));
     return std::get<Expected>(*std::move(event));
@@ -70,7 +72,7 @@ std::string framed(std::string_view body)
 TEST_CASE("dap.Events: the guest's end comes first, then the park, then a request, then output", "[dap]")
 {
     auto queue = EventQueue { Limits {} };
-    CHECK(!queue.next().has_value());
+    CHECK(!queue.next({}).has_value());
     // A guest that prints without end does not starve a request.
     CHECK(queue.write(OutputCategory::Stdout, "a") == Room::More);
     CHECK(queue.put(requestOf(1)) == Taken::Yes);
@@ -88,7 +90,7 @@ TEST_CASE("dap.Events: the guest's end comes first, then the park, then a reques
     CHECK(takeRequest(queue).request.seq == 2);
     CHECK(queue.write(OutputCategory::Stdout, "c") == Room::More);
     CHECK(takeAs<OutputPart>(queue).text == "c");
-    CHECK(!queue.next().has_value());
+    CHECK(!queue.next({}).has_value());
 }
 
 TEST_CASE("dap.Events: what the guest printed before a park or its end comes with it", "[dap]")
@@ -115,7 +117,7 @@ TEST_CASE("dap.Events: the stream's end waits for the requests before it, and ou
     CHECK(queue.write(OutputCategory::Stdout, "b") == Room::More);
     CHECK(takeRequest(queue).request.seq == 1);
     CHECK(takeAs<StreamEnded>(queue).error == StreamError::Closed);
-    CHECK(!queue.next().has_value());
+    CHECK(!queue.next({}).has_value());
 }
 
 TEST_CASE("dap.Events: no more requests wait than may, but a disconnect has its place", "[dap]")
@@ -160,7 +162,8 @@ TEST_CASE("dap.Events: a cancel marks the request it names, while that waits or 
 TEST_CASE("dap.Events: between threads, the session waits for its next event and calls a writer back",
           "[dap]")
 {
-    auto events = Events { Limits { .outputWaiting = 1 } };
+    auto clock = SteadyWaitClock {};
+    auto events = Events { Limits { .outputWaiting = 1 }, clock };
     auto calls = 0;
     events.onRoom([&] { ++calls; });
     auto taken = std::vector<Event> {};
@@ -184,38 +187,54 @@ TEST_CASE("dap.Events: between threads, the session waits for its next event and
     CHECK(!events.isCancelled(1));
 }
 
-TEST_CASE("dap.Events: the reader puts what the client sends, and then the stream's end", "[dap]")
+TEST_CASE("dap.Events: the reader puts what the client sends", "[dap]")
 {
     auto stream = MemoryStream {};
     stream.send(framed(R"({"seq":1,"type":"request","command":"threads"})") + framed("junk"));
     stream.finish();
-    auto events = Events { Limits {} };
-    readRequests(stream, events, Limits {});
+    auto clock = SteadyWaitClock {};
+    auto events = Events { Limits {}, clock };
+    CHECK(readRequests(stream, events, Limits {}) == StreamError::Closed);
     CHECK(std::get<RequestCame>(events.next()).request.command == "threads");
     CHECK(std::get<BadMessage>(events.next()).why == "line 1, column 1: unexpected character");
-    CHECK(std::get<StreamEnded>(events.next()).error == StreamError::Closed);
-    CHECK(stream.write({}) == std::unexpected { StreamError::Closed });
 }
 
-TEST_CASE("dap.Events: the reader closes a stream that is no protocol's, or of too many requests", "[dap]")
+TEST_CASE("dap.Events: the reader gives up a stream that is no protocol's, or of too many requests", "[dap]")
 {
-    auto const endOf = [](std::string_view text, Limits const& limits) {
-        auto stream = MemoryStream {};
-        stream.send(text);
-        auto events = Events { limits };
-        // The client has not hung up: the reader itself ends it, and does not wait.
-        readRequests(stream, events, limits);
-        auto requests = 0;
-        while (true)
-        {
-            auto const event = events.next();
-            if (auto const* const end = std::get_if<StreamEnded>(&event); end != nullptr)
-                return std::pair { requests, end->error };
-            ++requests;
-        }
-    };
     auto const request = framed(R"({"seq":1,"type":"request","command":"threads"})");
-    CHECK(endOf(request + "no header\r\n\r\n", Limits {}) == std::pair { 1, StreamError::Failed });
-    CHECK(endOf(request + request + request, Limits { .requestsWaiting = 2 })
-          == std::pair { 2, StreamError::Failed });
+    auto clock = SteadyWaitClock {};
+    auto stream = MemoryStream {};
+    // The client has not hung up: the reader itself ends it, and does not wait.
+    stream.send(request + "no header\r\n\r\n");
+    auto events = Events { Limits {}, clock };
+    CHECK(readRequests(stream, events, Limits {}) == StreamError::Failed);
+
+    constexpr auto Few = Limits { .requestsWaiting = 2 };
+    auto many = MemoryStream {};
+    many.send(request + request + request);
+    auto others = Events { Few, clock };
+    CHECK(readRequests(many, others, Few) == StreamError::Failed);
+}
+
+TEST_CASE("dap.Events: a time that was asked for is an event once it has come, and once", "[dap]")
+{
+    auto queue = EventQueue { Limits {} };
+    auto const begin = isoline::dap::testing::ManualWaitClock {}.now();
+    auto const second = std::chrono::seconds { 1 };
+    queue.setTimer(begin + second);
+    CHECK(!queue.next(begin).has_value());
+    CHECK(queue.timer() == begin + second);
+    // A later one takes its place.
+    queue.setTimer(begin + 2 * second);
+    CHECK(!queue.next(begin + second).has_value());
+    CHECK(queue.put(requestOf(1)) == Taken::Yes);
+    CHECK(std::holds_alternative<TimerCame>(queue.next(begin + 2 * second).value()));
+    CHECK(!queue.timer().has_value());
+    CHECK(std::holds_alternative<RequestCame>(queue.next(begin + 2 * second).value()));
+
+    auto clock = isoline::dap::testing::ManualWaitClock {};
+    auto events = Events { Limits {}, clock };
+    events.setTimer(second);
+    auto advancing = JoiningThread { [&] { clock.advance(second); } };
+    CHECK(std::holds_alternative<TimerCame>(events.next()));
 }

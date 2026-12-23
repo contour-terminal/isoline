@@ -53,6 +53,7 @@ namespace
 SessionLogic::SessionLogic(IRequestHandlers& handlers, Limits const& limits):
     _handlers { &handlers },
     _mostWaiting { limits.waitingForPark },
+    _pauseNotice { limits.pauseNotice },
     // Before the first park nobody has looked.
     _threads { ThreadEntry { .id = 1, .name = "main" } }
 {
@@ -139,6 +140,14 @@ void SessionLogic::take(GuestParked& event)
         decideTurn();
 }
 
+void SessionLogic::take(TimerCame const& /*event*/)
+{
+    if (isPauseWanted() && !isEnding())
+        note("the program has not stopped yet: it may be waiting in the host or for another thread, where "
+             "nothing "
+             "stops it; it stops as soon as it goes on, and can be terminated meanwhile");
+}
+
 void SessionLogic::take(RequestCame& event)
 {
     auto& request = event.request;
@@ -221,6 +230,8 @@ SessionLogic::Outcome SessionLogic::serveOrKeep(Command command, GuestNeed need,
         return serveByRow(command, request);
     if (_waiting.size() >= _mostWaiting)
         return std::unexpected { RequestError { .code = RequestErrorCode::Busy } };
+    if (command == Command::Pause && !isPauseWanted())
+        _actions.emplace_back(SetTimer { _pauseNotice });
     _waiting.push_back(std::move(request));
     _actions.emplace_back(AskForPark {});
     return {};

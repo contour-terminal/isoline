@@ -67,7 +67,7 @@ void EventQueue::guestEnded(std::optional<GuestEnd> how)
     _guestEnd.emplace(std::move(how));
 }
 
-std::optional<Event> EventQueue::next()
+std::optional<Event> EventQueue::next(core::SteadyTimePoint now)
 {
     if (_streamEnd.has_value() && _messages.empty())
         return StreamEnded { *std::exchange(_streamEnd, std::nullopt) };
@@ -80,6 +80,11 @@ std::optional<Event> EventQueue::next()
         auto park = *std::exchange(_park, std::nullopt);
         park.output = _output.takeAll();
         return park;
+    }
+    if (_timer.has_value() && *_timer <= now)
+    {
+        _timer.reset();
+        return TimerCame {};
     }
     if (!_messages.empty())
         return takeMessage();
@@ -102,7 +107,7 @@ Event EventQueue::takeMessage()
     return RequestCame { .request = *std::move(message), .cancellation = cancellation };
 }
 
-Events::Events(Limits const& limits): _queue { limits }
+Events::Events(Limits const& limits, IWaitClock& clock): _clock { &clock }, _queue { limits }
 {
 }
 
@@ -158,6 +163,12 @@ bool Events::isCancelled(int64_t seq)
     return _queue.isCancelled(seq);
 }
 
+void Events::setTimer(core::SteadyDuration wait)
+{
+    auto const lock = std::scoped_lock { _mutex };
+    _queue.setTimer(_clock->now() + wait);
+}
+
 Room Events::write(OutputCategory category, std::span<std::byte const> bytes)
 {
     auto text = std::string {};
@@ -181,11 +192,14 @@ void Events::onRoom(std::function<void()> roomAgain)
 Event Events::next()
 {
     auto lock = std::unique_lock { _mutex };
-    auto event = _queue.next();
+    auto event = _queue.next(_clock->now());
     while (!event.has_value())
     {
-        _changed.wait(lock);
-        event = _queue.next();
+        if (auto const timer = _queue.timer(); timer.has_value())
+            _clock->waitUntil(lock, _changed, *timer);
+        else
+            _changed.wait(lock);
+        event = _queue.next(_clock->now());
     }
     auto const call = _queue.takeOwedCall() ? _roomAgain : std::function<void()> {};
     lock.unlock();

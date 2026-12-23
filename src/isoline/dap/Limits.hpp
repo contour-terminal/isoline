@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -44,6 +45,7 @@ struct Limits
     std::size_t expressionDepth = 64;      ///< The deepest nesting of an expression.
     std::size_t variablesOfAnswer = 1'000; ///< The variables one answer gives; more are asked for.
     std::size_t framesOfAnswer = 1'000;    ///< The frames one answer gives; more are asked for.
+    std::size_t nameBytes = 256;           ///< The most of a function's name that is shown.
     std::size_t memoryBytesOfAnswer = std::size_t { 1 } << 20U; ///< The most bytes `readMemory` may ask for.
     std::size_t instructionsOfAnswer = 10'000; ///< The most instructions `disassemble` may ask for.
     std::size_t referencesOfStop = 1'000'000;  ///< The live references of one stop.
@@ -51,6 +53,13 @@ struct Limits
     /// The references of a session, which are never used again; past it values show without children.
     std::size_t references = std::numeric_limits<int32_t>::max();
     std::size_t stepTurns = 10'000; ///< How often one step may go on; past it the stop is shown.
+
+    /// How long a person waits for a `pause` before the console says why it may take its time.
+    std::chrono::milliseconds pauseNotice { 1'000 };
+
+    /// How long what is queued may still be written once the client sends no more, before the stream is
+    /// closed. A client may send `disconnect` and hang up at once, and read the answer all the same.
+    std::chrono::milliseconds writingAfterEnd { 2'000 };
 };
 
 /// What reading a message's JSON may cost.

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <core/Clock.hpp>
+
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -19,6 +21,7 @@
 #include <isoline/dap/ByteStream.hpp>
 #include <isoline/dap/Debuggee.hpp>
 #include <isoline/dap/Limits.hpp>
+#include <isoline/dap/WaitClock.hpp>
 #include <isoline/dap/detail/Output.hpp>
 #include <isoline/dap/detail/Requests.hpp>
 #include <isoline/debug/PausedGuest.hpp>
@@ -77,9 +80,20 @@ struct StreamEnded
     StreamError error = StreamError::Closed; ///< Why.
 };
 
+/// The time that was asked for has come.
+struct TimerCame
+{
+};
+
 /// What the session's thread takes, one at a time.
-using Event =
-    std::variant<StreamEnded, GuestEnded, ProgramLoaded, GuestParked, RequestCame, BadMessage, OutputPart>;
+using Event = std::variant<StreamEnded,
+                           GuestEnded,
+                           ProgramLoaded,
+                           GuestParked,
+                           TimerCame,
+                           RequestCame,
+                           BadMessage,
+                           OutputPart>;
 
 /// Whether a message of the client was taken.
 enum class Taken : uint8_t
@@ -127,9 +141,18 @@ class EventQueue
         return _output.write(category, bytes);
     }
 
+    /// Has TimerCame be an event once it is @p when. There is one such time: it takes the place of an
+    /// earlier.
+    void setTimer(core::SteadyTimePoint when) noexcept { _timer = when; }
+
+    /// When the next event comes by itself.
+    /// @return Nothing where no time was asked for.
+    [[nodiscard]] std::optional<core::SteadyTimePoint> timer() const noexcept { return _timer; }
+
     /// Takes the next event.
+    /// @param now The time.
     /// @return It; nothing where none waits.
-    [[nodiscard]] std::optional<Event> next();
+    [[nodiscard]] std::optional<Event> next(core::SteadyTimePoint now);
 
     /// Whether the writer that was told Room::Full is to be called now, which settles it.
     [[nodiscard]] bool takeOwedCall() noexcept { return _output.takeOwedCall(); }
@@ -155,6 +178,7 @@ class EventQueue
     std::optional<std::optional<GuestEnd>> _guestEnd {};
     std::optional<ProgramLoaded> _loaded {};
     std::optional<GuestParked> _park {};
+    std::optional<core::SteadyTimePoint> _timer {};
     std::deque<std::expected<Request, BadMessage>> _messages {};
     std::optional<int64_t> _inProgress {}; ///< The request taken last.
     std::set<int64_t> _cancelled {}; ///< Those of the waiting requests and _inProgress that are cancelled.
@@ -173,7 +197,8 @@ class Events final: public IOutputSink
 {
   public:
     /// @param limits How much may wait.
-    explicit Events(Limits const& limits);
+    /// @param clock The time; must outlive it.
+    Events(Limits const& limits, IWaitClock& clock);
 
     /// As EventQueue's.
     [[nodiscard]] Taken put(std::expected<Request, BadMessage> message);
@@ -183,6 +208,9 @@ class Events final: public IOutputSink
     void guestEnded(std::optional<GuestEnd> how);
     [[nodiscard]] bool isCancelled(int64_t seq);
 
+    /// Has TimerCame be an event after @p wait, in place of an earlier time that has not come.
+    void setTimer(core::SteadyDuration wait);
+
     [[nodiscard]] Room write(OutputCategory category, std::span<std::byte const> bytes) override;
     void onRoom(std::function<void()> roomAgain) override;
 
@@ -191,6 +219,7 @@ class Events final: public IOutputSink
     [[nodiscard]] Event next();
 
   private:
+    IWaitClock* _clock;               ///< The time.
     std::mutex _mutex;                ///< Guards what follows.
     std::condition_variable _changed; ///< Notified when an event is put.
     EventQueue _queue;                ///< The events.

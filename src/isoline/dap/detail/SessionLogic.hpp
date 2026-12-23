@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -16,6 +17,7 @@
 #include <isoline/dap/Debuggee.hpp>
 #include <isoline/dap/Limits.hpp>
 #include <isoline/dap/Protocol.hpp>
+#include <isoline/dap/SessionEnd.hpp>
 #include <isoline/dap/detail/Events.hpp>
 #include <isoline/dap/detail/Requests.hpp>
 #include <isoline/dap/detail/StopFilter.hpp>
@@ -24,14 +26,6 @@
 
 namespace isoline::dap::detail
 {
-
-/// Why a session ended.
-enum class SessionEnd : uint8_t
-{
-    Disconnected, ///< The client asked for it.
-    StreamClosed, ///< The client hung up.
-    StreamFailed, ///< Reading from it or writing to it failed, or what came was no message.
-};
 
 // ---------------------------------------------------------------------------------------------------------------
 // What the session is to do, in order.
@@ -78,14 +72,27 @@ struct EndGuest
 {
 };
 
+/// Have TimerCame be an event after a while, in place of any earlier time: Events::setTimer().
+struct SetTimer
+{
+    std::chrono::milliseconds wait { 0 }; ///< How long.
+};
+
 /// Close the stream, which ends the reader.
 struct CloseStream
 {
 };
 
 /// One thing to do.
-using Action =
-    std::variant<Send, LoadProgram, SetFilter, StartGuest, AskForPark, ReleaseGuest, EndGuest, CloseStream>;
+using Action = std::variant<Send,
+                            LoadProgram,
+                            SetFilter,
+                            StartGuest,
+                            AskForPark,
+                            ReleaseGuest,
+                            EndGuest,
+                            SetTimer,
+                            CloseStream>;
 
 // ---------------------------------------------------------------------------------------------------------------
 // What the logic leaves to what knows symbols, breakpoints and the engine.
@@ -205,6 +212,7 @@ class SessionLogic
     void take(GuestEnded& event);
     void take(ProgramLoaded& event);
     void take(GuestParked& event);
+    void take(TimerCame const& event);
     void take(RequestCame& event);
     void take(BadMessage const& event);
     void take(OutputPart const& event);
@@ -269,6 +277,7 @@ class SessionLogic
 
     IRequestHandlers* _handlers;            ///< What answers the other requests.
     std::size_t _mostWaiting;               ///< How many requests may wait for a park.
+    std::chrono::milliseconds _pauseNotice; ///< How long a pause may take before the person is told why.
     Phase _phase = Phase::BeforeInitialize; ///< How far it has come.
     Ending _ending = Ending::No;            ///< Whether the guest is to end.
     Shown _shown = Shown::Nothing;          ///< What the client is shown.

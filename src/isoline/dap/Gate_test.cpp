@@ -39,7 +39,8 @@ class CountedSignals final: public IGuestSignals
 /// A gate, and what is on both sides of it.
 struct Rig
 {
-    Events events { Limits {} };
+    SteadyWaitClock clock {};
+    Events events { Limits {}, clock };
     CountedSignals signals {};
     Gate gate { events, signals };
 };
@@ -52,7 +53,7 @@ TEST_CASE("dap.Gate: the guest's thread loads, starts, parks at a stop and betwe
     auto stopped = Resume {};
     auto turns = std::vector<Turn> {};
     auto thread = JoiningThread { [&] {
-        if (rig.gate.awaitLaunch() != isoline::json::Value { 7 })
+        if (rig.gate.awaitLaunch().value().arguments != isoline::json::Value { 7 })
             return;
         rig.events.programLoaded(LoadedProgram {});
         if (rig.gate.awaitStart() == Turn::End)
@@ -64,7 +65,7 @@ TEST_CASE("dap.Gate: the guest's thread loads, starts, parks at a stop and betwe
         turns.push_back(rig.gate.betweenTurns());
         rig.gate.guestEnded({ .exitCode = 3 });
     } };
-    rig.gate.launch(7);
+    rig.gate.launch({ .arguments = 7 });
     CHECK(std::holds_alternative<ProgramLoaded>(rig.events.next()));
     rig.gate.start();
     CHECK(std::get<GuestParked>(rig.events.next()).reason == StopReason::Breakpoint);
@@ -93,7 +94,7 @@ TEST_CASE("dap.Gate: the guest's thread loads, starts, parks at a stop and betwe
 TEST_CASE("dap.Gate: a session that ends before the guest runs lets its thread go", "[dap]")
 {
     auto rig = Rig {};
-    auto launch = std::optional<isoline::json::Value> { 1 };
+    auto launch = std::optional<LaunchOrder> { LaunchOrder {} };
     auto start = Turn::GoOn;
     auto thread = JoiningThread { [&] {
         launch = rig.gate.awaitLaunch();

@@ -87,7 +87,7 @@ void World::hangUp(StreamError error)
 
 std::optional<Event> World::takeEvent()
 {
-    auto event = _events.next();
+    auto event = _events.next(_now);
     if (!event.has_value())
         return event;
     if (_events.takeOwedCall())
@@ -157,6 +157,7 @@ void World::perform(Action const& action)
                        _debugger.isRequested = true;
                        _isInterrupted = true;
                    },
+                   [&](SetTimer const& timer) { _events.setTimer(_now + timer.wait); },
                    [&](CloseStream const&) { hangUp(); },
                    [&](auto const& other) { others.emplace_back(other); },
                },

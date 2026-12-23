@@ -7,24 +7,17 @@
 namespace isoline::dap::detail
 {
 
-void readRequests(IByteStream& stream, Events& events, Limits const& limits)
+StreamError readRequests(IByteStream& stream, Events& events, Limits const& limits)
 {
     auto reader = MessageReader { stream, limits };
-    auto end = StreamError::Failed;
     while (true)
     {
         auto const message = reader.next();
         if (!message.has_value())
-        {
-            if (message.error() == FramingError::Closed)
-                end = StreamError::Closed;
-            break;
-        }
+            return message.error() == FramingError::Closed ? StreamError::Closed : StreamError::Failed;
         if (events.put(readRequest(*message, limits)) == Taken::TooMany)
-            break;
+            return StreamError::Failed;
     }
-    stream.close();
-    events.streamEnded(end);
 }
 
 } // namespace isoline::dap::detail

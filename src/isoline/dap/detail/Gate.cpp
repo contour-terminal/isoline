@@ -91,11 +91,11 @@ debug::Resume GateRules::toTheEnd(std::optional<debug::StopReason> reason)
                                                        : debug::ResumeKind::Terminate };
 }
 
-void Gate::launch(json::Value arguments)
+void Gate::launch(LaunchOrder order)
 {
     {
         auto const lock = std::scoped_lock { _mutex };
-        _launch = std::move(arguments);
+        _launch = std::move(order);
     }
     _changed.notify_all();
 }
@@ -152,7 +152,7 @@ debug::PausedGuest* Gate::pausedGuest()
     return _paused;
 }
 
-std::optional<json::Value> Gate::awaitLaunch()
+std::optional<LaunchOrder> Gate::awaitLaunch()
 {
     auto lock = std::unique_lock { _mutex };
     _changed.wait(lock, [&] { return _launch.has_value() || _rules.isEnding(); });

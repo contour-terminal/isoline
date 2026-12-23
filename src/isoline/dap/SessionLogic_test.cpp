@@ -6,6 +6,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -157,7 +158,7 @@ TEST_CASE("dap.SessionLogic: a session from initialize to disconnect", "[dap]")
 
     CHECK(ask(world, "terminate") == Summary { "response:terminate" });
     CHECK(ask(world, "disconnect") == Summary { "response:disconnect" });
-    CHECK(world.logic().ended() == detail::SessionEnd::Disconnected);
+    CHECK(world.logic().ended() == SessionEnd::Disconnected);
     CHECK(!world.isStreamOpen());
 }
 
@@ -179,7 +180,7 @@ TEST_CASE("dap.SessionLogic: a program that cannot be loaded fails the launch, a
     CHECK(sent[1]["event"].asString() == "terminated");
     CHECK(world.gate().state() == detail::GateState::Ended);
     CHECK(ask(world, "disconnect") == Summary { "response:disconnect" });
-    CHECK(world.logic().ended() == detail::SessionEnd::Disconnected);
+    CHECK(world.logic().ended() == SessionEnd::Disconnected);
 }
 
 TEST_CASE("dap.SessionLogic: the launch's keys that nobody read are named", "[dap]")
@@ -493,6 +494,52 @@ TEST_CASE("dap.SessionLogic: a pause is answered with the stop it asked for", "[
     CHECK(bodyOf(world) == R"({"threads":[{"id":1,"name":"main"},{"id":5,"name":"b"}]})");
 }
 
+TEST_CASE("dap.SessionLogic: a pause that does not come is explained once, after a while", "[dap]")
+{
+    auto handlers = ScriptedHandlers {};
+    auto world = running(handlers);
+    world.wait(GuestAt::AtomicWait);
+    CHECK(ask(world, "pause").empty());
+    world.pass(std::chrono::milliseconds { 999 });
+    CHECK(!world.serveOne());
+    // A second click does not begin the time anew.
+    CHECK(ask(world, "pause").empty());
+    world.pass(std::chrono::milliseconds { 1 });
+    world.serveAll();
+    CHECK(bodyOf(world).starts_with(
+        R"({"category":"console","output":"the program has not stopped yet: it may be waiting)"));
+    world.pass(std::chrono::seconds { 9 });
+    CHECK(!world.serveOne());
+
+    world.wakeUp();
+    world.stopForPause();
+    world.serveAll();
+    CHECK(world.takeSummary() == Summary { "response:pause", "response:pause", "event:stopped:pause" });
+
+    // One that comes in time is not.
+    CHECK(ask(world, "continue") == Summary { "response:continue" });
+    CHECK(world.leave());
+    CHECK(ask(world, "pause").empty());
+    world.stopForPause();
+    world.serveAll();
+    static_cast<void>(world.takeSent());
+    world.pass(std::chrono::seconds { 9 });
+    world.serveAll();
+    CHECK(world.takeSent().empty());
+}
+
+TEST_CASE("dap.SessionLogic: a pause made while a step runs is not lost to the step's stops", "[dap]")
+{
+    auto handlers = ScriptedHandlers {};
+    auto world = running(handlers);
+    CHECK(ask(world, "pause").empty());
+    // The step is not over, and would go on by a plan of its own, which uses the debugger's request up.
+    handlers.verdict = Resume { .kind = ResumeKind::StepOver };
+    world.stop(StopReason::Step);
+    world.serveAll();
+    CHECK(world.takeSummary() == Summary { "response:pause", "event:stopped:pause" });
+}
+
 TEST_CASE("dap.SessionLogic: a pause that meets another stop shows that one, or its own where that is none",
           "[dap]")
 {
@@ -549,7 +596,7 @@ TEST_CASE("dap.SessionLogic: the output is full and two requests come", "[dap]")
                        "event:exited",
                        "event:terminated",
                        "response:disconnect" });
-    CHECK(world.logic().ended() == detail::SessionEnd::Disconnected);
+    CHECK(world.logic().ended() == SessionEnd::Disconnected);
 }
 
 TEST_CASE("dap.SessionLogic: a guest that waits for room goes on once its output is sent", "[dap]")
@@ -760,7 +807,7 @@ TEST_CASE("dap.SessionLogic: the stream ends in every state of the gate", "[dap]
     };
     auto const hasEnded = [](World& world) {
         world.serveAll();
-        return world.guest() == GuestAt::Done && world.logic().ended() == detail::SessionEnd::StreamClosed;
+        return world.guest() == GuestAt::Done && world.logic().ended() == SessionEnd::StreamClosed;
     };
 
     SECTION("before anything was asked")
@@ -814,7 +861,7 @@ TEST_CASE("dap.SessionLogic: the stream ends in every state of the gate", "[dap]
         auto world = World { handlers };
         world.hangUp(StreamError::Failed);
         world.serveAll();
-        CHECK(world.logic().ended() == detail::SessionEnd::StreamFailed);
+        CHECK(world.logic().ended() == SessionEnd::StreamFailed);
     }
 }
 
@@ -831,11 +878,11 @@ TEST_CASE("dap.SessionLogic: disconnect ends the program, and then the session",
     world.serveAll();
     CHECK(world.takeSummary() == endOfProgram());
     CHECK(!world.isStreamOpen());
-    CHECK(world.logic().ended() == detail::SessionEnd::Disconnected);
+    CHECK(world.logic().ended() == SessionEnd::Disconnected);
 
     auto early = World { handlers };
     CHECK(ask(early, "disconnect") == Summary { "response:disconnect" });
-    CHECK(early.logic().ended() == detail::SessionEnd::Disconnected);
+    CHECK(early.logic().ended() == SessionEnd::Disconnected);
 }
 
 // ---------------------------------------------------------------------------------------------------------------

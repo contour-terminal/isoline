@@ -91,6 +91,9 @@ class World
     /// Takes every event that waits.
     void serveAll();
 
+    /// Lets time pass.
+    void pass(std::chrono::milliseconds time) { _now += time; }
+
     /// Takes the next event out, without serving it.
     [[nodiscard]] std::optional<detail::Event> takeEvent();
 
@@ -179,6 +182,7 @@ class World
     bool _isStreamOpen = true;
     bool _hasRoom = false;    ///< The function given to onRoom() was called since the guest was told Full.
     bool _isEndAsked = false; ///< By `disconnect`, or the stream's end was taken.
+    core::SteadyTimePoint _now {};
     int64_t _requests = 0;
     std::string _mailbox {}; ///< The first letters of the requests that wait.
     std::string _flags {};   ///< Those of the events that are flags.

@@ -29,7 +29,9 @@ target_sources(isoline_dap
             ByteStream.hpp
             Debuggee.hpp
             Framing.hpp
-            Limits.hpp)
+            Limits.hpp
+            SessionEnd.hpp
+            WaitClock.hpp)
 target_link_libraries(isoline_dap PUBLIC isoline::core isoline::json)
 isoline_apply_target_policy(isoline_dap)
 # After the policy, as isoline_core: its checks are spelled through the contracts seam too.
