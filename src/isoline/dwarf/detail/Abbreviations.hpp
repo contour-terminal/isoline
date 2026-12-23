@@ -58,6 +58,10 @@ class AbbreviationTable
     ///         the table before it was found, that damage.
     [[nodiscard]] Expected<Abbreviation const*> find(uint64_t code, ByteReader section, Limits const& limits);
 
+    /// How much memory the table keeps beyond itself.
+    /// @return The bytes; 0 until it is read.
+    [[nodiscard]] uint64_t keptBytes() const noexcept;
+
   private:
     /// What was read.
     struct Content
