@@ -132,6 +132,29 @@ __attribute__((noinline, export_name("copied"))) int copied(int count)
     return source;
 }
 
+/// Twice a number, by a call.
+__attribute__((noinline)) int doubled(int value)
+{
+    return value * 2;
+}
+
+/// Lines that are left and come back to within one run of them, which is no copy: two statements over several lines,
+/// and a loop whose branch back belongs to its body. A test knows how often the lines marked `runs:` run.
+__attribute__((noinline, export_name("parted"))) int parted(int count)
+{
+    int const larger = count > 4 // runs: ternary
+                       ? doubled(count)
+                       : doubled(4);
+    int const size = count < 3 ? 1 : // runs: chain
+                     count < 6 ? 2 :
+                                 3;
+    int turns = 0;
+    do
+        ++turns; // runs: turning
+    while (turns < count);
+    return larger + size + turns;
+}
+
 /// Gives the table its first values, and says where it is.
 __attribute__((noinline, export_name("reset"))) int* reset(void)
 {
@@ -160,6 +183,8 @@ __attribute__((export_name("run"))) int run(void)
     if (leaving(0, reset()) != 0)
         return -__LINE__;
     if (copied(2) != 1)
+        return -__LINE__;
+    if (parted(2) != 11)
         return -__LINE__;
     source = 2; // stop: run
     return 1;
