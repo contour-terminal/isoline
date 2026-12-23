@@ -2331,8 +2331,8 @@ called. The trap ends the call whatever the handler answers.
 With `.throws = StopOnThrow::Yes` the guest stops at every `throw` and `throw_ref`, before anything is unwound. To stop
 at some only, look at `PausedGuest::thrown()` and answer the others with `Proceed`:
 
-- its `tag` equals `Tag::address()` of the tag to look for. Export that tag from the module: the debug API finds no tag
-  that is not exported;
+- its `tag` equals `Tag::address()` of the tag to look for, which `PausedGuest::tag(instance, index)` gives, exported or
+  not;
 - its `instruction` is `ThrowRef` where an exception that was caught is thrown on, as clean-up code does. A client that
   reported the `throw` lets this one go.
 
@@ -2341,9 +2341,9 @@ at some only, look at `PausedGuest::thrown()` and answer the others with `Procee
 ### Reading, writing and calling
 
 `frames()` is the call stack, the newest first, over every nested call; a host function between two guest functions is
-one frame without values. `locals(frame)` and `operands(frame)` read a frame, `setLocal()` changes it. Globals, tables
-and memories are reached by `FrameInfo::instance` and their index in the module, exported or not. Every refusal is a
-value, a `DebugError`, so what a user typed can be passed on.
+one frame without values. `locals(frame)` and `operands(frame)` read a frame, `setLocal()` changes it. Globals,
+tables, memories and tags are reached by `FrameInfo::instance` and their index in the module, exported or not. Every
+refusal is a value, a `DebugError`, so what a user typed can be passed on.
 
 A `DebugValue` is an `api::Value`, or a `BorrowedException` for a reference to an exception, which `exception()` looks
 into. A struct or an array is a handle: `structField()`, `arrayLength()` and `arrayElement()` read it, and
