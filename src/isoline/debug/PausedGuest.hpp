@@ -31,6 +31,11 @@ class Store;
 namespace isoline::debug
 {
 
+namespace testing
+{
+    struct DebuggerAccess;
+}
+
 namespace detail
 {
     class BreakpointTable;
@@ -453,6 +458,7 @@ class PausedGuest
 
   private:
     friend class Debugger;
+    friend struct testing::DebuggerAccess;
 
     /// A frame of the guest, as its invocation names it.
     struct WasmFrame

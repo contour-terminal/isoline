@@ -5,7 +5,7 @@
 # import is committed, so running it needs neither the network nor wasm-tools.
 
 add_library(isoline_spectest STATIC ComponentSpectest.cpp ComponentValues.cpp Hex.cpp Oracle.cpp ScriptRunner.cpp SpecCheck.cpp
-            SpecEngine.cpp StateTrace.cpp WastReader.cpp)
+            OutcomeLog.cpp SpecEngine.cpp StateTrace.cpp SteppingHandler.cpp WastReader.cpp)
 # The stress collector, which the reference-stress runs name (SpecEngine's CollectorNames): a test-only collector,
 # compiled into the unit tests too (src/isoline/CMakeLists.txt).
 target_sources(isoline_spectest PRIVATE
@@ -47,6 +47,7 @@ add_executable(isoline_spectest_test
                SpecFeatures_test.cpp
                SpecSimdProbe_test.cpp
                StateTrace_test.cpp
+               SteppingHandler_test.cpp
                WastReader_test.cpp
                # Spec.simdUnderAMaskedProbe compiles x86-64 code through the compiled-code harness's seam.
                "${PROJECT_SOURCE_DIR}/src/isoline/execution/testing/CompileOne.cpp")
@@ -469,6 +470,11 @@ add_test(NAME spec.debug.fails-over-a-difference
          COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/gc/array" 0 --features "${specFeatures_wasm3}"
                  ${specDebugCompare} --debug-plant 100)
 set_tests_properties(spec.debug.fails-over-a-difference PROPERTIES WILL_FAIL TRUE)
+add_test(NAME spec.debug.misses-no-plant
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/gc/array" 0 --features "${specFeatures_wasm3}"
+                 ${specDebugCompare} --debug-plant 1000000000)
+set_tests_properties(spec.debug.misses-no-plant PROPERTIES
+                     PASS_REGULAR_EXPRESSION "the state planted at stop 1000000000 was not found")
 add_test(NAME spec.debug.skips-threads
          COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/threads/core/threads/LB" 0
                  --features "${specFeatures_threads}" ${specDebugCompare})
@@ -481,8 +487,8 @@ set_tests_properties(spec.debug.needs-debug-code PROPERTIES PASS_REGULAR_EXPRESS
 add_test(NAME spec.debug.sample-needs-debug
          COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/gc/array" 0 --features "${specFeatures_wasm3}"
                  --debug-sample 2)
-set_tests_properties(spec.debug.sample-needs-debug PROPERTIES PASS_REGULAR_EXPRESSION "--debug-sample needs --debug")
+set_tests_properties(spec.debug.sample-needs-debug PROPERTIES PASS_REGULAR_EXPRESSION "--debug-sample needs --debug compare")
 set_tests_properties(spec.debug.compares spec.debug.skips-threads spec.debug.needs-debug-code
                      spec.debug.sample-needs-debug spec.debug.finds-a-difference
-                     spec.debug.fails-over-a-difference
+                     spec.debug.misses-no-plant spec.debug.fails-over-a-difference
                      PROPERTIES LABELS "spec;interpreter" TIMEOUT ${isolineSpecTestTimeout})

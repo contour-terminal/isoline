@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <expected>
 #include <memory>
 
 #include <isoline/api/SharedMemory.hpp>
@@ -56,6 +57,15 @@ struct RuntimeAccess
     [[nodiscard]] static runtime::ICodeExecutor& executorOf(Store& store) noexcept
     {
         return *store._executor;
+    }
+
+    /// The object @p handle names now, as every use of a handle resolves it.
+    /// @param store The store.
+    /// @param handle A struct's or an array's handle.
+    /// @return The reference the guest's frames hold; or why the handle names none.
+    [[nodiscard]] static std::expected<Ref, RefError> objectOf(Store& store, Ref const& handle) noexcept
+    {
+        return store.objectOf(handle, handle.kind);
     }
 
     /// How a typed call of @p function reaches its code (Store::typedTarget()).
