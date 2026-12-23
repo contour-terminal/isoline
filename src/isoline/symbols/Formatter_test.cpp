@@ -334,6 +334,17 @@ TEST_CASE("Formatter.list", "[symbols]")
         lists.put(Header, { Header, Header, 0 });
         CHECK(value.text() == "size 0");
     }
+    SECTION("null in a list that has an end of its own")
+    {
+        auto lists = Lists { R"(, "size": "size", "end": "ends")" };
+        lists.fill(3);
+        lists.put(Lists::nodeAt(2), { Header });
+        auto const value = lists.at(lists.list, Header);
+        CHECK(pageText(value) == "[0] = 0, [1] = 1, [2] = 2");
+        // There is memory at 0, which must not pass for a node.
+        lists.put(Lists::nodeAt(1), { 0 });
+        CHECK(pageText(value) == "[0] = 0, [1] = 1 (Damaged)");
+    }
     SECTION("nodes outside of the memory")
     {
         auto lists = Lists { "" };
@@ -755,6 +766,45 @@ TEST_CASE("Formatter.the text of a summary is bounded", "[symbols]")
     CHECK(text.ends_with("\u2026"));
 }
 
+TEST_CASE("Formatter.a long summary and deep values are cut", "[symbols]")
+{
+    auto layouts = Layouts {};
+    auto& made = layouts.made;
+    auto const integer = made.integer();
+    // Level N holds level N - 1.
+    auto type = layouts.structure("Level<0>", 4, { { "in", integer, 0 } });
+    for (auto const level: std::views::iota(1, 12))
+        type = layouts.structure(std::format("Level<{}>", level), 4, { { "in", type, 0 } });
+    auto const wide = layouts.structure("Wide", 4, { { "x", integer, 0 } });
+    auto summary = std::string {};
+    for ([[maybe_unused]] auto const step: std::views::iota(0, 30))
+        summary += std::string(100, 'x') + "{x}";
+    auto const levels = std::string { R"rules({ "type": "Level<*>", "summary": "{$1}({in})",
+        "variants": [ { "choice": { "value": "in" } } ] })rules" };
+    layouts.open(std::format(
+        R"({}, {{ "type": "Wide", "summary": "{}", "variants": [ {{ "choice": {{ "value": "x" }} }} ] }})",
+        levels,
+        summary));
+    CHECK(layouts.at(type, 0x100).text() == "11(10(9(8(7(6(5(4(\u2026))))))))");
+    auto const text = layouts.at(wide, 0x100).text();
+    CHECK(text.size() < 1200);
+    CHECK(text.ends_with("\u2026"));
+}
+
+TEST_CASE("Formatter.positions of pages are given up when the container changes", "[symbols]")
+{
+    // An insertion at the front moves all: every kept position is still linked, but has another number.
+    auto lists = Lists { R"(, "size": "size")" };
+    lists.fill(300);
+    auto const value = lists.at(lists.list, Header);
+    CHECK(pageText(value, 200, 1) == "[200] = 200 (PageFull)");
+    constexpr auto Added = uint64_t { 0x200 };
+    lists.put(Added, { Lists::nodeAt(0), 0, 999 });
+    lists.put(Header, { Added, 0, 301 });
+    CHECK(pageText(value, 200, 1) == "[200] = 199 (PageFull)");
+    CHECK(pageText(value, 0, 1) == "[0] = 999 (PageFull)");
+}
+
 TEST_CASE("Formatter.a tree that is too deep", "[symbols]")
 {
     auto layouts = Layouts {};
@@ -1027,12 +1077,18 @@ TEST_CASE("Formatter.a rule for another layout shows the value as it is", "[symb
     layouts.put(0x100, { 1, 0x200, 3, 4, 5, 0, 0x200, 0x280 });
     layouts.put(0x200, { 0, 7, 0 });
     layouts.put(0x280, { 0x200 });
-    auto const shownBy = [&](std::string_view variant) {
+    auto const valueBy = [&](std::string_view variant) {
         auto const rule = std::format(R"({{ "type": "Other<*>", "variants": [ {} ] }})", variant);
         return detail::formatted(
-                   std::make_shared<detail::FormatContext>(Formatters { .user = { Layouts::rulesOf(rule) } }),
-                   layouts.stopped->at(other, 0x100))
-            .text();
+            std::make_shared<detail::FormatContext>(Formatters { .user = { Layouts::rulesOf(rule) } }),
+            layouts.stopped->at(other, 0x100));
+    };
+    auto const shownBy = [&](std::string_view variant) {
+        auto const value = valueBy(variant);
+        auto text = value.text();
+        // What is told of a variant agrees with what is shown.
+        CHECK(value.explanation().contains("it fits and is shown") == text.starts_with("size"));
+        return text;
     };
     // One that fits, of most kinds, so that the others fail for the reason meant.
     CHECK(shownBy(R"({ "items": { "data": "pointer", "size": "number" } })") == "size 1");
@@ -1092,6 +1148,10 @@ TEST_CASE("Formatter.a rule for another layout shows the value as it is", "[symb
     {
         CAPTURE(variant);
         CHECK(shownBy(variant) == "{\u2026}");
+        auto const explanation = valueBy(variant).explanation();
+        CHECK(explanation.contains("no variant fits"));
+        // Each says something of the variant.
+        CHECK_FALSE(explanation.contains(": \n"));
     }
 
     SECTION("a variant for a member that the program does not keep")
