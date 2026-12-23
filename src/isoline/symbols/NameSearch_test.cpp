@@ -164,12 +164,12 @@ TEST_CASE("NameSearch.needsNoNamesThatCxxDoesNotAskFor", "[symbols]")
     CHECK(searched.shown("std::limit", first) == "2");
     CHECK(searched.shown("std::__2::limit", first) == "2");
     CHECK(searched.shown("Nameless", second) == "Nameless");
-    CHECK(searched.find("Nameless", second).value.value().number() == AnyNumber { int64_t { 3 } });
+    CHECK(searched.find("Nameless", second).value.value().number() == AnyNumber { 3 });
     CHECK(searched.shown("State::Running", first) == "Running");
     CHECK(searched.shown("Running", first) == "-");
     CHECK(searched.shown("Unknown", first) == "not available");
     // Those of a function are nearer in it, and unknown in another, though that has its name.
-    CHECK(searched.find("Nameless", first).value.value().number() == AnyNumber { int64_t { 6 } });
+    CHECK(searched.find("Nameless", first).value.value().number() == AnyNumber { 6 });
     CHECK(searched.shown("Local::InFirst", first) == "InFirst");
     CHECK(searched.shown("InFirst", second) == "-");
 }

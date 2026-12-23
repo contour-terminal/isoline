@@ -94,8 +94,8 @@ TEST_CASE("LiveNames.theInnermostVariableIsMeant")
         CHECK(shown(find("::globalCounter")) == "41");
         CHECK(shown(find("::value")) == "-");
         CHECK(shown(find("LevelHigh")) == "LevelHigh");
-        CHECK(numberOf(find("LevelHigh")) == AnyNumber { int64_t { 5 } });
-        CHECK(numberOf(find("LevelLow")) == AnyNumber { int64_t { -1 } });
+        CHECK(numberOf(find("LevelHigh")) == AnyNumber { 5 });
+        CHECK(numberOf(find("LevelLow")) == AnyNumber { -1 });
         CHECK(shown(find("Level::LevelHigh")) == "LevelHigh");
         CHECK(valueOf(find("LevelHigh")).typeName() == "Level");
         CHECK(valueOf(find("LevelHigh")).write("0").error().code == SymbolErrorCode::NotWritable);
@@ -132,7 +132,7 @@ TEST_CASE("LiveNames.membersOfTheObjectAreNearerThanWhatIsAroundItsType")
         CHECK(shown(find("Green")) == "-");
         CHECK(shown(find("Write")) == "Write");
         CHECK(shown(find("Access::Write")) == "Write");
-        CHECK(numberOf(find("Access::Execute")) == AnyNumber { uint64_t { 4 } });
+        CHECK(numberOf(find("Access::Execute")) == AnyNumber { 4U });
         CHECK(shown(valueOf(find("this")).child("*").value->child("x")) == "10");
     });
 }
@@ -146,7 +146,7 @@ TEST_CASE("LiveNames.whatOnlyAUsingBringsIsUncertain")
         CHECK(found.detail.contains("geometry::Color::Blue"));
         CHECK(shown(find("geometry::Color::Blue")) == "Blue");
         CHECK(shown(find("color")) == "Green");
-        CHECK(numberOf(find("color")) == AnyNumber { uint64_t { 1 } });
+        CHECK(numberOf(find("color")) == AnyNumber { 1 });
         // A member of a type is not found without it.
         CHECK(shown(find("count")) == "-");
     });
@@ -155,7 +155,7 @@ TEST_CASE("LiveNames.whatOnlyAUsingBringsIsUncertain")
 TEST_CASE("LiveNames.numbersElementsAndAddresses")
 {
     stopAt("scalars-o0-v4", "scalars.c", "// stop: pointers", [](Find const& find) {
-        CHECK(numberOf(find("target")) == AnyNumber { int64_t { 7 } });
+        CHECK(numberOf(find("target")) == AnyNumber { 7 });
         CHECK(numberOf(find("globalWide")) == AnyNumber { std::numeric_limits<uint64_t>::max() });
         CHECK(numberOf(find("none")) == AnyNumber { Address {} });
         auto const target = valueOf(find("target"));
@@ -223,7 +223,7 @@ TEST_CASE("LiveNames.ofFormattedValues")
 
         // What may be empty is not what is in it: an optional 0 is not false.
         CHECK_FALSE(valueOf(find("localOptional")).number().has_value());
-        CHECK(numberOf(valueOf(find("localOptional")).child("*")) == AnyNumber { int64_t { 6 } });
+        CHECK(numberOf(valueOf(find("localOptional")).child("*")) == AnyNumber { 6 });
         CHECK(shown(valueOf(find("emptyLocalOptional")).child("*")) == "-");
         CHECK(shown(valueOf(find("localUnexpected")).child("*")) == "-");
         CHECK_FALSE(valueOf(find("emptyLocalOptional")).number().has_value());

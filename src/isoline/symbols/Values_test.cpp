@@ -1167,7 +1167,7 @@ TEST_CASE("Value.isTheNumberThatItsTypeHas", "[symbols]")
         stopped.guest.put(0x48, high, 8);
         return stopped.at(type, 0x40)->number();
     };
-    CHECK(numberOf(signed1, 0xfb) == AnyNumber { int64_t { -5 } });
+    CHECK(numberOf(signed1, 0xfb) == AnyNumber { -5 });
     CHECK(numberOf(signed8, 7) == AnyNumber { int64_t { 7 } });
     CHECK(numberOf(unsigned8, ~uint64_t { 0 }) == AnyNumber { ~uint64_t { 0 } });
     CHECK(numberOf(flagged, 1) == AnyNumber { true });
@@ -1190,6 +1190,84 @@ TEST_CASE("Value.isTheNumberThatItsTypeHas", "[symbols]")
     CHECK_FALSE(numberOf(reference, 0).has_value());
     CHECK_FALSE(stopped.value(signed8, Place {})->number().has_value());
     CHECK_FALSE(stopped.value(real, Place {})->number().has_value());
+}
+
+TEST_CASE("Value.isANumberOfTheWidthThatCComputesWith", "[symbols]")
+{
+    /// A type, all of whose bits are set, or all but the highest.
+    struct Row
+    {
+        std::string_view name;
+        Encoding encoding;
+        uint64_t bytes;
+        AnyNumber all;
+        AnyNumber largestSigned;
+    };
+    constexpr auto Largest8 = std::numeric_limits<int64_t>::max();
+    constexpr auto All8 = std::numeric_limits<uint64_t>::max();
+    // C++'s types as clang describes them, then Rust's as rustc does.
+    auto const rows = std::to_array<Row>({
+        { "signed char", Encoding::SignedChar, 1, -1, 0x7f },
+        { "unsigned char", Encoding::UnsignedChar, 1, 0xff, 0x7f },
+        { "char8_t", Encoding::UTF, 1, 0xff, 0x7f },
+        { "short", Encoding::Signed, 2, -1, 0x7fff },
+        { "unsigned short", Encoding::Unsigned, 2, 0xffff, 0x7fff },
+        { "char16_t", Encoding::UTF, 2, 0xffff, 0x7fff },
+        { "int", Encoding::Signed, 4, -1, 0x7fff'ffff },
+        { "unsigned int", Encoding::Unsigned, 4, 0xffff'ffffU, 0x7fff'ffffU },
+        { "char32_t", Encoding::UTF, 4, 0xffff'ffffU, 0x7fff'ffffU },
+        { "long long", Encoding::Signed, 8, int64_t { -1 }, Largest8 },
+        { "unsigned long long", Encoding::Unsigned, 8, All8, uint64_t { Largest8 } },
+        { "i8", Encoding::Signed, 1, -1, 0x7f },
+        { "u8", Encoding::Unsigned, 1, 0xff, 0x7f },
+        { "i16", Encoding::Signed, 2, -1, 0x7fff },
+        { "u16", Encoding::Unsigned, 2, 0xffff, 0x7fff },
+        { "i32", Encoding::Signed, 4, -1, 0x7fff'ffff },
+        { "u32", Encoding::Unsigned, 4, 0xffff'ffffU, 0x7fff'ffffU },
+        { "usize", Encoding::Unsigned, 4, 0xffff'ffffU, 0x7fff'ffffU },
+        { "i64", Encoding::Signed, 8, int64_t { -1 }, Largest8 },
+        { "u64", Encoding::Unsigned, 8, All8, uint64_t { Largest8 } },
+    });
+    auto made = Description {};
+    auto types = std::vector<uint32_t> {};
+    for (auto const& row: rows)
+        types.push_back(made.base(row.name, row.encoding, row.bytes));
+    auto const integer = made.integer();
+    auto const word = made.base("unsigned int", Encoding::Unsigned, 4);
+    auto const wide = made.base("unsigned long long", Encoding::Unsigned, 8);
+    auto const signedWide = made.base("long long", Encoding::Signed, 8);
+    auto const small =
+        made.begin(Tag::EnumerationType,
+                   { named("Small"), ofType(types.at(1)), number(At::ByteSize, 1), flag(At::EnumClass) });
+    made.add(Tag::Enumerator, { named("Last"), number(At::ConstValue, 0xff) });
+    made.end();
+    auto stopped = Stopped { made };
+    for (auto const& [row, type]: std::views::zip(rows, types))
+    {
+        CAPTURE(row.name);
+        auto const bits = 8 * row.bytes;
+        stopped.guest.put(0x40, All8, 8);
+        CHECK(stopped.at(type, 0x40)->number() == row.all);
+        stopped.guest.put(0x40, All8 >> (65 - bits), 8);
+        CHECK(stopped.at(type, 0x40)->number() == row.largestSigned);
+    }
+    stopped.guest.put(0x40, All8, 8);
+    CHECK(stopped.at(small, 0x40)->number() == AnyNumber { 0xff });
+
+    // A bit field counts by its own width, whatever its type is.
+    auto const field = [&](uint32_t type, uint32_t width) {
+        return detail::DwarfValue { stopped.context, "field", stopped.type(type), Place::at(0x40), width }
+            .number();
+    };
+    CHECK(field(integer, 3) == AnyNumber { -1 });
+    CHECK(field(word, 3) == AnyNumber { 7 });
+    CHECK(field(word, 31) == AnyNumber { 0x7fff'ffff });
+    CHECK(field(word, 32) == AnyNumber { 0xffff'ffffU });
+    CHECK(field(wide, 3) == AnyNumber { 7 });
+    CHECK(field(wide, 32) == AnyNumber { 0xffff'ffffU });
+    CHECK(field(wide, 33) == AnyNumber { uint64_t { 0x1'ffff'ffff } });
+    CHECK(field(signedWide, 32) == AnyNumber { -1 });
+    CHECK(field(signedWide, 40) == AnyNumber { int64_t { -1 } });
 }
 
 TEST_CASE("Value.childrenAreFoundByTheirNames", "[symbols]")
