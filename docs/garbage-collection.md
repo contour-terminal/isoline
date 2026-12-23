@@ -369,7 +369,7 @@ long as the store, as Wasmtime's roots outside a scope do; an embedder that neve
 **Host functions.** Every object argument a host function receives is a handle rooted for the call's duration, in a
 scope of the call's own. Its results are resolved to offsets only past the host-return safepoint, after any
 collection its return runs. An exception it borrows (`HostContext::addException()`'s, `invoke()`'s results or
-`Thrown`) is pinned in the call's scope while the call is in progress, since collections now run under host
+`Thrown`) is pinned while the call is in progress, since collections now run under host
 functions. A typed host function (`makeTypedHostFunction`) refuses reference types at compile time, so no GC
 reference crosses the typed lane; a `TypedCall` whose signature holds a `Ref` takes the checked path.
 
