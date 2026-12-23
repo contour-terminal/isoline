@@ -100,6 +100,7 @@ using isoline::api::CpuFeature;
 using isoline::api::CpuFeatureChoice;
 using isoline::api::CpuFeatures;
 using isoline::api::DebugCode;
+using isoline::api::DebuggerKey;
 using isoline::api::DecodeError;
 using isoline::api::DecodeLimits;
 using isoline::api::DefaultParkSpin;
@@ -362,13 +363,17 @@ using isoline::config::versionPatch;
 
 export namespace isoline::debug
 {
+using isoline::debug::BorrowedException;
 using isoline::debug::BreakpointError;
 using isoline::debug::BreakpointErrorCode;
 using isoline::debug::BreakpointId;
 using isoline::debug::CodeLocation;
 using isoline::debug::CodeMap;
+using isoline::debug::DebugError;
 using isoline::debug::Debugger;
 using isoline::debug::DebuggerOptions;
+using isoline::debug::DebugValue;
+using isoline::debug::ExceptionInfo;
 using isoline::debug::FrameEnd;
 using isoline::debug::FrameInfo;
 using isoline::debug::FrameKind;
