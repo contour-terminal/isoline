@@ -41,6 +41,7 @@ target_sources(isoline_cli
         FaultHandlerProvider.cpp
         FileAccess.cpp
         GrantOptions.cpp
+        GuestDrive.cpp
         ${isolineCliHandleStream}
         IsolineApp.cpp
         ModuleRun.cpp

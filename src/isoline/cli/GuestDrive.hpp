@@ -29,7 +29,7 @@ class ITurnHook
     ITurnHook(ITurnHook&&) = delete;
     ITurnHook& operator=(ITurnHook const&) = delete;
     ITurnHook& operator=(ITurnHook&&) = delete;
-    virtual ~ITurnHook() = default;
+    virtual ~ITurnHook();
 
     /// Called on the thread that drives the guest, outside of any call into it. It may block: the loop has no
     /// turn meanwhile.
