@@ -6,7 +6,6 @@
 #include <limits>
 #include <optional>
 #include <span>
-#include <tuple>
 #include <vector>
 
 #include <isoline/Features.hpp>
@@ -16,7 +15,6 @@
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/debug/CodeLocation.hpp>
 #include <isoline/debug/CodeMap.hpp>
-#include <isoline/runtime/testing/ContractViolation.hpp>
 
 // Code locations: the area is CodeMapping, as CodeMap is the compiled engine's.
 
@@ -85,26 +83,26 @@ namespace
 TEST_CASE("CodeMapping.mapsBothWays")
 {
     auto const map = mapOf(guest());
-    for (auto const codeIndex: { 0U, 1U })
+    for (auto const function: { 1U, 2U })
         for (auto const instruction: { 0U, 1U, 2U, 3U, 6U })
         {
-            CAPTURE(codeIndex, instruction);
-            auto const location = map.locationOf(codeIndex, instruction);
-            CHECK(location.function == codeIndex + 1);
-            CHECK(map.ordinalOf(location) == (codeIndex * 9) + instruction);
+            CAPTURE(function, instruction);
+            auto const location = map.locationOf(function, instruction).value();
+            CHECK(location.function == function);
+            CHECK(map.ordinalOf(location) == ((function - 1) * 9) + instruction);
         }
     // The code section's count, the first body's size and its count of local runs take a byte each.
-    CHECK(map.locationOf(0, 0).offset == map.codeSectionOffset() + 3);
-    CHECK(map.locationOf(0, 8).offset == map.locationOf(0, 0).offset + 11);
+    CHECK(map.locationOf(1, 0).value().offset == map.codeSectionOffset() + 3);
+    CHECK(map.locationOf(1, 8).value().offset == map.locationOf(1, 0).value().offset + 11);
 }
 
 TEST_CASE("CodeMapping.namesTheNextStop")
 {
     auto const map = mapOf(guest());
-    for (auto const codeIndex: { 0U, 1U })
+    for (auto const function: { 1U, 2U })
     {
-        CAPTURE(codeIndex);
-        auto const start = map.locationOf(codeIndex, 0);
+        CAPTURE(function);
+        auto const start = map.locationOf(function, 0).value();
         auto const at = [&start](uint32_t offset) {
             return CodeLocation { .function = start.function, .offset = start.offset + offset };
         };
@@ -123,8 +121,11 @@ TEST_CASE("CodeMapping.namesTheNextStop")
 TEST_CASE("CodeMapping.refusesAnImportedFunction")
 {
     auto const map = mapOf(guest());
-    CHECK(map.ordinalOf(CodeLocation { .function = 0, .offset = 0 })
-          == std::unexpected { BreakpointError { .code = BreakpointErrorCode::ImportedFunction } });
+    auto const refused =
+        std::unexpected { BreakpointError { .code = BreakpointErrorCode::ImportedFunction } };
+    CHECK(map.ordinalOf(CodeLocation { .function = 0, .offset = 0 }) == refused);
+    CHECK(map.locationOf(0, 0) == refused);
+    CHECK(map.instructionCount(0) == refused);
 }
 
 TEST_CASE("CodeMapping.refusesAnUnknownFunction")
@@ -134,8 +135,32 @@ TEST_CASE("CodeMapping.refusesAnUnknownFunction")
     CHECK(map.ordinalOf(CodeLocation { .function = 3, .offset = 0 }) == refused);
     CHECK(map.ordinalOf(CodeLocation { .function = std::numeric_limits<uint32_t>::max(), .offset = 0 })
           == refused);
+    for (auto const function: { 3U, std::numeric_limits<uint32_t>::max() })
+    {
+        CAPTURE(function);
+        CHECK(map.locationOf(function, 0) == refused);
+        CHECK(map.instructionCount(function) == refused);
+    }
     // Nor has a module without code any.
     CHECK(mapOf(ModuleBuilder {}).ordinalOf(CodeLocation {}) == refused);
+    CHECK(mapOf(ModuleBuilder {}).locationOf(0, 0) == refused);
+    CHECK(mapOf(ModuleBuilder {}).instructionCount(0) == refused);
+}
+
+TEST_CASE("CodeMapping.refusesAnInstructionPastTheBody")
+{
+    // The nine of each, its dead ones and its end included.
+    auto const map = mapOf(guest());
+    auto const refused =
+        std::unexpected { BreakpointError { .code = BreakpointErrorCode::NoSuchInstruction } };
+    for (auto const function: { 1U, 2U })
+    {
+        CAPTURE(function);
+        CHECK(map.instructionCount(function) == 9U);
+        CHECK(map.locationOf(function, 8).has_value());
+        CHECK(map.locationOf(function, 9) == refused);
+        CHECK(map.locationOf(function, std::numeric_limits<uint32_t>::max()) == refused);
+    }
 }
 
 TEST_CASE("CodeMapping.refusesProductionCode")
@@ -170,11 +195,4 @@ TEST_CASE("CodeMapping.givesTheCodeSectionsStartAndCustomSections")
         CHECK(map.codeSectionOffset() == 0);
         CHECK(map.customSections().empty());
     }
-}
-
-TEST_CASE("Contract.CodeMapping.locationOfAnInstructionOfTheModule", "[.contract]")
-{
-    isoline::runtime::testing::endAtContractViolation();
-    std::ignore = mapOf(guest()).locationOf(0, 9);
-    FAIL("SURVIVED: the location of an instruction past its function's body");
 }

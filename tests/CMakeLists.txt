@@ -1741,7 +1741,6 @@ set(isolineContractRows
     "Contract.Engine.deterministicCompiledNeedsAFittingGrant|engines::rowOf\\(_config\\.engine\\)->admits\\(_config\\)"
     "Contract.Store.constructorRefusesAStackFit|options\\.stackFit == StackFit::AsGiven"
     "Contract.Store.debuggerServesOneLiveStore|debugger\\.has_value\\(\\)"
-    "Contract.CodeMapping.locationOfAnInstructionOfTheModule|codeIndex < _module->code\\.size\\(\\)"
     "Contract.Debugger.outlivesItsStore|_hook->attachment\\(\\) == Attachment::Free"
     "Contract.Store.constructorNeedsAnExecutor|executor\\.has_value\\(\\)"
     "Contract.Engine.knownEngine|engines::rowOf\\(_config\\.engine\\) != nullptr"

@@ -192,7 +192,7 @@ uint32_t BreakpointTable::ordinalAt(ModuleRow const& row, runtime::DebugPosition
 
 CodeLocation BreakpointTable::locationOf(runtime::DebugPosition const& position) const
 {
-    return rowOfInstance(position.instance).map.locationOf(position.codeIndex, position.instruction);
+    return rowOfInstance(position.instance).map.locationAt(position.codeIndex, position.instruction);
 }
 
 FrameEnd BreakpointTable::frameEndAt(runtime::DebugPosition const& position) const
