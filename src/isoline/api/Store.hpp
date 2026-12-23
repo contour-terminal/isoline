@@ -1171,11 +1171,10 @@ class Store
     /// without GC types never reaches it.
     /// @param exceptions Whether the exnrefs the caller is given are escaped.
     /// @return As callThrough().
-    [[nodiscard]] std::expected<void, CallError> callWithObjects(
-        Function const& function,
-        std::span<Value const> args,
-        std::span<Value> results,
-        GivenExceptions exceptions = GivenExceptions::Escaped) noexcept;
+    [[nodiscard]] std::expected<void, CallError> callWithObjects(Function const& function,
+                                                                 std::span<Value const> args,
+                                                                 std::span<Value> results,
+                                                                 GivenExceptions exceptions) noexcept;
 
     /// Hands a returned call's @p results to the embedder: each exnref escaped, and, in a store with a struct
     /// or array type, each object a handle in the innermost RootScope (toHandles()). Out of line: a call
@@ -1184,10 +1183,9 @@ class Store
     /// @param refusedGrowth The call's own first refused grows, for its error.
     /// @param exceptions Whether the exnrefs are escaped.
     /// @return Nothing; AllocationLimitExceeded past maxHostRoots.
-    [[nodiscard]] std::expected<void, CallError> holdResults(
-        std::span<Value> results,
-        GrowthRecord const& refusedGrowth,
-        GivenExceptions exceptions = GivenExceptions::Escaped) noexcept;
+    [[nodiscard]] std::expected<void, CallError> holdResults(std::span<Value> results,
+                                                             GrowthRecord const& refusedGrowth,
+                                                             GivenExceptions exceptions) noexcept;
 
     /// The error of a call that @p invoked describes as failed: the mismatch of a refused call, else how it
     /// ended (callError()).
@@ -1195,7 +1193,7 @@ class Store
     /// @param exceptions Whether the exnrefs in an exception's payload are escaped.
     /// @return The error.
     [[nodiscard]] CallError failedCall(runtime::InvocationResult const& invoked,
-                                       GivenExceptions exceptions = GivenExceptions::Escaped) noexcept;
+                                       GivenExceptions exceptions) noexcept;
 
     /// The host functions of the store, by implementation and type: empty while an instantiation or
     /// define() has reserved the entry and not yet added the function.
@@ -1323,7 +1321,7 @@ class Store
     /// @return The error.
     [[nodiscard]] CallError callError(Abrupt const& abrupt,
                                       GrowthRecord const& refusedGrowth,
-                                      GivenExceptions exceptions = GivenExceptions::Escaped) noexcept;
+                                      GivenExceptions exceptions) noexcept;
 
     /// The constructor's store, its collector built by @p collector rather than its engine's
     /// (EngineConfig::collector): what a test makes a store under the stress collector with
