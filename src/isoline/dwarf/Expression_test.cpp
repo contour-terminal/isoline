@@ -1126,11 +1126,26 @@ TEST_CASE("DwarfExpression.sizeOfTheVariableTellsItsWidth", "[dwarf]")
           == Location { { Piece { .where = constant(Quotient, 8), .bitSize = 64 } } });
     CHECK(as(join({ value({ quotient }), piece(4) }), 8)
           == Location { { Piece { .where = Unavailable { ErrorCode::BadForm }, .bitSize = 32 } } });
+    // One that begins further in gives no value that depends on the width, but any other.
+    auto const bitsFrom8 = op(Op::BitPiece).uleb(56).uleb(8);
+    CHECK(as(join({ value({ quotient }), bitsFrom8 }), 8)
+          == Location {
+              { Piece { .where = Unavailable { ErrorCode::BadForm }, .bitSize = 56, .bitOffset = 8 } } });
+    CHECK(as(join({ value({ local(0), lit(1), op(Op::Plus) }), bitsFrom8 }), 8)
+          == Location { { Piece { .where = constant(Number + 1, 8), .bitSize = 56, .bitOffset = 8 } } });
+    // The bits of so large a size do not fit 64 bits: they would be those of 4 bytes.
+    CHECK(as(value({ quotient }), (uint64_t { 1 } << 61U) + 4) == whole(constant(Quotient, 8)));
     // What may have become one of 8 bytes only then, and what is none of the variable's.
     CHECK(as(value({ quotient, constu(0xffff'ffff), op(Op::And) }), 8) == unknown);
     CHECK(as(value({ quotient, op(Op::Dup), op(Op::Or) }), 8) == unknown);
     CHECK(as(value({ quotient, lit(5), op(Op::Lt) }), 8) == unknown);
     CHECK(as(quotient, 8) == unknown);
+    // An address of 4 bytes is no number that takes 8, although this one would fit: 0x55555557, or 1 of 4
+    // bytes.
+    auto target = FakeTarget {};
+    target.set(WasmSpace::Local, 0, 0x1'0000'0005, 8);
+    auto const third = join({ local(0), lit(3), op(Op::Div) });
+    CHECK(evaluate(third.view(), units.unitOf(4, 4), std::nullopt, target, Limits {}) == unknown);
 }
 
 TEST_CASE("DwarfExpression.shortsAreComputedAsSuch", "[dwarf]")
@@ -1211,6 +1226,8 @@ TEST_CASE("DwarfExpression.shortsAreComputedAsSuch", "[dwarf]")
     CHECK(as(join({ local(0), signExtended(1) }), 0, 4, 4) == whole(constant(0, 8)));
     CHECK(as(join({ local(0), convert("DW_ATE_signed_1"), convert("DW_ATE_signed_32") }), 0, 4, 5)
           == whole(constant(0, 4)));
+    CHECK(as(join({ local(0), convert("DW_ATE_signed_1"), convert("DW_ATE_signed_32") }), 1, 4, 5)
+          == unknown);
     // `long long w = (signed char) c` is known whole.
     CHECK(as(join({ local(0), signExtended(8) }), 0xfe, 8, 4)
           == whole(constant(static_cast<uint64_t>(-2), 8)));

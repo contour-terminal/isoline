@@ -316,11 +316,9 @@ NumberResult compute(Op op, Number const& left, Number const& right)
     auto const isMasked = op == Op::And && (isMask(left) || isMask(right));
     auto const isJoined =
         op == Op::Or && left.kind != NumberKind::Literal && right.kind != NumberKind::Literal;
-    // What the numbers needed so far is settled if they are as wide now. Of two joined ones, one that has
-    // lost its upper bytes is a number of 4 extended by its sign.
+    // What the numbers needed so far is settled if they are as wide now.
     auto const needed = std::max(left.leastWidth, right.leastWidth);
-    auto const told =
-        isJoined && operation.extent == Extent::Lost ? NarrowWidth : narrowestOf(operation, left, right);
+    auto const told = narrowestOf(operation, left, right);
     auto const leastWidth =
         std::max(needed > told ? needed : uint8_t { 0 }, leastWidthOf(operation, left, right, *bits));
     // Behind a comparison or an extension nothing tells any more how wide the numbers were.

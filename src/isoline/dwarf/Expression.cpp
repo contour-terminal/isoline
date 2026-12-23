@@ -180,7 +180,9 @@ namespace
             if (!failure.has_value())
                 return Location { { Piece { .where = Unavailable { failure.error() } } } };
             if (_pieces.empty())
-                return Location { { Piece { .where = placeOf(variable.bytes * BitsPerByte).where } } };
+                return Location { { Piece {
+                    .where = placeOf(std::min(variable.bytes, uint64_t { WasmValueSize }) * BitsPerByte)
+                                 .where } } };
             return Location { std::move(_pieces) };
         }
 
