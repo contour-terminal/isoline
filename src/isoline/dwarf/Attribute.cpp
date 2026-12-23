@@ -41,6 +41,7 @@ namespace
             case ValueShape::Fixed: return values.skip(row.size);
             case ValueShape::Address: return values.skip(addressSize);
             case ValueShape::Leb: return values.readUleb().transform([](uint64_t) {});
+            case ValueShape::SignedLeb: return values.readSleb().transform([](int64_t) {});
             case ValueShape::LebThenFixed:
                 return values.readUleb().and_then([&](uint64_t) { return values.skip(row.size); });
             case ValueShape::Text: return values.readString().transform([](std::string_view) {});

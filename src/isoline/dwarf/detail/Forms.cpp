@@ -27,7 +27,7 @@ namespace
         { .form = Form::Block1, .shape = ValueShape::SizedBlock, .size = 1, .kind = ValueKind::Bytes },
         { .form = Form::Data1, .shape = ValueShape::Fixed, .size = 1, .kind = ValueKind::Data },
         { .form = Form::Flag, .shape = ValueShape::Fixed, .size = 1, .kind = ValueKind::Flag },
-        { .form = Form::Sdata, .shape = ValueShape::Leb, .size = 0, .kind = ValueKind::SignedNumber },
+        { .form = Form::Sdata, .shape = ValueShape::SignedLeb, .size = 0, .kind = ValueKind::SignedNumber },
         { .form = Form::Strp, .shape = ValueShape::Fixed, .size = 4, .kind = ValueKind::TextOffset },
         { .form = Form::Udata, .shape = ValueShape::Leb, .size = 0, .kind = ValueKind::UnsignedNumber },
         { .form = Form::RefAddr, .shape = ValueShape::Fixed, .size = 4, .kind = ValueKind::InfoReference },

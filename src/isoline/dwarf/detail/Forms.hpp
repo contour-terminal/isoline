@@ -13,8 +13,9 @@ enum class ValueShape : uint8_t
 {
     Fixed,        ///< The row's size, which may be 0.
     Address,      ///< The unit's address size.
-    Leb,          ///< A LEB128 number.
-    LebThenFixed, ///< A LEB128 number, then the row's size.
+    Leb,          ///< An unsigned LEB128 number.
+    SignedLeb,    ///< A signed one: some of them are no unsigned number that fits 64 bits.
+    LebThenFixed, ///< An unsigned LEB128 number, then the row's size.
     Text,         ///< Up to a zero byte.
     SizedBlock,   ///< A length of the row's size, then so many bytes.
     LebBlock,     ///< A LEB128 length, then so many bytes.

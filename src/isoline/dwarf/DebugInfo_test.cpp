@@ -26,6 +26,7 @@
 #include <isoline/dwarf/Limits.hpp>
 #include <isoline/dwarf/Sections.hpp>
 #include <isoline/dwarf/Unit.hpp>
+#include <isoline/dwarf/detail/Forms.hpp>
 #include <isoline/dwarf/testing/SectionBuilder.hpp>
 
 using namespace isoline::dwarf;
@@ -1060,6 +1061,195 @@ TEST_CASE("DwarfAttributes.everyFormHasItsKind", "[dwarf]")
             // What stands behind it is found.
             CHECK(rootAttribute(info, At::ByteSize).asUnsigned() == 42U);
             CHECK(info.units()[0].root()->firstChild()->value().offset() == child);
+        }
+}
+
+TEST_CASE("DwarfAttributes.everyFormAtItsLimitsIsSteppedOver", "[dwarf]")
+{
+    constexpr auto Least = std::numeric_limits<int64_t>::min();
+    constexpr auto Most = std::numeric_limits<int64_t>::max();
+    constexpr auto All = std::numeric_limits<uint64_t>::max();
+    struct Row
+    {
+        Form form;
+        Bytes value;
+        std::optional<uint64_t> asUnsigned = std::nullopt;
+        std::optional<int64_t> asSigned = std::nullopt;
+        std::optional<ErrorCode> problem = std::nullopt; // What the accessor of its kind says, if no value.
+        int64_t implicit = 0;
+    };
+    auto const zeros = [](Bytes length, std::size_t count) {
+        for ([[maybe_unused]] auto const byte: std::views::iota(std::size_t { 0 }, count))
+            length.u8(0);
+        return length;
+    };
+    auto const longText = std::string(70'000, 'x');
+    constexpr auto BadOffset = ErrorCode::BadOffset;
+    constexpr auto NoSection = ErrorCode::NoSection;
+    constexpr auto Unsupported = ErrorCode::UnsupportedForm;
+    // The smallest value of each form, then the largest; of blocks and strings, a large one.
+    auto const rows = std::to_array<Row>({
+        { Form::Addr, Bytes {}.u32(0) },
+        { Form::Addr, Bytes {}.u32(All) },
+        { Form::Block1, Bytes {}.u8(0) },
+        { Form::Block1, zeros(Bytes {}.u8(0xff), 0xff) },
+        { Form::Block2, Bytes {}.u16(0) },
+        { Form::Block2, zeros(Bytes {}.u16(0xffff), 0xffff) },
+        { Form::Block4, Bytes {}.u32(0) },
+        { Form::Block4, zeros(Bytes {}.u32(70'000), 70'000) },
+        { Form::Block, Bytes {}.uleb(0) },
+        { Form::Block, zeros(Bytes {}.uleb(70'000), 70'000) },
+        { Form::Exprloc, Bytes {}.uleb(0) },
+        { Form::Exprloc, zeros(Bytes {}.uleb(70'000), 70'000) },
+        { Form::Data1, Bytes {}.u8(0), 0, 0 },
+        { Form::Data1, Bytes {}.u8(All), 0xff, -1 },
+        { Form::Data2, Bytes {}.u16(0), 0, 0 },
+        { Form::Data2, Bytes {}.u16(All), 0xffff, -1 },
+        { Form::Data4, Bytes {}.u32(0), 0, 0 },
+        { Form::Data4, Bytes {}.u32(All), 0xffff'ffff, -1 },
+        { Form::Data8, Bytes {}.u64(0), 0, 0 },
+        { Form::Data8, Bytes {}.u64(All), All, -1 },
+        { Form::Data16, Bytes {}.u64(0).u64(0) },
+        { Form::Data16, Bytes {}.u64(All).u64(All) },
+        { Form::Sdata, Bytes {}.sleb(Least), std::nullopt, Least },
+        // The least number an unsigned reading of the same bytes holds, and the first it does not.
+        { Form::Sdata, Bytes {}.sleb(Least / 2), std::nullopt, Least / 2 },
+        { Form::Sdata, Bytes {}.sleb((Least / 2) - 1), std::nullopt, (Least / 2) - 1 },
+        { Form::Sdata, Bytes {}.sleb(Most), uint64_t { Most }, Most },
+        { Form::Udata, Bytes {}.uleb(0), 0, 0 },
+        { Form::Udata, Bytes {}.uleb(All), All },
+        { Form::ImplicitConst, {}, std::nullopt, Least, std::nullopt, Least },
+        { Form::ImplicitConst, {}, uint64_t { Most }, Most, std::nullopt, Most },
+        { Form::String, Bytes {}.string("") },
+        { Form::String, Bytes {}.string(longText), std::nullopt, std::nullopt, ErrorCode::LimitReached },
+        { Form::Strp, Bytes {}.u32(0), std::nullopt, std::nullopt, NoSection },
+        { Form::Strp, Bytes {}.u32(All), std::nullopt, std::nullopt, NoSection },
+        { Form::LineStrp, Bytes {}.u32(0), std::nullopt, std::nullopt, NoSection },
+        { Form::LineStrp, Bytes {}.u32(All), std::nullopt, std::nullopt, NoSection },
+        { Form::Strx, Bytes {}.uleb(0), std::nullopt, std::nullopt, NoSection },
+        { Form::Strx, Bytes {}.uleb(All), std::nullopt, std::nullopt, NoSection },
+        { Form::Strx1, Bytes {}.u8(0), std::nullopt, std::nullopt, NoSection },
+        { Form::Strx1, Bytes {}.u8(All), std::nullopt, std::nullopt, NoSection },
+        { Form::Strx2, Bytes {}.u16(0), std::nullopt, std::nullopt, NoSection },
+        { Form::Strx2, Bytes {}.u16(All), std::nullopt, std::nullopt, NoSection },
+        { Form::Strx3, Bytes {}.word(0, 3), std::nullopt, std::nullopt, NoSection },
+        { Form::Strx3, Bytes {}.word(All, 3), std::nullopt, std::nullopt, NoSection },
+        { Form::Strx4, Bytes {}.u32(0), std::nullopt, std::nullopt, NoSection },
+        { Form::Strx4, Bytes {}.u32(All), std::nullopt, std::nullopt, NoSection },
+        { Form::Addrx, Bytes {}.uleb(0), std::nullopt, std::nullopt, NoSection },
+        { Form::Addrx, Bytes {}.uleb(All), std::nullopt, std::nullopt, NoSection },
+        { Form::Addrx1, Bytes {}.u8(0), std::nullopt, std::nullopt, NoSection },
+        { Form::Addrx1, Bytes {}.u8(All), std::nullopt, std::nullopt, NoSection },
+        { Form::Addrx2, Bytes {}.u16(0), std::nullopt, std::nullopt, NoSection },
+        { Form::Addrx2, Bytes {}.u16(All), std::nullopt, std::nullopt, NoSection },
+        { Form::Addrx3, Bytes {}.word(0, 3), std::nullopt, std::nullopt, NoSection },
+        { Form::Addrx3, Bytes {}.word(All, 3), std::nullopt, std::nullopt, NoSection },
+        { Form::Addrx4, Bytes {}.u32(0), std::nullopt, std::nullopt, NoSection },
+        { Form::Addrx4, Bytes {}.u32(All), std::nullopt, std::nullopt, NoSection },
+        { Form::Ref1, Bytes {}.u8(0), std::nullopt, std::nullopt, BadOffset },
+        { Form::Ref1, Bytes {}.u8(All), std::nullopt, std::nullopt, BadOffset },
+        { Form::Ref2, Bytes {}.u16(0), std::nullopt, std::nullopt, BadOffset },
+        { Form::Ref2, Bytes {}.u16(All), std::nullopt, std::nullopt, BadOffset },
+        { Form::Ref4, Bytes {}.u32(0), std::nullopt, std::nullopt, BadOffset },
+        { Form::Ref4, Bytes {}.u32(All), std::nullopt, std::nullopt, BadOffset },
+        { Form::Ref8, Bytes {}.u64(0), std::nullopt, std::nullopt, BadOffset },
+        { Form::Ref8, Bytes {}.u64(All), std::nullopt, std::nullopt, BadOffset },
+        { Form::RefUdata, Bytes {}.uleb(0), std::nullopt, std::nullopt, BadOffset },
+        { Form::RefUdata, Bytes {}.uleb(All), std::nullopt, std::nullopt, BadOffset },
+        { Form::RefAddr, Bytes {}.u32(0), std::nullopt, std::nullopt, BadOffset },
+        { Form::RefAddr, Bytes {}.u32(All), std::nullopt, std::nullopt, BadOffset },
+        { Form::Flag, Bytes {}.u8(0) },
+        { Form::Flag, Bytes {}.u8(All) },
+        { Form::FlagPresent, {} },
+        { Form::SecOffset, Bytes {}.u32(0) },
+        { Form::SecOffset, Bytes {}.u32(All) },
+        { Form::Rnglistx, Bytes {}.uleb(0), std::nullopt, std::nullopt, NoSection },
+        { Form::Rnglistx, Bytes {}.uleb(All), std::nullopt, std::nullopt, NoSection },
+        { Form::Loclistx, Bytes {}.uleb(0), std::nullopt, std::nullopt, NoSection },
+        { Form::Loclistx, Bytes {}.uleb(All), std::nullopt, std::nullopt, NoSection },
+        { Form::RefSig8, Bytes {}.u64(0), std::nullopt, std::nullopt, Unsupported },
+        { Form::RefSig8, Bytes {}.u64(All), std::nullopt, std::nullopt, Unsupported },
+        { Form::RefSup4, Bytes {}.u32(0), std::nullopt, std::nullopt, Unsupported },
+        { Form::RefSup4, Bytes {}.u32(All), std::nullopt, std::nullopt, Unsupported },
+        { Form::RefSup8, Bytes {}.u64(0), std::nullopt, std::nullopt, Unsupported },
+        { Form::RefSup8, Bytes {}.u64(All), std::nullopt, std::nullopt, Unsupported },
+        { Form::StrpSup, Bytes {}.u32(0), std::nullopt, std::nullopt, Unsupported },
+        { Form::StrpSup, Bytes {}.u32(All), std::nullopt, std::nullopt, Unsupported },
+        { Form::GNUAddrIndex, Bytes {}.uleb(0), std::nullopt, std::nullopt, Unsupported },
+        { Form::GNUAddrIndex, Bytes {}.uleb(All), std::nullopt, std::nullopt, Unsupported },
+        { Form::GNUStrIndex, Bytes {}.uleb(0), std::nullopt, std::nullopt, Unsupported },
+        { Form::GNUStrIndex, Bytes {}.uleb(All), std::nullopt, std::nullopt, Unsupported },
+        { Form::GNURefAlt, Bytes {}.u32(0), std::nullopt, std::nullopt, Unsupported },
+        { Form::GNURefAlt, Bytes {}.u32(All), std::nullopt, std::nullopt, Unsupported },
+        { Form::GNUStrpAlt, Bytes {}.u32(0), std::nullopt, std::nullopt, Unsupported },
+        { Form::GNUStrpAlt, Bytes {}.u32(All), std::nullopt, std::nullopt, Unsupported },
+        { Form::LLVMAddrxOffset, Bytes {}.uleb(0).u32(0), std::nullopt, std::nullopt, Unsupported },
+        { Form::LLVMAddrxOffset, Bytes {}.uleb(All).u32(All), std::nullopt, std::nullopt, Unsupported },
+    });
+    // No form that is known is left out. Indirect is how each of them is written the second time below.
+    for (auto const number: std::views::iota(0U, 0x1'0000U))
+        if (auto const form = Form { static_cast<uint16_t>(number) };
+            detail::rowOf(form) != nullptr && form != Form::Indirect)
+        {
+            CAPTURE(number);
+            CHECK(std::ranges::contains(rows, form, &Row::form));
+        }
+
+    auto const valueOf = [](auto const& result) {
+        return result.has_value() ? std::optional { *result } : std::nullopt;
+    };
+    for (auto const isIndirect: { false, true })
+        for (auto const& row: rows)
+        {
+            if (isIndirect && row.form == Form::ImplicitConst)
+                continue;
+            CAPTURE(isIndirect, std::to_underlying(row.form), row.asSigned, row.value.size());
+            auto builder = SectionBuilder {};
+            builder.abbreviation(1, Tag::CompileUnit, HasChildren::Yes);
+            builder.abbreviation(2,
+                                 Tag::Variable,
+                                 HasChildren::No,
+                                 { { .name = At::ConstValue,
+                                     .form = isIndirect ? Form::Indirect : row.form,
+                                     .implicit = row.implicit },
+                                   { .name = At::ByteSize, .form = Form::Data1 } });
+            builder.unit();
+            builder.entry(1);
+            auto values = Bytes {};
+            if (isIndirect)
+                values.uleb(std::to_underlying(row.form));
+            auto const first = builder.entry(2, values.append(row.value).u8(42));
+            auto const second = builder.entry(2, values);
+            builder.endChildren();
+            auto const info = open(builder);
+
+            auto const entry = info.entryAt(first);
+            REQUIRE(entry.has_value());
+            // Read ...
+            auto const attribute = entry->attribute(At::ConstValue);
+            REQUIRE(attribute.has_value());
+            REQUIRE(attribute->has_value());
+            CHECK(valueOf((*attribute)->asUnsigned()) == row.asUnsigned);
+            CHECK(valueOf((*attribute)->asSigned()) == row.asSigned);
+            CHECK(kindsOf(**attribute).empty() == row.problem.has_value());
+            if (row.problem.has_value())
+            {
+                auto const codes = std::array { codeOf((*attribute)->asString()),
+                                                codeOf((*attribute)->asAddress()),
+                                                codeOf((*attribute)->asReference()),
+                                                codeOf((*attribute)->asOffset()) };
+                CHECK(std::ranges::contains(codes, row.problem));
+            }
+            // ... and stepped over, on the way to another attribute and to another entry.
+            auto const size = entry->attribute(At::ByteSize);
+            REQUIRE(size.has_value());
+            REQUIRE(size->has_value());
+            CHECK((*size)->asUnsigned() == 42U);
+            auto const sibling = entry->nextSibling();
+            REQUIRE(sibling.has_value());
+            REQUIRE(sibling->has_value());
+            CHECK((*sibling)->offset() == second);
+            CHECK(visitAll(info) == std::pair<std::size_t, std::size_t> { 3, 3 });
         }
 }
 
