@@ -1,0 +1,330 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <format>
+#include <map>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include <isoline/dwarf/AddressIndex.hpp>
+#include <isoline/dwarf/Attribute.hpp>
+#include <isoline/dwarf/ByteReader.hpp>
+#include <isoline/dwarf/Constants.hpp>
+#include <isoline/dwarf/DebugInfo.hpp>
+#include <isoline/dwarf/Entry.hpp>
+#include <isoline/dwarf/Error.hpp>
+#include <isoline/dwarf/Expression.hpp>
+#include <isoline/dwarf/Limits.hpp>
+#include <isoline/dwarf/Ranges.hpp>
+#include <isoline/dwarf/Sections.hpp>
+#include <isoline/dwarf/Unit.hpp>
+#include <isoline/dwarf/detail/Operators.hpp>
+#include <isoline/dwarf/testing/DebugGuest.hpp>
+#include <isoline/json/Reader.hpp>
+#include <isoline/json/Value.hpp>
+
+using namespace isoline::dwarf;
+using namespace isoline::dwarf::testing;
+namespace json = isoline::json;
+
+namespace
+{
+
+/// The array in @p value (REQUIRE: it is one).
+[[nodiscard]] json::Array const& arrayIn(json::Value const& value)
+{
+    REQUIRE(value.asArray() != nullptr);
+    return *value.asArray();
+}
+
+/// The number in @p value (REQUIRE: it is one).
+[[nodiscard]] uint64_t numberIn(json::Value const& value)
+{
+    REQUIRE(value.asUnsigned().has_value());
+    return *value.asUnsigned();
+}
+
+/// The ranges in the row @p row of a record; none for a function that was dropped.
+[[nodiscard]] std::vector<AddressRange> rangesIn(json::Value const& row)
+{
+    auto ranges = std::vector<AddressRange> {};
+    if (row["dropped"].isTrue())
+        return ranges;
+    for (auto const& range: arrayIn(row["ranges"]))
+        ranges.push_back({ .begin = numberIn(arrayIn(range)[0]), .end = numberIn(arrayIn(range)[1]) });
+    return ranges;
+}
+
+[[nodiscard]] std::string hexOf(std::span<std::byte const> bytes)
+{
+    auto text = std::string {};
+    for (auto const byte: bytes)
+        text += std::format("{:02x}", std::to_integer<int>(byte));
+    return text;
+}
+
+/// How an operator is written by llvm-dwarfdump.
+struct NameRow
+{
+    Op op;                   ///< The operator.
+    std::string_view format; ///< Its text, with a place for each operand.
+};
+
+/// Every operator the records have, but for literals.
+constexpr auto Names = std::to_array<NameRow>({
+    { .op = Op::Addr, .format = "DW_OP_addr {:#x}" },
+    { .op = Op::Deref, .format = "DW_OP_deref" },
+    { .op = Op::Consts, .format = "DW_OP_consts {:+}" },
+    { .op = Op::Mul, .format = "DW_OP_mul" },
+    { .op = Op::PlusUconst, .format = "DW_OP_plus_uconst {:#x}" },
+    { .op = Op::Fbreg, .format = "DW_OP_fbreg {:+}" },
+    { .op = Op::Piece, .format = "DW_OP_piece {:#x}" },
+    { .op = Op::StackValue, .format = "DW_OP_stack_value" },
+    { .op = Op::Addrx, .format = "DW_OP_addrx {:#x}" },
+    { .op = Op::WASMLocation, .format = "DW_OP_WASM_location {:#x} {:#x}" },
+});
+
+/// The text llvm-dwarfdump has for @p next.
+[[nodiscard]] std::string textOf(detail::Operator const& next)
+{
+    if (next.op >= Op::Lit0 && next.op <= Op::Lit31)
+        return std::format("DW_OP_lit{}", std::to_underlying(next.op) - std::to_underlying(Op::Lit0));
+    auto const row = std::ranges::find(Names, next.op, &NameRow::op);
+    INFO("operator " << static_cast<int>(next.op));
+    REQUIRE(row != Names.end());
+    if (row->format.contains('+'))
+    {
+        auto const number = static_cast<int64_t>(next.operands[0]);
+        return std::vformat(row->format, std::make_format_args(number));
+    }
+    return std::vformat(row->format, std::make_format_args(next.operands[0], next.operands[1]));
+}
+
+/// The text of an expression (REQUIRE: every operator is known, up to the end).
+[[nodiscard]] std::string textOf(std::span<std::byte const> expression, Unit const& unit)
+{
+    auto counters = ReadCounters {};
+    auto reader = ByteReader { expression, SectionId::Info, counters };
+    auto text = std::string {};
+    while (!reader.atEnd())
+    {
+        auto const next = detail::readOperator(reader, unit.addressSize());
+        REQUIRE(next.has_value());
+        text += (text.empty() ? "" : ", ") + textOf(*next);
+    }
+    return text;
+}
+
+/// A paused function where everything is there: each place holds 0x100.
+class FullTarget final: public ITarget
+{
+  public:
+    explicit FullTarget(uint8_t addressSize): _addressSize { addressSize } {}
+
+    [[nodiscard]] std::expected<void, ReadError> readMemory(uint64_t /*address*/,
+                                                            std::span<std::byte> into) override
+    {
+        std::ranges::fill(into, std::byte { 0 });
+        return {};
+    }
+
+    [[nodiscard]] std::optional<WasmBits> readWasm(WasmSpace /*space*/, uint32_t /*index*/) override
+    {
+        auto bits = WasmBits { .size = _addressSize };
+        bits.bytes[1] = std::byte { 1 };
+        return bits;
+    }
+
+  private:
+    uint8_t _addressSize;
+};
+
+/// Whether @p location says where all of a variable is, but for pieces the compiler left out.
+[[nodiscard]] bool isUnderstood(Location const& location)
+{
+    return std::ranges::all_of(location.pieces, [&](Piece const& piece) {
+        auto const* const unavailable = std::get_if<Unavailable>(&piece.where);
+        return unavailable == nullptr || (piece.bitSize != 0 && unavailable->why == ErrorCode::BadOffset);
+    });
+}
+
+/// Compares the expression that holds at @p pc with the one of a record, as bytes and as text, and evaluates
+/// it.
+void checkExpression(Attribute const& location,
+                     uint64_t pc,
+                     std::string_view bytes,
+                     std::optional<std::string_view> text)
+{
+    INFO("at " << pc);
+    auto const expression = expressionAt(location, pc);
+    REQUIRE(expression.has_value());
+    REQUIRE(expression->has_value());
+    CHECK(hexOf(**expression) == bytes);
+    auto const& unit = location.unit();
+    auto const read = textOf(**expression, unit);
+    if (text.has_value())
+        CHECK(read == *text);
+    auto target = FullTarget { unit.addressSize() };
+    auto const frameBase = std::optional { Location {
+        { Piece { .where = InWasm { .space = WasmSpace::Local, .index = 0 } } } } };
+    auto const found = evaluate(**expression, unit, frameBase, target, unit.limits());
+    // A static variable that the linker dropped has a dead address.
+    if (bytes == "03ffffffff")
+        CHECK(found == Location { { Piece { .where = Unavailable { ErrorCode::BadOffset } } } });
+    else
+        CHECK(isUnderstood(found));
+}
+
+/// How many expressions were compared.
+using Count = std::size_t;
+
+/// Compares the location of a variable with that of its row.
+[[nodiscard]] Count checkLocation(Entry const& variable, json::Value const& expected)
+{
+    auto const location = variable.attribute(At::Location);
+    REQUIRE(location.has_value());
+    if (expected.isNull() || !expected["constant"].isNull())
+    {
+        CHECK(!location->has_value());
+        return 0;
+    }
+    REQUIRE(location->has_value());
+    if (expected.asArray() == nullptr)
+    {
+        auto const bytes = expected["bytes"].asString();
+        REQUIRE(bytes.has_value());
+        checkExpression(**location, 0, *bytes, expected["text"].asString());
+        return 1;
+    }
+    for (auto const& row: *expected.asArray())
+    {
+        // Any but the first row around an address is not what expressionAt() gives; LLVM writes none that
+        // overlap.
+        auto const& fields = arrayIn(row);
+        auto const bytes = fields.at(2).asString();
+        REQUIRE(bytes.has_value());
+        auto const text = fields.size() > 3 ? fields[3].asString() : std::nullopt;
+        checkExpression(**location, numberIn(fields[0]), *bytes, text);
+        checkExpression(**location, numberIn(fields[1]) - 1, *bytes, text);
+    }
+    return expected.asArray()->size();
+}
+
+/// Gives each debug guest with its record to @p check.
+template <typename Check>
+void forEachGuest(Check const& check)
+{
+    for (auto const& name: guestNames())
+    {
+        INFO(name);
+        auto const module = readGuestFile(name + ".wasm");
+        auto const record = json::read(readGuestFile(name + ".dwarfdump.json"));
+        REQUIRE(record.has_value());
+        auto const info = DebugInfo::of(sectionsOf(module));
+        REQUIRE(info.has_value());
+        check(*info, *record);
+    }
+}
+
+} // namespace
+
+TEST_CASE("DwarfOracle.ranges", "[dwarf]")
+{
+    auto compared = std::size_t { 0 };
+    forEachGuest([&](DebugInfo const& info, json::Value const& record) {
+        auto expected = std::map<uint64_t, std::vector<AddressRange>> {};
+        for (auto const* const kind: { "functions", "inlined" })
+            for (auto const& row: arrayIn(record[kind]))
+                expected[numberIn(row["offset"])] = rangesIn(row);
+        auto const index = AddressIndex::of(info);
+        REQUIRE(index.has_value());
+        // Every entry of code, so that one that the record does not have is found as well.
+        for (auto const& unit: info.units())
+        {
+            auto entry = unit.root().transform([](Entry const& root) { return std::optional { root }; });
+            while (entry.has_value() && entry->has_value())
+            {
+                auto const tag = (*entry)->tag();
+                if (tag == Tag::Subprogram || tag == Tag::InlinedSubroutine)
+                {
+                    INFO("entry " << (*entry)->offset());
+                    auto const row = expected.find((*entry)->offset());
+                    auto const ranges = rangesOf(**entry);
+                    REQUIRE(ranges.has_value());
+                    CHECK(*ranges == (row != expected.end() ? row->second : std::vector<AddressRange> {}));
+                    for (auto const& range: *ranges)
+                    {
+                        // Two units may describe one function: then it is the first one's.
+                        auto const* const found = index->unitOf(range.begin);
+                        REQUIRE(found != nullptr);
+                        CHECK(found == index->unitOf(range.end - 1));
+                        CHECK(found->offset() <= unit.offset());
+                    }
+                    if (row != expected.end())
+                    {
+                        ++compared;
+                        expected.erase(row);
+                    }
+                }
+                entry = (*entry)->next();
+            }
+            CHECK(entry.has_value());
+        }
+        CHECK(expected.empty());
+    });
+    CHECK(compared > 1000);
+}
+
+TEST_CASE("DwarfOracle.locations", "[dwarf]")
+{
+    auto compared = Count { 0 };
+    forEachGuest([&](DebugInfo const& info, json::Value const& record) {
+        for (auto const& row: arrayIn(record["variables"]))
+        {
+            auto const offset = numberIn(row["offset"]);
+            INFO("entry " << offset);
+            auto const variable = info.entryAt(offset);
+            REQUIRE(variable.has_value());
+            compared += checkLocation(*variable, row["location"]);
+        }
+    });
+    CHECK(compared > 1000);
+}
+
+TEST_CASE("DwarfOracle.frameBases", "[dwarf]")
+{
+    // Each function's leads to a local or a global, or to nothing where the linker dropped it.
+    forEachGuest([](DebugInfo const& info, json::Value const& record) {
+        for (auto const& row: arrayIn(record["functions"]))
+        {
+            auto const offset = numberIn(row["offset"]);
+            INFO("entry " << offset);
+            auto const function = info.entryAt(offset);
+            REQUIRE(function.has_value());
+            auto const base = function->attribute(At::FrameBase);
+            REQUIRE(base.has_value());
+            if (!base->has_value())
+                continue;
+            auto const expression = (*base)->asExpression();
+            REQUIRE(expression.has_value());
+            auto target = FullTarget { function->unit().addressSize() };
+            auto const location =
+                evaluate(*expression, function->unit(), std::nullopt, target, function->unit().limits());
+            REQUIRE(location.pieces.size() == 1);
+            auto const& where = location.pieces.front().where;
+            auto const* const unavailable = std::get_if<Unavailable>(&where);
+            CHECK((std::holds_alternative<InWasm>(where)
+                   || (unavailable != nullptr && unavailable->why == ErrorCode::BadOffset)));
+        }
+    });
+}
