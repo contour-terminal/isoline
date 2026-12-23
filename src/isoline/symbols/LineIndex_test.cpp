@@ -149,14 +149,15 @@ TEST_CASE("LineIndex.leavesOutFilesWithoutAKnownPath")
     CHECK(index->firstFailure()->code == dwarf::ErrorCode::LimitReached);
 }
 
-TEST_CASE("LineIndex.takesAFileInAnUnknownDirectoryByItsName")
+TEST_CASE("LineIndex.leavesOutAFileInAnUnknownDirectory")
 {
     auto made = MadeUp { { nops(20) } };
     made.unitWithTable(lineTable(made.builder(), std::vector<std::string_view> { "a.c" }, LineProgram {}, 9));
     auto const info = openedInfo(made);
     auto const index = LineIndex::of(info, made.map(), {}, Budget);
     REQUIRE(index.has_value());
-    CHECK(index->files().paths() == std::vector<std::string> { "a.c" });
+    // Its name alone may be that of another file.
+    CHECK(index->files().paths().empty());
     CHECK(index->firstFailure().value().code == dwarf::ErrorCode::BadOffset);
 }
 
